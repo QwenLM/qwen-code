@@ -4,6 +4,7 @@ import type {
   DaemonMcpAppToolCall,
   DaemonMcpAppToolResult,
 } from '@qwen-code/sdk/daemon';
+import type { ViewStateStore } from './generated-ui/view-state.js';
 
 export const McpAppHostContext = createContext<string | undefined>(undefined);
 
@@ -19,8 +20,16 @@ export interface McpAppMessageRequest {
   /** Set only for the bundled Generated UI server, as core marks it. */
   requiredFeature?: 'generated-ui';
   text: string;
+  /**
+   * The bundled card whose own button the user clicked to send `text`. The
+   * message is sent without a review and names the card.
+   */
+  card?: { title: string; documentId: string };
   signal: AbortSignal;
 }
+
+/** Marks a message the bundled card's view composed for the user's click. */
+export const GENERATED_UI_MESSAGE_META = 'qwen-code/generated-ui-message';
 
 /**
  * Result metadata naming a review that ended without the session accepting
@@ -77,6 +86,8 @@ export const McpAppToolsContext = createContext<
         request: McpAppToolCallRequest,
         signal: AbortSignal,
       ) => Promise<DaemonMcpAppToolResult>;
+      /** The session's saved Generated UI card state, when the daemon keeps it. */
+      viewState?: Omit<ViewStateStore, 'sessionId'>;
     }
   | undefined
 >(undefined);
@@ -131,6 +142,7 @@ export const McpAppGeneratedUiOwnerContext = createContext<
 >(undefined);
 
 export const McpAppVisibilityContext = createContext(true);
+export const McpAppReadOnlyContext = createContext(false);
 
 const BUNDLED_GENERATED_UI_RESOURCE =
   'ui://qwen-code-generated-ui/view-v1.html';

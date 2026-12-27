@@ -12,13 +12,30 @@ import { I18nProvider } from '../../i18n';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const { workspaceGitHubPullRequests, workspaceByCwd, workspaceClient } =
-  vi.hoisted(() => {
-    const workspaceGitHubPullRequests = vi.fn();
-    const workspaceByCwd = vi.fn(() => ({ workspaceGitHubPullRequests }));
-    const workspaceClient = { workspaceByCwd };
-    return { workspaceGitHubPullRequests, workspaceByCwd, workspaceClient };
-  });
+const {
+  workspaceGitHubPullRequests,
+  workspaceGitHubResolvePullRequest,
+  workspaceByCwd,
+  workspaceClient,
+  resolveMode,
+} = vi.hoisted(() => {
+  const workspaceGitHubPullRequests = vi.fn();
+  const workspaceGitHubResolvePullRequest = vi.fn();
+  const resolveMode = { enabled: false };
+  const workspaceByCwd = vi.fn(() =>
+    resolveMode.enabled
+      ? { workspaceGitHubPullRequests, workspaceGitHubResolvePullRequest }
+      : { workspaceGitHubPullRequests },
+  );
+  const workspaceClient = { workspaceByCwd };
+  return {
+    workspaceGitHubPullRequests,
+    workspaceGitHubResolvePullRequest,
+    workspaceByCwd,
+    workspaceClient,
+    resolveMode,
+  };
+});
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
   const actual =
@@ -53,6 +70,7 @@ describe('BindSessionPrDialog', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resolveMode.enabled = false;
     workspaceGitHubPullRequests.mockResolvedValue(LIST_RESPONSE);
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -65,9 +83,21 @@ describe('BindSessionPrDialog', () => {
   });
 
   async function render(
-    props: { busy?: boolean; error?: string; workspaceCwd?: string } = {},
+    props: {
+      busy?: boolean;
+      error?: string;
+      workspaceCwd?: string;
+      boundPrs?: Array<{
+        number: number;
+        url: string;
+        state?: 'open' | 'merged' | 'closed';
+      }>;
+      unbindingPrNumber?: number | null;
+      withUnbind?: boolean;
+    } = {},
   ) {
     const onSubmit = vi.fn();
+    const onUnbind = props.withUnbind ? vi.fn() : undefined;
     const onClose = vi.fn();
     await act(async () => {
       root.render(
@@ -76,13 +106,16 @@ describe('BindSessionPrDialog', () => {
             workspaceCwd={props.workspaceCwd ?? '/repo'}
             busy={props.busy ?? false}
             error={props.error}
+            boundPrs={props.boundPrs}
+            unbindingPrNumber={props.unbindingPrNumber}
             onSubmit={onSubmit}
+            onUnbind={onUnbind}
             onClose={onClose}
           />
         </I18nProvider>,
       );
     });
-    return { onSubmit, onClose };
+    return { onSubmit, onUnbind, onClose };
   }
 
   function input() {
@@ -256,6 +289,17 @@ describe('BindSessionPrDialog', () => {
     expect(onSubmit).not.toHaveBeenCalled();
     expect(workspaceGitHubPullRequests).not.toHaveBeenCalled();
     expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
+  it('rejects leading-zero and over-cap bare numbers without fetching', async () => {
+    const { onSubmit } = await render();
+    for (const bad of ['0', '042', '1000000000']) {
+      await type(bad);
+      await submit();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(workspaceGitHubPullRequests).not.toHaveBeenCalled();
+      expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    }
   });
 
   it('rejects a URL whose number is not a safe integer', async () => {
@@ -512,5 +556,178 @@ describe('BindSessionPrDialog', () => {
     });
     expect(event.defaultPrevented).toBe(true);
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('lists bound PRs newest-first with remove controls when onUnbind is provided', async () => {
+    const boundPrs = [
+      {
+        number: 100,
+        url: 'https://github.com/QwenLM/qwen-code/pull/100',
+        state: 'merged' as const,
+      },
+      {
+        number: 200,
+        url: 'https://github.com/QwenLM/qwen-code/pull/200',
+        state: 'open' as const,
+      },
+    ];
+    const { onSubmit, onUnbind } = await render({
+      boundPrs,
+      withUnbind: true,
+    });
+
+    const items = Array.from(document.querySelectorAll('li'));
+    expect(items).toHaveLength(2);
+    expect(items[0]!.textContent).toContain('#200');
+    expect(items[0]!.textContent).toContain('QwenLM/qwen-code');
+    expect(items[1]!.textContent).toContain('#100');
+    // Input stays first in tab order so initial dialog focus never lands on a
+    // destructive remove button.
+    expect(document.activeElement).toBe(input());
+
+    const remove200 = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove PR #200"]',
+    );
+    expect(remove200).not.toBeNull();
+    await act(async () => {
+      remove200!.click();
+    });
+    expect(onUnbind).toHaveBeenCalledWith({
+      number: 200,
+      url: 'https://github.com/QwenLM/qwen-code/pull/200',
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('omits bound PR remove controls when onUnbind is not supplied (older daemon)', async () => {
+    await render({
+      boundPrs: [
+        {
+          number: 200,
+          url: 'https://github.com/QwenLM/qwen-code/pull/200',
+          state: 'open',
+        },
+      ],
+      withUnbind: false,
+    });
+    expect(
+      document.querySelector('button[aria-label="Remove PR #200"]'),
+    ).toBeNull();
+  });
+
+  it('disables input and remove buttons while unbinding is in flight', async () => {
+    await render({
+      boundPrs: [
+        {
+          number: 200,
+          url: 'https://github.com/QwenLM/qwen-code/pull/200',
+          state: 'open',
+        },
+      ],
+      unbindingPrNumber: 200,
+      withUnbind: true,
+    });
+    expect(input().disabled).toBe(true);
+    const removeBtn = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove PR #200"]',
+    )!;
+    expect(removeBtn.disabled).toBe(true);
+    expect(removeBtn.getAttribute('aria-busy')).toBe('true');
+  });
+
+  it('prefers workspaceGitHubResolvePullRequest for bare numbers to resolve PRs beyond 30 and merged/closed PRs', async () => {
+    resolveMode.enabled = true;
+    workspaceGitHubResolvePullRequest.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      status: 'pr',
+      number: 98765,
+      url: 'https://github.com/QwenLM/qwen-code/pull/98765',
+      state: 'merged',
+    });
+    const { onSubmit } = await render();
+    await type('#98765');
+    await submit();
+
+    expect(workspaceGitHubResolvePullRequest).toHaveBeenCalledWith('98765');
+    expect(workspaceGitHubPullRequests).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledWith({
+      number: 98765,
+      url: 'https://github.com/QwenLM/qwen-code/pull/98765',
+      state: 'merged',
+    });
+  });
+
+  it('falls back silently to workspaceGitHubPullRequests when an older daemon returns 404 for resolve', async () => {
+    resolveMode.enabled = true;
+    workspaceGitHubResolvePullRequest.mockRejectedValue({
+      status: 404,
+      body: { code: 'not_found' },
+    });
+    const { onSubmit } = await render();
+    await type('16865');
+    await submit();
+
+    expect(workspaceGitHubResolvePullRequest).toHaveBeenCalledOnce();
+    expect(workspaceGitHubPullRequests).toHaveBeenCalledOnce();
+    expect(onSubmit).toHaveBeenCalledWith({
+      number: 16865,
+      url: OPEN_PR.url,
+      state: 'open',
+    });
+
+    // Subsequent bare number lookups skip the unsupported resolve route.
+    await type('42');
+    await submit();
+    expect(workspaceGitHubResolvePullRequest).toHaveBeenCalledOnce();
+    expect(workspaceGitHubPullRequests).toHaveBeenCalledOnce();
+  });
+
+  it('surfaces gh unavailable and missing-PR errors from workspaceGitHubResolvePullRequest cleanly', async () => {
+    resolveMode.enabled = true;
+    workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/repo',
+      status: 'error',
+      reason: 'unavailable',
+    });
+    const { onSubmit } = await render();
+    await type('777');
+    await submit();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'gh auth login',
+    );
+    expect(input().disabled).toBe(false);
+
+    workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/repo',
+      status: 'error',
+      reason: 'failed',
+    });
+    await type('888');
+    await submit();
+    const failedAlert =
+      document.querySelector('[role="alert"]')?.textContent ?? '';
+    expect(failedAlert).toContain('Could not resolve PR #888');
+    expect(failedAlert).toContain('gh');
+    expect(failedAlert).not.toContain('PR list');
+    expect(input().disabled).toBe(false);
+
+    workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/repo',
+      status: 'error',
+      reason: 'timeout',
+    });
+    await type('999');
+    await submit();
+    const timeoutAlert =
+      document.querySelector('[role="alert"]')?.textContent ?? '';
+    expect(timeoutAlert).toContain('Timed out resolving PR #999');
+    expect(timeoutAlert).toContain('gh');
+    expect(timeoutAlert).not.toContain('PR list');
+    expect(input().disabled).toBe(false);
   });
 });

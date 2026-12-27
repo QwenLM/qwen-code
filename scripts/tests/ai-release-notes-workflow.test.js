@@ -96,8 +96,11 @@ describe('stable release notes workflow', () => {
     expect(install).not.toContain('CI_BOT_PAT');
 
     expect(finalizeWorkflow).toContain("types: ['published']");
+    // Stable CLI tags only: SDK releases are now created with a PAT, which
+    // emits `release: published` where GITHUB_TOKEN did not, and finalize
+    // cannot finalize an `sdk-typescript-*` tag.
     expect(finalizeWorkflow).toContain(
-      'github.event.release.prerelease == false',
+      "github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v')",
     );
     expect(finalizeWorkflow).toContain('workflow_dispatch:');
     expect(finalizeWorkflow).toContain(
@@ -155,10 +158,19 @@ describe('stable release notes workflow', () => {
 
     expect(changelog).toBeGreaterThanOrEqual(0);
     expect(pr).toBeGreaterThan(changelog);
-    expect(finalizeWorkflow).toContain("name: 'Approve release PR'");
-    expect(finalizeWorkflow).toContain(
-      "name: 'Enable auto-merge for release PR'",
-    );
+  });
+
+  it('requests one bot approval and uses GitHub auto-merge', () => {
+    const approve = getStep(finalizeWorkflow, 'Approve release PR');
+    const merge = getStep(finalizeWorkflow, 'Enable auto-merge for release PR');
+
+    expect(
+      finalizeWorkflow.match(/^\s+gh pr review .* --approve\b/gm),
+    ).toHaveLength(1);
+    expect(approve).toContain('gh pr review "${PR_URL}" --approve');
+    expect(merge).toContain('gh pr merge "${PR_URL}"');
+    expect(merge).toContain('--auto');
+    expect(merge).not.toContain('--admin');
   });
 
   it('comments released-in version only for squash-merge PR trailers', () => {

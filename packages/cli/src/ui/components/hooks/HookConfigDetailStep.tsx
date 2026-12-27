@@ -6,9 +6,12 @@
 
 import { Box, Text } from 'ink';
 import { theme } from '../../semantic-colors.js';
-import { useTerminalSize } from '../../hooks/useTerminalSize.js';
+import { useDialogSize } from '../../contexts/DialogSizeContext.js';
 import type { HookConfigDisplayInfo, HookEventDisplayInfo } from './types.js';
-import { HooksConfigSource } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  formatCommandHook,
+  HooksConfigSource,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { t } from '../../../i18n/index.js';
 import {
   getTranslatedSourceDisplayMap,
@@ -24,7 +27,7 @@ export function HookConfigDetailStep({
   hookEvent,
   hookConfig,
 }: HookConfigDetailStepProps): React.JSX.Element {
-  const { columns: terminalWidth } = useTerminalSize();
+  const { columns: terminalWidth } = useDialogSize();
 
   const sourceDisplay = getTranslatedSourceDisplayMap()[hookConfig.source];
 
@@ -41,7 +44,7 @@ export function HookConfigDetailStep({
 
   const getCommand = (): string => {
     if (hookConfig.config.type === 'command') {
-      return hookConfig.config.command;
+      return formatCommandHook(hookConfig.config);
     }
     return '';
   };
@@ -112,6 +115,36 @@ export function HookConfigDetailStep({
             <Text color={theme.text.secondary}>{t('Extension:')}</Text>
           </Box>
           <Text color={theme.text.primary}>{hookConfig.sourceDisplay}</Text>
+        </Box>
+      )}
+
+      {hookConfig.health && hookConfig.health.status !== 'ok' && (
+        <Box>
+          <Box width={labelWidth}>
+            <Text color={theme.text.secondary}>{t('Health:')}</Text>
+          </Box>
+          <Text
+            color={
+              hookConfig.health.status === 'warning'
+                ? theme.status.warning
+                : theme.status.error
+            }
+          >
+            {`[${hookConfig.health.status}] ${hookConfig.health.message ?? ''}`}
+          </Text>
+        </Box>
+      )}
+
+      {(hookConfig.disabledByList || hookConfig.disabledByConfig) && (
+        <Box>
+          <Box width={labelWidth}>
+            <Text color={theme.text.secondary}>{t('Status:')}</Text>
+          </Box>
+          <Text color={theme.status.warning}>
+            {hookConfig.disabledByList
+              ? t('disabled (hooks.disabled)')
+              : t('disabled (enabled: false)')}
+          </Text>
         </Box>
       )}
 
@@ -188,6 +221,12 @@ export function HookConfigDetailStep({
 
       <Box marginTop={1}>
         <Text color={theme.text.secondary}>
+          {t('Press Space or d to toggle this hook.')}
+        </Text>
+      </Box>
+
+      <Box marginTop={1}>
+        <Text color={theme.text.secondary}>
           {t(
             'To modify or remove this hook, edit settings.json directly or ask Qwen to help.',
           )}
@@ -195,7 +234,9 @@ export function HookConfigDetailStep({
       </Box>
 
       <Box marginTop={1}>
-        <Text color={theme.text.secondary}>{t('Esc to go back')}</Text>
+        <Text color={theme.text.secondary}>
+          {t('Space or d to toggle · Esc to go back')}
+        </Text>
       </Box>
     </Box>
   );

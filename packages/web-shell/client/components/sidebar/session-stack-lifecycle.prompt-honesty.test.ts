@@ -1,0 +1,246 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  buildStackSyncFollowUpPrompt,
+  collectStackDownstream,
+  deriveStackLifecycle,
+  type StackPrInfo,
+  type StackSession,
+} from './session-stack-lifecycle';
+
+const UPSTREAM_SHA = '1234567890abcdef1234567890abcdef12345678';
+const OTHER_SHA = 'fedcba0987654321fedcba0987654321fedcba09';
+
+function pr(number: number, overrides: Partial<StackPrInfo> = {}): StackPrInfo {
+  return {
+    number,
+    url: `https://github.com/acme/widgets/pull/${number}`,
+    state: 'open',
+    ...overrides,
+  };
+}
+
+function session(
+  sessionId: string,
+  overrides: Partial<StackSession> = {},
+): StackSession {
+  return { sessionId, workspaceCwd: '/repo', ...overrides };
+}
+
+function step(prompt: string | undefined): string | undefined {
+  return prompt?.split('\n').find((line) => line.startsWith('3.'));
+}
+
+describe('plain-session creation base', () => {
+  /**
+   * A plain session carries `baseCommit` at the top level (no worktree/branch
+   * meta). Its PR is based on the upstream's head branch, so the PR tier
+   * resolves the edge and the stale verdict must be reachable.
+   */
+  function plainStack() {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: {
+            observedAt: '2026-12-14T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+      ],
+    });
+    const target = session('down', {
+      baseCommit: OTHER_SHA,
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    });
+    return { upstream, target, sessions: [upstream, target] };
+  }
+
+  it('reports a stale base for a plain downstream that only publishes a top-level baseCommit', () => {
+    const { target, sessions } = plainStack();
+    const lifecycle = deriveStackLifecycle(sessions, target);
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    expect(lifecycle?.targetBaseCommit).toBe(OTHER_SHA);
+  });
+
+  it('offers the plain downstream in the actionable sync queue', () => {
+    const { upstream, sessions } = plainStack();
+    expect(
+      collectStackDownstream(sessions, upstream).map(
+        (item) => item.target.sessionId,
+      ),
+    ).toEqual(['down']);
+  });
+
+  it('never lets the top-level value override a worktree creation base', () => {
+    const { upstream, target } = plainStack();
+    const withMeta: StackSession = {
+      ...target,
+      baseCommit: OTHER_SHA,
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: UPSTREAM_SHA,
+      },
+    };
+    const lifecycle = deriveStackLifecycle([upstream, withMeta], withMeta);
+    expect(lifecycle?.targetBaseCommit).toBe(UPSTREAM_SHA);
+    expect(lifecycle?.state).toBe('up-to-date');
+  });
+});
+
+describe('sync prompt ref honesty', () => {
+  it('drops the branch clause when the matched head is unusable in a command position', () => {
+    const upstream = session('up', {
+      // The checkout has moved off the branch this edge depends on.
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/moved' },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/x$y',
+          baseRefName: 'main',
+          activity: {
+            observedAt: '2026-12-14T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/x$y',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/x$y' })],
+    });
+    const sessions = [upstream, target];
+    const lifecycle = deriveStackLifecycle(sessions, target);
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    expect(lifecycle?.upstreamPr?.number).toBe(11);
+
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
+    expect(step(prompt)).toBe(
+      `3. Rebase this branch so it includes upstream commit ${UPSTREAM_SHA}.`,
+    );
+    expect(prompt).not.toContain('feat/moved');
+  });
+
+  it('keeps the branch clause for a matched head that is safe to name', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/moved' },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: {
+            observedAt: '2026-12-14T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
+    expect(step(prompt)).toBe(
+      `3. Rebase this branch onto origin/feat/up so it includes upstream commit ${UPSTREAM_SHA}.`,
+    );
+  });
+
+  it('does not double the origin prefix when a merged binding has no base ref', () => {
+    const upstream = session('up', {
+      worktree: {
+        slug: 'up',
+        path: '/wt/up',
+        branch: 'feat/up',
+        baseBranch: 'origin/main',
+      },
+      prs: [
+        pr(11, {
+          state: 'merged',
+          headRefName: 'feat/up',
+          activity: {
+            observedAt: '2026-12-14T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+      },
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.state).toBe('upstream-merged-retarget');
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
+    expect(step(prompt)).toBe(
+      "3. Rebase this branch onto origin/main, then retarget this PR's base to main.",
+    );
+    expect(prompt).not.toContain('origin/origin/');
+  });
+
+  it('drops the merged base clause when the binding base ref is unusable', () => {
+    const upstream = session('up', {
+      worktree: {
+        slug: 'up',
+        path: '/wt/up',
+        branch: 'feat/up',
+        baseBranch: 'main',
+      },
+      prs: [
+        pr(11, {
+          state: 'merged',
+          headRefName: 'feat/up',
+          baseRefName: 'release/#7-hotfix',
+          activity: {
+            observedAt: '2026-12-14T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+      },
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.state).toBe('upstream-merged-retarget');
+
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
+    expect(step(prompt)).toContain(
+      '3. Read the base branch of upstream PR #11 and rebase this branch onto it',
+    );
+    expect(prompt).not.toContain('origin/main');
+    expect(prompt).not.toContain('base to main');
+  });
+});

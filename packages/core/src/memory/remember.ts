@@ -8,12 +8,17 @@ import path from 'node:path';
 import { deriveConfig, type Config } from '../config/config.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { stripAnsiAndControl } from '../utils/textUtils.js';
 import {
   runForkedAgent,
   type ForkedAgentResult,
 } from '../agents/forkedAgent.js';
 import { terminateReasonMessage } from '../agents/runtime/terminate-reason.js';
-import { getAutoMemoryRoot, getUserAutoMemoryRoot } from './paths.js';
+import {
+  getAutoMemoryRoot,
+  getUserAutoMemoryRoot,
+  type ProjectMemoryOwner,
+} from './paths.js';
 import { buildManagedAutoMemoryPrompt } from './prompt.js';
 import {
   readAutoMemoryIndex,
@@ -32,10 +37,54 @@ import {
 import {
   scanAutoMemoryTopicDocuments,
   scanUserAutoMemoryTopicDocuments,
+  UnreadableProjectMemoryTopicError,
 } from './structured-scan.js';
 import { renderWriterKeywordVocabularySnapshot } from './writer-keyword-vocabulary.js';
 
 const debugLogger = createDebugLogger('AUTO_MEMORY_REMEMBER');
+const MAX_DIAGNOSTIC_FINAL_TEXT_CHARS = 200;
+const MAX_DIAGNOSTIC_TOOL_ERROR_CHARS = 120;
+const MAX_DIAGNOSTIC_FAILED_TOOLS_IN_ERROR = 3;
+const FORMAT_AND_VARIATION_CHARS_RE = /[\p{Cf}]|\p{Variation_Selector}/gu;
+
+function sanitizeRememberDiagnosticText(
+  text: string | undefined,
+  maxChars: number,
+): string | undefined {
+  if (!text) return undefined;
+  const cleaned = stripAnsiAndControl(text.replace(/\s+/g, ' '))
+    .replace(FORMAT_AND_VARIATION_CHARS_RE, '')
+    .trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= maxChars) return cleaned;
+  const before = cleaned.charCodeAt(maxChars - 1);
+  const end = before >= 0xd800 && before <= 0xdbff ? maxChars - 1 : maxChars;
+  return `${cleaned.slice(0, end)}…`;
+}
+
+function formatRememberNoUpdateDiagnostics(
+  result: ForkedAgentResult,
+  filesWritten: readonly string[],
+  failedToolCalls: ReadonlyArray<{ name: string; error?: string }> | undefined,
+  finalTextPreview: string | undefined,
+): string | undefined {
+  const parts: string[] = [];
+  if (result.model) parts.push(`model=${result.model}`);
+  if (typeof result.turns === 'number') parts.push(`turns=${result.turns}`);
+  if (result.finishReason) parts.push(`finishReason=${result.finishReason}`);
+  if (filesWritten.length > 0) parts.push('indexOnlyWrite=true');
+  if (failedToolCalls?.length) {
+    const failedSummary = failedToolCalls
+      .slice(0, MAX_DIAGNOSTIC_FAILED_TOOLS_IN_ERROR)
+      .map((call) => (call.error ? `${call.name}: ${call.error}` : call.name))
+      .join('; ');
+    if (failedSummary) parts.push(`failedTools=[${failedSummary}]`);
+  }
+  if (finalTextPreview) {
+    parts.push(`finalText=${JSON.stringify(finalTextPreview)}`);
+  }
+  return parts.length > 0 ? parts.join(', ') : undefined;
+}
 
 export type WorkspaceRememberContextMode = 'workspace' | 'clean';
 export type WorkspaceRememberScope = 'user' | 'project';
@@ -53,10 +102,13 @@ export function buildManagedRememberPrompt(
   options: {
     wrapUserContent?: boolean;
     scope?: WorkspaceRememberTargetScope;
+    projectMemoryOwner?: ProjectMemoryOwner;
   } = {},
 ): string {
   const trimmed = fact.trim();
-  const projectDir = projectRoot ? getAutoMemoryRoot(projectRoot) : undefined;
+  const projectDir = projectRoot
+    ? getAutoMemoryRoot(projectRoot, options.projectMemoryOwner)
+    : undefined;
   const userDir = getUserAutoMemoryRoot();
   const dirHint =
     projectDir === undefined
@@ -78,7 +130,9 @@ export function buildBareRememberPrompt(fact: string): string {
 
 async function buildCleanMemorySystemPrompt(
   projectRoot: string,
+  contextWindowSize: number,
   scope?: WorkspaceRememberTargetScope,
+  owner?: ProjectMemoryOwner,
 ): Promise<string> {
   if (scope === 'user') {
     await ensureUserAutoMemoryScaffold();
@@ -106,7 +160,7 @@ async function buildCleanMemorySystemPrompt(
     );
   }
 
-  await ensureAutoMemoryScaffold(projectRoot);
+  await ensureAutoMemoryScaffold(projectRoot, undefined, owner);
   let userMemory:
     | { memoryDir: string; indexContent: string | null }
     | undefined;
@@ -122,10 +176,13 @@ async function buildCleanMemorySystemPrompt(
     };
   }
   const [projectIndex, projectDocs, userDocs] = await Promise.all([
-    readAutoMemoryIndex(projectRoot),
+    readAutoMemoryIndex(projectRoot, owner).catch((error) => {
+      debugLogger.warn('Project memory index read failed:', error);
+      return null;
+    }),
     // The vocabulary is advisory prompt context on the project side too:
     // an unreadable project memory root must not fail the run either.
-    scanAutoMemoryTopicDocuments(projectRoot).catch((error) => {
+    scanAutoMemoryTopicDocuments(projectRoot, owner).catch((error) => {
       debugLogger.error('Project memory vocabulary scan failed:', error);
       return [];
     }),
@@ -138,11 +195,12 @@ async function buildCleanMemorySystemPrompt(
   ]);
 
   return buildManagedAutoMemoryPrompt(
-    getAutoMemoryRoot(projectRoot),
+    getAutoMemoryRoot(projectRoot, owner),
     projectIndex,
     userMemory,
     /* teamSection */ undefined,
     {
+      projectContextWindowSize: contextWindowSize,
       keywordVocabularySnapshot: renderWriterKeywordVocabularySnapshot(
         [...userDocs, ...projectDocs],
         { scopes: scope === 'project' ? ['project'] : ['user', 'project'] },
@@ -195,17 +253,23 @@ function uniqueSortedScopes(scopes: Iterable<WorkspaceRememberScope>) {
 function classifyTouchedScopes(
   filesTouched: string[],
   projectRoot: string,
+  owner?: ProjectMemoryOwner,
 ): WorkspaceRememberScope[] {
   const scopes: WorkspaceRememberScope[] = [];
   for (const filePath of filesTouched) {
-    if (!isAllowedMemoryPath(filePath, projectRoot)) {
+    if (!isAllowedMemoryPath(filePath, projectRoot, {}, owner)) {
       throw Object.assign(
         new Error(`Remember agent touched a non-memory path: ${filePath}`),
         { code: 'remember_path_escape' },
       );
     }
     if (
-      isAllowedMemoryPath(filePath, projectRoot, { includeUserMemory: false })
+      isAllowedMemoryPath(
+        filePath,
+        projectRoot,
+        { includeUserMemory: false },
+        owner,
+      )
     ) {
       scopes.push('project');
     } else {
@@ -229,9 +293,12 @@ export async function runManagedRememberByAgent(params: {
     });
   }
 
+  const owner = params.config.getProjectMemoryOwner?.();
   const memoryPrompt = await buildCleanMemorySystemPrompt(
     params.projectRoot,
+    params.config.getModelContextWindowSize(),
     params.scope,
+    owner,
   );
   // The remember agent's system prompt already embeds the full managed
   // auto-memory protocol and MEMORY.md indexes (buildCleanMemorySystemPrompt;
@@ -255,6 +322,7 @@ export async function runManagedRememberByAgent(params: {
       includeProjectMemory: params.scope !== 'user',
       includeUserMemory: params.scope !== 'project',
       restrictReadsToMemoryPaths: true,
+      protectMemoryIndexes: true,
       // `pinned/` records are user-curated and declared read-only by the
       // extraction and dream planners, which both pass this. Remember is an
       // explicit write request whose rules steer the agent to update a
@@ -264,6 +332,7 @@ export async function runManagedRememberByAgent(params: {
       // `completeAfterFirstSuccessfulWrite` would report success over it.
       protectPinnedMemory: true,
     },
+    owner,
   );
   let result: ForkedAgentResult;
   try {
@@ -276,6 +345,7 @@ export async function runManagedRememberByAgent(params: {
         {
           wrapUserContent: true,
           ...(params.scope ? { scope: params.scope } : {}),
+          projectMemoryOwner: owner,
         },
       ),
       systemPrompt: buildRememberSystemPrompt(memoryPrompt),
@@ -301,7 +371,7 @@ export async function runManagedRememberByAgent(params: {
     // the agent could write to before surfacing the error.
     await Promise.all([
       ...(params.scope !== 'user'
-        ? [rebuildManagedAutoMemoryIndex(params.projectRoot)]
+        ? [rebuildManagedAutoMemoryIndex(params.projectRoot, owner)]
         : []),
       ...(params.scope !== 'project' ? [rebuildUserAutoMemoryIndex()] : []),
     ]).catch((rebuildErr: unknown) => {
@@ -329,7 +399,9 @@ export async function runManagedRememberByAgent(params: {
     let firstEscape: unknown;
     for (const filePath of filesWritten) {
       try {
-        scopes.push(...classifyTouchedScopes([filePath], params.projectRoot));
+        scopes.push(
+          ...classifyTouchedScopes([filePath], params.projectRoot, owner),
+        );
       } catch (err) {
         firstEscape ??= err;
       }
@@ -342,7 +414,16 @@ export async function runManagedRememberByAgent(params: {
   const rebuildWrittenScopes = () =>
     Promise.all([
       writtenScopes.includes('project')
-        ? rebuildManagedAutoMemoryIndex(params.projectRoot)
+        ? rebuildManagedAutoMemoryIndex(params.projectRoot, owner).catch(
+            (error: unknown) => {
+              if (!(error instanceof UnreadableProjectMemoryTopicError))
+                throw error;
+              debugLogger.warn(
+                'Project memory saved, but the catalog is incomplete:',
+                error,
+              );
+            },
+          )
         : Promise.resolve(),
       writtenScopes.includes('user')
         ? params.scope === 'user'
@@ -382,9 +463,30 @@ export async function runManagedRememberByAgent(params: {
     );
   }
   if (entryFilesWritten.length === 0) {
+    const finalTextPreview = sanitizeRememberDiagnosticText(
+      result.finalText,
+      MAX_DIAGNOSTIC_FINAL_TEXT_CHARS,
+    );
+    const failedToolCalls = result.failedToolCalls?.map((call) => ({
+      name: call.name,
+      ...(call.error
+        ? {
+            error: sanitizeRememberDiagnosticText(
+              call.error,
+              MAX_DIAGNOSTIC_TOOL_ERROR_CHARS,
+            ),
+          }
+        : {}),
+    }));
     debugLogger.warn('Remember agent completed without writing memory.', {
+      ...(result.model ? { model: result.model } : {}),
+      ...(typeof result.turns === 'number' ? { turns: result.turns } : {}),
+      ...(result.finishReason ? { finishReason: result.finishReason } : {}),
       filesTouched: result.filesTouched,
+      ...(filesWritten.length > 0 ? { filesWritten } : {}),
+      ...(failedToolCalls?.length ? { failedToolCalls } : {}),
       finalTextLength: result.finalText?.length ?? 0,
+      ...(finalTextPreview ? { finalTextPreview } : {}),
     });
     // Best-effort, exactly as on the failed/cancelled paths above: the
     // coded error is what every caller branches on, and a rebuild rejection
@@ -393,13 +495,27 @@ export async function runManagedRememberByAgent(params: {
     await rebuildWrittenScopes().catch((err: unknown) => {
       debugLogger.error('Memory index rebuild failed:', err);
     });
-    throw Object.assign(new Error('Remember agent did not update any memory'), {
-      code: 'remember_no_update',
-    });
+    const diagnosticSummary = formatRememberNoUpdateDiagnostics(
+      result,
+      filesWritten,
+      failedToolCalls,
+      finalTextPreview,
+    );
+    throw Object.assign(
+      new Error(
+        diagnosticSummary
+          ? `Remember agent did not update any memory (${diagnosticSummary})`
+          : 'Remember agent did not update any memory',
+      ),
+      {
+        code: 'remember_no_update',
+      },
+    );
   }
   const touchedScopes = classifyTouchedScopes(
     entryFilesWritten,
     params.projectRoot,
+    owner,
   );
   if (params.scope && touchedScopes.some((scope) => scope !== params.scope)) {
     // Same reason as the no-update guard: `remember_scope_mismatch` is the

@@ -12,6 +12,7 @@ import {
   sideQueryContext,
 } from './managed-side-query.test-fixtures';
 import { useManagedSideQueries } from './use-managed-side-queries';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 
 describe('useManagedSideQueries', () => {
   let root: Root;
@@ -20,8 +21,9 @@ describe('useManagedSideQueries', () => {
   let options: Parameters<typeof useManagedSideQueries>[3];
   let current: ReturnType<typeof useManagedSideQueries>;
   let hidden: boolean;
+  let sessionId: string;
   function Probe() {
-    current = useManagedSideQueries(provider, 'client', 's1', options);
+    current = useManagedSideQueries(provider, 'client', sessionId, options);
     return null;
   }
   const render = () =>
@@ -52,6 +54,7 @@ describe('useManagedSideQueries', () => {
     });
     sessionStorage.clear();
     localStorage.clear();
+    sessionId = 's1';
     hidden = false;
     vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
     root = createRoot(document.createElement('div'));
@@ -233,8 +236,34 @@ describe('useManagedSideQueries', () => {
       },
       expect.objectContaining({ idempotencyKey: expect.any(String) }),
     );
-    expect(current.open).toBe('recap');
+    expect(current.open).toBeUndefined();
+    expect(current.automaticRecap).toBe(recap.text);
     expect(current.queries).toEqual([recap]);
+  });
+
+  it('dismisses without new requests and retains the explicit recap panel', async () => {
+    const result = {
+      ...sideQuery,
+      kind: 'recap',
+      trigger: 'automatic',
+    } as const;
+    vi.mocked(api.create).mockResolvedValue(result);
+    await render();
+    await act(async () => current.setAutomatic(true));
+    await visibility(true);
+    await advance(300_000);
+    await visibility(false);
+    expect(current.automaticRecap).toBe(result.text);
+    const calls = () =>
+      Object.values(api).map((fn) => vi.mocked(fn).mock.calls.length);
+    const before = calls();
+    await act(async () => current.dismissAutomatic());
+    expect(current.automaticRecap).toBeNull();
+    expect(calls()).toEqual(before);
+    await act(async () => current.show('recap'));
+    expect(current.open).toBe('recap');
+    expect(current.queries).toEqual([result]);
+    expect(api.create).toHaveBeenCalledTimes(1);
   });
 
   it('uses server eligibility and discards automatic output after another tab admits a failed or queued input', async () => {
@@ -286,8 +315,66 @@ describe('useManagedSideQueries', () => {
     await visibility(true);
     await advance(300_000);
     await visibility(false);
-    expect(current.open).toBe('recap');
+    expect(current.open).toBeUndefined();
+    expect(current.automaticRecap).toBe(recap.text);
     expect(current.queries).toEqual([recap]);
+  });
+
+  it.each([
+    'actor',
+    'workspace',
+    'session',
+    'permission',
+    'logout',
+    'input',
+    'settings',
+    'version',
+    'mode',
+  ])('drops the hint on %s change', async (change) => {
+    vi.mocked(api.create).mockResolvedValue({
+      ...sideQuery,
+      kind: 'recap',
+      trigger: 'automatic',
+    });
+    await render();
+    await act(async () => current.setAutomatic(true));
+    await visibility(true);
+    await advance(300_000);
+    await visibility(false);
+    expect(current.automaticRecap).toBe(sideQuery.text);
+    if (change === 'actor' || change === 'version') {
+      vi.mocked(api.context).mockResolvedValue({
+        ...sideQueryContext,
+        ...(change === 'actor'
+          ? { actorScopeKey: 'another' }
+          : { contentVersion: 'v4' }),
+      });
+      await advance(10_000);
+    } else if (change === 'logout') {
+      vi.mocked(api.context).mockRejectedValue(
+        new JavaManagedAgentHttpError(401, 'logout', undefined),
+      );
+      await advance(10_000);
+    } else if (change === 'input')
+      await act(async () => current.mainInputAccepted());
+    else if (change === 'settings')
+      await act(async () => current.setAutomatic(false));
+    else {
+      if (change === 'permission')
+        options = { ...options, recap: false, btw: false };
+      if (change === 'workspace')
+        options = { ...options, workspaceId: 'other' };
+      if (change === 'mode') options = { ...options, interactive: false };
+      if (change === 'session') sessionId = 's2';
+      await render();
+    }
+    expect(current.automaticRecap).toBeNull();
+    if (change === 'mode') {
+      options = { ...options, interactive: true };
+      await render();
+      expect(current.automaticRecap).toBeNull();
+    }
+    expect(api.create).toHaveBeenCalledTimes(1);
   });
 
   it('keeps automatic context failures silent', async () => {

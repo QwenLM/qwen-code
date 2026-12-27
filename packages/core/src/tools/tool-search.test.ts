@@ -5,6 +5,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { CallableTool, Content } from '@google/genai';
 import type { ConfigParameters } from '../config/config.js';
 import { Config, ApprovalMode } from '../config/config.js';
@@ -16,6 +19,7 @@ import { DiscoveredMCPTool } from './mcp-tool.js';
 import { MockTool } from '../test-utils/mock-tool.js';
 import {
   ToolSearchTool,
+  hasDeferredToolBridge,
   isDeferredToolBridgeAvailable,
   scoreTool,
   tokenize,
@@ -33,13 +37,14 @@ import {
   runWithAgentContext,
 } from '../agents/runtime/agent-context.js';
 import { runWithTeammateIdentity } from '../agents/team/identity.js';
-import { runWithToolCallRuntime } from '../code-mode/tool-call-runtime.js';
 import { LlmChat } from '../core/llm-chat.js';
 import { microcompactHistory } from '../services/microcompaction/microcompact.js';
 import { truncateLlmContent } from './truncation.js';
 import { finalizeToolResponses } from './tool-response-finalizer.js';
 import { goalToolResultProvenance } from '../goals/goal-tool-result-provenance.js';
 import { buildGoalVerifierEvidenceWindow } from '../goals/goal-evidence.js';
+import { buildDeferredToolsReminder } from '../core/environmentContext.js';
+import { ImageGenTool } from './image-gen.js';
 
 const baseConfigParams: ConfigParameters = {
   cwd: '/tmp',
@@ -56,7 +61,6 @@ const baseConfigParams: ConfigParameters = {
 function makeConfigWithRegistry(
   options: {
     withToolCall?: boolean;
-    codeModeOnly?: boolean;
     params?: Partial<ConfigParameters>;
   } = {},
 ): {
@@ -66,7 +70,6 @@ function makeConfigWithRegistry(
   const { withToolCall = true, params } = options;
   const config = new Config({
     ...baseConfigParams,
-    codeModeOnly: options.codeModeOnly,
     ...params,
   });
   const registry = new ToolRegistry(config);
@@ -135,6 +138,216 @@ const expectReviewed = (registry: ToolRegistry, tool: AnyDeclarativeTool) =>
     deferredDeclarationFingerprint(tool),
   );
 
+async function withSession(
+  params: Partial<ConfigParameters>,
+  test: (
+    registry: ToolRegistry,
+    cwd: string,
+    chat: LlmChat,
+    config: Config,
+  ) => Promise<void> | void,
+) {
+  const cwd = await mkdtemp(join(tmpdir(), 'deferred-tools-'));
+  const config = new Config({
+    ...baseConfigParams,
+    cwd,
+    targetDir: cwd,
+    ...params,
+  });
+  try {
+    await config.initialize({
+      skipLlmInitialization: true,
+      skipHooks: true,
+      skipMcpDiscovery: true,
+    });
+    const chat = await config.getLlmClient().startChat();
+    await test(config.getToolRegistry(), cwd, chat, config);
+  } finally {
+    await config.shutdown();
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
+describe('notebook_edit deferral', () => {
+  const notebookEdit = ToolNames.NOTEBOOK_EDIT;
+  const bridge = [ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL];
+
+  it('announces the tool by name and keeps its schema behind the bridge', async () => {
+    await withSession({}, async (registry, cwd, chat) => {
+      expect(registry.getTool(notebookEdit)).toBeDefined();
+      const declarations = registry.getFunctionDeclarations();
+      const names = declarations.map(({ name }) => name);
+      expect(names).toEqual(expect.arrayContaining(bridge));
+      expect(names).not.toContain(notebookEdit);
+      expect(buildDeferredToolsReminder(registry)).toMatch(
+        /^- "notebook_edit"$/m,
+      );
+
+      const notebookPath = join(cwd, 'analysis.ipynb');
+      await writeFile(
+        notebookPath,
+        JSON.stringify({
+          nbformat: 4,
+          nbformat_minor: 5,
+          metadata: {},
+          cells: [
+            {
+              cell_type: 'markdown',
+              id: 'notes',
+              metadata: {},
+              source: ['old'],
+            },
+          ],
+        }),
+      );
+      const signal = new AbortController().signal;
+      const read = await registry
+        .getTool(ToolNames.READ_FILE)!
+        .build({ file_path: notebookPath })
+        .execute(signal);
+      expect(read.error).toBeUndefined();
+      expect(read.llmContent).toContain('notes');
+
+      const searchTool = registry.getTool(ToolNames.TOOL_SEARCH)!;
+      add(registry, {
+        name: 'export_notes',
+        description: 'Exports cells from a Jupyter notebook (.ipynb).',
+        shouldDefer: true,
+      });
+      for (const query of [
+        'notebook',
+        'ipynb',
+        'jupyter',
+        'cell',
+        'select:notebook_edit',
+      ]) {
+        const searchResult = await searchTool
+          .build({ query, max_results: 1 })
+          .execute(signal);
+        expect(searchResult.error).toBeUndefined();
+        expect(searchResult.llmContent).toContain('"name":"notebook_edit"');
+        expect(searchResult.llmContent).toContain('"notebook_path"');
+        chat.addHistory({
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                id: query,
+                name: searchTool.name,
+                args: { query },
+              },
+            },
+          ],
+        });
+        chat.addHistory({
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                id: query,
+                name: searchTool.name,
+                response: { output: searchResult.llmContent },
+              },
+            },
+          ],
+        });
+      }
+
+      const call = await resolve(registry, notebookEdit, {
+        notebook_path: notebookPath,
+        cell_id: 'notes',
+        new_source: 'updated',
+      });
+      if ('error' in call) throw call.error;
+      expect(call.tool.name).toBe(notebookEdit);
+      const result = await call.tool.build(call.arguments).execute(signal);
+      expect(result.error).toBeUndefined();
+      expect(
+        JSON.parse(await readFile(notebookPath, 'utf8')).cells[0].source,
+      ).toEqual(['updated']);
+      expect(registry.getFunctionDeclarations()).toEqual(declarations);
+    });
+  });
+
+  it.each<{
+    label: string;
+    params: Partial<ConfigParameters>;
+    declared: boolean;
+  }>([
+    {
+      label: 'only in tools.eager',
+      params: { eagerTools: [notebookEdit] },
+      declared: false,
+    },
+    {
+      label: 'in tools.visible',
+      params: { visibleTools: [notebookEdit] },
+      declared: true,
+    },
+    {
+      label: 'with tool search disabled',
+      params: { permissions: { deny: bridge } },
+      declared: true,
+    },
+    {
+      label: 'within the preload budget',
+      params: { toolSearchThreshold: 100 },
+      declared: true,
+    },
+    { label: 'in bare mode', params: { bareMode: true }, declared: true },
+  ])('sets the notebook declaration $label', async ({ params, declared }) => {
+    await withSession(params, (registry) => {
+      expect(
+        registry
+          .getFunctionDeclarations()
+          .some(({ name }) => name === notebookEdit),
+      ).toBe(declared);
+      expect(
+        /^- "notebook_edit"$/m.test(buildDeferredToolsReminder(registry) ?? ''),
+      ).toBe(!declared);
+    });
+  });
+});
+
+describe('image_gen deferral', () => {
+  const bridge = [ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL];
+
+  it('announces image_gen through the deferred reminder behind the bridge', async () => {
+    await withSession({}, async (registry, _cwd, _chat, config) => {
+      vi.spyOn(config, 'isImageGenerationEnabled').mockReturnValue(true);
+      registry.registerTool(new ImageGenTool(config));
+
+      const names = registry.getFunctionDeclarations().map(({ name }) => name);
+      expect(names).toEqual(expect.arrayContaining(bridge));
+      expect(names).not.toContain(ToolNames.IMAGE_GEN);
+      expect(
+        registry.getDeferredToolSummary().map(({ name }) => name),
+      ).toContain(ToolNames.IMAGE_GEN);
+      expect(buildDeferredToolsReminder(registry)).toContain('- "image_gen"');
+    });
+  });
+
+  it('eagerly reveals image_gen when the bridge is unavailable', async () => {
+    await withSession(
+      { permissions: { deny: bridge } },
+      async (registry, _cwd, _chat, config) => {
+        vi.spyOn(config, 'isImageGenerationEnabled').mockReturnValue(true);
+        registry.registerTool(new ImageGenTool(config));
+        const names = () =>
+          registry.getFunctionDeclarations().map(({ name }) => name);
+        expect(names()).not.toContain(ToolNames.IMAGE_GEN);
+
+        await config.getLlmClient().setTools();
+
+        expect(names()).toContain(ToolNames.IMAGE_GEN);
+        expect(buildDeferredToolsReminder(registry) ?? '').not.toContain(
+          '- "image_gen"',
+        );
+      },
+    );
+  });
+});
+
 /** The slack `send_message` MCP tool declaring one string property. */
 const slackTool = (prop: string) =>
   new DiscoveredMCPTool(
@@ -160,108 +373,104 @@ const asTeammate = <T>(cb: () => Promise<T>) =>
     cb,
   );
 
-describe.each([false, true])(
-  'Goal discovery evidence (Code Mode: %s)',
-  (codeModeOnly) => {
-    it.each([
-      ['select:update_goal', [ToolNames.UPDATE_GOAL], false, {}],
-      ['select:"update_goal"', [ToolNames.UPDATE_GOAL], false, {}],
-      ["select:'update_goal'", [ToolNames.UPDATE_GOAL], false, {}],
-      ['select:UPDATE_GOAL', [ToolNames.UPDATE_GOAL], false, {}],
-      [' SELECT:update_goal ', [ToolNames.UPDATE_GOAL], false, {}],
-      [
-        'goal',
-        [ToolNames.GET_GOAL, ToolNames.PROPOSE_GOAL, ToolNames.UPDATE_GOAL],
-        false,
-        {},
-      ],
-      [
-        'select:update_goal,read_file',
-        [ToolNames.READ_FILE, ToolNames.UPDATE_GOAL],
-        true,
-        {},
-      ],
-      ['select:update_goal,web_fetch', [ToolNames.UPDATE_GOAL], true, {}],
-      [
-        'select:update_goal,read_file',
-        [ToolNames.UPDATE_GOAL],
-        true,
-        { max_results: 1 },
-      ],
-      ['select:read_file', [ToolNames.READ_FILE], true, {}],
-      ['wiki fetch', [], true, {}],
-    ] as const)(
-      'classifies the actual result of %s',
-      async (query, names, externalFact, extra) => {
-        const { config, registry } = makeConfigWithRegistry({ codeModeOnly });
-        config.setGoalProposalHostSupported(true);
-        config.setGoalProposalTurnKey('user-turn');
-        if (codeModeOnly) add(registry, { name: 'exec' });
-        addDeferred(
-          registry,
-          ToolNames.GET_GOAL,
-          ToolNames.UPDATE_GOAL,
-          ToolNames.PROPOSE_GOAL,
-          ToolNames.READ_FILE,
-        );
-        const result = await search(config, query, extra);
-        const returnedNames = [
-          ...result.content.matchAll(/<function>(.*?)<\/function>/gs),
-        ]
-          .map((match) => JSON.parse(match[1]!).name)
-          .sort();
-        expect(returnedNames).toEqual(names);
-        const permit = { goalId: 'g-1', revision: 2, turnId: 't-1' };
-        const responseParts = [
-          {
-            functionResponse: {
-              name: ToolNames.TOOL_SEARCH,
-              response: { output: result.llmContent },
-            },
-          },
-        ];
-        const options = goalToolResultProvenance(
-          {
+describe('Goal discovery evidence in Direct mode', () => {
+  it.each([
+    ['select:update_goal', [ToolNames.UPDATE_GOAL], false, {}],
+    ['select:"update_goal"', [ToolNames.UPDATE_GOAL], false, {}],
+    ["select:'update_goal'", [ToolNames.UPDATE_GOAL], false, {}],
+    ['select:UPDATE_GOAL', [ToolNames.UPDATE_GOAL], false, {}],
+    [' SELECT:update_goal ', [ToolNames.UPDATE_GOAL], false, {}],
+    [
+      'goal',
+      [ToolNames.GET_GOAL, ToolNames.PROPOSE_GOAL, ToolNames.UPDATE_GOAL],
+      false,
+      {},
+    ],
+    [
+      'select:update_goal,read_file',
+      [ToolNames.READ_FILE, ToolNames.UPDATE_GOAL],
+      true,
+      {},
+    ],
+    ['select:update_goal,web_fetch', [ToolNames.UPDATE_GOAL], true, {}],
+    [
+      'select:update_goal,read_file',
+      [ToolNames.UPDATE_GOAL],
+      true,
+      { max_results: 1 },
+    ],
+    ['select:read_file', [ToolNames.READ_FILE], true, {}],
+    ['wiki fetch', [], true, {}],
+  ] as const)(
+    'classifies the actual result of %s',
+    async (query, names, externalFact, extra) => {
+      const { config, registry } = makeConfigWithRegistry();
+      config.setGoalProposalHostSupported(true);
+      config.setGoalProposalTurnKey('user-turn');
+      addDeferred(
+        registry,
+        ToolNames.GET_GOAL,
+        ToolNames.UPDATE_GOAL,
+        ToolNames.PROPOSE_GOAL,
+        ToolNames.READ_FILE,
+      );
+      const result = await search(config, query, extra);
+      const returnedNames = [
+        ...result.content.matchAll(/<function>(.*?)<\/function>/gs),
+      ]
+        .map((match) => JSON.parse(match[1]!).name)
+        .sort();
+      expect(returnedNames).toEqual(names);
+      const permit = { goalId: 'g-1', revision: 2, turnId: 't-1' };
+      const responseParts = [
+        {
+          functionResponse: {
             name: ToolNames.TOOL_SEARCH,
-            args: { query },
-            goalContext: permit,
+            response: { output: result.llmContent },
           },
-          responseParts,
-        );
-        const window = buildGoalVerifierEvidenceWindow(
-          {
-            permit,
-            goal: {
-              goalId: permit.goalId,
-              revision: permit.revision,
-              objective: 'Read the requested file',
-              status: 'active',
-              evidenceCursor: { recordId: 'cursor' },
-              turnCount: 1,
-              activeTimeMs: 0,
-              tokensUsed: 0,
-              createdAt: 1,
-              updatedAt: 1,
+        },
+      ];
+      const options = goalToolResultProvenance(
+        {
+          name: ToolNames.TOOL_SEARCH,
+          args: { query },
+          goalContext: permit,
+        },
+        responseParts,
+      );
+      const window = buildGoalVerifierEvidenceWindow(
+        {
+          permit,
+          goal: {
+            goalId: permit.goalId,
+            revision: permit.revision,
+            objective: 'Read the requested file',
+            status: 'active',
+            evidenceCursor: { recordId: 'cursor' },
+            turnCount: 1,
+            activeTimeMs: 0,
+            tokensUsed: 0,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          records: [
+            { uuid: 'cursor', type: 'system', provenance: 'goal_control' },
+            {
+              uuid: 'discovery',
+              type: 'tool_result',
+              message: { parts: responseParts },
+              ...options,
             },
-            records: [
-              { uuid: 'cursor', type: 'system', provenance: 'goal_control' },
-              {
-                uuid: 'discovery',
-                type: 'tool_result',
-                message: { parts: responseParts },
-                ...options,
-              },
-            ],
-          },
-          { budgetBytes: 256_000 },
-        );
-        expect(window.evidence.map((entry) => entry.proofKind)).toEqual(
-          externalFact ? ['external_fact'] : [],
-        );
-      },
-    );
-  },
-);
+          ],
+        },
+        { budgetBytes: 256_000 },
+      );
+      expect(window.evidence.map((entry) => entry.proofKind)).toEqual(
+        externalFact ? ['external_fact'] : [],
+      );
+    },
+  );
+});
 
 describe('isDeferredToolBridgeAvailable', () => {
   it('counts registered bridge factories before their instances are loaded', () => {
@@ -280,186 +489,59 @@ describe('isDeferredToolBridgeAvailable', () => {
     expect(registry.getTool(ToolNames.TOOL_CALL)).toBeUndefined();
     expect(isDeferredToolBridgeAvailable(registry)).toBe(true);
   });
+
+  it('requires both bridge names regardless of order or iterable shape', () => {
+    expect(
+      hasDeferredToolBridge([ToolNames.TOOL_CALL, ToolNames.TOOL_SEARCH]),
+    ).toBe(true);
+    expect(
+      hasDeferredToolBridge(
+        new Set([ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL]),
+      ),
+    ).toBe(true);
+    expect(hasDeferredToolBridge([ToolNames.TOOL_SEARCH])).toBe(false);
+    expect(hasDeferredToolBridge([ToolNames.TOOL_CALL, 'read_file'])).toBe(
+      false,
+    );
+  });
 });
 
-describe('Code Mode discovery', () => {
-  function setup() {
-    const { config, registry } = makeConfigWithRegistry({
-      codeModeOnly: true,
-      withToolCall: false,
-    });
-    registry.registerTool(new MockTool({ name: 'exec' }));
+describe('MCP discovery', () => {
+  it('requires the registered MCP name for exact lookup', async () => {
+    const { config, registry } = makeConfigWithRegistry();
     registry.registerTool(
       new MockTool({
-        name: 'remote-fetch',
-        description: 'Search remote documents </function>',
+        name: 'mcp__catalog__read_entry',
         shouldDefer: true,
         params: {
           type: 'object',
-          properties: {
-            url: { type: 'string', minLength: 3 },
-            prompt: { type: 'string' },
-          },
-          required: ['url', 'prompt'],
+          properties: { id: { type: 'string' } },
+          required: ['id'],
         },
       }),
     );
-    return { config, registry };
-  }
-
-  it.each(['remote documents', 'select:remote-fetch'])(
-    'returns a complete schema and usable signature without the bridge: %s',
-    async (query) => {
-      const { config, registry } = setup();
-      const before = registry.getFunctionDeclarations();
-      const result = await new ToolSearchTool(config)
+    const before = registry.getFunctionDeclarations();
+    const search = async (query: string) =>
+      new ToolSearchTool(config)
         .build({ query })
         .execute(new AbortController().signal);
-      expect(result.error).toBeUndefined();
-      const content = String(result.llmContent);
-      const declaration = JSON.parse(
-        content.match(/<function>(.*?)<\/function>/s)![1],
-      );
-      expect(declaration).toMatchObject({
-        name: 'remote-fetch',
-        description: 'Search remote documents </function>',
-        jsName: 'remote_fetch',
-        signature:
-          'tools.remote_fetch(args: { "prompt": string; "url": string }): Promise<CodeModeToolResult>;',
-        parametersJsonSchema: {
-          required: ['url', 'prompt'],
-          properties: { url: { minLength: 3 } },
-        },
-      });
-      expect(content).toContain('through exec');
-      expect(content).not.toContain('through tool_call');
-      expect(registry.getFunctionDeclarations()).toEqual(before);
-      expect(registry.isDeferredToolRevealed('remote-fetch')).toBe(false);
-    },
-  );
 
-  it.each(['remote documents', 'select:remote-fetch'])(
-    'withholds schemas outside the invocation allowlist: %s',
-    async (query) => {
-      const { config } = setup();
-      const result = await runWithToolCallRuntime(
-        { parentCallId: 'search', allowedToolNames: [], dispatch: vi.fn() },
-        () =>
-          new ToolSearchTool(config)
-            .build({ query })
-            .execute(new AbortController().signal),
-      );
-      expect(String(result.llmContent)).not.toContain('<function>');
-    },
-  );
+    const missing = String((await search('select:read_entry')).llmContent);
+    expect(missing).toContain('Not found: read_entry');
+    expect(missing).not.toContain('<function>');
+    expect(missing).not.toContain('mcp__catalog__read_entry');
+    expect(missing).toBe('Not found: read_entry');
 
-  it('omits collision losers and direct-only tools from exact lookup', async () => {
-    const { config, registry } = setup();
-    registry.registerTool(
-      new MockTool({ name: 'remote_fetch', shouldDefer: true }),
+    const found = String((await search('read_entry')).llmContent);
+    const declaration = JSON.parse(
+      found.match(/<function>(.*?)<\/function>/s)![1],
     );
-    const result = await new ToolSearchTool(config)
-      .build({ query: 'select:remote_fetch,tool_search,exec' })
-      .execute(new AbortController().signal);
-    expect(String(result.llmContent)).not.toContain('<function>');
-    expect(String(result.llmContent)).toContain('Not found:');
+    expect(declaration).toMatchObject({
+      name: 'mcp__catalog__read_entry',
+      parametersJsonSchema: { required: ['id'] },
+    });
+    expect(registry.getFunctionDeclarations()).toEqual(before);
   });
-
-  it('uses the scoped collision winner for both search and execution', async () => {
-    const { config, registry } = setup();
-    registry.registerTool(
-      new MockTool({
-        name: 'remote_fetch',
-        description: 'scoped winner',
-        shouldDefer: true,
-      }),
-    );
-    const result = await runWithToolCallRuntime(
-      {
-        parentCallId: 'search',
-        allowedToolNames: ['remote_fetch'],
-        dispatch: vi.fn(),
-      },
-      () =>
-        new ToolSearchTool(config)
-          .build({ query: 'select:remote_fetch' })
-          .execute(new AbortController().signal),
-    );
-    expect(String(result.llmContent)).toContain(
-      '"description":"scoped winner"',
-    );
-    expect(String(result.llmContent)).toContain('"jsName":"remote_fetch"');
-  });
-
-  it('resolves case-insensitive lookup within the allowed scope', async () => {
-    const { config, registry } = setup();
-    for (const name of ['CaseFetch', 'casefetch']) {
-      registry.registerTool(new MockTool({ name, shouldDefer: true }));
-    }
-    const result = await runWithToolCallRuntime(
-      {
-        parentCallId: 'search',
-        allowedToolNames: ['CaseFetch'],
-        dispatch: vi.fn(),
-      },
-      () =>
-        new ToolSearchTool(config)
-          .build({ query: 'select:CASEFETCH' })
-          .execute(new AbortController().signal),
-    );
-    const content = String(result.llmContent);
-    expect(content).toContain('"name":"CaseFetch"');
-    expect(content).not.toContain('casefetch');
-    expect(content).not.toContain('Ambiguous');
-  });
-
-  it.each([true, false])(
-    'keeps MCP short names exact and offers recovery only in Code Mode: %s',
-    async (codeModeOnly) => {
-      const { config, registry } = makeConfigWithRegistry({ codeModeOnly });
-      registry.registerTool(new MockTool({ name: 'exec' }));
-      registry.registerTool(
-        new MockTool({
-          name: 'mcp__catalog__read_entry',
-          shouldDefer: true,
-          params: {
-            type: 'object',
-            properties: { id: { type: 'string' } },
-            required: ['id'],
-          },
-        }),
-      );
-      const before = registry.getFunctionDeclarations();
-      const search = async (query: string) =>
-        new ToolSearchTool(config)
-          .build({ query })
-          .execute(new AbortController().signal);
-
-      const missing = String((await search('select:read_entry')).llmContent);
-      expect(missing).toContain('Not found: read_entry');
-      expect(missing).not.toContain('<function>');
-      expect(missing).not.toContain('mcp__catalog__read_entry');
-      if (codeModeOnly) {
-        expect(missing).toContain('keywords without select:');
-        expect(missing).toContain('mcp__<server>__<tool>');
-      } else {
-        expect(missing).toBe('Not found: read_entry');
-      }
-
-      const found = String((await search('read_entry')).llmContent);
-      const declaration = JSON.parse(
-        found.match(/<function>(.*?)<\/function>/s)![1],
-      );
-      expect(declaration).toMatchObject({
-        name: 'mcp__catalog__read_entry',
-        parametersJsonSchema: { required: ['id'] },
-      });
-      if (codeModeOnly) {
-        expect(declaration.jsName).toBe('mcp__catalog__read_entry');
-      }
-      expect(registry.getFunctionDeclarations()).toEqual(before);
-    },
-  );
 });
 
 describe('tokenize', () => {

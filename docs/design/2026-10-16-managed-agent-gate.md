@@ -2,9 +2,12 @@
 
 [English](2026-10-16-managed-agent-gate.md) | [简体中文](2026-10-16-managed-agent-gate.zh-CN.md)
 
-Status: proposed and implemented in `.github/workflows/managed-agent-gate.yml`;
-required-check enablement is pending a maintainer decision. Tracking issues:
-#14392, #14381.
+Status: implemented in `.github/workflows/managed-agent-gate.yml`; required-check
+enablement is tracked in #17039. Historical tracking issues: #14392, #14381.
+
+The design below records the original rollout. See
+[Managed Agent checks by changed path](2026-11-25-managed-agent-path-checks.md)
+for the current fast-check scope, separate approval result, and rollout criteria.
 
 ## Problem
 
@@ -12,8 +15,9 @@ Since #14205 the SDK Java suite (`sdk-java.yml`) runs only nightly, on demand,
 and before a Java release. On 2026-10-16 #13918 and #14370 were each green and
 together broke compilation of the `managed-agent-server` test sources on main;
 nothing reported it until the nightly run. Managed Agent is now a protected
-product line: a change to it, or to the harness it drives, must pass the full
-suite before it merges.
+product line: a change to it, or to the harness it drives, must report the
+stable gate before it merges. The first approval starts the full suite for
+deeper verification.
 
 Running the full suite on every push is not affordable. One full run is 11
 checks, about 330 machine minutes and 125 minutes of wall time (run
@@ -22,8 +26,9 @@ machine hours per day.
 
 ## Goals
 
-- Every PR that touches Managed Agent paths passes the full suite on its
-  final head before it can merge.
+- Every PR that touches Managed Agent paths reports the stable gate on its
+  final head before it can merge; its fast-tier result satisfies that check,
+  and its first approval starts the full suite for deeper verification.
 - Feedback on a push stays fast (about 25 minutes).
 - A PR that does not touch those paths pays nothing beyond a few seconds of
   path matching.
@@ -42,27 +47,25 @@ machine hours per day.
   workflow over the same paths; this gate supersedes it. The compile coverage
   rides the fast tier's Linux Java 21 leg, which installs the SDK and then
   test-compiles and runs `managed-agent-server`, and that leg also carries the
-  Managed Agent Server checkstyle step. The Java SDK checkstyle step is pinned
-  to the Java 11 leg, so only the full tier runs it.
+  Managed Agent Server and Java SDK Checkstyle steps.
 
 ## Design
 
 ### Tiers
 
-| Trigger                    | Condition                                                                      | Tier | Lanes                                        |
-| -------------------------- | ------------------------------------------------------------------------------ | ---- | -------------------------------------------- |
-| `pull_request` push        | touches Managed Agent paths                                                    | fast | flyway guard, real-daemon E2E, Linux Java 21 |
-| `pull_request_review`      | first maintainer approval of the current head on an open PR, touches the paths | full | all 11 lanes                                 |
-| `push` to main             | touches the paths                                                              | fast | as above                                     |
-| `merge_group`              | touches the paths                                                              | fast | as above                                     |
-| nightly, dispatch, release | unchanged (`sdk-java.yml` called directly)                                     | full | all 11 lanes                                 |
+| Trigger                    | Condition                                | Tier | Lanes                         |
+| -------------------------- | ---------------------------------------- | ---- | ----------------------------- |
+| PR push, main, merge group | Java or shared scope                     | fast | Flyway guard and Linux JDK 21 |
+| PR push, main, merge group | Daemon-only, background, or no scope     | none | Scope and required status     |
+| `pull_request_review`      | First maintainer approval of a scoped PR | full | Full SDK suite                |
+| Nightly, dispatch, release | Direct or release call of `sdk-java.yml` | full | Full SDK suite                |
 
-`managed-agent-gate.yml` selects the tier and calls `sdk-java.yml` through
-`workflow_call` with a new `tier` input. `tier: fast` narrows the `test` matrix
-to the Linux Java 21 leg and skips `mysql-integration`, `hosted-harness-mysql`,
-`event-transport-broker` and `event-transport-multi-node`. Any other value,
-including none, runs every lane, so the release and nightly paths are
-unchanged.
+The gate calls `sdk-java.yml` with the selected commit and tier. The full
+matrix uses JDK 21 on Linux, macOS, and Windows. The fast tier keeps the
+Linux leg and Flyway guard. Java SDK Checkstyle runs on the Linux leg in both
+tiers, and release-artifact packaging stays in the full tier. The
+EventTransport broker lanes launch RocketMQ with the JDK 21 installed by
+the workflow.
 
 Skipping `mysql-integration` would also skip the Managed Agent Server H2 unit
 suite, which only that lane runs in full. In the fast tier, the Java 21 leg
@@ -76,8 +79,9 @@ workspace install as `mysql-integration`. Together that adds about 16 minutes:
 `.github/scripts/managed-agent-gate-scope.mjs` matches the changed paths:
 `packages/managed-agent-server/`, `packages/sdk-java/`,
 `packages/cli/src/serve/`, `packages/core/src/managed-runtime/`, the Hosted
-integration helpers and config, the scripts `sdk-java.yml` runs, and the gate
-files themselves. Pull request and review events diff the test merge commit
+integration helpers and config, the scripts `sdk-java.yml` runs, the gate
+workflow, and `.github/scripts/managed-agent-gate-tier.sh`. Pull request and
+review events diff the test merge commit
 against its first parent, so the set is the PR's own change. A push diffs
 `before..after` and a merge group diffs its base. Renames count both paths,
 and the diff runs with git's path quoting off so a non-ASCII file name still
@@ -85,39 +89,48 @@ matches. Changes outside the scope still reach the nightly run.
 
 ### Required check
 
-The `gate` job reports the tier result for every run the workflow starts. Its
-name is computed:
+The `gate` job reports under the stable required-check name `Managed Agent gate`
+for every run whose result can gate a merge. Its conclusion and the
+`SDK Java (<tier>)` job distinguish the selected tier:
 
-| Event                 | Scope                           | Name                                 |
-| --------------------- | ------------------------------- | ------------------------------------ |
-| any                   | untouched                       | `Managed Agent gate` (pass)          |
-| `pull_request`        | touched                         | `Managed Agent fast tier`            |
-| `pull_request_review` | touched, full run               | `Managed Agent gate`                 |
-| `pull_request_review` | touched, no full run            | `Managed Agent review (no full run)` |
-| `pull_request_review` | not an approval, or a closed PR | all jobs skip; no gate check         |
-| `push`, `merge_group` | touched                         | `Managed Agent gate`                 |
-| any                   | tier selection failed           | `Managed Agent gate` (fail)          |
+| Event                 | Scope                           | Result                                                     |
+| --------------------- | ------------------------------- | ---------------------------------------------------------- |
+| any                   | untouched                       | pass without Java                                          |
+| `pull_request`        | touched, no earlier full report | fast-tier result                                           |
+| `pull_request`        | touched, earlier full report    | no Java; non-required `Managed Agent review (no full run)` |
+| `pull_request_review` | touched, full run               | full-tier result                                           |
+| `pull_request_review` | touched, no full run            | non-required `Managed Agent review (no full run)`          |
+| `pull_request_review` | not an approval, or a closed PR | all jobs skip; no required-context check                   |
+| `push`, `merge_group` | touched                         | fast-tier result                                           |
+| any                   | tier selection failed           | `Managed Agent gate` fail                                  |
 
 A review that is not an approval, or one submitted after its pull request
 closed, starts no job: GitHub still creates the run, but it can never select a
 tier above `none` — or the check it would report no longer gates anything —
 so both `scope` and `gate` skip and it finishes in seconds without taking a
-runner. The run still lists one skipped check per job, and `gate`'s name is
-reported as its unevaluated expression, so no check named `Managed Agent gate`
-or `Managed Agent review (no full run)` appears. It used to report
-`Managed Agent review (no full run)` — a green check no rule reads.
+runner. Its computed name remains unevaluated, so no skipped check is published
+under the required context.
 
-Branch protection reads the most recently updated check of a name. A touched
-PR therefore shows `Managed Agent gate` as expected until the full run on its
-head reports it, and only a full run, or a failure, can report that name for
-it. Check runs need no write token, so the gate works for fork PRs.
+The ruleset can therefore require one context for every PR. A touched PR's
+fast-tier result satisfies that check before its first approval; approval still
+starts the full suite, which reports its result under the same name. A touched
+review that selects no new full run keeps the non-required
+`Managed Agent review (no full run)` context, so it cannot overwrite the prior
+fast or full result. A pull-request rerun or reopen on a head with an earlier
+full report also selects no suite and keeps that full result on the required
+context. Check runs
+need no write token after GitHub allows the workflow run. A first-time
+contributor's run can remain `action_required` until a maintainer approves it,
+so no gate check exists before that approval.
 
-A superseded fast tier is neutral, not red: when a newer push cancels a pull
-request's in-flight run, the gate reports `Managed Agent fast tier` as a
-warning-level pass. Every other cancellation stays failing — a cancelled full
-run, so the next approval retries the suite instead of deduping against a
-green check, and a push or merge-group cancellation, because nothing there
-cancels in progress, so it is a timeout or an operator stop.
+A superseded fast tier reports red, not green: when a newer push cancels a pull
+request's in-flight run, the gate still publishes `Managed Agent gate` as a
+failure on a head branch protection no longer reads. That keeps a cancellation
+without a newer push from satisfying the required check. Every other
+cancellation stays failing too — a cancelled full run, so the next approval
+retries the suite instead of deduping against a green check, and a push or
+merge-group cancellation, because nothing there cancels in progress, so it is
+a timeout or an operator stop.
 
 ### First approval of the current head
 
@@ -133,12 +146,20 @@ involved.
 The `scope` job runs the full tier for such an approval unless an earlier
 `pull_request_review` run already reported a passing or running
 `Managed Agent gate` for the same head. A run's own reruns
-do not count, and a pass from the PR push run (an untouched classification)
-does not count. The covering run must also belong to the same pull request and
+do not count, and a fast-tier or untouched pass from the PR push run does not
+count. The covering run must also belong to the same pull request and
 show the `SDK Java (full)` callee in its jobs: a review run of another PR on
 the same head, or a run that reported the name without running the suite, ran
-no Java lane and does not count. After a failed full run, the next approval or
+no Java lane and does not count. GitHub leaves `pull_requests` empty for fork
+review runs, so the approval dedup confirms that the current PR still points at
+this head SHA and then matches the candidate run's head branch to the PR's
+head ref. After a failed full run, the next approval or
 **Re-run failed jobs** retries it.
+
+The reopened or manually rerun `pull_request` case is deliberately SHA-scoped
+rather than PR-scoped: branch protection reads the required context by commit,
+so any full-suite report already published for that head must remain the
+result that a new fast run cannot overwrite.
 
 ### Concurrency
 
@@ -206,8 +227,9 @@ dropped one costs the regression (#15470).
 
 ## Cost
 
-- A touched push: about 55 machine minutes — Java 21 leg 25 plus the ~16 the
-  full module suite adds above, daemon E2E 13, flyway under 1.
+- The original 55-machine-minute fast-tier measurement included about
+  13 minutes for the retired Java 11 daemon E2E job. Measure the current
+  JDK 21 tier from job start to completion separately from queue time.
 - A touched head that gets a maintainer approval: one full run, about 330
   machine minutes. That figure was measured while `setup-java` still ran its
   post-job Maven cache save on the ECS pool, at 14 to 37 minutes per job;
@@ -219,9 +241,8 @@ dropped one costs the regression (#15470).
   again at `fetch-depth: 2`, so an event costs a cold clone plus seconds of
   work; fork runs stay on hosted runners.
 
-Further levers, not in this change: build the CLI once and share it as an
-artifact, split `hosted-harness-mysql` (97 minutes wall time) into parallel
-jobs, and move Java 17 to nightly only.
+Building the CLI once and sharing it as an artifact could further reduce
+full-tier machine time.
 
 ## Risks
 
@@ -277,9 +298,11 @@ jobs, and move Java 17 to nightly only.
   answers `409 managed_runtime_identity_conflict` where the original report had
   the Store answering `400 invalid_request`, freezing the turn the same way.
 
-- **Approval timing.** The full suite starts at the first approval, so merge
-  waits up to about two hours after it. Reviewers can approve earlier; a push
-  after approval dismisses it and restarts the cycle.
+- **Approval timing.** The full suite starts at the first approval but does not
+  delay merge: its gate job publishes only after its dependencies finish, so the
+  fast-tier result remains the required context while it runs. A reviewer who
+  needs full-suite proof must wait manually. A push after approval dismisses it
+  and restarts the cycle.
 - **Classification drift.** The push run and the approval run classify their
   own merge commits; if the base moves between them, the scope can differ.
   Both diff against their own first parent, which keeps the PR's change set
@@ -324,29 +347,31 @@ query. Main's required checks live in ruleset `main`, not in legacy branch
 protection, and adding the name there must not disturb its two-approval and
 dismiss-on-push rules.
 
-Only step 3's single name is needed. The computed name is deliberate, not a
-defect to fix first: a touched PR shows `Managed Agent gate` as expected until
-its first approval's full run reports it, and the ruleset already requires two
-approvals, so waiting for that approval is the enforcement rather than a
-deadlock. Adding `Managed Agent fast tier` as well would instead block every PR
-that does not touch these paths, which never reports that name.
+Only step 3's single name is needed. Fast, full, untouched, push and merge-group
+runs all report `Managed Agent gate`, so the ruleset can require it without
+blocking on a tier-specific context. A fast-tier pass can satisfy the required
+check; the first approval still starts the full suite for deeper verification.
+`Managed Agent review (no full run)` remains deliberately non-required so a
+review that runs no suite cannot overwrite a real gate result. Do not add that
+context or the retired `Managed Agent fast tier` context to the ruleset.
 
 ## Validation
 
 - `scripts/tests/managed-agent-gate-workflow.test.js` evaluates the path
-  matcher, the check-name and concurrency expressions, the fast matrix, and
-  runs the tier-selection and report scripts against a stub `gh`.
+  matcher, the stable check name and concurrency expressions, the fast matrix,
+  and runs the tier-selection and report scripts against a stub `gh`.
 - The existing SDK Java, Hosted, failure-issue, finalize and runner-routing
   meta-tests pin the changed contracts, including that an approval of a fork
   PR stays on hosted runners.
-- After merge: a touched PR shows `Managed Agent fast tier` on push and
-  `Managed Agent gate` after its first approval; an untouched PR shows a
-  passing `Managed Agent gate` within a minute.
+- After merge: a touched PR shows its fast-tier result as `Managed Agent gate`
+  on push and its full-tier result under the same name after its first
+  approval; an untouched PR shows a passing `Managed Agent gate` within a
+  minute.
 
 ## Acceptance criteria
 
-- A touched PR cannot report a passing `Managed Agent gate` without a full run
-  on its current head.
+- A touched PR reports its fast-tier result as `Managed Agent gate` on push and
+  its full-tier result under the same name after its first approval.
 - An untouched PR reports a passing `Managed Agent gate` without running Java.
 - A second approval of the same head does not start a second full run after a
   pass.

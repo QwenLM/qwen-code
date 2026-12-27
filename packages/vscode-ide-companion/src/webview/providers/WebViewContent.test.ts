@@ -114,6 +114,18 @@ describe('WebViewContent', () => {
     expect(html).toContain("default-src 'none';");
   });
 
+  it('allows blob-backed artifact images and PDF previews', () => {
+    const html = WebViewContent.generate(
+      createMockWebview() as never,
+      fakeExtensionUri,
+    );
+
+    // ArtifactPanel previews render through URL.createObjectURL (#9727), so
+    // both the image element and the PDF iframe need blob: in the policy.
+    expect(html).toContain('img-src https://csp.source data: blob:;');
+    expect(html).toContain('frame-src blob:;');
+  });
+
   it('allows the WebShell transcript to use its inlined fonts', () => {
     const webview = createMockWebview();
     const html = WebViewContent.generate(webview as never, fakeExtensionUri);

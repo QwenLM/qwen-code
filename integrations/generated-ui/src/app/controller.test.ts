@@ -4,9 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createShowResult } from '../contracts.js';
-import { ViewController, type ViewState } from './controller.js';
-import type { UiWorkerResponse } from './runtime-contract.js';
+import { createShowResult, parseToolResult } from '../contracts.js';
+import {
+  ViewController,
+  type ViewState,
+  type ViewStateHost,
+} from './controller.js';
+import type { UiEffect, UiWorkerResponse } from './runtime-contract.js';
 import type { ApplyOutcome } from './surface.js';
 
 const document = {
@@ -25,7 +29,10 @@ const event = {
 const inputs = { rate: { value: '7', checked: false } };
 const controllers: ViewController[] = [];
 
-function harness() {
+function harness(
+  stateHost?: ViewStateHost,
+  onEffect?: ConstructorParameters<typeof ViewController>[5],
+) {
   const worker = {
     postMessage: vi.fn(),
     terminate: vi.fn(),
@@ -50,6 +57,8 @@ function harness() {
     createWorker,
     vi.fn(),
     onStatus,
+    stateHost,
+    onEffect,
   );
   controllers.push(controller);
   const reply = (data: UiWorkerResponse) => {
@@ -275,7 +284,7 @@ describe('one generated view activation', () => {
   });
 });
 
-describe('current applied parameter snapshots', () => {
+describe('current parameter snapshots', () => {
   it('returns not-ready before initialization without reading an unavailable surface', async () => {
     const h = harness();
     expect(h.controller.event(event)).toBe('ignored-not-ready');
@@ -308,8 +317,6 @@ describe('current applied parameter snapshots', () => {
     if (!result.ok) throw new Error('Expected a current snapshot.');
     expect(result.snapshot).toMatchObject({
       schemaVersion: 1,
-      appliedSequence: 1,
-      baseInputRevision: 0,
       inputRevision: 0,
       inputs,
     });
@@ -320,15 +327,15 @@ describe('current applied parameter snapshots', () => {
       Reflect.set(result.snapshot.inputs['rate'], 'value', 'altered'),
     ).toBe(false);
     h.surface.inputs.mockReturnValue({ rate: { value: '8', checked: false } });
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
+    expect(h.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: { inputRevision: 1, inputs: { rate: { value: '8' } } },
     });
-    expect(h.state().phase).toBe('dirty');
+    expect(h.state()).toMatchObject({ phase: 'ready', edited: true });
     expect(result.snapshot.inputs['rate'].value).toBe('7');
   });
 
-  it('keeps button-only edits dirty until a current handler completes', async () => {
+  it('captures an edit that no handler reacts to', async () => {
     const h = harness();
     await h.controller.receive(createShowResult(document));
     h.complete();
@@ -339,21 +346,34 @@ describe('current applied parameter snapshots', () => {
       reason: 'busy',
     });
     h.complete(2, 'unhandled');
-    expect(h.state().phase).toBe('dirty');
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
+    expect(h.state()).toMatchObject({ phase: 'ready', edited: true });
+    expect(h.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: { inputRevision: 1, inputs: { rate: { value: '8' } } },
+    });
+  });
+
+  it('does not count values set during initialization or clicks as edits', async () => {
+    const h = harness();
+    await h.controller.receive(createShowResult(document));
+    const restored = { rate: { value: '9', checked: false } };
+    h.surface.apply.mockImplementationOnce(() => {
+      h.surface.inputs.mockReturnValue(restored);
+      return { kind: 'applied', inputs: restored };
+    });
+    h.complete();
+    expect(h.state()).toMatchObject({ phase: 'ready', edited: false });
+    h.controller.event({ ...event, type: 'click' });
+    h.complete();
+    expect(h.state().edited).toBe(false);
+    const stepped = { rate: { value: '10', checked: false } };
+    h.surface.apply.mockImplementationOnce(() => {
+      h.surface.inputs.mockReturnValue(stepped);
+      return { kind: 'applied', inputs: stepped };
     });
     h.controller.event({ ...event, type: 'click' });
     h.complete();
-    expect(h.controller.captureSnapshot()).toMatchObject({
-      ok: true,
-      snapshot: {
-        appliedSequence: 3,
-        inputRevision: 1,
-        inputs: { rate: { value: '8' } },
-      },
-    });
+    expect(h.state().edited).toBe(true);
   });
 
   it('retains a valid candidate across same-value unhandled change notifications', async () => {
@@ -368,7 +388,7 @@ describe('current applied parameter snapshots', () => {
   });
 
   it.each(['applied', 'superseded'] as const)(
-    'does not promote a stale %s round or clear its notice on an unhandled reply',
+    'keeps the notice of a stale %s round on an unhandled reply',
     async (kind) => {
       const h = harness();
       await h.controller.receive(createShowResult(document));
@@ -386,10 +406,10 @@ describe('current applied parameter snapshots', () => {
       const lastUpdate = kind === 'applied' ? 'outdated' : 'superseded';
       expect(h.state()).toMatchObject({ lastUpdate, viewAvailable: true });
       h.complete(3, 'unhandled');
-      expect(h.state()).toMatchObject({ phase: 'dirty', lastUpdate });
-      expect(h.controller.captureSnapshot()).toEqual({
-        ok: false,
-        reason: 'dirty',
+      expect(h.state()).toMatchObject({ phase: 'ready', lastUpdate });
+      expect(h.controller.captureSnapshot()).toMatchObject({
+        ok: true,
+        snapshot: { inputs: newer },
       });
       h.controller.event({ ...event, type: 'click' });
       h.complete();
@@ -400,7 +420,7 @@ describe('current applied parameter snapshots', () => {
     },
   );
 
-  it('distinguishes ABA edits from a same-value trailing notification', async () => {
+  it('counts an edit that returns to the original value', async () => {
     const h = harness();
     await h.controller.receive(createShowResult(document));
     h.complete();
@@ -411,15 +431,9 @@ describe('current applied parameter snapshots', () => {
     expect(h.controller.event(event)).toBe('coalesced');
     h.complete(2);
     h.complete(3, 'unhandled');
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
-    });
-    h.controller.event({ ...event, type: 'click' });
-    h.complete();
     expect(h.controller.captureSnapshot()).toMatchObject({
       ok: true,
-      snapshot: { baseInputRevision: 2, inputRevision: 2, inputs },
+      snapshot: { inputRevision: 2, inputs },
     });
   });
 
@@ -436,7 +450,7 @@ describe('current applied parameter snapshots', () => {
     h.complete();
     expect(h.controller.captureSnapshot()).toMatchObject({
       ok: true,
-      snapshot: { baseInputRevision: 0, inputRevision: 1, inputs: normalized },
+      snapshot: { inputRevision: 1, inputs: normalized },
     });
     expect(h.worker.postMessage.mock.lastCall![0].inputs).toEqual(inputs);
   });
@@ -470,9 +484,9 @@ describe('current applied parameter snapshots', () => {
       snapshot: { inputRevision: 1 },
     });
     h.surface.inputs.mockReturnValue(inputs);
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
+    expect(h.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: { inputRevision: 2, inputs },
     });
   });
 
@@ -495,20 +509,15 @@ describe('current applied parameter snapshots', () => {
     for (let sequence = 3; sequence <= 18; sequence++)
       h.complete(sequence, 'unhandled');
     expect(h.worker.postMessage).toHaveBeenCalledTimes(18);
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
-    });
-    h.controller.event({ ...event, type: 'click' });
-    h.complete();
     expect(h.controller.captureSnapshot()).toMatchObject({
       ok: true,
+      snapshot: { inputs: { rate: { value: '9' } } },
       rejectedEvents: 1,
     });
     expect(h.state()).toMatchObject({ phase: 'ready', rejectedEvents: 1 });
   });
 
-  it('makes a validated but superseded initialization visible without a current candidate', async () => {
+  it('makes a validated but superseded initialization visible', async () => {
     const h = harness();
     await h.controller.receive(createShowResult(document));
     const newer = { rate: { value: '8', checked: false } };
@@ -516,13 +525,13 @@ describe('current applied parameter snapshots', () => {
     h.surface.apply.mockReturnValueOnce({ kind: 'superseded', inputs: newer });
     h.complete();
     expect(h.state()).toMatchObject({
-      phase: 'dirty',
+      phase: 'ready',
       viewAvailable: true,
       lastUpdate: 'superseded',
     });
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
+    expect(h.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: { inputs: newer },
     });
   });
 
@@ -576,5 +585,226 @@ describe('current applied parameter snapshots', () => {
       reason: 'error',
     });
     expect(unreadable.worker.terminate).toHaveBeenCalledOnce();
+  });
+
+  describe('view state', () => {
+    it('starts from the loaded state and hands every set state to the host', async () => {
+      const save = vi.fn();
+      const load = vi.fn().mockResolvedValue('{"items":[1]}');
+      const h = harness({ load, save });
+      const result = createShowResult(document);
+      await h.controller.receive(result);
+      expect(load).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cardId: parseToolResult(result).cardId,
+        }),
+      );
+      expect(h.worker.postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'init', state: '{"items":[1]}' }),
+      );
+      h.reply({
+        sequence: 1,
+        patches: [],
+        execution: 'initialized',
+        state: '1',
+      });
+      expect(save).toHaveBeenLastCalledWith('1');
+      h.controller.event(event);
+      h.complete(2);
+      expect(save).toHaveBeenCalledTimes(1);
+      h.controller.event({ ...event, value: '8' });
+      // The user changed an input while the round ran: its patches are
+      // dropped, but the Worker already holds the state it set.
+      h.surface.apply.mockReturnValueOnce({ kind: 'superseded', inputs });
+      h.reply({ sequence: 3, patches: [], execution: 'handled', state: '2' });
+      expect(save).toHaveBeenLastCalledWith('2');
+      expect(h.state().lastUpdate).toBe('superseded');
+    });
+
+    it('keeps the saved state when the view rejects a round', async () => {
+      const save = vi.fn();
+      const h = harness({ load: async () => '1', save });
+      await h.controller.receive(createShowResult(document));
+      h.complete(1);
+      h.controller.event(event);
+      h.surface.apply.mockImplementationOnce(() => {
+        throw new Error('A view update referenced a missing element.');
+      });
+      h.reply({ sequence: 2, patches: [], execution: 'handled', state: '2' });
+
+      expect(h.state().phase).toBe('error');
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it('starts without state when loading fails', async () => {
+      const h = harness({
+        load: vi.fn().mockRejectedValue(new Error('unavailable')),
+        save: vi.fn(),
+      });
+      await h.controller.receive(createShowResult(document));
+      expect(h.worker.postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'init', state: null }),
+      );
+      expect(h.state().phase).toBe('starting');
+    });
+
+    it('does not count a slow load against the startup time limit', async () => {
+      vi.useFakeTimers();
+      let resolve!: (state: string | null) => void;
+      const h = harness({
+        load: () => new Promise((settle) => (resolve = settle)),
+        save: vi.fn(),
+      });
+      const receiving = h.controller.receive(createShowResult(document));
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(h.state().phase).toBe('starting');
+      resolve('null');
+      await receiving;
+      expect(h.worker.postMessage).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(h.state()).toMatchObject({
+        phase: 'error',
+        error: expect.stringMatching(/time limit/),
+      });
+    });
+
+    it('rejects a round that reports a state that is not JSON text', async () => {
+      const save = vi.fn();
+      const h = harness({ load: async () => null, save });
+      await h.controller.receive(createShowResult(document));
+      h.reply({
+        sequence: 1,
+        patches: [],
+        execution: 'initialized',
+        state: 1 as unknown as string,
+      });
+      expect(save).not.toHaveBeenCalled();
+      expect(h.state().phase).toBe('error');
+    });
+  });
+
+  describe('copy and download', () => {
+    const copy: UiEffect = { kind: 'copy', text: 'Total: 14' };
+    const click = { ...event, type: 'click' as const };
+
+    it('performs a click effect applied to the current inputs, even without patches', async () => {
+      const onEffect = vi.fn();
+      const h = harness(undefined, onEffect);
+      await h.controller.receive(createShowResult(document));
+      h.complete();
+      h.controller.event(click);
+      h.reply({ sequence: 2, patches: [], execution: 'handled', effect: copy });
+      expect(onEffect).toHaveBeenCalledOnce();
+      expect(onEffect.mock.lastCall![0]).toEqual(copy);
+      expect(h.state().effectDropped).toBeUndefined();
+    });
+
+    it('hands over the values of the click’s round while another click waits', async () => {
+      const onEffect = vi.fn();
+      const h = harness(undefined, onEffect);
+      await h.controller.receive(createShowResult(document));
+      h.complete();
+      h.controller.event(click);
+      h.controller.event(click);
+      h.reply({ sequence: 2, patches: [], execution: 'handled', effect: copy });
+      expect(h.state().phase).toBe('running');
+      h.complete(3);
+      expect(h.state().phase).toBe('ready');
+      expect(onEffect).toHaveBeenCalledExactlyOnceWith(
+        copy,
+        h.controller.captureSnapshot(),
+      );
+    });
+
+    it('forwards a send only for a trusted button activation', async () => {
+      const onEffect = vi.fn();
+      const h = harness(undefined, onEffect);
+      const send: UiEffect = { kind: 'send', text: 'My current rate is 3.' };
+      await h.controller.receive(createShowResult(document));
+      h.complete();
+
+      h.controller.event(click);
+      h.reply({ sequence: 2, patches: [], execution: 'handled', effect: send });
+      expect(onEffect).not.toHaveBeenCalled();
+      expect(h.state().phase).toBe('ready');
+
+      h.controller.event({ ...click, id: 'send', sendAllowed: true });
+      h.reply({ sequence: 3, patches: [], execution: 'handled', effect: send });
+      expect(onEffect).toHaveBeenCalledOnce();
+      expect(onEffect.mock.lastCall![0]).toEqual(send);
+    });
+
+    it.each(['applied', 'superseded'] as const)(
+      'drops the effect of a click whose %s round used earlier values',
+      async (kind) => {
+        const onEffect = vi.fn();
+        const h = harness(undefined, onEffect);
+        await h.controller.receive(createShowResult(document));
+        h.complete();
+        h.controller.event(click);
+        const newer = { rate: { value: '8', checked: false } };
+        h.surface.inputs.mockReturnValue(newer);
+        h.surface.apply.mockReturnValueOnce({ kind, inputs: newer });
+        h.reply({
+          sequence: 2,
+          patches: [],
+          execution: 'handled',
+          effect: copy,
+        });
+        expect(onEffect).not.toHaveBeenCalled();
+        expect(h.state().effectDropped).toBe(true);
+        h.controller.event(click);
+        h.reply({
+          sequence: 3,
+          patches: [],
+          execution: 'handled',
+          effect: copy,
+        });
+        expect(onEffect).toHaveBeenCalledOnce();
+        expect(onEffect.mock.lastCall![0]).toEqual(copy);
+        expect(h.state().effectDropped).toBeUndefined();
+      },
+    );
+
+    it('ignores an effect the Worker reports for a round that was not a click', async () => {
+      const onEffect = vi.fn();
+      const h = harness(undefined, onEffect);
+      await h.controller.receive(createShowResult(document));
+      h.reply({
+        sequence: 1,
+        patches: [],
+        execution: 'initialized',
+        effect: copy,
+      });
+      h.controller.event(event);
+      h.reply({ sequence: 2, patches: [], execution: 'handled', effect: copy });
+      expect(onEffect).not.toHaveBeenCalled();
+      expect(h.state()).toMatchObject({ phase: 'ready' });
+    });
+
+    it.each([
+      { kind: 'copy', text: '' },
+      { kind: 'copy', text: 'x'.repeat(16 * 1024 + 1) },
+      { kind: 'send', text: ' \n' },
+      { kind: 'send', text: 'x'.repeat(16 * 1024 + 1) },
+      { kind: 'send', text: 'a', to: 'b' },
+      { kind: 'download', filename: 'a', mimeType: 'text/html', text: 'a' },
+      { kind: 'download', filename: '', mimeType: 'text/csv', text: 'a' },
+      { kind: 'open', text: 'a' },
+    ])('rejects a malformed effect %j', async (effect) => {
+      const onEffect = vi.fn();
+      const h = harness(undefined, onEffect);
+      await h.controller.receive(createShowResult(document));
+      h.complete();
+      h.controller.event(click);
+      h.reply({
+        sequence: 2,
+        patches: [],
+        execution: 'handled',
+        effect: effect as UiEffect,
+      });
+      expect(onEffect).not.toHaveBeenCalled();
+      expect(h.state().phase).toBe('error');
+    });
   });
 });

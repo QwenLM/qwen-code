@@ -51,6 +51,19 @@ const TOKEN_KEYS = [
   'cached',
   'thoughts',
 ] as const;
+const TIMING_KEYS_V1 = [
+  'ttftCount',
+  'totalTtftMs',
+  'generationCount',
+  'totalGenerationMs',
+  'throughputOutputTokens',
+] as const;
+const TIMING_KEYS_V2 = [
+  ...TIMING_KEYS_V1,
+  'totalTimedGenerationMs',
+  'totalOutputSpeedTokens',
+  'totalOutputSpeedDurationMs',
+] as const;
 export const MANAGED_CONTEXT_CATEGORIES = [
   'systemPrompt',
   'builtinTools',
@@ -76,6 +89,9 @@ export interface ManagedModelMetricBucket {
     generationCount: number;
     totalGenerationMs: number;
     throughputOutputTokens: number;
+    totalTimedGenerationMs?: number;
+    totalOutputSpeedTokens?: number;
+    totalOutputSpeedDurationMs?: number;
   };
   failures: Record<ModelObservationFailure, number>;
   backoffRetries: number;
@@ -97,7 +113,7 @@ export interface ManagedModelStatisticsSample {
 }
 
 export interface ManagedModelStatistics {
-  version: 1;
+  version: 1 | 2;
   snapshotRevision: number;
   observedAt: number;
   rawOutputTokensTotal: number;
@@ -206,7 +222,7 @@ function text(
 ): asserts value is string {
   if (
     typeof value !== 'string' ||
-    value.length === 0 ||
+    value.trim().length === 0 ||
     Buffer.byteLength(value) > limit ||
     Array.from(value).some(isControlCharacter)
   )
@@ -234,7 +250,7 @@ function byteLimit(value: unknown, limit: number, label: string): void {
   if (Buffer.byteLength(JSON.stringify(value)) > limit) fail(label + ' bytes');
 }
 
-function validateBucket(value: unknown): void {
+function validateBucket(value: unknown, version: 1 | 2): void {
   const b = closed(
     value,
     [
@@ -268,22 +284,14 @@ function validateBucket(value: unknown): void {
   count(b['latencyMs'], 'latencyMs');
   counts(
     b['timing'],
-    [
-      'ttftCount',
-      'totalTtftMs',
-      'generationCount',
-      'totalGenerationMs',
-      'throughputOutputTokens',
-    ],
+    version === 2 ? TIMING_KEYS_V2 : TIMING_KEYS_V1,
     'timing',
   );
   counts(b['failures'], FAILURES, 'failures');
   count(b['backoffRetries'], 'backoffRetries');
 }
 
-export function parseManagedModelStatistics(
-  value: unknown,
-): ManagedModelStatistics {
+function validateStatistics(value: unknown): void {
   const s = closed(
     value,
     [
@@ -302,7 +310,8 @@ export function parseManagedModelStatistics(
     ],
     'statistics',
   );
-  if (s['version'] !== 1) fail('version');
+  if (s['version'] !== 1 && s['version'] !== 2) fail('version');
+  const version = s['version'] as 1 | 2;
   count(s['snapshotRevision'], 'snapshotRevision');
   if (s['snapshotRevision'] < 1) fail('snapshotRevision');
   count(s['observedAt'], 'observedAt');
@@ -320,10 +329,10 @@ export function parseManagedModelStatistics(
     JSON.stringify(MODEL_STATISTICS_GAPS.filter((gap) => gaps.includes(gap)))
   )
     fail('gap order');
-  validateBucket(s['totals']);
-  validateBucket(s['overflow']);
+  validateBucket(s['totals'], version);
+  validateBucket(s['overflow'], version);
   const sources = closed(s['sources'], SOURCES, 'sources');
-  SOURCES.forEach((source) => validateBucket(sources[source]));
+  SOURCES.forEach((source) => validateBucket(sources[source], version));
   const models = s['models'];
   if (
     !Array.isArray(models) ||
@@ -342,7 +351,7 @@ export function parseManagedModelStatistics(
     keys.add(m['key'] as string);
     if (m['name'] !== null) text(m['name'], 'model name');
     flag(m['nameTruncated'], 'nameTruncated');
-    validateBucket(m['metrics']);
+    validateBucket(m['metrics'], version);
   }
   const recent = s['recent'];
   if (
@@ -402,12 +411,9 @@ export function parseManagedModelStatistics(
     MANAGED_MODEL_STATISTICS_LIMITS.statisticsBytes,
     'statistics',
   );
-  return structuredClone(value) as ManagedModelStatistics;
 }
 
-export function parseManagedCommittedContext(
-  value: unknown,
-): ManagedCommittedContext {
+function validateContext(value: unknown): void {
   const c = closed(
     value,
     [
@@ -470,13 +476,13 @@ export function parseManagedCommittedContext(
   flag(c['attributionComplete'], 'attributionComplete');
   flag(c['detailsTruncated'], 'detailsTruncated');
   byteLimit(value, MANAGED_MODEL_STATISTICS_LIMITS.contextBytes, 'context');
-  return structuredClone(value) as ManagedCommittedContext;
 }
 
-export function parseManagedStatisticsEnvelope(
+/** Checks an envelope without copying it; parseManagedStatisticsEnvelope copies. */
+export function validateManagedStatisticsEnvelope(
   kind: string,
   value: unknown,
-): ManagedStatisticsEnvelope {
+): void {
   const main = kind === MANAGED_MODEL_STATISTICS_KINDS.main;
   const hook = kind === MANAGED_MODEL_STATISTICS_KINDS.hook;
   if (!main && !hook && kind !== MANAGED_MODEL_STATISTICS_KINDS.snapshot)
@@ -522,14 +528,22 @@ export function parseManagedStatisticsEnvelope(
     if (b['budget'] !== null) count(b['budget'], 'budget');
     rawTokens(b['outputTokensAtTurnStart'], 'outputTokensAtTurnStart');
   }
-  parseManagedModelStatistics(e['statistics']);
+  validateStatistics(e['statistics']);
   if (e['context'] !== null) {
     if (!main) fail('only main carries context');
-    const context = parseManagedCommittedContext(e['context']);
+    validateContext(e['context']);
+    const context = e['context'] as ManagedCommittedContext;
     if (context.turnId !== e['turnId'] || context.model !== e['model'])
       fail('context binding');
   }
   byteLimit(value, MANAGED_MODEL_STATISTICS_LIMITS.envelopeBytes, 'envelope');
+}
+
+export function parseManagedStatisticsEnvelope(
+  kind: string,
+  value: unknown,
+): ManagedStatisticsEnvelope {
+  validateManagedStatisticsEnvelope(kind, value);
   return structuredClone(value) as ManagedStatisticsEnvelope;
 }
 
@@ -551,6 +565,9 @@ export const createManagedModelMetricBucket = (): ManagedModelMetricBucket => ({
     generationCount: 0,
     totalGenerationMs: 0,
     throughputOutputTokens: 0,
+    totalTimedGenerationMs: 0,
+    totalOutputSpeedTokens: 0,
+    totalOutputSpeedDurationMs: 0,
   },
   failures: { http: 0, transport: 0, timeout: 0, other: 0 },
   backoffRetries: 0,
@@ -558,7 +575,7 @@ export const createManagedModelMetricBucket = (): ManagedModelMetricBucket => ({
 
 export function createManagedModelStatistics(): ManagedModelStatistics {
   return {
-    version: 1,
+    version: 2,
     snapshotRevision: 1,
     observedAt: 0,
     rawOutputTokensTotal: 0,
@@ -575,6 +592,72 @@ export function createManagedModelStatistics(): ManagedModelStatistics {
     modelBreakdownOmitted: false,
     samplesTruncated: false,
   };
+}
+
+function upgradeBucketToV2(
+  bucket: ManagedModelMetricBucket,
+  samples: readonly ManagedModelStatisticsSample[],
+): void {
+  const { timing } = bucket;
+  let timedGenerationMs = 0;
+  let outputSpeedTokens = 0;
+  let outputSpeedDurationMs = 0;
+  if (samples.length === bucket.requests.total) {
+    // Every request of the bucket is still a retained sample: rebuild the v2
+    // sums exactly, the way recording them would have.
+    for (const sample of samples) {
+      if (sample.ttftMs === null || sample.generationMs === null) continue;
+      timedGenerationMs += sample.generationMs;
+      if (sample.outputTokens !== null && sample.outputTokens > 0) {
+        outputSpeedTokens += sample.outputTokens;
+        outputSpeedDurationMs += sample.ttftMs + sample.generationMs;
+      }
+    }
+  } else if (timing.generationCount > 0) {
+    // Otherwise v1 kept only the sums of the requests with a generation window
+    // of at least 100 ms. The generation time carries over as is; the output
+    // speed sums only when those requests produced output, each credited the
+    // bucket's average time to first token: exact when every timed request had
+    // a generation window, an estimate when it did not.
+    timedGenerationMs = timing.totalGenerationMs;
+    if (timing.throughputOutputTokens > 0) {
+      const averageTtftMs =
+        timing.ttftCount > 0 ? timing.totalTtftMs / timing.ttftCount : 0;
+      outputSpeedTokens = timing.throughputOutputTokens;
+      outputSpeedDurationMs =
+        timing.totalGenerationMs +
+        Math.round(timing.generationCount * averageTtftMs);
+    }
+  }
+  timing.totalTimedGenerationMs ??= timedGenerationMs;
+  timing.totalOutputSpeedTokens ??= outputSpeedTokens;
+  timing.totalOutputSpeedDurationMs ??= outputSpeedDurationMs;
+}
+
+export function upgradeManagedModelStatisticsToV2(
+  statistics: ManagedModelStatistics,
+): ManagedModelStatistics {
+  if (statistics.version === 2) return statistics;
+  statistics.version = 2;
+  const samples = statistics.recent;
+  const modelKeys = new Set(statistics.models.map((model) => model.key));
+  upgradeBucketToV2(statistics.totals, samples);
+  upgradeBucketToV2(
+    statistics.overflow,
+    samples.filter((sample) => !modelKeys.has(sample.modelKey)),
+  );
+  for (const source of SOURCES)
+    upgradeBucketToV2(
+      statistics.sources[source],
+      samples.filter((sample) => sample.source === source),
+    );
+  for (const model of statistics.models) {
+    upgradeBucketToV2(
+      model.metrics,
+      samples.filter((sample) => sample.modelKey === model.key),
+    );
+  }
+  return statistics;
 }
 
 export function addModelStatisticsGap(
@@ -609,13 +692,29 @@ export function boundedModelName(value: string): string {
       break;
     result += character;
   }
-  return result || 'unknown';
+  return result.trim() ? result : 'unknown';
 }
 
+/** Input tokens as counted: some providers report only the cached part. */
+export function countedInputTokens(
+  prompt: number | undefined,
+  cached: number | undefined,
+): number | undefined {
+  return prompt === undefined || prompt > 0 ? prompt : (cached ?? prompt);
+}
+
+export interface ManagedModelTokens {
+  readonly input?: number;
+  readonly output?: number;
+  readonly cached?: number;
+}
+
+/** Returns the tokens as counted, so other totals agree with these. */
 export function recordManagedModelObservation(
   statistics: ManagedModelStatistics,
   event: ModelInvocationObservation,
-): void {
+): ManagedModelTokens {
+  upgradeManagedModelStatisticsToV2(statistics);
   const key = createHash('sha256').update(event.model).digest('hex');
   let model = statistics.models.find((entry) => entry.key === key);
   if (
@@ -633,12 +732,10 @@ export function recordManagedModelObservation(
     statistics.models.push(model);
   }
   const usage = event.usage;
-  const input =
-    usage?.promptTokenCount === undefined
-      ? undefined
-      : usage.promptTokenCount > 0
-        ? usage.promptTokenCount
-        : (usage.cachedContentTokenCount ?? usage.promptTokenCount);
+  const input = countedInputTokens(
+    usage?.promptTokenCount,
+    usage?.cachedContentTokenCount,
+  );
   const rawOutput = usage?.candidatesTokenCount;
   const thoughts = usage?.thoughtsTokenCount;
   const output =
@@ -707,6 +804,25 @@ export function recordManagedModelObservation(
         event.ttftMs,
         statistics,
       );
+      if (event.generationMs !== undefined) {
+        bucket.timing.totalTimedGenerationMs = plus(
+          bucket.timing.totalTimedGenerationMs ?? 0,
+          event.generationMs,
+          statistics,
+        );
+        if (output !== undefined && output > 0) {
+          bucket.timing.totalOutputSpeedTokens = plus(
+            bucket.timing.totalOutputSpeedTokens ?? 0,
+            output,
+            statistics,
+          );
+          bucket.timing.totalOutputSpeedDurationMs = plus(
+            bucket.timing.totalOutputSpeedDurationMs ?? 0,
+            plus(event.ttftMs, event.generationMs, statistics),
+            statistics,
+          );
+        }
+      }
     }
     if (
       event.generationMs !== undefined &&
@@ -749,6 +865,7 @@ export function recordManagedModelObservation(
     statistics.recent.shift();
     statistics.samplesTruncated = true;
   }
+  return { input, output, cached: usage?.cachedContentTokenCount };
 }
 
 function mergeBucket(
@@ -793,7 +910,8 @@ export function boundManagedModelStatistics(
     result.models = [];
     result.modelBreakdownOmitted = true;
   }
-  return parseManagedModelStatistics(result);
+  validateStatistics(result);
+  return result;
 }
 
 export function boundManagedCommittedContext(
@@ -813,5 +931,6 @@ export function boundManagedCommittedContext(
     result.details.pop();
     result.detailsTruncated = true;
   }
-  return parseManagedCommittedContext(result);
+  validateContext(result);
+  return result;
 }

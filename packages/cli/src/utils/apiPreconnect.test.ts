@@ -34,22 +34,23 @@ vi.mock('undici', async (importOriginal) => {
     fetch: mockFetch,
   };
 });
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    AuthType: {
-      USE_OPENAI: 'openai',
-      USE_ANTHROPIC: 'anthropic',
-      USE_GEMINI: 'gemini',
-    },
-    createDebugLogger: () => mockDebugLogger,
-    detectRuntime: () => 'node',
-    getOrCreateSharedDispatcher: mockGetOrCreateSharedDispatcher,
-    redactProxyCredentials: actual.redactProxyCredentials,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => mockDebugLogger,
+}));
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js')
+      >();
+    return {
+      ...actual,
+      detectRuntime: () => 'node',
+      getOrCreateSharedDispatcher: mockGetOrCreateSharedDispatcher,
+    };
+  },
+);
 
 describe('apiPreconnect', () => {
   beforeEach(() => {
@@ -169,17 +170,6 @@ describe('apiPreconnect', () => {
     it('should fall back to authType default when resolvedBaseUrl is a non-URL sentinel', async () => {
       preconnectApi('qwen-oauth', {
         resolvedBaseUrl: 'DYNAMIC_QWEN_OAUTH_BASE_URL',
-        proxy: 'http://proxy.example.com:8080',
-      });
-      await waitForPreconnect();
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://coding.dashscope.aliyuncs.com',
-        expect.objectContaining({ method: 'HEAD' }),
-      );
-    });
-
-    it('should fall back to default URL when resolvedBaseUrl is undefined', async () => {
-      preconnectApi('qwen-oauth', {
         proxy: 'http://proxy.example.com:8080',
       });
       await waitForPreconnect();

@@ -58,12 +58,20 @@ gh pr list --state open --limit 30 --json number,title,url,author,headRefName,is
     - `state`: `'open' | 'draft'`(由 `isDraft` 得出)
     - `reviewDecision`: `'approved' | 'changes_requested' | 'review_required' | null`
     - `checks`: `'passing' | 'failing' | 'pending' | 'none'` —— 在
-      daemon 侧聚合 `statusCheckRollup`,面板只渲染一个图标,不下发原始
-      rollup 数组。failure 结论(CheckRun 的 FAILURE/CANCELLED/TIMED_OUT/
-      ACTION_REQUIRED/STARTUP_FAILURE/STALE,StatusContext 的 ERROR/FAILURE,
-      与 `gh pr checks` 的口径一致:cancelled/stale 同样阻塞合并)优先,
-      其次未完成(conclusion 为空 / PENDING / EXPECTED),再次成功类
-      (SUCCESS/NEUTRAL/SKIPPED);空数组为 `'none'`。
+      daemon 侧经 core `aggregateChecks` 聚合 `statusCheckRollup`,面板只
+      渲染一个图标,不下发原始 rollup 数组(2026-12-08 更新:取代原先把
+      `CANCELLED`/`STALE` 计入失败且不折叠历史重跑的规则)。先按检查项
+      身份分组(Actions check run 用 `workflowName + name`,非 Actions 用
+      `detailsUrl` host + `name` 或纯 `name`,status context 用 `context`,
+      匿名项互不合并)并顺序无关地收敛到最新决定性或活跃运行(非决定性的
+      `SKIPPED`/`CANCELLED`/`STALE` 永不覆盖先前的已执行或进行中尝试,
+      带时间戳项按 `startedAt ?? completedAt` 严格全序排序,无时间戳排队
+      项仅在同仓库 Actions job ID 大于同身份全部带时间戳项最大 job ID 时
+      覆盖)。收敛后失败结论(CheckRun 的 `FAILURE` / `TIMED_OUT` /
+      `ACTION_REQUIRED` / `STARTUP_FAILURE`,StatusContext 的 `ERROR` /
+      `FAILURE`)优先,其次未完成(conclusion 为空 / `PENDING` / `EXPECTED`),
+      再次通过类(`SUCCESS` / `NEUTRAL` / `SKIPPED`);空数组或仅剩
+      `CANCELLED` / `STALE` 时为 `'none'`。
 - 返回判别联合,**不抛异常**;错误语义由路由层翻译。
 
 ### 2. daemon 路由:`packages/cli/src/serve/routes/workspace-github-prs.ts`(新)

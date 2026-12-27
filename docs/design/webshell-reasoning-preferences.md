@@ -1,5 +1,7 @@
 # WebShell model reasoning preferences
 
+The current chat picker and `/effort` persistence rules are documented in [Reasoning effort in Web Shell conversations](web-shell-effort-parity.md) ([简体中文](web-shell-effort-parity.zh-CN.md)). They supersede the chat persistence rules below.
+
 ## Goal
 
 WebShell keeps the selected model and reasoning preference across daemon

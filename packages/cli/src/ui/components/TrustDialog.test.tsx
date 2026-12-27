@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Mock } from 'vitest';
 import { renderWithProviders } from '../../test-utils/render.js';
 import { TrustDialog } from './TrustDialog.js';
-import { TrustLevel } from '../../config/trustedFolders.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import { waitFor, act } from '@testing-library/react';
 import * as processUtils from '../../utils/processUtils.js';
 import { useTrustModify } from '../hooks/useTrustModify.js';
@@ -30,7 +30,7 @@ vi.mock('node:process', async (importOriginal) => {
   };
 });
 
-vi.mock('../../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   loadTrustedFolders: mockedLoadTrustedFolders,
   isWorkspaceTrusted: mockedIsWorkspaceTrusted,
   TrustLevel: {

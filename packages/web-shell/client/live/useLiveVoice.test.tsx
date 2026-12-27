@@ -2,7 +2,7 @@
 
 import { act, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { useLiveVoice, type UseLiveVoiceResult } from './useLiveVoice';
 import { getLivePresence, setLivePresence } from './live-presence';
@@ -46,6 +46,7 @@ vi.mock('../session-catalog/session-catalog-hooks', () => ({
 }));
 
 const browserHostMock = vi.hoisted(() => ({
+  phase: 'idle',
   onStatus: undefined as ((status: unknown) => void) | undefined,
 }));
 
@@ -53,13 +54,14 @@ vi.mock('./useLiveBrowserHost', () => ({
   useLiveBrowserHost: (options: { onStatus?: (status: unknown) => void }) => {
     browserHostMock.onStatus = options.onStatus;
     return {
-      phase: 'idle',
+      phase: browserHostMock.phase,
       closeReason: undefined,
       errorMessage: undefined,
       captureMode: undefined,
       inputLevel: { current: { level: 0, at: 0, dropping: false } },
       connect: vi.fn(),
       disconnect: vi.fn(),
+      muteLocally: vi.fn(),
     };
   },
 }));
@@ -72,6 +74,183 @@ afterEach(() => {
 });
 
 describe('useLiveVoice', () => {
+  describe('status polling', () => {
+    const idle = { v: 1, available: true, state: 'idle', shortcut: '' };
+    const unavailable = { ...idle, state: 'unavailable', available: false };
+    const browser = { kind: 'browser' };
+    let root: ReturnType<typeof createRoot>;
+    let live: UseLiveVoiceResult;
+
+    function Harness() {
+      live = useLiveVoice();
+      return null;
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      mocks.workspace.capabilities.features = ['realtime_voice_web'];
+      root = createRoot(document.createElement('div'));
+    });
+
+    afterEach(() => {
+      act(() => root.unmount());
+      browserHostMock.phase = 'idle';
+      mocks.workspace.capabilities.features = ['realtime_voice'];
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    async function advance(ms: number) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    }
+
+    it.each([
+      [15_000, 'idle', idle],
+      [
+        15_000,
+        'idle',
+        {
+          ...unavailable,
+          blocker: 'host_missing',
+          requirements: { appshot: 'checking' },
+        },
+      ],
+      [15_000, 'idle', { ...unavailable, blocker: 'host_disconnected' }],
+      [15_000, 'idle', { ...unavailable, blocker: 'provider_config' }],
+      [1_000, 'idle', { state: 'listening', host: browser }],
+      [1_000, 'idle', { state: 'thinking', host: { version: 'native' } }],
+      [1_000, 'idle', { state: 'speaking', host: browser }],
+      [1_000, 'connecting', { ...unavailable, blocker: 'host_missing' }],
+      [
+        1_000,
+        'connected',
+        {
+          ...unavailable,
+          host: browser,
+          blocker: 'appshot',
+          requirements: { appshot: 'checking' },
+        },
+      ],
+      [
+        1_000,
+        'connected',
+        {
+          ...unavailable,
+          host: browser,
+          requirements: { provider: 'checking' },
+        },
+      ],
+      [1_000, 'connected', { state: 'starting', host: browser }],
+      [1_000, 'connected', { state: 'stopping', host: browser }],
+    ])(
+      'reads immediately then every %i ms with host phase %s and status %o',
+      async (interval, phase, status) => {
+        browserHostMock.phase = phase;
+        mocks.liveStatus.mockResolvedValue({ ...idle, ...status });
+        await act(async () => root.render(<Harness />));
+        expect(mocks.liveStatus).toHaveBeenCalledOnce();
+        await advance(interval - 1);
+        expect(mocks.liveStatus).toHaveBeenCalledOnce();
+        await advance(1);
+        expect(mocks.liveStatus).toHaveBeenCalledTimes(2);
+        await advance(interval);
+        expect(mocks.liveStatus).toHaveBeenCalledTimes(3);
+      },
+    );
+
+    it('keeps the 15 s fallback through pushes, then polls fast on losing the socket until idle', async () => {
+      const local = { ...idle, state: 'listening', host: browser };
+      browserHostMock.phase = 'connected';
+      mocks.liveStatus.mockResolvedValue(local);
+      await act(async () => root.render(<Harness />));
+      for (const state of ['speaking', 'thinking', 'listening']) {
+        await advance(4_000);
+        act(() => browserHostMock.onStatus?.({ ...local, state }));
+      }
+      await advance(2_999);
+      expect(mocks.liveStatus).toHaveBeenCalledOnce();
+      await advance(1);
+      expect(mocks.liveStatus).toHaveBeenCalledTimes(2);
+
+      browserHostMock.phase = 'idle';
+      mocks.liveStatus.mockResolvedValue(idle);
+      await act(async () => root.render(<Harness />));
+      await advance(1_000);
+      expect(live.status).toEqual(idle);
+      await advance(14_999);
+      expect(mocks.liveStatus).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps a confirmed call controllable when the start response fails late', async () => {
+      mocks.liveStatus.mockResolvedValue(idle);
+      await act(async () => root.render(<Harness />));
+      mocks.client.startLive.mockImplementationOnce(async () => {
+        browserHostMock.onStatus?.({
+          ...idle,
+          state: 'listening',
+          callId: 'established',
+        });
+        throw new Error('request timed out');
+      });
+      await act(async () => live.start('new'));
+      expect(live.status).toMatchObject({
+        state: 'listening',
+        callId: 'established',
+        message: 'request timed out',
+      });
+      expect(live.mutating).toBe(false);
+    });
+
+    it('refreshes on demand, visibility and focus but skips hidden ticks and focus', async () => {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get');
+      mocks.liveStatus.mockResolvedValue(idle);
+      await act(async () => root.render(<Harness />));
+      await act(async () => live.refresh());
+      expect(mocks.liveStatus).toHaveBeenCalledTimes(2);
+
+      visibility.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+      await advance(30_000);
+      expect(mocks.liveStatus).toHaveBeenCalledTimes(2);
+
+      visibility.mockReturnValue('visible');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(mocks.liveStatus).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(mocks.liveStatus).toHaveBeenCalledTimes(4);
+    });
+
+    it('forces a fresh open check instead of joining a stale in-flight poll', async () => {
+      let finishFirst!: (value: unknown) => void;
+      mocks.liveStatus
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finishFirst = resolve;
+          }),
+        )
+        .mockResolvedValue({ ...idle, state: 'listening' });
+      await act(async () => root.render(<Harness />));
+      expect(mocks.liveStatus).toHaveBeenCalledTimes(1);
+
+      await act(async () => live.refresh(true));
+      expect(mocks.liveStatus).toHaveBeenCalledTimes(2);
+      expect(live.status?.state).toBe('listening');
+
+      await act(async () => {
+        finishFirst(idle);
+        await Promise.resolve();
+      });
+      expect(live.status?.state).toBe('listening');
+    });
+  });
+
   it('parks offline polling, localizes the warning and ignores an old read after recovery', async () => {
     vi.useFakeTimers();
     const { server, availability } = offlineDaemon('https://daemon.example', [
@@ -106,7 +285,7 @@ describe('useLiveVoice', () => {
       await act(async () => {
         window.dispatchEvent(new Event('focus'));
         await live.refresh();
-        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.advanceTimersByTimeAsync(30_000);
       });
       expect(mocks.liveStatus).toHaveBeenCalledOnce();
       expect(live.loading).toBe(false);
@@ -313,6 +492,68 @@ describe('useLiveVoice', () => {
       await Promise.all([first, second]);
     });
 
+    act(() => root.unmount());
+  });
+
+  it('lets stop supersede a pending mute and ignores its late reply', async () => {
+    const idle = { v: 1, state: 'idle', shortcut: '', available: true };
+    const active = { ...idle, state: 'listening' };
+    mocks.liveStatus.mockResolvedValue(active);
+    let finishMute!: (value: unknown) => void;
+    mocks.client.setLiveMute.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishMute = resolve;
+      }),
+    );
+    mocks.client.stopLive.mockResolvedValueOnce(idle);
+    const root = createRoot(document.createElement('div'));
+    let live!: UseLiveVoiceResult;
+    function Harness() {
+      live = useLiveVoice();
+      return null;
+    }
+    await act(async () => root.render(<Harness />));
+    let pending!: Promise<void>;
+    act(() => {
+      pending = live.setMute({ inputMuted: true });
+    });
+    await act(async () => live.stop());
+    expect(mocks.client.stopLive).toHaveBeenCalledOnce();
+    await act(async () => {
+      finishMute({ ...active, inputMuted: true });
+      await pending;
+    });
+    expect(live.status?.state).toBe('idle');
+    expect(live.mutating).toBe(false);
+    act(() => root.unmount());
+  });
+
+  it('clears a stopped call when the host has already disconnected', async () => {
+    mocks.liveStatus.mockResolvedValue({
+      v: 1,
+      state: 'listening',
+      callId: 'owned',
+      available: true,
+      shortcut: '',
+    });
+    const root = createRoot(document.createElement('div'));
+    function Harness() {
+      useLiveVoice();
+      return null;
+    }
+    await act(async () => root.render(<Harness />));
+    const client = mocks.client as unknown as DaemonClient;
+    expect(getLivePresence(client)?.callId).toBe('owned');
+    act(() =>
+      browserHostMock.onStatus?.({
+        v: 1,
+        state: 'unavailable',
+        blocker: 'host_disconnected',
+        available: false,
+        shortcut: '',
+      }),
+    );
+    expect(getLivePresence(client)).toBeUndefined();
     act(() => root.unmount());
   });
 
@@ -559,10 +800,9 @@ describe('useLiveVoice', () => {
         startPromise = live?.start('new');
       });
 
-      // The 1 s poll interval fires while the mutation is still pending;
-      // polling now would race the mutation's own delivered status.
+      // Even an idle tick would race the mutation's own delivered status.
       await act(async () => {
-        vi.advanceTimersByTime(1_100);
+        vi.advanceTimersByTime(15_100);
       });
 
       // The mutation settles only after that: its outcome must stand.

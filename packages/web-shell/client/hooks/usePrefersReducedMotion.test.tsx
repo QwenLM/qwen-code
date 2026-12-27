@@ -3,13 +3,34 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { usePrefersReducedMotion } from './usePrefersReducedMotion';
+import {
+  prefersReducedMotion,
+  resolveScrollBehavior,
+  usePrefersReducedMotion,
+} from './usePrefersReducedMotion';
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe('usePrefersReducedMotion', () => {
+  it('downgrades smooth scroll behavior only when reduced motion is active', () => {
+    let matches = false;
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      () => ({ matches }) as MediaQueryList,
+    );
+
+    expect(prefersReducedMotion()).toBe(false);
+    expect(resolveScrollBehavior('smooth')).toBe('smooth');
+    expect(resolveScrollBehavior('auto')).toBe('auto');
+
+    matches = true;
+    expect(prefersReducedMotion()).toBe(true);
+    expect(resolveScrollBehavior('smooth')).toBe('auto');
+    expect(resolveScrollBehavior('auto')).toBe('auto');
+    expect(resolveScrollBehavior('instant')).toBe('instant');
+  });
+
   it('updates when the system preference changes', () => {
     let matches = false;
     const listeners = new Set<() => void>();

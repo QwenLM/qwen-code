@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  AuthType,
-  type Config,
-  type AvailableModel as CoreAvailableModel,
-  QWEN_OAUTH_MODELS,
+import type {
+  Config,
+  AvailableModel as CoreAvailableModel,
 } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { QWEN_OAUTH_MODELS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { t } from '../../i18n/index.js';
 
 export type AvailableModel = {
@@ -99,7 +99,12 @@ export function getAvailableModelsForAuthType(
     try {
       const models = config
         .getAvailableModelsForAuthType(authType)
-        .filter((model) => !model.imageOnly);
+        .filter(
+          (model) =>
+            !model.imageOnly &&
+            !model.voiceOnly &&
+            model.subscriptionChatModel !== false,
+        );
       if (models.length > 0) {
         return models.map(convertCoreModelToCliModel);
       }

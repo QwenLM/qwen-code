@@ -40,10 +40,13 @@ This guide provides solutions to common issues and debugging tips, including top
   - A: If you installed Qwen Code with the standalone installer, rerun the standalone install command. If you installed it globally via `npm`, update it using the command `npm install -g @qwen-code/qwen-code@latest`. If you compiled it from source, pull the latest changes from the repository, and then rebuild using the command `npm run build`.
 
 - **Q: Where are the Qwen Code configuration or settings files stored?**
-  - A: The Qwen Code configuration is stored in two `settings.json` files:
+  - A: The Qwen Code configuration uses these `settings.json` files:
     1. In your home directory: `~/.qwen/settings.json`.
     2. In your project's root directory: `./.qwen/settings.json`.
+    3. System defaults: Linux `/etc/qwen-code/system-defaults.json`, Windows `C:\ProgramData\qwen-code\system-defaults.json`, or macOS `/Library/Application Support/QwenCode/system-defaults.json`. Override this path with `QWEN_CODE_SYSTEM_DEFAULTS_PATH`.
+    4. System settings: Linux `/etc/qwen-code/settings.json`, Windows `C:\ProgramData\qwen-code\settings.json`, or macOS `/Library/Application Support/QwenCode/settings.json`. Override this path with `QWEN_CODE_SYSTEM_SETTINGS_PATH`.
 
+    Configuration precedence (lowest to highest): defaults → system defaults → user → project → system settings → environment variables → CLI arguments.
     Refer to [Qwen Code Configuration](../configuration/settings) for more details.
 
 - **Q: Why don't I see cached token counts in my stats output?**
@@ -105,10 +108,35 @@ The attachment limit remains 8 MiB. If an upload expires or the daemon restarts,
   - **Cause:** tmux can translate wheel gestures into plain arrow-key sequences. Those sequences are indistinguishable from real arrow-key presses by the time qwen-code receives them.
   - **Solution:** If screen reader mode is disabled, make sure `ui.useTerminalBuffer` is enabled; then use `Shift+Up` / `Shift+Down`, or the mouse wheel when tmux forwards wheel events to the app (requires `ui.mouseTracking`). To hand plain `Up Arrow` / `Down Arrow` to the viewport while the composer is empty, set `ui.arrowKeysScrollTranscript` to `true`; input history is then reachable with `Ctrl+P` / `Ctrl+N`. If you prefer host scrollback, adjust your tmux mouse bindings for wheel events.
 
+- **Streaming output flickers or tears in Windows Terminal or tmux**
+  - **Issue:** While a reply streams, the screen can repaint in visible bursts, especially when the content exceeds the viewport height.
+  - **Cause:** Ink can clear and redraw the entire screen for an overflowing frame. It emits synchronized-update markers (DECSET 2026) around the redraw so compatible terminals can paint it as a unit. Older Windows Terminal releases and the classic Windows Console (conhost) lack support for these markers.
+  - **Solution:** Use Windows Terminal 1.24 or later and retry the same session. If you use tmux, use 3.7 or later with an outer terminal that supports synchronized updates. If flicker persists, try the same session outside tmux and report your terminal and tmux versions. See the [Windows Terminal implementation](https://github.com/microsoft/terminal/pull/18826) and [tmux 3.7 release notes](https://github.com/tmux/tmux/blob/3.7/CHANGES#L279-L280).
+  - **Environment overrides:** `QWEN_CODE_FORCE_SYNCHRONIZED_OUTPUT=1` and `QWEN_CODE_DISABLE_SYNCHRONIZED_OUTPUT=1` control Qwen Code's extra wrapper. Ink emits its own markers in interactive sessions, and Qwen Code skips its wrapper in screen-reader mode.
+
 - **Right-click does nothing, links do not open, or text cannot be selected in the terminal**
   - **Issue:** Native right-click context menus, OSC 8 hyperlink clicks, and terminal-native text selection stop working while Qwen Code is running.
   - **Cause:** When `ui.mouseTracking` is enabled (the default), Qwen Code captures all mouse events via SGR mouse tracking to power in-app text selection, click-to-position, row hover, history-item toggling, and viewport scrolling. The terminal forwards every mouse event to the app instead of handling it natively. Qwen Code supplies its own replacements while tracking is on: a single click opens an http(s) OSC 8 hyperlink, and right-click on a link or text selection opens an in-app context menu.
   - **Solution:** If you prefer the terminal's native handling, set `"ui.mouseTracking": false` in your `settings.json`. This turns off all in-app mouse interaction, including the in-app link open and context menu. In Virtualized History (`ui.useTerminalBuffer: true`, the default), the wheel will no longer scroll the transcript — use `Shift+↑/↓`, `PgUp/PgDn`, or `Ctrl+Home/End` instead. To also restore native terminal scrollback, set `"ui.useTerminalBuffer": false`. Requires restart.
+
+- **Mouse wheel and in-app selection do not work on native Windows**
+  - **Issue:** On native Windows (Windows Terminal / ConPTY or classic conhost), in-app mouse wheel scrolling, drag selection, and clicks are unavailable and a startup warning notes that mouse tracking is disabled.
+  - **Cause:** Node.js only enables `ENABLE_VIRTUAL_TERMINAL_INPUT` (`UV_TTY_MODE_RAW_VT`) in `process.stdin.setRawMode(true)` starting in Node.js 22.17.0 and 24.2.0. On older Node.js releases (including Node 20.x, 22.0–22.16, 23.x, and 24.0–24.1), ConPTY translates mouse sequences into Win32 `MOUSE_EVENT` records that libuv discards, so Qwen Code automatically disables SGR mouse tracking to preserve native terminal selection.
+  - **Solution:** Upgrade to Node.js 22.17.0 or later (or 24.2.0 or later) and restart Qwen Code. While on an older Node.js version, native terminal selection remains usable and keyboard navigation (`Shift+↑/↓`, `PgUp/PgDn`, `Ctrl+Home/End`) scrolls the transcript.
+
+- **Screen flickers or tears in a web-based terminal (for example Alibaba Cloud Workbench)**
+  - **Issue:** When running Qwen Code inside a browser-based terminal (for example Alibaba Cloud Workbench), the TUI output flickers or tears continuously.
+  - **Cause:** With the default `ui.useTerminalBuffer: true` (Virtualized History), Qwen Code renders the conversation in an app-owned viewport using full-screen ANSI repaints. High-latency web terminals often cannot apply those repaints fast enough, which shows up as flicker or tearing. Such terminals typically report `TERM=xterm` on a TTY without `COLORTERM` or `TERM_PROGRAM`, so Qwen Code cannot distinguish them from ordinary terminals automatically yet.
+  - **Solution:** Set `"ui.useTerminalBuffer": false` in your `settings.json` and restart. This switches rendering back to append-only output and the terminal's native scrollback buffer, which web terminals handle well. Optionally also set `"ui.mouseTracking": false` to restore native right-click menus and clickable links.
+    - Example:
+      ```json
+      {
+        "ui": {
+          "useTerminalBuffer": false
+        }
+      }
+      ```
+    - **Note:** `ui.renderMode` only controls the Markdown display mode and does not affect flicker. While `ui.useTerminalBuffer` is off, the in-app viewport scroll keys (`Shift+↑/↓`, `PgUp`/`PgDn`, `Ctrl+Home/End`) do not apply — use the terminal's own scrollback instead.
 
 ## IDE Companion not connecting
 

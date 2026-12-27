@@ -34,11 +34,25 @@ import type {
   LocalFilesStatus,
 } from './useLocalFilesBridge.js';
 
+export interface ManagedLocalFilesTransportBridge {
+  onState(listener: (state: ManagedClientFilesState) => void): () => void;
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+}
+
 export interface UseManagedLocalFilesBridgeOptions {
   sessionId: string | undefined;
   /** The Managed WebShell API base, e.g. `/api/agent/web-shell/v1`. */
   baseUrl: string;
-  fetch: ManagedFetch;
+  /** Required for the default HTTP/SSE relay; omitted when `createBridge` is supplied. */
+  fetch?: ManagedFetch;
+  /** Optional custom transport bridge factory (e.g. `/acp` WebSocket Client-MCP). */
+  createBridge?: (args: {
+    sessionId: string;
+    server: LocalFilesMcpServer;
+  }) => ManagedLocalFilesTransportBridge;
+  /** Optional transport epoch; changing it tears down any live bridge immediately. */
+  connectionKey?: string | number;
   /** Injected for tests; defaults to the live window. */
   win?: Window;
   idb?: IDBFactory;
@@ -73,12 +87,14 @@ export function useManagedLocalFilesBridge(
   }) => Promise<{ kind: 'repick-failed' } | undefined>;
   disconnect: () => Promise<void>;
 } {
-  const { sessionId, baseUrl, fetch } = options;
+  const { sessionId, baseUrl, fetch, createBridge, connectionKey } = options;
   const win =
     options.win ?? (typeof window !== 'undefined' ? window : undefined);
   const [status, setStatus] = useState<LocalFilesStatus>(IDLE);
   const handleRef = useRef<FileSystemDirectoryHandle | undefined>(undefined);
-  const bridgeRef = useRef<ManagedClientFilesBridge | undefined>(undefined);
+  const bridgeRef = useRef<ManagedLocalFilesTransportBridge | undefined>(
+    undefined,
+  );
   // The live bridge's status unsubscribe: a superseded bridge's late `stopped`
   // (emitted after its awaited unregister) must not overwrite the new bridge's
   // status, so the listener is detached before the bridge is replaced/torn down.
@@ -127,7 +143,7 @@ export function useManagedLocalFilesBridge(
     };
   }, [win, blocker, baseUrl, options.idb]);
 
-  // Tear the bridge down when the session changes or the hook unmounts.
+  // Tear the bridge down when the session or underlying transport changes, or the hook unmounts.
   useEffect(() => {
     return () => {
       generationRef.current += 1;
@@ -142,7 +158,7 @@ export function useManagedLocalFilesBridge(
         current.phase === 'unavailable' ? current : IDLE,
       );
     };
-  }, [sessionId]);
+  }, [sessionId, connectionKey]);
 
   const disconnect = useCallback(async () => {
     generationRef.current += 1;
@@ -297,20 +313,32 @@ export function useManagedLocalFilesBridge(
           }
         }
         if (stale()) return;
-        const server = new LocalFilesMcpServer(new LocalDirectory(handle));
-        const bridge = new ManagedClientFilesBridge({
-          baseUrl,
-          sessionId,
-          server,
-          fetch,
-        });
+        const previousBridge = bridgeRef.current;
         // Detach the previous bridge's listener before tearing it down: its
-        // disconnect() awaits the unregister POST and only then emits `stopped`,
+        // disconnect() awaits unregister and only then emits `stopped`,
         // which would otherwise land after the new bridge's `connecting`/`connected`
         // and overwrite the live panel status with a stale idle.
         unsubscribeRef.current?.();
         unsubscribeRef.current = undefined;
-        bridgeRef.current?.disconnect();
+        bridgeRef.current = undefined;
+        if (previousBridge) {
+          await previousBridge.disconnect();
+          if (stale()) return;
+        }
+        const server = new LocalFilesMcpServer(new LocalDirectory(handle));
+        let bridge: ManagedLocalFilesTransportBridge;
+        if (createBridge) {
+          bridge = createBridge({ sessionId, server });
+        } else if (fetch) {
+          bridge = new ManagedClientFilesBridge({
+            baseUrl,
+            sessionId,
+            server,
+            fetch,
+          });
+        } else {
+          return;
+        }
         bridgeRef.current = bridge;
         unsubscribeRef.current = bridge.onState((state) => {
           setStatus({
@@ -334,7 +362,7 @@ export function useManagedLocalFilesBridge(
         connectingRef.current = false;
       }
     },
-    [win, blocker, sessionId, baseUrl, fetch],
+    [win, blocker, sessionId, baseUrl, fetch, createBridge],
   );
 
   if (blocker !== null && status.phase !== 'unavailable') {

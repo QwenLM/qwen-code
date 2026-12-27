@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.*;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation.Mode;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
@@ -43,6 +44,28 @@ import static org.assertj.core.api.Assertions.*;
 /** Same physical-holder assertions run on Spring/H2 and the MySQL integration channel. */
 public final class WorkspaceRecoveryContract {
     private WorkspaceRecoveryContract() { }
+
+    public static void verifyMountFence(DataSource source, JdbcTemplate jdbc, ManagedAgentStore store,
+            JdbcWorkspaceExecutionStore authority) {
+        var fixture = new Fixture(source, jdbc, store);
+        var session = fixture.runtime("mount-fence").session();
+        var workspace = fixture.session.workspace();
+        var leases = new JdbcRuntimeSessionRepository(source).mountOperations();
+        var old = leases.begin(session.getSession(), session.getBindingId(), session.getRuntimeGeneration(),
+                Mode.ACQUIRE, "old", Duration.ofMinutes(1));
+        var stale = session.withMountOperation(old.id());
+        leases.finish(old, false);
+        var current = leases.begin(session.getSession(), session.getBindingId(), session.getRuntimeGeneration(),
+                Mode.ACQUIRE, "new", Duration.ofMinutes(1));
+        var successor = session.withMountOperation(current.id());
+        authority.claim(workspace, successor);
+        assertThatThrownBy(() -> authority.releaseMount(workspace, stale)).hasMessageContaining("no longer owns");
+        assertThat(authority.isHeld(workspace, session)).isTrue();
+        authority.releaseMount(workspace, successor);
+        assertThatThrownBy(() -> authority.claim(workspace, stale)).hasMessageContaining("no longer owns");
+        assertThat(authority.isHeld(workspace, session)).isFalse();
+        leases.finish(current, false);
+    }
 
     public static void verifySharedExecution(DataSource source, JdbcTemplate jdbc, ManagedAgentStore store,
             JdbcWorkspaceExecutionStore authority) throws Exception {
@@ -137,8 +160,8 @@ public final class WorkspaceRecoveryContract {
         try (var pool = Executors.newSingleThreadExecutor(); var connection = source.getConnection()) {
             connection.setAutoCommit(false);
             try (var lock = connection.prepareStatement("SELECT tenant_id FROM ma_tenant_guard"
-                    + " WHERE tenant_key = ? AND guard_domain = 'runtime_placement' FOR UPDATE")) {
-                lock.setString(1, com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(fixture.tenant));
+                    + " WHERE tenant_id = ? AND guard_domain = 'placement' FOR UPDATE")) {
+                lock.setString(1, fixture.tenant);
                 try (var rows = lock.executeQuery()) {
                     assertThat(rows.next()).isTrue();
                 }
@@ -326,7 +349,7 @@ public final class WorkspaceRecoveryContract {
         String maintenanceStep = authority.holdForMaintenance(fixture.session.workspace(), maintenance, 1);
         authority.releaseLost(nextClaim);
         assertThat(jdbc.queryForList("SELECT maintenance_id FROM ma_storage_owner"
-                + " WHERE maintenance_id = ? AND holder_key IS NOT NULL", String.class, maintenance))
+                + " WHERE maintenance_id = ? AND holder_id IS NOT NULL", String.class, maintenance))
                 .containsExactly(maintenance);
         assertThatThrownBy(() -> authority.claim(fixture.session.workspace(), rival.session()))
                 .isInstanceOfSatisfying(RuntimeBrokerException.class,
@@ -373,7 +396,7 @@ public final class WorkspaceRecoveryContract {
             }
             connection.commit();
             assertThatThrownBy(() -> pending.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(RuntimeBrokerException.class);
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session WHERE binding_id = ? AND execution_storage_key IS NOT NULL",
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session WHERE binding_id = ? AND execution_storage_id IS NOT NULL",
                     Long.class, original.binding().getBindingId())).isZero();
         }
     }
@@ -388,7 +411,7 @@ public final class WorkspaceRecoveryContract {
         private final String storage;
 
         public Fixture(DataSource source, JdbcTemplate jdbc, ManagedAgentStore store) {
-            this(source, jdbc, store, "recovery-" + UUID.randomUUID(), "workspace", "storage");
+            this(source, jdbc, store, UUID.randomUUID().toString(), "workspace", "storage");
         }
 
         public Fixture(DataSource source, JdbcTemplate jdbc, ManagedAgentStore store,

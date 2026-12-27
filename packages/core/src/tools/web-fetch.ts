@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { truncateToolOutput } from './truncation.js';
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
+import {
+  MAX_SESSION_BYTES,
+  truncateToolOutput,
+  WEB_FETCH_SAVED_TEXT_PREFIX,
+  WEB_FETCH_URL_PREFIX,
+} from './truncation.js';
 import { measureToolOutput, type ToolOutputSize } from './tool-output-size.js';
 import { LRUCache } from 'mnemonist';
 import { rm } from 'node:fs/promises';
@@ -17,7 +23,6 @@ import {
   isPrivateHost,
 } from '../utils/fetch.js';
 import type { Storage } from '../config/storage.js';
-import { MAX_SESSION_BYTES } from './truncation.js';
 import {
   formatByteSize,
   isBinaryContentType,
@@ -26,6 +31,7 @@ import {
   sniffFileKind,
 } from '../utils/binary-content.js';
 import { extractPDFText } from '../utils/pdf.js';
+import { pdfSandboxRefusalMessage } from '../utils/fileUtils.js';
 import { runSideQuery } from '../utils/sideQuery.js';
 import { ToolErrorType } from './tool-error.js';
 import type {
@@ -195,10 +201,15 @@ function hostnameOf(url: string): string {
 // Hint read_file only for formats it can actually display (mirrors the
 // natively-rendered kinds in fileUtils detectFileType: pdf and images); for
 // anything else, state the path and let the model pick a tool (shell,
-// python, unzip) — a wrong hint sends it down a dead end.
-function readHintForPath(persistedPath: string): string {
+// python, unzip) — a wrong hint sends it down a dead end. In a tool-execution
+// sandbox read_file refuses PDFs, so the PDF hint carries the read path's own
+// refusal wording (pdfSandboxRefusalMessage) instead of the native-read hint.
+function readHintForPath(persistedPath: string, config: Config): string {
   if (persistedPath.endsWith('.pdf')) {
-    return ` Use ${ToolNames.READ_FILE} to examine it (reads PDFs natively; pass pages for large files).`;
+    const refusal = pdfSandboxRefusalMessage(config);
+    return refusal
+      ? ` ${refusal}`
+      : ` Use ${ToolNames.READ_FILE} to examine it (reads PDFs natively; pass pages for large files).`;
   }
   if (/\.(png|jpe?g|gif|webp)$/.test(persistedPath)) {
     return ` Use ${ToolNames.READ_FILE} to view it.`;
@@ -343,6 +354,10 @@ To fetch the redirected content, call ${WebFetchTool.Name} again with:
 - prompt: "${this.params.prompt}"`;
     return {
       llmContent: message,
+      ...codeModeFields(() => ({
+        redirectUrl: redirect.redirectUrl,
+        httpStatus: redirect.status,
+      })),
       returnDisplay: `Redirected to ${redirectHost} (${redirect.status}) — not followed (different host or scheme/port).`,
     };
   }
@@ -350,8 +365,8 @@ To fetch the redirected content, call ${WebFetchTool.Name} again with:
   private buildMetadataHeader(entry: CacheEntry): string {
     const urlLine =
       entry.finalUrl !== this.params.url
-        ? `URL: ${this.params.url} (final: ${entry.finalUrl})`
-        : `URL: ${this.params.url}`;
+        ? `${WEB_FETCH_URL_PREFIX}${this.params.url} (final: ${entry.finalUrl})`
+        : `${WEB_FETCH_URL_PREFIX}${this.params.url}`;
     return `${urlLine}
 Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.contentType || 'unknown'} | Size: ${entry.byteLength.toLocaleString('en-US')} bytes`;
   }
@@ -626,19 +641,28 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
       }
 
       const header =
-        this.buildMetadataHeader(entry) +
         (entry.persistedTextPath
-          ? `\nFull extracted text saved to: ${entry.persistedTextPath}. Page in with read_file using file_path, offset and limit.`
-          : '');
+          ? `${WEB_FETCH_SAVED_TEXT_PREFIX}${entry.persistedTextPath}. Page in with read_file using file_path, offset and limit.\n`
+          : '') + this.buildMetadataHeader(entry);
       const binaryNote = entry.persistedPath
-        ? `\n\n[Binary content (${entry.persistedMime || entry.contentType || 'unknown'}, ${formatByteSize(entry.persistedSize ?? entry.byteLength)}) saved to ${entry.persistedPath}.${readHintForPath(entry.persistedPath)}]`
+        ? `\n\n[Binary content (${entry.persistedMime || entry.contentType || 'unknown'}, ${formatByteSize(entry.persistedSize ?? entry.byteLength)}) saved to ${entry.persistedPath}.${readHintForPath(entry.persistedPath, this.config)}]`
         : '';
 
       const displaySummary = `Received ${formatByteSize(entry.byteLength)} (${entry.status} ${entry.statusText || 'OK'}) from ${hostnameOf(this.params.url)}${entry.persistedPath ? ` — binary saved to ${entry.persistedPath}` : ''}`;
 
+      const fields = codeModeFields(() => ({
+        url: entry.finalUrl,
+        httpStatus: entry.status,
+        ...(this.mode !== 'managed' &&
+          (entry.persistedPath || entry.persistedTextPath) && {
+            outputFile: entry.persistedPath ?? entry.persistedTextPath,
+          }),
+        ...(entry.reduced && { truncated: true }),
+      }));
       if (this.mode === 'managed') {
         signal.throwIfAborted();
         return {
+          ...fields,
           llmContent: `${header}\n\n${entry.content}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()}`,
         };
@@ -648,8 +672,10 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
       // return the metadata and file location without a side-query call.
       if (entry.persistedPath && !entry.content) {
         return {
+          ...fields,
           llmContent: `${header}\n\n[No text could be extracted from this binary content.]${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()}`,
+          persistedOutputFiles: [entry.persistedPath],
           resultFilePaths: [entry.persistedPath],
         };
       }
@@ -676,6 +702,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
         !entry.reduced
       ) {
         return {
+          ...fields,
           llmContent: `${header}\n\n${entry.content}${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()}`,
           rawOutputSize: entry.rawOutputSize,
@@ -721,6 +748,10 @@ ${entry.content}
           // deadline and is then re-fired by SDK-internal retries (which
           // maxAttempts does not govern).
           stream: true,
+          // The question comes before the page, so no later request resends
+          // this prompt and a cache marker on it would only pay to write the
+          // whole page.
+          promptCacheSystemOnly: true,
           abortSignal: AbortSignal.any([
             signal,
             AbortSignal.timeout(sideQueryTimeoutMs()),
@@ -746,6 +777,7 @@ ${entry.content}
         // normalized raw content instead of discarding the transfer (and, for
         // binaries, orphaning the persisted file).
         return {
+          ...fields,
           llmContent: `${header}\n\n[Content processing failed (${getErrorMessage(error)}). The raw fetched content follows.]\n\n${entry.content}${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()} — processing failed, raw content returned`,
           rawOutputSize: entry.rawOutputSize,
@@ -761,9 +793,11 @@ ${entry.content}
       }
 
       return {
+        ...fields,
         llmContent: `${header}\n\n${resultText}${binaryNote}`,
         returnDisplay: `${displaySummary}${elapsedSuffix()}`,
         rawOutputSize: entry.rawOutputSize,
+        fallbackPersistedOutputFiles: persistedOutputFiles,
         ...(entry.persistedPath
           ? { resultFilePaths: [entry.persistedPath] }
           : {}),
@@ -837,12 +871,16 @@ ${entry.content}
   async execute(signal: AbortSignal): Promise<ToolResult> {
     const result = await this.executeDirectFetch(signal);
     if (this.mode !== 'managed') return result;
+    const llmContent =
+      typeof result.llmContent === 'string'
+        ? managedContentPreview(result.llmContent)
+        : result.llmContent;
     return {
       ...result,
-      llmContent:
-        typeof result.llmContent === 'string'
-          ? managedContentPreview(result.llmContent)
-          : result.llmContent,
+      llmContent,
+      ...(result.codeModeData &&
+        result.llmContent !== llmContent &&
+        codeModeFields(() => ({ truncated: true }))),
       returnDisplay:
         typeof result.returnDisplay === 'string'
           ? managedContentPreview(result.returnDisplay)
@@ -867,6 +905,8 @@ export class WebFetchTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name: string = ToolNames.WEB_FETCH;
+  override readonly codeModeResultSignature =
+    'url?: string; httpStatus?: number; redirectUrl?: string; outputFile?: string; truncated?: boolean';
 
   constructor(
     private readonly config: Config,
@@ -875,7 +915,11 @@ export class WebFetchTool extends BaseDeclarativeTool<
     super(
       WebFetchTool.Name,
       ToolDisplayNames.WEB_FETCH,
-      'Fetches content from a specified URL and processes it using an AI model\n- Takes a URL and a prompt as input\n- Supports content negotiation for markdown (reduces tokens by ~80%)\n- Fetches the URL content and converts HTML to markdown (links preserved)\n- Processes the content with the prompt using an AI model\n- Returns the model\'s response about the content, prefixed with fetch metadata (HTTP status, content type, size)\n- Use this tool when you need to retrieve and analyze web content\n\nUsage notes:\n  - IMPORTANT: This tool cannot access authenticated or private URLs (e.g. Google Docs, Confluence, Jira, private GitHub). If an MCP-provided web fetch tool is available, prefer using that tool instead of this one, as it may have fewer restrictions. All MCP-provided tools start with "mcp__".\n  - The URL must be a fully-formed valid URL\n  - Plain-http URLs to public hosts are upgraded to https automatically; localhost/private hosts are fetched as-is\n  - When a URL redirects to a different host, the redirect is NOT followed; the tool returns the redirect URL so you can re-issue web_fetch with it\n  - Binary content (PDFs, images, archives) is saved to a local file; the result includes the file path — use read_file on it (it reads PDFs and images natively)\n  - Repeated fetches of the same URL within 15 minutes are served from a local cache\n  - The prompt should describe what information you want to extract from the page\n  - format parameter (optional): controls only the Accept header sent to the server. All content is normalized to plain text for LLM processing, regardless of format.\n  - "auto" (default): Prefers markdown via content negotiation, accepts HTML, text, or other content as fallback. Use when user does NOT specify a format.\n  - "markdown": Prefers text/markdown. Use when user explicitly asks for markdown content.\n  - "html": Prefers text/html. Content is still converted to markdown for LLM processing.\n  - "text": Prefers text/plain. Use when user explicitly asks for plain text.\n  - This tool does not modify any files (other than saving fetched binary content)\n  - Results may be summarized if the content is very large\n  - Supports both public and private/localhost URLs using direct fetch',
+      'Fetches content from a specified URL and processes it using an AI model\n- Takes a URL and a prompt as input\n- Supports content negotiation for markdown (reduces tokens by ~80%)\n- Fetches the URL content and converts HTML to markdown (links preserved)\n- Processes the content with the prompt using an AI model\n- Returns the model\'s response about the content, prefixed with fetch metadata (HTTP status, content type, size)\n- Use this tool when you need to retrieve and analyze web content\n\nUsage notes:\n  - IMPORTANT: This tool cannot access authenticated or private URLs (e.g. Google Docs, Confluence, Jira, private GitHub). If an MCP-provided web fetch tool is available, prefer using that tool instead of this one, as it may have fewer restrictions. All MCP-provided tools start with "mcp__".\n  - The URL must be a fully-formed valid URL\n  - Plain-http URLs to public hosts are upgraded to https automatically; localhost/private hosts are fetched as-is\n  - When a URL redirects to a different host, the redirect is NOT followed; the tool returns the redirect URL so you can re-issue web_fetch with it\n  - Binary content (PDFs, images, archives) is saved to a local file; the result includes the file path — ' +
+        (config.getShellExecutionSandbox?.()
+          ? 'use read_file on it for images; for PDFs, use a PDF utility through the sandboxed shell (read_file refuses PDFs in this mode)'
+          : 'use read_file on it (it reads PDFs and images natively)') +
+        '\n  - Repeated fetches of the same URL within 15 minutes are served from a local cache\n  - The prompt should describe what information you want to extract from the page\n  - format parameter (optional): controls only the Accept header sent to the server. All content is normalized to plain text for LLM processing, regardless of format.\n  - "auto" (default): Prefers markdown via content negotiation, accepts HTML, text, or other content as fallback. Use when user does NOT specify a format.\n  - "markdown": Prefers text/markdown. Use when user explicitly asks for markdown content.\n  - "html": Prefers text/html. Content is still converted to markdown for LLM processing.\n  - "text": Prefers text/plain. Use when user explicitly asks for plain text.\n  - This tool does not modify any files (other than saving fetched binary content)\n  - Results may be summarized if the content is very large\n  - Supports both public and private/localhost URLs using direct fetch',
       Kind.Fetch,
       {
         properties: {

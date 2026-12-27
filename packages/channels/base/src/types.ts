@@ -2,6 +2,7 @@ import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import type { ChannelAgentBridge } from './ChannelAgentBridge.js';
 import type { ChannelBase, ChannelBaseOptions } from './ChannelBase.js';
 import type { ChannelWebhookConfig } from './ChannelWebhookTask.js';
+import type { ManagedChannelControlPlane } from './managed-channel.js';
 
 /** @deprecated Use PrivatePolicy. */
 export type SenderPolicy = 'allowlist' | 'pairing' | 'open';
@@ -13,7 +14,7 @@ export type PrivatePolicy = 'disabled' | 'allowlist' | 'pairing' | 'open';
 export type GroupSenderPolicy = 'open' | 'allowlist';
 /** @deprecated Use PrivatePolicy. */
 export type DmPolicy = 'disabled' | 'open';
-export type DispatchMode = 'collect' | 'steer' | 'followup';
+export type DispatchMode = 'collect' | 'steer' | 'followup' | 'inject';
 export type ChannelOutputMode = 'per_task' | 'per_response' | 'per_turn';
 
 export interface ChannelIdentityConfig {
@@ -157,6 +158,14 @@ export interface Envelope {
   messageId?: string;
   isGroup: boolean;
   isMentioned: boolean;
+  /**
+   * The message text names the bot itself (an explicit mention), as opposed
+   * to `isMentioned`, which an adapter also sets for an implicitly directed
+   * event (a thread the account owns, an aggregate digest). Only an explicit
+   * mention proves a sender is waiting for an answer, so adapters gate a
+   * public failure receipt on this flag.
+   */
+  isExplicitMention?: boolean;
   isReplyToBot: boolean;
   /** Text of the message being replied to (quoted/referenced message). */
   referencedText?: string;
@@ -195,6 +204,13 @@ export interface Envelope {
    * flag does not bypass sanitization.
    */
   alreadyPrefixed?: true;
+  /**
+   * Marks the synthetic envelope a collect-buffer drain replays. The replay
+   * MUST become its own turn: `inject` must not hand it back to a running turn
+   * (that would fold parked messages into somebody else's turn, or destroy
+   * them if the re-offer is rejected against the now-empty buffer).
+   */
+  collectReplay?: true;
 }
 
 export interface SessionTarget {
@@ -372,6 +388,7 @@ export interface ChannelUserQuestion {
   options: Array<{
     label: string;
     description: string;
+    recommended?: boolean;
   }>;
   multiSelect: boolean;
 }
@@ -731,6 +748,27 @@ export interface ChannelManagementDescriptor {
   ) => string | undefined;
 }
 
+/** The lifecycle surface every managed channel adapter exposes to the CLI. */
+export interface ManagedChannelRuntime {
+  readonly generation: number | undefined;
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+}
+
+/** Inputs the CLI supplies when an extension plugin builds a managed adapter. */
+export interface ManagedChannelAdapterContext {
+  readonly name: string;
+  /** Resolved workspace directory (`channel.config.cwd`). */
+  readonly cwd: string;
+  /** Parsed channel configuration, including injected policy defaults. */
+  readonly config: ChannelConfig & Record<string, unknown>;
+  /** The pre-parse channel entry, when available. */
+  readonly rawConfig?: Record<string, unknown>;
+  readonly controlPlane: ManagedChannelControlPlane;
+  /** Resolved egress proxy URL, when configured. */
+  readonly proxy?: string;
+}
+
 /**
  * A channel plugin registers a channel type and provides a factory
  * to create adapter instances. Both built-in adapters and external
@@ -781,4 +819,13 @@ export interface ChannelPlugin {
     bridge: ChannelAgentBridge,
     options?: ChannelBaseOptions,
   ): ChannelBase;
+
+  /**
+   * Optional managed-path adapter factory. When a plugin loaded from an
+   * extension declares this, `qwen channel managed <name>` can serve its
+   * channelType without a built-in CLI command entry.
+   */
+  createManagedAdapter?(
+    context: ManagedChannelAdapterContext,
+  ): ManagedChannelRuntime | Promise<ManagedChannelRuntime>;
 }

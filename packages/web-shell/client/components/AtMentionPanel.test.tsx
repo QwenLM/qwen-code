@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { AtMentionPanel } from './AtMentionPanel';
 import type { AtMentionMenuState } from '../hooks/useAtMentionMenu';
 import type { WebShellAtProvider } from '../customization';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -98,7 +98,11 @@ function tabbedItemsMenu(): AtMentionMenuState {
   };
 }
 
-function mount(menu: AtMentionMenuState, handlers = {}) {
+function mount(
+  menu: AtMentionMenuState,
+  handlers = {},
+  language: WebShellLanguage = 'en',
+) {
   container = document.createElement('div');
   anchor = document.createElement('div');
   document.body.append(container, anchor);
@@ -116,7 +120,7 @@ function mount(menu: AtMentionMenuState, handlers = {}) {
   root = createRoot(container);
   act(() => {
     root!.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <AtMentionPanel
           menu={menu}
           anchorRef={{ current: anchor }}
@@ -427,5 +431,18 @@ describe('AtMentionPanel', () => {
   it('shows empty state', () => {
     mount({ ...itemsMenu(), items: [], loading: false });
     expect(document.body.textContent).toContain('No results');
+  });
+
+  it('labels the tab scroll buttons in Chinese', () => {
+    mount(tabbedItemsMenu(), {}, 'zh-CN');
+    expect(
+      document.body.querySelector('[aria-label="上一个标签"]'),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector('[aria-label="下一个标签"]'),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector('[aria-label="Previous tab"]'),
+    ).toBeNull();
   });
 });

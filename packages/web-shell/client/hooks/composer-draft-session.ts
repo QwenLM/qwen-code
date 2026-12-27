@@ -1,6 +1,10 @@
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
-import type { InlineTagPlacement } from './useComposerCore';
+import type { ReplyQuote } from '../utils/reply-quote';
+import type {
+  InlineTagPlacement,
+  PendingComposerDraftReferences,
+} from './useComposerCore';
 import {
   mergeDraftAttachments,
   subtractDraftAttachments,
@@ -9,14 +13,21 @@ import {
 } from './composer-draft-attachments';
 
 export interface ComposerDraftContent {
+  suppressSessionSuggestion?: boolean;
   text: string;
   inlineTags: InlineTagPlacement[];
   tags: WebShellComposerTag[];
   inputAnnotations: DaemonInputAnnotation[];
+  replyQuotes?: ReplyQuote[];
+  pendingCustomReferences?: PendingComposerDraftReferences;
 }
 
-type DraftChange = 'content' | 'attachments' | 'clear';
-type Listener = (change: DraftChange) => void;
+export type ComposerDraftChange =
+  | 'content'
+  | 'attachments'
+  | 'clear'
+  | { addedReferences: InlineTagPlacement[] };
+type Listener = (change: ComposerDraftChange) => void;
 
 const sessions = new Map<string, ComposerDraftSession>();
 
@@ -58,6 +69,10 @@ export class ComposerDraftSession {
     return this.loading && !this.discardStored;
   }
 
+  get isShared() {
+    return this.ingestionCounts.size > 1;
+  }
+
   constructor(
     readonly key: string,
     public content: ComposerDraftContent,
@@ -89,7 +104,7 @@ export class ComposerDraftSession {
       sessions.delete(this.key);
   }
 
-  private emit(change: DraftChange, source?: Listener) {
+  private emit(change: ComposerDraftChange, source?: Listener) {
     for (const listener of this.ingestionCounts.keys()) {
       if (listener !== source) listener(change);
     }
@@ -98,6 +113,13 @@ export class ComposerDraftSession {
   setContent(content: ComposerDraftContent, source?: Listener) {
     this.content = content;
     this.emit('content', source);
+  }
+
+  resolveCustomReferences(addedReferences: InlineTagPlacement[]) {
+    this.content.pendingCustomReferences = undefined;
+    if (addedReferences.length === 0) return;
+    this.content.inlineTags = [...this.content.inlineTags, ...addedReferences];
+    this.emit({ addedReferences });
   }
 
   private persist(attachments: ComposerDraftAttachments) {

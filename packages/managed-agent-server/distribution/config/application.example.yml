@@ -50,3 +50,10 @@
 #       mode: developer-process-group
 #       cache-directory: /Users/developer/.qwen-managed-extension-cache
 #       cgroup-root: ''
+# External Workspace preflight requires developer-process-group when managed
+# extension execution is enabled. It rejects content-only (#17424).
+# For package management on a files-only external Workspace, set:
+#     extensions:
+#       enabled: true
+# leaving managed-extensions off; the extension cache directory is required
+# only for managed-extensions execution.

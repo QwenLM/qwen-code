@@ -4,7 +4,6 @@ import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
-import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -107,10 +106,9 @@ final class HostedCancellationProbe implements AutoCloseable {
 
     private Map<String, Object> owner(Map<String, Object> session) throws Exception {
         String storage = "storage-" + sessions.indexOf(session);
-        var physical = jdbc.queryForMap("SELECT " + ManagedSchemaProjection.STORAGE_OWNER.columns("o") + " FROM ma_storage_owner o JOIN ma_storage s ON s.physical_key = o.storage_key WHERE s.alias_key = ? AND s.tenant_id = ? AND s.storage_id = ?",
-                RuntimeAdmissionFences.storageAliasKey(tenant, storage),
+        var physical = jdbc.queryForMap("SELECT " + ManagedSchemaProjection.STORAGE_OWNER.columns("o") + " FROM ma_storage_owner o JOIN ma_storage s ON s.physical_id = o.physical_id WHERE s.tenant_id = ? AND s.storage_id = ?",
                 tenant, storage);
-        var member = jdbc.queryForMap("SELECT binding_id, runtime_generation, runtime_session_id, execution_storage_key"
+        var member = jdbc.queryForMap("SELECT binding_id, runtime_generation, runtime_session_id, execution_storage_id"
                 + " FROM ma_runtime_session WHERE tenant_id = ? AND harness_session_id = ?",
                 tenant, session.get("sessionId"));
         member.put("physicalOwner", physical);
@@ -121,7 +119,8 @@ final class HostedCancellationProbe implements AutoCloseable {
         String id = session.get("sessionId").toString();
         String fault = session.get("fault").toString();
         boolean prepared = fault.equals("prepared");
-        boolean blocked = List.of("status-unavailable", "cancel-reply").contains(fault);
+        boolean blocked = fault.equals("status-refused");
+        int cancelled = blocked || fault.equals("cancel-reply") ? 2 : 1;
         var execution = execution(id);
         if (phase.equals("state")) {
             return Map.of("state", execution.get("execution_state"));
@@ -141,7 +140,7 @@ final class HostedCancellationProbe implements AutoCloseable {
             assertThat(execution.get("result_json")).isNull();
             assertThat(count(executions, id)).isEqualTo(1);
             assertThat(count(completions, id)).as("Cancellation ACK is not physical settlement").isZero();
-            assertThat(count(cancellations, id)).isEqualTo(blocked ? 2 : 1);
+            assertThat(count(cancellations, id)).isEqualTo(cancelled);
             assertJournal(session, false, false, "await_runtime", false);
         } else {
             assertThat(phase).isIn("release", "finished");
@@ -149,7 +148,7 @@ final class HostedCancellationProbe implements AutoCloseable {
             assertThat(execution.get("execution_status")).isEqualTo("cancelled");
             assertThat(count(executions, id)).isEqualTo(prepared ? 0 : 1);
             assertThat(count(completions, id)).isEqualTo(prepared ? 0 : 1);
-            assertThat(count(cancellations, id)).isEqualTo(prepared ? 0 : blocked ? 2 : 1);
+            assertThat(count(cancellations, id)).isEqualTo(prepared ? 0 : cancelled);
             assertThat(Files.readString(Path.of(session.get("directory").toString()).resolve("proof.txt")))
                     .isEqualTo(prepared ? "x" : "xx");
             assertJournal(session, !blocked, !blocked,
@@ -164,10 +163,10 @@ final class HostedCancellationProbe implements AutoCloseable {
         assertThat(original.get("binding_id")).isEqualTo(execution.get("binding_id"));
         assertThat(original.get("runtime_generation")).isEqualTo(execution.get("runtime_generation"));
         assertThat(original.get("runtime_session_id")).isEqualTo(execution.get("runtime_session_id"));
-        assertThat(original.get("execution_storage_key"))
-                .isEqualTo(((Map<?, ?>) original.get("physicalOwner")).get("storage_key"));
+        assertThat(original.get("execution_storage_id"))
+                .isEqualTo(((Map<?, ?>) original.get("physicalOwner")).get("physical_id"));
         if (released) {
-            assertThat(owner.get("execution_storage_key")).isNull();
+            assertThat(owner.get("execution_storage_id")).isNull();
         } else {
             assertThat(owner).as("original owner until confirmed cancellation").isEqualTo(original);
         }

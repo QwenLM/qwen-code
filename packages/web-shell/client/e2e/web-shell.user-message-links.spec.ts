@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -9,7 +9,7 @@ import {
   type WebShellDaemonScenario,
 } from './utils/mockDaemon';
 
-test('user message URLs render as clickable links @smoke', async ({
+test('user message URLs render as clickable links', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

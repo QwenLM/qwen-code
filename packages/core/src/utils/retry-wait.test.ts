@@ -119,4 +119,19 @@ describe('retry wait observer', () => {
       expect.objectContaining({ delayMs: 2 }),
     ]);
   });
+
+  it('notifies both outer and inner observers when nested', () => {
+    const outer: RetryWaitEvent[] = [];
+    const inner: RetryWaitEvent[] = [];
+    runWithRetryWaitObserver(
+      (e) => outer.push(e),
+      () =>
+        runWithRetryWaitObserver(
+          (e) => inner.push(e),
+          () => beginRetryWait(50)(),
+        ),
+    );
+    expect(outer.map((e) => e.phase)).toEqual(['start', 'end']);
+    expect(inner.map((e) => e.phase)).toEqual(['start', 'end']);
+  });
 });

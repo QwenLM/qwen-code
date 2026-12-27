@@ -102,9 +102,4 @@ describe('Override', () => {
     const override = Override.fromInput('!/path/to/dir', false);
     expect(override.output()).toBe(`!/path/to/dir/`);
   });
-
-  it('should disable a path based on a disable override rule', () => {
-    const override = Override.fromInput('!/path/to/dir', false);
-    expect(override.output()).toBe(`!/path/to/dir/`);
-  });
 });

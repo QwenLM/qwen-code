@@ -1,17 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
-import {
-  closeSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import {
   MANAGED_OUTBOUND_LIMIT,
+  MANAGED_PENDING_LIMIT,
+  ManagedLedgerStore,
+  countUnsettledManagedOutbound,
+  isManagedLegacyLedgerShape,
   validManagedReceipt,
 } from '@qwen-code/channel-base';
 import type { ManagedReceipt } from '@qwen-code/channel-base';
@@ -20,6 +13,7 @@ import { EmailStateStore, isMessageId, validState } from './state.js';
 import type { ReplyRoute } from './state.js';
 
 export type { ManagedReceipt };
+export { MANAGED_PENDING_LIMIT };
 
 // H5b/H5c: the managed email adapter's own locked state. It keeps what the
 // Legacy state keeps for the same reasons — the mailbox generation, the
@@ -77,8 +71,6 @@ export interface ManagedEmailState {
   routes: ReplyRoute[];
 }
 
-export const MANAGED_PENDING_LIMIT = 32;
-
 const isUid = (value: unknown): value is number =>
   Number.isSafeInteger(value) &&
   Number(value) > 0 &&
@@ -132,49 +124,96 @@ export function validManagedState(value: unknown): value is ManagedEmailState {
   );
 }
 
-export class ManagedEmailStateStore {
-  readonly directory: string;
-  readonly file: string;
-
-  constructor(name: string, cwd: string, settings: EmailSettings) {
-    // The same directory as the Legacy adapter for the same mailbox: its
-    // lock keeps one owner per mailbox, managed or Legacy.
-    this.directory = new EmailStateStore(name, cwd, settings).directory;
-    this.file = join(this.directory, 'managed-state.json');
+export class ManagedEmailStateStore extends ManagedLedgerStore<ManagedEmailState> {
+  constructor(
+    name: string,
+    cwd: string,
+    settings: EmailSettings,
+    identityKey = '',
+  ) {
+    super({
+      directory: new EmailStateStore(name, cwd, settings).directory,
+      identityKey,
+      label: 'email',
+      validate: validManagedState,
+    });
   }
 
-  load(): ManagedEmailState | undefined {
-    try {
-      const value: unknown = JSON.parse(readFileSync(this.file, 'utf8'));
-      if (!validManagedState(value)) throw new Error('invalid state');
-      return value;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw new Error(
-        'Managed email state is unreadable or invalid; restore it before restarting.',
-      );
-    }
-  }
-
-  save(state: ManagedEmailState): void {
-    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    const temporary = join(this.directory, `${randomUUID()}.tmp`);
-    try {
-      const fd = openSync(temporary, 'wx', 0o600);
-      try {
-        writeFileSync(fd, JSON.stringify(state));
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+  /**
+   * The stranded pre-registration-identity ledger for this mailbox.
+   *
+   * The fresh ledger's cursor starts at the current mailbox tip, so the claims' older
+   * UIDs are never re-fetched — the drop is reported, never silent, and the legacy
+   * ledger is never adopted (that would replay one registration's pending into
+   * another).
+   *
+   * `lastUid` is read for the notice's offline-window gate, never adopted as pending
+   * state: the offline window after the legacy cursor is skipped. The monotonic
+   * generation seed comes from `highestSiblingGeneration()` (the durable high-water
+   * across the mailbox directory), NOT from this record.
+   */
+  strandedLegacyLedger():
+    | {
+        path: string;
+        pending: number;
+        outbound: number;
+        readable: boolean;
+        lastUid: number | undefined;
       }
-      renameSync(temporary, this.file);
-    } catch {
-      throw new Error(
-        'Managed email state could not be saved; admission stopped.',
-      );
-    } finally {
-      rmSync(temporary, { force: true });
+    | undefined {
+    const raw = this.readStrandedLegacy();
+    if (!raw) return undefined;
+    if (!raw.readable) {
+      return {
+        path: raw.path,
+        pending: 0,
+        outbound: 0,
+        readable: false,
+        lastUid: undefined,
+      };
     }
+    const value = raw.parsed as {
+      pending?: unknown[];
+      outbound?: unknown[];
+      lastUid?: unknown;
+    } | null;
+    const readable = isManagedLegacyLedgerShape(value);
+    return {
+      path: raw.path,
+      pending: Array.isArray(value?.pending) ? value.pending.length : 0,
+      outbound: countUnsettledManagedOutbound(value?.outbound),
+      readable,
+      lastUid: typeof value?.lastUid === 'number' ? value.lastUid : undefined,
+    };
+  }
+
+  /**
+   * The highest monotonic account generation durable anywhere in this mailbox
+   * directory: the live legacy, every registration's identity-keyed ledger, and the
+   * `.stranded-*` archives.
+   *
+   * The control plane fences `account_generation` on a `(tenant_id, channel_id)` row
+   * that EVERY registration identity of the mailbox shares, so a second registration
+   * must meet the high-water even after the first archived the literal legacy.
+   * Reading the archives and siblings — not just the live legacy — is what makes the
+   * seed survive the first start's rename. Only the counter is carried, never
+   * pending/cursor state. `generation` is 0 when no ledger carries one.
+   */
+  highestSiblingGeneration(): { generation: number; skipped: string[] } {
+    let highest = 0;
+    const { skipped } = this.scanSiblingLedgers((parsed) => {
+      const generation = (parsed as { generation?: unknown } | null)
+        ?.generation;
+      if (
+        typeof generation === 'number' &&
+        Number.isSafeInteger(generation) &&
+        generation >= 1 &&
+        generation > highest
+      ) {
+        highest = generation;
+      }
+    });
+    return { generation: highest, skipped };
   }
 }
 

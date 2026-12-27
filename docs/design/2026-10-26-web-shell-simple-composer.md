@@ -124,6 +124,23 @@ Chinese IME composition handling, and multiline editing. Do not remount the
 editor merely to change the visible action. Buttons retain accessible names and
 keyboard focus behavior, and touch targets remain usable on narrow screens.
 
+### Tap to type or hold to dictate
+
+On touch devices, tapping the idle simple composer focuses the same textarea.
+Move the controls to a second row so the full width is available for editing.
+Keep that layout while focused or holding text. Blur with no text restores
+the pill. This interaction stays in simple mode.
+
+When dictation is available, the empty, unfocused editor also accepts a
+300 ms hold. Delay microphone access until the threshold so a tap never asks
+for permission. Capture the pointer on the input row, which stays mounted when
+the waveform replaces the editor. Release stops dictation and fills the draft
+for review. Release before audio setup finishes cancels the attempt and frees
+the microphone. Audio already buffered for a connecting socket is preserved.
+Cancellation or a change of owner discards the gesture. Keep native
+selection in the focused editor and leave the microphone button's configured
+tap or hold behavior intact. Desktop and advanced layouts are unchanged.
+
 ## Secondary controls and add menu
 
 Reuse `AddMenu` with a simple presentation limited to these eight action kinds:
@@ -206,9 +223,27 @@ Web Shell's existing portal-root integration.
     hidden; finishing voice activity restores them. The transcript receives
     editor focus and grows correctly with native and fallback textarea sizing.
     Advanced/default recording and transcription remain unchanged.
+12. A touch tap opens a full-width text row without starting audio. Holding
+    the idle field with voice available records once and inserts the transcript
+    once on release without sending. Cancellation leaves no draft or recording.
 
 These are verification requirements, not claims that validation has already
 passed. Record actual results in the E2E report and change summary.
+
+### Mobile screenshots
+
+The full views are 390 × 844 pixels. The recording control close-ups are 350 × 54 pixels. Recording and transcription use simulated states in these captures. Verifying audio input requires a device microphone.
+
+| Composer state                        | Light                                                                           | Dark                                                                          |
+| ------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Empty draft, send control             | [Light](assets/web-shell-simple-composer/light-empty-send-full.png)             | [Dark](assets/web-shell-simple-composer/dark-empty-send-full.png)             |
+| Idle microphone on a supported device | [Light](assets/web-shell-simple-composer/light-supported-idle-mic-full.png)     | [Dark](assets/web-shell-simple-composer/dark-supported-idle-mic-full.png)     |
+| Draft ready to send                   | [Light](assets/web-shell-simple-composer/light-typing-send-full.png)            | [Dark](assets/web-shell-simple-composer/dark-typing-send-full.png)            |
+| Recording (simulated)                 | [Light](assets/web-shell-simple-composer/light-simulated-recording-full.png)    | [Dark](assets/web-shell-simple-composer/dark-simulated-recording-full.png)    |
+| Recording controls, close-up          | [Light](assets/web-shell-simple-composer/light-recording-close-up.png)          | [Dark](assets/web-shell-simple-composer/dark-recording-close-up.png)          |
+| Transcribing (simulated)              | [Light](assets/web-shell-simple-composer/light-simulated-transcribing-full.png) | [Dark](assets/web-shell-simple-composer/dark-simulated-transcribing-full.png) |
+
+Additional light-theme views show the [simple add menu](assets/web-shell-simple-composer/light-basic-menu-full.png), the [advanced composer](assets/web-shell-simple-composer/light-advanced-full.png), and the [advanced composer during simulated recording](assets/web-shell-simple-composer/light-advanced-simulated-recording-full.png).
 
 ## Open questions
 

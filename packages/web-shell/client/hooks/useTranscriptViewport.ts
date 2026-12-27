@@ -14,12 +14,16 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { useDaemonHistoryNavigationStore } from '../daemon/session/DaemonSessionProvider';
+import { WEB_SHELL_HISTORICAL_MAX_PAGES } from '../constants/sessions';
 import {
   transcriptBlocksToLocalizedMessages,
   type Translator,
 } from '../adapters/localizedMessages';
 import type { Message } from '../adapters/types';
-import type { ConversationSearchHit } from '../daemon/session/turn-navigation-store';
+import type {
+  ConversationSearchHit,
+  ConversationSearchMatch,
+} from '../daemon/session/turn-navigation-store';
 
 export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   const store = useDaemonHistoryNavigationStore();
@@ -49,7 +53,12 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
     | { direction: 'older' | 'newer' }
     | undefined
   >(undefined);
-  const [target, setTarget] = useState<{ blockId: string; token: number }>();
+  const [target, setTarget] = useState<{
+    blockId: string;
+    token: number;
+    searchMatch?: ConversationSearchMatch;
+    passive?: boolean;
+  }>();
   const pinnedPage = useRef<string | undefined>(undefined);
   const range =
     view?.revision === state.revision
@@ -162,7 +171,11 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
           store.setViewportAnchor(viewportId);
           setView(undefined);
         }
-        setTarget({ blockId: location.blockId, token });
+        setTarget({
+          blockId: location.blockId,
+          token,
+          searchMatch: hit && hit.matchEnd > hit.matchStart ? hit : undefined,
+        });
         return true;
       } catch {
         if (!request.isCurrent()) return 'cancelled' as const;
@@ -191,9 +204,14 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   );
 
   const continueLive = useCallback(
-    (blockId?: string) => {
+    (
+      blockId?: string,
+      searchMatch?: ConversationSearchMatch,
+      passive = false,
+    ) => {
       returnToLive();
-      if (blockId) setTarget({ blockId, token: intent.current });
+      if (blockId)
+        setTarget({ blockId, token: intent.current, searchMatch, passive });
     },
     [returnToLive],
   );
@@ -201,6 +219,15 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   const load = useCallback(
     async (direction: 'older' | 'newer', beforeAdmit?: () => void) => {
       if (loading || boundaryLoading.current || selecting.current || !range)
+        return;
+      // On short pages, read-ahead can reach the next boundary while the
+      // reader still needs the page it would evict. Wait for the next scroll.
+      if (
+        direction === 'newer' &&
+        range.newer.kind === 'loadable' &&
+        range.pageIds.length >= WEB_SHELL_HISTORICAL_MAX_PAGES &&
+        pinnedPage.current === range.pageIds[0]
+      )
         return;
       boundaryLoading.current = true;
       retryAction.current = { direction };

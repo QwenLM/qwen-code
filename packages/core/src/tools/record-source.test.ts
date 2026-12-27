@@ -8,6 +8,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 import { runWithTeammateIdentity } from '../agents/team/identity.js';
 import type { Config } from '../config/config.js';
+import {
+  getCodeModeResultProjection,
+  runWithCodeModeFields,
+} from '../code-mode/tool-call-runtime.js';
 import { SessionSourceService } from '../services/session-sources.js';
 import { RecordSourceTool } from './record-source.js';
 
@@ -31,6 +35,21 @@ const input = {
 };
 
 describe('record_source', () => {
+  it('leaves delegated session registration to the daemon and host', () => {
+    const { tool: sourceTool } = tool();
+    expect(() =>
+      sourceTool.build({
+        title: 'Test',
+        locator: {
+          type: 'session',
+          scope: 'external',
+          sessionId: 'one',
+          targetKey: 'test',
+        },
+      }),
+    ).toThrow();
+  });
+
   it('acknowledges the persisted source ID without reading the file or creating an artifact', async () => {
     const { tool: sourceTool, persist, service } = tool();
     const result = await sourceTool
@@ -40,6 +59,17 @@ describe('record_source', () => {
     expect(persist).toHaveBeenCalledOnce();
     expect(result.llmContent).toBe(`Reference added: ${source.id}`);
     expect(result.artifacts).toBeUndefined();
+    const nested = await runWithCodeModeFields(() =>
+      sourceTool.build(input).execute(AbortSignal.timeout(1000)),
+    );
+    expect(nested.llmContent).toEqual(result.llmContent);
+    expect(nested.returnDisplay).toEqual(result.returnDisplay);
+    expect(
+      getCodeModeResultProjection(nested)?.(String(result.llmContent)),
+    ).toEqual({
+      output: result.llmContent,
+      sourceId: source.id,
+    });
     expect(result.error).toBeUndefined();
   });
 

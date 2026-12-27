@@ -33,13 +33,68 @@ const serverStatuses: Map<string, MCPServerStatus> = new Map();
 const serverLastErrors: Map<string, string> = new Map();
 
 /**
- * Record the most recent connect/discovery failure message for a server.
+ * Values post-approval expansion resolved into a server's config. A failure
+ * message can echo the child's argv/env; scrubbing at the recording boundary
+ * redacts every surface that reads the stored cause (`mcp list`, reconnect,
+ * detail views), not only one printer.
+ */
+const serverExpandedSecrets: Map<string, string[]> = new Map();
+
+/**
+ * Register values expansion resolved into a server's config so recorded
+ * failure messages scrub them. Pass an empty list to clear.
+ */
+export function setMCPServerExpandedSecrets(
+  serverName: string,
+  secrets: readonly string[],
+): void {
+  const unique = [
+    ...new Set(
+      secrets.filter(
+        (secret) => typeof secret === 'string' && secret.length > 0,
+      ),
+    ),
+  ].sort((a, b) => b.length - a.length);
+  if (unique.length === 0) {
+    serverExpandedSecrets.delete(serverName);
+    return;
+  }
+  serverExpandedSecrets.set(serverName, unique);
+}
+
+function redactExpandedSecrets(
+  message: string,
+  secrets: readonly string[] | undefined,
+): string {
+  if (!secrets || secrets.length === 0) {
+    return message;
+  }
+  let redacted = message;
+  for (const secret of secrets) {
+    redacted = redacted.split(secret).join('[redacted]');
+  }
+  return redacted;
+}
+
+/**
+ * Scrubs values expanded into a server's config from an error message.
+ */
+export function redactMcpServerError(
+  serverName: string,
+  message: string,
+): string {
+  return redactExpandedSecrets(message, serverExpandedSecrets.get(serverName));
+}
+
+/**
+ * Record the most recent connect/discovery failure message for a server,
+ * scrubbing values expanded into its config.
  */
 export function recordMCPServerLastError(
   serverName: string,
   message: string,
 ): void {
-  serverLastErrors.set(serverName, message);
+  serverLastErrors.set(serverName, redactMcpServerError(serverName, message));
 }
 
 /**
@@ -112,6 +167,7 @@ export function updateMCPServerStatus(
  */
 export function removeMCPServerStatus(serverName: string): void {
   serverLastErrors.delete(serverName);
+  serverExpandedSecrets.delete(serverName);
   if (!serverStatuses.has(serverName)) {
     return;
   }

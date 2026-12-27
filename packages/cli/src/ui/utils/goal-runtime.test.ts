@@ -8,7 +8,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import {
   GoalPersistenceUnavailableError,
   type GoalRuntime,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/goals/goal-runtime.js';
 import {
   shouldDisplayGoalStateCause,
   waitForGoalRuntime,

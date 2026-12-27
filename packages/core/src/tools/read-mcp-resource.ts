@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type {
@@ -127,6 +128,14 @@ class ReadMcpResourceToolInvocation extends BaseToolInvocation<
           formatted.parts.length > 0
             ? formatted.parts
             : emptyMcpResourceText(formatted, label),
+        ...codeModeFields(() => ({
+          texts: formatted.parts
+            .slice(1, -1)
+            .flatMap((part) =>
+              typeof part.text === 'string' ? [part.text] : [],
+            ),
+          truncated: formatted.truncated,
+        })),
         // The formatter caps text and drops over-budget blobs itself, so when
         // it reports truncation this body is not the raw one — declare the
         // size unknown rather than let the scheduler measure the bounded body
@@ -152,6 +161,8 @@ export class ReadMcpResourceTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name = ToolNames.READ_MCP_RESOURCE;
+  override readonly codeModeResultSignature =
+    'texts?: string[]; truncated?: boolean';
 
   constructor(private readonly config: Config) {
     super(

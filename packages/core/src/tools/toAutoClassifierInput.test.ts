@@ -181,6 +181,15 @@ describe('SkillTool.toAutoClassifierInput', () => {
       args: 'dangerous input',
     });
   });
+
+  it('forwards query without emitting skill: undefined', () => {
+    const result = (
+      SkillTool.prototype.toAutoClassifierInput as (
+        p: unknown,
+      ) => Record<string, unknown>
+    ).call({}, { query: 'select:*' });
+    expect(result).toEqual({ query: 'select:*' });
+  });
 });
 
 // AgentTool ──────────────────────────────────────────────────────────────

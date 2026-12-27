@@ -14,6 +14,7 @@ import { DaemonTransportClosedError } from './DaemonTransport.js';
 import { consumeFrames } from './sse.js';
 import {
   denormalizeAcpNotification,
+  permissionRequestToEvent,
   type JsonRpcNotification,
 } from './AcpEventDenormalizer.js';
 import {
@@ -42,7 +43,7 @@ const MAX_SSE_BUF_CHARS = 16 * 1024 * 1024;
  * session, so the pump's `GET /acp` is always authorized.
  *
  * INVARIANT: this set must mirror the `replySession` call sites in the daemon
- * dispatcher at `packages/cli/src/serve/acp-http/dispatch.ts`. That file lives
+ * dispatcher at `packages/serve/src/acp-http/dispatch.ts`. That file lives
  * in a different package the SDK doesn't import, so the coupling can't be
  * type-checked. If a future PR adds a `replySession(...)` for a new method
  * without adding it here, a no-subscriber `sendRequest` for that method opens
@@ -93,42 +94,6 @@ interface PendingRequest {
    * the session stream is about to resolve, and vice-versa.
    */
   sessionId?: string;
-}
-
-/**
- * Map a `session/request_permission` JSON-RPC request (as the daemon sends it
- * on the session-scoped `/acp` stream) to a `permission_request` DaemonEvent,
- * mirroring what the REST surface emits so consumers handle it identically.
- * The agent-stamped `requestId` (in `_meta.qwen.requestId`) is the correlator
- * the eventual vote must echo (§1.7). Returns `undefined` if it can't be read.
- */
-function permissionRequestToEvent(
-  msg: Record<string, unknown>,
-  busId: number | undefined,
-): DaemonEvent | undefined {
-  const params = isRecord(msg['params']) ? msg['params'] : {};
-  const meta = isRecord(params['_meta']) ? params['_meta'] : undefined;
-  const qwenMeta = meta && isRecord(meta['qwen']) ? meta['qwen'] : undefined;
-  const requestId =
-    qwenMeta && typeof qwenMeta['requestId'] === 'string'
-      ? qwenMeta['requestId']
-      : undefined;
-  if (!requestId) return undefined;
-  return {
-    id: busId,
-    v: 1,
-    type: 'permission_request',
-    data: {
-      requestId,
-      sessionId:
-        typeof params['sessionId'] === 'string'
-          ? params['sessionId']
-          : undefined,
-      toolCall: params['toolCall'],
-      options: params['options'],
-    },
-    _meta: meta,
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +261,8 @@ export class AcpHttpTransport implements DaemonTransport {
       });
     }
 
-    return synthesizeResponse(200, response.result);
+    const status = mapping.responseStatus ?? 200;
+    return synthesizeResponse(status, status === 204 ? null : response.result);
   }
 
   async *subscribeEvents(
@@ -527,6 +493,7 @@ export class AcpHttpTransport implements DaemonTransport {
     abortPromise.catch(() => {});
 
     try {
+      if (!signal?.aborted) opts.onEventStreamReady?.();
       while (!signal?.aborted) {
         const { value, done } = await Promise.race([
           reader.read(),

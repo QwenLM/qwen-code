@@ -26,9 +26,10 @@ import {
   type ToolCallEvent,
 } from './ChannelAgentBridge.js';
 import { readAvailableCommandAltNames } from './AcpBridge.js';
-import { sanitizeLogText } from './sanitize.js';
+import { formatBindError, sanitizeLogText } from './sanitize.js';
 import {
   CHANNEL_LOOP_MCP_TOOLS,
+  CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
   ChannelLoopMcpServer,
   selectChannelToolsForSession,
   type JsonRpcMessage,
@@ -371,7 +372,16 @@ export class DaemonChannelBridge
   private readonly sessionOwners = new Map<string, string>();
   private readonly channelLoopDisabledSessions = new Set<string>();
   private readonly registeredChannelLoopMcpSessions = new Set<string>();
+  private readonly channelLoopMcpCleanupSessions = new Set<string>();
   private readonly channelLoopMcpOperations = new Map<string, Promise<void>>();
+  private readonly pendingChannelLoopMcpNoticeBySession = new Map<
+    string,
+    string
+  >();
+  private readonly channelLoopMcpWarnedReasonBySession = new Map<
+    string,
+    string
+  >();
   private channelLoopMcpServer: ChannelLoopMcpServer | undefined;
   private connected = false;
   private lifecycleGeneration = 0;
@@ -874,6 +884,18 @@ export class DaemonChannelBridge
         options?.onTaskResult?.({ partial: taskOutput.partial === true });
       }
       const body = taskOutput?.text || chunks.join('') || slashCommandOutput;
+      if (
+        result.stopReason !== 'cancelled' &&
+        !turnNotice &&
+        !this.registeredChannelLoopMcpSessions.has(sessionId)
+      ) {
+        const pendingNotice =
+          this.pendingChannelLoopMcpNoticeBySession.get(sessionId);
+        if (pendingNotice) {
+          this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
+          this.emit('turnNotice', sessionId, pendingNotice);
+        }
+      }
       const textResult =
         turnNotice && body ? `${turnNotice}\n\n${body}` : turnNotice || body;
       this.emit('promptComplete', {
@@ -1129,6 +1151,12 @@ export class DaemonChannelBridge
     event: DaemonChannelEvent,
   ): void {
     switch (event.type) {
+      case 'settings_changed': {
+        if (!isRecord(event.data) || event.data['key'] !== 'mcp') break;
+        const { sessionId } = session;
+        void this.reconcileChannelLoopMcpForSession(sessionId, { force: true });
+        break;
+      }
       case 'session_update':
         if (
           isRecord(event.data) &&
@@ -1497,6 +1525,8 @@ export class DaemonChannelBridge
     sessionId: string,
     unregisterChannelLoopMcp = true,
   ): DaemonChannelSessionClient | undefined {
+    this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
+    this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
     const session = this.sessions.get(sessionId);
     if (!session) return undefined;
     this.resolveTurnBarrier(sessionId);
@@ -1531,7 +1561,11 @@ export class DaemonChannelBridge
     return session;
   }
 
-  private reconcileChannelLoopMcpForSession(sessionId: string): Promise<void> {
+  private reconcileChannelLoopMcpForSession(
+    sessionId: string,
+    options?: { force?: boolean },
+  ): Promise<void> {
+    const targetSession = this.sessions.get(sessionId);
     const previous =
       this.channelLoopMcpOperations.get(sessionId) ?? Promise.resolve();
     const operation = previous
@@ -1544,20 +1578,55 @@ export class DaemonChannelBridge
           server !== undefined &&
           this.needsChannelToolServer(sessionId);
         if (!shouldRegister) {
-          if (host && this.registeredChannelLoopMcpSessions.has(sessionId)) {
+          if (
+            host &&
+            (this.registeredChannelLoopMcpSessions.has(sessionId) ||
+              this.channelLoopMcpCleanupSessions.has(sessionId))
+          ) {
             await host.unregister(sessionId);
             this.registeredChannelLoopMcpSessions.delete(sessionId);
+            this.channelLoopMcpCleanupSessions.delete(sessionId);
           }
           return;
         }
-        if (this.registeredChannelLoopMcpSessions.has(sessionId)) return;
-        await host.register(sessionId, (message) =>
-          server.handleMessage(message, { sessionId }),
-        );
+        if (
+          options?.force !== true &&
+          this.registeredChannelLoopMcpSessions.has(sessionId)
+        ) {
+          return;
+        }
+        try {
+          await host.register(sessionId, (message) =>
+            server.handleMessage(message, { sessionId }),
+          );
+        } catch (error) {
+          this.lastError = error;
+          this.registeredChannelLoopMcpSessions.delete(sessionId);
+          if (!targetSession || this.sessions.get(sessionId) !== targetSession)
+            return;
+          const reason = formatBindError(error);
+          if (
+            this.channelLoopMcpWarnedReasonBySession.get(sessionId) === reason
+          )
+            return;
+          this.channelLoopMcpWarnedReasonBySession.set(sessionId, reason);
+          this.pendingChannelLoopMcpNoticeBySession.set(
+            sessionId,
+            `${CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX}${sanitizeLogText(reason, 200)}).`,
+          );
+          process.stderr.write(
+            `[DaemonChannelBridge] Warning: Channel loop MCP server reconciliation for session ${sanitizeLogText(sessionId, 128)} failed: ${sanitizeLogText(reason, 512)}\n`,
+          );
+          return;
+        }
+        this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
+        this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
         this.registeredChannelLoopMcpSessions.add(sessionId);
+        this.channelLoopMcpCleanupSessions.add(sessionId);
         if (!this.needsChannelToolServer(sessionId)) {
           await host.unregister(sessionId);
           this.registeredChannelLoopMcpSessions.delete(sessionId);
+          this.channelLoopMcpCleanupSessions.delete(sessionId);
         }
       })
       .catch((error: unknown) => {

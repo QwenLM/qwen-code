@@ -4,12 +4,221 @@ import {
   createBuiltinProviderCache,
   createComposerTagForItem,
   createMcpResourcesProvider,
+  createSessionProvider,
   escapeGlobQuery,
   fileReferenceInsertText,
   fileSearchGlobPattern,
+  type AtMentionWorkspaceActions,
 } from './useAtMentionSources';
 
+function globProvider(
+  globWorkspace: AtMentionWorkspaceActions['globWorkspace'],
+) {
+  const cache = createBuiltinProviderCache();
+  return createFileProvider(
+    () => ({ globWorkspace }),
+    () => '.',
+    () => cache,
+    'Files',
+    '',
+    () => null,
+  );
+}
+
 describe('useAtMentionSources helpers', () => {
+  it('only offers saved, active sessions other than the receiving session', async () => {
+    const saved = { workspaceCwd: '/project', lastUserPromptAt: '2026-07-03' };
+    const provider = createSessionProvider(
+      () => ({
+        currentSessionId: 'current',
+        listSessionReferences: async () => [
+          { ...saved, sessionId: 'prior', displayName: 'Research' },
+          { ...saved, sessionId: 'current' },
+          { ...saved, sessionId: 'archived', isArchived: true },
+          { ...saved, sessionId: 'standalone', sourceType: 'standalone' },
+          {
+            ...saved,
+            sessionId: 'voice',
+            sourceType: 'default',
+            sourceId: 'realtime_voice:call',
+          },
+          { sessionId: 'empty', workspaceCwd: '/project' },
+        ],
+      }),
+      createBuiltinProviderCache,
+      'Sessions',
+      '',
+    );
+    expect(
+      await provider.search({
+        query: '',
+        signal: new AbortController().signal,
+      }),
+    ).toMatchObject([{ label: 'Research', insertText: '@session:prior ' }]);
+  });
+
+  it('restarts an aborted glob lookup without losing its replacement cache', async () => {
+    const firstRequest =
+      Promise.withResolvers<
+        Awaited<
+          ReturnType<NonNullable<AtMentionWorkspaceActions['globWorkspace']>>
+        >
+      >();
+    const globWorkspace = vi
+      .fn<NonNullable<AtMentionWorkspaceActions['globWorkspace']>>()
+      .mockImplementationOnce(() => firstRequest.promise)
+      .mockResolvedValue({ matches: ['package.json'] });
+    const provider = globProvider(globWorkspace);
+    const first = new AbortController();
+    const second = new AbortController();
+    const stale = provider.search({ query: 'pack', signal: first.signal });
+    first.abort();
+    const current = provider.search({ query: 'pack', signal: second.signal });
+    const settled = Promise.allSettled([stale, current]);
+
+    firstRequest.reject(new DOMException('Aborted', 'AbortError'));
+    expect(await settled).toMatchObject([
+      { status: 'rejected', reason: { name: 'AbortError' } },
+      { status: 'fulfilled', value: [{ label: 'package.json' }] },
+    ]);
+    second.abort();
+    expect(
+      await provider.search({
+        query: 'pack',
+        signal: new AbortController().signal,
+      }),
+    ).toMatchObject([{ label: 'package.json' }]);
+    expect(globWorkspace).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps completed glob results cached after their query is aborted', async () => {
+    const globWorkspace = vi
+      .fn()
+      .mockResolvedValue({ matches: ['package.json'] });
+    const provider = globProvider(globWorkspace);
+    const first = new AbortController();
+    expect(
+      await provider.search({ query: 'pack', signal: first.signal }),
+    ).toMatchObject([{ label: 'package.json' }]);
+    first.abort();
+    expect(
+      await provider.search({
+        query: 'pack',
+        signal: new AbortController().signal,
+      }),
+    ).toMatchObject([{ label: 'package.json' }]);
+    expect(globWorkspace).toHaveBeenCalledTimes(1);
+  });
+  it('skips bundled and runtime-only pool diagnostic MCP rows in @ resource suggestions', async () => {
+    const loadMcpStatus = vi.fn().mockResolvedValue({
+      servers: [
+        {
+          kind: 'mcp_server',
+          name: 'generated-ui',
+          disabled: false,
+          configOrigin: 'bundled',
+          entryCount: 1,
+          transport: 'stdio',
+          status: 'ok',
+          mcpStatus: 'connected',
+        },
+        {
+          kind: 'mcp_server',
+          name: 'pool-only',
+          disabled: false,
+          configOrigin: 'runtime',
+          entryCount: 1,
+          transport: 'stdio',
+          status: 'ok',
+          mcpStatus: 'connected',
+        },
+        {
+          kind: 'mcp_server',
+          name: 'configured-pooled',
+          disabled: false,
+          configOrigin: 'workspace_settings',
+          entryCount: 1,
+          config: { command: 'node', args: ['server.js'] },
+          transport: 'stdio',
+          status: 'ok',
+          mcpStatus: 'connected',
+          resourceCount: 1,
+        },
+        {
+          kind: 'mcp_server',
+          name: 'configured-extension',
+          disabled: false,
+          configOrigin: 'extension',
+          entryCount: 1,
+          transport: 'stdio',
+          status: 'ok',
+          mcpStatus: 'connected',
+          resourceCount: 1,
+        },
+        {
+          kind: 'mcp_server',
+          name: 'runtime-configured-pooled',
+          disabled: false,
+          configOrigin: 'runtime',
+          entryCount: 1,
+          config: { command: 'node', args: ['runtime.js'] },
+          transport: 'stdio',
+          status: 'ok',
+          mcpStatus: 'connected',
+          resourceCount: 1,
+        },
+        {
+          kind: 'mcp_server',
+          name: 'runtime-sdk-unpooled',
+          disabled: false,
+          configOrigin: 'runtime',
+          transport: 'sdk',
+          status: 'ok',
+          mcpStatus: 'connected',
+          resourceCount: 1,
+        },
+        {
+          kind: 'mcp_server',
+          name: 'runtime-websocket-pooled',
+          disabled: false,
+          configOrigin: 'runtime',
+          entryCount: 1,
+          transport: 'websocket',
+          status: 'ok',
+          mcpStatus: 'connected',
+          resourceCount: 0,
+        },
+        {
+          kind: 'mcp_server',
+          name: 'docs',
+          disabled: false,
+          resourceCount: 2,
+          description: 'docs server',
+        },
+      ],
+    });
+    const cache = createBuiltinProviderCache();
+    const provider = createMcpResourcesProvider(
+      () => ({ loadMcpStatus, loadMcpResources: vi.fn() }),
+      () => cache,
+      'MCP',
+      '',
+      (count) => `${count} resources`,
+    );
+    const items = await provider.search({
+      query: '',
+      signal: new AbortController().signal,
+    });
+    expect(items.map((item) => item.label)).toEqual([
+      'configured-extension',
+      'configured-pooled',
+      'docs',
+      'runtime-configured-pooled',
+      'runtime-sdk-unpooled',
+      'runtime-websocket-pooled',
+    ]);
+  });
+
   it('keeps MCP servers referenceable without a resource-reading action', async () => {
     const loadMcpStatus = vi.fn().mockResolvedValue({
       servers: [

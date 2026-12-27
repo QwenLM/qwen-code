@@ -2,6 +2,8 @@
 
 [English](token-usage-trend.md) | [简体中文](token-usage-trend.zh-CN.md)
 
+> **说明：** 本文档中的逐请求 5 点滑动中位数趋势图（D4–D5）已被[Web Shell 用量效率](usage-efficiency.zh-CN.md)中的 30 分段按时间窗口趋势视图取代；成功率（D1）、模型配色（D2）与核心每模型采样保留（D3）保持有效。
+
 ## 状态与范围
 
 分两步实现：

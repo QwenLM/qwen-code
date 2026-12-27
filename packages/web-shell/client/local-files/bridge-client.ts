@@ -211,8 +211,8 @@ export function buildAcpWsUrl(
 
 function realDelay(ms: number): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
+    const timer = setTimeout(resolve, ms) as number | { unref?: () => void };
+    if (typeof timer !== 'number') timer.unref?.();
   });
 }
 

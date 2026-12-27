@@ -23,11 +23,9 @@
 import { render } from 'ink-testing-library';
 import { StrictMode, useEffect } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  AgentStatus,
-  ApprovalMode,
-  type AgentInteractive,
-} from '@qwen-code/qwen-code-core';
+import type { AgentInteractive } from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   AgentViewProvider,
   useAgentViewActions,
@@ -192,7 +190,10 @@ describe('Agent View queued follow-ups (#10069, #10148)', () => {
     streamingByAgent.set(agentA, IDLE);
     await switchTo(app, 'agent-a');
     expect(agentA.enqueueMessage).toHaveBeenCalledTimes(1);
-    expect(agentA.enqueueMessage).toHaveBeenCalledWith('follow-up for later');
+    expect(agentA.enqueueMessage).toHaveBeenCalledWith(
+      'follow-up for later',
+      'user',
+    );
     expect(app.lastFrame()).not.toContain('follow-up for later');
 
     // A later re-render must not re-deliver the message.
@@ -216,7 +217,10 @@ describe('Agent View queued follow-ups (#10069, #10148)', () => {
     // Delivery must not wait for the user to revisit A's tab: A's composer
     // is unmounted here, only the provider persists (#10148).
     expect(agentA.enqueueMessage).toHaveBeenCalledTimes(1);
-    expect(agentA.enqueueMessage).toHaveBeenCalledWith('follow-up while away');
+    expect(agentA.enqueueMessage).toHaveBeenCalledWith(
+      'follow-up while away',
+      'user',
+    );
 
     // Revisiting A later must not re-deliver.
     await switchTo(app, 'agent-a');
@@ -258,6 +262,7 @@ describe('Agent View queued follow-ups (#10069, #10148)', () => {
         expect(agentA.enqueueMessage).toHaveBeenCalledTimes(1);
         expect(agentA.enqueueMessage).toHaveBeenCalledWith(
           'queued at terminal',
+          'user',
         );
       } else {
         expect(agentA.enqueueMessage).not.toHaveBeenCalled();
@@ -289,6 +294,7 @@ describe('Agent View queued follow-ups (#10069, #10148)', () => {
     expect(agentA.enqueueMessage).toHaveBeenCalledTimes(1);
     expect(agentA.enqueueMessage).toHaveBeenCalledWith(
       'first follow-up\nsecond follow-up',
+      'user',
     );
   });
 
@@ -310,6 +316,7 @@ describe('Agent View queued follow-ups (#10069, #10148)', () => {
     expect(agentA.enqueueMessage).toHaveBeenCalledTimes(1);
     expect(agentA.enqueueMessage).toHaveBeenCalledWith(
       'same-batch one\nsame-batch two',
+      'user',
     );
   });
 
@@ -320,7 +327,7 @@ describe('Agent View queued follow-ups (#10069, #10148)', () => {
     submitCapture.current!('hello');
     await switchTo(app, 'agent-a');
     expect(agentA.enqueueMessage).toHaveBeenCalledTimes(1);
-    expect(agentA.enqueueMessage).toHaveBeenCalledWith('hello');
+    expect(agentA.enqueueMessage).toHaveBeenCalledWith('hello', 'user');
     expect(app.lastFrame()).not.toContain('hello');
   });
 });

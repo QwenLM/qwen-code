@@ -381,6 +381,7 @@ describe('AnthropicContentGenerator', () => {
           config: { maxOutputTokens: 500 },
         });
         expect(lastCall().req).not.toHaveProperty('thinking');
+        expect(lastCall().req).not.toHaveProperty('output_config');
       }
     },
   );
@@ -772,6 +773,34 @@ describe('AnthropicContentGenerator', () => {
       );
     });
 
+    it('disables provider retries under a boundedRetries context', async () => {
+      const { retryContext } = await import('../../utils/retryContext.js');
+      const context = {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        boundedRetries: true,
+      };
+      const generator = await newGenerator(cfg());
+      createImpl.mockResolvedValueOnce(reply('claude-test'));
+      await retryContext.run(context, () => generator.generateContent(hello()));
+      createImpl
+        .mockResolvedValueOnce(streamOf(messageDelta('end_turn', 1)))
+        .mockResolvedValueOnce(streamOf({ type: 'message_stop' }))
+        .mockResolvedValueOnce(reply('claude-test'));
+      await retryContext.run(context, async () => {
+        await drain(await generator.generateContentStream(hello()));
+      });
+      await retryContext.run(context, async () => {
+        await drain(await generator.generateContentStream(hello()));
+      });
+      expect(
+        createImpl.mock.calls.map(
+          ([, options]) => (options as { maxRetries?: number })?.maxRetries,
+        ),
+      ).toEqual([0, 0, 0, 0]);
+    });
+
     it('does not retry an unrelated proxy 400', async () => {
       createImpl.mockRejectedValue(
         status400('Invalid signature in thinking block'),
@@ -907,6 +936,19 @@ describe('AnthropicContentGenerator', () => {
       expect(second.req.messages[0].content[0]).not.toHaveProperty(
         'cache_control',
       );
+    });
+
+    it('marks no message when the request asks for system-only caching', async () => {
+      const { req } = await send(base({ reasoning: false }), {
+        ...sysAndTools(),
+        promptCacheSystemOnly: true,
+      });
+      expect(
+        (req.system as Array<{ cache_control?: unknown }>)[0],
+      ).toHaveProperty('cache_control');
+      expect(req.tools?.[0]).toHaveProperty('cache_control');
+      expect(req.messages[0].content[0]).not.toHaveProperty('cache_control');
+      expect(req).not.toHaveProperty('promptCacheSystemOnly');
     });
 
     it('suppresses the cache-scope beta when the body has no scope field (empty system + no tools)', async () => {
@@ -1109,6 +1151,24 @@ describe('AnthropicContentGenerator', () => {
       expect(reqHeaders['X-Custom']).toBeUndefined();
       expect(reqHeaders['anthropic-beta']).toContain(THINKING_BETA);
       expect(reqHeaders['anthropic-beta']).toContain(EFFORT_BETA);
+    });
+
+    it('reports the request dispatch before the SDK call', async () => {
+      createImpl.mockResolvedValue(streamOf(messageDelta('end_turn', 1)));
+      const onDispatch = vi.fn();
+      // Same module instance as the generator's, afresh after resetModules().
+      const { observeRequestDispatch } = await import(
+        '../loggingContentGenerator/request-dispatch.js'
+      );
+
+      await observeRequestDispatch(onDispatch, async () => {
+        await drain(await openStream());
+      });
+
+      expect(onDispatch).toHaveBeenCalledTimes(1);
+      expect(onDispatch.mock.invocationCallOrder[0]).toBeLessThan(
+        createImpl.mock.invocationCallOrder[0],
+      );
     });
 
     it('also sends the computed beta header on streaming requests', async () => {
@@ -2153,7 +2213,11 @@ describe('AnthropicContentGenerator', () => {
     ) =>
       (
         await send(
-          nativeCfg('deepseek-v4-pro', { baseUrl: DEEPSEEK, ...overrides }),
+          nativeCfg('deepseek-v4-pro', {
+            baseUrl: DEEPSEEK,
+            samplingParams: { max_tokens: 64_000 },
+            ...overrides,
+          }),
           request,
         )
       ).req;
@@ -2219,11 +2283,14 @@ describe('AnthropicContentGenerator', () => {
     });
 
     it('does not inject when reasoning is explicitly disabled', async () => {
-      // Without top-level `thinking`, synthetic thinking blocks would be a
-      // protocol violation even on a confirmed-DeepSeek tool-use turn.
+      // Official DeepSeek defaults thinking on when omitted, so disabling emits
+      // `{ type: 'disabled' }` while still treating history as thinking-off.
       const req = await sendDeepSeek({ reasoning: false });
 
-      expect(req).toEqual(NO_THINKING);
+      expect(req).toMatchObject({ thinking: { type: 'disabled' } });
+      expect(req).toEqual(
+        expect.not.objectContaining({ output_config: expect.anything() }),
+      );
       expect(req.messages[1]).toEqual(toolOnlyAssistant);
     });
 
@@ -2245,7 +2312,7 @@ describe('AnthropicContentGenerator', () => {
         },
       );
 
-      expect(req).toEqual(NO_THINKING);
+      expect(req).toMatchObject({ thinking: { type: 'disabled' } });
       expect(req.messages[1]).toEqual({
         role: 'assistant',
         content: [{ type: 'text', text: 'Hello!' }],
@@ -2267,8 +2334,8 @@ describe('AnthropicContentGenerator', () => {
     });
 
     it('does not inject when request sets thinkingConfig.includeThoughts=false', async () => {
-      // The same per-request override (suggestionGenerator / forkedAgent /
-      // ArenaManager) must drop both `thinking` and `output_config`.
+      // Per-request override on official DeepSeek disables thinking explicitly
+      // while omitting `output_config` and keeping history thinking-off.
       const req = await sendDeepSeek(
         { reasoning: { effort: 'medium' } },
         {
@@ -2277,7 +2344,7 @@ describe('AnthropicContentGenerator', () => {
         },
       );
 
-      expect(req).toEqual(NO_THINKING);
+      expect(req).toMatchObject({ thinking: { type: 'disabled' } });
       expect(req).toEqual(
         expect.not.objectContaining({ output_config: expect.anything() }),
       );
@@ -3468,15 +3535,15 @@ describe('AnthropicContentGenerator', () => {
 
     it('uses the default lifetime cap when nothing overrides it', async () => {
       // Drips every 200s stay inside the 240s default idle window, so only
-      // the 900s default lifetime cap can fire.
+      // the default lifetime cap can fire. This wire has no progress window.
       const { stream, gated } = await openGated({}); // drip-fed, never ends
       const captured = consumeUntilSettled(stream);
       gated.push(messageStart());
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i <= DEFAULT_STREAM_MAX_LIFETIME_MS / 200_000; i++) {
         gated.push(thinkingDelta(0, 't'));
         await vi.advanceTimersByTimeAsync(200_000);
       }
-      // The cap fires at t=900s; the t=800s drip holds the idle timer to 1040s.
+      // The cap fires at the default; the last drip holds the idle timer past it.
       const err = await settledOr(
         captured,
         'default-lifetime-cap-did-not-fire',
@@ -3485,6 +3552,8 @@ describe('AnthropicContentGenerator', () => {
         lifetimeExceeded(DEFAULT_STREAM_MAX_LIFETIME_MS),
       );
       expect((err as Error).message).toContain('QWEN_STREAM_MAX_LIFETIME_MS');
+      // The ceiling, not a progress window, cut this one-character drip.
+      expect((err as { progressChars?: number }).progressChars).toBeUndefined();
     });
 
     it('leaves streams unguarded when both timeouts are disabled (<= 0)', async () => {

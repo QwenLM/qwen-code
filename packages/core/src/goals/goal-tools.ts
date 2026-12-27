@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { ToolDisplayNames, ToolNames } from '../tools/tool-names.js';
 import type {
   ToolCallConfirmationDetails,
@@ -45,6 +46,7 @@ import {
 } from './goal-protocol.js';
 
 export interface GoalToolConfig {
+  isInteractive?(): boolean;
   getGoalRuntime(): GoalRuntime;
 }
 
@@ -58,7 +60,8 @@ export interface GetGoalToolParams {
 }
 
 export interface UpdateGoalToolParams {
-  status: 'complete' | 'blocked';
+  status: 'complete' | 'blocked' | 'waiting';
+  task_id?: string;
   reason: string;
   /**
    * @deprecated The verifier judges a proposal from the tail of the Goal's
@@ -108,7 +111,7 @@ type GetGoalRuntime = Pick<GoalRuntime, 'getGoalForWorker'> & {
 
 type UpdateGoalRuntime = Pick<
   GoalRuntime,
-  'getGoalForWorker' | 'recordTerminalProposal'
+  'getGoalForWorker' | 'recordTerminalProposal' | 'requestShellWait'
 > & {
   getSnapshotForPermit?: GoalRuntime['getSnapshotForPermit'];
 };
@@ -147,6 +150,7 @@ class GetGoalInvocation extends BaseToolInvocation<
     const payload = projectWorkerView(view, snapshot);
     return {
       llmContent: JSON.stringify(payload),
+      ...codeModeFields(() => payload),
       returnDisplay: `Active goal · revision ${view.revision}`,
     };
   }
@@ -156,6 +160,8 @@ export class GetGoalTool extends BaseDeclarativeTool<
   GetGoalToolParams,
   GoalToolResult
 > {
+  override readonly codeModeResultSignature =
+    'active?: boolean; snapshot?: {v: number; activity: string; goal: {goalId: string; revision: number; objective: string; status: string; turnCount: number; tokensUsed: number; tokenBudget?: number; turnBudget?: number; activeTimeMs: number; activeTimeBudgetMs?: number; lastReason?: string; [key: string]: unknown} | null}; verifierFeedback?: string; lastGoal?: {goalId: string; revision: number; status: string; turnCount: number; tokensUsed: number; activeTimeMs: number; tokenBudget?: number; turnBudget?: number; activeTimeBudgetMs?: number; lastReason?: string}';
   static readonly Name = ToolNames.GET_GOAL;
 
   constructor(private readonly config: GoalToolConfig) {
@@ -247,11 +253,13 @@ function unpermittedGoalResult(lastGoal: LastGoalSummary | undefined) {
   if (!lastGoal) {
     return {
       llmContent: JSON.stringify({ active: false }),
+      ...codeModeFields(() => ({ active: false })),
       returnDisplay: 'No active Goal is available for this turn.',
     };
   }
   return {
     llmContent: JSON.stringify({ active: false, lastGoal }),
+    ...codeModeFields(() => ({ active: false, lastGoal })),
     returnDisplay: `No Goal turn is permitted · last Goal ${lastGoal.status} after ${lastGoal.turnCount} ${lastGoal.turnCount === 1 ? 'turn' : 'turns'}`,
   };
 }
@@ -269,6 +277,8 @@ class UpdateGoalInvocation extends BaseToolInvocation<
   }
 
   getDescription(): string {
+    if (this.params.status === 'waiting')
+      return `Wait for background shell ${this.params.task_id}`;
     return `Propose that the Goal is ${this.params.status} for this permitted turn`;
   }
 
@@ -286,6 +296,20 @@ class UpdateGoalInvocation extends BaseToolInvocation<
       view.revision !== this.permit.revision
     ) {
       throw staleGoalTurnError();
+    }
+    if (this.params.status === 'waiting') {
+      const taskId = this.params.task_id;
+      if (!taskId || !this.runtime.requestShellWait?.(permit, taskId)) {
+        throw new Error(
+          'Cannot wait for this shell. Check whether the task has already finished or waiting is unavailable on this host.',
+        );
+      }
+      return {
+        llmContent:
+          'Waiting for the background shell notification. After it arrives, verify the terminal status file and requested outputs before proposing completion.',
+        returnDisplay: `Waiting for background shell ${taskId}`,
+        terminateTurn: true,
+      };
     }
     const proposal: GoalTerminalProposal = {
       status: this.params.status,
@@ -328,6 +352,7 @@ class UpdateGoalInvocation extends BaseToolInvocation<
     }
     return {
       llmContent: JSON.stringify(payload),
+      ...codeModeFields(() => payload),
       returnDisplay,
       ...(receipt.readyForVerification ? { terminateTurn: true } : {}),
     };
@@ -338,19 +363,40 @@ export class UpdateGoalTool extends BaseDeclarativeTool<
   UpdateGoalToolParams,
   GoalToolResult
 > {
+  override readonly codeModeResultSignature =
+    'proposalRecorded?: boolean; readyForVerification?: boolean; goalLifecycleChanged?: boolean; nextAction?: string';
   static readonly Name = ToolNames.UPDATE_GOAL;
 
   constructor(private readonly config: GoalToolConfig) {
+    const interactive = config.isInteractive?.();
     super(
       UpdateGoalTool.Name,
       ToolDisplayNames.UPDATE_GOAL,
-      "Propose that the current Goal is complete or blocked; an independent verifier decides and this tool never changes the Goal's status.\n\n" +
+      (interactive
+        ? 'When only a finite background shell remains, use status="waiting" with its task_id and reason to end this turn until notified. Never wait on servers or watchers. '
+        : '') +
+        "Propose that the current Goal is complete or blocked; an independent verifier decides and this tool never changes the Goal's status.\n\n" +
         "The verifier reads only the most recent records of this Goal's transcript (your visible output, tool results, the user's messages), so run the checks that prove every objective condition immediately before calling. If completion depends on content delivered in this turn, emit only what the objective requires first, with no progress or completion commentary. For blocked, set blockerKind: authority (a user or maintainer decision or permission is required), external (an evidenced external resource or capability is unavailable), or infeasible (a tool result, not your own text, shows the objective cannot be satisfied as written: it contradicts itself, names a target that verifiably does not exist, or needs an action no tool can perform; never for difficulty, uncertainty, information you could still obtain, or wanting to ask; the reason must state what was checked and why no in-scope work could satisfy the objective). The verifier may accept those three on the first turn they are proposed; a rejected proposal leaves the Goal running. Omit blockerKind, or set repeated, for the same blocker with the exact same reason text across three consecutive Goal turns, which is only sent to the verifier on the third. Never tell the user the Goal is complete or blocked: when the result reports readyForVerification, end the turn with no further text; otherwise keep working. The Goal status card reports the verdict.",
       Kind.Think,
       {
         type: 'object',
         properties: {
-          status: { type: 'string', enum: ['complete', 'blocked'] },
+          status: {
+            type: 'string',
+            enum: interactive
+              ? ['complete', 'blocked', 'waiting']
+              : ['complete', 'blocked'],
+          },
+          ...(interactive
+            ? {
+                task_id: {
+                  type: 'string',
+                  minLength: 1,
+                  description:
+                    'Running background shell id, required only for waiting.',
+                },
+              }
+            : {}),
           reason: {
             type: 'string',
             minLength: 1,
@@ -386,6 +432,10 @@ export class UpdateGoalTool extends BaseDeclarativeTool<
   protected override validateToolParamValues(
     params: UpdateGoalToolParams,
   ): string | null {
+    if (params.status === 'waiting' && (!params.task_id || params.blockerKind))
+      return 'Waiting requires a task_id and no blockerKind.';
+    if (params.status !== 'waiting' && params.task_id !== undefined)
+      return 'task_id is only valid for waiting.';
     return validateGoalProposalReason(params.reason);
   }
 
@@ -515,6 +565,8 @@ export interface PendingGoalProposal {
 }
 
 export interface ProposeGoalToolConfig extends GoalToolConfig {
+  getGoalProposalHostSupported(): boolean;
+  isGoalProposalAvailable(): boolean;
   getGoalRuntimeReady(): Promise<GoalRuntime>;
   isTrustedFolder(): boolean;
   getApprovalMode(): ApprovalMode;
@@ -708,6 +760,12 @@ class ProposeGoalInvocation extends BaseToolInvocation<
         type: ToolErrorType.EXECUTION_DENIED,
       };
     }
+    if (!this.config.isGoalProposalAvailable()) {
+      return {
+        message: PROPOSE_GOAL_NO_TURN_MESSAGE,
+        type: ToolErrorType.EXECUTION_DENIED,
+      };
+    }
     if (this.config.hasPendingGoalProposal()) {
       return {
         message: PROPOSE_GOAL_PENDING_MESSAGE,
@@ -808,6 +866,7 @@ class ProposeGoalInvocation extends BaseToolInvocation<
     };
     return {
       llmContent: JSON.stringify(payload),
+      ...codeModeFields(() => payload),
       returnDisplay: `Goal approved · ${capDisplay(objective)}`,
     };
   }
@@ -830,6 +889,9 @@ export class ProposeGoalTool extends BaseDeclarativeTool<
   ProposeGoalToolParams,
   GoalToolResult
 > {
+  override readonly alwaysListsWhenToUse = true;
+  override readonly codeModeResultSignature =
+    'approved?: boolean; objective?: string; replacesGoalId?: string; next?: string';
   static readonly Name = ToolNames.PROPOSE_GOAL;
 
   constructor(private readonly config: ProposeGoalToolConfig) {
@@ -853,7 +915,7 @@ export class ProposeGoalTool extends BaseDeclarativeTool<
       },
       true,
       false,
-      true,
+      !config.getGoalProposalHostSupported(),
     );
   }
 

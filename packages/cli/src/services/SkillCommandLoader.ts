@@ -5,13 +5,14 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core';
+import { recordAutoSkillUsage } from '@qwen-code/qwen-code-core/skills/skill-curator.js';
 import {
-  createDebugLogger,
-  appendToLastTextPart,
   buildSkillLlmContent,
   applySkillSideEffects,
-  recordAutoSkillUsage,
-} from '@qwen-code/qwen-code-core';
+  buildMcpDependencyWarning,
+} from '@qwen-code/qwen-code-core/tools/skill-utils.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { appendToLastTextPart } from '@qwen-code/qwen-code-core/utils/partUtils.js';
 import { dirname } from 'node:path';
 import type { ICommandLoader } from './types.js';
 import {
@@ -147,7 +148,6 @@ export class SkillCommandLoader implements ICommandLoader {
           skillDetail: {
             name: skill.name,
             description: skill.description,
-            body: skill.body,
             filePath: skill.filePath,
             level: skill.level,
             ...(isExtension && skill.extensionName
@@ -158,6 +158,14 @@ export class SkillCommandLoader implements ICommandLoader {
               : {}),
           },
           action: async (context, _args): Promise<SlashCommandActionReturn> => {
+            if (skill.userInvocable === false) {
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: `Skill "${skill.name}" is unavailable in this turn.`,
+              };
+            }
+
             if (this.config?.getShellExecutionSandbox?.()) {
               return {
                 type: 'message',
@@ -173,6 +181,18 @@ export class SkillCommandLoader implements ICommandLoader {
                 content: `Skill "${skill.name}" is disabled.`,
               };
             }
+            // Read the body before applying side effects so a damaged skill
+            // cannot arm grants/hooks when its instructions fail.
+            let selectedBody: string;
+            try {
+              selectedBody = skill.body;
+            } catch (error) {
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: `Skill "${skill.name}" could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
+              };
+            }
             // Apply the skill's declared side effects — allowedTools and
             // frontmatter hooks — before its body is submitted, exactly as the
             // Skill tool does when the model invokes it. Registering only the
@@ -182,7 +202,7 @@ export class SkillCommandLoader implements ICommandLoader {
 
             const body = buildSkillLlmContent(
               dirname(skill.filePath),
-              skill.body,
+              selectedBody,
             );
 
             // See BundledSkillLoader: the arguments are written down for the
@@ -205,6 +225,17 @@ export class SkillCommandLoader implements ICommandLoader {
               if (!clearSkillArgs(skill.name)) {
                 content = appendToLastTextPart(content, staleArgsWarning());
               }
+            }
+            // Same MCP dependency warning the Skill tool emits, so a
+            // user-invoked activation also learns before the first tool
+            // call fails opaquely (#17323 F3). The config is nullable on
+            // this loader — without it there is nothing to check (#17323
+            // R7-1).
+            const mcpWarning = this.config
+              ? buildMcpDependencyWarning(this.config, skill)
+              : '';
+            if (mcpWarning) {
+              content = appendToLastTextPart(content, mcpWarning);
             }
 
             return {

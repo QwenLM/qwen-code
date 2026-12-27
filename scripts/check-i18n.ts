@@ -14,13 +14,13 @@ import { glob } from 'glob';
 import {
   MUST_TRANSLATE_KEYS,
   SUPPORTED_LANGUAGES,
-} from '../packages/cli/src/i18n/index.js';
+} from '../packages/serve/src/support/i18n/index.js';
 import type { LanguageDefinition } from '../packages/cli/src/i18n/languages.js';
 import {
   getTranslationModuleExport,
   isTranslationDict,
   type TranslationDict,
-} from '../packages/cli/src/i18n/translationDict.js';
+} from '../packages/serve/src/support/i18n/translationDict.js';
 
 export interface LocaleStats {
   code: string;
@@ -405,7 +405,7 @@ export async function checkI18n(
 
   const localesDir =
     options.localesDir ??
-    path.join(__dirname, '../packages/cli/src/i18n/locales');
+    path.join(__dirname, '../packages/serve/src/support/i18n/locales');
   const sourceDir =
     options.sourceDir ?? path.join(__dirname, '../packages/cli/src');
   const supportedLanguages = options.supportedLanguages ?? SUPPORTED_LANGUAGES;

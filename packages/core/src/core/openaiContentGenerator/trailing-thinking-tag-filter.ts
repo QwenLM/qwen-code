@@ -12,6 +12,7 @@ const RELEASED_CLOSING_MARKUP = /<\//;
 // `<thinking` markup retains the existing literal-content behavior.
 const LITERAL_OPENING_MARKUP =
   /<(?!(?:t|th|thi|thin|thinki|thinkin)\s*(?=<|$)|think(?=$)|thinking(?=$))[a-z!?]/i;
+const PLAIN_TEXT_BLOCKERS = /[\n\r<`~]/;
 const MAX_PENDING_LENGTH = 128;
 /**
  * Rolling window over released text. Wide enough to hold a closer split
@@ -24,6 +25,11 @@ export class TrailingThinkingTagFilter {
   private pending = '';
   private hasVisibleText = false;
   private literalContent = false;
+  private openTicks = 0;
+  private openIsFence = false;
+  private pendingTicks = 0;
+  private tickRunAtLineStart = false;
+  private pendingFenceClose = false;
   private markerTail = '';
   private emittedTail = '';
   private previousLineBlank = true;
@@ -32,14 +38,78 @@ export class TrailingThinkingTagFilter {
   sanitizedTagName?: 'think' | 'thinking';
 
   parse(text: string, final: boolean, completed: boolean): string {
+    // Once literal content is latched, every call releases everything.
+    if (this.literalContent) return this.releaseAll(this.pending + text);
+    // With nothing held, mid-line text with no markup, line break or fence
+    // character, joining tails without markup, cannot change a tag, latch or
+    // line state.
+    if (
+      this.pending === '' &&
+      !this.currentLineBlank &&
+      this.openTicks === 0 &&
+      this.pendingTicks === 0 &&
+      !PLAIN_TEXT_BLOCKERS.test(text) &&
+      !this.markerTail.includes('<') &&
+      !this.emittedTail.includes('<')
+    ) {
+      this.markerTail = (this.markerTail + text)
+        .replace(/\s+$/, ' ')
+        .slice(-12);
+      return this.releaseAll(text);
+    }
     this.pending += text;
-    const markers = this.markerTail + text;
-    // Bare closing tags are ambiguous in code or tagged examples. Keep those
-    // answers verbatim rather than guessing which occurrence was intentional.
-    this.literalContent ||=
-      /`|~{3}/.test(markers) || LITERAL_OPENING_MARKUP.test(markers);
-    this.markerTail = markers.replace(/\s+$/, ' ').slice(-12);
+    let outsideCode = '';
     for (const character of text) {
+      if (character === '`') {
+        if (this.pendingTicks === 0) {
+          // Only the run's own position decides whether it can be a fence.
+          this.tickRunAtLineStart =
+            this.currentLineBlank && this.lineIndent < 4;
+          if (this.openTicks === 0) {
+            this.literalContent ||=
+              this.currentLineBlank &&
+              this.previousLineBlank &&
+              this.lineIndent >= 4;
+          }
+          // Ticks are trailing content on a candidate closing fence line.
+          this.pendingFenceClose = false;
+        }
+        this.currentLineBlank = false;
+        this.pendingTicks++;
+        continue;
+      }
+      if (this.pendingTicks > 0) {
+        const run = this.pendingTicks;
+        this.pendingTicks = 0;
+        if (this.openTicks === 0) {
+          this.openTicks = run;
+          this.openIsFence = run >= 3 && this.tickRunAtLineStart;
+        } else if (run === this.openTicks) {
+          if (this.openIsFence) {
+            // An equal-length run inside the block content -- a fence written
+            // into a string literal, a nested example -- does not close it.
+            this.pendingFenceClose = this.tickRunAtLineStart;
+          } else {
+            this.openTicks = 0;
+            outsideCode += ' ';
+          }
+        }
+      }
+      if (this.pendingFenceClose) {
+        // A closing fence line may carry nothing but whitespace, so the run is
+        // only confirmed once its line ends.
+        if (character === '\n') {
+          this.pendingFenceClose = false;
+          this.openTicks = 0;
+          this.openIsFence = false;
+          outsideCode += ' ';
+        } else if (!/[ \t\r]/.test(character)) {
+          this.pendingFenceClose = false;
+        }
+      }
+      if (this.openTicks === 0) {
+        outsideCode += character;
+      }
       if (character === '\n') {
         this.previousLineBlank = this.currentLineBlank;
         this.currentLineBlank = true;
@@ -55,13 +125,22 @@ export class TrailingThinkingTagFilter {
       } else {
         // Indented code cannot interrupt a paragraph; one newline and four
         // spaces alone must still allow the known orphan suffix to be stripped.
-        this.literalContent ||=
-          this.currentLineBlank &&
-          this.previousLineBlank &&
-          this.lineIndent >= 4;
+        if (this.openTicks === 0) {
+          this.literalContent ||=
+            this.currentLineBlank &&
+            this.previousLineBlank &&
+            this.lineIndent >= 4;
+        }
         this.currentLineBlank = false;
       }
     }
+    const markers = this.markerTail + outsideCode;
+    // Bare closing tags are ambiguous in open code or tagged examples. Closed
+    // backtick spans/fences do not latch permanently so ordinary answers with
+    // inline code still drop a stray trailing closer.
+    this.literalContent ||=
+      /~{3}/.test(markers) || LITERAL_OPENING_MARKUP.test(markers);
+    this.markerTail = markers.replace(/\s+$/, ' ').slice(-12);
 
     const closing = CLOSING_TAG_LINE.exec(this.pending);
     let candidateStart = closing?.index ?? this.pending.lastIndexOf('\n');
@@ -98,6 +177,8 @@ export class TrailingThinkingTagFilter {
     );
     const eligible =
       !this.literalContent &&
+      this.openTicks === 0 &&
+      this.pendingTicks === 0 &&
       candidateStart >= 0 &&
       (this.hasVisibleText || /\S/.test(prefix)) &&
       this.pending.length - candidateStart <= MAX_PENDING_LENGTH;
@@ -139,6 +220,13 @@ export class TrailingThinkingTagFilter {
     this.pending = '';
     this.noteReleased(held);
     return held;
+  }
+
+  private releaseAll(text: string): string {
+    this.pending = '';
+    this.hasVisibleText ||= /\S/.test(text);
+    this.noteReleased(text);
+    return text;
   }
 
   /**

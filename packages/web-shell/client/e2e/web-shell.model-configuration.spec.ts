@@ -4,28 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
+import { submitLocalCommand } from './visuals/harness';
 
-test('updates the current model badge when selecting from welcome settings', async ({
+test('moves the default radio when selecting from welcome settings', async ({
   page,
 }, testInfo) => {
   await openModelSettings(page, testInfo, true);
-  const select = page.getByRole('button', {
-    name: 'Set current Configured Test Model',
-    exact: true,
-  });
-  await select.click();
-  await expect(select).toHaveCount(0);
-  const row = page
-    .getByTestId('model-management')
-    .locator('[class*="modelRow"]')
-    .filter({
-      has: page.getByText('Configured Test Model', { exact: true }),
-    });
-  await expect(row.getByText('Current', { exact: true })).toBeVisible();
-  await expect(
-    page.getByRole('button', { name: 'Set current Qwen Test', exact: true }),
-  ).toBeVisible();
+  const current = modelRow(page, 'Qwen Test').getByRole('radio');
+  const configured = modelRow(page, 'Configured Test Model').getByRole('radio');
+  await expect(current).toBeChecked();
+  await configured.click();
+  await expect(configured).toBeChecked();
+  await expect(current).not.toBeChecked();
 });
 
 import type {
@@ -38,11 +29,16 @@ import {
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+import {
+  chooseModelAction,
+  modelRow,
+  openModelActions,
+} from './utils/modelSettings';
 
 async function openModelSettings(
   page: Page,
   testInfo: TestInfo,
-  welcome = false,
+  welcome: boolean | 'harness' = false,
 ) {
   const scenario = createWebShellDaemonScenario({
     settings: {
@@ -51,6 +47,7 @@ async function openModelSettings(
           ['fastModel', 'Fast Model'],
           ['advisorModel', 'Advisor Model'],
           ['imageModel', 'Image Model'],
+          ['videoModel', 'Video Model'],
           ['voiceModel', 'Voice Model'],
         ] as const
       ).map(([key, label]) => ({
@@ -115,7 +112,14 @@ async function openModelSettings(
         description: 'Custom provider',
         protocol: 'openai',
         protocolOptions: ['openai', 'anthropic', 'gemini'],
-        steps: ['protocol', 'baseUrl', 'apiKey', 'models', 'advancedConfig'],
+        steps: [
+          'protocol',
+          'wireApi',
+          'baseUrl',
+          'apiKey',
+          'models',
+          'advancedConfig',
+        ],
         showAdvancedConfig: true,
       },
     ],
@@ -180,6 +184,17 @@ async function openModelSettings(
       await route.fallback();
     }
   });
+  await page.route('**/image-models', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        json: {
+          models: configurations.filter((entry) => entry.purpose === 'image'),
+        },
+      });
+    } else {
+      await route.fallback();
+    }
+  });
   await page.route('**/workspace/settings', async (route) => {
     let changed:
       | { key: string; value: unknown; scope: 'user' | 'workspace' }
@@ -207,9 +222,13 @@ async function openModelSettings(
       await daemon.sendEvent({ v: 1, type: 'settings_changed', data: changed });
   });
   await page.goto(
-    welcome ? '/' : `/session/${encodeURIComponent(scenario.sessionId)}`,
+    welcome === 'harness'
+      ? `/e2e/settings-harness.html?sessionId=${encodeURIComponent(scenario.sessionId)}`
+      : welcome
+        ? '/'
+        : `/session/${encodeURIComponent(scenario.sessionId)}`,
   );
-  if (!welcome) {
+  if (welcome !== true) {
     const connection = await daemon.sse.waitForConnection(scenario.sessionId);
     await daemon.sendEvent(
       replayCompleteEvent({ sessionId: connection.sessionId }),
@@ -219,43 +238,52 @@ async function openModelSettings(
     await page
       .getByRole('button', { name: 'Toggle menu', exact: true })
       .click();
+    await page
+      .getByRole('button', { name: 'Main navigation', exact: true })
+      .click();
   }
-  await page.getByRole('button', { name: 'More', exact: true }).click();
-  await page
-    .getByRole('button', { name: 'Settings', exact: true })
-    .first()
-    .click();
+  if (welcome === 'harness') {
+    await submitLocalCommand(page, '/settings');
+  } else {
+    await page
+      .getByRole('button', { name: 'Settings', exact: true })
+      .first()
+      .click();
+  }
   await page
     .getByRole('navigation', { name: 'Settings' })
     .getByRole('button', { name: /^Model/ })
     .click();
   const modelList = page.getByTestId('model-management');
+  await chooseModelAction(
+    page,
+    'Configured Test Model',
+    'Provider configuration',
+  );
+  const dialog = page.getByRole('dialog', { name: 'Provider configuration' });
   await expect(
-    modelList.getByText('configured-test-model', { exact: true }).first(),
-  ).toBeVisible();
-  await expect(
-    modelList.getByText('Configured for image and audio input.', {
+    dialog.getByText('configured-test-model · 131K context · Image · Audio', {
       exact: true,
     }),
   ).toBeVisible();
+  await expect(dialog.getByText(/Video/)).toHaveCount(0);
   await expect(
-    modelList.getByText('Context: 131,072 tokens', { exact: true }),
+    dialog.getByText('Configured for image and audio input.', { exact: true }),
   ).toBeVisible();
   await expect(
-    modelList.getByText('WEB_SHELL_TEST_API_KEY', { exact: true }),
+    dialog.getByText('WEB_SHELL_TEST_API_KEY', { exact: true }),
   ).toBeVisible();
-  await expect(modelList.getByText('Image', { exact: true })).toBeVisible();
-  await expect(modelList.getByText('Audio', { exact: true })).toBeVisible();
-  await expect(modelList.getByText('Video', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(await openModelActions(page, 'Qwen Test')).toHaveText([
+    'Provider configuration',
+  ]);
+  await page.keyboard.press('Escape');
   await expect(
-    modelList.getByRole('button', { name: 'Delete Qwen Test', exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    modelList.getByRole('button', {
-      name: 'Delete Configured Test Model',
-      exact: true,
+    (await openModelActions(page, 'Configured Test Model')).filter({
+      hasText: 'Delete',
     }),
   ).toBeVisible();
+  await page.keyboard.press('Escape');
   await modelList.scrollIntoViewIfNeeded();
   const listBounds = await modelList.boundingBox();
   expect(listBounds).not.toBeNull();
@@ -278,22 +306,28 @@ async function openAdvancedConfiguration(page: Page, testInfo: TestInfo) {
 
 async function enterCustomConnection(page: Page) {
   await page.getByRole('button', { name: /Custom providers/ }).click();
-  await page
-    .getByRole('button', { name: /Standard OpenAI API format/ })
-    .click();
+  await expect(
+    page.getByRole('combobox', { name: 'API format' }),
+  ).toContainText('Chat Completions');
   await page
     .getByLabel('Base URL', { exact: true })
     .fill('https://models.example/v1');
-  await page.getByRole('button', { name: 'next', exact: true }).click();
   await page.getByLabel('API Key', { exact: true }).fill('test-only-api-key');
-  await page.getByRole('button', { name: 'next', exact: true }).click();
   await page
     .getByLabel('Model IDs', { exact: true })
     .fill('test-model, second-model, test-model');
-  await page.getByRole('button', { name: 'next', exact: true }).click();
-  await expect(
-    page.getByLabel('Context window', { exact: true }),
-  ).toBeVisible();
+  const context = page.getByLabel('Context window', { exact: true });
+  await expect(context).toBeHidden();
+  await page
+    .getByRole('button', { name: 'Advanced Config (optional)', exact: true })
+    .click();
+  await expect(context).toBeVisible();
+}
+
+async function reviewConfiguration(page: Page) {
+  await page
+    .getByRole('button', { name: 'Review configuration', exact: true })
+    .click();
 }
 
 for (const viewport of [
@@ -333,17 +367,21 @@ for (const viewport of [
       path: testInfo.outputPath('advanced.png'),
       fullPage: true,
     });
+    await reviewConfiguration(page);
+    await expect(
+      page.getByRole('button', { name: 'Save', exact: true }),
+    ).toBeVisible();
     await page.getByRole('button', { name: 'previous', exact: true }).click();
     await expect(page.getByLabel('Model IDs', { exact: true })).toHaveValue(
       'test-model, second-model, test-model',
     );
-    await page.getByRole('button', { name: 'next', exact: true }).click();
+    await expect(context).toBeVisible();
     await expect(context).toHaveValue('131072');
     await expect(maxTokens).toHaveValue('8192');
     await expect(
       page.getByRole('switch', { name: 'Enable thinking', exact: true }),
     ).toBeChecked();
-    await page.getByRole('button', { name: 'next', exact: true }).click();
+    await reviewConfiguration(page);
     await expect(page.getByText('131072', { exact: true })).toBeVisible();
     await expect(page.getByText('8192', { exact: true })).toBeVisible();
     await expect(
@@ -394,6 +432,7 @@ for (const viewport of [
         {
           providerId: 'custom-openai-compatible',
           protocol: 'openai',
+          wireApi: 'chat-completions',
           baseUrl: 'https://models.example/v1',
           apiKey: 'test-only-api-key',
           modelIds: ['test-model', 'second-model'],
@@ -422,7 +461,7 @@ test('keeps invalid values editable and preserves defaults on a failed save', as
   for (const input of [context, maxTokens]) {
     for (const value of ['0', '-1', '1.5', 'abc', '10000001']) {
       await input.fill(value);
-      await page.getByRole('button', { name: 'next', exact: true }).click();
+      await reviewConfiguration(page);
       await expect(input).toHaveValue(value);
       await expect(input).toHaveAttribute('aria-invalid', 'true');
       await expect(
@@ -436,7 +475,7 @@ test('keeps invalid values editable and preserves defaults on a failed save', as
     .check();
   await page.getByRole('checkbox', { name: 'Image', exact: true }).uncheck();
   await page.getByRole('checkbox', { name: 'Video', exact: true }).uncheck();
-  await page.getByRole('button', { name: 'next', exact: true }).click();
+  await reviewConfiguration(page);
   await expect(
     page.getByText('Select at least one input type or turn off modality.', {
       exact: true,
@@ -445,7 +484,7 @@ test('keeps invalid values editable and preserves defaults on a failed save', as
   await page
     .getByRole('switch', { name: 'Enable modality', exact: true })
     .uncheck();
-  await page.getByRole('button', { name: 'next', exact: true }).click();
+  await reviewConfiguration(page);
 
   const requests: DaemonAuthProviderInstallRequest[] = [];
   await page.route('**/workspace/auth/provider', async (route) => {
@@ -484,9 +523,10 @@ test('keeps invalid values editable and preserves defaults on a failed save', as
   await expect(
     page.getByRole('switch', { name: 'Enable modality', exact: true }),
   ).not.toBeChecked();
-  await page.getByRole('button', { name: 'next', exact: true }).click();
+  await reviewConfiguration(page);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => requests.length).toBe(2);
+  expect(requests[0]).toHaveProperty('wireApi', 'chat-completions');
   expect(requests[0]).toHaveProperty('advancedConfig', {
     replaceExisting: true,
   });
@@ -515,9 +555,7 @@ test('starts a fresh provider configuration with default limits and capabilities
   await page
     .getByRole('option', { name: 'Image generation', exact: true })
     .click();
-  for (let index = 0; index < 5; index += 1) {
-    await page.getByRole('button', { name: 'previous', exact: true }).click();
-  }
+  await page.getByRole('button', { name: 'previous', exact: true }).click();
   await enterCustomConnection(page);
   await expect(
     page.getByRole('combobox', { name: 'Model purpose' }),
@@ -552,10 +590,158 @@ test('starts a fresh provider configuration with default limits and capabilities
 });
 
 function roleSetting(page: Page, name: string) {
-  return page.getByRole('group').filter({
-    has: page.locator('[data-slot="field-label"]').filter({ hasText: name }),
-  });
+  return page
+    .getByRole('group')
+    .filter({
+      has: page.locator('[data-slot="field-label"]').filter({ hasText: name }),
+    })
+    .locator('button:not([data-reset-setting])');
 }
+
+test('revoking add permission closes auxiliary setup and keeps existing choices available', async ({
+  page,
+}, testInfo) => {
+  await openModelSettings(page, testInfo, 'harness');
+  await roleSetting(page, 'Image Model').click();
+  const add = page.getByRole('button', { name: 'Add Image Model' });
+  await add.click();
+  await expect(
+    page
+      .getByRole('dialog', { name: 'Add Image Model' })
+      .getByLabel('Base URL', { exact: true }),
+  ).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new CustomEvent('model-management-change', {
+        detail: { allowAdd: false },
+      }),
+    ),
+  );
+  await expect(
+    page.getByRole('listbox', { name: 'Set Image Model' }),
+  ).toBeVisible();
+  await expect(add).toHaveCount(0);
+  await expect(
+    page.getByRole('option', { name: /Image endpoint/ }),
+  ).toHaveCount(2);
+});
+
+test('adds video from an empty picker and binds the selected protocol and endpoint', async ({
+  page,
+}, testInfo) => {
+  const { daemon } = await openModelSettings(page, testInfo);
+  const baseUrl = 'https://videos.example';
+  const modelId = 'custom-video';
+  const videoModel = `openai:${modelId}\0${baseUrl}`;
+  const requests: DaemonAuthProviderInstallRequest[] = [];
+  await page.route('**/models?scene=video', (route) =>
+    route.fulfill({
+      json: {
+        models: requests.length
+          ? [
+              {
+                authType: 'openai',
+                modelId,
+                baseUrl: `${baseUrl}/`,
+                videoModel,
+              },
+            ]
+          : [],
+      },
+    }),
+  );
+  await page.route('**/workspace/auth/provider', async (route) => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({
+      json: {
+        authType: 'openai',
+        modelId: 'current-chat',
+        baseUrl: 'https://chat.example/v1',
+      },
+    });
+  });
+  await roleSetting(page, 'Video Model').click();
+  const add = page.getByRole('button', { name: 'Add Video Model' });
+  await add.click();
+  await page
+    .getByRole('dialog', { name: 'Add Video Model' })
+    .getByRole('button', { name: 'cancel', exact: true })
+    .click();
+  await expect(add).toBeVisible();
+  expect(requests).toHaveLength(0);
+  await add.click();
+  const dialog = page.getByRole('dialog', { name: 'Add Video Model' });
+  await expect(dialog.getByRole('combobox')).toHaveCount(1);
+  const baseUrlInput = dialog.getByLabel('Base URL', { exact: true });
+  await expect(baseUrlInput).toHaveAccessibleDescription(/video-synthesis/);
+  await dialog.getByRole('combobox', { name: 'Video protocol' }).click();
+  await page.getByRole('option', { name: 'OpenAI-compatible Videos' }).click();
+  await expect(baseUrlInput).toHaveAccessibleDescription(/without \/videos/);
+  await baseUrlInput.fill(baseUrl);
+  await dialog.getByLabel('API Key', { exact: true }).fill('dummy-key');
+  await dialog.getByLabel('Model IDs', { exact: true }).fill(modelId);
+  await reviewConfiguration(page);
+  await dialog.getByRole('button', { name: 'Save and use' }).click();
+  await expect
+    .poll(() =>
+      daemon.requests
+        .filter((r) => r.method === 'POST' && r.path === '/workspace/settings')
+        .map((r) => r.body),
+    )
+    .toContainEqual({
+      scope: 'workspace',
+      key: 'videoModel',
+      value: videoModel,
+    });
+  expect(requests).toMatchObject([
+    {
+      modelIds: [modelId],
+      baseUrl,
+      advancedConfig: { purpose: 'video', videoProtocol: 'openai-videos' },
+    },
+  ]);
+  expect(daemon.modelRequests()).toHaveLength(0);
+});
+
+test('leaves a batch of image models for manual selection after a failed save and retry', async ({
+  page,
+}, testInfo) => {
+  const { daemon } = await openModelSettings(page, testInfo);
+  let attempts = 0;
+  await page.route('**/workspace/auth/provider', async (route) => {
+    attempts++;
+    await route.fulfill(
+      attempts === 1
+        ? { status: 400, json: { error: 'Retry setup' } }
+        : { json: { authType: 'openai' } },
+    );
+  });
+  await roleSetting(page, 'Image Model').click();
+  await page.getByRole('button', { name: 'Add Image Model' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add Image Model' });
+  await expect(dialog.getByRole('combobox')).toHaveCount(0);
+  await dialog
+    .getByLabel('Base URL', { exact: true })
+    .fill('https://images-one.example/v1');
+  await dialog.getByLabel('API Key', { exact: true }).fill('dummy-key');
+  await dialog
+    .getByLabel('Model IDs', { exact: true })
+    .fill('image-model, another');
+  await reviewConfiguration(page);
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await save.click();
+  await expect(dialog.getByRole('alert')).toContainText('Retry setup');
+  await save.click();
+  await expect(
+    page.getByRole('listbox', { name: 'Set Image Model' }),
+  ).toBeVisible();
+  expect(attempts).toBe(2);
+  expect(
+    daemon.requests.filter(
+      (r) => r.method === 'POST' && r.path === '/workspace/settings',
+    ),
+  ).toHaveLength(0);
+});
 
 test('retries role configurations after closing and reopening a failed picker', async ({
   page,
@@ -573,14 +759,16 @@ test('retries role configurations after closing and reopening a failed picker', 
         : { json: { models: configurations } },
     );
   });
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  // Advisor Model is user-only and hidden on the Workspace tab.
+  await page.getByRole('tab', { name: 'User', exact: true }).click();
+  await roleSetting(page, 'Advisor Model').click();
   const picker = page.getByRole('listbox', { name: 'Set Advisor Model' });
   await expect(picker.getByRole('alert')).toContainText(
     'Temporary model configuration failure',
   );
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  await roleSetting(page, 'Advisor Model').click();
   await expect(
     picker.getByRole('option', {
       name: /Configured (Test Model|Second Endpoint)/,
@@ -593,7 +781,10 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
   page,
 }, testInfo) => {
   const { daemon } = await openModelSettings(page, testInfo);
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
+  // Advisor Model is user-only; configure it on the User tab, then return to
+  // the Workspace tab for workspace-scoped Image/Voice model picks.
+  await page.getByRole('tab', { name: 'User', exact: true }).click();
+  await roleSetting(page, 'Advisor Model').click();
   const advisor = page.getByRole('listbox', { name: 'Set Advisor Model' });
   await expect(
     advisor.getByRole('option', {
@@ -613,12 +804,12 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
         .map((request) => request.body),
     )
     .toContainEqual({
-      scope: 'workspace',
+      scope: 'user',
       key: 'advisorModel',
       value: 'openai:configured-test-model\0https://second.example/v1',
     });
-  await roleSetting(page, 'Advisor Model').getByRole('button').click();
-  await advisor.getByRole('option', { name: /Use main model/ }).click();
+  await roleSetting(page, 'Advisor Model').click();
+  await advisor.getByRole('option', { name: /Disabled/ }).click();
   await expect
     .poll(() =>
       daemon.requests
@@ -629,12 +820,13 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
         .map((request) => request.body),
     )
     .toContainEqual({
-      scope: 'workspace',
+      scope: 'user',
       key: 'advisorModel',
       value: '',
     });
 
-  await roleSetting(page, 'Image Model').getByRole('button').click();
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
+  await roleSetting(page, 'Image Model').click();
   const images = page.getByRole('listbox', { name: 'Set Image Model' });
   await expect(
     images.getByRole('option', { name: /Image endpoint/ }),
@@ -654,7 +846,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       key: 'imageModel',
       value: 'openai:image-model\0https://images-two.example/v1',
     });
-  await roleSetting(page, 'Image Model').getByRole('button').click();
+  await roleSetting(page, 'Image Model').click();
   await expect(
     images.getByRole('option', { name: /Image endpoint two/ }),
   ).toHaveAttribute('aria-selected', 'true');
@@ -674,9 +866,12 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       value: '',
     });
 
-  await roleSetting(page, 'Voice Model').getByRole('button').click();
+  await roleSetting(page, 'Voice Model').click();
   const voices = page.getByRole('listbox', { name: 'Set Voice Model' });
-  await expect(voices.getByRole('option')).toHaveCount(2);
+  // The voice picker now offers a Disabled default row alongside the two ASR
+  // routes, matching the advisor and image pickers.
+  await expect(voices.getByRole('option')).toHaveCount(3);
+  await expect(voices.getByRole('option', { name: /Disabled/ })).toHaveCount(1);
   await voices
     .getByRole('option', { name: /qwen3-asr-flash-realtime/ })
     .click();
@@ -716,9 +911,7 @@ for (const [purpose, label, modelId] of [
       .getByRole('button', { name: '+ Add Model', exact: true })
       .click();
     await enterCustomConnection(page);
-    await page.getByRole('button', { name: 'previous', exact: true }).click();
     await page.getByLabel('Model IDs', { exact: true }).fill(modelId);
-    await page.getByRole('button', { name: 'next', exact: true }).click();
     await page.getByRole('combobox', { name: 'Model purpose' }).click();
     await page.getByRole('option', { name: label, exact: true }).click();
     await expect(
@@ -728,7 +921,7 @@ for (const [purpose, label, modelId] of [
       page.getByLabel('Maximum output tokens', { exact: true }),
     ).toHaveCount(0);
     await page.getByLabel('Context window', { exact: true }).fill('32768');
-    await page.getByRole('button', { name: 'next', exact: true }).click();
+    await reviewConfiguration(page);
     const dialog = page.getByRole('dialog', { name: 'Connect a Provider' });
     await expect(dialog.getByText(label, { exact: true })).toBeVisible();
     const requests: DaemonAuthProviderInstallRequest[] = [];
@@ -753,6 +946,7 @@ for (const [purpose, label, modelId] of [
         {
           providerId: 'custom-openai-compatible',
           protocol: 'openai',
+          wireApi: 'chat-completions',
           baseUrl: 'https://models.example/v1',
           apiKey: 'test-only-api-key',
           modelIds: [modelId],
@@ -793,11 +987,16 @@ test('reports a failed runtime sync after saving a context window', async ({
     });
   });
   const edit = page.getByRole('button', {
-    name: 'Edit context window Configured Test Model',
+    name: 'Provider window limit Configured Test Model',
     exact: true,
   });
+  await chooseModelAction(
+    page,
+    'Configured Test Model',
+    'Provider configuration',
+  );
   await edit.click();
-  await page.getByLabel('Context window', { exact: true }).fill('65536');
+  await page.getByLabel('Provider window limit', { exact: true }).fill('65536');
   await page
     .getByRole('button', { name: 'save Configured Test Model', exact: true })
     .click();
@@ -805,9 +1004,9 @@ test('reports a failed runtime sync after saving a context window', async ({
     'The change was saved, but running sessions could not be refreshed. Restart qwen serve before using the updated model list.',
   );
   await edit.click();
-  await expect(page.getByLabel('Context window', { exact: true })).toHaveValue(
-    '65536',
-  );
+  await expect(
+    page.getByLabel('Provider window limit', { exact: true }),
+  ).toHaveValue('65536');
 });
 
 test('edits a persisted context window, retries a failure, and resets to automatic', async ({
@@ -817,15 +1016,16 @@ test('edits a persisted context window, retries a failure, and resets to automat
   const { configurations } = await openModelSettings(page, testInfo);
   const reloadSettings = async () => {
     await page.reload();
-    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page).toHaveURL(/\/settings\?category=Model$/);
     await expect(page.getByTestId('inline-panel')).toHaveAttribute(
       'aria-label',
       'Settings',
     );
-    await page
-      .getByRole('navigation', { name: 'Settings' })
-      .getByRole('button', { name: /^Model/ })
-      .click();
+    await expect(
+      page
+        .getByRole('navigation', { name: 'Settings' })
+        .getByRole('button', { name: /^Model/ }),
+    ).toHaveAttribute('aria-current', 'page');
   };
   const configuration = configurations.find(
     (item) => item.key === 'configured-test-key',
@@ -858,11 +1058,16 @@ test('edits a persisted context window, retries a failure, and resets to automat
     await route.fulfill({ json: { updated: true, requiresRestart: true } });
   });
   const edit = page.getByRole('button', {
-    name: 'Edit context window Configured Test Model',
+    name: 'Provider window limit Configured Test Model',
     exact: true,
   });
+  await chooseModelAction(
+    page,
+    'Configured Test Model',
+    'Provider configuration',
+  );
   await edit.click();
-  const context = page.getByLabel('Context window', { exact: true });
+  const context = page.getByLabel('Provider window limit', { exact: true });
   await expect(context).toHaveValue('131072');
   await context.fill('0');
   await expect(
@@ -905,6 +1110,11 @@ test('edits a persisted context window, retries a failure, and resets to automat
     .getByRole('button', { name: 'Cancel Configured Test Model', exact: true })
     .click();
   await reloadSettings();
+  await chooseModelAction(
+    page,
+    'Configured Test Model',
+    'Provider configuration',
+  );
   await edit.click();
   await expect(context).toHaveValue('65536');
   await context.fill('');
@@ -916,6 +1126,11 @@ test('edits a persisted context window, retries a failure, and resets to automat
     .poll(() => updates.at(-1))
     .toEqual({ key: 'configured-test-key', contextWindowSize: null });
   await reloadSettings();
+  await chooseModelAction(
+    page,
+    'Configured Test Model',
+    'Provider configuration',
+  );
   await edit.click();
   await expect(context).toHaveValue('');
   await page.screenshot({

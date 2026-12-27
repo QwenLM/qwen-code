@@ -4,20 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Config, File } from '@qwen-code/qwen-code-core';
+import { QWEN_CODE_COMPANION_EXTENSION_NAME } from '@qwen-code/qwen-code-core/ide/constants.js';
 import {
-  type Config,
   IdeClient,
-  type File,
-  logIdeConnection,
+  IDEConnectionStatus,
+} from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { getIdeInstaller } from '@qwen-code/qwen-code-core/ide/ide-installer.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
+import { logIdeConnection } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
   IdeConnectionEvent,
   IdeConnectionType,
-} from '@qwen-code/qwen-code-core';
-import {
-  QWEN_CODE_COMPANION_EXTENSION_NAME,
-  getIdeInstaller,
-  IDEConnectionStatus,
-  ideContextStore,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
 import path from 'node:path';
 import type {
   CommandContext,
@@ -124,7 +123,9 @@ async function setIdeModeAndSyncConnection(
   value: boolean,
 ): Promise<void> {
   config.setIdeMode(value);
-  const ideClient = await IdeClient.getInstance();
+  const ideClient = await IdeClient.getInstance({
+    sandboxed: Boolean(config.getShellExecutionSandbox?.()),
+  });
   if (value) {
     await ideClient.connect();
     logIdeConnection(config, new IdeConnectionEvent(IdeConnectionType.SESSION));
@@ -140,8 +141,10 @@ async function setIdeModeAndSyncConnection(
  * widening these modes requires widening that gate too, otherwise the command
  * would be admitted by `filterCommandsForMode` but never built.
  */
-export const ideCommand = async (): Promise<SlashCommand> => {
-  const ideClient = await IdeClient.getInstance();
+export const ideCommand = async (config?: Config): Promise<SlashCommand> => {
+  const ideClient = await IdeClient.getInstance({
+    sandboxed: Boolean(config?.getShellExecutionSandbox?.()),
+  });
   const currentIDE = ideClient.getCurrentIde();
   if (!currentIDE) {
     return {
@@ -201,8 +204,9 @@ export const ideCommand = async (): Promise<SlashCommand> => {
     kind: CommandKind.BUILT_IN,
     supportedModes: ['interactive'] as const,
     action: async (context) => {
-      const installer = getIdeInstaller(currentIDE);
-      const isSandBox = !!process.env['SANDBOX'];
+      const isSandBox =
+        !!process.env['SANDBOX'] ||
+        Boolean(context.services.config?.getShellExecutionSandbox?.());
       if (isSandBox) {
         context.ui.addItem(
           {
@@ -213,6 +217,7 @@ export const ideCommand = async (): Promise<SlashCommand> => {
         );
         return;
       }
+      const installer = getIdeInstaller(currentIDE);
       if (!installer) {
         const ideName = ideClient.getDetectedIdeDisplayName();
         context.ui.addItem(

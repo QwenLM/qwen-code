@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { setImmediate } from 'node:timers/promises';
 import { LSTool } from './ls.js';
 import type { LSToolParams } from './ls.js';
 import type { Config } from '../config/config.js';
@@ -15,6 +16,7 @@ import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { ToolErrorType } from './tool-error.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { shortenPath } from '../utils/paths.js';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 
 describe('LSTool', () => {
   let lsTool: LSTool;
@@ -25,6 +27,8 @@ describe('LSTool', () => {
 
   const run = (params: LSToolParams, tool = lsTool) =>
     tool.build(params).execute(abortSignal);
+  const runNested = (params: LSToolParams, tool = lsTool) =>
+    runWithToolCallSource({ kind: 'code_mode' }, () => run(params, tool));
   const toolWith = (overrides: object) =>
     new LSTool({ ...mockConfig, ...overrides } as unknown as Config);
   async function writeFiles(dir: string, files: Record<string, string>) {
@@ -104,6 +108,67 @@ describe('LSTool', () => {
   });
 
   describe('execute', () => {
+    it('does not read the filesystem if the invocation was cancelled', async () => {
+      const invocation = lsTool.build({ path: tempRootDir });
+      const stat = vi.spyOn(fs, 'stat');
+      const reason = new Error('Turn cancelled');
+
+      try {
+        await expect(
+          invocation.execute(AbortSignal.abort(reason)),
+        ).rejects.toBe(reason);
+        expect(stat).not.toHaveBeenCalled();
+      } finally {
+        stat.mockRestore();
+      }
+    });
+
+    it('cancels while an entry stat is pending and skips the remaining stats', async () => {
+      const first = path.join(tempRootDir, 'first.txt');
+      const second = path.join(tempRootDir, 'second.txt');
+      await writeFiles(tempRootDir, { 'first.txt': '', 'second.txt': '' });
+      const originalStat = fs.stat;
+      const entryStats = await originalStat(first);
+      let markStarted = () => {};
+      let releaseStat = () => {};
+      const statStarted = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      const heldStat = new Promise<void>((resolve) => {
+        releaseStat = resolve;
+      });
+      const stat = vi.spyOn(fs, 'stat').mockImplementation(async (target) => {
+        if (target !== first && target !== second) return originalStat(target);
+        markStarted();
+        await heldStat;
+        return entryStats;
+      });
+      const controller = new AbortController();
+      const result = lsTool
+        .build({ path: tempRootDir })
+        .execute(controller.signal);
+
+      try {
+        await statStarted;
+        const reason = 'send-now';
+        controller.abort(reason);
+        await expect(
+          Promise.race([result, setImmediate('pending')]),
+        ).rejects.toBe(reason);
+
+        releaseStat();
+        await setImmediate();
+        expect(
+          stat.mock.calls.filter(
+            ([target]) => target === first || target === second,
+          ),
+        ).toHaveLength(1);
+      } finally {
+        releaseStat();
+        stat.mockRestore();
+      }
+    });
+
     it('should list files in a directory', async () => {
       await writeFiles(tempRootDir, { 'file1.txt': 'content1' });
       await fs.mkdir(path.join(tempRootDir, 'subdir'));
@@ -114,6 +179,7 @@ describe('LSTool', () => {
       expect(result.llmContent).toContain('[DIR] subdir');
       expect(result.llmContent).toContain('file1.txt');
       expect(result.returnDisplay).toBe('Listed 2 item(s)');
+      expect(result.codeModeData).toBeUndefined();
     });
 
     it('should list files from secondary workspace directory', async () => {
@@ -134,6 +200,36 @@ describe('LSTool', () => {
 
       expect(result.llmContent).toBe(`Directory ${emptyDir} is empty.`);
       expect(result.returnDisplay).toBe('Directory is empty.');
+      expect((await runNested({ path: emptyDir })).codeModeData).toEqual({
+        entries: [],
+        truncated: false,
+      });
+    });
+
+    it('returns only filtered and displayed directory entries to a cell', async () => {
+      await fs.mkdir(path.join(tempRootDir, 'z-dir'));
+      await writeFiles(tempRootDir, {
+        '.qwenignore': 'hidden.txt',
+        'a-file': '',
+        'b-file': '',
+        'hidden.txt': '',
+      });
+      const params = { path: tempRootDir, ignore: ['.qwenignore'] };
+      const limited = toolWith({ getTruncateToolOutputLines: () => 2 });
+      const direct = await run(params, limited);
+      const nested = await runNested(params, limited);
+      expect(nested).toEqual({
+        ...direct,
+        codeModeData: {
+          entries: [
+            { name: 'z-dir', isDirectory: true },
+            { name: 'a-file', isDirectory: false },
+          ],
+          truncated: true,
+        },
+      });
+      const filtered = await runNested({ path: tempRootDir, ignore: ['*'] });
+      expect(filtered.codeModeData).toEqual({ entries: [], truncated: false });
     });
 
     it('should respect ignore patterns', async () => {
@@ -306,6 +402,10 @@ describe('LSTool', () => {
       expect(result.llmContent).toContain('file1.txt');
       expect(result.llmContent).not.toContain('problematic.txt');
       expect(result.returnDisplay).toBe('Listed 1 item(s)');
+      expect((await runNested({ path: tempRootDir })).codeModeData).toEqual({
+        entries: [{ name: 'file1.txt', isDirectory: false }],
+        truncated: true,
+      });
 
       statSpy.mockRestore();
     });

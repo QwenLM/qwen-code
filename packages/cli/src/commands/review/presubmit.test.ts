@@ -348,9 +348,12 @@ vi.mock('./lib/platform/aone.js', async (importOriginal) => {
     getMrStatusChecks: vi.fn(() => []),
   };
 });
-vi.mock('./lib/platform/aone-client.js', () => ({
-  ensureAoneAuthenticated: ensureAoneAuthMock,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/platform/aone-client.js',
+  () => ({
+    ensureAoneAuthenticated: ensureAoneAuthMock,
+  }),
+);
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
@@ -362,7 +365,7 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...mock, default: mock };
 });
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: writeStdoutLineMock,
 }));
 

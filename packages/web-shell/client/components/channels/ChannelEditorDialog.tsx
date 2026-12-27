@@ -128,6 +128,12 @@ const FIELD_LABEL_KEYS: Record<string, Record<string, string>> = {
     webhookUrl: 'channels.editor.field.webhook.webhookUrl',
     signingSecret: 'channels.editor.field.webhook.signingSecret',
   },
+  'generic-webhook': {
+    webhookUrl: 'channels.editor.field.genericWebhook.webhookUrl',
+    bearerToken: 'channels.editor.field.genericWebhook.bearerToken',
+    allowPrivateNetwork:
+      'channels.editor.field.genericWebhook.allowPrivateNetwork',
+  },
   dws: {
     privatePolicy: 'channels.editor.field.dws.privatePolicy',
   },
@@ -144,6 +150,7 @@ const FIELD_LABEL_KEYS: Record<string, Record<string, string>> = {
       'channels.editor.field.github.deliverToBoundSessions',
     requireBoundWatch: 'channels.editor.field.github.requireBoundWatch',
     prCommentWatch: 'channels.editor.field.github.prCommentWatch',
+    trustedCiBotLogin: 'channels.editor.field.github.trustedCiBotLogin',
     prWatchEvents: 'channels.editor.field.github.prWatchEvents',
     boundSessionActions: 'channels.editor.field.github.boundSessionActions',
   },
@@ -198,6 +205,7 @@ const BOUND_SESSION_FIELD_KEYS = new Set([
   'deliverToBoundSessions',
   'requireBoundWatch',
   'prCommentWatch',
+  'trustedCiBotLogin',
   'prWatchEvents',
   'boundSessionActions',
 ]);
@@ -249,6 +257,7 @@ const CONNECTION_FIELD_KEYS = new Set([
  * panel, quietly undoing the slim default view.
  */
 const ADVANCED_FIELD_KEYS = new Set([
+  'allowPrivateNetwork',
   'pollInterval',
   'reasonFilter',
   'messageRoutes',
@@ -288,6 +297,7 @@ export interface ChannelEditorDialogProps {
   workspaces: readonly DaemonWorkspaceCapability[];
   workspaceCwd: string;
   workspaceLoading?: boolean;
+  workspaceBusy?: boolean;
   onWorkspaceChange: (workspaceCwd: string) => void;
   onOpenChange: (open: boolean) => void;
   onSave: (
@@ -407,6 +417,7 @@ export function ChannelEditorDialog({
   workspaces,
   workspaceCwd,
   workspaceLoading = false,
+  workspaceBusy = false,
   onWorkspaceChange,
   onOpenChange,
   onSave,
@@ -655,6 +666,14 @@ export function ChannelEditorDialog({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (
+      saving ||
+      reloading ||
+      workspaceLoading ||
+      workspaceBusy ||
+      !expectedRevision
+    )
+      return;
     const validation = validateChannelEditorDraft(
       descriptor,
       draft,
@@ -1544,7 +1563,7 @@ export function ChannelEditorDialog({
         className={
           fullscreen
             ? 'flex h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)] flex-col p-5 sm:max-w-[calc(100vw-2rem)]'
-            : 'max-w-[calc(100%-2rem)] p-5 sm:max-w-xl'
+            : 'flex max-w-[calc(100%-2rem)] flex-col p-5 sm:max-w-xl'
         }
       >
         <DialogHeader>
@@ -1560,7 +1579,12 @@ export function ChannelEditorDialog({
                   instance
                     ? 'channels.editor.editTitle'
                     : 'channels.editor.addTitle',
-                  { platform: descriptor.displayName },
+                  {
+                    platform:
+                      descriptor.type === 'generic-webhook'
+                        ? t('channels.platform.name.generic-webhook')
+                        : descriptor.displayName,
+                  },
                 )}
               </DialogTitle>
               <DialogDescription className="mt-1">
@@ -2100,7 +2124,11 @@ export function ChannelEditorDialog({
                 </h3>
                 <CollapsibleContent className={styles.advancedContent}>
                   <p className={styles.settingsPanelDescription}>
-                    {t('channels.editor.section.advanced.description')}
+                    {t(
+                      descriptor.type === 'generic-webhook'
+                        ? 'channels.editor.field.genericWebhook.networkDescription'
+                        : 'channels.editor.section.advanced.description',
+                    )}
                   </p>
                   {advancedFields.filter(isFieldVisible).map(renderField)}
                 </CollapsibleContent>
@@ -2121,7 +2149,11 @@ export function ChannelEditorDialog({
             <Button
               type="submit"
               disabled={
-                saving || reloading || workspaceLoading || !expectedRevision
+                saving ||
+                reloading ||
+                workspaceLoading ||
+                workspaceBusy ||
+                !expectedRevision
               }
             >
               {saving ? <Spinner /> : null}

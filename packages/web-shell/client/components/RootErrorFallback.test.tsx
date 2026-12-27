@@ -64,6 +64,17 @@ describe('RootErrorFallback', () => {
     expect(alert?.textContent).toContain('Try again');
   });
 
+  it('keeps the generic body when the failure is not a managed mount gap', () => {
+    // The managed hint names two props that the other call sites — standalone
+    // app, transcript view, artifact panel — do not accept.
+    const { container } = mount(
+      <RootErrorFallback error={new Error('x')} onRetry={() => {}} />,
+    );
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('An unexpected error occurred');
+    expect(alert?.textContent).not.toContain('managedAgentProvider');
+  });
+
   it('shows the raw error message only in dev, never in production', () => {
     vi.stubEnv('DEV', true);
     const dev = mount(
@@ -94,6 +105,50 @@ describe('RootErrorFallback', () => {
       '出了点问题',
     );
     expect(container.querySelector('button')?.textContent).toBe('重新加载');
+  });
+
+  it('renders Arabic RTL copy when language is ar', () => {
+    const { container } = mount(
+      <RootErrorFallback
+        error={new Error('x')}
+        onRetry={() => {}}
+        language="ar"
+        retryMode="reload"
+      />,
+    );
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.getAttribute('lang')).toBe('ar');
+    expect(alert?.getAttribute('dir')).toBe('rtl');
+    expect(alert?.textContent).toContain('حدث خطأ ما');
+    expect(container.querySelector('button')?.textContent).toBe(
+      'إعادة تحميل الصفحة',
+    );
+
+    const reset = mount(
+      <RootErrorFallback
+        error={new Error('x')}
+        onRetry={() => {}}
+        language="ar"
+      />,
+    );
+    expect(reset.container.querySelector('button')?.textContent).toBe(
+      'إعادة المحاولة',
+    );
+  });
+
+  it('renders zh-TW copy when language is zh-TW', () => {
+    const { container } = mount(
+      <RootErrorFallback
+        error={new Error('x')}
+        onRetry={() => {}}
+        language="zh-TW"
+        retryMode="reload"
+      />,
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      '出了點問題',
+    );
+    expect(container.querySelector('button')?.textContent).toBe('重新載入');
   });
 
   it('catches an App-level render crash instead of white-screening', () => {

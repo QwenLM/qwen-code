@@ -15,7 +15,9 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Config } from '../config/config.js';
+import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
+import { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import {
   isPackageInstallation,
@@ -23,8 +25,18 @@ import {
   workerContainerArguments,
   type ContainerExecutionOptions,
 } from './container-execution-environment.js';
-import type { ExecutionWorkerOptions } from './execution-environment.js';
+import type {
+  ExecutionWorkerOptions,
+  ExecutionWorkerReply,
+  ExecutionWorkerRequest,
+} from './execution-environment.js';
 import { ExecutionCleanupError } from './execution-environment.js';
+import {
+  createExecutionWorkerEnvironment,
+  runExecutionWorker,
+} from './execution-worker.js';
+import { wrapExecutionTool } from '../tools/execution-tool.js';
+import { ShellTool } from '../tools/shell.js';
 import type { ToolResult } from '../tools/tools.js';
 import {
   isShellResultDisplay,
@@ -45,6 +57,87 @@ async function inTempDir(
 }
 
 describe('container execution boundary', () => {
+  it.each(['echo worker-original', 'echo worker-effective'])(
+    'formats wrapped shell results for original command %s',
+    (originalCommand) =>
+      inTempDir('execution-command-', async (workspace) => {
+        const command = 'echo worker-effective';
+        const rewritten = originalCommand !== command;
+        const signal = new AbortController().signal;
+        const input = new PassThrough();
+        const output = new PassThrough();
+        const replies = createInterface({ input: output })[
+          Symbol.asyncIterator
+        ]();
+        const worker = createExecutionWorkerEnvironment({
+          workspace,
+          sessionId: 'shell-command-test',
+          truncateToolOutputLines: 100,
+          fileReadCacheDisabled: false,
+        });
+        const running = runExecutionWorker(worker, input, output);
+        const requests: ExecutionWorkerRequest[] = [];
+        const primary = {
+          async request(request: ExecutionWorkerRequest) {
+            const id = String(requests.length);
+            const message = JSON.stringify({ id, request });
+            requests.push(JSON.parse(message).request);
+            input.write(message + '\n');
+            for (;;) {
+              const line = await replies.next();
+              if (line.done) throw new Error('Worker closed without replying');
+              const reply: ExecutionWorkerReply = JSON.parse(line.value);
+              if (reply.id !== id || 'update' in reply) continue;
+              if ('error' in reply) throw new Error(reply.error);
+              return reply.result;
+            }
+          },
+        };
+        const environment: ContainerExecutionEnvironment = Object.assign(
+          Object.create(ContainerExecutionEnvironment.prototype),
+          { primary, invocations: new Map() },
+        );
+        const config = new Config({
+          cwd: workspace,
+          targetDir: workspace,
+          debugMode: false,
+          telemetry: { enabled: false },
+          deferTelemetryInitialization: true,
+        });
+        try {
+          const invocation = wrapExecutionTool(
+            new ShellTool(config),
+            environment,
+            config,
+          ).build({ command, is_background: false });
+          invocation.setOriginalShellCommand?.(originalCommand);
+          const result = await invocation.execute(signal);
+
+          expect(requests.find(({ method }) => method === 'execute')).toEqual({
+            method: 'execute',
+            invocationId: expect.any(String),
+            ...(rewritten ? { originalShellCommand: originalCommand } : {}),
+          });
+          expect(result.error).toBeUndefined();
+          expect(result.llmContent).toContain(
+            'Output (stdout and stderr combined): worker-effective',
+          );
+          expect(result.llmContent).toContain('Exit Code: 0');
+          expect(result.llmContent).not.toContain('worker-original');
+          expect(String(result.llmContent).split('\n')[0]).toEqual(
+            rewritten
+              ? `Executed Command: ${JSON.stringify(command)}`
+              : expect.stringMatching(/^Directory:/),
+          );
+        } finally {
+          input.end();
+          await running;
+          output.end();
+          await replies.return?.();
+        }
+      }),
+  );
+
   it('preserves preparation errors and cleanup ownership when release fails', async () => {
     const failure = new Error('invalid working directory');
     const cleanupFailure = new ExecutionCleanupError('removal failed');

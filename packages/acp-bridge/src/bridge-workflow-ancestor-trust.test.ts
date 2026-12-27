@@ -16,7 +16,7 @@ import {
   WORKFLOW_ANCESTOR_TRUST_METHOD,
   type WorkflowAncestorTrustDecision,
   type WorkflowAncestorTrustHandler,
-} from './workflow-ancestor-trust.js';
+} from './session/workflow-ancestor-trust.js';
 
 function decision(trusted: readonly boolean[]): WorkflowAncestorTrustDecision {
   return { trusted, isCurrent: () => true };

@@ -231,7 +231,12 @@ export function HelpOverlay(props: {
               return (
                 <box key={tabId} marginLeft={1}>
                   <text
-                    fg={active ? '#000000' : C.text}
+                    id={
+                      active
+                        ? 'screen-reader-selected-tab'
+                        : 'screen-reader-unselected-tab'
+                    }
+                    fg={active ? C.hover : C.text}
                     bg={active ? C.accent : undefined}
                   >
                     {` ${t(label)} `}

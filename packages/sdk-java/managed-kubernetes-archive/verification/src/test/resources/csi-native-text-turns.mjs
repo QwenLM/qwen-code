@@ -26,14 +26,12 @@ export async function generateNativeTextTurns(
     core('managed-hook-activation')
   );
   const { runHostedHarnessTextTurn } = await import(
-    pathToFileURL(`${root}/packages/cli/dist/src/serve/hosted-harness-model.js`)
-      .href
+    pathToFileURL(`${root}/packages/serve/dist/hosted-harness-model.js`).href
   );
   const { runHostedCsiTextTurn } = input.extractedProducer
     ? await import(
-        pathToFileURL(
-          `${root}/packages/cli/dist/src/serve/hosted-csi-text-turn.js`,
-        ).href
+        pathToFileURL(`${root}/packages/serve/dist/hosted-csi-text-turn.js`)
+          .href
       )
     : {};
   const promptFor = (turn) =>

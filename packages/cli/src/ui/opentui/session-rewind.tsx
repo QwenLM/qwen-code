@@ -106,15 +106,20 @@ export function OpentuiRewindSelector(props: OpentuiRewindSelectorProps) {
     ? t(
         'This will remove all conversation after this turn. The prompt will be pre-populated in the input for editing.',
       )
-    : restoreOptions.some(
-          (option) => option.key === 'code' || option.key === 'both',
-        )
+    : diffStats?.conflicts?.length
       ? t(
-          'Rewinding does not affect files edited manually or via shell commands.',
+          'Cannot safely restore {{files}}. The files changed or their history is incomplete.',
+          { files: diffStats.conflicts.join(', ') },
         )
-      : t(
-          'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
-        );
+      : restoreOptions.some(
+            (option) => option.key === 'code' || option.key === 'both',
+          )
+        ? t(
+            'Rewinding does not affect files edited manually or via shell commands.',
+          )
+        : t(
+            'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
+          );
   const optionPhase = !picking && !legacyConfirm;
   const layout = scrollDialogLayout(
     regionHeight,
@@ -424,6 +429,11 @@ export function OpentuiRewindSelector(props: OpentuiRewindSelectorProps) {
               return (
                 <box
                   key={turn.id}
+                  id={
+                    selected
+                      ? 'screen-reader-selected-turn'
+                      : 'screen-reader-unselected-turn'
+                  }
                   flexDirection="row"
                   marginBottom={last || layout.compact ? 0 : 1}
                 >
@@ -476,7 +486,15 @@ export function OpentuiRewindSelector(props: OpentuiRewindSelectorProps) {
                     : '  ';
               const label = optionLabel(actualIndex);
               return (
-                <box key={option.key} flexDirection="row">
+                <box
+                  key={option.key}
+                  id={
+                    selected
+                      ? 'screen-reader-selected-rewind-option'
+                      : 'screen-reader-unselected-rewind-option'
+                  }
+                  flexDirection="row"
+                >
                   <text
                     fg={selected ? C.accent : C.text}
                     attributes={selected ? 1 : undefined}

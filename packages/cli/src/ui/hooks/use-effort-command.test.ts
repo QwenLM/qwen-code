@@ -24,6 +24,7 @@ describe('useEffortCommand', () => {
     setValue = vi.fn();
     config = {
       setReasoningEffort,
+      getModelPreferenceKey: () => undefined,
       getReasoningEffort,
       getReasoningEffortOverride: vi.fn().mockReturnValue(undefined),
     } as unknown as Config;
@@ -69,11 +70,30 @@ describe('useEffortCommand', () => {
     expect(result.current.isEffortDialogOpen).toBe(false);
   });
 
+  it('reports save errors and closes the dialog', () => {
+    const addItem = vi.fn();
+    setValue.mockImplementation(() => {
+      throw new Error('Could not write settings');
+    });
+    const { result } = renderHook(() =>
+      useEffortCommand(settings, config, addItem),
+    );
+    act(() => result.current.openEffortDialog());
+    act(() => result.current.handleEffortSelect('high'));
+
+    expect(addItem).toHaveBeenCalledWith(
+      { type: 'error', text: 'Could not write settings' },
+      expect.any(Number),
+    );
+    expect(result.current.isEffortDialogOpen).toBe(false);
+  });
+
   it('confirms the requested tier in-chat on success', () => {
     const addItem = vi.fn();
     const recordSlashCommand = vi.fn();
     config = {
       setReasoningEffort,
+      getModelPreferenceKey: () => undefined,
       getReasoningEffort: vi.fn().mockReturnValue('xhigh'),
       getReasoningEffortOverride: vi.fn().mockReturnValue(undefined),
       getChatRecordingService: vi.fn(() => ({ recordSlashCommand })),
@@ -100,6 +120,7 @@ describe('useEffortCommand', () => {
     const addItem = vi.fn();
     config = {
       setReasoningEffort,
+      getModelPreferenceKey: () => undefined,
       // Thinking disabled: setReasoningEffort is a no-op, so the read-back
       // returns something other than the requested tier.
       getReasoningEffort: vi.fn().mockReturnValue(undefined),
@@ -117,10 +138,48 @@ describe('useEffortCommand', () => {
     expect(item.text).toContain('thinking is currently disabled');
   });
 
+  it('reports thinking remains off when policy disables reasoning', () => {
+    const addItem = vi.fn();
+    const route = 'openai/model.v2';
+    const noopSetReasoningEffort = vi.fn();
+    const policySettings = {
+      setValue,
+      isTrusted: true,
+      user: { settings: {} },
+      workspace: { settings: {} },
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { enabled: false } } },
+          },
+        },
+      },
+    } as unknown as LoadedSettings;
+    config = {
+      setReasoningEffort: noopSetReasoningEffort,
+      getModelPreferenceKey: () => route,
+      getReasoningEffort: vi.fn().mockReturnValue(undefined),
+      getReasoningEffortOverride: vi.fn().mockReturnValue(undefined),
+    } as unknown as Config;
+    const { result } = renderHook(() =>
+      useEffortCommand(policySettings, config, addItem),
+    );
+
+    act(() => result.current.handleEffortSelect('high'));
+
+    expect(noopSetReasoningEffort).toHaveBeenCalledWith('high');
+    expect(setValue).not.toHaveBeenCalled();
+    const [item] = addItem.mock.calls[0];
+    expect(item.type).toBe('info');
+    expect(item.text).toContain('Thinking is still off');
+    expect(item.text).not.toContain('policy prevents saving it');
+  });
+
   it('warns in-chat when a static thinking knob overrides the tier', () => {
     const addItem = vi.fn();
     config = {
       setReasoningEffort,
+      getModelPreferenceKey: () => undefined,
       getReasoningEffort: vi.fn().mockReturnValue('max'),
       getReasoningEffortOverride: vi.fn().mockReturnValue({
         source: 'samplingParams',

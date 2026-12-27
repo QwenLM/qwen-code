@@ -1,5 +1,7 @@
 # Workspace Session Live-state Activity Timestamp
 
+The running-terminal rules, goals, and transition matrix below are qualified by the [restored-question activity exception](./2026-12-09-restored-question-activity.md) ([中文](./2026-12-09-restored-question-activity.zh-CN.md)): an unanswered restore preserves the previous watermark, including on automatic abandonment.
+
 ## Status
 
 Proposed follow-up to the workspace session live-state protocol. This document

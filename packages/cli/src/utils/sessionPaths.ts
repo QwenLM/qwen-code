@@ -6,11 +6,9 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {
-  createDebugLogger,
-  resolveOpenAILogDir,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { resolveOpenAILogDir } from '@qwen-code/qwen-code-core/utils/openaiLogger.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { CommandContext } from '../ui/commands/types.js';
 
 const debugLogger = createDebugLogger('SESSION_PATHS');

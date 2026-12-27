@@ -30,6 +30,11 @@ public interface ManagedSessionStore {
     public void authorizeOrdinary(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request);
 
+    public default void authorizeOrdinaryReadOnly(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        authorizeOrdinary(tenantId, sessionId, writerToken, request);
+    }
+
     /** The Session's creator actor; empty when it has no creator key. */
     public String creatorActor(String tenantId, String sessionId);
 
@@ -98,6 +103,10 @@ public interface ManagedSessionStore {
     public ToolResultResourceRef publishAgentInstructions(String tenantId,
             String workspaceId, String sessionId, String instructions);
 
+    /** Publishes one non-empty instruction layer a Session pins, content-addressed and idempotent. */
+    public ToolResultResourceRef publishSessionInstructions(String tenantId,
+            String workspaceId, String sessionId, String kind, String text);
+
     public ToolResultResourceRef publishAgentSkills(String tenantId,
             String workspaceId, String sessionId, List<Map<String, Object>> skills);
 
@@ -111,6 +120,15 @@ public interface ManagedSessionStore {
             RuntimeLifecycleAuthority authority);
 
     public boolean hasLiveWriter(String tenantId, String sessionId);
+
+    /**
+     * Authenticates an event-ingest request as the Session's current writer
+     * and returns the head's committed sequence. The writer must be live; with
+     * {@code sealed} it may instead be the incarnation of a clean seal.
+     */
+    public long authenticateEventIngest(String tenantId, String sessionId,
+            String writerToken, String workspaceId, String writerId,
+            long writerGeneration, boolean sealed);
 
     public static String sessionScopeKey(String tenantId, String sessionId) {
         return ManagedSchemaKeys.key(tenantId, sessionId);

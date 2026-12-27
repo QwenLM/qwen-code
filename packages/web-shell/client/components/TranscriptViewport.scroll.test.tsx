@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, forwardRef, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { createPortal } from 'react-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   DaemonEvent,
@@ -25,7 +26,9 @@ const observed = vi.hoisted(() => ({
   hideRows: false,
 }));
 vi.mock('../daemon/session/DaemonSessionProvider', () => ({
+  useDaemonConnection: () => ({ sessionId: 'session' }),
   useDaemonHistoryNavigationStore: () => observed.store,
+  useOptionalDaemonHistoryNavigationStore: () => observed.store,
 }));
 vi.mock('../i18n', () => {
   const t = (key: string) => key;
@@ -42,6 +45,7 @@ vi.mock('./MessageList', () => ({
       );
       return (
         <div data-web-shell-message-list>
+          {createPortal(<button data-side-control />, document.body)}
           {(observed.hideRows ? [] : props.messages).flatMap((message) => [
             <div
               key={message.id}
@@ -70,6 +74,7 @@ vi.mock('./MessageList', () => ({
   ),
 }));
 const { TranscriptViewport } = await import('./TranscriptViewport');
+const { DaemonTranscriptViewport } = await import('./DaemonTranscriptViewport');
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 afterEach(() => {
@@ -248,6 +253,7 @@ async function setup(
     act(() =>
       root!.render(
         <TranscriptViewport
+          sessionViewportComponent={DaemonTranscriptViewport}
           messages={[
             { id: 'live', role: 'user', content: 'live', timestamp: 1 },
           ]}
@@ -318,6 +324,32 @@ describe('TranscriptViewport scroll restoration and fallback', () => {
     await act(async () => resolve(page(['old1', 'old2'])));
     settleFrames();
     expect(row(targetKey).getBoundingClientRect().top).toBe(before);
+  });
+
+  it('ignores portal input without starting or cancelling boundary loads', async () => {
+    const { click, getTranscriptPage, settleFrames, render } = await setup();
+    await click('history.openEarlier');
+    settleFrames();
+    const control = document.querySelector('[data-side-control]')!;
+    await act(async () => {
+      control.dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, deltaY: -1 }),
+      );
+    });
+    expect(getTranscriptPage).toHaveBeenCalledTimes(1);
+    observed.hideRows = true;
+    render();
+    await click('history.loadEarlier');
+    act(() => {
+      control.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      control.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }),
+      );
+    });
+    observed.hideRows = false;
+    render();
+    settleFrames();
+    expect(getTranscriptPage).toHaveBeenCalledTimes(2);
   });
 
   it('cancels a deferred boundary load when the user interacts again', async () => {

@@ -4,6 +4,8 @@
 
 Status: proposal for discussion, not accepted. This is step 6 of [#16320](https://github.com/QwenLM/qwen-code/issues/16320), whose steps 1–5 have merged, and it is discussed under [#15082](https://github.com/QwenLM/qwen-code/issues/15082). It extends the non-destructive release of the [Kubernetes shared Hosted Harness pool](2026-10-21-managed-harness-kubernetes.md). Code references are to `main` at `0807f5d391`. A bare `:line` refers to the file named last.
 
+The later [stateless Hosted Harness proposal](2026-11-16-managed-stateless-harness.md) keeps this document as the baseline for idle timing, Java cache recovery, concurrency and uncertain outcomes, and extends the goal to request-scoped residency. It explicitly records different choices for the initial Store protocol, placement, MCP/Hook lifetime and defaults. Both remain proposals; the later plan does not imply that this document's phases have been implemented or its open questions accepted. The measurements below remain historical evidence and must be repeated for the implementation being enabled.
+
 ## What parking has to remove
 
 While a Session stays loaded in the Hosted Harness, it costs platform work with nothing running. #16320 measured 51–56 statements a minute per resident Session. The sources of that work:
@@ -304,6 +306,8 @@ Because the head is sealed, a load takes it over at once instead of waiting for 
        So is the `publication_incomplete` load refusal the cross-check feeds (`:7707-7731`), unless a clean park requires every capture to be complete.
 
      - A lost resource then fails a Turn instead of the load answering `409 hosted_turn_recovery_required` with reason `restore_verification_failed`.
+
+   - (d) **Skip saved model requests that recovery cannot use again.** This is done. A saved model request exists to resume an unsettled Turn, and each one holds the whole history of its round, so together they grow with the square of the number of rounds. A load therefore no longer reads those of settled Turns. A lost or corrupt one no longer fails the load; recovery would never have read it. The requests of unsettled Turns are still verified.
 
    None of these makes a load independent of history, because the state a Session needs grows with it: its messages and extension records. They cut the cost per earlier Turn. Question 5 asks which to take.
 

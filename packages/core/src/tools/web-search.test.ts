@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { AuthType } from '../core/contentGenerator.js';
@@ -1434,11 +1435,55 @@ describe('WebSearchTool execute', () => {
       },
       MESSAGE_ITEM,
     ]);
-    const { content } = await runSearch();
+    const { content, codeModeData } = await runWithToolCallSource(
+      { kind: 'code_mode' },
+      () => runSearch(),
+    );
+    expect(codeModeData).toEqual({
+      fields: {
+        answer: 'The answer is 42.',
+        queries: ['test query'],
+        truncated: true,
+        sources: [
+          ...manyOpened.slice(0, 25).map((url) => ({ url, opened: true })),
+          ...SEARCH_ITEM.action.sources.map(({ url }) => ({
+            url,
+            opened: false,
+          })),
+        ],
+      },
+    });
     expect(content).toContain('Opened evidence pages');
     expect(content).toContain('https://example.com/opened/24');
     expect(content).not.toContain('https://example.com/opened/25');
     expect(content).toContain('5 more opened page(s) omitted');
+  });
+
+  it('exposes only complete URL and query rows before the hard body limit', async () => {
+    const hidden = 'https://hidden.example/last';
+    const sources = [
+      'https://first.example',
+      'https://long.example/' + 'a'.repeat(110_000),
+      hidden,
+    ].map((url) => ({ type: 'url', url }));
+    respond([
+      { ...SEARCH_ITEM, action: { ...SEARCH_ITEM.action, sources } },
+      MESSAGE_ITEM,
+    ]);
+    const { content, codeModeData } = await runWithToolCallSource(
+      { kind: 'code_mode' },
+      () => runSearch(),
+    );
+    expect(content).toContain('result body truncated');
+    expect(content).not.toContain(hidden);
+    expect(codeModeData).toEqual({
+      fields: {
+        sources: [{ url: 'https://first.example', opened: false }],
+        queries: [],
+        answer: '',
+        truncated: true,
+      },
+    });
   });
 
   it('maps HTTP 429 to WEB_SEARCH_RATE_LIMITED', async () => {

@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # RELEASE_CONTAINER_OWNER/RUNNER_ENVIRONMENT are injected by the invoking steps' env blocks in release.yml.
 set -euo pipefail
 
 # shellcheck source=.github/scripts/apt-mirror-probe.sh
 source "$(dirname "${BASH_SOURCE[0]}")/apt-mirror-probe.sh"
+# shellcheck source=.github/scripts/docker-build-network.sh disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/docker-build-network.sh"
 
 cleanup_release_containers() {
   if ! container_ids="$(timeout 30 docker ps -aq --filter "label=org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}" 2>/dev/null)"; then
@@ -25,7 +28,20 @@ if [ "${1:-}" = 'cleanup' ]; then
   exit 0
 fi
 
-trap cleanup_release_containers EXIT
+cleanup_release_step() {
+  local status=$?
+  if [ -n "${disk_sampler_pid:-}" ]; then
+    kill "$disk_sampler_pid" 2>/dev/null || true
+    wait "$disk_sampler_pid" 2>/dev/null || true
+    # A fast failure can reach cleanup before the first sample is saved.
+    if [ "$status" -ne 0 ] && [ ! -s "$RELEASE_DOCKER_DISK_SAMPLES" ]; then
+      sample_release_disk || true
+    fi
+  fi
+  cleanup_release_containers
+}
+
+trap cleanup_release_step EXIT
 trap 'exit 1' INT TERM
 
 # The test retry below reserves time inside the 120-minute job, so capture
@@ -159,9 +175,21 @@ if [ "$image_inspect_status" -ne 0 ]; then
   # uses (#16214) so a host whose default is throttled builds against a faster
   # endpoint; the always-cold builder cache is unchanged here (#16271).
   apply_apt_mirror
+  apply_docker_build_network
+  # Reuse the host Linux build + bundle when the checked-out release ref
+  # supports --prebuilt, avoiding a redundant full monorepo install/build
+  # inside Dockerfile's builder stage (~11 minutes on shared ECS hosts).
+  # Older release refs without --prebuilt fall back to the full Docker build.
+  prebuilt_args=()
+  if [ "$(uname -s)" = 'Linux' ] && [ -f scripts/build_sandbox.js ] && grep -q -- "'prebuilt'" scripts/build_sandbox.js; then
+    prebuilt_args=(--prebuilt)
+    echo "sandbox image build: reusing host dist via --prebuilt"
+  else
+    echo "::notice::sandbox image build: --prebuilt unavailable on this ref/host; using the full in-Docker build"
+  fi
   # See e2e.yml: closing the lock descriptors in the child keeps a descendant
   # that outlives this job from holding the lock.
-  if ! npm run build:sandbox -- -s --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-; then
+  if ! npm run build:sandbox -- -s ${prebuilt_args[@]+"${prebuilt_args[@]}"} --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-; then
     echo "::error::sandbox image build failed for ${sandbox_image}; the Docker integration tests did not run"
     exit 1
   fi
@@ -190,6 +218,34 @@ fi
 # after the build succeeded. DISK_FLOOR_DOCKER_POST_MIN_FREE_KB tunes this
 # checkpoint independently of the pre-build floor.
 check_docker_data_root_floor "${DISK_FLOOR_DOCKER_POST_MIN_FREE_KB:-}" pre-vitest
+
+if [ -n "${RELEASE_DOCKER_DISK_SAMPLES:-}" ]; then
+  runner_temp="${RUNNER_TEMP:-/tmp}"
+  disk_stats() {
+    local path="$1" space inodes
+    space="$(timeout 2 df -h -- "$path" 2>/dev/null | tail -n 1)" || space='unavailable'
+    inodes="$(timeout 2 df -i -- "$path" 2>/dev/null | tail -n 1)" || inodes='unavailable'
+    printf 'space[%s] inodes[%s]' "$space" "$inodes"
+  }
+  sample_release_disk() {
+    local sample
+    # Hosted runners skip the floor gate, and a lookup that failed there left
+    # docker_root set but empty: `:-`, not `-`, so an empty root is rediscovered
+    # instead of cached forever, while a hit still answers every later sample.
+    docker_root="${docker_root:-$(timeout 5 docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)}"
+    sample="DFSAMPLE $(date -u +%H:%M:%S) docker[${docker_root:-unknown}] $(disk_stats "$docker_root") tmpdir[$runner_temp] $(disk_stats "$runner_temp") load[$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true)] memavail[$(awk '/MemAvailable/ {print $2, $3}' /proc/meminfo 2>/dev/null || true)]"
+    # Stream as well as save: a runner crash can prevent the upload step.
+    printf '%s\n' "$sample"
+    { printf '%s\n' "$sample" >> "$RELEASE_DOCKER_DISK_SAMPLES"; } 2>/dev/null || true
+  }
+  (
+    while true; do
+      sample_release_disk
+      sleep 10 >/dev/null 2>&1
+    done
+  ) 9>&- &
+  disk_sampler_pid=$!
+fi
 
 # The package.json docker test scripts each rebuild the sandbox image. Run
 # vitest directly here so this job reuses the image built above.

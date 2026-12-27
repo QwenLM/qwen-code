@@ -3,8 +3,12 @@ package com.alibaba.qwen.code.managedagent.config;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.autoconfigure.web.servlet.WebMvcProperties;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.mock.env.MockEnvironment;
 
 import java.net.InetAddress;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -13,6 +17,75 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class BrokerSecurityTest {
     private static final String KEY =
             "0123456789abcdef0123456789abcdef";
+
+    @Test
+    void rejectsUnsupportedProfilesWithoutEchoingInput() {
+        for (String profile : new String[] {"", "synthetic-secret", "enterprise", "untrusted-saas"}) {
+            ManagedAgentProperties properties = new ManagedAgentProperties();
+            properties.setEnvironment(new MockEnvironment()
+                    .withProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE", profile));
+            assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                    .hasMessage(profile.equals("enterprise") || profile.equals("untrusted-saas")
+                            ? "Shared Managed security profiles are not supported."
+                            : "Unknown Managed security profile.");
+        }
+    }
+
+    @Test
+    void rejectsConflictingSecurityProfiles() {
+        for (String[] values : new String[][] {
+                {"trusted-local", "enterprise"},
+                {"enterprise", "trusted-local"},
+                {"trusted-local", "untrusted-saas"},
+                {"untrusted-saas", "trusted-local"}
+        }) {
+            ManagedAgentProperties properties = new ManagedAgentProperties();
+            properties.getSecurity().setProfile(values[0]);
+            properties.setEnvironment(new MockEnvironment()
+                    .withProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE", values[1]));
+            assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Conflicting Managed security profiles.");
+        }
+    }
+
+    @Test
+    void requiresLauncherAndSignedLocalListenersTogether() throws Exception {
+        Map<String, Object> launcher = new HashMap<>();
+        MockEnvironment env = new MockEnvironment() {
+            @Override
+            public Map<String, Object> getSystemEnvironment() {
+                return launcher;
+            }
+        };
+        env.setProperty("qwen.managed-agent.security.profile", "trusted-local");
+        ManagedAgentProperties properties = Binder.get(env)
+                .bind("qwen.managed-agent", ManagedAgentProperties.class).get();
+        properties.setEnvironment(env);
+        properties.getAuth().setMode("signed");
+        properties.getAuth().setSigningKey(KEY);
+        env.setActiveProfiles("managed-local");
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+        env.setProperty("QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION", "v1");
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+        launcher.put("QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION", "v1");
+        assertThat(security(properties, "127.0.0.1").getMode()).isEqualTo(BrokerSecurity.Mode.SIGNED);
+        assertThatThrownBy(() -> security(properties, "0.0.0.0")).hasMessageContaining("launcher");
+        properties.getAuth().setSigningKey("short");
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("32 bytes");
+        properties.getAuth().setSigningKey(KEY);
+        properties.getAuth().setMode("auto");
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+        properties.getAuth().setMode("signed");
+        properties.getAuth().setAllowInsecureBind(true);
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+        properties.getAuth().setAllowInsecureBind(false);
+        properties.getInternalServer().setPort(9080);
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+        properties.getInternalServer().setPort(0);
+        env.setProperty("management.server.port", "9081");
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+    }
 
     @Test
     void localDirectoryImportRequiresExplicitTrustedLoopbackAuthority() throws Exception {
@@ -64,6 +137,23 @@ class BrokerSecurityTest {
         properties.getAuth().setAllowInsecureBind(true);
         assertThat(security(properties, "0.0.0.0").getMode())
                 .isEqualTo(BrokerSecurity.Mode.OPEN);
+    }
+
+    @Test
+    void runtimeBrokerRequiresAnInternalPortOnANonLoopbackPublicListener() throws Exception {
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getRuntimeBroker().setEnabled(true);
+        assertThatCode(() -> security(properties, "127.0.0.1"))
+                .doesNotThrowAnyException();
+
+        properties.getAuth().setMode("signed");
+        properties.getAuth().setSigningKey(KEY);
+        properties.getAuth().setAllowInsecureBind(true);
+        assertThatThrownBy(() -> security(properties, "10.0.0.8"))
+                .hasMessageContaining("internal-server.port");
+        properties.getInternalServer().setPort(8081);
+        assertThatCode(() -> security(properties, "10.0.0.8"))
+                .doesNotThrowAnyException();
     }
 
     @Test
@@ -182,8 +272,6 @@ class BrokerSecurityTest {
             ManagedAgentProperties properties = new ManagedAgentProperties();
             properties.getAuth().setAllowInsecureBind(true);
             properties.getSessionStore().setEnabled(true);
-            properties.getHarness().setEnabled(true);
-            properties.getHarness().setBaseUrl("http://10.0.0.9:4170");
             properties.getToolPublication().setEnabled(true);
             properties.getToolPublication()
                     .setServiceBaseUrl("http://10.0.0.10:4184");
@@ -194,7 +282,6 @@ class BrokerSecurityTest {
                     .contains("skipped=")
                     .contains("public-bind")
                     .contains("internal-binding-key")
-                    .contains("harness-transport")
                     .contains("publication-transport"));
         } finally {
             logger.detachAppender(appender);
@@ -346,24 +433,77 @@ class BrokerSecurityTest {
     }
 
     @Test
-    void refusesAPlaintextNonLoopbackHarnessUrl() throws Exception {
+    void validatesInternalServerTlsAndSessionStoreSchemeAlignment()
+            throws Exception {
+        ManagedAgentProperties noPort = new ManagedAgentProperties();
+        noPort.getInternalServer().getSsl().setBundle("internal");
+        assertThatThrownBy(() -> security(noPort, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("internal-server.port");
+
+        for (String mode : new String[] {"want", "need"}) {
+            ManagedAgentProperties clientAuthWithoutBundle =
+                    new ManagedAgentProperties();
+            clientAuthWithoutBundle.getInternalServer().setPort(4183);
+            clientAuthWithoutBundle.getInternalServer().getSsl()
+                    .setClientAuth(mode);
+            assertThatThrownBy(() -> security(clientAuthWithoutBundle,
+                    "127.0.0.1"))
+                    .as(mode)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("internal-server.ssl.bundle");
+        }
+
+        ManagedAgentProperties invalidClientAuth = new ManagedAgentProperties();
+        invalidClientAuth.getInternalServer().setPort(4183);
+        invalidClientAuth.getInternalServer().getSsl().setBundle("internal");
+        invalidClientAuth.getInternalServer().getSsl()
+                .setClientAuth("required");
+        assertThatThrownBy(() -> security(invalidClientAuth, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("none, want or need");
+
+        ManagedAgentProperties loopbackHttpOnTls = new ManagedAgentProperties();
+        loopbackHttpOnTls.getInternalServer().setPort(4183);
+        loopbackHttpOnTls.getInternalServer().getSsl().setBundle("internal");
+        loopbackHttpOnTls.getSessionStore().setEnabled(true);
+        loopbackHttpOnTls.getSessionStore()
+                .setBaseUrl("http://127.0.0.1:4183");
+        assertThatThrownBy(() -> security(loopbackHttpOnTls, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("plaintext http")
+                .hasMessageContaining("TLS internal listener");
+
+        loopbackHttpOnTls.getSessionStore()
+                .setBaseUrl("https://127.0.0.1:4183");
+        assertThatCode(() -> security(loopbackHttpOnTls, "127.0.0.1"))
+                .doesNotThrowAnyException();
+
+        loopbackHttpOnTls.getInternalServer().setAddress("0.0.0.0");
+        loopbackHttpOnTls.getSessionStore().setBindingKey(KEY);
+        loopbackHttpOnTls.getSessionStore()
+                .setBaseUrl("https://managed-agent-internal:4183");
+        assertThatCode(() -> security(loopbackHttpOnTls, "127.0.0.1"))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void harnessRequiresEnabledSessionStoreAndBindingKey() throws Exception {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getHarness().setEnabled(true);
-        properties.getHarness().setBaseUrl("http://10.0.0.9:4170");
         assertThatThrownBy(() -> security(properties, "127.0.0.1"))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("harness.base-url");
-        properties.getHarness().setBaseUrl("https://harness.internal:4170");
-        assertThatCode(() -> security(properties, "127.0.0.1"))
-                .doesNotThrowAnyException();
-        properties.getHarness().setBaseUrl("http://10.0.0.9:4170");
+                .hasMessageContaining("Session Store and binding key");
+        properties.getSessionStore().setEnabled(true);
+        assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("binding key");
         properties.getAuth().setAllowInsecureBind(true);
-        assertThatCode(() -> security(properties, "127.0.0.1"))
-                .doesNotThrowAnyException();
-        // Abbreviated loopback spellings the client accepts (URI.getHost is
-        // null for them, so the authority fallback must classify them).
+        assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("binding key");
         properties.getAuth().setAllowInsecureBind(false);
-        properties.getHarness().setBaseUrl("http://127.1:4170");
+        properties.getSessionStore().setBindingKey("a".repeat(32));
         assertThatCode(() -> security(properties, "127.0.0.1"))
                 .doesNotThrowAnyException();
     }

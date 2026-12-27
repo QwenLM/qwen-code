@@ -37,9 +37,9 @@ The easiest way to configure a status line is the `/statusline` command. It open
 /statusline
 ```
 
-This opens the preset mode configurator. Use arrow keys to navigate, space to toggle items, and enter to confirm. Your selection is saved to settings automatically.
+This opens the preset mode configurator above the input area. Use arrow keys to navigate and space to toggle items or theme colors. The real footer updates immediately, using the same width, wrapping and two-row limit as the saved status line. The input remains visible but inactive while configuring. Enter saves your selection; Esc cancels and restores the saved status line (if a search is active, the first Esc clears it).
 
-When fewer than 16 rows are available, the dialog switches to a compact list-only layout without search or preview.
+When fewer than 16 rows are available to the picker (12 rows of chrome plus 4 item rows), it switches to a compact list-only layout without search. The real footer preview remains visible.
 
 You can also give `/statusline` specific instructions to have it generate a command-mode configuration:
 
@@ -51,7 +51,7 @@ You can also give `/statusline` specific instructions to have it generate a comm
 
 ## Preset mode
 
-Preset mode provides a set of built-in data items that you can pick and combine — no shell commands, no `jq`, no scripting. Items are rendered as `item1 | item2 | item3` in a single line.
+Preset mode provides a set of built-in data items that you can pick and combine — no shell commands, no `jq`, no scripting. Items are rendered as `item1 · item2 · item3` in a single line.
 
 ### Configuration
 
@@ -78,8 +78,8 @@ Add a `statusLine` object under the `ui` key in `~/.qwen/settings.json`:
 | Field                  | Type       | Required | Description                                                                                                                                                                                                                                  |
 | ---------------------- | ---------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `type`                 | `"preset"` | Yes      | Must be `"preset"`                                                                                                                                                                                                                           |
-| `items`                | string[]   | Yes      | Ordered list of preset item IDs to display (see table below). Items are joined with `\|` as the separator.                                                                                                                                   |
-| `useThemeColors`       | boolean    | No       | Apply the active `/theme` color to the status line text. Defaults to `true`.                                                                                                                                                                 |
+| `items`                | string[]   | Yes      | Ordered list of preset item IDs to display (see table below). Items are joined with `·` as the separator.                                                                                                                                    |
+| `useThemeColors`       | boolean    | No       | Use the active `/theme`: success for project/Git, accent for model/reasoning, link for context/tokens, and warning for session metadata. Separators stay neutral. Defaults to `true`.                                                        |
 | `hideContextIndicator` | boolean    | No       | Hide the built-in context usage indicator in the footer right section. When unset, it is hidden automatically if `items` contains `context-used` or `context-remaining`, so context usage is not shown twice. Set `false` to always show it. |
 
 ### Available preset items
@@ -112,7 +112,7 @@ Items marked **Default** are pre-selected when you first open the `/statusline` 
 With the default items, the status line looks like:
 
 ```
-qwen-3-235b high | main | Context 65.7% left | /home/user/project | Context 34.3% used
+qwen-3-235b high · main · Context 65.7% left · /home/user/project · Context 34.3% used
 ```
 
 ### Customizing via the dialog
@@ -134,15 +134,14 @@ Running `/statusline` opens an interactive multi-select dialog:
 │ [x] context-remaining       Percentage of context remaining   │
 │ ...                                                           │
 │                                                               │
-│ Preview                                                       │
-│ qwen-3-235b high | main | Context 65.7% left                 │
-│                                                               │
 │ Use up/down to navigate, space to select, enter to confirm    │
 └───────────────────────────────────────────────────────────────┘
+> Type your message…
+git:(main) · qwen-3-235b high · Context 65.7% left
 ```
 
 - Type to filter items by name or description
-- A live preview updates as you toggle items
+- The real footer below the input updates as you toggle items
 - Press enter to save the configuration
 
 ---
@@ -188,7 +187,8 @@ The command receives a JSON object via stdin with the following fields:
   "session_id": "abc-123",
   "version": "0.14.1",
   "model": {
-    "display_name": "qwen-3-235b"
+    "display_name": "qwen-3-235b",
+    "reasoning_effort": "high"
   },
   "context_window": {
     "context_window_size": 131072,
@@ -239,30 +239,31 @@ The command receives a JSON object via stdin with the following fields:
 }
 ```
 
-| Field                                 | Type             | Description                                                                        |
-| ------------------------------------- | ---------------- | ---------------------------------------------------------------------------------- |
-| `session_id`                          | string           | Unique session identifier                                                          |
-| `version`                             | string           | Qwen Code version                                                                  |
-| `model.display_name`                  | string           | Current model name                                                                 |
-| `context_window.context_window_size`  | number           | Total context window size in tokens                                                |
-| `context_window.used_percentage`      | number           | Context window usage as percentage (0–100)                                         |
-| `context_window.remaining_percentage` | number           | Context window remaining as percentage (0–100)                                     |
-| `context_window.current_usage`        | number           | Token count from the last API call (current context size)                          |
-| `context_window.total_input_tokens`   | number           | Total input tokens consumed this session                                           |
-| `context_window.total_output_tokens`  | number           | Total output tokens consumed this session                                          |
-| `workspace.current_dir`               | string           | Current working directory                                                          |
-| `git`                                 | object \| absent | Present only inside a git repository.                                              |
-| `git.branch`                          | string           | Current branch name                                                                |
-| `worktree`                            | object \| absent | Present only when inside an active worktree (created by `enter_worktree`).         |
-| `worktree.name`                       | string           | Worktree slug name                                                                 |
-| `worktree.path`                       | string           | Absolute path to the worktree directory                                            |
-| `worktree.branch`                     | string           | Branch checked out in the worktree                                                 |
-| `worktree.original_cwd`               | string           | Working directory before entering the worktree                                     |
-| `worktree.original_branch`            | string           | Branch that was active before entering the worktree                                |
-| `metrics.models.<id>.api`             | object           | Per-model API stats: `total_requests`, `total_errors`, `total_latency_ms`          |
-| `metrics.models.<id>.tokens`          | object           | Per-model token usage: `prompt`, `completion`, `total`, `cached`, `thoughts`       |
-| `metrics.files`                       | object           | File change stats: `total_lines_added`, `total_lines_removed`                      |
-| `vim`                                 | object \| absent | Present only when vim mode is enabled. Contains `mode` (`"INSERT"` or `"NORMAL"`). |
+| Field                                 | Type             | Description                                                                                                                                                            |
+| ------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session_id`                          | string           | Unique session identifier                                                                                                                                              |
+| `version`                             | string           | Qwen Code version                                                                                                                                                      |
+| `model.display_name`                  | string           | Current model name                                                                                                                                                     |
+| `model.reasoning_effort`              | string \| absent | Current reasoning effort level (`"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`), `"off"` when reasoning is disabled, or absent when the model has no effort setting |
+| `context_window.context_window_size`  | number           | Total context window size in tokens                                                                                                                                    |
+| `context_window.used_percentage`      | number           | Context window usage as percentage (0–100)                                                                                                                             |
+| `context_window.remaining_percentage` | number           | Context window remaining as percentage (0–100)                                                                                                                         |
+| `context_window.current_usage`        | number           | Token count from the last API call (current context size)                                                                                                              |
+| `context_window.total_input_tokens`   | number           | Total input tokens consumed this session                                                                                                                               |
+| `context_window.total_output_tokens`  | number           | Total output tokens consumed this session                                                                                                                              |
+| `workspace.current_dir`               | string           | Current working directory                                                                                                                                              |
+| `git`                                 | object \| absent | Present only inside a git repository.                                                                                                                                  |
+| `git.branch`                          | string           | Current branch name                                                                                                                                                    |
+| `worktree`                            | object \| absent | Present only when inside an active worktree (created by `enter_worktree`).                                                                                             |
+| `worktree.name`                       | string           | Worktree slug name                                                                                                                                                     |
+| `worktree.path`                       | string           | Absolute path to the worktree directory                                                                                                                                |
+| `worktree.branch`                     | string           | Branch checked out in the worktree                                                                                                                                     |
+| `worktree.original_cwd`               | string           | Working directory before entering the worktree                                                                                                                         |
+| `worktree.original_branch`            | string           | Branch that was active before entering the worktree                                                                                                                    |
+| `metrics.models.<id>.api`             | object           | Per-model API stats: `total_requests`, `total_errors`, `total_latency_ms`                                                                                              |
+| `metrics.models.<id>.tokens`          | object           | Per-model token usage: `prompt`, `completion`, `total`, `cached`, `thoughts`                                                                                           |
+| `metrics.files`                       | object           | File change stats: `total_lines_added`, `total_lines_removed`                                                                                                          |
+| `vim`                                 | object \| absent | Present only when vim mode is enabled. Contains `mode` (`"INSERT"` or `"NORMAL"`).                                                                                     |
 
 > **Important:** stdin can only be read once. Always store it in a variable first: `input=$(cat)`.
 
@@ -372,7 +373,7 @@ Then reference it in settings:
 
 **Both modes:**
 
-- **Update triggers**: The status line updates when the model changes, a new message is sent (token count changes), vim mode is toggled, git branch changes, tool calls complete, or file changes occur. Updates are debounced (300ms).
+- **Update triggers**: The status line updates when the model or reasoning effort changes, a new message is sent (token count changes), vim mode is toggled, git branch changes, tool calls complete, or file changes occur. Updates are debounced (300ms).
 - **Output**: Up to 2 lines. Each line is rendered as a separate row in the footer's left section. Lines that exceed the available width are truncated.
 - **Hot reload**: Changes to `ui.statusLine` in settings take effect immediately — no restart required.
 - **Removal**: Delete the `ui.statusLine` key from settings to disable. The "? for shortcuts" hint returns.
@@ -386,7 +387,7 @@ Then reference it in settings:
 **Preset mode only:**
 
 - **No external dependencies**: Preset items are computed internally — no shell commands, no `jq`, no timeouts.
-- **Theme integration**: When `useThemeColors` is `true` (default), the status line text uses the active `/theme` color. When `false`, dimmed footer styling is applied.
+- **Theme integration**: When `useThemeColors` is `true` (default), project/Git items use the active theme's success color, model/reasoning items its accent color, context/token metrics its link color, and session metadata its warning color. Separators stay neutral. When `false`, dimmed footer styling is applied without these semantic colors.
 - **PR lookup**: The `pull-request-number` item runs `gh pr view` in the background (2s timeout). It only triggers when the branch changes, not on every update.
 
 ## Troubleshooting

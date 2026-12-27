@@ -12,12 +12,10 @@ import {
   type MessageActionReturn,
   CommandKind,
 } from './types.js';
-import {
-  createDebugLogger,
-  isSubpath,
-  SessionService,
-  type ToolArtifact,
-} from '@qwen-code/qwen-code-core';
+import type { ToolArtifact } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { toCanonicalWorkspaceArtifactPath } from '@qwen-code/qwen-code-core/utils/workspace-artifact-path.js';
 import { generateExportFilename } from '../utils/export/utils.js';
 import { t } from '../../i18n/index.js';
@@ -284,7 +282,9 @@ async function exportSessionAction(
     });
 
     // Load the current session using the current session ID
-    const sessionService = new SessionService(cwd);
+    const sessionService = new SessionService(cwd, {
+      worktreeRoot: config.getWorktreeRoot?.(),
+    });
     const sessionId = config.getSessionId();
     debugLogger.debug('Loading session for export:', { sessionId, cwd });
     const sessionData = await sessionService.loadSession(sessionId);
@@ -384,6 +384,7 @@ async function exportSessionAction(
         ? toCanonicalWorkspaceArtifactPath(
             target.filepath,
             config.getTargetDir(),
+            config.getWorktreeRoot?.(),
           )
         : null;
     const artifacts: ToolArtifact[] = workspacePath

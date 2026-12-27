@@ -41,23 +41,30 @@ export const QWEN_STREAM_IDLE_TIMEOUT_MS_ENV = 'QWEN_STREAM_IDLE_TIMEOUT_MS';
 // stream-guard timeout above this is treated as invalid.
 export const MAX_STREAM_GUARD_TIMEOUT_MS = 2_147_483_647;
 
-// Total-lifetime cap for a single streaming response, measured from the
-// stream's first iteration (when the response wrapper starts consuming it)
-// and NOT refreshed by chunk arrival. The idle watchdog above cannot see
-// a drip-fed stream — an upstream delivering one tiny chunk per window keeps
-// resetting it while the message never completes (issue #8597: CI review runs
-// burned 2.5–4.5 h on such a stream and died by the outer kill). 15 minutes
-// gives even a slow, oversized single response ample room, and a false trip
-// is bounded and visible: a text-only generation cut by the cap resumes via
-// the transport-continuation recovery, while a turn that already streamed a
-// functionCall (the tool-heavy common case, where continuation is excluded
-// and replay needs no prior content) ends in a classified ETIMEDOUT the
-// caller sees and can retry — never hours of silence. Note the cap bounds
-// ONE attempt — each replay/continuation the recovery earns gets a fresh
-// stream (TRANSPORT_STREAM_RETRY_CONFIG), so a pathological upstream's
-// wall-clock bound per request is a small multiple of this value, not this
-// value alone.
-export const DEFAULT_STREAM_MAX_LIFETIME_MS = 900000;
+// Ceiling on a single streaming response's accumulated upstream wait, NOT
+// refreshed by chunk arrival. The idle watchdog above cannot see a drip-fed
+// stream — an upstream delivering one tiny chunk per window keeps resetting it
+// while the message never completes (issue #8597: CI review runs burned
+// 2.5–4.5 h on such a stream and died by the outer kill). On Chat Completions
+// the progress window below cuts such a stream much sooner, so the ceiling only
+// has to stop a stream that keeps producing content: 30 minutes leaves a slow,
+// oversized single response room to finish. A text-only generation cut by it
+// resumes via the transport-continuation recovery, while a turn that already
+// streamed a functionCall (where continuation is excluded and replay needs no
+// prior content) ends in a classified ETIMEDOUT the caller sees and can retry.
+// The ceiling bounds ONE attempt — each replay/continuation the recovery earns
+// gets a fresh stream (TRANSPORT_STREAM_RETRY_CONFIG), so a pathological
+// upstream's wall-clock bound per request is a small multiple of this value.
+export const DEFAULT_STREAM_MAX_LIFETIME_MS = 1_800_000;
+// Progress window on Chat Completions streams: every 3000 characters of new
+// content (text, reasoning, tool names and arguments) must arrive within
+// 15 minutes of upstream wait, about 3.3 per second. Content-less chunks or a
+// #8597-style drip are cut 15 minutes after the last progress; a steadily
+// producing model, even a very slow local one, passes until the ceiling. The
+// window is as long as the old 15-minute cap, so no stream that completed
+// under that cap is cut by it. Off when the ceiling is off.
+export const STREAM_PROGRESS_WINDOW_MS = 900_000;
+export const STREAM_PROGRESS_MIN_CHARS = 3000;
 // Env override (deployment knob) for the stream lifetime cap — same
 // conventions as QWEN_STREAM_IDLE_TIMEOUT_MS: an explicit
 // ContentGeneratorConfig.streamMaxLifetimeMs wins, `0` disables, a malformed
@@ -77,6 +84,10 @@ export const DEFAULT_OPEN_ROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
  */
 export function getDashscopeProxyBaseUrl(): string | undefined {
   return process.env['DASHSCOPE_PROXY_BASE_URL'];
+}
+
+export function resolveResponsesBaseUrl(baseUrl?: string): string | undefined {
+  return baseUrl || getDashscopeProxyBaseUrl();
 }
 
 /**

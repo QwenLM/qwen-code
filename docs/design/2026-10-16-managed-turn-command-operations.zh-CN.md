@@ -109,7 +109,7 @@
   - 不产生任何屏障或扫描效果。
 - `ManagedTurnCommandOperationMySqlIT` 在 InnoDB 上运行同样的用例。它为决策 8 增加三个见证，每个都固定为 REPEATABLE READ，使服务端默认值无法让它失效。第一个：两个 Session 各持有一个运行中 Turn 的待处理取消，再各自取消一个带 1000 条已结算取消的已结束 Turn；两次结算都成功。去掉索引固定会让它们死锁。第二个：一个终态事务固定了快照，其间提交了一次取消，结算仍以 `turn_already_settled` 失败该取消。第三个：一次取消固定了快照，其间 Turn 失败，该取消仍在准入时结算。把待处理 operation 的查找改成普通读会让第二个失败；把 Turn 的读取改成普通读会让第三个失败。
 - 去掉任意一个结算挂钩、回执链接或读取回退，都会让上述至少一个用例失败。
-- `HostedConcurrentTurnBurstMySqlIT`（#13333 的同租户突发）每轮都完成结算，没有准入或续租失败，锁等待采样与基线构建相同。
+- `ConcurrentTurnBurstMySqlIT`（#13333 的同租户突发）每轮都完成结算，没有准入或续租失败，锁等待采样与基线构建相同。
 - `ManagedAgentApiContractTest` 经两个 operation 路由读取一个被 Harness 取消的 Turn 的 `submit_input` 与 `cancel` operation，并按契约校验。
 - schema 测试改为版本 8。`ManagedSchemaTest` 在完整迁移链之后，经 Broker 初始化器与 Flyway 两条路径插入每个已发布的 operation 种类。`WorkspaceCreationSchemaMySqlIT` 升级一个已存有 `WORKSPACE_CREATE` operation 的 V7 目录，保留该行并接受全部三个种类。从 V8 删掉 `WORKSPACE_CREATE` 一支会让两者都失败。
 

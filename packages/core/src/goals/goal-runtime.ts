@@ -134,8 +134,14 @@ export class GoalPersistenceUnavailableError extends Error {
 }
 
 export interface GoalTurnHost {
+  isBackgroundShellRunning?(taskId: string): boolean;
+  /** Synchronous peek only. The host keeps the input until delivery. */
+  hasPendingSteer?(): boolean;
   startGoalTurn(
-    input: { permit: GoalTurnPermit } & GoalContinuationTurn,
+    input: {
+      permit: GoalTurnPermit;
+      waitForShellId?: string;
+    } & GoalContinuationTurn,
   ): Promise<void>;
   preemptGoalTurn(reason: string): void;
 }
@@ -199,13 +205,23 @@ export interface GoalRuntime {
    * Every host resolves `startGoalTurn` at enqueue time, before the model
    * sees the prompt, so acceptance is not delivery. A continuation dropped
    * after this call keeps its announcement; one dropped before it leaves
-   * its notice owed to the replacement continuation.
+   * its notice, and any verifier feedback it carried, owed to the
+   * replacement continuation.
    */
   markTurnDelivered(turnKey: string): void;
   permitForTurn(turnKey: string): GoalTurnPermit | undefined;
   getVerifierFeedback(permit: GoalTurnPermit): string | undefined;
-  finishTurn(permit: GoalTurnPermit): Promise<void>;
+  finishTurn(
+    permit: GoalTurnPermit,
+    settlement?: {
+      interruptedForUserInput?: boolean;
+      /** A user turn reached a normal stop after sampling. */
+      completedUserTurn?: boolean;
+    },
+  ): Promise<void>;
   getGoalForWorker(permit: GoalTurnPermit): Promise<GoalWorkerView>;
+  requestShellWait?(permit: GoalTurnPermit, taskId: string): boolean;
+  getPendingShellWait?(): string | undefined;
   recordTerminalProposal(
     permit: GoalTurnPermit,
     proposal: GoalTerminalProposal,
@@ -289,11 +305,15 @@ export function createGoalRuntime(
         };
       }
     | undefined;
+  // A queued Enter supersedes the verdict, not the request to check completion.
+  // Only a normally finished user turn can take over that check.
+  let deferredCompletion: GoalTerminalProposal | undefined;
   let pendingProposal: GoalPendingProposal | undefined;
   let verificationAttempt:
     | {
         permit: GoalTurnPermit;
         proposal: GoalTerminalProposal;
+        recheckAfterSteer?: boolean;
         goal: NonNullable<GoalSnapshotV2['goal']>;
         controller: AbortController;
       }
@@ -310,6 +330,7 @@ export function createGoalRuntime(
    * record; one finished under someone else's text leaves the hand-off owed.
    */
   let windDownTurnId: string | undefined;
+  let shellWait: { turnId: string; taskId: string } | undefined;
   let restorePreparation: Promise<void> | undefined;
   let restoreActivation: Promise<void> | undefined;
   let preparedRestoreCause: GoalStateCause | undefined;
@@ -565,7 +586,11 @@ export function createGoalRuntime(
     currentTurnDelivered = false;
   };
 
-  const flushContinuation = (cause?: GoalStateCause, windDown = false) => {
+  const flushContinuation = (
+    cause?: GoalStateCause,
+    windDown = false,
+    waitForShellId?: string,
+  ) => {
     if (
       !continuationQueued ||
       !host ||
@@ -666,6 +691,7 @@ export function createGoalRuntime(
     try {
       started = scheduledHost.startGoalTurn({
         permit: startedPermit,
+        ...(waitForShellId ? { waitForShellId } : {}),
         continuationContext,
         ...(objectiveUpdated ? { objectiveUpdated } : {}),
         ...(windDown ? { windDown } : {}),
@@ -679,7 +705,10 @@ export function createGoalRuntime(
     void started.catch(handleStartFailure);
   };
 
-  const queueContinuation = (cause?: GoalStateCause) => {
+  const queueContinuation = (
+    cause?: GoalStateCause,
+    waitForShellId?: string,
+  ) => {
     if (
       restoreActivationPending ||
       snapshot.goal?.status !== 'active' ||
@@ -703,7 +732,7 @@ export function createGoalRuntime(
       return;
     }
     continuationQueued = true;
-    flushContinuation(cause);
+    flushContinuation(cause, false, waitForShellId);
   };
 
   const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -738,6 +767,7 @@ export function createGoalRuntime(
     snapshot.activity === 'verifying';
 
   const invalidateAttempts = (reason: string) => {
+    deferredCompletion = undefined;
     const attempt = verificationAttempt;
     verificationAttempt = undefined;
     pendingProposal = undefined;
@@ -765,6 +795,7 @@ export function createGoalRuntime(
       return {
         ...base,
         proposal: { ...attempt.proposal, status: 'complete' },
+        ...(attempt.recheckAfterSteer ? { recheckAfterSteer: true } : {}),
       };
     }
     return {
@@ -795,11 +826,13 @@ export function createGoalRuntime(
     return true;
   };
 
-  const admitAfterRejection = (): boolean => {
+  const continueAfterVerification = (
+    cause: 'verifier_accept' | 'verifier_reject',
+  ) => {
     continuationQueued = false;
     if (promoteQueuedUserTurn()) return false;
     const activityBefore = snapshot.activity;
-    queueContinuation('verifier_reject');
+    queueContinuation(cause);
     return activityBefore !== snapshot.activity;
   };
 
@@ -854,6 +887,19 @@ export function createGoalRuntime(
           snapshot: acceptedSnapshot,
         });
         if (!isCurrentVerificationAttempt(attempt) || !snapshot.goal) return;
+        // Enter may have arrived while the verifier ran. Keep its metered
+        // verdict, but the work now needs a fresh completion proposal.
+        if (
+          attempt.proposal.status === 'complete' &&
+          host?.hasPendingSteer?.()
+        ) {
+          deferredCompletion = attempt.proposal;
+          verificationAttempt = undefined;
+          snapshot = acceptedSnapshot;
+          if (!continueAfterVerification('verifier_accept'))
+            broadcast('verifier_accept');
+          return;
+        }
         await options.journal.recordGoalState(randomUUID(), {
           v: GOAL_STATE_VERSION,
           cause: attempt.proposal.status,
@@ -942,8 +988,13 @@ export function createGoalRuntime(
       verificationAttempt = undefined;
       pendingProposal = undefined;
       snapshot = structuredClone(rejectedSnapshot);
-      nextVerifierFeedback = outcome.result.reason;
-      const continuationBroadcast = admitAfterRejection();
+      if (attempt.proposal.status === 'complete' && host?.hasPendingSteer?.()) {
+        deferredCompletion = attempt.proposal;
+      } else {
+        nextVerifierFeedback = outcome.result.reason;
+      }
+      const continuationBroadcast =
+        continueAfterVerification('verifier_reject');
       if (!continuationBroadcast) broadcast('verifier_reject');
     });
 
@@ -1019,6 +1070,22 @@ export function createGoalRuntime(
   return {
     getSnapshot,
     getSnapshotForPermit,
+    getPendingShellWait() {
+      return shellWait && shellWait.turnId === currentPermit?.turnId
+        ? shellWait.taskId
+        : undefined;
+    },
+    requestShellWait(permit, taskId) {
+      getSnapshotForPermit(permit);
+      if (
+        windDownTurnId === permit.turnId ||
+        currentProposal ||
+        !currentPermitHost?.isBackgroundShellRunning?.(taskId)
+      )
+        return false;
+      shellWait = { turnId: permit.turnId, taskId };
+      return true;
+    },
     getRecoveryCause(): GoalStateCause | undefined {
       return recoveryCause;
     },
@@ -1244,7 +1311,7 @@ export function createGoalRuntime(
       }
       return currentTurnFeedback;
     },
-    finishTurn(permit: GoalTurnPermit): Promise<void> {
+    finishTurn(permit, settlement): Promise<void> {
       const finish = enqueue(
         async (): Promise<{ verification?: VerificationAttempt }> => {
           assertOperational();
@@ -1255,7 +1322,8 @@ export function createGoalRuntime(
           // prompt was sent under it: a system message or a direct user
           // query can claim a queued continuation's permit and send its own
           // text instead. Only the host's delivery mark says the model saw
-          // the objective; without it the notice stays owed.
+          // the objective and any verifier feedback; without it both stay
+          // owed.
           const delivered = currentTurnDelivered;
           settleCurrentTurnAnnouncement(delivered);
           const recordUuid = randomUUID();
@@ -1265,20 +1333,32 @@ export function createGoalRuntime(
           // else's text leaves no marker, and the next continuation grants
           // the hand-off again instead of stopping cold.
           const heldWindDown = windDownTurnId === permit.turnId;
+          const waitForShellId =
+            shellWait?.turnId === permit.turnId && !currentProposal
+              ? shellWait.taskId
+              : undefined;
           const finishedWindDown = heldWindDown && delivered;
           // What this turn produced, and so whether it moved the Goal along.
           // A turn is idle only when it was the runtime's own continuation
           // (a turn carrying the user's text is the user steering, and the
           // streak restarts from there), recorded no evidence-bearing tool
           // result, and proposed no terminal state. The hand-off turn is
-          // exempt: it is asked to hand off, not to work.
+          // exempt: it is asked to hand off, not to work. Send now can cut
+          // work short before the host can submit the queued input.
           const turnToolResults = takeTurnToolResults(permit.turnId);
-          const noProgressTurns =
-            turnToolResults === undefined || heldWindDown
-              ? undefined
-              : !delivered || turnToolResults > 0 || currentProposal
-                ? 0
-                : (snapshot.goal.noProgressTurns ?? 0) + 1;
+          let noProgressTurns: number | undefined;
+          if (turnToolResults !== undefined && !heldWindDown) {
+            if (
+              !delivered ||
+              turnToolResults > 0 ||
+              currentProposal ||
+              waitForShellId
+            ) {
+              noProgressTurns = 0;
+            } else if (!settlement?.interruptedForUserInput) {
+              noProgressTurns = (snapshot.goal.noProgressTurns ?? 0) + 1;
+            }
+          }
           const nextGoal = reduceGoalTurnFinished(snapshot.goal, {
             now: Date.now(),
             tokensUsed: takeTurnTokens(permit.turnId),
@@ -1306,10 +1386,6 @@ export function createGoalRuntime(
           };
           const persistedBlockedAudit = currentProposal?.blockedAuditCandidate;
           const proposal = currentProposal;
-          const activeProposal =
-            proposal && persistedSnapshot.goal?.status === 'active'
-              ? proposal
-              : undefined;
           await options.journal.recordGoalState(recordUuid, {
             v: GOAL_STATE_VERSION,
             cause: 'turn_finished',
@@ -1353,6 +1429,26 @@ export function createGoalRuntime(
             nextTurnKey = queuedTurnKey;
             if (nextTurnKey) noProgressSnapshot = undefined;
           }
+          // A fresh proposal wins. Never recheck on an automatic continuation,
+          // a notification, a blocked prompt or an interrupted turn.
+          const recheck =
+            !proposal && !waitForShellId && settlement?.completedUserTurn
+              ? deferredCompletion
+              : undefined;
+          let activeProposal = proposal;
+          if (recheck) {
+            activeProposal = { proposal: recheck, readyForVerification: true };
+          }
+          deferredCompletion = undefined;
+          if (persistedSnapshot.goal?.status !== 'active') {
+            activeProposal = undefined;
+          } else if (
+            activeProposal?.proposal.status === 'complete' &&
+            host?.hasPendingSteer?.()
+          ) {
+            if (options.verifier) deferredCompletion = activeProposal.proposal;
+            activeProposal = undefined;
+          }
           if (activeProposal?.blockedAuditCandidate) {
             blockedAudit = activeProposal.blockedAuditCandidate;
           } else if (persistedSnapshot.goal?.status === 'active') {
@@ -1370,6 +1466,7 @@ export function createGoalRuntime(
               ? {
                   permit: structuredClone(permit),
                   proposal: structuredClone(activeProposal.proposal),
+                  ...(recheck ? { recheckAfterSteer: true } : {}),
                   goal: structuredClone(nextGoal),
                   controller: new AbortController(),
                 }
@@ -1379,9 +1476,14 @@ export function createGoalRuntime(
             ...structuredClone(noProgressSnapshot ?? persistedSnapshot),
             activity: verifying ? 'verifying' : 'idle',
           };
+          // Keep the reservation visible while the turn journal is flushing.
+          shellWait = undefined;
           currentPermit = undefined;
           currentPermitHost = undefined;
           currentTurnKey = undefined;
+          if (!delivered && currentTurnFeedback !== undefined) {
+            nextVerifierFeedback ??= currentTurnFeedback;
+          }
           currentTurnFeedback = undefined;
           queuedTurnKey = verifying ? nextTurnKey : undefined;
           continuationQueued = false;
@@ -1404,7 +1506,7 @@ export function createGoalRuntime(
           // rather than left to decline.
           broadcast(noProgressSnapshot ? 'pause' : 'turn_finished');
           if (!noProgressSnapshot && !verifying && !currentPermit) {
-            queueContinuation();
+            queueContinuation(undefined, waitForShellId);
           }
           return verificationAttempt
             ? { verification: verificationAttempt }

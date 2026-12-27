@@ -6,16 +6,13 @@
 
 import { vi, type Mock, type MockInstance } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
-import {
-  OutputFormat,
-  FatalInputError,
-  ToolErrorType,
-  parseAndFormatApiError,
-} from '@qwen-code/qwen-code-core';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
+import { FatalInputError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 import {
   AlreadyReportedError,
   _resetExitLatchForTest,
-  getErrorMessage,
   handleError,
   handleToolError,
   handleCancellationError,
@@ -33,39 +30,46 @@ const debugLoggerSpy = vi.hoisted(() => ({
 }));
 
 // Mock the core modules
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    debug: debugLoggerSpy.debug,
+    info: debugLoggerSpy.info,
+    warn: debugLoggerSpy.warn,
+    error: debugLoggerSpy.error,
+  }),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/errorParsing.js', () => ({
+  parseAndFormatApiError: vi.fn((error: unknown) => {
+    if (error instanceof Error) {
+      return `API Error: ${error.message}`;
+    }
+    return `API Error: ${String(error)}`;
+  }),
+}));
+vi.mock('@qwen-code/qwen-code-core/output/json-formatter.js', () => ({
+  JsonFormatter: vi.fn().mockImplementation(() => ({
+    formatError: vi.fn((error: Error, code?: string | number) =>
+      JSON.stringify(
+        {
+          error: {
+            type: error.constructor.name,
+            message: error.message,
+            ...(code && { code }),
+          },
+        },
+        null,
+        2,
+      ),
+    ),
+  })),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/errors.js', async (importOriginal) => {
   const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-
+    await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/errors.js')
+    >();
   return {
     ...original,
-    createDebugLogger: () => ({
-      debug: debugLoggerSpy.debug,
-      info: debugLoggerSpy.info,
-      warn: debugLoggerSpy.warn,
-      error: debugLoggerSpy.error,
-    }),
-    parseAndFormatApiError: vi.fn((error: unknown) => {
-      if (error instanceof Error) {
-        return `API Error: ${error.message}`;
-      }
-      return `API Error: ${String(error)}`;
-    }),
-    JsonFormatter: vi.fn().mockImplementation(() => ({
-      formatError: vi.fn((error: Error, code?: string | number) =>
-        JSON.stringify(
-          {
-            error: {
-              type: error.constructor.name,
-              message: error.message,
-              ...(code && { code }),
-            },
-          },
-          null,
-          2,
-        ),
-      ),
-    })),
     FatalToolExecutionError: class extends Error {
       constructor(message: string) {
         super(message);
@@ -85,7 +89,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   };
 });
 
-vi.mock('./stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStdoutLine: vi.fn(),
   clearScreen: vi.fn(),
@@ -129,50 +133,6 @@ describe('errors', () => {
   afterEach(() => {
     processStderrWriteSpy.mockRestore();
     processExitSpy.mockRestore();
-  });
-
-  describe('getErrorMessage', () => {
-    it('should return error message for Error instances', () => {
-      const error = new Error('Test error message');
-      expect(getErrorMessage(error)).toBe('Test error message');
-    });
-
-    it('should convert non-Error values to strings', () => {
-      expect(getErrorMessage('string error')).toBe('string error');
-      expect(getErrorMessage(123)).toBe('123');
-      expect(getErrorMessage(null)).toBe('null');
-      expect(getErrorMessage(undefined)).toBe('undefined');
-    });
-
-    it('should extract message from error-like objects', () => {
-      const obj = { message: 'test error message' };
-      expect(getErrorMessage(obj)).toBe('test error message');
-    });
-
-    it('should stringify plain objects without message property', () => {
-      const obj = { code: 500, details: 'internal error' };
-      expect(getErrorMessage(obj)).toBe(
-        '{"code":500,"details":"internal error"}',
-      );
-    });
-
-    it('should handle empty objects', () => {
-      expect(getErrorMessage({})).toBe('{}');
-    });
-
-    it('should handle objects with non-string message property', () => {
-      const obj = { message: 123 };
-      expect(getErrorMessage(obj)).toBe('{"message":123}');
-    });
-
-    it('should fallback to String() when toJSON returns undefined', () => {
-      const obj = {
-        toJSON() {
-          return undefined;
-        },
-      };
-      expect(getErrorMessage(obj)).toBe('[object Object]');
-    });
   });
 
   describe('handleError', () => {

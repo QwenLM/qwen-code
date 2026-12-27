@@ -23,7 +23,7 @@ vi.mock('@opentui/core', () => ({
 import {
   getAllGeminiMdFilenames,
   setGeminiMdFilename,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/memory-constants.js';
 import {
   resolvePreferredMemoryFile,
   readMemoryToggle,

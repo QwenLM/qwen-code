@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { buildBackgroundEntryLabel } from '@qwen-code/qwen-code-core';
+import { buildBackgroundEntryLabel } from '@qwen-code/qwen-code-core/agents/background-tasks.js';
 import type {
   Config,
   TaskStatus,

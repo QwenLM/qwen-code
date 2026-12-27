@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.event.JournalEventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHostedRecoveryRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedModelDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
@@ -10,30 +11,30 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.ManagedCheckpointHistory;
-import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 final class JournalCommit {
     private final JournalFencing fencing;
     private final JournalLifecycleAuthorization lifecycleAuthorization;
     private final JournalResourceWrites resourceWrites;
     private final JournalStoreRows storeRows;
-    private final com.alibaba.qwen.code.managedagent.contracts.persistence.StorageReadPolicy readerVersion;
     private final JdbcTemplate jdbc;
     private final JdbcManagedToolResultStore toolResults;
     private final JournalEventTransport journalEventTransport;
@@ -45,7 +46,6 @@ final class JournalCommit {
             JournalLifecycleAuthorization lifecycleAuthorization,
             JournalResourceWrites resourceWrites,
             JournalStoreRows storeRows,
-            com.alibaba.qwen.code.managedagent.contracts.persistence.StorageReadPolicy readerVersion,
             JdbcTemplate jdbc,
             JdbcManagedToolResultStore toolResults,
             JournalEventTransport journalEventTransport,
@@ -55,7 +55,6 @@ final class JournalCommit {
         this.lifecycleAuthorization = lifecycleAuthorization;
         this.resourceWrites = resourceWrites;
         this.storeRows = storeRows;
-        this.readerVersion = readerVersion;
         this.jdbc = jdbc;
         this.toolResults = toolResults;
         this.journalEventTransport = journalEventTransport;
@@ -65,27 +64,41 @@ final class JournalCommit {
     }
 
     CommitReceipt commit(String tenantId, String sessionId, String writerToken,
-            CommitTransactionRequest request, com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority authority) {
+            CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
+        return commit(tenantId, sessionId, writerToken, request, authority, Map.of());
+    }
+
+    CommitReceipt commit(String tenantId, String sessionId, String writerToken,
+            CommitTransactionRequest request, RuntimeLifecycleAuthority authority,
+            Map<String, byte[]> prefetchedExternalBodies) {
+        Map<String, byte[]> externalBodies = prefetchedExternalBodies == null
+                ? Map.of() : prefetchedExternalBodies;
+        return JournalFencing.normalizeDeadlock(
+                "Session journal commit transaction was selected as a deadlock victim.",
+                () -> doCommit(tenantId, sessionId, writerToken, request, authority, externalBodies));
+    }
+
+    private CommitReceipt doCommit(String tenantId, String sessionId, String writerToken,
+            CommitTransactionRequest request, RuntimeLifecycleAuthority authority,
+            Map<String, byte[]> prefetchedExternalBodies) {
         JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
         fencing.requireCredential(tenantId, request.workspaceId(), sessionId,
                 writerToken);
         fencing.checkLifecycleWriter(tenantId, sessionId, authority);
-        JournalStoreRows.validateStableId(request.writerId(), "writerId");
+        JournalStoreRows.validateStableId(request.writerId(), "writerId", 128);
         ValidatedCommit validated = validateCommit(request);
-        if (HostedCleanupReferences.containsCleanup(validated.recordBytes())) {
+        List<JsonNode> records = ManagedExtensionRecordStore.parseRecords(validated.recordBytes());
+        if (HostedCleanupReferences.containsCleanup(records)) {
             fencing.lockPlacementBounded(tenantId);
         }
         // Other ordinary commits queue on their Session before any consistent
         // read, so lifecycle and placement cannot change it mid-commit. Cleanup
         // commits already hold placement; lifecycle authority holds both guards
         // (design 2026-11-03-managed-journal-commit-tenant-guard).
-        fencing.lockSessionFirst(tenantId, sessionId);
-        JdbcHarnessPlacementStore.Placement placement = fencing.requirePlacement(tenantId, request.workspaceId(),
-                sessionId, writerToken, request.writerId(), false);
-        int storageFloor = ManagedModelDiagnosticProjection.storageFloor(validated.recordBytes(), request.resources(), validated.resources());
-        if (storageFloor > 1) {
-            readerVersion.requireReadable(storageFloor);
-        }
+        JdbcHarnessPlacementStore.SessionRoot root = fencing.lockRegisteredRoot(tenantId, sessionId);
+        JdbcHarnessPlacementStore.Placement placement = fencing.requirePlacement(root, tenantId, request.workspaceId(),
+                sessionId, writerToken, request.writerId());
+        boolean activityDiagnostics = ManagedModelDiagnosticProjection.hasActivityDiagnostics(records, validated.resources());
         JournalStoreRows.TransactionRow existing = storeRows.findTransactionByCommand(tenantId,
                 sessionId, JournalStoreRows.commandKeyHash(request.operation(),
                         request.commandId()));
@@ -99,32 +112,155 @@ final class JournalCommit {
             return replay(existing, request, validated.recordDigest(),
                     writerToken);
         }
+        Admitted admitted = admit(tenantId, sessionId, writerToken, request.workspaceId(), request.writerId(),
+                request.writerGeneration(), root, authority);
+        return applyAdmitted(tenantId, sessionId, writerToken, request, authority, validated, records,
+                placement, admitted.head(), admitted.now(), activityDiagnostics, prefetchedExternalBodies).receipt();
+    }
+
+    private record Admitted(JournalStoreRows.HeadRow head, Timestamp now) {
+    }
+
+    private record Applied(CommitReceipt receipt, JournalStoreRows.HeadRow head) {
+    }
+
+    /** The checks a commit makes after its replay lookup and before its own content. */
+    private Admitted admit(String tenantId, String sessionId, String writerToken, String workspaceId,
+            String writerId, long writerGeneration, JdbcHarnessPlacementStore.SessionRoot root,
+            RuntimeLifecycleAuthority authority) {
         // Physical fencing and migration require stopped writers. Ordinary
         // commits only read storage state and need not block member updates.
         if (authority == null) {
-            fencing.requireSessionStorageOpenForRead(tenantId, request.workspaceId(), sessionId);
+            WorkspaceMigrationAdmission.requirePhysicalOpenForRead(jdbc, tenantId,
+                    root != null && root.storageId() != null ? root.storageId()
+                            : WorkspaceMigrationAdmission.workspaceStorage(jdbc, tenantId, workspaceId));
         } else {
-            fencing.requireSessionStorageOpen(tenantId, request.workspaceId(), sessionId);
+            fencing.requireSessionStorageOpen(tenantId, workspaceId, sessionId);
         }
-        JournalStoreRows.HeadRow head = fencing.requireHeadAfterRootLock(tenantId, sessionId);
-        storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
-        if (head.storageVersion() >= 4) {
-            JsonNode activity = extensionRecords.findActivityStatistics(tenantId, sessionId);
-            if (activity == null || !"ready".equals(activity.path("readiness").asText())) {
-                throw JournalStoreRows.conflict("managed_activity_rebuilding", "Session diagnostics are being restored before writer admission.");
+        JournalStoreRows.HeadRow head = fencing.requireHeadUnderRoot(root, tenantId, sessionId);
+        storeRows.requireHeadScope(head, tenantId, workspaceId, sessionId);
+        if (head.activityDiagnostics()) {
+            requireActivityReady(tenantId, sessionId);
+        }
+        Timestamp now = authority == null
+                ? fencing.requireNoLifecycleClaimAndNow(tenantId, sessionId)
+                : storeRows.databaseNow();
+        fencing.requireWriter(head, writerId, writerGeneration, writerToken, now, true);
+        return new Admitted(head, now);
+    }
+
+    private void requireActivityReady(String tenantId, String sessionId) {
+        JsonNode activity = extensionRecords.findActivityStatistics(tenantId, sessionId);
+        if (activity == null || !"ready".equals(activity.path("readiness").asText())) {
+            throw JournalStoreRows.conflict("managed_activity_rebuilding", "Session diagnostics are being restored before writer admission.");
+        }
+    }
+
+    /**
+     * Commits a Harness may send together. They take no lock beyond the
+     * Session root, so one admission serves them all (design
+     * 2026-12-21-hosted-journal-commit-batching).
+     */
+    private static final Set<String> BATCHABLE = Set.of("commitMessage", "hostedModelAttempt", "hostedBatchPlan");
+
+    List<CommitReceipt> commitBatch(String tenantId, String sessionId, String writerToken,
+            List<CommitTransactionRequest> requests, List<Map<String, byte[]>> prefetchedExternalBodies) {
+        return JournalFencing.normalizeDeadlock(
+                "Session journal commit batch was selected as a deadlock victim.",
+                () -> doCommitBatch(tenantId, sessionId, writerToken, requests, prefetchedExternalBodies));
+    }
+
+    private List<CommitReceipt> doCommitBatch(String tenantId, String sessionId, String writerToken,
+            List<CommitTransactionRequest> requests, List<Map<String, byte[]>> prefetchedExternalBodies) {
+        CommitTransactionRequest first = requests.getFirst();
+        JournalStoreRows.validateScope(tenantId, first.workspaceId(), sessionId);
+        fencing.requireCredential(tenantId, first.workspaceId(), sessionId, writerToken);
+        fencing.checkLifecycleWriter(tenantId, sessionId, null);
+        JournalStoreRows.validateStableId(first.writerId(), "writerId", 128);
+        List<ValidatedCommit> validated = new ArrayList<>();
+        List<List<JsonNode>> records = new ArrayList<>();
+        for (var request : requests) {
+            if (!BATCHABLE.contains(request.operation()) || !first.workspaceId().equals(request.workspaceId())
+                    || !first.writerId().equals(request.writerId())
+                    || first.writerGeneration() != request.writerGeneration()) {
+                throw JournalStoreRows.invalid("A commit batch carries one writer's message, model attempt and"
+                        + " batch plan commits only.");
             }
+            ValidatedCommit commit = validateCommit(request);
+            List<JsonNode> parsed = ManagedExtensionRecordStore.parseRecords(commit.recordBytes());
+            if (HostedCleanupReferences.containsCleanup(parsed) || changesActivation(parsed)) {
+                throw JournalStoreRows.invalid("A cleanup or activation commit cannot join a commit batch.");
+            }
+            validated.add(commit);
+            records.add(parsed);
         }
-        if (authority == null) {
+        JdbcHarnessPlacementStore.SessionRoot root = fencing.lockRegisteredRoot(tenantId, sessionId);
+        JdbcHarnessPlacementStore.Placement placement = fencing.requirePlacement(root, tenantId, first.workspaceId(),
+                sessionId, writerToken, first.writerId());
+        List<CommitReceipt> receipts = new ArrayList<>();
+        JournalStoreRows.TransactionRow existing = storeRows.findTransactionByCommand(tenantId, sessionId,
+                JournalStoreRows.commandKeyHash(first.operation(), first.commandId()));
+        if (existing != null) {
+            // The batch landed before and its reply was lost: every commit of it is stored.
             fencing.requireNoLifecycleClaim(tenantId, sessionId);
+            for (int i = 0; i < requests.size(); i++) {
+                var request = requests.get(i);
+                var stored = i == 0 ? existing : storeRows.findTransactionByCommand(tenantId, sessionId,
+                        JournalStoreRows.commandKeyHash(request.operation(), request.commandId()));
+                if (stored == null) {
+                    throw partlyStored();
+                }
+                JournalStoreRows.requireTransactionWorkspace(stored, request.workspaceId());
+                receipts.add(replay(stored, request, validated.get(i).recordDigest(), writerToken));
+            }
+            return receipts;
         }
-        Timestamp now = storeRows.databaseNow();
-        fencing.requireWriter(head, request.writerId(), request.writerGeneration(),
-                writerToken, now, true);
+        Admitted admitted = admit(tenantId, sessionId, writerToken, first.workspaceId(), first.writerId(),
+                first.writerGeneration(), root, null);
+        JournalStoreRows.HeadRow head = admitted.head();
+        boolean activityReady = head.activityDiagnostics();
+        for (int i = 0; i < requests.size(); i++) {
+            var request = requests.get(i);
+            if (i > 0) {
+                if (storeRows.findTransactionByCommand(tenantId, sessionId,
+                        JournalStoreRows.commandKeyHash(request.operation(), request.commandId())) != null) {
+                    throw partlyStored();
+                }
+                // The batch made the Session's first diagnostics: a commit
+                // sent alone after it would check the statistics are ready.
+                if (head.activityDiagnostics() && !activityReady) {
+                    requireActivityReady(tenantId, sessionId);
+                    activityReady = true;
+                }
+            }
+            boolean activityDiagnostics = ManagedModelDiagnosticProjection.hasActivityDiagnostics(records.get(i),
+                    validated.get(i).resources());
+            Applied applied = applyAdmitted(tenantId, sessionId, writerToken, request, null, validated.get(i),
+                    records.get(i), placement, head, admitted.now(), activityDiagnostics, prefetchedExternalBodies.get(i));
+            receipts.add(applied.receipt());
+            head = applied.head();
+        }
+        return receipts;
+    }
+
+    private static boolean changesActivation(List<JsonNode> records) {
+        return records.stream().anyMatch(record -> record != null
+                && "activation.changed".equals(record.path("managedSession").path("kind").asText()));
+    }
+
+    private static ManagedAgentException partlyStored() {
+        return JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_IDEMPOTENCY_CONFLICT,
+                "Only part of this commit batch is stored.");
+    }
+
+    private Applied applyAdmitted(String tenantId, String sessionId, String writerToken,
+            CommitTransactionRequest request, RuntimeLifecycleAuthority authority, ValidatedCommit validated,
+            List<JsonNode> records, JdbcHarnessPlacementStore.Placement placement, JournalStoreRows.HeadRow head,
+            Timestamp now, boolean activityDiagnostics, Map<String, byte[]> prefetchedExternalBodies) {
         validateHead(head, request);
         long revision = JournalStoreRows.increment(head.journalRevision(),
                 "journal revision");
-        String scopeKey = ManagedSessionStore.sessionScopeKey(tenantId, sessionId);
-        resourceWrites.commitResources(scopeKey, tenantId, sessionId, request, revision,
+        var heldResources = resourceWrites.commitResources(tenantId, sessionId, request, revision,
                 now, validated.resources());
         Set<String> declaredResources = new HashSet<>();
         for (var resource : request.resources() == null ? List.<CommitResource>of() : request.resources()) {
@@ -132,8 +268,21 @@ final class JournalCommit {
         }
         var resourceCache = new HashMap<String, StoredResource>();
         var hostedReferences = new HashMap<String, JsonNode>();
-        java.util.function.Function<String, StoredResource> reader = resourceId -> resourceCache.computeIfAbsent(resourceId,
-                id -> storeRows.storedResource(scopeKey, tenantId, request.workspaceId(), sessionId, id));
+        Function<String, StoredResource> reader = resourceId -> resourceCache.computeIfAbsent(resourceId,
+                id -> {
+                    StoredResource resolved = storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id,
+                            heldResources.get(id));
+                    if (resolved.bytes() == null) {
+                        byte[] cached = prefetchedExternalBodies.get(id);
+                        if (cached != null && cached.length == resolved.byteLength()
+                                && JournalStoreRows.sha256(cached).equals(resolved.digest())) {
+                            return new StoredResource(resolved.resourceId(), resolved.kind(),
+                                    resolved.schemaVersion(), resolved.byteLength(),
+                                    resolved.digest(), cached);
+                        }
+                    }
+                    return resolved;
+                });
         ManagedHostedRecoveryRecords.HistoricalResources closureReader = new ManagedHostedRecoveryRecords.HistoricalResources() {
             @Override
             public StoredResource apply(String resourceId) {
@@ -161,22 +310,20 @@ final class JournalCommit {
                 ManagedHostedRecoveryRecords.validateResource(closureReader.apply(resource.resourceId()), tenantId,
                         request.workspaceId(), sessionId, closureReader, hostedReferences);
             }
-            if (com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedModelDiagnostics.KINDS.contains(resource.kind())) {
+            if (ManagedModelDiagnostics.KINDS.contains(resource.kind())) {
                 ManagedModelDiagnosticProjection.validateResource(closureReader.apply(resource.resourceId()));
             }
-            if (com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics.KIND.equals(resource.kind())) {
+            if (ManagedActivityDiagnostics.KIND.equals(resource.kind())) {
                 StoredResource evidence = closureReader.apply(resource.resourceId());
                 JdbcManagedExtensionRecordStore.require(evidence.schemaVersion() == 1 && evidence.byteLength() <= 65_536,
                         "Invalid execution diagnostic resource.");
-                com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics.requireEvidence(
+                ManagedActivityDiagnostics.requireEvidence(
                         JdbcManagedExtensionRecordStore.readBody(evidence));
             }
         }
         List<JsonNode> diagnosticEvents = new ArrayList<>();
         boolean wakeInput = false;
-        for (String line :
-                new String(validated.recordBytes(), StandardCharsets.UTF_8).split("\n")) {
-            JsonNode record = ManagedExtensionRecordStore.parse(line);
+        for (JsonNode record : records) {
             if (record != null && record.has("managedSession")) {
                 JsonNode event = record.get("managedSession");
                 if (event.isObject() && event.has("kind")) {
@@ -201,25 +348,27 @@ final class JournalCommit {
                 validated.recordBytes(), reader);
         JdbcManagedExtensionRecordStore.require(ManagedActivityDiagnostics.matchesCommit(diagnosticEvents,
                 request.operation(), request.commandId(), request.contentDigest()), "Execution diagnostic commit digest conflicts.");
-        if (authority == null && fencing.lifecycleProtocolFenced(tenantId, sessionId)) {
+        if (authority == null && head.operationId() != null) {
             extensionRecords.requireLifecycleSettlement(tenantId, sessionId, validated.recordBytes(),
                     reader);
         }
         var applied = extensionRecords.apply(tenantId, request.workspaceId(), sessionId,
                 request.firstSequence(), request.eventCount(),
-                validated.recordBytes(), reader, now.getTime());
+                validated.recordBytes(), records, reader, now.getTime());
         var receiptEvents = applied.receipts();
         if (actions != null) {
             actions.apply(
                     tenantId,
                     request.workspaceId(),
                     sessionId, request.firstSequence(), request.eventCount(),
-                    validated.recordBytes(),
+                    records,
                     reader, hostedReferences);
         }
+        ActivationLeaseRows.CommitMetadata activationMetadata =
+                ActivationLeaseRows.extractCommitMetadata(request.operation(), records);
         jdbc.update("INSERT INTO ma_session_journal_tx"
                         + " (tenant_id, workspace_id, session_id,"
-                        + " journal_revision, command_key_hash,"
+                        + " journal_revision, command_ref,"
                         + " transaction_id, operation, command_id,"
                         + " content_digest, first_sequence, last_sequence,"
                         + " event_count, events_digest,"
@@ -228,12 +377,14 @@ final class JournalCommit {
                         + " writer_token_hash, activation_epoch,"
                         + " latest_checkpoint_resource_id,"
                         + " record_encoding, record_bytes, byte_length,"
-                        + " record_digest, gmt_create) VALUES (?, ?, ?, ?,"
+                        + " record_digest, activation_id, activation_event_epoch,"
+                        + " activation_worker_id, activation_initial_renewal_seq,"
+                        + " activation_initial_expires_at, gmt_create) VALUES (?, ?, ?, ?,"
                         + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
                         + " ?,"
-                        + " 'identity', ?, ?, ?, ?)",
+                        + " 'identity', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tenantId, request.workspaceId(), sessionId, revision,
-                JournalStoreRows.commandKeyHash(request.operation(), request.commandId()),
+                ManagedSchemaKeys.identity(JournalStoreRows.commandKeyHash(request.operation(), request.commandId())),
                 request.transactionId(), request.operation(),
                 request.commandId(), request.contentDigest(),
                 request.firstSequence(), request.lastSequence(),
@@ -243,7 +394,13 @@ final class JournalCommit {
                 JournalFencing.tokenHash(writerToken), request.activationEpoch(),
                 request.latestCheckpointResourceId(),
                 validated.recordBytes(), validated.recordBytes().length,
-                validated.recordDigest(), now.getTime());
+                validated.recordDigest(),
+                activationMetadata == null ? null : activationMetadata.activationId(),
+                activationMetadata == null ? null : activationMetadata.eventEpoch(),
+                activationMetadata == null ? null : activationMetadata.workerId(),
+                activationMetadata == null ? null : activationMetadata.initialRenewalSeq(),
+                activationMetadata == null ? null : activationMetadata.initialExpiresAt(),
+                now.getTime());
         var activation = JournalStoreRows.activationChange(
                 applied.lastActivation());
         if (placement != null && "QUIESCING".equals(placement.state()) && activation != null
@@ -269,9 +426,9 @@ final class JournalCommit {
                         + " activation_id = ?, activation_phase = ?,"
                         + " activation_event_epoch = ?,"
                         + " activation_expires_at = ?,"
-                        + " activation_head_revision = ?, storage_version = ?, gmt_modified = ?"
-                        + " WHERE tenant_key = ? AND harness_key = ? AND tenant_id = ?"
-                        + " AND session_id = ?",
+                        + " activation_head_revision = ?, has_activity_diagnostics = has_activity_diagnostics OR ?, gmt_modified = ?"
+                        + " WHERE tenant_id = ? AND"
+                        + " harness_session_id = ?",
                 revision, request.lastSequence(),
                 wakeInput,
                 head.journalRevision(), revision, head.journalRevision(), revision, request.commitDigest(),
@@ -285,16 +442,30 @@ final class JournalCommit {
                         : Long.valueOf(activation.epoch()),
                 activation == null ? head.activationExpiresAt()
                         : activation.expiresAt(),
-                activationHeadRevision, Math.max(head.storageVersion(), storageFloor), now.getTime(), RuntimeAdmissionFences.harnessDrainKey(tenantId), RuntimeAdmissionFences.harnessDrainKey(sessionId), tenantId, sessionId);
+                activationHeadRevision, activityDiagnostics, now.getTime(), tenantId, sessionId);
         if (toolResults != null) {
             toolResults.captureEvents(tenantId, request.workspaceId(), sessionId, revision, receiptEvents);
         }
         JdbcManagedUserMessageStore.capture(jdbc, tenantId, sessionId, applied.records());
         publishJournalAfterCommit(validated.recordBytes());
-        return new CommitReceipt(revision, request.transactionId(),
+        var next = new JournalStoreRows.HeadRow(head.tenantId(), head.workspaceId(), head.sessionId(), head.state(),
+                head.activityDiagnostics() || activityDiagnostics, head.writerGeneration(), head.writerId(),
+                head.writerLeaseUntil(), head.leaseTokenHash(), revision, request.lastSequence(),
+                request.commitDigest(), request.activationEpoch(),
+                request.latestCheckpointResourceId() == null ? head.latestCheckpointResourceId()
+                        : request.latestCheckpointResourceId(),
+                head.compactedThroughRevision(), head.packedThroughRevision(), head.recoveryStatus(),
+                head.recoveryDetailCode(),
+                activation == null ? head.activationId() : activation.id(),
+                activation == null ? head.activationPhase() : activation.phase(),
+                activation == null ? head.activationEventEpoch() : Long.valueOf(activation.epoch()),
+                activation == null ? head.activationExpiresAt() : activation.expiresAt(),
+                activationHeadRevision, head.wakeSealRevision(), head.operationId(), head.headKind(), head.phase(),
+                head.writerBootEpoch(), head.writerBootLeaseUntil());
+        return new Applied(new CommitReceipt(revision, request.transactionId(),
                 request.commandId(), request.operation(),
                 request.firstSequence(), request.lastSequence(),
-                request.lastSequence(), request.commitDigest(), false);
+                request.lastSequence(), request.commitDigest(), false), next);
     }
 
     // The authoritative-journal wire (design 2026-10-04-managed-agent-event-transport,
@@ -321,9 +492,13 @@ final class JournalCommit {
 
     static ValidatedCommit validateCommit(
             CommitTransactionRequest request) {
-        JournalStoreRows.validateStableId(request.transactionId(), "transactionId");
+        JournalStoreRows.validateStableId(request.transactionId(), "transactionId", 128);
         JournalStoreRows.validateText(request.operation(), "operation", JournalStoreRows.MAX_TEXT_BYTES);
-        JournalStoreRows.validateStableId(request.commandId(), "commandId");
+        JournalStoreRows.validateStableId(request.commandId(), "commandId", 128);
+        // Encode the command reference at admission, before any lock or INSERT,
+        // so an over-budget operation/commandId is a named 400 here rather than
+        // a raw overflow on the commit or replay path.
+        JournalStoreRows.commandKeyHash(request.operation(), request.commandId());
         JournalStoreRows.validateDigest(request.contentDigest(), "contentDigest", false);
         JournalStoreRows.validateDigest(request.eventsDigest(), "eventsDigest", true);
         JournalStoreRows.validateDigest(request.previousCommitDigest(),
@@ -394,7 +569,7 @@ final class JournalCommit {
             if (resource == null) {
                 throw JournalStoreRows.invalid("resources must not contain null entries.");
             }
-            JournalStoreRows.validateStableId(resource.resourceId(), "resourceId");
+            JournalStoreRows.validateStableId(resource.resourceId(), "resourceId", 256);
             JournalStoreRows.validateStableId(resource.kind(), "resource kind");
             if (ManagedNativeJournalSnapshots.isSnapshotKind(resource.kind())
                     || ManagedNativeJournalSnapshots.isSnapshotId(resource.resourceId())) {

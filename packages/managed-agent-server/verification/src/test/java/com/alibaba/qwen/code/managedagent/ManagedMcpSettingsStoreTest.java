@@ -91,18 +91,73 @@ class ManagedMcpSettingsStoreTest {
         assertThatThrownBy(() -> ManagedMcpSettings.find(jdbc, "tenant", id)).isInstanceOf(RuntimeException.class);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"tenant", "session", "domain", "id"})
+    void findRequiresTheCanonicalRecordKeyAndAllRawScopeFields(String mismatch) throws Exception {
+        String id = UUID.randomUUID().toString();
+        var journal = publicJournal(id);
+        ObjectNode first = settings(1, "enabled", null);
+        var request = journal.requestOrdinary(first.path("operationId").asText(), "config_install", first,
+                event -> {}, records -> records, 0);
+        journal.commit(request);
+        journal.committed(request);
+        assertThat(ManagedMcpSettings.find(jdbc, "tenant", id)).isEqualTo(json.readTree(first.toString()));
+        String update = switch (mismatch) {
+            case "tenant" -> "UPDATE ma_session_record SET tenant_id = ?";
+            case "session" -> "UPDATE ma_session_record SET session_id = ?";
+            case "domain" -> "UPDATE ma_session_record SET domain = ?";
+            case "id" -> "UPDATE ma_session_record SET record_id = ?";
+            default -> throw new AssertionError(mismatch);
+        };
+        jdbc.update(update + " WHERE tenant_id = ? AND session_id = ? AND domain = ? AND record_id = ?",
+                "c".repeat(36), "tenant", id, ManagedMcpSettings.DOMAIN, ManagedMcpSettings.RECORD_ID);
+        assertThat(ManagedMcpSettings.find(jdbc, "tenant", id)).isNull();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"missing", "tenant", "session", "workspace", "length", "digest", "revision"})
+    void canonicalLookupStillRejectsCorruptOrUnjoinedSettingsResources(String corruption) throws Exception {
+        String id = UUID.randomUUID().toString();
+        var journal = publicJournal(id);
+        ObjectNode first = settings(1, "enabled", null);
+        var request = journal.requestOrdinary(first.path("operationId").asText(), "config_install", first,
+                event -> {}, records -> records, 0);
+        journal.commit(request);
+        journal.committed(request);
+        assertThat(ManagedMcpSettings.find(jdbc, "tenant", id)).isEqualTo(json.readTree(first.toString()));
+        String resource = ExtensionRecordJournal.resourceId(ExtensionRecordJournal.bytes(first));
+        switch (corruption) {
+            case "missing" -> jdbc.update("UPDATE ma_session_record SET record_resource_id = 'missing'"
+                    + " WHERE tenant_id = ? AND session_id = ? AND domain = ?", "tenant", id, ManagedMcpSettings.DOMAIN);
+            case "tenant" -> jdbc.update("UPDATE ma_resource SET tenant_id = 'other-tenant'"
+                    + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?", "tenant", id, resource);
+            case "session" -> jdbc.update("UPDATE ma_resource SET session_id = 'other-session'"
+                    + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?", "tenant", id, resource);
+            case "workspace" -> jdbc.update("UPDATE ma_resource SET workspace_id = 'other-workspace'"
+                    + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?", "tenant", id, resource);
+            case "length" -> jdbc.update("UPDATE ma_resource SET byte_length = byte_length + 1"
+                    + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?", "tenant", id, resource);
+            case "digest" -> jdbc.update("UPDATE ma_resource SET sha256 = ?"
+                    + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?", "c".repeat(64), "tenant", id, resource);
+            case "revision" -> jdbc.update("UPDATE ma_session_record SET revision = revision + 1"
+                    + " WHERE tenant_id = ? AND session_id = ? AND domain = ?", "tenant", id, ManagedMcpSettings.DOMAIN);
+            default -> throw new AssertionError(corruption);
+        }
+        assertThatThrownBy(() -> ManagedMcpSettings.find(jdbc, "tenant", id))
+                .isInstanceOf(ManagedExtensionRecords.InvalidRecordException.class);
+    }
+
     @Test
     void legacySettingsRevisionsReplaceTheirProjectionRowInsteadOfAccumulating() throws Exception {
         String id = UUID.randomUUID().toString();
         var journal = publicJournal(id);
-        byte[] session = id.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         ObjectNode first = settings(1, "enabled", null);
         var request = journal.requestOrdinary(first.path("operationId").asText(), "config_install", first,
                 event -> {}, records -> records, 0);
         journal.commit(request);
         journal.committed(request);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource_ref WHERE owner_kind='SESSION_RECORD' AND session_id=?",
-                Integer.class, session)).isEqualTo(1);
+                Integer.class, id)).isEqualTo(1);
         ObjectNode second = settings(2, "disabled", first);
         var disable = journal.requestOrdinary(second.path("operationId").asText(), "config_install", second,
                 event -> {}, records -> records, 0);
@@ -112,7 +167,7 @@ class ManagedMcpSettingsStoreTest {
         // projection row — two revisions still leave exactly one row rather than
         // accumulating one per revision for the Session's whole life.
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource_ref WHERE owner_kind='SESSION_RECORD' AND session_id=?",
-                Integer.class, session)).isEqualTo(1);
+                Integer.class, id)).isEqualTo(1);
     }
 
     @Test
@@ -161,7 +216,7 @@ class ManagedMcpSettingsStoreTest {
     }
 
     @Test
-    void intentWaitsForThePlanAdmissionRowLockAndReadsItsCommittedWinner() throws Exception {
+    void intentWaitsForTheSessionRowLockAndReadsItsCommittedTurnWinner() throws Exception {
         String id = UUID.randomUUID().toString();
         var journal = publicJournal(id);
         ObjectNode first = settings(1, "enabled", null);
@@ -173,8 +228,8 @@ class ManagedMcpSettingsStoreTest {
             new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
                 jdbc.queryForObject("SELECT session_id FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE",
                         String.class, "tenant", id);
-                jdbc.update("UPDATE ma_session SET is_plan_enabled=TRUE, selected_approval_mode='default', approval_revision=1"
-                        + " WHERE tenant_id=? AND session_id=?", "tenant", id);
+                jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 'turn-lock', ?, '[]', 'digest', 'ACCEPTED', 1, 1)", "tenant", id, UUID.randomUUID().toString());
                 pending.set(executor.submit(() -> {
                     started.countDown();
                     return journal.commit(request);
@@ -189,13 +244,13 @@ class ManagedMcpSettingsStoreTest {
             });
             assertThatThrownBy(() -> pending.get().get(10, TimeUnit.SECONDS)).isInstanceOfSatisfying(ExecutionException.class,
                     error -> assertThat(error.getCause()).isInstanceOfSatisfying(ManagedAgentException.class,
-                            refusal -> assertThat(refusal.getCode()).isEqualTo("unsupported_feature")));
+                            refusal -> assertThat(refusal.getCode()).isEqualTo("turn_active")));
         }
         assertThat(ManagedMcpSettings.find(jdbc, "tenant", id)).isNull();
     }
 
     @Test
-    void settingsIntentRechecksPlanAndTurnAdmissionBeforeItCommits() throws Exception {
+    void settingsIntentAdmitsIdlePlanAndRechecksTurnAdmissionBeforeItCommits() throws Exception {
         String id = UUID.randomUUID().toString();
         var journal = publicJournal(id);
         ObjectNode first = settings(1, "enabled", null);
@@ -203,10 +258,6 @@ class ManagedMcpSettingsStoreTest {
                 event -> {}, records -> records, 0);
         jdbc.update("UPDATE ma_session SET is_plan_enabled=TRUE, selected_approval_mode='default', approval_revision=1"
                 + " WHERE tenant_id=? AND session_id=?", "tenant", id);
-        assertThatThrownBy(() -> journal.commit(request)).isInstanceOfSatisfying(ManagedAgentException.class,
-                error -> assertThat(error.getCode()).isEqualTo("unsupported_feature"));
-        assertThat(ManagedMcpSettings.find(jdbc, "tenant", id)).isNull();
-        jdbc.update("UPDATE ma_session SET is_plan_enabled=FALSE WHERE tenant_id=? AND session_id=?", "tenant", id);
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'turn', ?, '[]', 'digest', 'ACCEPTED', 1, 1)", "tenant", id, UUID.randomUUID().toString());
         assertThatThrownBy(() -> journal.commit(request)).isInstanceOfSatisfying(ManagedAgentException.class,
@@ -215,6 +266,8 @@ class ManagedMcpSettingsStoreTest {
         jdbc.update("UPDATE ma_turn SET status='COMPLETED' WHERE tenant_id=? AND session_id=?", "tenant", id);
         journal.commit(request);
         assertThat(ManagedMcpSettings.find(jdbc, "tenant", id)).isEqualTo(json.readTree(first.toString()));
+        assertThat(jdbc.queryForObject("SELECT is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
+                Boolean.class, "tenant", id)).isTrue();
     }
 
     private ExtensionRecordJournal publicJournal(String id) {
