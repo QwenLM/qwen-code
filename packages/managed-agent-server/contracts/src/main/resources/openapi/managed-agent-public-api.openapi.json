@@ -3264,6 +3264,16 @@
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Conflict" },
+          "413": {
+            "description": "The updated Session PR bindings exceed the 64 KiB inline resource limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
@@ -3338,6 +3348,16 @@
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Conflict" },
+          "413": {
+            "description": "The refreshed Session PR bindings exceed the 64 KiB inline resource limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
@@ -21868,16 +21888,18 @@
             "maxLength": 128
           },
           "ref": {
-            "type": ["string", "null"],
+            "type": "string",
+            "minLength": 1,
             "maxLength": 2048
           },
           "number": {
-            "type": ["integer", "null"],
+            "type": "integer",
             "minimum": 1,
             "maximum": 999999999
           },
           "url": {
-            "type": ["string", "null"],
+            "type": "string",
+            "minLength": 1,
             "maxLength": 2048
           },
           "state": {
@@ -21899,12 +21921,37 @@
             "enum": ["author", "review", "watch", null]
           }
         },
-        "anyOf": [
+        "allOf": [
           {
-            "required": ["ref"]
-          },
-          {
-            "required": ["url", "number"]
+            "anyOf": [
+              {
+                "type": "object",
+                "required": ["ref"],
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["url", "number"],
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "number": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 999999999
+                  }
+                }
+              }
+            ]
           }
         ]
       },

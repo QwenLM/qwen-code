@@ -34,6 +34,7 @@ import {
   hasEnrollControlChars,
   hasWindowsEnrollShellSpecials,
   isPairingLoopbackHost,
+  isWorkerEnrollCommandError,
   isWorkerGatewayClientError,
   type EnrollmentTokenResponse,
   type LoopbackTunnelGuidance,
@@ -295,10 +296,17 @@ export const WorkerPairingDialog = React.forwardRef<
     event: React.FormEvent<HTMLFormElement>,
   ) => {
     event.preventDefault();
+    const preflightOrigin =
+      (serverEdited ? server.trim() : '') ||
+      discoveredGatewayOrigin ||
+      server.trim() ||
+      gatewayOrigin ||
+      client.baseUrl ||
+      '';
     if (
-      !validGateway(server.trim()) ||
+      !validGateway(preflightOrigin) ||
       !validRootPath(root.trim()) ||
-      hasWindowsEnrollShellSpecials(root.trim(), server.trim())
+      hasWindowsEnrollShellSpecials(root.trim(), preflightOrigin)
     ) {
       setEnrollError(copy.invalidSettings);
       return;
@@ -314,19 +322,19 @@ export const WorkerPairingDialog = React.forwardRef<
       const targetOrigin =
         (serverEdited ? server.trim() : '') ||
         issued.gatewayOrigin ||
-        discoveredGatewayOrigin ||
-        server.trim() ||
-        gatewayOrigin ||
-        client.baseUrl ||
-        '';
+        preflightOrigin;
       try {
         buildWorkerEnrollCommand(
           issued.enrollmentToken,
           targetOrigin,
           root.trim(),
         );
-      } catch {
-        setEnrollError(copy.invalidEnrollmentToken);
+      } catch (error) {
+        setEnrollError(
+          isWorkerEnrollCommandError(error) && error.reason === 'arguments'
+            ? copy.invalidSettings
+            : copy.invalidEnrollmentToken,
+        );
         return;
       }
       setEnrollment(issued);

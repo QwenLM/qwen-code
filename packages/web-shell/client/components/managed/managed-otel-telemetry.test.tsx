@@ -287,11 +287,26 @@ describe('managed local OTel per-request telemetry integration', () => {
       expect.objectContaining({ method: 'GET' }),
     );
     const requestInit = fetchMock.mock.calls.at(-1)?.[1] as
-      | { headers?: HeadersInit }
+      | { headers?: HeadersInit; credentials?: RequestCredentials }
       | undefined;
+    expect(requestInit?.credentials).toBeUndefined();
     const headers = new Headers(requestInit?.headers);
     expect(headers.get('authorization')).toBe('Bearer secret-token');
     expect(headers.get('accept')).toBe('application/json');
+
+    const includeProvider = createJavaManagedAgentProvider({
+      baseUrl: 'http://127.0.0.1:41999',
+      enableLocalTelemetry: true,
+      credentials: 'include',
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    await includeProvider.diagnostics!.getModelTelemetry!('sess-1', {
+      clientId: 'c1',
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://127.0.0.1:41999/managed/local/telemetry/sessions/sess-1',
+      expect.objectContaining({ credentials: 'include' }),
+    );
 
     const foreign = await localProvider.diagnostics!.getModelTelemetry!(
       'sess-other',
@@ -331,6 +346,11 @@ describe('managed local OTel per-request telemetry integration', () => {
       { ...base, usageHistory: { ...base.usageHistory, minutes: [badMin] } },
       { ...base, usageHistory: { ...base.usageHistory, turns: [badTurn] } },
       { ...base, attempts: [{ ...va, promptId: 123 }] },
+      { ...base, attempts: [{ ...va, subagentName: 42 }] },
+      { ...base, attempts: [{ ...va, modelKey: 7 }] },
+      { ...base, attempts: [{ ...va, errorType: 1 }] },
+      { ...base, attempts: [{ ...va, failureReason: 1 }] },
+      { ...base, attempts: [{ ...va, candidatesTokens: '30' }] },
       { ...base, attempts: [{ ...va, timingExcluded: 'true' }] },
       { ...base, attempts: [{ ...va, v: 2 }] },
       { ...base, timingSamplesTruncated: 'false' },
