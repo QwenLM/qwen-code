@@ -166,6 +166,7 @@ import {
   loadAgentPluginSkills,
 } from './agent-plugins-v1/index.js';
 import {
+  ExtensionCredentialUnavailableError,
   prepareStoredGitCredential,
   prepareStoredGitCredentialDeletion,
   removeGitCredentialSelector,
@@ -313,6 +314,8 @@ export function isExtensionCommittedWithWarningsError(
     Array.isArray(candidate.warnings)
   );
 }
+
+export type ExtensionUpdateCheckFailure = 'git_credentials_required';
 
 export interface ExtensionUpdateStatus {
   status: ExtensionUpdateState;
@@ -4718,7 +4721,11 @@ export class ExtensionManager {
   }
 
   async checkForAllExtensionUpdates(
-    callback: (extensionName: string, state: ExtensionUpdateState) => void,
+    callback: (
+      extensionName: string,
+      state: ExtensionUpdateState,
+      reason?: ExtensionUpdateCheckFailure,
+    ) => void,
     signal?: AbortSignal,
     schedule: <T>(task: () => Promise<T>) => Promise<T> = async (task) =>
       await task(),
@@ -4742,9 +4749,17 @@ export class ExtensionManager {
             await checkForExtensionUpdate(extensionForUpdate, this, signal),
         )
           .then((state) => callback(extension.name, state))
-          .catch(() => {
+          .catch((error: unknown) => {
             signal?.throwIfAborted();
-            callback(extension.name, ExtensionUpdateState.ERROR);
+            if (error instanceof ExtensionCredentialUnavailableError) {
+              callback(
+                extension.name,
+                ExtensionUpdateState.ERROR,
+                'git_credentials_required',
+              );
+            } else {
+              callback(extension.name, ExtensionUpdateState.ERROR);
+            }
           }),
       );
     }

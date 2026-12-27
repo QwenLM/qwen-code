@@ -92,6 +92,7 @@ import {
   sortModelEntriesForDisplay,
 } from '../../utils/model-display-order.js';
 import { getErrorMessage } from '../../utils/errors.js';
+import { getExtensionUpdateErrorMessage } from '../../commands/extensions/update-error.js';
 import { getToolInvalidReasons, isToolValid } from '../components/mcp/utils.js';
 import { themeManager, AUTO_THEME_NAME } from '../themes/theme-manager.js';
 import { applyOpenTuiTheme } from './theme.js';
@@ -1511,7 +1512,7 @@ export async function applyExtensionUpdateCheck(
         };
     }
   } catch (error) {
-    return { message: getErrorMessage(error), state: 'error' };
+    return { message: getExtensionUpdateErrorMessage(error), state: 'error' };
   }
 }
 
