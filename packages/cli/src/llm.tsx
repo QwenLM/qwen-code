@@ -61,7 +61,9 @@ import type { DnsResolutionOrder } from './config/settings.js';
 import {
   ENV_CORRUPTED_PATH,
   ENV_WAS_RECOVERED,
+  SettingScope,
   createMinimalSettings,
+  getHookTimeoutWarnings,
   getSettingsWarnings,
   getOperatorTrustSettings,
   loadSettings,
@@ -642,9 +644,12 @@ export async function main() {
     }
   };
   // A migration can rename a file before the child reads it. Leave
-  // repeatable diagnostics to the final process, including early exits.
+  // repeatable diagnostics to the process that handles the command.
+  const pipedInteractive = argv.promptInteractive && !process.stdin.isTTY;
   writeStartupWarnings(
-    getSettingsWarnings(settings, { migrationOnly: !argv.listExtensions }),
+    getSettingsWarnings(settings, {
+      migrationOnly: !argv.listExtensions && !pipedInteractive,
+    }),
   );
   // Corruption notification no longer goes through migrationWarnings —
   // check corruptedPath directly to keep stderr visible in relaunch.
@@ -668,7 +673,7 @@ export async function main() {
   }
 
   // Check for invalid input combinations early to prevent crashes
-  if (argv.promptInteractive && !process.stdin.isTTY) {
+  if (pipedInteractive) {
     writeStderrLine(
       'Error: The --prompt-interactive flag cannot be used when input is piped from stdin.',
     );
@@ -821,6 +826,7 @@ export async function main() {
             await partialConfig.refreshAuth(authType);
           }
         } catch (err) {
+          writeStartupWarnings(getSettingsWarnings(settings));
           writeStderrLine(`Error authenticating: ${err}`);
           process.exit(1);
         }
@@ -909,6 +915,19 @@ export async function main() {
         ) === false
       ) {
         process.env[MODEL_CATALOG_REFRESH_ENV] = 'off';
+      }
+
+      // Docker and Podman mount user and workspace settings, but the
+      // container cannot see the host's managed settings files.
+      if (containerSandbox) {
+        for (const scope of [
+          SettingScope.System,
+          SettingScope.SystemDefaults,
+        ]) {
+          writeStartupWarnings(
+            getHookTimeoutWarnings(settings.forScope(scope)),
+          );
+        }
       }
 
       await relaunchOnExitCode(

@@ -98,6 +98,21 @@ describe('command hook timeout warnings', () => {
     expect(warnings.join('\n')).not.toContain('hideWindowTitle');
   });
 
+  it('only reports migrations before a normal relaunch', () => {
+    write(user, [command(1500)], { hideWindowTitle: true });
+    const settings = load();
+    settings.migrationWarnings.push('migrated settings');
+
+    expect(getSettingsWarnings(settings, { migrationOnly: true })).toEqual([
+      'Warning: migrated settings',
+    ]);
+    expect(getSettingsWarnings(settings)).toEqual([
+      'Warning: migrated settings',
+      expect.stringContaining('hideWindowTitle'),
+      expect.stringContaining('1500 ms'),
+    ]);
+  });
+
   it('uses the resolved timeout without changing the saved placeholder', () => {
     vi.stubEnv('HOOK_TIMEOUT', '1500');
     write(user, [command('${HOOK_TIMEOUT}')]);

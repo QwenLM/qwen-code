@@ -13,7 +13,7 @@ Collect warnings in `packages/settings/src/config/settings.ts` alongside the exi
 - Read each file after environment substitution, as the hook runner does. Skip malformed argument lists and blank exec-form executables. Leave the file and any placeholders intact.
 - Use the command runner's timeout description. Suggest dividing milliseconds by 1000 only when the resulting seconds are below the legacy threshold. At `1000000` ms and above, the new value would itself be read as milliseconds.
 - Give the file path and zero-based position, for example `hooks.PreToolUse[0].hooks[1].timeout`. Only known event names, indices and parsed numbers appear alongside the sanitized path. Never echo a hook name, command or matcher. Startup diagnostics go directly to the terminal.
-- Write each warning to stderr once across the early settings check, startup and late initialization. The parent reports migrations before a relaunch. The final process prints repeatable settings diagnostics and keeps the full set available to the terminal UI.
+- Write each warning to stderr once across the early settings check, startup and late initialization. The parent reports migrations before a relaunch. The final process prints repeatable settings diagnostics and keeps the full set available to the terminal UI. This includes early exits for extension listing, piped interactive input and sandbox authentication errors. Before launching Docker or Podman, the host also reports hook timeouts in its system and system-defaults files because the container cannot read them.
 - Describe what the value would mean if the hook ran. Startup cannot infer whether a hook will run from settings alone. Trust, safe mode and policy can all prevent execution.
 
 ## Scope and verification

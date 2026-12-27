@@ -45,7 +45,7 @@ import {
 import { startInteractiveUI } from './ui/startInteractiveUI.js';
 import { clearCiEnv } from './test-utils/ci-env.js';
 import type { CliArgs } from './config/config.js';
-import { type LoadedSettings } from './config/settings.js';
+import { type LoadedSettings, SettingScope } from './config/settings.js';
 import { appEvents, AppEvent } from './utils/events.js';
 import { MODEL_CATALOG_REFRESH_ENV } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
 import { EXTERNAL_TOOL_GUARD_REQUIRED_VALUE } from '@qwen-code/acp-bridge/externalToolGuard';
@@ -117,6 +117,39 @@ const userSettings = {
   settings: {},
   originalSettings: {},
 };
+const hook = { type: 'command', command: 'check', timeout: 1500 };
+const hookSettings = { hooks: { PreToolUse: [{ hooks: [hook] }] } };
+const userWithHook = {
+  ...userSettings,
+  settings: hookSettings,
+  originalSettings: hookSettings,
+  rawJson: JSON.stringify(hookSettings),
+};
+const timeoutKey = 'hooks.PreToolUse[0].hooks[0].timeout';
+
+function settingsWithHook() {
+  return {
+    user: userWithHook,
+    errors: [],
+    merged: { advanced: {}, security: { auth: {} }, ui: {} },
+    setValue: vi.fn(),
+    forScope: (scope: SettingScope) =>
+      scope === SettingScope.User ? userWithHook : userSettings,
+    migrationWarnings: [],
+    getSystemHooks: () => undefined,
+    getUserHooks: () => undefined,
+    getProjectHooks: () => undefined,
+  } as unknown as LoadedSettings;
+}
+
+function expectOneHookWarning() {
+  expect(
+    mockWriteStderrLine.mock.calls.filter(([line]) =>
+      line.includes(timeoutKey),
+    ),
+  ).toHaveLength(1);
+}
+
 process.env['HOME'] = llmTestHome;
 
 afterAll(() => {
@@ -1383,21 +1416,8 @@ describe('llm.tsx main function', () => {
     vi.mocked(parseArguments).mockResolvedValue({
       listExtensions: true,
     } as unknown as CliArgs);
-    vi.mocked(loadSettings).mockReturnValue({
-      user: userSettings,
-      errors: [],
-      merged: {
-        advanced: {},
-        security: { auth: {} },
-        ui: {},
-      },
-      setValue: vi.fn(),
-      forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
-      migrationWarnings: [],
-      getSystemHooks: () => undefined,
-      getUserHooks: () => undefined,
-      getProjectHooks: () => undefined,
-    } as never);
+    vi.mocked(loadSettings).mockReturnValue(settingsWithHook());
+    mockWriteStderrLine.mockClear();
     mockHandleListExtensions.mockResolvedValue(undefined);
 
     try {
@@ -1406,6 +1426,7 @@ describe('llm.tsx main function', () => {
       if (!(e instanceof MockProcessExitError)) throw e;
     }
 
+    expectOneHookWarning();
     expect(mockHandleListExtensions).toHaveBeenCalledOnce();
     expect(processExitSpy).toHaveBeenCalledWith(0);
     expect(loadSandboxConfig).not.toHaveBeenCalled();
@@ -1650,16 +1671,6 @@ describe('llm.tsx main function', () => {
     }
   });
 
-  const hook = { type: 'command', command: 'check', timeout: 1500 };
-  const hookSettings = { hooks: { PreToolUse: [{ hooks: [hook] }] } };
-  const userWithHook = {
-    ...userSettings,
-    settings: hookSettings,
-    originalSettings: hookSettings,
-    rawJson: JSON.stringify(hookSettings),
-  };
-  const timeoutKey = 'hooks.PreToolUse[0].hooks[0].timeout';
-
   // Pins the process-replacement predicate in llm.tsx: a one-shot headless
   // prompt replaces the already-loaded process, while supervisor-backed
   // modes (ACP, -i, stream-json / file / json-fd input) keep the parent.
@@ -1758,9 +1769,7 @@ describe('llm.tsx main function', () => {
         vi.stubEnv('QWEN_CODE_NO_RELAUNCH', '');
 
         const { parseArguments } = await import('./config/parse-arguments.js');
-        const { loadSettings, SettingScope } = await import(
-          './config/settings.js'
-        );
+        const { loadSettings } = await import('./config/settings.js');
         const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
         const { relaunchAppInChildProcess } = await import(
           './utils/relaunch.js'
@@ -2274,7 +2283,7 @@ describe('llm.tsx main function', () => {
       });
     const { loadCliConfig } = await import('./config/config.js');
     const { parseArguments } = await import('./config/parse-arguments.js');
-    const { loadSettings, SettingScope } = await import('./config/settings.js');
+    const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const validatorModule = await import('./validateNonInterActiveAuth.js');
     const nonInteractiveModule = await import('./nonInteractiveCli.js');
@@ -2339,22 +2348,7 @@ describe('llm.tsx main function', () => {
     vi.mocked(parseArguments).mockResolvedValue({
       extensions: [],
     } as unknown as CliArgs);
-    vi.mocked(loadSettings).mockReturnValue({
-      user: userWithHook,
-      errors: [],
-      merged: {
-        advanced: {},
-        security: { auth: {} },
-        ui: {},
-      },
-      setValue: vi.fn(),
-      forScope: (scope: string) =>
-        scope === SettingScope.User ? userWithHook : userSettings,
-      migrationWarnings: [],
-      getSystemHooks: () => undefined,
-      getUserHooks: () => undefined,
-      getProjectHooks: () => undefined,
-    } as never);
+    vi.mocked(loadSettings).mockReturnValue(settingsWithHook());
     vi.mocked(loadCliConfig).mockResolvedValue(configStub);
     vi.spyOn(validatorModule, 'validateNonInteractiveAuth').mockResolvedValue(
       configStub,
@@ -2380,11 +2374,7 @@ describe('llm.tsx main function', () => {
       }
     }
 
-    expect(
-      mockWriteStderrLine.mock.calls.filter(([line]) =>
-        line.includes(timeoutKey),
-      ),
-    ).toHaveLength(1);
+    expectOneHookWarning();
     expect(mockWriteStderrLine).toHaveBeenCalledWith('late memory warning');
     expect(initializerModule.initializeApp).toHaveBeenCalledWith(
       configStub,
@@ -4183,21 +4173,8 @@ describe('llm.tsx main function kitty protocol', () => {
       getUsageStatisticsEnabled: () => true,
       getSessionId: () => 'test-session-id',
     } as unknown as Config);
-    vi.mocked(loadSettings).mockReturnValue({
-      user: userSettings,
-      errors: [],
-      merged: {
-        advanced: {},
-        security: { auth: {} },
-        ui: {},
-      },
-      setValue: vi.fn(),
-      forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
-      migrationWarnings: [],
-      getSystemHooks: () => undefined,
-      getUserHooks: () => undefined,
-      getProjectHooks: () => undefined,
-    } as never);
+    vi.mocked(loadSettings).mockReturnValue(settingsWithHook());
+    mockWriteStderrLine.mockClear();
     vi.mocked(parseArguments).mockResolvedValue({
       model: undefined,
       sandbox: undefined,
@@ -4277,6 +4254,7 @@ describe('llm.tsx main function kitty protocol', () => {
         allowUnlistedSubscriptionModel: false,
       },
     );
+    expectOneHookWarning();
     expect(mockRunAcpAgent).toHaveBeenCalledWith(
       expect.any(Object),
       expect.any(Object),
