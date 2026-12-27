@@ -19,7 +19,6 @@ import {
   addPersonalWorkerRoots,
   assertPersonalWorkerShellTransportSecure,
   canonicalizeAllowedRoots,
-  defaultPersonalWorkerConfigPath,
   deletePersonalWorkerConfig,
   loadPersonalWorkerConfig,
   normalizeServerUrl,
@@ -27,6 +26,7 @@ import {
   resolveExplicitConfigPath,
   resolvePersonalWorkerConfigPath,
   resolvePhysicalConfigPath,
+  resolveRawConfigPath,
   savePersonalWorkerConfig,
   type PersonalWorkerConfig,
 } from '../worker/personal-worker-policy.js';
@@ -100,9 +100,7 @@ export async function connectPersonalWorker(
     options.allowInsecureHttp === true,
   );
   assertPersonalWorkerShellTransportSecure(normalizedUrl, options.allowShell);
-  const rawConfigPath =
-    resolveExplicitConfigPath(options.configPath) ??
-    defaultPersonalWorkerConfigPath();
+  const rawConfigPath = resolveRawConfigPath(options.configPath);
   const configPath = resolvePhysicalConfigPath(rawConfigPath);
   const rawRoots = options.roots.length > 0 ? options.roots : [process.cwd()];
   const allowedRoots = await canonicalizeAllowedRoots(rawRoots, {
@@ -440,9 +438,7 @@ export const workerCommand: CommandModule = {
               describe: 'Permit broad roots when overriding --root',
             }),
         async (argv) => {
-          const rawConfigPath =
-            resolveExplicitConfigPath(argv.config) ??
-            defaultPersonalWorkerConfigPath();
+          const rawConfigPath = resolveRawConfigPath(argv.config);
           const configPath = resolvePhysicalConfigPath(rawConfigPath);
           const loaded = await loadPersonalWorkerConfig(configPath);
           if (!loaded) {
