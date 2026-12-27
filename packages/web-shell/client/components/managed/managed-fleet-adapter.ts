@@ -24,6 +24,11 @@ import {
 } from './managed-agent-provider';
 import { getManagedClientId } from './managed-session-storage';
 import {
+  currentResponseSequence,
+  filterPendingResponses,
+  recordExpiredDecisions,
+} from './managed-response-guard';
+import {
   isTerminalTaskStatus,
   normalizeTaskStatus,
 } from '../../tasks-core/task-status';
@@ -1148,6 +1153,7 @@ export async function fetchManagedFleetSnapshot(
 
   // Pending approvals/questions are cheap and safety-critical, so they are
   // fetched for every active session. Tasks and activity stay capped per refresh.
+  const responseAtStart = currentResponseSequence();
   const actionsBySessionId = new Map<string, ManagedAgentPendingAction[]>();
   const tasksBySessionId = new Map<string, ManagedTaskPage>();
   const activityBySessionId = new Map<
@@ -1248,11 +1254,18 @@ export async function fetchManagedFleetSnapshot(
     ManagedFleetPendingItem[]
   >();
   const preferredActionByKey = new Map<string, ManagedFleetPendingItem>();
+  // A child may also be listed via its parent. Observe both before choosing the preferred row.
+  for (const actions of actionsBySessionId.values())
+    recordExpiredDecisions(provider, actions);
   for (const session of activeSessions) {
     const normalized = normalizeManagedPendingActions(
       session,
       workspaceLabelFor(session),
-      actionsBySessionId.get(session.sessionId) ?? [],
+      filterPendingResponses(
+        provider,
+        actionsBySessionId.get(session.sessionId) ?? [],
+        responseAtStart,
+      ),
       nowMs,
     );
     normalizedActionsBySessionId.set(session.sessionId, normalized);

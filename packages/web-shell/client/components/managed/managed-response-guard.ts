@@ -65,6 +65,17 @@ function target(
   ]);
 }
 
+export function recordExpiredDecisions(
+  provider: ManagedAgentProvider,
+  actions: ManagedAgentPendingAction[],
+) {
+  const { expired } = reservations(provider);
+  for (const action of actions) {
+    if (action.responseFailureCode === 'action_response_decision_expired')
+      expired.add(terminalKey(provider, action));
+  }
+}
+
 export function filterPendingResponses(
   provider: ManagedAgentProvider,
   actions: ManagedAgentPendingAction[],
@@ -73,11 +84,8 @@ export function filterPendingResponses(
     action: ManagedAgentPendingAction,
   ) => ManagedAgentPendingAction | undefined = () => undefined,
 ) {
+  recordExpiredDecisions(provider, actions);
   const { attempts, expired } = reservations(provider);
-  for (const action of actions) {
-    if (action.responseFailureCode === 'action_response_decision_expired')
-      expired.add(terminalKey(provider, action));
-  }
   const visible: ManagedAgentPendingAction[] = [];
   for (const action of actions) {
     if (expired.has(terminalKey(provider, action))) continue;

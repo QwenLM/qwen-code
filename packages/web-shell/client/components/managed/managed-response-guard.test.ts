@@ -10,6 +10,8 @@ import {
 } from './managed-response-guard';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import { pendingQuestion } from './managed-question.test-fixtures';
+import { fetchManagedFleetSnapshot } from './managed-fleet-adapter';
+import { makeManagedSessionSummary } from './managed-sessions-page.test-helpers';
 import { questionResponseKey } from './managed-question-response';
 
 type Actions = NonNullable<ManagedAgentProvider['actions']>;
@@ -241,6 +243,38 @@ describe('page-local managed responses', () => {
       }),
     ).toBe(false);
     expect(options.fetch).not.toHaveBeenCalled();
+  });
+  it('records a terminal Inbox row before a stale session read can offer it', async () => {
+    const { provider, respond } = fixture('inbox-expired');
+    const listPending = vi.fn().mockResolvedValue([
+      { ...action, responseFailureCode: 'action_response_decision_expired' },
+      { ...action, actionId: 'other' },
+    ]);
+    const source = {
+      ...provider,
+      listSessions: vi
+        .fn()
+        .mockResolvedValue({
+          sessions: [
+            makeManagedSessionSummary('s', { capabilities: { actions: true } }),
+          ],
+          hasMore: false,
+        }),
+      actions: { ...provider.actions!, listPending },
+    };
+    const snapshot = await fetchManagedFleetSnapshot(source, {
+      clientId: 'first',
+      pendingOnly: true,
+    });
+    expect(snapshot.pendingQueue.map((row) => row.actionId)).toEqual(['other']);
+    expect(listPending).toHaveBeenCalledTimes(1);
+    expect(
+      filterPendingResponses(source, [action], currentResponseSequence()),
+    ).toEqual([]);
+    expect(await sendManagedResponse(source, action, 'allow', command)).toBe(
+      false,
+    );
+    expect(respond).not.toHaveBeenCalled();
   });
   it('keeps a terminal first read across remount and stale responses, independently of client time', async () => {
     const { provider } = fixture('expired');
