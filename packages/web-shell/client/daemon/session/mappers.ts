@@ -20,6 +20,7 @@ import type {
   DaemonSessionContextStatus,
   DaemonSessionSupportedCommandsStatus,
   DaemonWorkspaceGitStatus,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonWorkspaceSkillsStatus,
   GoalSnapshotV2,
@@ -55,13 +56,15 @@ export function mapProviderStatus(
   status:
     | Pick<
         DaemonWorkspaceProvidersStatus,
-        'current' | 'approvalMode' | 'providers'
+        'current' | 'approvalMode' | 'providers' | 'newSessionPolicy'
       >
     | undefined,
   preferredCurrentModel?: string,
 ): {
   models: DaemonModelInfo[];
   currentModel?: string;
+  policyModel?: string;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   currentMode?: string;
   contextWindow?: number;
 } {
@@ -124,7 +127,22 @@ export function mapProviderStatus(
     }
   }
 
-  return { models, currentModel, currentMode, contextWindow };
+  const newSessionPolicy = status.newSessionPolicy;
+  const policyModel =
+    newSessionPolicy?.modelMode === 'pinned' &&
+    newSessionPolicy.modelId &&
+    models.some((model) => model.id === newSessionPolicy.modelId)
+      ? newSessionPolicy.modelId
+      : undefined;
+
+  return {
+    models,
+    currentModel,
+    currentMode,
+    contextWindow,
+    ...(policyModel !== undefined ? { policyModel } : {}),
+    ...(newSessionPolicy !== undefined ? { newSessionPolicy } : {}),
+  };
 }
 
 export function mapSessionContextModels(
@@ -481,6 +499,73 @@ export function applySessionConfigContext(
   );
 }
 
+export function resolveModelSelectionWindow(
+  current: Pick<
+    DaemonConnectionState,
+    'currentModel' | 'models' | 'contextWindow'
+  >,
+  modelId: string,
+  initialModel: string | undefined,
+): { contextWindow: number | undefined; preservedLiveWindow: boolean } {
+  const preservedLiveWindow =
+    initialModel === modelId &&
+    current.currentModel === modelId &&
+    current.contextWindow !== undefined;
+  const contextWindow = preservedLiveWindow
+    ? current.contextWindow
+    : (current.models?.find((model) => model.id === modelId)?.contextWindow ??
+      current.contextWindow);
+  return { contextWindow, preservedLiveWindow };
+}
+
+export function resolveModelContextWindow(
+  context: DaemonSessionContextStatus | undefined,
+  modelId: string,
+  currentContextWindow: number | undefined,
+): number | undefined {
+  const contextModels = mapSessionContextModels(context);
+  return (
+    (contextModels?.currentModel === modelId
+      ? contextModels.contextWindow
+      : undefined) ??
+    contextModels?.models.find((model) => model.id === modelId)
+      ?.contextWindow ??
+    currentContextWindow
+  );
+}
+
+export function resolveSessionContextModelUpdate(
+  current: Pick<
+    DaemonConnectionState,
+    'currentModel' | 'models' | 'contextWindow'
+  >,
+  context: DaemonSessionContextStatus,
+  modelsAtReadStart: DaemonConnectionState['models'],
+  beforeContextWindow: number | undefined,
+): Pick<DaemonConnectionState, 'currentModel' | 'contextWindow'> {
+  const contextModels =
+    current.models === modelsAtReadStart
+      ? mapSessionContextModels(context)
+      : undefined;
+  const currentModel = contextModels?.currentModel ?? current.currentModel;
+  const canApplyContextWindow =
+    contextModels !== undefined &&
+    current.contextWindow === beforeContextWindow &&
+    (currentModel !== current.currentModel ||
+      current.contextWindow === undefined);
+  const contextWindow = canApplyContextWindow
+    ? (contextModels.contextWindow ??
+      (currentModel !== undefined
+        ? (contextModels.models.find((model) => model.id === currentModel)
+            ?.contextWindow ??
+          current.models?.find((model) => model.id === currentModel)
+            ?.contextWindow)
+        : undefined) ??
+      current.contextWindow)
+    : current.contextWindow;
+  return { currentModel, contextWindow };
+}
+
 export function mapSessionContextReasoning(
   status: DaemonSessionContextStatus | undefined,
 ): DaemonReasoningControls | undefined {
@@ -818,7 +903,13 @@ export function updateConnectionFromDaemonEvent(
         setConnection((current) => ({
           ...current,
           currentModel: modelId || undefined,
-          ...(modelId ? {} : { contextWindow: undefined }),
+          contextWindow: modelId
+            ? current.currentModel === modelId &&
+              current.contextWindow !== undefined
+              ? current.contextWindow
+              : (current.models?.find((model) => model.id === modelId)
+                  ?.contextWindow ?? current.contextWindow)
+            : undefined,
           reasoning:
             current.currentModel === modelId ? current.reasoning : undefined,
         }));

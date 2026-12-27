@@ -9,12 +9,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
-import { PrPanelView } from './PrPanelView';
+import { PrPanelView, type PrPanelViewProps } from './PrPanelView';
+import type { PrFileDiffFetcher } from './pr-file-diff-types';
 import {
   SAMPLE_HEAD_SHA,
   SAMPLE_NOW_SECONDS,
   SAMPLE_PR_URL,
   makeSampleDecisionResponse,
+  makeSampleFileDiffResponse,
   makeSampleFilesPayload,
   setControlValue,
 } from '../../test/pr-panel-fixtures';
@@ -123,7 +125,7 @@ function stubRoutes(options: {
   );
 }
 
-function mount() {
+function mount(props: Partial<PrPanelViewProps> = {}) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -136,6 +138,7 @@ function mount() {
           prUrl={SAMPLE_PR_URL}
           repo="org/repo"
           now={SAMPLE_NOW_SECONDS}
+          {...props}
         />
       </I18nProvider>,
     );
@@ -760,5 +763,282 @@ describe('PrPanelView head mismatch keeps drafts', () => {
         commitMessage: 'Custom squash message body',
       },
     });
+  });
+
+  it('blocks review and merge after a 409 pr_head_mismatch file diff across collapse and tab switch until refreshed', async () => {
+    let decisionHead = SAMPLE_HEAD_SHA;
+    let filesHead = SAMPLE_HEAD_SHA;
+    stubRoutes({ decisionHead: () => decisionHead });
+    workspaceGitHubPullRequestFiles.mockImplementation(() =>
+      Promise.resolve(makeSampleFilesPayload({ headSha: filesHead })),
+    );
+    const fetchFileDiff = vi.fn<PrFileDiffFetcher>().mockRejectedValueOnce(
+      Object.assign(new Error('head moved'), {
+        status: 409,
+        body: { code: 'pr_head_mismatch', error: 'PR head changed' },
+      }),
+    );
+
+    mount({ fileDiffSupported: true, fetchFileDiff });
+    await flush();
+    expect(byId('pr-panel-review-btn')).not.toBeNull();
+    expect(byId('pr-panel-merge-btn')).not.toBeNull();
+
+    await clickId('pr-panel-tab-changes');
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-panel-file-toggle"]',
+    )!;
+    await act(async () => toggle.click());
+    await flush();
+
+    expect(byId('pr-panel-file-diff-refresh')).not.toBeNull();
+    expect(byId('pr-panel-review-btn')).toBeNull();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+
+    // Collapsing the file hides the inline diff prompt, but must preserve the block.
+    await act(async () => toggle.click());
+    await flush();
+    expect(byId('pr-panel-file-diff-error')).toBeNull();
+    expect(byId('pr-panel-review-btn')).toBeNull();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+
+    // Switching back to Summary and returning to Changes without refreshing must preserve the block.
+    await clickId('pr-panel-tab-summary');
+    expect(byId('pr-panel-review-btn')).toBeNull();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+    await clickId('pr-panel-tab-changes');
+    expect(byId('pr-panel-review-btn')).toBeNull();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+
+    // Refreshing once decision and files move to B re-enables head-dependent actions.
+    decisionHead = HEAD_B;
+    filesHead = HEAD_B;
+    await clickId('pr-panel-refresh');
+    expect(byId('pr-panel-review-btn')).not.toBeNull();
+    expect(byId('pr-panel-merge-btn')).not.toBeNull();
+
+    await clickId('pr-panel-review-btn');
+    await act(async () => portalById('pr-review-event-approve')!.click());
+    await act(async () => portalById('pr-review-submit')!.click());
+    await flush();
+    const reviewCall = workspaceJsonRequest.mock.calls.find(
+      ([, path, , init]) =>
+        String(path).includes('/review') &&
+        (init as { method?: string } | undefined)?.method === 'POST',
+    );
+    expect(reviewCall?.[3]).toMatchObject({
+      method: 'POST',
+      body: {
+        event: 'APPROVE',
+        expectedHeadSha: HEAD_B,
+      },
+    });
+  });
+
+  it('blocks review and merge when a file diff response returns a different headSha and recovers when revalidated', async () => {
+    stubRoutes({ decisionHead: () => SAMPLE_HEAD_SHA });
+    workspaceGitHubPullRequestFiles.mockImplementation(() =>
+      Promise.resolve(makeSampleFilesPayload({ headSha: SAMPLE_HEAD_SHA })),
+    );
+    const fetchFileDiff = vi
+      .fn<PrFileDiffFetcher>()
+      .mockResolvedValueOnce(
+        makeSampleFileDiffResponse({}, { headSha: HEAD_B }),
+      );
+
+    mount({ fileDiffSupported: true, fetchFileDiff });
+    await flush();
+    await clickId('pr-panel-tab-changes');
+
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-panel-file-toggle"]',
+    )!;
+    await act(async () => toggle.click());
+    await flush();
+
+    expect(byId('pr-panel-file-diff-refresh')).not.toBeNull();
+    expect(byId('pr-panel-review-btn')).toBeNull();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+
+    await act(async () => toggle.click());
+    await flush();
+    expect(byId('pr-panel-review-btn')).toBeNull();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+
+    // Revalidating when both decision and files confirm A restores actions.
+    await clickId('pr-panel-refresh');
+    expect(byId('pr-panel-review-btn')).not.toBeNull();
+    expect(byId('pr-panel-merge-btn')).not.toBeNull();
+  });
+
+  it('blocks an open review dialog on per-file diff mismatch and holds the block while decision refresh is pending or failed', async () => {
+    let decisionHead = SAMPLE_HEAD_SHA;
+    let filesHead = SAMPLE_HEAD_SHA;
+    const reload: { response?: () => Promise<unknown> } = {};
+    stubRoutes({
+      decisionHead: () => decisionHead,
+      decisionResponse: () =>
+        reload.response
+          ? reload.response()
+          : Promise.resolve(
+              makeSampleDecisionResponse({}, { headSha: decisionHead }),
+            ),
+    });
+    workspaceGitHubPullRequestFiles.mockImplementation(() =>
+      Promise.resolve(makeSampleFilesPayload({ headSha: filesHead })),
+    );
+    let rejectDiff!: (err: unknown) => void;
+    const fetchFileDiff = vi.fn<PrFileDiffFetcher>(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDiff = reject;
+        }),
+    );
+
+    mount({ fileDiffSupported: true, fetchFileDiff });
+    await flush();
+    await clickId('pr-panel-tab-changes');
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-panel-file-toggle"]',
+    )!;
+    await act(async () => toggle.click());
+    await flush();
+
+    await clickId('pr-panel-review-btn');
+    await act(async () => portalById('pr-review-event-comment')!.click());
+    act(() =>
+      setControlValue(
+        portalById<HTMLTextAreaElement>('pr-review-body-input')!,
+        'Draft blocked by diff mismatch.',
+      ),
+    );
+
+    await act(async () => {
+      rejectDiff(
+        Object.assign(new Error('head moved'), {
+          status: 409,
+          body: { code: 'pr_head_mismatch', error: 'PR head changed' },
+        }),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(portalById('pr-review-head-mismatch')).not.toBeNull();
+    expect(portalById<HTMLButtonElement>('pr-review-submit')?.disabled).toBe(
+      true,
+    );
+
+    // Even if files immediately answer A, a pending decision refresh must hold the block.
+    let rejectDecision!: (err: unknown) => void;
+    reload.response = () =>
+      new Promise((_resolve, reject) => {
+        rejectDecision = reject;
+      });
+    await act(async () => portalById('pr-review-head-reload')!.click());
+    await flush();
+    expect(portalById<HTMLButtonElement>('pr-review-submit')?.disabled).toBe(
+      true,
+    );
+
+    // A failed decision refresh must also keep the block.
+    await act(async () => {
+      rejectDecision(new Error('network error'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(portalById<HTMLButtonElement>('pr-review-submit')?.disabled).toBe(
+      true,
+    );
+
+    // Once decision and files move to B, explicit head confirmation unlocks submission on B.
+    reload.response = undefined;
+    decisionHead = HEAD_B;
+    filesHead = HEAD_B;
+    await act(async () => portalById('pr-review-head-reload')!.click());
+    await flush();
+    expect(portalById<HTMLButtonElement>('pr-review-submit')?.disabled).toBe(
+      true,
+    );
+    await act(async () => portalById('pr-review-head-confirm')!.click());
+    await flush();
+    expect(portalById<HTMLButtonElement>('pr-review-submit')?.disabled).toBe(
+      false,
+    );
+    expect(portalById<HTMLTextAreaElement>('pr-review-body-input')?.value).toBe(
+      'Draft blocked by diff mismatch.',
+    );
+  });
+
+  it('keeps actions blocked when a diff mismatch lands before the initial decision loads', async () => {
+    let decisionCalls = 0;
+    let resolveInitialDecision!: (value: unknown) => void;
+    stubRoutes({
+      decisionHead: () => SAMPLE_HEAD_SHA,
+      decisionResponse: () => {
+        decisionCalls += 1;
+        if (decisionCalls === 1) {
+          return new Promise((resolve) => {
+            resolveInitialDecision = resolve;
+          });
+        }
+        return Promise.resolve(
+          makeSampleDecisionResponse({}, { headSha: SAMPLE_HEAD_SHA }),
+        );
+      },
+    });
+    let filesCalls = 0;
+    let resolveRefreshFiles!: (
+      value: ReturnType<typeof makeSampleFilesPayload>,
+    ) => void;
+    workspaceGitHubPullRequestFiles.mockImplementation(() => {
+      filesCalls += 1;
+      if (filesCalls === 1) {
+        return Promise.resolve(
+          makeSampleFilesPayload({ headSha: SAMPLE_HEAD_SHA }),
+        );
+      }
+      return new Promise((resolve) => {
+        resolveRefreshFiles = resolve;
+      });
+    });
+    const fetchFileDiff = vi.fn<PrFileDiffFetcher>().mockRejectedValueOnce(
+      Object.assign(new Error('head moved'), {
+        status: 409,
+        body: { code: 'pr_head_mismatch', error: 'PR head changed' },
+      }),
+    );
+
+    mount({
+      initialSection: 'changes',
+      fileDiffSupported: true,
+      fetchFileDiff,
+    });
+    await flush();
+
+    // Expand file and hit 409 pr_head_mismatch while initial decision is still pending.
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-panel-file-toggle"]',
+    )!;
+    await act(async () => toggle.click());
+    await flush();
+    expect(byId('pr-panel-file-diff-refresh')).not.toBeNull();
+
+    // Refresh before initial decision finishes: decision resolves with stale A while
+    // files reload is still pending; actions must stay hidden until files confirm A.
+    await clickId('pr-panel-file-diff-refresh');
+    expect(byId('pr-panel-review-btn')).toBeNull();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+
+    await act(async () => {
+      resolveRefreshFiles(makeSampleFilesPayload({ headSha: SAMPLE_HEAD_SHA }));
+      resolveInitialDecision(
+        makeSampleDecisionResponse({}, { headSha: SAMPLE_HEAD_SHA }),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-panel-review-btn')).not.toBeNull();
+    expect(byId('pr-panel-merge-btn')).not.toBeNull();
   });
 });

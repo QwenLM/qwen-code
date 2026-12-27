@@ -24,6 +24,7 @@ import {
   type ConfirmedCliCrashReportParams,
 } from './confirmedCrash.js';
 import { exitOrKill as exitRuntime } from './exitOrKill.js';
+import { clearProgramResumeOnUserQuit } from '../ink/program-resume.js';
 
 function exitOrKill(code: number): never {
   return exitRuntime(
@@ -205,6 +206,13 @@ export function runExitCleanup(
   // process termination is a separate single-flight owned by gracefulExit(),
   // so a signal can still request a bounded exit while this work is in flight.
   isShuttingDown = true;
+  // Only clear OSC 7577 resume registration on intentional user quits, and do
+  // so synchronously before async drains/hooks so a cleanup timeout forceExit
+  // cannot skip `clear=1`. SIGTERM, SIGHUP, TTY loss, and crashes must keep
+  // the record intact so the host terminal can auto-resume after restart.
+  if (options.exitReason === 'user_quit') {
+    clearProgramResumeOnUserQuit();
+  }
   cancelAppInitialization?.();
   const drains: Array<void | Promise<void>> = [];
   for (const cancel of exitCancellations) {
@@ -735,6 +743,18 @@ export function setupSignalHandlers() {
   process.on('SIGINT', () => {
     void handleShutdownSignal('SIGINT');
   });
+}
+
+/**
+ * Trigger graceful shutdown for a revoked/disconnected TTY or stdio pipe.
+ * Idempotent: concurrent disconnect errors (e.g. stdin + stdout EIO) share
+ * the single-flight shutdown pipeline without overwriting an earlier cause.
+ */
+export function handleTtyLossShutdown(): Promise<void> {
+  if (isShuttingDown) {
+    return exitCleanupPromise ?? Promise.resolve();
+  }
+  return handleShutdownSignal('TTY loss');
 }
 
 export function setupTtyCheck(): () => void {

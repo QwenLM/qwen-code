@@ -6,8 +6,17 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { pluginMcpRegistrations, type LoadedPlugin } from '@qwen-code/core';
-import type { LoadedSettings } from '../config/settings.js';
+import {
+  McpSettingsGate,
+  pluginMcpRegistrations,
+  type LoadedPlugin,
+  type McpManager,
+} from '@qwen-code/core';
+import {
+  createTestMergedSettings,
+  type LoadedSettings,
+} from '../config/settings.js';
+import { UserPoolSync } from '../thread-manager/mcp/admin/poolSync.js';
 import {
   collectDaemonUserMcpRegistrations,
   collectUserMcpRegistrations,
@@ -24,6 +33,7 @@ vi.mock('@qwen-code/core/plugin-management', async (importOriginal) => ({
     typeof import('@qwen-code/core/plugin-management')
   >()),
   createCorePluginManager: () => ({
+    getMcpConfigStringFields: () => [] as readonly string[],
     loadUserPlugins: async () => {
       if (pluginLoad.error) throw pluginLoad.error;
       return { plugins: pluginLoad.plugins, errors: [] };
@@ -34,10 +44,16 @@ vi.mock('@qwen-code/core/plugin-management', async (importOriginal) => ({
 function userSettings(
   mcpServers: Record<string, unknown> = {},
   pluginConfigs?: Record<string, unknown>,
+  mcp?: { allowed?: string[]; excluded?: string[] },
 ): LoadedSettings {
   return {
     user: { settings: { mcpServers } },
-    merged: { mcpServers, ...(pluginConfigs ? { pluginConfigs } : {}) },
+    isUserSettingsLoadRejected: () => false,
+    merged: {
+      mcpServers,
+      ...(mcp ? { mcp: createTestMergedSettings({ mcp }).mcp } : {}),
+      ...(pluginConfigs ? { pluginConfigs } : {}),
+    },
   } as unknown as LoadedSettings;
 }
 
@@ -60,6 +76,7 @@ function plugin(
 describe('collectUserMcpRegistrations', () => {
   it('keeps enabled user servers warm and skips disabled ones', () => {
     const settings = {
+      merged: {},
       user: {
         settings: {
           mcpServers: {
@@ -81,6 +98,142 @@ describe('collectUserMcpRegistrations', () => {
       'github',
       'explicit',
     ]);
+  });
+});
+
+describe('process MCP prewarm selection', () => {
+  const servers = {
+    github: { command: 'git-server' },
+    docs: { command: 'docs-server' },
+    off: { command: 'disabled-server', disabled: true },
+  };
+
+  it.each([
+    { allowed: ['GITHUB'], excluded: [], expected: [] },
+    { allowed: [], excluded: ['DOCS'], expected: ['github', 'docs'] },
+    { allowed: ['docs', 'github'], excluded: ['github'], expected: ['docs'] },
+  ])('matches the session gate for %j', ({ allowed, excluded, expected }) => {
+    const settings = userSettings(servers, undefined, { allowed, excluded });
+    const gate = new McpSettingsGate();
+    const admitted = Object.entries(servers)
+      .filter(
+        ([serverName, config]) =>
+          !('disabled' in config && config.disabled) &&
+          gate.evaluate({
+            config,
+            serverName,
+            allowList: allowed,
+            excludeList: excluded,
+          }).allowed,
+      )
+      .map(([name]) => name);
+    expect(admitted).toEqual(expected);
+    expect(
+      collectUserMcpRegistrations(settings).map((r) => r.key.name),
+    ).toEqual(admitted);
+  });
+
+  it('uses explicit names in place of both settings lists without enabling disabled entries', () => {
+    const settings = userSettings(servers, undefined, {
+      allowed: ['docs'],
+      excluded: ['github'],
+    });
+    const regs = collectUserMcpRegistrations(settings, {
+      allowedMcpServerNames: ['github', 'off'],
+    });
+    expect(regs.map((r) => r.key.name)).toEqual(['github']);
+  });
+
+  it('skips a user server disabled by the merged settings', () => {
+    const settings = userSettings(servers);
+    settings.merged.mcpServers = {
+      ...servers,
+      docs: { ...servers.docs, disabled: true },
+    };
+    expect(
+      collectUserMcpRegistrations(settings).map((r) => r.key.name),
+    ).toEqual(['github']);
+  });
+
+  it('skips the user file in strict mode even with an explicit name', () => {
+    expect(
+      collectUserMcpRegistrations(userSettings(servers), {
+        strictMcpConfig: true,
+        allowedMcpServerNames: ['github'],
+      }),
+    ).toEqual([]);
+  });
+
+  it('does not load user plugins in strict mode unless explicitly permitted', async () => {
+    pluginLoad.error = new Error('strict mode must skip plugin discovery');
+    const settings = userSettings(servers);
+    try {
+      await expect(
+        collectDaemonUserMcpRegistrations(settings, {
+          selection: { strictMcpConfig: true },
+        }),
+      ).resolves.toEqual([]);
+    } finally {
+      pluginLoad.error = undefined;
+    }
+    pluginLoad.plugins = [
+      plugin('sample', {
+        docs: { command: 'docs' },
+        other: { command: 'other' },
+      }),
+    ];
+    const regs = await collectDaemonUserMcpRegistrations(settings, {
+      selection: {
+        strictMcpConfig: true,
+        allowPluginMcp: true,
+        allowedMcpServerNames: ['docs'],
+      },
+    });
+    expect(regs?.map((r) => r.key.name)).toEqual(['docs']);
+    expect(regs?.[0].key.source).toMatch(/^plugin:/);
+  });
+
+  it('keeps process flags on daemon sync and reload, filtering before connecting', async () => {
+    pluginLoad.plugins = [plugin('sample', { other: { command: 'other' } })];
+    const settings = userSettings(servers);
+    const reloadUserMcpServers = vi
+      .fn<McpManager['reloadUserMcpServers']>()
+      .mockResolvedValue([]);
+    const pool = new UserPoolSync({
+      getMcpManager: () => ({ reloadUserMcpServers }) as unknown as McpManager,
+      readUserSettings: () => settings,
+      startupServers: () => [],
+      waitMs: 1000,
+      mcpSelection: { allowedMcpServerNames: ['github'] },
+    });
+    await pool.sync();
+    await pool.reload();
+    expect(reloadUserMcpServers).toHaveBeenCalledTimes(2);
+    for (const call of reloadUserMcpServers.mock.calls) {
+      expect(call[0]).toEqual([
+        expect.objectContaining({ key: userMcpServerKey('github') }),
+      ]);
+    }
+  });
+
+  it('applies changed settings to user and plugin servers on reload', async () => {
+    pluginLoad.plugins = [plugin('sample', { other: { command: 'other' } })];
+    let settings = userSettings(servers, undefined, { excluded: ['other'] });
+    const pool = new UserPoolSync({
+      getMcpManager: () =>
+        ({ reloadUserMcpServers: async () => [] }) as unknown as McpManager,
+      readUserSettings: () => settings,
+      startupServers: () => [],
+      waitMs: 1000,
+    });
+    await pool.sync();
+    expect(pool.registrations().map((r) => r.key.name)).toEqual([
+      'github',
+      'docs',
+    ]);
+    settings = userSettings(servers, undefined, { allowed: ['other'] });
+    await pool.reload();
+    expect(pool.registrations().map((r) => r.key.name)).toEqual(['other']);
   });
 });
 

@@ -16,6 +16,7 @@ from zipfile import ZipFile
 PACKAGES = (
     ("cli", "cli"),
     ("core", "core"),
+    ("serve", "serve"),
     ("web-shell", "web-shell/client"),
 )
 

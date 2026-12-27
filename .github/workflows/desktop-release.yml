@@ -1222,7 +1222,8 @@ jobs:
       - name: 'Create GitHub release'
         id: 'release'
         env:
-          GH_TOKEN: '${{ github.token }}'
+          # CI_BOT_PAT required: github.token hits fail-closed 403s on POST /releases (#18496, #22267).
+          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           RELEASE_TAG: '${{ needs.prepare.outputs.tag }}'
           RELEASE_VERSION: '${{ needs.prepare.outputs.version }}'
           RELEASE_DRAFT: '${{ inputs.draft }}'
@@ -1268,7 +1269,8 @@ jobs:
         if: "${{ github.event_name == 'release' || (inputs.draft == false && inputs.prerelease == false) }}"
         env:
           ELECTRON_BRIDGE: '${{ inputs.electron_bridge }}'
-          GH_TOKEN: '${{ github.token }}'
+          # CI_BOT_PAT avoids integration-token 403s on gh release create/edit for desktop-latest.
+          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           FEED_TAG: '${{ env.DESKTOP_FEED_TAG }}'
           RELEASE_TAG: '${{ needs.prepare.outputs.tag }}'
           RELEASE_VERSION: '${{ needs.prepare.outputs.version }}'
@@ -1359,3 +1361,101 @@ jobs:
       version: '${{ needs.prepare.outputs.version }}'
       source: 'artifact'
       follows_release: "${{ github.event_name == 'release' }}"
+
+  report-failure:
+    name: 'Create Issue on Failure'
+    needs:
+      - 'prepare'
+      - 'desktop_shell'
+      - 'build'
+      - 'verify_rpm_install'
+      - 'publish'
+      - 'sync-oss'
+    if: |-
+      ${{
+        always() &&
+        github.repository == 'QwenLM/qwen-code' &&
+        github.event_name != 'workflow_call' &&
+        (github.event_name == 'release' || (!inputs.verify_only && inputs.dry_run == false)) &&
+        (
+          needs.prepare.result == 'failure' ||
+          needs.desktop_shell.result == 'failure' ||
+          needs.build.result == 'failure' ||
+          needs.verify_rpm_install.result == 'failure' ||
+          needs.publish.result == 'failure' ||
+          needs.sync-oss.result == 'failure'
+        )
+      }}
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 10
+    permissions:
+      contents: 'read'
+      issues: 'write'
+    steps:
+      - name: 'Create failure issue'
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          RELEASE_VERSION: '${{ needs.prepare.outputs.version || github.event.release.tag_name || inputs.version }}'
+          DETAILS_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
+          GH_REPO: '${{ github.repository }}'
+        run: |-
+          gh issue create \
+            --repo "${GH_REPO}" \
+            --title "Desktop Release Failed for ${RELEASE_VERSION:-unknown} on $(date +'%Y-%m-%d')" \
+            --body "The Desktop release workflow failed. See the full run for details: ${DETAILS_URL}"
+
+  reconcile-failure:
+    name: 'Close Stale Failure Issue'
+    # Success-gated sibling of report-failure: a re-run that passes skips the
+    # notifier, so this closes any issue filed by an earlier failed attempt.
+    needs:
+      - 'prepare'
+      - 'desktop_shell'
+      - 'build'
+      - 'verify_rpm_install'
+      - 'publish'
+      - 'sync-oss'
+    if: |-
+      ${{
+        always() &&
+        github.repository == 'QwenLM/qwen-code' &&
+        github.event_name != 'workflow_call' &&
+        (github.event_name == 'release' || (!inputs.verify_only && inputs.dry_run == false)) &&
+        needs.prepare.result == 'success' &&
+        needs.desktop_shell.result == 'success' &&
+        needs.build.result == 'success' &&
+        needs.verify_rpm_install.result == 'success' &&
+        needs.publish.result == 'success' &&
+        (
+          needs.sync-oss.result == 'success' ||
+          (github.event_name == 'workflow_dispatch' && (inputs.draft == true || inputs.prerelease == true) && needs.sync-oss.result == 'skipped')
+        )
+      }}
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 10
+    permissions:
+      contents: 'read'
+      issues: 'write'
+      pull-requests: 'read'
+    steps:
+      - name: 'Checkout release workflow scripts'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ github.workflow_sha }}'
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |-
+            /.github/scripts
+          sparse-checkout-cone-mode: false
+          path: '.release-workflow'
+
+      - name: 'Close the issue an earlier attempt filed'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          GH_REPO: '${{ github.repository }}'
+          RELEASE_VERSION: '${{ needs.prepare.outputs.version || github.event.release.tag_name || inputs.version }}'
+          FAILURE_TITLE_PREFIX: 'Desktop Release Failed for '
+          DETAILS_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
+          RUN_ATTEMPT: '${{ github.run_attempt }}'
+        run: '.release-workflow/.github/scripts/run-release-step.sh reconcile-failure'

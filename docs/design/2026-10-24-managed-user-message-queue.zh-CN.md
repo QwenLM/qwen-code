@@ -14,6 +14,8 @@ Managed Turn admission 拒绝第二个活动 Turn。浏览器 pending 输入用�
 
 Java 控制面持久化入队和调度。原 Harness 通过带 writer fence 的 Managed 日志写入消费后的用户历史。入队不等于消费。投递不确定时查询原持久化证据，不得转投其他 Runtime。消费及用户历史证据必须原子提交。恢复请求先使用原快照，再接收新指导。上下文及文件引用保持入队时的绑定。关闭终止待发工作。
 
+每个 Java 副本每秒最多启动 32 个就绪的 Session。就绪的 Session 更多时，这一页的一半按租户轮流：先取每个租户最久没尝试过的 Session，再取每个租户的第二个，因此一个租户的积压不会让其他租户一直等待。另一半不分租户，取最久没尝试过的 Session。如果没有这一半，持续派发失败的 Session 会作为各自租户唯一的 Session 排在最前，可能占满每一页。次序相同时，先创建的队列优先。所有租户同等对待（#21906）。
+
 ## 接口
 
 Public 路由为 `/v1/agents/sessions/{sessionId}/user-messages`；WebShell adapter 在原前缀下使用 `/user-messages/query` 和 `/user-messages/command`。命令 action 为 submit、edit、withdraw 或 resume。写操作持久化 actor 作用域的幂等回执并返回其结果快照；客户端在变更后重新查询当前快照。入队、编辑、撤回和暂停状态通过不重叠的一秒轮询刷新。已消费输入也进入现有持久化 Session 事件流与对话记录。

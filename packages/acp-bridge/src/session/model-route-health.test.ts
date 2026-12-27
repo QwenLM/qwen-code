@@ -121,6 +121,8 @@ describe('model-route-health ACP notification forwarding', () => {
           ttftMs: 300,
           generationMs: 800,
           outputTokens: 96,
+          promptTokens: 1000,
+          cachedTokens: 750,
         },
       );
       // Malformed payload is ignored without throwing.
@@ -142,9 +144,41 @@ describe('model-route-health ACP notification forwarding', () => {
         ttftMs: 300,
         generationMs: 800,
         outputTokens: 96,
+        promptTokens: 1000,
+        cachedTokens: 750,
       });
     } finally {
       await bridge.shutdown();
     }
+  });
+
+  it('validates and clamps promptTokens and cachedTokens on notifications', () => {
+    const clamped = parseModelRouteHealthNotification({
+      kind: 'success',
+      routeKey: 'openai/m',
+      authType: 'openai',
+      modelId: 'm',
+      timestamp: 1000,
+      durationMs: 200,
+      promptTokens: 500.9,
+      cachedTokens: 999,
+    });
+    expect(clamped).toMatchObject({
+      promptTokens: 500,
+      cachedTokens: 500,
+    });
+
+    const invalidDropped = parseModelRouteHealthNotification({
+      kind: 'success',
+      routeKey: 'openai/m',
+      authType: 'openai',
+      modelId: 'm',
+      timestamp: 1000,
+      durationMs: 200,
+      promptTokens: -10,
+      cachedTokens: Number.NaN,
+    });
+    expect(invalidDropped?.promptTokens).toBeUndefined();
+    expect(invalidDropped?.cachedTokens).toBeUndefined();
   });
 });

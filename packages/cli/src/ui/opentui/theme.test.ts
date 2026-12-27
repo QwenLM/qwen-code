@@ -16,6 +16,7 @@ import { describe, it, expect, vi } from 'vitest';
 // theme.ts builds SyntaxStyles at module scope; the real implementation
 // needs the OpenTUI native FFI. Capture the registered token maps instead.
 vi.mock('@opentui/core', () => ({
+  RGBA: { defaultForeground: (snapshot: string) => ({ snapshot }) },
   SyntaxStyle: {
     fromStyles: (styles: Record<string, unknown>) => ({ styles }),
   },
@@ -200,6 +201,19 @@ describe('applyOpenTuiTheme (settings ui.theme face)', () => {
     applyThemeMode('dark');
   });
 
+  it('keeps a terminal default for table text when the foreground is native', () => {
+    applyOpenTuiTheme({
+      name: 'Qwen Light',
+      type: 'light',
+      palette: { ...PALETTE, text: '' },
+      syntaxStyles: {},
+      gradient: [],
+    });
+    expect(syntaxTokens()['default']).toEqual({ fg: { snapshot: C.text } });
+    expect(C.markdownFg).toEqual({ snapshot: C.text });
+    applyThemeMode('dark');
+  });
+
   it('skips empty-string palette values (NoColor) instead of overwriting the surface', () => {
     // The NoColor theme maps every ink color to ''. Downstream parseColor('')
     // is not "unset" — it falls back to magenta — so the empties must be
@@ -216,6 +230,7 @@ describe('applyOpenTuiTheme (settings ui.theme face)', () => {
     expect(C.errorDim).toBe('#8B3A4A');
     expect(C.bg).toBeUndefined();
     expect(syntaxTokens()['default']).toBeUndefined();
+    expect(C.markdownFg).toBeUndefined();
     // Restore the dark default for other suites.
     applyThemeMode('dark');
   });

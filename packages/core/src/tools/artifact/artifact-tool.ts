@@ -41,6 +41,23 @@ import {
   deleteArtifactSnapshot,
   saveArtifactSnapshot,
 } from './artifact-snapshots.js';
+import { buildWorkspaceArtifactMetadata } from './workspace-auto-record.js';
+
+function computeUtf8SourceSha256(
+  content: string,
+  meta?: { bom?: boolean; encoding?: string },
+): string | undefined {
+  const encoding = meta?.encoding?.toLowerCase();
+  if (encoding && encoding !== 'utf-8' && encoding !== 'utf8') {
+    return undefined;
+  }
+  const hash = createHash('sha256');
+  if (meta?.bom === true) {
+    hash.update(Buffer.from([0xef, 0xbb, 0xbf]));
+  }
+  hash.update(content, 'utf8');
+  return hash.digest('hex');
+}
 
 /** Opens a URL in the browser. Injectable so tests don't launch a browser. */
 export type UrlOpener = (
@@ -142,6 +159,7 @@ class ArtifactToolInvocation extends BaseToolInvocation<
 
     // Read the fragment the model wrote.
     let fragment: string;
+    let sourceMeta: { bom?: boolean; encoding?: string } | undefined;
     try {
       const { content, _meta } = await this.config
         .getFileSystemService()
@@ -159,6 +177,7 @@ class ArtifactToolInvocation extends BaseToolInvocation<
         };
       }
       fragment = content;
+      sourceMeta = _meta;
     } catch (err) {
       if (signal.aborted || isAbortError(err)) {
         return cancelledArtifactResult();
@@ -267,12 +286,27 @@ class ArtifactToolInvocation extends BaseToolInvocation<
       try {
         const sessionId = this.config.getSessionId();
         const runtimeBaseDir = this.config.storage.getRuntimeBaseDir();
+        const source =
+          this.publisher.kind === 'local'
+            ? buildWorkspaceArtifactMetadata(this.config, file_path)
+            : null;
+        const sourceWorkspacePath =
+          source?.kind === 'html' ? source.workspacePath : undefined;
+        const sourceSha256 = sourceWorkspacePath
+          ? computeUtf8SourceSha256(fragment, sourceMeta)
+          : undefined;
         const snapshot = await saveArtifactSnapshot(
           html,
           title,
           url,
           sessionId,
           runtimeBaseDir,
+          sourceWorkspacePath
+            ? {
+                workspacePath: sourceWorkspacePath,
+                ...(sourceSha256 ? { sha256: sourceSha256 } : {}),
+              }
+            : undefined,
         );
         if (signal.aborted) {
           await deleteArtifactSnapshot(snapshot, runtimeBaseDir, sessionId);

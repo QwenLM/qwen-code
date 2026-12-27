@@ -43,6 +43,7 @@ import {
 import {
   getRequestSetIdFromContext,
   getBusinessInfoFromContext,
+  getCustomContextFromContext,
   getSessionIdFromContext,
 } from '../../utils/sessionIdContext.js';
 import {
@@ -62,6 +63,7 @@ import type { PartListUnion } from '@google/genai';
 import { toToolStatusSummary } from '../../utils/tool-utils.js';
 
 interface LocalToolCallContext {
+  activeSkill?: string;
   skillHookContext?: import('../../hooks/types.js').SkillHookContext;
   queryLifecycle?: import('../../tools/tool-types.js').QueryLifecycle;
   resultConsumption?: 'model' | 'programmatic';
@@ -245,6 +247,7 @@ export class LocalToolCallExecutor {
           config: this.config,
           agentLoopContext: new Proxy(this.context, {
             get: (owner, property) => {
+              if (property === 'activeSkill') return context.activeSkill;
               if (property === 'fileReadState')
                 return context.fileReadState ?? owner.fileReadState;
               const value = owner[property as keyof AgentLoopContext];
@@ -263,7 +266,7 @@ export class LocalToolCallExecutor {
           workflowTelemetry: request.workflowTelemetry,
           messageId: request.message_id,
           sessionId,
-          customContext: context.customContext,
+          customContext: context.customContext ?? getCustomContextFromContext(),
           fileHistory: this.config.getFileHistoryManager(),
           parentRequestSetId:
             context.parentRequestSetId ?? getRequestSetIdFromContext(),
@@ -313,10 +316,11 @@ export class LocalToolCallExecutor {
           output = await this.createCancelledResult(
             call,
             'User cancelled tool execution.',
+            sessionId,
             toolResult,
           );
         } else if (toolResult.error === undefined) {
-          output = await this.createSuccessResult(call, toolResult);
+          output = await this.createSuccessResult(call, toolResult, sessionId);
         } else if (
           resolveToolName(call.request.name) === POWERSHELL_TOOL_NAME &&
           toolResult.error.type === ToolErrorType.SHELL_EXECUTE_ERROR
@@ -329,6 +333,7 @@ export class LocalToolCallExecutor {
               isEmptyContent(toolResult.llmContent)
                 ? toolResult.error.message
                 : toolResult.llmContent,
+              sessionId,
             );
           output = {
             ...this.createErrorResult(
@@ -347,6 +352,7 @@ export class LocalToolCallExecutor {
             toolResult.error.type,
             toolResult.toolUseResult,
             toolResult.data,
+            toolResult.error.modelContent,
           );
         }
         request.lifecycleTelemetry?.recordResultPipeline(
@@ -372,6 +378,7 @@ export class LocalToolCallExecutor {
             isAbortError(executionError)
               ? 'Operation cancelled.'
               : 'User cancelled tool execution.',
+            sessionId,
           );
         } else {
           const error =
@@ -393,6 +400,7 @@ export class LocalToolCallExecutor {
   private async truncateOutputIfNeeded(
     call: ToolCall,
     content: PartListUnion,
+    sessionId: string | undefined,
   ): Promise<{ truncatedContent: PartListUnion; outputFile?: string }> {
     const toolName = call.request.name;
     const callId = call.request.callId;
@@ -470,13 +478,14 @@ export class LocalToolCallExecutor {
   private async createCancelledResult(
     call: ToolCall,
     reason: string,
+    sessionId: string | undefined,
     toolResult?: ToolResult,
   ): Promise<LocalToolCallExecutorOutput> {
     const errorMessage = reason;
 
     if (toolResult?.llmContent) {
       const { truncatedContent, outputFile } =
-        await this.truncateOutputIfNeeded(call, toolResult.llmContent);
+        await this.truncateOutputIfNeeded(call, toolResult.llmContent, sessionId);
 
       return {
         result: {
@@ -522,10 +531,12 @@ export class LocalToolCallExecutor {
   private async createSuccessResult(
     call: ToolCall,
     toolResult: ToolResult,
+    sessionId: string | undefined,
   ): Promise<LocalToolCallExecutorOutput> {
     const { truncatedContent, outputFile } = await this.truncateOutputIfNeeded(
       call,
       toolResult.llmContent,
+      sessionId,
     );
 
     if (outputFile) {
@@ -598,17 +609,19 @@ export class LocalToolCallExecutor {
     errorType?: ToolErrorType,
     toolUseResult?: unknown,
     data?: ToolResult['data'],
+    modelContent?: string,
   ): LocalToolCallExecutorOutput {
     const isHardFailure = isHardToolFailure(errorType, error.message);
     return {
       result: {
-        llmContent: error.message,
+        llmContent: modelContent ?? error.message,
         returnDisplay: error.message,
         toolUseResult: attachIsHardFailure(toolUseResult, isHardFailure),
         data,
         error: {
           type: errorType ?? ToolErrorType.UNHANDLED_EXCEPTION,
           message: error.message,
+          ...(modelContent !== undefined && { modelContent }),
         },
       },
     };

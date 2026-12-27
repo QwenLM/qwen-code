@@ -15,6 +15,7 @@ export type AuxiliaryModelSettingKey =
   | 'compactionModel'
   | 'visionModel'
   | 'advisorModel'
+  | 'videoModel'
   | 'imageModel'
   | 'voiceModel';
 
@@ -59,6 +60,7 @@ const AUXILIARY_SETTING_KEYS: readonly AuxiliaryModelSettingKey[] = [
   'visionModel',
   'advisorModel',
   'imageModel',
+  'videoModel',
   'voiceModel',
 ];
 
@@ -100,6 +102,7 @@ function survivorSupportsAuxiliaryKey(
 ): boolean {
   if (key === 'voiceModel') return true;
   const purpose = candidate.configuration?.purpose ?? 'chat';
+  if (key === 'videoModel') return purpose === 'video';
   if (key === 'imageModel') {
     return Boolean(candidate.configuration?.imageModel) || purpose === 'image';
   }

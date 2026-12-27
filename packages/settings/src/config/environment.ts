@@ -54,6 +54,18 @@ function isExcludedManagedEnvKey(
 
 export const SETTINGS_DIRECTORY_NAME = QWEN_DIR;
 
+let processEnvWriteGeneration = 0;
+
+/**
+ * Monotonic counter bumped whenever environment loading may mutate
+ * `process.env`. Consumers that cache "this workspace's env is applied" must
+ * include this generation so unrelated loads (settings loads, failed session
+ * loads, list requests) cannot leave a stale applied stamp.
+ */
+export function getProcessEnvWriteGeneration(): number {
+  return processEnvWriteGeneration;
+}
+
 const RELOAD_EXCLUDED_KEYS = new Set([
   ...PROJECT_ENV_HARDCODED_EXCLUSIONS,
   // QWEN_SERVER_TOKEN is covered by the spread above: the serve daemon bearer
@@ -1108,6 +1120,7 @@ export function loadEnvironment(
     scrubManagedLocalEnvExclusions(process.env, isExcluded);
   }
   Object.assign(process.env, getRelaunchEnvProvenance());
+  processEnvWriteGeneration += 1;
   publishPendingCompileCache();
 }
 
@@ -1344,6 +1357,7 @@ export function reloadEnvironment(
     scrubManagedLocalEnvExclusions(process.env, isExcluded);
   }
   Object.assign(process.env, getRelaunchEnvProvenance());
+  processEnvWriteGeneration += 1;
 
   return {
     updatedKeys: isExcluded

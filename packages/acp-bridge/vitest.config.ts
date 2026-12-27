@@ -10,6 +10,7 @@ import path from 'node:path';
 export default defineConfig({
   resolve: {
     alias: {
+      '@qwen-code/acp-protocol': path.resolve(__dirname, '../acp-protocol/src'),
       '@qwen-code/qwen-code-core/noFollowOpen': path.resolve(
         __dirname,
         '../core/src/utils/no-follow-open.ts',

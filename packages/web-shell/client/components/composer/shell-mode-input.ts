@@ -1,3 +1,8 @@
+export function isCommandPrefix(value: string): boolean {
+  const text = value.trimStart();
+  return startsWithShellBang(text) || text.startsWith('/');
+}
+
 export function isShellBang(value: string): boolean {
   return value === '!' || value === '！';
 }

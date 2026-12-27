@@ -214,7 +214,7 @@ Web Shell 左侧栏目前大量依赖鼠标悬停（`:hover`、`onPointerEnter`�
 1. 新增 `useTouchSidebarActions` hook（`packages/web-shell/client/components/sidebar/use-touch-sidebar-actions.ts`）。
 2. 将 `WebShellSidebar.module.css`（及 `ManagedWorkspaceNavigation.tsx`）的触控媒体查询调整为 `@media (pointer: coarse)` 并覆盖 `.sidebar.mobileOpen`；在非 `[data-narrow]` 的触控/抽屉模式下将 `.sessionRow:not(.archivedRow)` 设为 `min-height: 40px`、`.sessionActionButton` 设为 `36px × 36px`；将 `.sessionBackgroundRunning:hover` 规则收紧在 `@media (hover: hover) and (pointer: fine)` 中。
 3. 在 `isTouchActions` 模式下，将普通、归档、独立、最近四类会话行统一收敛为单个 `⋮` 按钮（非当前行降低透明度），把被收敛的 `Pin` / `Export` / `Restore` / `Archive` 统一并入菜单。
-4. 修复 `WorkspaceSection.tsx` + `WebShellSidebar.tsx` 工作区头部操作：在 `isTouchActions` 为 `true` 时移除内联 JS `visibility` 锁并通过 `.workspaceHeaderActions[data-workspace-actions]` 常显 `36px × 36px` 的单个 `⋮`（桌面保持既有 `actionsVisible` 显隐不变），并在触控下于 `WorkspaceMenu` 顶部呈现工作区路径与分支摘要。
+4. 修复 `WorkspaceSection.tsx` + `WebShellSidebar.tsx` + `WorkspaceMenu.tsx` + `WorkspaceMenuSheet.tsx` 工作区头部操作：在 `isTouchActions` 为 `true` 时移除内联 JS `visibility` 锁，在常规宽度下通过 `.workspaceHeaderActions[data-workspace-actions]` 在布局流中常显两个 `36px × 40px`（`width: 36px; height: var(--sidebar-touch-target)`、`gap: 2px`）按钮（行内「新建任务」+ `⋮`），仅在有菜单新建入口的极窄宿主（`<= 280px`）下收起行内「新建任务」按钮（桌面保持既有 `actionsVisible` 显隐不变）；同时在触控下于 `WorkspaceMenu` 顶部呈现工作区路径与分支摘要，并将「新建任务」「新建 Worktree 任务」置于主操作分组首位。
 5. 修复 `SessionGroupSection.tsx`：在 `isTouchActions` 模式下提供常显的分组 `⋮` 菜单以触发重命名/删除分组，并在组件卸载与 `isTouchActions` 切换时均上报菜单关闭。
 6. 更新 `SessionDetailsTooltip.tsx` 与 `WorkspaceDetailsTooltip.tsx`，仅忽略 `pointerType === 'touch'` 的悬停/触摸聚焦触发（保留鼠标与手写笔悬停）。
 

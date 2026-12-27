@@ -14,6 +14,7 @@ import type {
   DaemonModelConnectionTestResult,
   DaemonStatusCell,
 } from '@qwen-code/sdk/daemon';
+import { ModelProviderEditDialog } from './ModelProviderEditDialog';
 import { I18nProvider } from '../../i18n';
 import {
   ModelManagementSection,
@@ -111,6 +112,63 @@ afterEach(() => {
 });
 
 describe('ModelProviderEditDialog & providerWarnings', () => {
+  it('edits a video endpoint without rewriting an existing long credential reference', async () => {
+    const envKey = 'K'.repeat(134);
+    const onUpdateConfiguration = vi
+      .fn()
+      .mockResolvedValue({ updated: true, requiresRestart: false });
+    const onOpenChange = vi.fn();
+    act(() => {
+      root = createRoot(container);
+      root.render(
+        <I18nProvider language="en">
+          <ModelProviderEditDialog
+            open
+            editImmediately
+            busy={false}
+            onUpdateConfiguration={onUpdateConfiguration}
+            onOpenChange={onOpenChange}
+            entry={{
+              rowKey: 'key',
+              modelId: 'clip',
+              name: 'clip',
+              details: [],
+              configuration: {
+                key: 'key',
+                modelId: 'clip',
+                purpose: 'video',
+                authType: 'openai',
+                videoProtocol: 'dashscope-video',
+                baseUrl: 'https://cn-beijing.maas.aliyuncs.com/api/v1',
+                envKey,
+              },
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('workspace ID');
+    expect(dialog.querySelector('details')?.open).toBe(false);
+    const keyInput = dialog.querySelector<HTMLInputElement>(
+      'input[placeholder="OPENAI_API_KEY"]',
+    )!;
+    setInputValue(keyInput, envKey + 'X');
+    expect(submitDisabled(dialog)).toBe(true);
+    expect(dialog.textContent).toContain('128 characters');
+    setInputValue(keyInput, envKey);
+    const baseUrl = 'https://ws-example.cn-beijing.maas.aliyuncs.com/api/v1';
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[type="url"]')!,
+      baseUrl,
+    );
+    expect(dialog.textContent).not.toContain('workspace ID');
+    expect(submitDisabled(dialog)).toBe(false);
+    await act(async () => buttonByText(dialog, 'save').click());
+    expect(onUpdateConfiguration).toHaveBeenCalledWith('key', { baseUrl });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
   it('edits provider fields in-place with minimal diff patch, hides wireApi for non-OpenAI, and validates inline', async () => {
     const onUpdateConfiguration = vi.fn().mockResolvedValue({
       updated: true as const,
@@ -559,6 +617,50 @@ describe('ModelProviderEditDialog & providerWarnings', () => {
     act(() => buttonByText(openDialog, 'Close').click());
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(after);
+    });
+  });
+
+  it('edits a video protocol without offering a chat connection probe', async () => {
+    const onUpdateConfiguration = vi.fn().mockResolvedValue({
+      updated: true as const,
+      requiresRestart: false,
+    });
+    renderSection({
+      configurations: [
+        {
+          key: 'video-key',
+          authType: 'openai',
+          modelId: 'gen',
+          name: 'Video model',
+          purpose: 'video',
+          videoProtocol: 'dashscope-video',
+          canEditContextWindow: true,
+        },
+      ],
+      onUpdateConfiguration,
+      onTestConnection: vi.fn(),
+    });
+    const dialog = openProviderConfiguration('Video model');
+    expect(dialog.textContent).not.toContain('Test connection');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    expect(dialog.textContent).toContain('https://example.com/api/v1');
+    setInputValue(
+      dialog.querySelector<HTMLSelectElement>(
+        'select[aria-label="Video protocol"]',
+      )!,
+      'openai-videos',
+    );
+    expect(dialog.textContent).toContain('without /videos');
+    expect(dialog.textContent).not.toContain('video-synthesis');
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith('video-key', {
+      videoProtocol: 'openai-videos',
     });
   });
 

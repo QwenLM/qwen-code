@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnosticsPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
@@ -29,6 +30,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 
 import java.time.Duration;
 import java.util.Collection;
@@ -323,6 +325,16 @@ class ManagedAgentReadEntries {
         return turnPhaseTimings.listTurnPhaseDiagnostics(tenantId, sessionId);
     }
 
+    public Optional<TurnPhaseDiagnosticsPage> listTurnPhaseDiagnosticsPage(
+            String tenantId, String sessionId, String afterTurnId, int limit) {
+        return turnPhaseTimings.listTurnPhaseDiagnosticsPage(tenantId, sessionId, afterTurnId, limit);
+    }
+
+    public List<TurnPhaseDiagnostics> findTurnPhaseDiagnosticsByTurnIds(
+            String tenantId, String sessionId, Collection<String> turnIds) {
+        return turnPhaseTimings.findTurnPhaseDiagnosticsByTurnIds(tenantId, sessionId, turnIds);
+    }
+
     public List<TurnPhaseDiagnostics> findTurnPhaseDiagnosticsByPromptIds(
             String tenantId, String sessionId, Collection<String> promptIds) {
         return turnPhaseTimings.findTurnPhaseDiagnosticsByPromptIds(tenantId, sessionId, promptIds);
@@ -332,6 +344,10 @@ class ManagedAgentReadEntries {
     public Set<String> planModeSupportedSessions(String tenantId, List<SessionRecord> sessions,
             Map<String, SessionLineage> childLineages) {
         return sessionPolicies.planModeSupportedSessions(tenantId, sessions, childLineages);
+    }
+    public Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
+            List<Map<String, Object>> packages) {
+        return sessionPolicies.externalPackageChildMcpServers(session, binding, packages);
     }
     public boolean hasMcpServers(SessionRecord session) { return sessionPolicies.hasMcpServers(session); }
     public boolean canApplyExtensions(SessionRecord session) { return sessionPolicies.canApplyExtensions(session); }

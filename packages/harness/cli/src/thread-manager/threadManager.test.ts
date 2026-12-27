@@ -27,6 +27,7 @@
 import { createCliSettingsService } from '../config/createCliSettingsService.js';
 import { createTestPermissionManager } from '../test-utils/permissionManager.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as core from '@qwen-code/core';
 import type { Session } from '@qwen-code/core/sessions';
 import { SettingsService } from '@qwen-code/resource';
 import {
@@ -36,6 +37,7 @@ import {
   Storage,
   beginResumeRead,
   TranscriptRepository,
+  type McpManager,
 } from '@qwen-code/core';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -123,6 +125,7 @@ interface StubSession {
   interrupt: ReturnType<typeof vi.fn>;
   submitMessage: ReturnType<typeof vi.fn>;
   applyDaemonProxy: ReturnType<typeof vi.fn>;
+  applyLanguage: ReturnType<typeof vi.fn>;
 }
 
 interface Harness {
@@ -189,6 +192,7 @@ function newStubSession(sessionId: string, sink: ThreadEvent[]): StubSession {
       disposition: 'queued' as const,
     })),
     applyDaemonProxy: vi.fn(),
+    applyLanguage: vi.fn(),
   };
   return session;
 }
@@ -197,6 +201,7 @@ function makeHarness(
   injectedResourceService?: ResourceService,
   injectedSettingsService?: SettingsService,
   customProviderManager?: CustomProviderManager,
+  mcpManager?: McpManager,
 ): Harness {
   resetSessionManagerStub();
   forkStub.create.mockReset();
@@ -234,6 +239,7 @@ function makeHarness(
       : {}),
     settingsService: injectedSettingsService,
     customProviderManager,
+    ...(mcpManager ? { mcpManager } : {}),
     createHost: () => {
       const host = {
         events: {
@@ -269,6 +275,98 @@ const ctx = { signal: new AbortController().signal } as ThreadCallContext;
 function open(h: Harness, sessionId = 'sess-1', cwd = '/proj'): Promise<string> {
   return h.manager.open({ sessionId, cwd, cliArgs: STUB_CLI_ARGS });
 }
+
+/**
+ * 同 sessionId 两代并存时，MCP 清理权必须只属于最新代际。
+ * 旧代 retire 不得注销新代刚登记的 MCP，也不得清掉新代的 requestMeta；
+ * 只有新代 dispose 才真正释放池登记。池与 SessionMcpManager 语义不变，
+ * 守卫由 Manager 装配的会话级 facade 承担。
+ */
+describe('MCP 代际 facade：同 ID 两代清理权', () => {
+  function makePoolSpy() {
+    const pool = {
+      unregisterSession: vi.fn(async (_sessionId: string) => {}),
+      setSessionRequestMeta: vi.fn(
+        (_sessionId: string, _meta: unknown) => {},
+      ),
+      registerMcpServers: vi.fn(async () => ({
+        serverCount: 0,
+        newConnectionCount: 0,
+        reusedConnectionCount: 0,
+      })),
+    } as unknown as McpManager;
+    return pool;
+  }
+
+  function facadeOf(h: Harness, index: number): McpManager {
+    return h.factory.mock.calls[index]![0]!.mcpManager as McpManager;
+  }
+
+  it('旧代被取代后 unregisterSession 不清理，新代 dispose 才清理', async () => {
+    const pool = makePoolSpy();
+    const h = makeHarness(undefined, undefined, undefined, pool);
+
+    await open(h, 'sess-1');
+    const gen1 = facadeOf(h, 0);
+    await h.manager.close('sess-1');
+    await open(h, 'sess-1');
+    const gen2 = facadeOf(h, 1);
+
+    expect(gen1).not.toBe(pool);
+    expect(gen2).not.toBe(pool);
+
+    // 旧代 retire 尝试清理：必须被 facade 拦下
+    await gen1.unregisterSession('sess-1');
+    expect(pool.unregisterSession).not.toHaveBeenCalled();
+
+    // 新代 dispose 清理：真正落到池
+    await gen2.unregisterSession('sess-1');
+    expect(pool.unregisterSession).toHaveBeenCalledTimes(1);
+    expect(pool.unregisterSession).toHaveBeenCalledWith('sess-1');
+  });
+
+  it('旧代不得清掉新代 requestMeta，新代设置原样透传', async () => {
+    const pool = makePoolSpy();
+    const h = makeHarness(undefined, undefined, undefined, pool);
+
+    await open(h, 'sess-1');
+    const gen1 = facadeOf(h, 0);
+    await h.manager.close('sess-1');
+    await open(h, 'sess-1');
+    const gen2 = facadeOf(h, 1);
+
+    gen2.setSessionRequestMeta('sess-1', { biz: 'new' });
+    expect(pool.setSessionRequestMeta).toHaveBeenCalledWith('sess-1', {
+      biz: 'new',
+    });
+
+    // 旧代 dispose 清 meta：必须被拦下
+    gen1.setSessionRequestMeta('sess-1', undefined);
+    expect(pool.setSessionRequestMeta).toHaveBeenCalledTimes(1);
+  });
+
+  it('注册等其余能力原样委托共享池，保证跨代复用', async () => {
+    const pool = makePoolSpy();
+    const h = makeHarness(undefined, undefined, undefined, pool);
+
+    await open(h, 'sess-1');
+    const gen1 = facadeOf(h, 0);
+    await gen1.registerMcpServers('sess-1', []);
+    expect(pool.registerMcpServers).toHaveBeenCalledWith('sess-1', []);
+  });
+
+  it('未被取代的会话正常清理（回归原行为）', async () => {
+    const pool = makePoolSpy();
+    const h = makeHarness(undefined, undefined, undefined, pool);
+
+    await open(h, 'sess-1');
+    const gen1 = facadeOf(h, 0);
+    await h.manager.close('sess-1');
+
+    await gen1.unregisterSession('sess-1');
+    expect(pool.unregisterSession).toHaveBeenCalledWith('sess-1');
+  });
+});
 
 describe('open：装配即建会话', () => {
   it('CustomProviderManager 跨会话原样借用，ThreadManager 退出不回收共享服务', async () => {
@@ -467,6 +565,24 @@ describe('open：装配即建会话', () => {
 
     await open(h, 'sess-3');
     expect(h.sessions[2]!.applyDaemonProxy).toHaveBeenCalledWith(undefined);
+  });
+
+  it('applies the language to all live sessions, isolates failures, and does not carry it to sessions opened later', async () => {
+    const h = makeHarness();
+    await open(h, 'sess-1');
+    await open(h, 'sess-2');
+    h.sessions[0]!.applyLanguage.mockImplementation(() => {
+      throw new Error('session not started');
+    });
+
+    expect(h.manager.setLanguageForAllSessions('简体中文')).toEqual([
+      { sessionId: 'sess-1', ok: false, error: 'session not started' },
+      { sessionId: 'sess-2', ok: true },
+    ]);
+    expect(h.sessions[1]!.applyLanguage).toHaveBeenCalledWith('简体中文');
+
+    await open(h, 'sess-3');
+    expect(h.sessions[2]!.applyLanguage).not.toHaveBeenCalled();
   });
 });
 
@@ -878,6 +994,106 @@ describe('open：会话 id 由 Manager 派生', () => {
 });
 
 describe('能力路由', () => {
+  it('项目 MCP 变更只重载同项目且启用项目配置的会话', async () => {
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(tmpdir(), 'mcp-reload-')),
+    );
+    const project = path.join(root, 'a');
+    const other = path.join(root, 'b');
+    await Promise.all([fs.mkdir(project), fs.mkdir(other)]);
+    const h = makeHarness();
+    try {
+      const add = async (
+        id: string,
+        cwd: string,
+        enableSettings: boolean,
+        allowProject: boolean,
+      ) => {
+        await open(h, id, cwd);
+        const reload = vi.fn().mockResolvedValue([]);
+        const manager = {
+          getMcpServers: () => ({}),
+          getContext: () => ({
+            getMcpSettingsSourcesEnabled: () => enableSettings,
+            isSettingSourceAllowed: (source: string) =>
+              allowProject && source === 'project',
+            getSessionArtifactProjectRoot: () => cwd,
+            getSessionMcpManager: () => manager,
+            getMcpServers: () => ({ updated: { command: 'updated' } }),
+            reloadManagedMcpServers: reload,
+          }),
+        };
+        Object.assign(h.sessions.at(-1)!, {
+          getSessionMcpManager: () => manager,
+        });
+        return reload;
+      };
+      const eligible = await add('sess-project', project, true, true);
+      const outside = await add('sess-outside', other, true, true);
+      const strict = await add('sess-strict', project, false, true);
+      const excluded = await add('sess-excluded', project, true, false);
+      const result = await h.manager.reloadMcpForAllSessions({
+        serverNames: [],
+        projectTargets: new Map([[project, ['updated']]]),
+      });
+      expect(result).toMatchObject([{ sessionId: 'sess-project', ok: true }]);
+      expect(eligible).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          serverNames: ['updated'],
+        }),
+      );
+      for (const reload of [outside, strict, excluded]) {
+        expect(reload).not.toHaveBeenCalled();
+      }
+    } finally {
+      await h.manager.shutdown();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('adds and removes a dynamic MCP server with a reload targeted at that name', async () => {
+    const h = makeHarness();
+    await open(h);
+    let dynamic: Record<string, unknown> = {};
+    const manager = {
+      reloadMcpServers: vi.fn(async () => {}),
+      isServerEnabled: () => true,
+      canUseMcpServer: () => true,
+      getServerStatus: () => 'connected',
+      getClientByName: () => ({ getDiscoveredTools: () => [] }),
+      getContext: () => ({
+        getSessionMcpManager: () => manager,
+        getManagedMcpServers: () => [],
+        getDynamicMcpServers: () => dynamic,
+        setDynamicMcpServers: (next: Record<string, unknown>) => {
+          dynamic = next;
+        },
+        getDiskMcpServers: () => undefined,
+      }),
+    };
+    Object.assign(h.sessions[0]!, { getSessionMcpManager: () => manager });
+
+    await expect(
+      h.manager.addDynamicMcpServer(ctx, 'sess-1', 'srv', { command: 'node' }),
+    ).resolves.toMatchObject({
+      ok: true,
+      response: { name: 'srv', replaced: false, toolCount: 0 },
+    });
+    await expect(
+      h.manager.removeDynamicMcpServer(ctx, 'sess-1', 'srv'),
+    ).resolves.toEqual({
+      ok: true,
+      response: { name: 'srv', removed: true, wasShadowingSettings: false },
+    });
+    expect(dynamic).toEqual({});
+    expect(manager.reloadMcpServers).toHaveBeenNthCalledWith(1, {
+      serverNames: ['srv'],
+    });
+    expect(manager.reloadMcpServers).toHaveBeenNthCalledWith(2, {
+      serverNames: ['srv'],
+    });
+  });
+
   it('按 sessionId 找到会话并原样转调，返回值原样回', async () => {
     const h = makeHarness();
     await open(h);
@@ -1212,12 +1428,21 @@ describe('会话自行终止', () => {
 
     await h.sessions[0]!.terminate({ kind: 'runtime_error', error });
 
-    expect(h.events.at(-1)).toEqual({
+    await vi.waitFor(() =>
+      expect(h.events.at(-1)).toMatchObject({
+        type: 'sessionClosed',
+        sessionId: 'sess-1',
+      }),
+    );
+    expect(h.events).toContainEqual({
       type: 'sessionTerminated',
       sessionId: 'sess-1',
       termination: { kind: 'runtime_error', error },
     });
     expect(h.manager.isLive('sess-1')).toBe(false);
+    // 自行终止也必须走完整 teardown，不能只摘表。
+    expect(h.sessions[0]!.closeCount).toBe(1);
+    expect(h.sessions[0]!.retireCount).toBe(1);
   });
 
   it('正常收尾也是同一个事件，只是原因不同', async () => {
@@ -1226,20 +1451,31 @@ describe('会话自行终止', () => {
 
     await h.sessions[0]!.terminate({ kind: 'ended' });
 
-    expect(h.events.at(-1)).toMatchObject({
-      type: 'sessionTerminated',
-      termination: { kind: 'ended' },
-    });
+    await vi.waitFor(() =>
+      expect(h.events.at(-1)).toMatchObject({
+        type: 'sessionClosed',
+        sessionId: 'sess-1',
+      }),
+    );
+    expect(h.events).toContainEqual(
+      expect.objectContaining({
+        type: 'sessionTerminated',
+        termination: { kind: 'ended' },
+      }),
+    );
   });
 
   it('终止之后再 close 不重复上报', async () => {
     const h = makeHarness();
     await open(h);
     await h.sessions[0]!.terminate({ kind: 'ended' });
+    await vi.waitFor(() =>
+      expect(h.events.at(-1)?.type).toBe('sessionClosed'),
+    );
     const after = h.events.length;
 
     // 迟到的 close（上游可能并发发 end_session 与 delete_session）必须静默：
-    // 会话已摘表，再报一次 sessionClosed 会让上游看到两个终态。
+    // 会话已摘表且已完成退休，再报一次 sessionClosed 会让上游看到两个终态。
     await expect(h.manager.close('sess-1')).resolves.toBeUndefined();
     expect(h.events.slice(after)).toEqual([]);
   });
@@ -1275,6 +1511,9 @@ describe('磁盘会话仓库', () => {
   });
 
   it('deleteSession 先关活会话再删记录，然后广播结果', async () => {
+    const deleteCheckpoint = vi
+      .spyOn(core, 'deleteFileCheckpointSession')
+      .mockResolvedValue(undefined);
     const h = makeHarness();
     await open(h);
 
@@ -1282,6 +1521,7 @@ describe('磁盘会话仓库', () => {
 
     expect(h.sessions[0]!.closeCount).toBe(1);
     expect(h.store.delete).toHaveBeenCalledWith('/proj', 'sess-1');
+    expect(h.store.delete).toHaveBeenCalledBefore(deleteCheckpoint);
     expect(h.events.at(-1)).toEqual({
       type: 'sessionDeleted',
       sessionId: 'sess-1',
@@ -1290,6 +1530,7 @@ describe('磁盘会话仓库', () => {
   });
 
   it('删一个没开着的会话不去调 close', async () => {
+    vi.spyOn(core, 'deleteFileCheckpointSession').mockResolvedValue(undefined);
     const h = makeHarness();
     await expect(h.manager.deleteSession('/proj', 'nope')).resolves.toBe(true);
     expect(h.store.delete).toHaveBeenCalledWith('/proj', 'nope');
@@ -1485,7 +1726,9 @@ describe('装配期间就终止的会话', () => {
     );
 
     await expect(manager.open({ sessionId: 'sess-1', cwd: '/proj', cliArgs: STUB_CLI_ARGS })).resolves.toBe('sess-1');
-    await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(events.at(-1)?.type).toBe('sessionClosed'),
+    );
 
     // 顺序是硬的：attach 若紧跟入表，sessionTerminated 会抢在 sessionOpened 前面，
     // 上游按这两个事件维护会话列表，反了等于先删一个还没加进来的会话。
@@ -1493,6 +1736,7 @@ describe('装配期间就终止的会话', () => {
       'sessionStarted',
       'sessionOpened',
       'sessionTerminated',
+      'sessionClosed',
     ]);
     expect(manager.isLive('sess-1')).toBe(false);
     expect(manager.getActiveSessionIds()).toEqual([]);
@@ -1586,5 +1830,78 @@ describe('close 等待 transcript flush', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('open 取消信号与超时重试衔接', () => {
+  it('open 取消时向 ThreadSession.create 透传 openSignal，且收尾窗口内的同 ID 重试等待出清后成功打开', async () => {
+    const h = makeHarness();
+    const abortFirst = new AbortController();
+    let observedOpenSignal: AbortSignal | undefined;
+    let releaseAbortedCleanup!: () => void;
+    const cleanupGate = new Promise<void>((resolve) => {
+      releaseAbortedCleanup = resolve;
+    });
+
+    h.factory.mockImplementationOnce(
+      async (params: {
+        sessionId: string;
+        cwd: string;
+        host: ThreadHost;
+        openSignal?: AbortSignal;
+      }) => {
+        observedOpenSignal = params.openSignal;
+        await new Promise<never>((_resolve, reject) => {
+          params.openSignal?.addEventListener(
+            'abort',
+            () => {
+              // 模拟已收到取消信号、正在执行异步清理收尾的短暂窗口。
+              void cleanupGate.then(() =>
+                reject(params.openSignal?.reason ?? new Error('aborted')),
+              );
+            },
+            { once: true },
+          );
+        });
+        throw new Error('unreachable');
+      },
+    );
+
+    const firstOpen = h.manager.open({
+      sessionId: 'sess-retry',
+      cwd: '/proj',
+      cliArgs: STUB_CLI_ARGS,
+      signal: abortFirst.signal,
+    });
+
+    // 等待第一次 open 进入 ThreadSession.create。
+    await vi.waitFor(() => expect(observedOpenSignal).toBeDefined());
+
+    // 未取消时的并发同 ID 打开必须立即拒绝为 SESSION_ALREADY_OPEN (opening)。
+    await expect(
+      h.manager.open({
+        sessionId: 'sess-retry',
+        cwd: '/proj',
+        cliArgs: STUB_CLI_ARGS,
+      }),
+    ).rejects.toMatchObject({
+      code: 'SESSION_ALREADY_OPEN',
+      state: 'opening',
+    });
+
+    // 触发超时取消：第一轮仍在异步收尾，此时发起同 ID 重试应等待第一轮出清后成功建连。
+    abortFirst.abort(new Error('open_session timed out'));
+    expect(observedOpenSignal?.aborted).toBe(true);
+
+    const retryOpen = h.manager.open({
+      sessionId: 'sess-retry',
+      cwd: '/proj',
+      cliArgs: STUB_CLI_ARGS,
+    });
+
+    releaseAbortedCleanup();
+    await expect(firstOpen).rejects.toThrow('open_session timed out');
+    await expect(retryOpen).resolves.toBe('sess-retry');
+    expect(h.manager.getActiveSessionIds()).toContain('sess-retry');
   });
 });

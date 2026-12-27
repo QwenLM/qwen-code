@@ -17,6 +17,7 @@ import { DaemonClient } from '@qwen-code/sdk';
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   fakeToolCall,
+  isIncrementalMemoryRequest,
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
@@ -178,6 +179,7 @@ const english: TranslateFn = ((key: string) => {
 
 beforeAll(async () => {
   fake = await startFakeOpenAIServer(({ body }) => {
+    if (isIncrementalMemoryRequest(body)) return { content: '{"changes":[]}' };
     const last = latestUserText(JSON.stringify(body));
     if (last.includes('CREATE_SESSION_CRON_')) {
       return {
@@ -295,8 +297,10 @@ describe('real daemon session scheduled tasks', () => {
     const deliveredManualPrompts = () =>
       fake.requests
         .slice(requestsAtStart)
-        .filter(({ body }) =>
-          latestUserText(JSON.stringify(body)).includes(CREATE_MANUAL_PROMPT),
+        .filter(
+          ({ body }) =>
+            !isIncrementalMemoryRequest(body) &&
+            latestUserText(JSON.stringify(body)).includes(CREATE_MANUAL_PROMPT),
         );
 
     // Negative control: previous environment-panel behavior, a bare /run

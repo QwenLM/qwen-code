@@ -111,8 +111,7 @@ public final class WorkspaceToolProfiles {
         return session.workspace() != null
                 && hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())
                 && (isExternal(session.toolProfile())
-                        ? "qwen-code".equals(session.agentId()) && session.agentDefinitionDigest() == null
-                                && session.publicChildAgentsVersion() == 0
+                        ? session.publicChildAgentsVersion() == 0
                         : FILES.equals(session.toolProfile()) || FILES_V3.equals(session.toolProfile())
                                 || FILES_V4.equals(session.toolProfile())
                         || isPublicShell(session.toolProfile()));

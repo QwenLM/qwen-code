@@ -117,7 +117,8 @@ function makeHeavyDesktopTurnEvents(baseTs: number): DaemonEvent[] {
       kind: 'edit',
       status: 'completed',
       rawInput: {
-        file_path: '/work/very-long-architecture-report-summary-2026.md',
+        file_path:
+          '/work/very-long-architecture-report-summary-specification-document-2026.md',
       },
     }),
   );
@@ -131,7 +132,7 @@ function makeHeavyDesktopTurnEvents(baseTs: number): DaemonEvent[] {
   return events;
 }
 
-test('desktop turn header uses single-row action summaries and reveals full text metrics on hover @smoke', async ({
+test('desktop turn header uses single-row action summaries and scopes hover tooltip to +N overflow @smoke', async ({
   page,
 }, testInfo) => {
   const baseTs = Date.UTC(2026, 11, 14, 1, 0, 0);
@@ -155,8 +156,8 @@ test('desktop turn header uses single-row action summaries and reveals full text
   await expect(toggles).toHaveCount(2);
 
   const heavyToggle = toggles.nth(0);
-  const trigger = heavyToggle.locator('[data-turn-summary-trigger]');
   const execution = heavyToggle.locator('[data-turn-execution-mode="labeled"]');
+  const moreBadge = heavyToggle.locator('[data-turn-more-kinds]');
   const tokenMetric = heavyToggle.locator('[data-turn-token-metric]');
   const duration = heavyToggle.locator('[data-turn-duration]');
 
@@ -174,7 +175,7 @@ test('desktop turn header uses single-row action summaries and reveals full text
   await expect(heavyToggle).not.toContainText('331.0M');
   await expect(heavyToggle).not.toContainText('思考');
 
-  // Native title attributes must not duplicate or obscure the rich desktop tooltip.
+  // Native title attributes must not repeat the row summary on desktop.
   await expect(heavyToggle).not.toHaveAttribute('title', /.+/);
   await expect(
     heavyToggle.locator('[class*="processedLabel"]'),
@@ -182,28 +183,27 @@ test('desktop turn header uses single-row action summaries and reveals full text
   await expect(
     execution.locator('[data-turn-stat="ranCommands"]'),
   ).not.toHaveAttribute('title', /.+/);
+  await expect(moreBadge).not.toHaveAttribute('title', /.+/);
 
   const geometry = await heavyToggle.evaluate((row) => {
     const rowRect = row.getBoundingClientRect();
-    const triggerEl = row.querySelector<HTMLElement>(
-      '[data-turn-summary-trigger]',
-    )!;
     const execEl = row.querySelector<HTMLElement>(
       '[data-turn-execution-mode="labeled"]',
     )!;
+    const moreEl = row.querySelector<HTMLElement>('[data-turn-more-kinds]')!;
     const tokenEl = row.querySelector<HTMLElement>('[data-turn-token-metric]')!;
     const durationEl = row.querySelector<HTMLElement>('[data-turn-duration]')!;
-    const triggerRect = triggerEl.getBoundingClientRect();
     const execRect = execEl.getBoundingClientRect();
+    const moreRect = moreEl.getBoundingClientRect();
     const tokenRect = tokenEl.getBoundingClientRect();
     const durationRect = durationEl.getBoundingClientRect();
     return {
       rowHeight: Math.round(rowRect.height * 10) / 10,
       rowWidth: Math.round(rowRect.width * 10) / 10,
-      triggerWidth: Math.round(triggerRect.width * 10) / 10,
-      triggerLeft: Math.round(triggerRect.left * 10) / 10,
+      execWidth: Math.round(execRect.width * 10) / 10,
       execTop: execRect.top,
       execRight: execRect.right,
+      moreCenterX: moreRect.left + moreRect.width / 2,
       tokenTop: tokenRect.top,
       tokenLeft: tokenRect.left,
       durationTop: durationRect.top,
@@ -216,45 +216,45 @@ test('desktop turn header uses single-row action summaries and reveals full text
   expect(Math.abs(geometry.durationTop - geometry.execTop)).toBeLessThanOrEqual(
     4,
   );
-  expect(geometry.triggerWidth).toBeLessThan(geometry.rowWidth * 0.65);
+  expect(geometry.execWidth).toBeLessThan(geometry.rowWidth * 0.65);
   expect(geometry.tokenLeft).toBeGreaterThan(geometry.execRight + 8);
   expect(
     Math.abs(geometry.rowRight - geometry.durationRight),
   ).toBeLessThanOrEqual(2);
 
-  await trigger.hover();
+  // Hovering visible action stats or right-aligned metrics must NOT open any tooltip.
   const tooltip = page.locator('[data-turn-summary-tooltip]');
-  await expect(tooltip).toBeVisible();
-  await expect(tooltip).toContainText(
-    '编辑文件 4 次 · 执行命令 8 次 · 读取文件 6 次 · 搜索 4 次 · 智能体 2 个 · 其他工具 3 次',
-  );
-  await expect(tooltip).toContainText('6小时11分22秒');
-  await expect(tooltip).toContainText('↑337.4M (331.0M 缓存, 98%) ↓921.5k');
-  await expect(tooltip).toContainText('思考 1 次');
-
-  // Tooltip anchors near the left edge of the compact summary, not the row midpoint.
-  const tooltipBox = await tooltip.boundingBox();
-  expect(tooltipBox).not.toBeNull();
-  expect(Math.abs(tooltipBox!.x - geometry.triggerLeft)).toBeLessThanOrEqual(
-    24,
-  );
-
-  // Hovering the right-aligned metrics also reveals the full tooltip anchored on the right.
-  await page.mouse.move(0, 0);
+  await execution.locator('[data-turn-stat="editedFiles"]').hover();
+  await page.waitForTimeout(300);
   await expect(tooltip).toHaveCount(0);
-  await heavyToggle.locator('[data-turn-metrics-trigger]').hover();
+  await tokenMetric.hover();
+  await page.waitForTimeout(300);
+  await expect(tooltip).toHaveCount(0);
+
+  // Hovering +3 opens a single-line tooltip containing ONLY the hidden categories.
+  const tooltipText = tooltip.locator(':scope > span').first();
+  await moreBadge.hover();
   await expect(tooltip).toBeVisible();
-  await expect(tooltip).toContainText('↑337.4M (331.0M 缓存, 98%) ↓921.5k');
-  const rightTooltipBox = await tooltip.boundingBox();
-  expect(rightTooltipBox).not.toBeNull();
+  await expect(tooltipText).toHaveText('搜索 4 · 智能体 2 · 其他工具 3');
+  const tooltipGeometry = await tooltip.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const textEl = el.querySelector<HTMLElement>(':scope > span')!;
+    const range = document.createRange();
+    range.selectNodeContents(textEl);
+    return {
+      centerX: rect.left + rect.width / 2,
+      height: Math.round(rect.height * 10) / 10,
+      lineCount: range.getClientRects().length,
+    };
+  });
+  expect(tooltipGeometry.lineCount).toBe(1);
+  expect(tooltipGeometry.height).toBeLessThanOrEqual(36);
   expect(
-    Math.abs(
-      rightTooltipBox!.x + rightTooltipBox!.width - geometry.durationRight,
-    ),
-  ).toBeLessThanOrEqual(24);
+    Math.abs(tooltipGeometry.centerX - geometry.moreCenterX),
+  ).toBeLessThanOrEqual(32);
 
   // Clicking still expands and collapses steps cleanly.
-  await trigger.click();
+  await execution.locator('[data-turn-stat="editedFiles"]').click();
   await expect(
     page.getByRole('button', { name: '折叠步骤', exact: true }),
   ).toHaveCount(1);
@@ -262,7 +262,7 @@ test('desktop turn header uses single-row action summaries and reveals full text
   await expect(toggles).toHaveCount(2);
 
   // Pointer click leaves focus on the toggle without sticking the tooltip open;
-  // genuine forward Tab traversal activates :focus-visible and opens it.
+  // genuine forward Tab traversal activates :focus-visible and opens the +3 tooltip.
   await page.mouse.move(0, 0);
   await expect(tooltip).toHaveCount(0);
   await expect(heavyToggle).toHaveAttribute(
@@ -288,31 +288,27 @@ test('desktop turn header uses single-row action summaries and reveals full text
   await page.keyboard.press('Tab');
   await expect(heavyToggle).toBeFocused();
   await expect(tooltip).toBeVisible();
-  await expect(tooltip).toContainText('6小时11分22秒');
-  await expect(tooltip).toContainText('↑337.4M (331.0M 缓存, 98%) ↓921.5k');
+  await expect(tooltipText).toHaveText('搜索 4 · 智能体 2 · 其他工具 3');
   await page.keyboard.press('Escape');
   await expect(tooltip).toHaveCount(0);
 
-  // Second turn: single-file edit keeps icon + filename + right-aligned duration on one line.
+  // Second turn: single-file edit keeps icon + filename + right-aligned duration on one line,
+  // opens no rich tooltip, and sets native title only when the filename actually truncates.
   const editToggle = toggles.nth(1);
-  const editTrigger = editToggle.locator('[data-turn-summary-trigger]');
   const editStat = editToggle.locator('[data-turn-stat="editedFiles"]');
-  await expect(editStat).toHaveText(
-    '编辑文件 very-long-architecture-report-summary-2026.md',
-  );
+  const editName = editStat.locator('[class*="editName"]');
+  const longEditLabel =
+    '编辑文件 very-long-architecture-report-summary-specification-document-2026.md';
+  await expect(editStat).toHaveText(longEditLabel);
   await expect(editStat.locator('svg')).toHaveCount(1);
-  await expect(editStat).toHaveAttribute(
-    'aria-label',
-    '编辑文件 very-long-architecture-report-summary-2026.md',
-  );
+  await expect(editStat).toHaveAttribute('aria-label', longEditLabel);
   await expect(editToggle.locator('[data-turn-duration]')).toHaveText('3秒');
-  await editTrigger.hover();
-  await expect(tooltip).toBeVisible();
-  await expect(tooltip).toContainText(
-    '编辑文件 very-long-architecture-report-summary-2026.md',
-  );
-  await expect(tooltip).toContainText('3秒');
+  await editName.hover();
+  await page.waitForTimeout(300);
+  await expect(tooltip).toHaveCount(0);
+  await expect(editName).not.toHaveAttribute('title', /.+/);
   await page.mouse.move(0, 0);
+
   const list = page.locator('[data-web-shell-message-list]');
   await list.evaluate((el) => (el.style.width = '520px'));
   const compact = heavyToggle.locator('[data-turn-execution-mode="compact"]');
@@ -324,8 +320,23 @@ test('desktop turn header uses single-row action summaries and reveals full text
   await expect
     .poll(async () => (await heavyToggle.boundingBox())?.height)
     .toBeLessThanOrEqual(44);
+  await compact.locator('[data-turn-more-kinds]').hover();
+  await expect(tooltip).toBeVisible();
+  await expect(tooltipText).toHaveText(
+    '读取 6 · 搜索 4 · 智能体 2 · 其他工具 3',
+  );
+  await page.mouse.move(0, 0);
+
+  // At 520px compact desktop width the long filename truncates, so hovering reveals native title.
+  await expect(editStat).toHaveAttribute('data-turn-execution-mode', 'compact');
+  await editName.hover();
+  await expect(editName).toHaveAttribute('title', longEditLabel);
+  await page.mouse.move(0, 0);
+
   await list.evaluate((el) => el.style.removeProperty('width'));
   await expect(execution).toBeVisible();
+  await editName.hover();
+  await expect(editName).not.toHaveAttribute('title', /.+/);
 });
 
 test('expanding completed steps at the bottom keeps the summary in place', async ({

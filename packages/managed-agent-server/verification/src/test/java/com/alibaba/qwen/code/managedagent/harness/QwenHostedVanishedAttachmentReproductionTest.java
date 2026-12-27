@@ -73,7 +73,7 @@ class QwenHostedVanishedAttachmentReproductionTest {
                 throw refusal(404, "hosted_session_not_found");
             });
             operation = () -> connector.submit("tenant-a", SESSION, prompt, content,
-                    SubmitHarnessTurn.computePayloadDigest(content));
+                    SubmitHarnessTurn.computePayloadDigest(content), "turn-1", () -> true);
         } else {
             when(client.continueManagedRuntime(stale, prompt, "checkpoint", "activation"))
                     .thenThrow(refusal(404, "hosted_session_not_found"));

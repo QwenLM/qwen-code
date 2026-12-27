@@ -5,7 +5,7 @@
  */
 
 import { expect, describe, it, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   CONTAINER_SANDBOX_NO_PROXY,
@@ -15,6 +15,7 @@ import {
 } from '../test-helper.js';
 import {
   fakeToolCall,
+  isIncrementalMemoryRequest,
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
@@ -23,30 +24,45 @@ import {
 // because it cannot prompt. That used to catch the managed memory extractor's
 // writes too, so a headless run could never save memory while still paying
 // for the attempt (#15597).
-describe('Headless managed memory write', () => {
+const routes = ['incremental', 'legacy'];
+describe.each(routes)('Headless managed memory write (%s)', (route) => {
+  const fact = 'this project uses pnpm for every script.';
   let rig: TestRig;
   let fakeServer: FakeOpenAIServer;
-  // How many requests the extractor sent, and whether one offered the
-  // writer. The count does not depend on the tools: a request an allowlist
-  // emptied of them still counts.
-  let extractorRequests: number;
-  let extractorOfferedWriter: boolean;
+  let incrementalRequests: Record<string, unknown>[];
+  let legacyRequests: number;
+  let legacyOfferedWriter: boolean;
 
-  // The CLI may reach the project through its real path.
-  const memoryFile = (): string =>
-    join(realpathSync(rig.testDir!), '.qwen', 'memory', 'project', 'pnpm.md');
+  const projectDir = (): string =>
+    join(realpathSync(rig.testDir!), '.qwen', 'memory', 'project');
+  const memoryFiles = (): string[] =>
+    existsSync(projectDir())
+      ? readdirSync(projectDir()).filter((name) => name.endsWith('.md'))
+      : [];
+
+  function expectSavedMemory() {
+    const files = memoryFiles();
+    expect(files).toHaveLength(1);
+    const content = readFileSync(join(projectDir(), files[0]), 'utf8');
+    if (route === 'incremental') {
+      expect(content).toContain(`\n\n${fact}`);
+    } else {
+      expect(files[0]).toBe('pnpm.md');
+      expect(content).toContain('Use pnpm.');
+    }
+  }
 
   // The extractor is told apart by a fixed line of its instructions, not
   // by its tools.
-  const isExtractorRequest = (body: Record<string, unknown>): boolean =>
+  const isLegacyRequest = (body: Record<string, unknown>): boolean =>
     JSON.stringify(body['messages'] ?? []).includes(
       'managed memory extraction subagent',
     );
-  const offersWriter = (body: Record<string, unknown>): boolean =>
+  const offersTool = (body: Record<string, unknown>, name: string): boolean =>
     (
       (body['tools'] as Array<{ function?: { name?: string } }> | undefined) ??
       []
-    ).some((tool) => tool.function?.name === 'write_file');
+    ).some((tool) => tool.function?.name === name);
 
   const hasToolResult = (body: Record<string, unknown>): boolean =>
     ((body['messages'] ?? []) as Array<{ role?: string }>).some(
@@ -68,27 +84,49 @@ describe('Headless managed memory write', () => {
     await rig.setup('headless-managed-memory-write', {
       settings: { memory: { enableManagedAutoMemory: true } },
     });
-    extractorRequests = 0;
-    extractorOfferedWriter = false;
+    incrementalRequests = [];
+    legacyRequests = 0;
+    legacyOfferedWriter = false;
     fakeServer = await startFakeOpenAIServer(({ body }) => {
+      if (isIncrementalMemoryRequest(body)) {
+        incrementalRequests.push(body);
+        return {
+          toolCalls: [
+            fakeToolCall('respond_in_schema', {
+              changes: [
+                {
+                  target: 0,
+                  scope: 'project',
+                  type: 'project',
+                  category: 'practice_standard',
+                  name: 'Project tooling',
+                  keywords: ['pnpm', 'scripts'],
+                  fact,
+                  evidence: 'this project uses',
+                },
+              ],
+            }),
+          ],
+        };
+      }
       if (body['stream'] !== true) {
         return { content: '{"selected_memories":[]}' };
       }
-      if (!isExtractorRequest(body)) {
+      if (!isLegacyRequest(body)) {
         return { contentChunks: ['OK'] };
       }
-      extractorRequests += 1;
-      if (!offersWriter(body)) {
+      legacyRequests += 1;
+      if (!offersTool(body, 'write_file')) {
         return { contentChunks: ['Nothing to save.'] };
       }
-      extractorOfferedWriter = true;
+      legacyOfferedWriter = true;
       if (hasToolResult(body)) {
         return { contentChunks: ['Saved.'] };
       }
       return {
         toolCalls: [
           fakeToolCall('write_file', {
-            file_path: memoryFile(),
+            file_path: join(projectDir(), 'pnpm.md'),
             content:
               '---\ntype: project\ntitle: pnpm\n---\n\n# pnpm\n\n- Use pnpm.\n',
           }),
@@ -103,10 +141,15 @@ describe('Headless managed memory write', () => {
     await rig.cleanup();
   });
 
-  const runHeadless = (approvalMode: string): Promise<string> =>
-    rig.runCommand([
+  async function runHeadless(approvalMode: string) {
+    // 指代上文的请求需要完整上下文，借此覆盖原有提取路径。
+    const prompt =
+      route === 'incremental'
+        ? `Remember that ${fact}`
+        : 'This project uses pnpm for every script. Remember the above.';
+    await rig.runCommand([
       '-p',
-      'Remember that this project uses pnpm for every script.',
+      prompt,
       '--output-format',
       'json',
       '--approval-mode',
@@ -120,14 +163,25 @@ describe('Headless managed memory write', () => {
       '--openai-api-key',
       'fake-key',
     ]);
+    if (route === 'incremental') {
+      expect(incrementalRequests).toHaveLength(1);
+      expect(offersTool(incrementalRequests[0], 'respond_in_schema')).toBe(
+        true,
+      );
+      expect(offersTool(incrementalRequests[0], 'write_file')).toBe(false);
+      expect(legacyRequests).toBe(0);
+    } else {
+      expect(incrementalRequests).toHaveLength(0);
+      expect(legacyRequests).toBeGreaterThan(0);
+    }
+  }
 
   it.each(['default', 'plan', 'auto'] as const)(
     'saves project memory in the %s approval mode',
     async (approvalMode) => {
       await runHeadless(approvalMode);
 
-      expect(existsSync(memoryFile())).toBe(true);
-      expect(readFileSync(memoryFile(), 'utf8')).toContain('Use pnpm.');
+      expectSavedMemory();
     },
   );
 
@@ -136,7 +190,7 @@ describe('Headless managed memory write', () => {
   it('saves project memory in the auto-edit approval mode', async () => {
     await runHeadless('auto-edit');
 
-    expect(existsSync(memoryFile())).toBe(true);
+    expectSavedMemory();
   });
 
   it.each(['write_file', 'WriteFile'])(
@@ -152,7 +206,7 @@ describe('Headless managed memory write', () => {
 
       await runHeadless('default');
 
-      expect(existsSync(memoryFile())).toBe(false);
+      expect(memoryFiles()).toEqual([]);
     },
   );
 
@@ -169,11 +223,8 @@ describe('Headless managed memory write', () => {
 
     await runHeadless('default');
 
-    // The worker ran, was offered the writer and called it; the call is
-    // what was refused.
-    expect(extractorRequests).toBeGreaterThan(0);
-    expect(extractorOfferedWriter).toBe(true);
-    expect(existsSync(memoryFile())).toBe(false);
+    if (route === 'legacy') expect(legacyOfferedWriter).toBe(true);
+    expect(memoryFiles()).toEqual([]);
   });
 
   const coreToolsWithoutWriter = {
@@ -193,9 +244,8 @@ describe('Headless managed memory write', () => {
 
       await runHeadless(approvalMode);
 
-      expect(extractorRequests).toBeGreaterThan(0);
-      expect(extractorOfferedWriter).toBe(true);
-      expect(existsSync(memoryFile())).toBe(true);
+      if (route === 'legacy') expect(legacyOfferedWriter).toBe(true);
+      expectSavedMemory();
     },
   );
 });

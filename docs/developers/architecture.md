@@ -37,7 +37,7 @@ flowchart TB
     subgraph hosts["Process and transport hosts"]
         CLI["CLI host<br/>packages/cli"]
         SDK["Daemon client<br/>packages/sdk-typescript"]
-        SERVE["qwen serve<br/>packages/cli/src/serve"]
+        SERVE["qwen serve<br/>packages/serve/src"]
         BRIDGE["ACP bridge<br/>packages/acp-bridge"]
         ACP["qwen --acp child"]
     end
@@ -79,7 +79,9 @@ an HTTP daemon. See the
 
 | Path                                                                             | Responsibility                                                                                                                                                                                   |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `packages/cli`                                                                   | The `qwen` executable, argument parsing, configuration assembly, Ink TUI, headless output, ACP entry point, `qwen serve`, and command-specific adapters.                                         |
+| `packages/cli`                                                                   | The `qwen` executable, argument parsing, configuration assembly, Ink TUI, headless output, ACP entry point, the `qwen serve` command, and command-specific adapters.                             |
+| `packages/serve`                                                                 | The daemon behind `qwen serve`: its HTTP, SSE and ACP endpoints, workspace and session runtimes, and channel workers.                                                                            |
+| `packages/settings`                                                              | The settings layer: schema, loading, migration, and folder trust.                                                                                                                                |
 | `packages/core`                                                                  | UI-independent agent orchestration, model-provider integration, prompt and context construction, tool registration and execution, permissions, sessions, memory, telemetry, and shared services. |
 | `packages/acp-bridge`                                                            | ACP channel lifecycle, session multiplexing, event delivery, permission mediation, process spawning, and the filesystem seam shared by daemon and adapter hosts.                                 |
 | `packages/sdk-typescript`                                                        | Programmatic process execution through `query()` plus HTTP/SSE clients and transcript projection for `qwen serve`.                                                                               |

@@ -132,7 +132,11 @@ describe('Managed workspace navigation', () => {
       5,
     );
     expect(provider.listSessions).not.toHaveBeenCalled();
-    expect(group('b').querySelector('[data-workspace-actions]')).not.toBeNull();
+    expect(
+      group('b').querySelector(
+        '[data-workspace-actions][class*="workspaceHeaderActions"]',
+      ),
+    ).not.toBeNull();
     await act(async () =>
       group('b')
         .querySelector<HTMLButtonElement>('button[title="New session"]')!
@@ -386,6 +390,34 @@ describe('Managed workspace navigation', () => {
     expect(
       group('a').querySelector('button[aria-label^="Artifact library: "]'),
     ).toBeNull();
+  });
+
+  it('passes the workspace defaultCwdRelative to the PR handler', async () => {
+    const openGitHubPrs = vi.fn();
+    list.mockResolvedValue({
+      data: [{ ...workspace, defaultCwdRelative: 'packages/subapp' }],
+      supported: true,
+    });
+    await render({
+      provider: {
+        ...provider,
+        githubPrs: {} as NonNullable<ManagedAgentProvider['githubPrs']>,
+      },
+      onOpenGitHubPrs: openGitHubPrs,
+    });
+    await act(async () =>
+      group('a')
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Pull requests: Project"]',
+        )!
+        .click(),
+    );
+    expect(openGitHubPrs).toHaveBeenCalledWith(
+      'a',
+      'Project',
+      'packages/subapp',
+    );
+    expect(selectWorkspace).not.toHaveBeenCalled();
   });
 
   it.each([

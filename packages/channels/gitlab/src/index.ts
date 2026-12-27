@@ -11,6 +11,7 @@ export type {
   GitlabReplyContext,
   GitlabSendFailure,
   GitlabSettings,
+  ListPendingTodosOptions,
   ManagedGitlabAdapterDeps,
   ManagedGitlabAdapterOptions,
   ManagedGitlabClient,

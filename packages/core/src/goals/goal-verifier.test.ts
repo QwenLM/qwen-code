@@ -471,6 +471,48 @@ describe('createGoalVerifier', () => {
     },
   );
 
+  it('keeps ordinary completion checks free of steering instructions', async () => {
+    const { config, sent } = configFor(ACCEPT);
+    await createGoalVerifier(config)(input());
+    const { request, text } = sent();
+    expect(request.systemInstruction).not.toContain('additional requirements');
+    expect(request.systemInstruction).not.toContain('recheckAfterSteer');
+    expect(JSON.parse(text)).not.toHaveProperty('recheckAfterSteer');
+  });
+
+  const followUp = {
+    uuid: 'follow-up',
+    provenance: 'real_user',
+    turnId: 'turn-3',
+    proofKind: 'user_input',
+    content: 'Also report the failing case.',
+  } as const;
+
+  it('checks a follow-up on a fresh completion without applying recheck rules', async () => {
+    const { config, sent } = configFor(ACCEPT);
+    await createGoalVerifier(config)({ ...input(), evidence: [followUp] });
+    const { request } = sent();
+    expect(request.systemInstruction).toContain('additional requirements');
+    expect(request.systemInstruction).not.toContain('recheckAfterSteer');
+  });
+
+  it('requires fresh evidence of the user follow-up when rechecking a completion', async () => {
+    const value = { ...input(), recheckAfterSteer: true };
+    const { config, sent } = configFor(
+      '{"decision":"accept","reason":"both verified"}',
+    );
+    await createGoalVerifier(config)(value);
+    const { request, text } = sent();
+    expect(JSON.parse(text)).toMatchObject({
+      recheckAfterSteer: true,
+      currentTurnId: 'turn-3',
+    });
+    expect(request.systemInstruction).toContain('additional requirements');
+    expect(request.systemInstruction).toContain(
+      'Require user_input from currentTurnId',
+    );
+  });
+
   it('includes blocked policy only for blocked proposals', async () => {
     const { config, sent } = configFor(
       '{"decision":"accept","reason":"requires authority"}',
@@ -483,10 +525,14 @@ describe('createGoalVerifier', () => {
         blockerKind: 'authority',
       },
       blockedPolicy: 'Authority blockers may stop immediately.',
+      evidence: [followUp],
     };
 
     await createGoalVerifier(config)(value);
 
+    expect(sent().request.systemInstruction).not.toContain(
+      'additional requirements',
+    );
     expect(JSON.parse(sent().text)).toMatchObject({
       blockedPolicy: 'Authority blockers may stop immediately.',
     });

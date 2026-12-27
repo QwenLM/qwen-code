@@ -291,6 +291,9 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   image_gen: 'image_gen',
   ImageGen: 'image_gen',
   ImageGenTool: 'image_gen',
+  video_gen: 'video_gen',
+  VideoGen: 'video_gen',
+  VideoGenTool: 'video_gen',
 
   // Omni media tools
   omni_downsample_image: 'omni_downsample_image',

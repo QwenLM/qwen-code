@@ -31,6 +31,25 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_EN: Record<
   'contextCompressionModes.compressWithInstructions':
     'Compress with instructions',
 };
+export const CONTEXT_COMPRESSION_MODES_MESSAGES_JA: Record<
+  string,
+  ContextCompressionModesMessage
+> = {
+  'local.compressArgumentHint': '[フォーカス指示]',
+  'contextCompressionModes.viewSnapshot': 'スナップショットを表示',
+  'contextCompressionModes.addInstructions': '+ フォーカス指示を追加（任意）',
+  'contextCompressionModes.hideInstructions': 'フォーカス指示を非表示',
+  'contextCompressionModes.instructionsLabel': 'フォーカス指示',
+  'contextCompressionModes.instructionsPlaceholder':
+    '任意: サマリーに残す内容、省く内容、強調する内容を指定できます',
+  'contextCompressionModes.instructionsHint':
+    'Enter で圧縮 · Shift+Enter で改行',
+  'contextCompressionModes.instructionsCounter': (v) =>
+    `${v?.count ?? 0} / ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS}`,
+  'contextCompressionModes.instructionsLimit': (v) =>
+    `到達しました ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS}文字制限。`,
+  'contextCompressionModes.compressWithInstructions': '指示を指定して圧縮',
+};
 
 export const CONTEXT_COMPRESSION_MODES_MESSAGES_ZH: Record<
   string,

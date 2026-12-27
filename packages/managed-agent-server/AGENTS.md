@@ -246,9 +246,9 @@ adding modules.
 - Cross-language protocol edits must update shared fixtures and conformance
   tests together using independently computed expected digests:
   - Workspace directory or `ContextBinding` encoding changes:
-    `packages/cli/src/serve/managed-workspace-binding.ts`,
-    `packages/cli/src/serve/contracts/managed-workspace-binding-v1.fixtures.json`,
-    `packages/cli/src/serve/contracts/managed-context-v1.fixtures.json`, and
+    `packages/serve/src/managed-workspace-binding.ts`,
+    `packages/serve/src/contracts/managed-workspace-binding-v1.fixtures.json`,
+    `packages/serve/src/contracts/managed-context-v1.fixtures.json`, and
     `ManagedContextEnvelopeConformanceTest` (keep unpaired-surrogate `\uXXXX`
     escapes intact; do not rewrite those fixture files with `jq` or Go
     `encoding/json`).

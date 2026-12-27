@@ -537,4 +537,50 @@ describe('mergeSessionPrsFromSidecar', () => {
     );
     expect(withLiveOnly[0]?.source).toBe('worktree');
   });
+
+  it('carries reviewer attribution and verification atomically when the other snapshot has newer commentsObservedAt', () => {
+    const live = [
+      pr({
+        activity: {
+          observedAt: '2026-12-21T02:00:00.000Z',
+          commentsObservedAt: '2026-12-21T01:00:00.000Z',
+          reviewDecision: 'changes_requested',
+          approvedBy: ['stale-approver'],
+          changesRequestedBy: ['stale-blocker'],
+          unresolvedReviewThreads: 1,
+          unresolvedReviewThreadAuthors: [{ author: 'stale-author', count: 1 }],
+        },
+      }),
+    ];
+    const sidecar = [
+      pr({
+        activity: {
+          observedAt: '2026-12-21T01:30:00.000Z',
+          commentsObservedAt: '2026-12-21T01:55:00.000Z',
+          reviewDecision: 'changes_requested',
+          approvedBy: [],
+          changesRequestedBy: ['qwen-code-review-bot'],
+          unresolvedReviewThreads: 13,
+          unresolvedReviewThreadAuthors: [
+            { author: 'qwen-code-review-bot', count: 13 },
+          ],
+          verification: {
+            status: 'passed',
+            updatedAt: '2026-12-21T01:54:00.000Z',
+          },
+        },
+      }),
+    ];
+
+    const merged = mergeSessionPrsFromSidecar(live, sidecar)[0]?.activity;
+    expect(merged?.observedAt).toBe('2026-12-21T02:00:00.000Z');
+    expect(merged?.commentsObservedAt).toBe('2026-12-21T01:55:00.000Z');
+    expect(merged?.approvedBy).toEqual([]);
+    expect(merged?.changesRequestedBy).toEqual(['qwen-code-review-bot']);
+    expect(merged?.unresolvedReviewThreads).toBe(13);
+    expect(merged?.unresolvedReviewThreadAuthors).toEqual([
+      { author: 'qwen-code-review-bot', count: 13 },
+    ]);
+    expect(merged?.verification?.status).toBe('passed');
+  });
 });

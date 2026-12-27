@@ -1461,10 +1461,11 @@ public final class ManagedAgentPreflight {
         boolean files = harness.isWorkspaceFilesEnabled();
         boolean shell = harness.isWorkspaceShellEnabled();
         boolean externalShell = harness.isExternalWorkspaceShellEnabled();
-        if (externalShell && !ExternalRuntimeKinds.isWorkspace(broker.getProvisioner())) {
+        if (externalShell && !broker.isExternalWorkspaceEnabled()) {
             return new Check("tool-path", Status.FAIL,
                     "External Workspace Shell requires the external-workspace Runtime provisioner",
                     "set qwen.managed-agent.runtime-broker.provisioner=external-workspace,"
+                            + " enable external-workspace-companion-enabled,"
                             + " or disable external-workspace-shell-enabled");
         }
         if (ExternalRuntimeKinds.isExternal(broker.getProvisioner()) && (files || shell || externalShell)) {

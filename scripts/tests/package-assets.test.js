@@ -720,6 +720,7 @@ describe('package asset scripts', () => {
     );
     expect(distPackageJson.files).toContain('execution-worker.js');
     expect(distPackageJson.files).toContain('mem0');
+    expect(distPackageJson.files).toContain('worker-gateway');
     expect(distPackageJson.files).toContain('generated-ui');
   });
 
@@ -727,6 +728,7 @@ describe('package asset scripts', () => {
     'execution-worker.js',
     'mem0/main.js',
     'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
     'generated-ui/main.js',
     'generated-ui/app.html',
     'generated-ui/skills/generated-ui/SKILL.md',
@@ -762,7 +764,11 @@ describe('package asset scripts', () => {
     ).toBe(true);
   });
 
-  it.each(['mem0/main.js', 'mem0/write-confirmation.js'])(
+  it.each([
+    'mem0/main.js',
+    'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
+  ])(
     'recognizes a Windows missing-artifact error for %s',
     (missingArtifact) => {
       const message =
@@ -803,6 +809,20 @@ describe('package asset scripts', () => {
       ).toBe(true);
     },
   );
+
+  it("copies the sandbox profiles beside serve's compiled modules", () => {
+    const rootDir = createFixtureRoot();
+    const serveDir = path.join(rootDir, 'packages', 'serve');
+    const profile = 'sandbox-macos-permissive-open.sb';
+    writeFile(rootDir, `packages/serve/src/${profile}`, profile);
+    writeFile(rootDir, 'packages/serve/src/support/i18n/locales/en.js', 'en');
+    stubConsole();
+    copyFiles({ root: serveDir });
+    expect(readFileSync(path.join(serveDir, 'dist', profile), 'utf8')).toBe(
+      profile,
+    );
+    expect(existsSync(path.join(serveDir, 'dist', 'src'))).toBe(false);
+  });
 
   it('copies bundled skill references to both CLI and core distributions', () => {
     const rootDir = createFixtureRoot();
@@ -2528,12 +2548,12 @@ syncBuiltinESMExports();
     ).toThrow(/Prepared package unpacked size \d+ bytes exceeds 50000 bytes/);
   });
 
-  it('enforces a 161 MiB default unpacked size budget', () => {
+  it('enforces a 168 MiB default unpacked size budget', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(rootDir, 'dist/chunks/large.bin', '');
     const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
-    truncateSync(largeFile, 160 * 1024 * 1024);
+    truncateSync(largeFile, 167 * 1024 * 1024);
     stubConsole();
 
     expect(() =>
@@ -2543,7 +2563,7 @@ syncBuiltinESMExports();
       }),
     ).not.toThrow();
 
-    truncateSync(largeFile, 161 * 1024 * 1024);
+    truncateSync(largeFile, 168 * 1024 * 1024);
 
     expect(() =>
       preparePackage({
@@ -2551,7 +2571,36 @@ syncBuiltinESMExports();
         requireNativeAudioCapture: false,
       }),
     ).toThrow(
-      /Prepared package unpacked size \d+ bytes exceeds 168820736 bytes/,
+      /Prepared package unpacked size \d+ bytes exceeds 176160768 bytes/,
+    );
+  });
+
+  it('enforces a 180 MiB default unpacked size budget for host-runtime builds', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    writeFile(rootDir, 'dist/chunks/large.bin', '');
+    const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
+    truncateSync(largeFile, 179 * 1024 * 1024);
+    stubConsole();
+
+    expect(() =>
+      preparePackage({
+        rootDir,
+        npmDistribution: false,
+        requireNativeAudioCapture: false,
+      }),
+    ).not.toThrow();
+
+    truncateSync(largeFile, 180 * 1024 * 1024);
+
+    expect(() =>
+      preparePackage({
+        rootDir,
+        npmDistribution: false,
+        requireNativeAudioCapture: false,
+      }),
+    ).toThrow(
+      /Prepared package unpacked size \d+ bytes exceeds 188743680 bytes/,
     );
   });
 
@@ -2925,6 +2974,7 @@ syncBuiltinESMExports();
     createNativeVendorArtifacts(rootDir);
     writeFile(rootDir, 'dist/mem0/main.js', '');
     writeFile(rootDir, 'dist/mem0/write-confirmation.js', '');
+    writeFile(rootDir, 'dist/worker-gateway/cli.js', '');
     for (const file of [
       'main.js',
       'app.html',

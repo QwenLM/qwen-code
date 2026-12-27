@@ -57,6 +57,10 @@ approve.**
   [AGENTS.md](packages/web-shell/AGENTS.md). It supplements these
   repository-wide rules with Web Shell UX, accessibility, visual craft, and
   UI implementation conventions.
+- Do not edit `packages/harness/**` directly: it is synced from the upstream
+  Harness repository, and CI blocks PRs that change it without updating
+  `harness-source.json`. For an urgent fix, a maintainer adds the
+  `harness-edit-approved` label and re-runs `Lint & Static`.
 
 ## Common Commands
 

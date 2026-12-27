@@ -91,11 +91,22 @@ export interface SettingsRuntimeContext {
   onInfrastructureError?: LoadedSettingsHost['onInfrastructureError'];
   /** .env is applied only when an environment object is provided. */
   environment?: NodeJS.ProcessEnv;
+  /** Shared hosts resolve private project variables without mutating process.env. */
+  sessionEnvironment?: {
+    base(): NodeJS.ProcessEnv;
+    project(cwd: string, host: NodeJS.ProcessEnv): Readonly<Record<string, string>>;
+  };
 }
 
 export interface ResolveSettingsOptions {
   /** Per-read execution mode; omitted reads retain the host default. */
   headless?: boolean;
+  /** Set false for reads that must not apply .env to the host process. */
+  loadEnvironment?: boolean;
+  /** Set false for read-only callers that must not run migration/side-effect hooks. */
+  runOnResolved?: boolean;
+  /** Explicit env snapshot used for variable expansion during this resolve call. */
+  environment?: NodeJS.ProcessEnv;
   /** Project root, not its configuration directory. */
   projectPath: string;
   /** Defaults to all sources; [] excludes all file layers. */

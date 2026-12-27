@@ -970,7 +970,7 @@ export function getArtifactPanelTabStops(
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_ELEMENT, {
     acceptNode(node) {
       const element = node as HTMLElement;
-      if (element.hidden) return NodeFilter.FILTER_SKIP;
+      if (element.hidden || element.inert) return NodeFilter.FILTER_REJECT;
       if (element instanceof HTMLInputElement && element.type === 'hidden') {
         return NodeFilter.FILTER_SKIP;
       }

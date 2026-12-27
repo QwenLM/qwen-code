@@ -289,6 +289,200 @@ describe('RestSseTransport multi-bucket mux lifecycle', () => {
     transport.dispose();
   });
 
+  it('keeps the timeout bucket when a mux_stream_not_found 404 retries on the same multiplexer', async () => {
+    const h = createMultiBucketHarness();
+    let posts = 0;
+    const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (
+        String(input).match(/\/events\/multiplex\/[^/]+\/subscriptions$/) &&
+        init?.method === 'POST'
+      ) {
+        posts += 1;
+        if (posts === 1) {
+          return Promise.resolve(
+            Response.json({ code: 'mux_stream_not_found' }, { status: 404 }),
+          );
+        }
+      }
+      return h.fetchFn(input, init);
+    }) as typeof fetch;
+
+    let idleCloses = 0;
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+      {
+        idleCloseMs: 60_000,
+        onIdleClose: () => {
+          idleCloses += 1;
+        },
+      },
+    );
+    transport.setMultiplexEnabled(true);
+    const buckets = (
+      transport as unknown as { multiplexers: Map<number, unknown> }
+    ).multiplexers;
+
+    const ctrl = new AbortController();
+    const { first, done } = await openUntilFirstEvent(
+      transport,
+      'stale-404-retry',
+      19_000,
+      ctrl.signal,
+    );
+    expect(first.id).toBe(7);
+    expect(h.streams.length).toBe(2);
+    expect(posts).toBe(2);
+    // The 404 retry reuses the same multiplexer; its bucket must stay registered.
+    expect(buckets.size).toBe(1);
+    expect(idleCloses).toBe(0);
+    ctrl.abort();
+    await done;
+    transport.dispose();
+  });
+
+  it('fires onIdleClose when the server ends the stream while a subscription POST is in flight', async () => {
+    const h = createMultiBucketHarness();
+    let releasePost!: (res: Response) => void;
+    const postHeld = new Promise<Response>((resolve) => {
+      releasePost = resolve;
+    });
+    let postStarted!: () => void;
+    const postStartedPromise = new Promise<void>((resolve) => {
+      postStarted = resolve;
+    });
+    const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (
+        String(input).match(/\/events\/multiplex\/[^/]+\/subscriptions$/) &&
+        init?.method === 'POST'
+      ) {
+        postStarted();
+        return postHeld;
+      }
+      return h.fetchFn(input, init);
+    }) as typeof fetch;
+
+    let idleCloses = 0;
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+      {
+        idleCloseMs: 60_000,
+        onIdleClose: () => {
+          idleCloses += 1;
+        },
+      },
+    );
+    transport.setMultiplexEnabled(true);
+    const buckets = (
+      transport as unknown as { multiplexers: Map<number, unknown> }
+    ).multiplexers;
+
+    const ctrl = new AbortController();
+    const nextP = transport
+      .subscribeEvents('eof-in-flight', {
+        sseReadIdleTimeoutMs: 18_000,
+        signal: ctrl.signal,
+      })
+      .next();
+    await postStartedPromise;
+
+    // Server ends the SSE stream while the subscription POST is still in flight.
+    h.streams[0]!.controller.close();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(buckets.size).toBe(1);
+    expect(idleCloses).toBe(0);
+
+    // When the in-flight POST settles, subscribe()'s finally must latch the
+    // deferred idle-close notification and evict the dead bucket exactly once.
+    releasePost(Response.json({ ok: true }));
+    await nextP;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(buckets.size).toBe(0);
+    expect(idleCloses).toBe(1);
+
+    transport.dispose();
+  });
+
+  it('keeps the timeout bucket when stream EOF aborts an in-flight POST and the retry succeeds', async () => {
+    const h = createMultiBucketHarness();
+    let posts = 0;
+    let postStarted!: () => void;
+    const postStartedPromise = new Promise<void>((resolve) => {
+      postStarted = resolve;
+    });
+    const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (
+        String(input).match(/\/events\/multiplex\/[^/]+\/subscriptions$/) &&
+        init?.method === 'POST'
+      ) {
+        posts += 1;
+        if (posts === 1) {
+          postStarted();
+          return new Promise<Response>((_resolve, reject) => {
+            const abort = () =>
+              reject(new DOMException('Aborted', 'AbortError'));
+            if (init.signal?.aborted) abort();
+            else init.signal?.addEventListener('abort', abort, { once: true });
+          });
+        }
+      }
+      return h.fetchFn(input, init);
+    }) as typeof fetch;
+
+    let idleCloses = 0;
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+      {
+        idleCloseMs: 60_000,
+        onIdleClose: () => {
+          idleCloses += 1;
+        },
+      },
+    );
+    transport.setMultiplexEnabled(true);
+    const buckets = (
+      transport as unknown as { multiplexers: Map<number, unknown> }
+    ).multiplexers;
+
+    const ctrl = new AbortController();
+    let resolveFirst!: (ev: DaemonEvent) => void;
+    const firstPromise = new Promise<DaemonEvent>((r) => {
+      resolveFirst = r;
+    });
+    const done = (async () => {
+      try {
+        for await (const ev of transport.subscribeEvents(
+          'eof-in-flight-abort',
+          { sseReadIdleTimeoutMs: 19_000, signal: ctrl.signal },
+        )) {
+          resolveFirst(ev);
+        }
+      } catch {
+        // ignore teardown errors
+      }
+    })();
+    await postStartedPromise;
+    expect(posts).toBe(1);
+    expect(h.streams.length).toBe(1);
+
+    // EOF aborts the in-flight POST (AbortError); the retry must reuse the bucket.
+    h.streams[0]!.controller.close();
+    const first = await firstPromise;
+    expect(first.id).toBe(7);
+    expect(posts).toBe(2);
+    expect(h.streams.length).toBe(2);
+    expect(buckets.size).toBe(1);
+    expect(idleCloses).toBe(0);
+    ctrl.abort();
+    await done;
+    transport.dispose();
+  });
+
   it('closes every timeout bucket on setMultiplexEnabled(false) and dispose()', async () => {
     const h = createMultiBucketHarness();
     const transport = new RestSseTransport(

@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,6 +43,7 @@ describe('ArtifactTool', () => {
       getFileSystemService: () => new StandardFileSystemService(),
       getTargetDir: () => workdir,
       isArtifactSnapshotsEnabled: () => true,
+      isRecordArtifactEnabled: () => true,
       getSessionId: () => 'artifact-session',
       storage: {
         getRuntimeBaseDir: () => path.join(outDir, 'runtime'),
@@ -487,5 +489,77 @@ describe('ArtifactTool', () => {
     expect(res.error).toBeUndefined();
     expect(res.llmContent).toMatch(/cancelled/i);
     expect(openSpy).not.toHaveBeenCalled();
+  });
+
+  it('stamps explicit workspace source path and byte SHA-256 on saved snapshots', async () => {
+    const htmlDoc =
+      '<!DOCTYPE html><html><head><title>Q4 Report</title></head><body><h1>Q4</h1></body></html>';
+    const bomBytes = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(htmlDoc, 'utf8'),
+    ]);
+    const reportPath = path.join(workdir, 'reports', 'q4.html');
+    await fs.mkdir(path.dirname(reportPath), { recursive: true });
+    await fs.writeFile(reportPath, bomBytes);
+
+    const res = await run(reportPath);
+
+    expect(res.error).toBeUndefined();
+    const snapshot = res.artifacts?.find(
+      (a) => a.metadata?.['artifactType'] === 'web_preview_snapshot',
+    );
+    expect(snapshot?.metadata).toMatchObject({
+      artifactType: 'web_preview_snapshot',
+      'qwen.published.sourceWorkspacePath': 'reports/q4.html',
+      'qwen.published.sourceSha256': createHash('sha256')
+        .update(bomBytes)
+        .digest('hex'),
+    });
+  });
+
+  it('only passes local HTML source identity when recording is enabled', async () => {
+    const file = await writeFragment('report.html', '<p>report</p>');
+    for (const result of [
+      await run(file, makeTool({}, stubPublisher('host'))),
+      await run(file, makeTool({ isRecordArtifactEnabled: () => false })),
+      await publish('notes.md', '<p>notes</p>'),
+    ]) {
+      expect(result.artifacts?.[1]?.metadata?.['artifactType']).toBe(
+        'web_preview_snapshot',
+      );
+      expect(result.artifacts?.[1]?.metadata).not.toHaveProperty(
+        'qwen.published.sourceWorkspacePath',
+      );
+    }
+  });
+
+  it('omits source link metadata for files outside the workspace or under .qwen/tmp', async () => {
+    const outsideDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-artifact-outside-'),
+    );
+    try {
+      const outsidePath = path.join(outsideDir, 'external.html');
+      await fs.writeFile(outsidePath, '<p>outside</p>', 'utf8');
+      const tmpPath = path.join(workdir, '.qwen', 'tmp', 'draft.html');
+      await fs.mkdir(path.dirname(tmpPath), { recursive: true });
+      await fs.writeFile(tmpPath, '<p>draft</p>', 'utf8');
+
+      for (const filePath of [outsidePath, tmpPath]) {
+        const res = await run(filePath);
+        expect(res.error).toBeUndefined();
+        const snapshot = res.artifacts?.find(
+          (a) => a.metadata?.['artifactType'] === 'web_preview_snapshot',
+        );
+        expect(snapshot?.metadata).toBeDefined();
+        expect(snapshot?.metadata).not.toHaveProperty(
+          'qwen.published.sourceWorkspacePath',
+        );
+        expect(snapshot?.metadata).not.toHaveProperty(
+          'qwen.published.sourceSha256',
+        );
+      }
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
   });
 });

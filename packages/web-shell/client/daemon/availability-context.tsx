@@ -3,11 +3,11 @@ import {
   ServiceAvailabilityContext,
   useServiceAvailability,
   useServiceAvailabilityController,
-  type DaemonUnavailableReason,
 } from '../utils/service-availability.js';
 import type {
   DaemonAvailability,
   DaemonAvailabilityState,
+  DaemonUnavailableReason,
 } from './availability.js';
 
 const noopUnsubscribe = () => {};

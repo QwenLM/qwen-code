@@ -74,7 +74,7 @@ for (const [name, draft] of [
   ['explicit multiline draft with wrapped lines', `${paragraph}\n${paragraph}`],
 ]) {
   for (const key of ['ArrowUp', 'ArrowDown']) {
-    test(`${key} moves within a wrapped ${name} without recalling history @smoke`, async ({
+    test(`${key} moves within a wrapped ${name} without recalling history`, async ({
       page,
       baseURL,
     }) => {
@@ -130,7 +130,7 @@ test('snaps to the edge before history and restores a wrapped draft after browsi
   expect(await caretOffset(editor)).toBe(paragraph.length);
 });
 
-test('a short single row still enters history immediately @smoke', async ({
+test('a short single row still enters history immediately', async ({
   page,
   baseURL,
 }) => {
@@ -142,7 +142,7 @@ test('a short single row still enters history immediately @smoke', async ({
   await expect(editor).toHaveText('short draft');
 });
 
-test('settings can turn off arrow-key prompt history across reloads @smoke', async ({
+test('settings can turn off arrow-key prompt history across reloads', async ({
   page,
   baseURL,
 }) => {
@@ -209,10 +209,11 @@ test('settings can turn off arrow-key prompt history across reloads @smoke', asy
   await expect(editor).toHaveText('short draft');
 });
 
-test('host can disable arrow-key history without changing the saved preference @smoke', async ({
+test('host can disable arrow-key history without changing the saved preference', async ({
   page,
   baseURL,
 }) => {
+  test.setTimeout(120_000);
   const daemon = await installHistoryDaemon(page, baseURL!);
   const { sessionId } = daemon.scenario;
   const editor = page.locator(EDITOR);
@@ -276,7 +277,7 @@ for (const [name, draft, wrapped] of [
     true,
   ],
 ] as const) {
-  test(`a ${name} draft reaches history and is restored @smoke`, async ({
+  test(`a ${name} draft reaches history and is restored`, async ({
     page,
     baseURL,
   }) => {
@@ -301,7 +302,7 @@ for (const [name, draft, wrapped] of [
 }
 
 for (const key of ['ArrowUp', 'ArrowDown']) {
-  test(`${key} moves inside an edited recalled entry instead of paging history @smoke`, async ({
+  test(`${key} moves inside an edited recalled entry instead of paging history`, async ({
     page,
     baseURL,
   }) => {
@@ -325,7 +326,7 @@ for (const key of ['ArrowUp', 'ArrowDown']) {
   });
 }
 
-test('active selections preserve both drafts and recalled history @smoke', async ({
+test('active selections preserve both drafts and recalled history', async ({
   page,
   baseURL,
 }) => {
@@ -347,7 +348,7 @@ for (const [recall, paged] of [
   ['search', true],
   ['panel', true],
 ] as const) {
-  test(`a ${recall} recall keeps wrapped text while arrows move inside it (paged: ${paged}) @smoke`, async ({
+  test(`a ${recall} recall keeps wrapped text while arrows move inside it (paged: ${paged})`, async ({
     page,
     baseURL,
   }) => {

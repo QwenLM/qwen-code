@@ -32,7 +32,9 @@ export function isOpenRouterHostname(
   const baseUrl = contentGeneratorConfig.baseUrl ?? '';
   if (!baseUrl) return false;
   try {
-    const hostname = new URL(baseUrl).hostname.toLowerCase().replace(/\.$/, '');
+    const hostname = new URL(baseUrl).hostname
+      .toLowerCase()
+      .replace(/\.+$/, '');
     return hostname === 'openrouter.ai' || hostname.endsWith('.openrouter.ai');
   } catch {
     return false;

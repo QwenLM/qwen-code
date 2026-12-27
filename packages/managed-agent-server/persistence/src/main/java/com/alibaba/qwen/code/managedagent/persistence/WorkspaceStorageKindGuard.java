@@ -51,4 +51,14 @@ final class WorkspaceStorageKindGuard {
             throw WorkspaceExecutionStore.unavailable();
         }
     }
+
+    // Session worktrees also prepare over SSH_LOCAL; both storage kinds use
+    // the same physical owner row and claim generation for the maintenance
+    // hold, while EXTERNAL and EPHEMERAL never take one.
+    static void requireMaintenanceAlias(JdbcTemplate jdbc, String tenantId, String storageId) {
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage WHERE tenant_id = ? AND storage_id = ? AND storage_kind IN ('EXTERNAL', 'EPHEMERAL')",
+                Long.class, tenantId, storageId) != 0) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+    }
 }

@@ -42,7 +42,7 @@ function observeAttempt(
     }),
   );
   if (ttftMs !== undefined) {
-    observation?.update(undefined, undefined, { ttftMs });
+    observation?.update(undefined, { ttftMs });
   }
   observation?.finish(outcome, error);
 }
@@ -212,7 +212,7 @@ it('emits success when validation accepts a trailing error observation', async (
           retryAttempt: 1,
         }),
       );
-      observation?.update(undefined, undefined, { ttftMs: 42 });
+      observation?.update(undefined, { ttftMs: 42 });
       observation?.finish('error', new TypeError('terminated'));
       yield 'answer';
     })(),

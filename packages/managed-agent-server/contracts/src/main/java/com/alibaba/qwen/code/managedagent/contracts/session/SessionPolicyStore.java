@@ -40,6 +40,15 @@ public interface SessionPolicyStore {
         throw new UnsupportedOperationException("Model selection is unavailable");
     }
 
+    public default WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
+            String sessionId, String key, String digest, String modelId, long expectedRevision,
+            boolean supported, String reasoningEffort, boolean reasoningEffortSupported) {
+        if (reasoningEffort != null) {
+            throw new UnsupportedOperationException("Reasoning effort selection is unavailable");
+        }
+        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported);
+    }
+
     public default Map<String, WebShellApprovalSelection> findApprovalSelections(
             String tenantId, List<String> sessionIds) { return Map.of(); }
 

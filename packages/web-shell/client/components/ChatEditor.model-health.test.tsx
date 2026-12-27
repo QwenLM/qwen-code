@@ -146,6 +146,7 @@ describe('ChatEditor model route health UI', () => {
     language?: WebShellLanguage;
     currentModel: string;
     modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
+    modelPolicyHint?: string;
     onRefreshModelHealth?: () => void;
   }) {
     container = document.createElement('div');
@@ -168,6 +169,7 @@ describe('ChatEditor model route health UI', () => {
               availableModels={availableModels}
               onSelectModel={vi.fn()}
               modelHealthById={options.modelHealthById}
+              modelPolicyHint={options.modelPolicyHint}
               onRefreshModelHealth={options.onRefreshModelHealth}
             />
           </WebShellPortalRootContext.Provider>
@@ -453,6 +455,24 @@ describe('ChatEditor model route health UI', () => {
       host.querySelector('[data-web-shell-model-trigger-health]'),
     ).toBeNull();
   });
+
+  it('appends modelPolicyHint to the model trigger tooltip without changing aria-label', () => {
+    const host = renderEditor({
+      language: 'en',
+      currentModel: 'ds-provider-fast',
+      modelPolicyHint: 'Workspace default · Effort: Lowest',
+    });
+    const trigger = host.querySelector(
+      'button[aria-label^="Select Model:"]',
+    ) as HTMLButtonElement | null;
+    expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute('aria-label')).toBe(
+      'Select Model: [PAI] DeepSeek-V4.1-Flash-1214',
+    );
+    expect(trigger?.getAttribute('title')).toContain(
+      'Workspace default · Effort: Lowest',
+    );
+  });
   it('keeps route-health meta and alias editing on channel rows across desktop and mobile', () => {
     const health: WebShellModelRouteHealth = {
       routeKey: 'openai/m',
@@ -537,5 +557,64 @@ describe('ChatEditor model route health UI', () => {
       host.querySelectorAll('[data-web-shell-model-health-meta]'),
     ).toHaveLength(1);
     expect(host.textContent).toContain('tok/s');
+  });
+  it('renders single-line baseline-only reference without live healthy green status and shows 24h detail on mobile', () => {
+    const host = document.createElement('div');
+    container = host;
+    root = createRoot(host);
+    act(() =>
+      root?.render(
+        <ToolbarDropdownRow
+          mobileSheet
+          item={{ id: 'm-base', label: 'Baseline Model' }}
+          activeId="other"
+          hasRichItems={false}
+          hasCheckItems
+          onSelect={vi.fn()}
+          overlayRoot={null}
+          health={{
+            routeKey: 'openai/m-base',
+            modelId: 'm-base',
+            authType: 'openai',
+            source: 'local',
+            status: 'unknown',
+            activeSessions: 0,
+            updatedAt: Date.now() - 1_800_000,
+            baseline: {
+              windowMs: 86_400_000,
+              updatedAt: Date.now() - 1_800_000,
+              outputTokensPerSec: 45,
+              ttftP50Ms: 420,
+              ttftP95Ms: 1200,
+              cacheReadRate: 0.8,
+              requests: 12,
+              sampleCount: 12,
+            },
+          }}
+          language="zh-CN"
+        />,
+      ),
+    );
+
+    const meta = host.querySelector<HTMLElement>(
+      '[data-web-shell-model-health-meta]',
+    );
+    expect(meta).not.toBeNull();
+    expect(meta?.getAttribute('data-web-shell-model-health-status')).toBe(
+      'unknown',
+    );
+    expect(meta?.getAttribute('data-web-shell-model-health-baseline')).toBe(
+      'true',
+    );
+    expect(meta?.textContent).toBe('~45 tok/s');
+
+    const expandBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )!;
+    act(() => expandBtn.click());
+    expect(host.textContent).toContain(
+      '历史基线 (24h)，暂无近 15 分钟实时流量',
+    );
+    expect(host.textContent).toContain('缓存命中率：80%');
   });
 });

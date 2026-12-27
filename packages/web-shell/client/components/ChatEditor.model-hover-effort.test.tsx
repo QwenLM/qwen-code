@@ -277,6 +277,59 @@ describe('ChatEditor model hover card and mobile slider', () => {
   const row = (id: string) =>
     document.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!;
 
+  it.each(['picker', 'sheet'])('manages models from the %s', async (kind) => {
+    const restore = kind === 'sheet' ? mockCoarsePointerMedia() : undefined;
+    try {
+      const extraModels = Array.from({ length: 7 }, (_, index) => ({
+        id: `extra-${index}`,
+      }));
+      const onManageModels = vi.fn();
+      const onSelectModel = vi.fn();
+      const container = renderChatEditor({
+        visibleToolbarActions: ['model'],
+        currentModel: modelA.id,
+        availableModels: [modelA, modelB, ...extraModels],
+        modelPickerScope: scope,
+        onSelectModel,
+        customization: { modelPicker: { onManageModels } },
+      });
+      open(container);
+      const menu = document.querySelector(`[data-web-shell-model-${kind}]`)!;
+      if (kind === 'picker') {
+        const search = menu.querySelector<HTMLInputElement>(
+          'input[type="search"]',
+        )!;
+        act(() => {
+          Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            'value',
+          )!.set!.call(search, 'no matching model');
+          search.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(menu.querySelector('[data-model-id]')).toBeNull();
+      }
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-button]',
+      )!;
+      const restoreTriggerFocus = vi.spyOn(trigger, 'focus');
+      const manage = [...menu.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Manage models',
+      );
+      act(() => manage!.click());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(onManageModels).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ ...scope, currentModelId: modelA.id }),
+      );
+      expect(onSelectModel).not.toHaveBeenCalled();
+      expect(menu.isConnected).toBe(false);
+      expect(restoreTriggerFocus).not.toHaveBeenCalled();
+    } finally {
+      restore?.();
+    }
+  });
+
   it('cancels alias editing with Escape without closing the model popover', () => {
     const channelKey = 'a'.repeat(64);
     localStorage.clear();
