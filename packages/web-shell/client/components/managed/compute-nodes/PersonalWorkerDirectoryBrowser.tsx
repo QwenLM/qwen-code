@@ -160,9 +160,10 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
   const onBrowsingChangeRef = useRef(onBrowsingChange);
   onBrowsingChangeRef.current = onBrowsingChange;
 
-  useEffect(() => {
-    onBrowsingChangeRef.current?.(browseBusy);
-  }, [browseBusy]);
+  const updateBrowseBusy = useCallback((next: boolean) => {
+    setBrowseBusy(next);
+    onBrowsingChangeRef.current?.(next);
+  }, []);
 
   useEffect(
     () => () => {
@@ -175,8 +176,8 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
     browseSeqRef.current += 1;
     browseAbortRef.current?.abort();
     browseAbortRef.current = null;
-    setBrowseBusy(false);
-  }, []);
+    updateBrowseBusy(false);
+  }, [updateBrowseBusy]);
 
   const cancelProbe = useCallback(() => {
     probeSeqRef.current += 1;
@@ -211,7 +212,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
       browseAbortRef.current?.abort();
       const controller = new AbortController();
       browseAbortRef.current = controller;
-      setBrowseBusy(true);
+      updateBrowseBusy(true);
       setBrowseError(null);
       try {
         const result = await client.listDirectory(
@@ -283,14 +284,14 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
         setBrowseError(formatWorkerGatewayError(failure, copy));
       } finally {
         if (seq === browseSeqRef.current) {
-          setBrowseBusy(false);
+          updateBrowseBusy(false);
           if (browseAbortRef.current === controller) {
             browseAbortRef.current = null;
           }
         }
       }
     },
-    [client, copy, node.nodeId, node.online, node.status],
+    [client, copy, node.nodeId, node.online, node.status, updateBrowseBusy],
   );
 
   const defaultRoot = node.allowedRoots[0] ?? '';

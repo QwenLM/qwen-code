@@ -91,6 +91,8 @@ describe('PersonalWorkerAgent LIST_DIR path length registrability', () => {
 
     const longTargetReply = JSON.parse((await list(longTargetReal)).body!);
     expect(longTargetReply.allowed).toBe(false);
+    expect(longTargetReply.exists).toBe(false);
+    expect(longTargetReply.reason).toBe('path_unsupported');
     expect(longTargetReply.canonicalPath).toBeUndefined();
     expect(longTargetReply.directories).toEqual([]);
   });

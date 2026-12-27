@@ -1495,14 +1495,18 @@ export function WorkspaceBindingCreator({
           registered.isolationClass &&
           registered.isolationClass !== requestedIsolation
         ) {
+          let storageCleared = false;
           try {
             sessionStorage.removeItem(workspacePendingKey);
+            storageCleared = true;
           } catch {
-            // A retained receipt only replays the same completed creation.
+            // Keep the frozen receipt consistent with sessionStorage if removal failed.
           }
-          pendingWorkspaceRef.current = undefined;
-          setPendingWorkspace(undefined);
-          setPersonalWorkerIsolation(registered.isolationClass);
+          if (storageCleared) {
+            pendingWorkspaceRef.current = undefined;
+            setPendingWorkspace(undefined);
+            setPersonalWorkerIsolation(registered.isolationClass);
+          }
           setPersonalWorkerPath(attempt.personalWorkerPath);
           const isolationLabel = (value: WorkspaceIsolationClass) =>
             value === 'session'
