@@ -90,6 +90,20 @@ describe('selection statistics', () => {
       numericCount: 1,
       sum: 1,
     });
+    expect(markdown(['$007', '$1'])).toMatchObject({ numericCount: 2, sum: 8 });
+    expect(markdown(['007%', '1%'])).toMatchObject({
+      numericCount: 2,
+      sum: 0.08,
+    });
+    expect(markdown(['007 KB', '1 KB'])).toMatchObject({
+      numericCount: 2,
+      sum: 8000,
+    });
+    expect(markdown(['007', '1'])).toMatchObject({ numericCount: 1, sum: 1 });
+    expect(markdown(['$09007199254740993', '$01'])).toMatchObject({
+      numericCount: 1,
+      sum: 1,
+    });
     expect(
       markdown(['9007199254740993%', '1.0000000000000001%']),
     ).toMatchObject({

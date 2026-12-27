@@ -34,6 +34,8 @@ const mocks = vi.hoisted(() => ({
       >
     | undefined,
   addTags: vi.fn(),
+  removeTag: vi.fn(),
+  setEditorText: vi.fn(),
   clearEditor: vi.fn(),
   editShellCommand: vi.fn(),
   focusEditor: vi.fn(),
@@ -193,7 +195,11 @@ vi.mock('../ChatEditor', async () => {
         () =>
           ({
             addTags: mocks.addTags,
-            setText: update,
+            removeTag: mocks.removeTag,
+            setText: (text: string) => {
+              mocks.setEditorText(text);
+              update(text);
+            },
             clearText: () => update(''),
             clear: () => {
               mocks.clearEditor();
@@ -481,6 +487,10 @@ describe('ManagedSessionsPage', () => {
       );
     await render('s1');
     if (literal && !revoked) {
+      expect(mocks.editorProps?.disabled).toBe(true);
+      expect(
+        mocks.messageListProps?.userShellActions?.onEditCommand,
+      ).toBeUndefined();
       expect(mocks.messageListProps?.showRetryHint).toBe(true);
       await act(async () => mocks.messageListProps!.onRetryClick!());
       expect(mocks.client.submitPrompt.mock.calls[1]).toEqual(
@@ -675,15 +685,25 @@ describe('ManagedSessionsPage', () => {
         expect(mocks.messageListProps?.showRetryHint).toBe(false);
         await act(async () => mocks.messageListProps!.onRetryClick!());
         expect(userMessages.command).not.toHaveBeenCalled();
+        mocks.setEditorText.mockClear();
         await act(async () => {
           queue.resolve();
           mocks.editorProps!.onShellModeChange?.(false);
           await flush();
         });
+        expect(mocks.setEditorText).not.toHaveBeenCalled();
       }
       expect(mocks.messageListProps?.showRetryHint).toBe(true);
       expect(mocks.addTags).toHaveBeenCalledOnce();
       expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
+      if (late === 'shell') {
+        act(() => mocks.editorProps!.onShellModeChange?.(true));
+        expect(mocks.removeTag).toHaveBeenCalledExactlyOnceWith(tag.id);
+        expect(mocks.messageListProps?.showRetryHint).toBe(false);
+        act(() => mocks.editorProps!.onShellModeChange?.(false));
+        expect(mocks.addTags).toHaveBeenCalledTimes(2);
+        expect(mocks.setEditorText).not.toHaveBeenCalled();
+      }
       await act(async () => mocks.messageListProps!.onRetryClick!());
       expect(userMessages.command).toHaveBeenCalledWith(
         's1',

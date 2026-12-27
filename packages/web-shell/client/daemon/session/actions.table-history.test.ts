@@ -81,6 +81,19 @@ it('recognizes an edited preview prefix from the remaining table data', async ()
   });
 });
 
+it.each([
+  ['"rows":[{"row":1,"values":["sample"]}],"omitted":{"rows":0}}', true],
+  ['"rowBasis":"worksheet","rowCount":1,"rows":[{"row":1}]}', true],
+  [`What does "${TABLE_PREVIEW_PREFIX}" mean?`, false],
+] as const)('checks the history policy for %s', async (text, suppress) => {
+  const session = createMockSession('session-a');
+  const { actions } = createActionsHarness({ session });
+  await actions.submitPrompt(text);
+  const request = session.submitPrompt.mock.calls[0][0];
+  if (suppress) expect(request).toHaveProperty('suppressInputHistory', true);
+  else expect(request).not.toHaveProperty('suppressInputHistory');
+});
+
 it('keeps ordinary file references eligible for workspace history', async () => {
   const session = createMockSession('session-a');
   const { actions } = createActionsHarness({ session });

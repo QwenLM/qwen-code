@@ -8,7 +8,7 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
 import type { ReplyQuote } from '../utils/reply-quote';
 import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
-import { tablePreviewOffset } from '../utils/table-preview';
+import { hasTablePreview } from '../utils/table-preview';
 
 export function sameComposerTags(
   left: readonly WebShellComposerTag[],
@@ -50,7 +50,7 @@ export function hasTableSnapshot(
   text: string,
 ): boolean {
   return (
-    tablePreviewOffset(text) >= 0 ||
+    hasTablePreview(text) ||
     tags.some((tag) => tag.kind === 'table-selection') ||
     annotations.some(({ reference }) => reference.kind === 'table-selection')
   );
@@ -73,17 +73,7 @@ export function withoutRestoredSnapshots(
   text: string,
   annotations: readonly DaemonInputAnnotation[],
 ): string {
-  // An edit can add blank lines inside the sample. Only recall the question
-  // after the closing omission counts and the tag block's blank line.
-  let preview = tablePreviewOffset(text);
-  while (preview >= 0) {
-    const close = text.indexOf('}}\n', preview);
-    const end = close < 0 ? -1 : text.indexOf('\n\n', close);
-    if (end < 0) return '';
-    const next = tablePreviewOffset(text.slice(close + 2, end));
-    if (next < 0) return text.slice(end).trim();
-    preview = close + 2 + next;
-  }
+  const removed = new Set<string>();
   let cursor = 0;
   let body = '';
   for (const annotation of annotations) {
@@ -96,9 +86,28 @@ export function withoutRestoredSnapshots(
       continue;
     }
     body += text.slice(cursor, start);
+    removed.add(annotation.text);
     cursor = end;
   }
-  return (body + text.slice(cursor)).trim();
+  const remaining = (body + text.slice(cursor)).trim();
+  if (!hasTablePreview(remaining)) return remaining;
+
+  // Edits invalidate individual ranges and can insert newlines in a sample.
+  // A literal copy of an intact reference in the question stays user text.
+  const lines: string[] = [];
+  let inPreview = false;
+  let afterPreview = false;
+  for (const line of remaining.split('\n')) {
+    if (inPreview || (hasTablePreview(line) && !removed.has(line))) {
+      inPreview = !line.trimEnd().endsWith('}}');
+      afterPreview = true;
+      continue;
+    }
+    if (afterPreview && /^@\S+$/.test(line)) continue;
+    afterPreview = false;
+    lines.push(line);
+  }
+  return lines.join('\n').trim();
 }
 
 export function mapRestoredInputAnnotationsAfterTextChange(

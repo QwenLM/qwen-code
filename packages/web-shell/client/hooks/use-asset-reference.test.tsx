@@ -11,6 +11,7 @@ import {
   createInputAnnotationsFromComposerTags,
 } from '../utils/composerTag';
 import { replyQuote } from '../test/replyQuoteHelper';
+import { TABLE_PREVIEW_PREFIX } from '../utils/table-preview';
 import { parseReplyQuotesFromMessage } from '../utils/reply-quote';
 import { assetTag, type AssetSource } from './use-asset-reference';
 import {
@@ -422,6 +423,46 @@ it.each(['edit', 'reload', 'save', 'mixed', 'prefix', 'blank line', 'file'])(
     }
     act(() => core.retryLast());
     expect(submit.mock.calls.at(-1)?.[0]).toBe('ask');
+  },
+);
+
+it.each([
+  'between',
+  'single newline',
+  'question first',
+  'partial',
+  'banner',
+  'unannotated',
+] as const)(
+  'recalls only the question after changing restored preview layout: %s',
+  (layout) => {
+    render(source);
+    const first = snapshot('alpha');
+    const second = snapshot('beta');
+    const question =
+      layout === 'banner' ? `Explain "${TABLE_PREVIEW_PREFIX}"` : 'ask';
+    const text = {
+      between: `${first.serialized}\n\n${second.serialized}\n\nask`,
+      'single newline': `${first.serialized}\nask`,
+      'question first': `ask\n\n${first.serialized}`,
+      partial:
+        first.serialized!.slice(first.serialized!.indexOf('"rowCount"')) +
+        '\n\nask',
+      banner: question,
+      unannotated: `${first.serialized}\n\n${second.serialized}\nask`,
+    }[layout];
+    const annotations =
+      layout === 'unannotated'
+        ? []
+        : createInputAnnotationsFromComposerTags(text, [first, second]);
+    act(() => {
+      core.handle.setText(text);
+      core.handle.restoreInputAnnotations?.(annotations);
+    });
+    act(() => core.submitText());
+    expect(submit.mock.calls[0][0]).toBe(text);
+    act(() => core.retryLast());
+    expect(submit.mock.calls[1]?.[0]).toBe(question);
   },
 );
 

@@ -111,7 +111,7 @@ async function openFixture(
 for (const touch of [false, true]) {
   test.describe(touch ? 'touch' : 'mouse', () => {
     test.use({ hasTouch: touch, isMobile: touch });
-    test('keeps both ends of a compact keyboard selection visible', async ({
+    test('@smoke keeps both ends of a compact keyboard selection visible', async ({
       page,
     }, testInfo) => {
       await openFixture(page, testInfo, {

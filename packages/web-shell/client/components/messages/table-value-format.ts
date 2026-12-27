@@ -114,9 +114,13 @@ function parseSignedMagnitude(
   sign: string | undefined,
   body: string,
   exact: boolean,
+  hasUnit = true,
 ): number | null {
   const digits = body.replace(/[,\s]/g, '');
-  const magnitude = exact ? chartNumber(digits) : Number(digits);
+  // Explicit units distinguish padded amounts from identifiers.
+  const magnitude = exact
+    ? chartNumber(hasUnit ? digits.replace(/^0+(?=\d)/, '') : digits)
+    : Number(digits);
   if (magnitude === null || !Number.isFinite(magnitude)) return null;
   const isNegative = sign === '-' || sign === '\u2212';
   const signed = isNegative ? -magnitude : magnitude;
@@ -164,7 +168,7 @@ export function parseNumericValue(
   const unitMatch = UNIT_VALUE_RE.exec(trimmed);
   if (!unitMatch) return null;
   const [, sign, body, unit] = unitMatch;
-  const parsed = parseSignedMagnitude(sign, body!, exact);
+  const parsed = parseSignedMagnitude(sign, body!, exact, Boolean(unit));
   if (parsed === null) return null;
 
   if (!unit) {

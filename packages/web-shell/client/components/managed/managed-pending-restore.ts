@@ -88,7 +88,9 @@ export function useRestorePendingDraft(
 ) {
   const snapshotsAllowedRef = useRef(allowSnapshots);
   snapshotsAllowedRef.current = allowSnapshots;
-  const restoredKeyRef = useRef<string | undefined>(undefined);
+  const restored = useRef<{ key: string; snapshots: boolean } | undefined>(
+    undefined,
+  );
   const restorePendingDraft = useCallback(
     (
       current: PendingPrompt,
@@ -103,18 +105,26 @@ export function useRestorePendingDraft(
   );
   useLayoutEffect(() => {
     if (!pendingHere) {
-      restoredKeyRef.current = undefined;
+      restored.current = undefined;
       return;
     }
     if (!canRestore || !composerRef.current) return;
-    // Queue support can arrive after the body. Replay chips before Retry paints.
-    const key = JSON.stringify([
-      pendingHere.idempotencyKey,
-      Boolean(pendingHere.snapshots?.length && allowSnapshots),
-    ]);
-    if (restoredKeyRef.current === key) return;
-    restoredKeyRef.current = key;
-    restorePendingDraft(pendingHere);
+    const key = pendingHere.idempotencyKey;
+    const snapshots = Boolean(pendingHere.snapshots?.length && allowSnapshots);
+    const previous = restored.current;
+    restored.current = { key, snapshots };
+    if (previous?.key !== key) {
+      restorePendingDraft(pendingHere);
+    } else if (previous.snapshots !== snapshots) {
+      // Late queue support changes only the chips. Preserve the body and caret.
+      if (snapshots) {
+        restorePendingSnapshots(composerRef.current, pendingHere);
+      } else {
+        for (const tag of pendingHere.snapshots ?? []) {
+          composerRef.current.removeTag(tag.id);
+        }
+      }
+    }
   }, [
     pendingHere,
     canRestore,
