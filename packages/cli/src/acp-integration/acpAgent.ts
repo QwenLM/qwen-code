@@ -555,7 +555,7 @@ import {
   type PeerQueuedDelivery,
 } from '../peerMessaging/peer-messaging.js';
 import { isCrossSessionMessagingActive } from '../peerMessaging/enabled.js';
-import { sessionRegistrationFields } from '../peerMessaging/session-registration.js';
+import { startSessionRegistration } from '../peerMessaging/session-registration.js';
 import { startNonInteractiveOpenAILogHousekeeping } from '../services/housekeeping/scheduler.js';
 import { appEvents, AppEvent } from '../utils/events.js';
 import {
@@ -5750,19 +5750,17 @@ class QwenAgent implements Agent {
     this.startPeerMessaging();
     if (this.registeredSessions.has(sessionId)) return;
     this.registeredSessions.add(sessionId);
-    config.trackSessionRegistration(
-      sessionRegistrationFields(config, {
-        sessionId,
-        qwenVersion: config.getCliVersion() ?? null,
-        // What spawned this process, as far as it can tell: the daemon
-        // marks the children it starts, and anything else running
-        // `qwen --acp` is a client driving it directly.
-        kind: process.env[QWEN_CODE_SERVE_ENV] === '1' ? 'serve' : 'headless',
-        // One record per session rather than one per process: they have
-        // separate ids, names and working directories.
-        slot: 'own',
-      }).then(registerSession),
-    );
+    startSessionRegistration(config, registerSession, {
+      sessionId,
+      qwenVersion: config.getCliVersion() ?? null,
+      // What spawned this process, as far as it can tell: the daemon
+      // marks the children it starts, and anything else running
+      // `qwen --acp` is a client driving it directly.
+      kind: process.env[QWEN_CODE_SERVE_ENV] === '1' ? 'serve' : 'headless',
+      // One record per session rather than one per process: they have
+      // separate ids, names and working directories.
+      slot: 'own',
+    });
     if (this.inboxAddress) {
       void config.updateSessionRegistryIpcPath(
         this.inboxAddress.ipcPath,

@@ -17,7 +17,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { Storage } from '../config/storage.js';
@@ -93,13 +93,17 @@ describe('ChatRecordingService - list title sidecar', () => {
     return recorder;
   };
 
-  function resume(messages: ChatRecord[]): ChatRecordingService {
+  function resume(
+    messages: ChatRecord[],
+    updateSessionRegistryName = vi.fn(),
+  ): ChatRecordingService {
     writeFileSync(
       transcriptPath,
       messages.map((message) => JSON.stringify(message) + '\n').join(''),
     );
     return newService(
       makeConfig({
+        updateSessionRegistryName,
         getResumedSessionData: () => ({
           conversation: { messages },
           filePath: transcriptPath,
@@ -450,25 +454,37 @@ describe('ChatRecordingService - list title sidecar', () => {
     });
   });
 
-  it('seeds an explicit title when a session is resumed', () => {
-    const title: ChatRecord = {
-      uuid: 'resumed-title',
-      parentUuid: null,
-      sessionId: SESSION_ID,
-      timestamp: '2026-01-01T00:00:01.000Z',
-      type: 'system',
-      subtype: 'custom_title',
-      cwd: root,
-      version: '1.0.0',
-      systemPayload: { customTitle: '恢复的自定义标题', titleSource: 'manual' },
-    };
-    resume([title]);
+  it.each(['manual', 'auto', undefined] as const)(
+    'seeds a resumed %s title and publishes only a user-chosen handle',
+    (source) => {
+      const publish = vi.fn();
+      const title: ChatRecord = {
+        uuid: 'resumed-title',
+        parentUuid: null,
+        sessionId: SESSION_ID,
+        timestamp: '2026-01-01T00:00:01.000Z',
+        type: 'system',
+        subtype: 'custom_title',
+        cwd: root,
+        version: '1.0.0',
+        systemPayload: {
+          customTitle: '恢复的自定义标题',
+          ...(source && { titleSource: source }),
+        },
+      };
+      resume([title], publish);
 
-    expect(readSessionTitleSidecar(sidecarPath)).toMatchObject({
-      displayName: '恢复的自定义标题',
-      source: 'manual',
-    });
-  });
+      expect(readSessionTitleSidecar(sidecarPath)).toMatchObject({
+        displayName: '恢复的自定义标题',
+        source: source ?? 'manual',
+      });
+      if (source === 'auto') {
+        expect(publish).not.toHaveBeenCalled();
+      } else {
+        expect(publish).toHaveBeenCalledWith('恢复的自定义标题');
+      }
+    },
+  );
 
   it('does not replace a persisted prompt label with a later prompt', () => {
     service.recordUserMessage([{ text: '首条 prompt' }]);

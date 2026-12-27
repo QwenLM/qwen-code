@@ -515,7 +515,7 @@ describe('startOpenTuiUI fallback contract', () => {
     }, config);
   });
 
-  it('re-registers a manual title as the session name', async () => {
+  it('registers the session and tracks its manual title separately', async () => {
     mocks.state.manualSessionDisplayName.mockResolvedValueOnce(
       'coder-agent-rs',
     );
@@ -524,6 +524,9 @@ describe('startOpenTuiUI fallback contract', () => {
     });
     await withEntryApp(async () => {
       await vi.mocked(config.trackSessionRegistration).mock.calls[0]![0];
+      await expect(
+        vi.mocked(config.trackSessionRegistration).mock.calls[0]![1],
+      ).resolves.toBe('coder-agent-rs');
       expect(mocks.state.manualSessionDisplayName).toHaveBeenCalledWith(
         path.join('/tmp/project/.qwen', 'chats'),
         'test-session-id',
@@ -532,7 +535,6 @@ describe('startOpenTuiUI fallback contract', () => {
         expect.objectContaining({
           sessionId: 'test-session-id',
           cwd: '/tmp/project',
-          name: 'coder-agent-rs',
           kind: 'tui',
         }),
       );

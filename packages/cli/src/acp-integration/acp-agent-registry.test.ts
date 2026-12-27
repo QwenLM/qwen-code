@@ -76,7 +76,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       mockPeerMessagingStart.mockReset();
     });
 
-    it('registers a hosted session under its manual title', async () => {
+    it('tracks the hosted session title separately from its own slot', async () => {
       const config = await setupSessionMocks('hosted-resume');
       vi.mocked(manualSessionDisplayName).mockResolvedValueOnce(
         'coder-agent-rs',
@@ -87,6 +87,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       try {
         await agent.newSession({ cwd: '/tmp', mcpServers: [] });
         await config.trackSessionRegistration.mock.calls[0]![0];
+        await expect(
+          config.trackSessionRegistration.mock.calls[0]![1],
+        ).resolves.toBe('coder-agent-rs');
         expect(manualSessionDisplayName).toHaveBeenCalledWith(
           path.join('/tmp', 'chats'),
           'hosted-resume',
@@ -94,7 +97,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         expect(mockRegisterSession).toHaveBeenCalledWith(
           expect.objectContaining({
             sessionId: 'hosted-resume',
-            name: 'coder-agent-rs',
             slot: 'own',
           }),
         );
@@ -143,8 +145,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         });
 
         expect(updateSessionRegistryName.mock.calls).toEqual([
-          ['first-name'],
-          ['second-name'],
+          ['first-name', 'manual'],
+          ['second-name', 'manual'],
         ]);
       } finally {
         mockConnectionState.resolve();

@@ -14,6 +14,7 @@ import {
 } from '../services/session-title-sidecar.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeFakeConfig } from '../test-utils/config.js';
+import * as titles from '../services/session-title-sidecar.js';
 import * as sessionRegistry from '../services/session-registry.js';
 
 /** A promise plus its settle functions, for holding an async step open. */
@@ -34,13 +35,14 @@ afterEach(() => {
 });
 
 /** A Config whose shared session record registration has settled. */
-async function registeredConfig() {
+async function registeredConfig(title?: Promise<string | undefined>) {
   const config = makeFakeConfig();
   config.trackSessionRegistration(
     Promise.resolve({
       registered: true,
       slot: sessionRegistry.SHARED_RECORD_SLOT,
     }),
+    title,
   );
   await expect(config.whenSessionRegistered()).resolves.toBe(true);
   return config;
@@ -127,8 +129,11 @@ describe('session registry on /cd', () => {
       const root = mkdtempSync(path.join(tmpdir(), 'qwen-rename-'));
       try {
         const sessionId = '550e8400-e29b-41d4-a716-446655440010';
-        const workspace = (dir: string) =>
-          realpathSync(mkdirSync(path.join(root, dir), { recursive: true })!);
+        const workspace = (dir: string) => {
+          const dirPath = path.join(root, dir);
+          mkdirSync(dirPath);
+          return realpathSync.native(dirPath);
+        };
         const cwd = workspace('before');
         const target = workspace('after');
         const config = Storage.runWithResolvedRuntimeBaseDir(
@@ -157,16 +162,219 @@ describe('session registry on /cd', () => {
         await config.whenSessionRegistered();
 
         expect(patchSpy).toHaveBeenCalledWith(
-          {
-            cwd: target,
-            projectRoot: target,
-            name: name ?? sessionRegistry.deriveSessionName(target, sessionId),
-          },
+          expect.objectContaining({ cwd: target, projectRoot: target }),
           sessionRegistry.SHARED_RECORD_SLOT,
         );
+        await vi.waitFor(() => {
+          expect(patchSpy.mock.calls.at(-1)?.[0]).toMatchObject({
+            name: name ?? sessionRegistry.deriveSessionName(target, sessionId),
+          });
+        });
       } finally {
         rmSync(root, { force: true, recursive: true });
       }
     },
   );
+});
+
+describe('session registry name lifecycle', () => {
+  it('does not hold the HOME record or cleanup behind a /cd title lookup', async () => {
+    const config = await registeredConfig();
+    const lookup = deferred<string>();
+    const title = vi
+      .spyOn(titles, 'manualSessionDisplayName')
+      .mockReturnValue(lookup.promise);
+    const patch = spyPatch().mockResolvedValue(true);
+    const remove = vi
+      .spyOn(sessionRegistry, 'unregisterSession')
+      .mockResolvedValue(undefined);
+    try {
+      void config['refreshCurrentRuntimeStatus'](config.getTargetDir());
+      await vi.waitFor(() => expect(title).toHaveBeenCalledOnce());
+      const done = config.unregisterSessionRegistry();
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      await done;
+      expect(patch).toHaveBeenCalledTimes(1);
+      expect(patch.mock.calls[0]?.[0]).toMatchObject({
+        cwd: config.getTargetDir(),
+      });
+    } finally {
+      lookup.resolve('after-teardown');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await config.whenSessionRegistered();
+    }
+    expect(patch).toHaveBeenCalledTimes(1);
+  });
+
+  it('advertises the inbox while the startup title is pending', async () => {
+    const title = deferred<string>();
+    const config = await registeredConfig(title.promise);
+    const patch = spyPatch().mockResolvedValue(true);
+    await config.updateSessionRegistryIpcPath('/inbox');
+    expect(patch.mock.calls.map(([p]) => p)).toEqual([{ ipcPath: '/inbox' }]);
+    title.resolve('startup title');
+    await vi.waitFor(() =>
+      expect(patch).toHaveBeenLastCalledWith(
+        { name: 'startup title' },
+        sessionRegistry.SHARED_RECORD_SLOT,
+      ),
+    );
+  });
+
+  it.each([true, false])(
+    'waits for registration before publishing an early title (registered: %s)',
+    async (registered) => {
+      const config = makeFakeConfig();
+      const registration = deferred<sessionRegistry.SessionRegistration>();
+      const patch = spyPatch().mockResolvedValue(true);
+      config.trackSessionRegistration(
+        registration.promise,
+        Promise.resolve('first'),
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(patch).not.toHaveBeenCalled();
+      registration.resolve({
+        registered,
+        slot: sessionRegistry.SHARED_RECORD_SLOT,
+      });
+      await expect(config.whenSessionRegistered()).resolves.toBe(registered);
+      expect(patch.mock.calls.map(([p]) => p.name)).toEqual(
+        registered ? ['first'] : [],
+      );
+    },
+  );
+
+  it.each(['auto', 'manual'] as const)(
+    'uses the %s title for live peers but keeps only manual titles across /cd',
+    async (source) => {
+      const config = await registeredConfig();
+      const patch = spyPatch().mockResolvedValue(true);
+      const lookup = deferred<string>();
+      vi.spyOn(titles, 'manualSessionDisplayName').mockReturnValue(
+        lookup.promise,
+      );
+      const cwd = path.join(config.getTargetDir(), 'next');
+      config.updateSessionRegistryName('live', source);
+      await config['refreshCurrentRuntimeStatus'](cwd);
+      await config.whenSessionRegistered();
+      expect(patch.mock.calls.map(([p]) => p.name)).toEqual([
+        'live',
+        source === 'manual'
+          ? 'live'
+          : sessionRegistry.deriveSessionName(cwd, config.getSessionId()),
+      ]);
+      config.updateSessionRegistryName('latest');
+      lookup.resolve('old');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await config.whenSessionRegistered();
+      expect(patch.mock.calls.at(-1)?.[0].name).toBe('latest');
+    },
+  );
+
+  it('ignores a title from an earlier resume of the same session', async () => {
+    const config = await registeredConfig();
+    const old = deferred<string>();
+    const latest = deferred<string>();
+    vi.spyOn(titles, 'manualSessionDisplayName')
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(latest.promise);
+    const patch = spyPatch().mockResolvedValue(true);
+    const target = '550e8400-e29b-41d4-a716-446655440018';
+    config.startNewSession(target);
+    config.startNewSession();
+    config.startNewSession(target);
+    latest.resolve('latest');
+    await vi.waitFor(() =>
+      expect(patch.mock.calls.at(-1)?.[0].name).toBe('latest'),
+    );
+    old.resolve('old');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await config.whenSessionRegistered();
+    expect(patch.mock.calls.at(-1)?.[0].name).toBe('latest');
+  });
+
+  it.each(['rename', 'clear', 'unregister'] as const)(
+    'ignores a startup title that arrives after %s',
+    async (action) => {
+      const title = deferred<string>();
+      const config = await registeredConfig(title.promise);
+      const patch = spyPatch().mockResolvedValue(true);
+      vi.spyOn(sessionRegistry, 'unregisterSession').mockResolvedValue(
+        undefined,
+      );
+      if (action === 'rename') config.updateSessionRegistryName('later');
+      if (action === 'clear') config.startNewSession();
+      if (action === 'unregister') await config.unregisterSessionRegistry();
+      title.resolve('stale');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await config.whenSessionRegistered();
+      expect(patch.mock.calls.map(([p]) => p.name)).toEqual(
+        action === 'rename' ? ['later'] : action === 'clear' ? [undefined] : [],
+      );
+    },
+  );
+
+  it('clears a manual handle once, then keeps the directory handle stable across /clear', async () => {
+    const config = await registeredConfig();
+    const patch = spyPatch().mockResolvedValue(true);
+    config.updateSessionRegistryName('alpha');
+    const next = config.startNewSession();
+    const last = config.startNewSession();
+    await config.whenSessionRegistered();
+    const cwd = config.getTargetDir();
+    expect(patch.mock.calls.map(([p]) => p)).toEqual([
+      { name: 'alpha' },
+      {
+        cwd,
+        sessionId: next,
+        name: sessionRegistry.deriveSessionName(cwd, next),
+      },
+      { cwd, sessionId: last },
+    ]);
+  });
+
+  it('restores a resumed session title from its own sidecar', async () => {
+    const config = await registeredConfig();
+    const root = mkdtempSync(path.join(tmpdir(), 'qwen-restore-'));
+    const target = '550e8400-e29b-41d4-a716-446655440011';
+    const chats = path.join(root, 'chats');
+    try {
+      vi.spyOn(config.storage, 'getProjectDir').mockReturnValue(root);
+      mkdirSync(chats);
+      expect(
+        writeSessionTitleSidecar(
+          sessionTitleSidecarPath(chats, target),
+          'beta',
+          'manual',
+        ),
+      ).toBe(true);
+      const patch = spyPatch().mockResolvedValue(true);
+      config.updateSessionRegistryName('alpha');
+      config.startNewSession(target);
+      await vi.waitFor(() =>
+        expect(patch.mock.calls.at(-1)?.[0]).toMatchObject({ name: 'beta' }),
+      );
+      expect(patch.mock.calls.some(([p]) => p.sessionId === target)).toBe(true);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('reasserts the name even if the earlier name patch never landed', async () => {
+    const config = await registeredConfig();
+    const patch = spyPatch().mockResolvedValue(false);
+    config.updateSessionRegistryName('new-handle');
+    await config.whenSessionRegistered();
+    expect(patch).toHaveBeenCalledTimes(3);
+    patch.mockResolvedValue(true);
+    await config.reassertSessionRegistryRecord();
+    expect(patch).toHaveBeenLastCalledWith(
+      {
+        name: 'new-handle',
+        cwd: config.getTargetDir(),
+        sessionId: config.getSessionId(),
+      },
+      sessionRegistry.SHARED_RECORD_SLOT,
+    );
+  });
 });

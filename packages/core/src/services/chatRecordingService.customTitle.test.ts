@@ -181,7 +181,7 @@ describe('ChatRecordingService - recordCustomTitle', () => {
     expect(writtenRecord.sessionId).toBe('test-session-id');
     expect(
       mockConfig.updateSessionRegistryName,
-    ).toHaveBeenCalledExactlyOnceWith('my-feature');
+    ).toHaveBeenCalledExactlyOnceWith('my-feature', 'manual');
   });
 
   it('should maintain parent chain when recording title after other records', async () => {
@@ -333,6 +333,7 @@ describe('ChatRecordingService - recordCustomTitle', () => {
     ).resolves.toBe(true);
     expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
       'Explicit auto',
+      'auto',
     );
     expect(callback).toHaveBeenCalledWith(
       'Explicit auto',

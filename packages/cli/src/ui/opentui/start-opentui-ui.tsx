@@ -52,7 +52,7 @@ import type { PartListUnion } from '@google/genai';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { registerSession } from '@qwen-code/qwen-code-core/services/session-registry.js';
-import { sessionRegistrationFields } from '../../peerMessaging/session-registration.js';
+import { startSessionRegistration } from '../../peerMessaging/session-registration.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   createDebugLogger,
@@ -855,13 +855,11 @@ export async function startOpenTuiUI(
 
     // Announce this session only after the teardown cleanup above is armed
     // (ink startInteractiveUI ordering).
-    config.trackSessionRegistration(
-      sessionRegistrationFields(config, {
-        sessionId: config.getSessionId(),
-        qwenVersion: version,
-        kind: 'tui',
-      }).then(registerSession),
-    );
+    startSessionRegistration(config, registerSession, {
+      sessionId: config.getSessionId(),
+      qwenVersion: version,
+      kind: 'tui',
+    });
     registerCleanup(() => config.unregisterSessionRegistry());
 
     return true;

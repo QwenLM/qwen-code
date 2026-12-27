@@ -274,26 +274,38 @@ describe('startInteractiveUI session registration', () => {
     });
   });
 
-  it('re-registers a manual title as the session name', async () => {
+  it('registers the original workspace without waiting for a manual title', async () => {
     registerSession.mockResolvedValue(REGISTERED);
     let finish!: (name: string) => void;
-    manualSessionDisplayNameMock.mockReturnValueOnce(
-      new Promise<string>((resolve) => {
-        finish = resolve;
-      }),
-    );
+    const title = new Promise<string>((resolve) => {
+      finish = resolve;
+    });
+    manualSessionDisplayNameMock.mockReturnValueOnce(title);
+    let cwd = '/work/app';
     const config = Object.assign(makeConfig(), {
-      storage: { getProjectDir: () => '/work/app/.qwen' },
+      getTargetDir: () => cwd,
+      storage: {
+        getProjectRoot: () => '/work',
+        getProjectDir: () => '/work/app/.qwen',
+      },
     });
 
     await start(config);
-
-    // A cold project filesystem must not hold up rendering or the
-    // registration queue. The write itself must wait for the lookup.
+    cwd = '/next/app';
+    Object.assign(config, {
+      storage: {
+        getProjectRoot: () => '/next',
+        getProjectDir: () => '/next/app/.qwen',
+      },
+    });
+    // The title lives on a different filesystem from the registry.
     expect(config.trackSessionRegistration).toHaveBeenCalledOnce();
-    expect(registerSession).not.toHaveBeenCalled();
+    expect(registerSession).toHaveBeenCalledOnce();
     finish('coder-agent-rs');
-    await config.trackSessionRegistration.mock.calls[0]![0];
+    const [registration, lookup] =
+      config.trackSessionRegistration.mock.calls[0]!;
+    await expect(registration).resolves.toEqual(REGISTERED);
+    await expect(lookup).resolves.toBe('coder-agent-rs');
     expect(manualSessionDisplayNameMock).toHaveBeenCalledWith(
       path.join('/work/app/.qwen', 'chats'),
       'session-123',
@@ -301,7 +313,7 @@ describe('startInteractiveUI session registration', () => {
     expect(registerSession).toHaveBeenCalledWith({
       sessionId: 'session-123',
       cwd: '/work/app',
-      name: 'coder-agent-rs',
+      projectRoot: '/work',
       qwenVersion: '9.9.9',
       kind: 'tui',
     });

@@ -316,7 +316,9 @@ export function sanitizeSessionName(displayName: string): string | undefined {
  * The name to record: an explicit one, flattened and bounded, or the one
  * derived from the working directory.
  */
-function resolveSessionName(fields: RegisterSessionFields): string {
+export function resolveSessionName(
+  fields: Pick<RegisterSessionFields, 'cwd' | 'sessionId' | 'name'>,
+): string {
   return (
     sanitizeSessionName(fields.name ?? '') ??
     deriveSessionName(fields.cwd, fields.sessionId)

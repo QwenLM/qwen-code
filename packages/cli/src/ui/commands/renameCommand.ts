@@ -269,7 +269,7 @@ export const renameCommand: SlashCommand = {
       }
       // Without a live recorder only the caller knows which record it owns.
       if (config.getSessionId() === sessionId) {
-        config.updateSessionRegistryName(name);
+        config.updateSessionRegistryName(name, titleSource);
       }
     }
 

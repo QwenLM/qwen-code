@@ -2550,7 +2550,15 @@ export class ChatRecordingService {
       if (existing?.source === source && existing.displayName === customTitle) {
         return;
       }
-      writeSessionTitleSidecar(sidecarPath, customTitle, source);
+      // A legacy transcript can restore its manual title after startup
+      // already looked for the sidecar. Publish it for this session only.
+      if (
+        writeSessionTitleSidecar(sidecarPath, customTitle, source) &&
+        source === 'manual' &&
+        this.getSessionId() === this.config.getSessionId()
+      ) {
+        this.config.updateSessionRegistryName?.(customTitle);
+      }
       return;
     }
     // An explicit name already on disk outranks a prompt-derived guess.
@@ -5565,7 +5573,7 @@ export class ChatRecordingService {
       // TUI, ACP and SessionStart share this write. A pending rename can
       // settle after /clear, when the registry belongs to a different chat.
       if (explicitRename && record.sessionId === this.config.getSessionId()) {
-        this.config.updateSessionRegistryName?.(customTitle);
+        this.config.updateSessionRegistryName?.(customTitle, titleSource);
       }
       if (notify) {
         try {

@@ -251,37 +251,49 @@ describe('renameCommand', () => {
     expect(mockConfig.updateSessionRegistryName).not.toHaveBeenCalled();
   });
 
-  it('should fall back to SessionService when ChatRecordingService is unavailable', async () => {
-    const mockRenameSession = vi.fn().mockResolvedValue(true);
-    const mockConfig = {
-      getChatRecordingService: vi.fn().mockReturnValue(undefined),
-      getSessionId: vi.fn().mockReturnValue('test-session-id'),
-      getSessionService: vi.fn().mockReturnValue({
-        renameSession: mockRenameSession,
-      }),
-      updateSessionRegistryName: vi.fn(),
-    };
+  it.each([false, true])(
+    'applies the SessionService fallback only to the same session (switched: %s)',
+    async (switched) => {
+      let currentId = 'test-session-id';
+      const mockRenameSession = vi.fn(async () => {
+        if (switched) currentId = 'replacement-session';
+        return true;
+      });
+      const mockConfig = {
+        getChatRecordingService: vi.fn().mockReturnValue(undefined),
+        getSessionId: () => currentId,
+        getSessionService: vi.fn().mockReturnValue({
+          renameSession: mockRenameSession,
+        }),
+        updateSessionRegistryName: vi.fn(),
+      };
 
-    mockContext = createMockCommandContext({
-      services: { config: mockConfig as never },
-    });
+      mockContext = createMockCommandContext({
+        services: { config: mockConfig as never },
+      });
 
-    const result = await renameCommand.action!(mockContext, 'my-feature');
+      const result = await renameCommand.action!(mockContext, 'my-feature');
 
-    expect(mockRenameSession).toHaveBeenCalledWith(
-      'test-session-id',
-      'my-feature',
-      'manual',
-    );
-    expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
-      'my-feature',
-    );
-    expect(result).toEqual({
-      type: 'message',
-      messageType: 'info',
-      content: 'Session renamed to "my-feature"',
-    });
-  });
+      expect(mockRenameSession).toHaveBeenCalledWith(
+        'test-session-id',
+        'my-feature',
+        'manual',
+      );
+      if (switched) {
+        expect(mockConfig.updateSessionRegistryName).not.toHaveBeenCalled();
+      } else {
+        expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
+          'my-feature',
+          'manual',
+        );
+      }
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'info',
+        content: 'Session renamed to "my-feature"',
+      });
+    },
+  );
 
   it('should return error when SessionService fallback fails', async () => {
     const mockConfig = {
@@ -618,6 +630,9 @@ describe('renameCommand', () => {
         'Audit auth middleware',
         'auto',
       );
+      expect(
+        mockConfig.updateSessionRegistryName,
+      ).toHaveBeenCalledExactlyOnceWith('Audit auth middleware', 'auto');
       expect(result).toMatchObject({ messageType: 'info' });
     });
   });
