@@ -1,0 +1,263 @@
+import { execFileSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { run, type Context } from './changes.js';
+
+let dir: string;
+let ctx: Context;
+function git(...args: string[]) {
+  return execFileSync('git', args, {
+    cwd: ctx.root,
+    env: {
+      PATH: process.env['PATH'],
+      HOME: dir,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+function write(name: string, content: string) {
+  writeFileSync(join(ctx.root, name), content);
+}
+async function changes() {
+  const result = await run(ctx, { operation: 'changes' });
+  if (result.operation !== 'changes') throw new Error();
+  return result.data;
+}
+const patch = (snapshot: string) => run(ctx, { operation: 'patch', snapshot });
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'g6-test-'));
+  ctx = {
+    root: dir,
+    baseCommit: '',
+    scopeVersion: 'a'.repeat(64),
+    signal: new AbortController().signal,
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  for (const name of ['cancel', 'old name', 'gone', 'edited'])
+    write(name, name + '\n');
+  write('.gitignore', 'ignored\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  ctx.baseCommit = git('rev-parse', 'HEAD');
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+it('applies the exact net tree to a clean base without touching the source index or HEAD', async () => {
+  const clean = mkdtempSync(join(tmpdir(), 'g6-clean-'));
+  git('worktree', 'add', '--quiet', '--detach', clean, ctx.baseCommit);
+  try {
+    write('cancel', 'committed');
+    write('committed', 'kept');
+    git('add', '.');
+    git('commit', '-qm', 'second');
+    write('cancel', 'cancel\n');
+    git('mv', 'old name', 'new name');
+    git('rm', 'gone');
+    write('edited', 'staged');
+    write('staged', 'new');
+    git('add', 'edited', 'staged');
+    write('edited', 'local');
+    write('新 file', 'untracked');
+    write('ignored', 'skip');
+    const index = () => readFileSync(join(dir, '.git/index'));
+    const before = index();
+    const head = git('rev-parse', 'HEAD');
+    const result = await changes();
+    expect(result).toMatchObject({ v: 1, baseCommit: ctx.baseCommit, head });
+    expect(result.files).toEqual(
+      expect.arrayContaining([
+        { path: 'committed', status: 'A' },
+        { path: 'edited', status: 'M' },
+        { path: 'staged', status: 'A' },
+        { path: 'new name', oldPath: 'old name', status: 'R' },
+        { path: 'gone', status: 'D' },
+        { path: '新 file', status: 'A' },
+      ]),
+    );
+    expect(result.files).toHaveLength(6);
+    const output = await patch(result.snapshot);
+    if (output.operation !== 'patch') throw new Error();
+    expect(index()).toEqual(before);
+    expect(git('rev-parse', 'HEAD')).toBe(head);
+    write('export.patch', output.data.patch);
+    git('-C', clean, 'apply', '--check', join(dir, 'export.patch'));
+    git('-C', clean, 'apply', join(dir, 'export.patch'));
+    rmSync(join(dir, 'export.patch'));
+    git('-C', clean, 'add', '-A');
+    git('add', '-A');
+    expect(git('-C', clean, 'write-tree')).toBe(git('write-tree'));
+  } finally {
+    rmSync(clean, { recursive: true, force: true });
+  }
+});
+
+it('rejects stale file bytes, index-only changes and a new HEAD even for identical rows', async () => {
+  write('new', 'one');
+  const first = await changes();
+  write('new', 'two');
+  await expect(patch(first.snapshot)).rejects.toMatchObject({ status: 409 });
+  const second = await changes();
+  git('add', 'new');
+  await expect(patch(second.snapshot)).rejects.toMatchObject({ status: 409 });
+  const third = await changes();
+  git('commit', '--allow-empty', '-qm', 'advance', '--only');
+  await expect(patch(third.snapshot)).rejects.toMatchObject({ status: 409 });
+});
+
+it('excludes reserved components from both trees before rename detection and patch export', async () => {
+  write('.qwen-managed-old', 'BASE_PRIVATE');
+  write('.qwen-managed-storage.json', 'TRACKED_PRIVATE');
+  git('add', '.');
+  git('commit', '-qm', 'internal markers');
+  ctx.baseCommit = git('rev-parse', 'HEAD');
+  git('rm', '.qwen-managed-old');
+  write('.qwen-managed-storage.json', 'CURRENT_PRIVATE');
+  mkdirSync(join(dir, 'sub/.Qwen-child-workspaces'), { recursive: true });
+  write('sub/.Qwen-child-workspaces/file', 'CHILD_PRIVATE');
+  write('sub/.QWEN-MANAGED-storage.json', 'NESTED_PRIVATE');
+  write('.qwen-child-workspaces.txt', 'public');
+  const result = await changes();
+  expect(result.files).toEqual([
+    { path: '.qwen-child-workspaces.txt', status: 'A' },
+  ]);
+  const output = await patch(result.snapshot);
+  if (output.operation !== 'patch') throw new Error();
+  expect(output.data.patch).toContain('+public');
+  expect(output.data.patch).not.toMatch(
+    /_PRIVATE|\.qwen-managed-|\.qwen-child-workspaces\//i,
+  );
+});
+
+it('binds snapshots to the exact nonblank scope version alone', async () => {
+  write('.qwen-managed-storage.json', 'CURRENT_PRIVATE');
+  write('normal', 'public');
+  const first = await changes();
+  expect(first.files).toEqual([{ path: 'normal', status: 'A' }]);
+  const output = await patch(first.snapshot);
+  if (output.operation !== 'patch') throw new Error();
+  expect(output.data.patch).not.toMatch(
+    /CURRENT_PRIVATE|\.qwen-managed-storage/,
+  );
+  ctx.scopeVersion = 'b'.repeat(64);
+  expect((await changes()).snapshot).not.toBe(first.snapshot);
+  await expect(patch(first.snapshot)).rejects.toMatchObject({ status: 409 });
+  for (const scopeVersion of [
+    ' ',
+    'a'.repeat(63),
+    'A'.repeat(64),
+    'a'.repeat(65),
+  ]) {
+    ctx.scopeVersion = scopeVersion;
+    await expect(changes()).rejects.toMatchObject({ status: 409 });
+  }
+});
+
+it('rejects unsafe checkout config and active split indexes', async () => {
+  git('config', 'filter.example.clean', 'unused');
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
+  git('config', '--unset', 'filter.example.clean');
+  git('update-index', '--split-index');
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
+  git('update-index', '--no-split-index');
+  expect((await changes()).files).toEqual([]);
+});
+
+it('rejects an invalid rename source as well as an invalid destination', async () => {
+  const invalid = 'bad\nname';
+  git('mv', 'edited', invalid);
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
+  git('commit', '-qm', 'invalid path');
+  ctx.baseCommit = git('rev-parse', 'HEAD');
+  git('mv', invalid, 'edited');
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
+});
+
+it('accepts exactly 2 MiB of serialized UTF-8 and rejects one more byte without truncation', async () => {
+  const size = 2 * 1024 * 1024;
+  const sample = '中"';
+  write('large', sample);
+  const header = Buffer.byteLength(
+    JSON.stringify(await patch((await changes()).snapshot)),
+  );
+  const content = sample + 'x'.repeat(size - header);
+  write('large', content);
+  const exact = await patch((await changes()).snapshot);
+  expect(Buffer.byteLength(JSON.stringify(exact))).toBe(size);
+  write('large', content + 'x');
+  await expect(patch((await changes()).snapshot)).rejects.toMatchObject({
+    status: 409,
+    message: 'Session changes exceed 2 MiB',
+  });
+});
+
+it('lists binary edits but refuses the whole patch', async () => {
+  write('new', 'ok');
+  write('edited', 'a\0b');
+  const result = await changes();
+  expect(result.files).toContainEqual({ path: 'edited', status: 'binary' });
+  await expect(patch(result.snapshot)).rejects.toMatchObject({ status: 409 });
+});
+
+it('fails closed on bad requests, missing, expression, unrelated and unborn bases', async () => {
+  await expect(
+    run(ctx, { operation: 'changes', extra: true } as { operation: 'changes' }),
+  ).rejects.toMatchObject({ status: 400 });
+  for (const baseCommit of [
+    '',
+    'HEAD',
+    '0'.repeat(40),
+    git('commit-tree', 'HEAD^{tree}', '-m', 'other'),
+  ])
+    await expect(
+      run({ ...ctx, baseCommit }, { operation: 'changes' }),
+    ).rejects.toMatchObject({ status: 409 });
+  git('switch', '-q', '--orphan', 'empty');
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
+});
+
+it('rejects conflicts even after merge metadata is removed', async () => {
+  git('switch', '-qc', 'other');
+  write('edited', 'other');
+  git('commit', '-qam', 'other');
+  git('switch', '-q', 'main');
+  write('edited', 'main');
+  git('commit', '-qam', 'main');
+  expect(() => git('merge', 'other')).toThrow();
+  git('merge', '--quit');
+  expect(git('ls-files', '-u')).not.toBe('');
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
+});
+
+it('rejects missing index, oversized files and cancelled reads', async () => {
+  await expect(
+    run({ ...ctx, signal: AbortSignal.abort() }, { operation: 'changes' }),
+  ).rejects.toMatchObject({ status: 409 });
+  write('huge', 'x'.repeat(16 * 1024 * 1024));
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
+  rmSync(join(dir, 'huge'));
+  rmSync(join(dir, '.git/index'));
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
+});
+
+it('does not follow links or export incomplete coverage', async () => {
+  expect((await changes()).files).toEqual([]);
+  symlinkSync('.git/config', join(dir, 'link'));
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
+  rmSync(join(dir, 'link'));
+  git('init', '-q', 'nested');
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
+});
