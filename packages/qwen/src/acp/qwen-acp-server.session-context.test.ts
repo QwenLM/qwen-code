@@ -270,26 +270,39 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
       server as unknown as { getCallContext(id: string): unknown },
       'getCallContext',
     ).mockReturnValue({});
+    const superSetMode = vi
+      .spyOn(AcpServer.prototype, 'setSessionMode')
+      .mockImplementation(async (params) => {
+        mode = params.modeId;
+        return {};
+      });
 
+    // Non-plan daemon mode delegates to super.setSessionMode with kernel vocabulary
+    // so the base class sets state.active and refreshes its cached state.
     await server.setSessionMode({ sessionId: ID, modeId: 'auto-edit' });
+    expect(superSetMode).toHaveBeenCalledWith({
+      sessionId: ID,
+      modeId: 'acceptEdits',
+    });
     expect(mode).toBe('acceptEdits');
     expect(plan).toBe(false);
-    expect(sessionUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: ID,
-        update: {
-          sessionUpdate: 'current_mode_update',
-          currentModeId: 'auto-edit',
-        },
-      }),
-    );
 
+    // Plan transitions use handleSessionApprovalMode and emit daemon-vocab updates.
     const planResult = await server.setSessionConfigOption({
       sessionId: ID,
       configId: 'mode',
       value: 'plan',
     });
     expect(plan).toBe(true);
+    expect(sessionUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'current_mode_update',
+          currentModeId: 'plan',
+        },
+      }),
+    );
     expect(planResult.configOptions[0]).toMatchObject({
       id: 'mode',
       currentValue: 'plan',

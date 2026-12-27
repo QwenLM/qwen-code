@@ -16,7 +16,15 @@ import {
   BRAND_PROTOCOL_NAMESPACE,
   CoreEvent,
   coreEvents,
+  type Config,
 } from '@qwen-code/core';
+import {
+  buildSessionModesData,
+  buildSessionModesDataFromId,
+  describeApprovalMode,
+  normalizeKernelModeIdToDaemon,
+} from './ext/session-approval-mode.js';
+import { normalizeModeConfigOptions } from './ext/session-context.js';
 import { normalizeSessionId } from './session-id.js';
 
 export interface UpdateMetaThreadEvent {
@@ -26,6 +34,9 @@ export interface UpdateMetaThreadEvent {
 }
 
 export type ReadSessionMessages = (sessionId: string) => readonly unknown[];
+export type ReadSessionConfig = (
+  sessionId: string,
+) => Pick<Config, 'getPermissionMode' | 'isPlanMode'> | undefined;
 
 interface ParsedUsage {
   inputTokens?: number;
@@ -61,7 +72,7 @@ const MAX_SEEN_ASSISTANT_IDS = 256;
 const MAX_TRACKED_TOOL_CALLS = 512;
 const ROOT_STREAM_KEY = '';
 
-const BUILTIN_TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
+export const BUILTIN_TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
   Read: 'read',
   read_file: 'read',
   NotebookRead: 'read',
@@ -103,6 +114,12 @@ const BUILTIN_TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
   EnterPlanMode: 'think',
 };
 
+export function inferToolKind(toolName: string): ToolKind {
+  return Object.hasOwn(BUILTIN_TOOL_KINDS, toolName)
+    ? BUILTIN_TOOL_KINDS[toolName]
+    : 'other';
+}
+
 /**
  * Tracks per-session ACP updates and emits live `_meta.usage` frames on the
  * shape `BridgeClient.recordLiveTokenUsage` expects (`_meta.usage.{inputTokens,
@@ -114,6 +131,7 @@ export class UpdateMetaTracker {
   private readonly toolCalls = new Map<string, Map<string, TrackedToolCall>>();
   private readonly onRetryAttempt: (payload: { sessionId?: string }) => void;
   private readMessages?: ReadSessionMessages;
+  private readConfig?: ReadSessionConfig;
   private disposed = false;
 
   constructor(
@@ -133,6 +151,10 @@ export class UpdateMetaTracker {
    */
   setMessageReader(reader: ReadSessionMessages): void {
     this.readMessages = reader;
+  }
+
+  setConfigReader(reader: ReadSessionConfig): void {
+    this.readConfig = reader;
   }
 
   observeOutboundUpdate(notification: SessionNotification): void {
@@ -178,6 +200,45 @@ export class UpdateMetaTracker {
   ): SessionNotification {
     this.observeOutboundUpdate(notification);
     const update = notification.update;
+
+    if (update.sessionUpdate === 'current_mode_update') {
+      const config = this.readConfig?.(notification.sessionId);
+      const currentModeId = config
+        ? describeApprovalMode(config).mode
+        : normalizeKernelModeIdToDaemon(update.currentModeId);
+      if (currentModeId === update.currentModeId) return notification;
+      return {
+        ...notification,
+        update: {
+          ...update,
+          currentModeId,
+        },
+      };
+    }
+
+    if (update.sessionUpdate === 'config_option_update') {
+      const modeOption = update.configOptions.find(
+        (option) => option.type === 'select' && option.id === 'mode',
+      );
+      if (!modeOption || modeOption.type !== 'select') return notification;
+      const config = this.readConfig?.(notification.sessionId);
+      const modes = config
+        ? buildSessionModesData(config)
+        : buildSessionModesDataFromId(modeOption.currentValue);
+      const configOptions = normalizeModeConfigOptions(
+        update.configOptions,
+        modes,
+      );
+      if (!configOptions) return notification;
+      return {
+        ...notification,
+        update: {
+          ...update,
+          configOptions,
+        },
+      };
+    }
+
     if (
       update.sessionUpdate !== 'tool_call' &&
       update.sessionUpdate !== 'tool_call_update'

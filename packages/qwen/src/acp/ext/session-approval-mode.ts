@@ -125,14 +125,21 @@ export function describeApprovalMode(config: ModeConfig): {
   mode: string;
   planExecutionMode?: string;
 } {
-  const kernelMode = config.getPermissionMode();
-  // The daemon has no name for `dontAsk`, which only settings or a direct
-  // client can select.
-  const mode =
-    MODES.find(({ kernel }) => kernel === kernelMode)?.name ?? 'default';
+  const mode = normalizeKernelModeIdToDaemon(config.getPermissionMode());
   return config.isPlanMode()
     ? { mode: 'plan', planExecutionMode: mode }
     : { mode };
+}
+
+/** Maps a kernel permission mode ID into the daemon's approval-mode vocabulary. */
+export function normalizeKernelModeIdToDaemon(modeId: string): string {
+  if (modeId === 'plan') return 'plan';
+  // The daemon has no name for `dontAsk`, which only settings or a direct
+  // client can select.
+  return (
+    MODES.find(({ kernel, name }) => kernel === modeId || name === modeId)
+      ?.name ?? 'default'
+  );
 }
 
 /** Builds ACP `modes` in the daemon's approval-mode vocabulary. */
@@ -141,6 +148,14 @@ export function buildSessionModesData(config: ModeConfig): SessionModeState {
   return {
     currentModeId: mode,
     ...(planExecutionMode ? { _meta: { planExecutionMode } } : {}),
+    availableModes: DAEMON_AVAILABLE_MODES.map((entry) => ({ ...entry })),
+  };
+}
+
+/** Builds ACP `modes` in the daemon's vocabulary from a raw mode ID. */
+export function buildSessionModesDataFromId(modeId: string): SessionModeState {
+  return {
+    currentModeId: normalizeKernelModeIdToDaemon(modeId),
     availableModes: DAEMON_AVAILABLE_MODES.map((entry) => ({ ...entry })),
   };
 }

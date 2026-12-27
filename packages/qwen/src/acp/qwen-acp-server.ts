@@ -279,6 +279,9 @@ export class QwenAcpServer extends AcpServer {
       (sessionId) =>
         this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
     );
+    options.updateMeta?.setConfigReader((sessionId) =>
+      this.getLiveSessionConfig(sessionId),
+    );
     options.midTurn?.connect(params.connection, {
       isLive: (sessionId) => this.manager.isLive(sessionId),
       submit: async (sessionId, uuid, content) => {
@@ -840,19 +843,30 @@ export class QwenAcpServer extends AcpServer {
   override async setSessionMode(
     params: SetSessionModeRequest,
   ): Promise<SetSessionModeResponse> {
+    const config = this.getLiveSessionConfig(params.sessionId);
+    if (!config) {
+      return super.setSessionMode(params);
+    }
+    const isPlanTransition = params.modeId === 'plan' || config.isPlanMode();
+    if (!isPlanTransition) {
+      const modeId =
+        params.modeId === 'auto-edit' ? 'acceptEdits' : params.modeId;
+      return super.setSessionMode({ ...params, modeId });
+    }
     const isDaemonMode =
       params.modeId === 'plan' ||
       params.modeId === 'default' ||
       params.modeId === 'auto-edit' ||
       params.modeId === 'auto' ||
       params.modeId === 'yolo';
-    const config = isDaemonMode
-      ? this.getLiveSessionConfig(params.sessionId)
-      : undefined;
-    if (!config) {
+    if (!isDaemonMode) {
       return super.setSessionMode(params);
     }
     await this.ensureAuthenticated();
+    const state = this.getSessionState(params.sessionId) as
+      | { active?: boolean }
+      | undefined;
+    if (state) state.active = true;
     const normalizedId = normalizeSessionId(params.sessionId);
     const sessionId = this.manager.isLive(params.sessionId)
       ? params.sessionId

@@ -48,6 +48,7 @@ export type SessionContextConfig = Pick<
       | 'getEffectiveContextWindow'
       | 'getModelProviderManager'
       | 'getCustomProviderManager'
+      | 'getSessionPersistence'
       | 'getWorkingDir'
       | 'getTargetDir'
     >
@@ -291,10 +292,23 @@ export async function buildSessionConfigOptions(
       })),
     },
   ];
-  const reasoningOption = await buildSessionReasoningEffortOption(
-    config,
-    models.currentModelId,
+  const activeEntry = models.availableModels.find(
+    (model) => model.modelId === models.currentModelId,
   );
+  const embeddedOptions = activeEntry?._meta?.['configOptions'];
+  const embeddedReasoning = Array.isArray(embeddedOptions)
+    ? (embeddedOptions.find(
+        (entry): entry is SessionConfigOption =>
+          typeof entry === 'object' &&
+          entry !== null &&
+          (entry as { id?: unknown }).id === 'reasoning_effort',
+      ) ?? null)
+    : null;
+  const reasoningOption =
+    embeddedReasoning ??
+    (activeEntry && activeEntry._meta?.['isRuntime'] !== true
+      ? null
+      : await buildSessionReasoningEffortOption(config, models.currentModelId));
   if (reasoningOption) {
     options.push(reasoningOption);
   }
@@ -350,7 +364,7 @@ export async function handleSessionContext(
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     workspaceCwd: host.getWorkspaceCwd(sessionId),
-    canAcceptBackgroundNotifications: true,
+    canAcceptBackgroundNotifications: config.getSessionPersistence?.() ?? true,
     state: {
       _meta: {
         ...(typeof authType === 'string' && authType ? { authType } : {}),

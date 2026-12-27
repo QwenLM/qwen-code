@@ -685,4 +685,74 @@ describe('wrapConnectionWithUpdateMeta', () => {
       _meta: { toolName: 'shell' },
     });
   });
+
+  it('normalizes outbound current_mode_update and config_option_update to daemon mode vocabulary', async () => {
+    const { raw, connection, tracker } = setup();
+
+    // Without config reader, translates kernel mode ids directly.
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: 'acceptEdits',
+      },
+    });
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          {
+            type: 'select',
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            currentValue: 'dontAsk',
+            options: [{ value: 'dontAsk', name: "Don't Ask" }],
+          },
+        ],
+      },
+    });
+
+    expect(raw.updates[0]).toEqual({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: 'auto-edit',
+      },
+    });
+    expect(raw.updates[1].update).toMatchObject({
+      sessionUpdate: 'config_option_update',
+      configOptions: [
+        expect.objectContaining({
+          id: 'mode',
+          currentValue: 'default',
+          options: expect.arrayContaining([
+            expect.objectContaining({ value: 'plan' }),
+            expect.objectContaining({ value: 'auto-edit' }),
+          ]),
+        }),
+      ],
+    });
+
+    // With config reader in plan mode, reports 'plan' even when harness emits 'acceptEdits'.
+    tracker.setConfigReader(() => ({
+      getPermissionMode: () => 'acceptEdits',
+      isPlanMode: () => true,
+    }));
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: 'acceptEdits',
+      },
+    });
+    expect(raw.updates[2]).toEqual({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: 'plan',
+      },
+    });
+  });
 });

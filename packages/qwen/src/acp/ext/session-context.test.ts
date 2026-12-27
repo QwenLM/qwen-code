@@ -257,6 +257,32 @@ describe('buildSessionModelsData', () => {
       expect.objectContaining({ id: 'reasoning_effort', currentValue: 'high' }),
     );
   });
+
+  it('derives canAcceptBackgroundNotifications from getSessionPersistence and avoids re-fetching model catalog for reasoning option', async () => {
+    const getModel = vi.fn(async () => makeModel());
+    const config = makeConfig({
+      getSessionPersistence: () => false,
+      getModelProviderManager: () =>
+        ({
+          listModels: async () => [makeModel()],
+          getModel,
+          getModelConfig: () => ({ reasoning: { effort: 'high' } }),
+        }) as unknown as ReturnType<
+          NonNullable<SessionContextConfig['getModelProviderManager']>
+        >,
+    });
+
+    const result = await handleSessionContext(
+      { sessionId: ID },
+      {
+        isLive: () => true,
+        getConfig: () => config,
+        getWorkspaceCwd: () => '/work/repo',
+      },
+    );
+    expect(result['canAcceptBackgroundNotifications']).toBe(false);
+    expect(getModel).not.toHaveBeenCalled();
+  });
 });
 
 describe('handleSessionContext', () => {
