@@ -1420,6 +1420,8 @@ export interface BridgeSessionGoal {
     /** Why the Goal last stopped, or the verifier's most recent reason. */
     lastReason?: string;
   } | null;
+  /** True when read from persisted disk state because the live engine does not support goal methods (`-32601`). */
+  readOnly?: true;
 }
 
 export interface SessionPrCommentActivityInfo {

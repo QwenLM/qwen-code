@@ -27,6 +27,10 @@ const keys = [
   'displaySql',
 ];
 
+export function resultValue(result: DataResult): string {
+  return JSON.stringify(result, [...keys, 'name', 'type']);
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

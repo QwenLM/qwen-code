@@ -374,6 +374,22 @@ export function ContextUsageMessage({
 }) {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
+  if (status.unavailable) {
+    return (
+      <section
+        className={`${styles.panel}${compact ? ` ${styles.compact}` : ''}`}
+        role={compact ? undefined : 'group'}
+        aria-label={compact ? undefined : t('contextUsage.title')}
+      >
+        {!compact && (
+          <div className={styles.header}>
+            <div className={styles.title}>{t('contextUsage.title')}</div>
+          </div>
+        )}
+        <div className={styles.secondary}>{t('contextUsage.unavailable')}</div>
+      </section>
+    );
+  }
   const { usage } = status;
   const { breakdown, contextWindowSize } = usage;
   const hasTokenCount = usage.totalTokens > 0;
