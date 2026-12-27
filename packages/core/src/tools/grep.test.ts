@@ -1281,6 +1281,15 @@ describe('GrepTool', () => {
               '\n---\n[Search did not complete: Some files could not be searched.]',
             );
             expect(grepArgv()).toHaveLength(grep === 'real' ? 2 : 1);
+            const limited = await run({ pattern: 'needle', glob, limit: 1 });
+            expect(limited.returnDisplay).toBe(
+              'Found 2 matches (truncated, incomplete)',
+            );
+            expectContent(
+              limited,
+              '[1 line truncated] ...',
+              '\n---\n[Search did not complete: Some files could not be searched.]',
+            );
             const missing = await run({ pattern: 'absent', glob });
             expect(missing.returnDisplay).toBe('Search incomplete');
             expect(missing.llmContent).toContain(
@@ -1390,6 +1399,61 @@ describe('GrepTool', () => {
             listing.mockRestore();
             spy.mockRestore();
             await fs.rm(outside, { recursive: true, force: true });
+          }
+        },
+      );
+
+      it.each(['matching', 'different'] as const)(
+        'checks a portable raw file with %s descriptor identity',
+        async (identity) => {
+          const filename = absolute(raw);
+          await fs.writeFile(filename, 'needle raw');
+          stubGit([raw]);
+
+          const open = fs.open;
+          const closed = vi.fn();
+          const spy = vi
+            .spyOn(fs, 'open')
+            .mockImplementation(async (...args) => {
+              const handle = await open(...args);
+              if (Buffer.isBuffer(args[0]) && args[0].equals(filename)) {
+                const close = handle.close.bind(handle);
+                vi.spyOn(handle, 'close').mockImplementation(async () => {
+                  await close();
+                  closed();
+                });
+                if (identity === 'different') {
+                  const stat = await handle.stat({ bigint: true });
+                  stat.ino += 1n;
+                  vi.spyOn(handle, 'stat').mockResolvedValueOnce(stat);
+                }
+              }
+              return handle;
+            });
+          const platform = Object.getOwnPropertyDescriptor(
+            process,
+            'platform',
+          )!;
+          try {
+            Object.defineProperty(process, 'platform', { value: 'darwin' });
+            const result = await run({ pattern: 'needle' });
+            expect(spy).toHaveBeenCalledWith(filename, expect.any(Number));
+            expect(closed).toHaveBeenCalledTimes(1);
+            if (identity === 'matching') {
+              expect(result.returnDisplay).toBe('Found 1 match');
+              expectContent(
+                result,
+                'File (non-UTF-8, hex): ' + raw.toString('hex'),
+                'L1: needle raw',
+              );
+            } else {
+              expect(result.returnDisplay).toBe('Search incomplete');
+              expect(result.llmContent).not.toContain('L1: needle raw');
+              expect(grepArgv()).toHaveLength(0);
+            }
+          } finally {
+            Object.defineProperty(process, 'platform', platform);
+            spy.mockRestore();
           }
         },
       );

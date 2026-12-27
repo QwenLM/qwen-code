@@ -119,36 +119,53 @@ function rawAbsolutePath(cwd: string, file: Buffer): Buffer {
   return Buffer.concat([Buffer.from(cwd + path.sep), file]);
 }
 
+async function lstatRawGitFile(absolute: Buffer, entry: Buffer) {
+  for (let i = entry.indexOf('/'); i !== -1; i = entry.indexOf('/', i + 1)) {
+    const parent = absolute.subarray(0, absolute.length - entry.length + i);
+    if (!(await fsPromises.lstat(parent)).isDirectory()) return undefined;
+  }
+  return fsPromises.lstat(absolute, { bigint: true });
+}
+
 async function isRegularGitFile(
   cwd: string,
   entry: string | Buffer,
 ): Promise<boolean> {
-  if (typeof entry === 'string') {
-    return (await fsPromises.lstat(path.resolve(cwd, entry))).isFile();
-  }
-  const absolute = rawAbsolutePath(cwd, entry);
-  for (let i = entry.indexOf('/'); i !== -1; i = entry.indexOf('/', i + 1)) {
-    const parent = absolute.subarray(0, absolute.length - entry.length + i);
-    if (!(await fsPromises.lstat(parent)).isDirectory()) return false;
-  }
-  return (await fsPromises.lstat(absolute)).isFile();
+  const stat =
+    typeof entry === 'string'
+      ? await fsPromises.lstat(path.resolve(cwd, entry))
+      : await lstatRawGitFile(rawAbsolutePath(cwd, entry), entry);
+  return stat?.isFile() ?? false;
 }
 
 // A directory can change while ordinary grep batches run. On Linux, anchor
 // each lookup to the open parent so O_NOFOLLOW protects every component.
 async function openRawFile(cwd: string, file: Buffer, signal: AbortSignal) {
   const flags =
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+    constants.O_RDONLY |
+    (constants.O_NOFOLLOW ?? 0) |
+    (constants.O_NONBLOCK ?? 0);
   // A trailing slash or /. would make the kernel follow a final symlink.
   const root = cwd.replace(/(?:\/\.?)+$/, '') || '/';
   if (process.platform !== 'linux') {
-    if (
-      !(await fsPromises.lstat(root)).isDirectory() ||
-      (file.includes('/') && !(await isRegularGitFile(root, file)))
-    ) {
-      throw new Error('Unsafe Git path');
+    if (!(await fsPromises.lstat(root)).isDirectory()) {
+      throw new Error('Unsafe Git search root');
     }
-    return fsPromises.open(rawAbsolutePath(root, file), flags);
+    const absolute = rawAbsolutePath(root, file);
+    const before = await lstatRawGitFile(absolute, file);
+    if (!before?.isFile()) throw new Error('Unsafe Git path');
+    signal.throwIfAborted();
+
+    const handle = await fsPromises.open(absolute, flags);
+    try {
+      if (!isSameFileIdentity(before, await handle.stat({ bigint: true }))) {
+        throw new Error('Cannot verify Git file descriptor');
+      }
+      return handle;
+    } catch (error) {
+      await handle.close();
+      throw error;
+    }
   }
 
   const dirFlags =
