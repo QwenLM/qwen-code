@@ -16,6 +16,8 @@ Offer a third action alongside continuing to plan and implementing here when a d
 
 ## Risks and verification
 
+If the plan approval becomes stale before the vote is accepted, the voting client receives a negative acknowledgement. The mediator records a cancellation and sends that outcome to the ACP caller and to clients observing or replaying the event.
+
 Stale approvals, cancellations and failed launches must never fall back to implementing in the parent. Show failures in the planner so the user can request approval again. Retain the usual delegation limits. Check approval binding, first prompt dispatch, cancellation and replay in focused tests. With a controlled model, verify all three actions, the exact child input, a single implementation turn, parent state and navigation. Inspect desktop and narrow layouts in both themes.
 
 ## Open questions

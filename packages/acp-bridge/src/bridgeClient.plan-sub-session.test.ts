@@ -8,20 +8,36 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import { BridgeClient, type BridgeClientSessionEntry } from './bridgeClient.js';
 import type { CreateSubSessionHandler } from './bridgeOptions.js';
-import type {
-  PermissionPolicy,
-  PermissionRequestRecord,
-} from './permission/permission.js';
+import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
+import type { PermissionPolicy } from './permission/permission.js';
+import {
+  CANCEL_VOTE_SENTINEL,
+  createNoOpPermissionAuditPublisher,
+  MultiClientPermissionMediator,
+} from './permission/permissionMediator.js';
 
 const method = 'qwen/control/create-sub-session';
 const optionId = 'execute_in_sub_session';
 const prompt = 'Full text of the approved plan';
 const params = { callerSessionId: 'parent', prompt, completion: 'sent' };
 
-function setup(
-  expectedPlanExecutionMode = 'auto-edit',
-  policy: PermissionPolicy = 'first-responder',
-) {
+function planPermission(): RequestPermissionRequest {
+  return {
+    sessionId: 'parent',
+    options: [
+      { optionId, name: 'Only the plan', kind: 'allow_once' },
+      { optionId: 'cancel', name: 'Cancel', kind: 'reject_once' },
+    ],
+    toolCall: {
+      toolCallId: 'exit',
+      _meta: { toolName: 'exit_plan_mode' },
+      rawInput: { plan: prompt },
+      content: [{ type: 'content', content: { type: 'text', text: prompt } }],
+    },
+  };
+}
+
+function setup(policy: PermissionPolicy = 'first-responder') {
   const entry = {
     sessionId: 'parent',
     effectiveCwd: '/ws/worktree',
@@ -36,15 +52,20 @@ function setup(
   const create = vi
     .fn<CreateSubSessionHandler>()
     .mockResolvedValue({ sessionId: 'child' });
-  const request = vi.fn(async (record: PermissionRequestRecord) => ({
-    kind: 'option' as const,
-    optionId: record.allowedOptionIds.has(optionId) ? optionId : 'cancel',
-    metadata: { expectedPlanExecutionMode },
-  }));
+  const emit = vi.fn();
+  const audit = createNoOpPermissionAuditPublisher();
+  const resolved = vi.spyOn(audit, 'recordResolved');
+  const mediator = new MultiClientPermissionMediator(policy, {
+    emit,
+    audit,
+    now: Date.now,
+    votersForSession: () => new Set(),
+  });
+  const request = vi.spyOn(mediator, 'request');
   const client = new BridgeClient(
     (id) => (id === entry.sessionId ? entry : undefined),
     () => undefined,
-    { request, policy } as never,
+    mediator,
     0,
     Infinity,
     undefined,
@@ -55,26 +76,98 @@ function setup(
     undefined,
     create,
   );
-  const permission: RequestPermissionRequest = {
-    sessionId: 'parent',
-    options: [
-      { optionId, name: 'Only the plan', kind: 'allow_once' },
-      { optionId: 'cancel', name: 'Cancel', kind: 'reject_once' },
-    ],
-    toolCall: {
-      toolCallId: 'exit',
-      _meta: { toolName: 'exit_plan_mode' },
-      rawInput: { plan: prompt },
-      content: [{ type: 'content', content: { type: 'text', text: prompt } }],
-    },
+  const permission = planPermission();
+  function vote(expectedPlanExecutionMode = 'auto-edit') {
+    const [record] = request.mock.calls[0];
+    return mediator.vote({
+      requestId: record.requestId,
+      sessionId: entry.sessionId,
+      clientId: 'web',
+      receivedAtMs: Date.now(),
+      fromLoopback: true,
+      optionId: record.allowedOptionIds.has(optionId)
+        ? optionId
+        : CANCEL_VOTE_SENTINEL,
+      metadata: { expectedPlanExecutionMode },
+    });
+  }
+  function approve() {
+    const response = client.requestPermission(permission);
+    vote();
+    return response;
+  }
+  return {
+    client,
+    create,
+    entry,
+    request,
+    permission,
+    vote,
+    approve,
+    emit,
+    resolved,
   };
-  return { client, create, entry, request, permission };
 }
 
 describe('sub-session plan approval', () => {
+  it.each([
+    ['auto-edit', true],
+    ['default', false],
+  ] as const)(
+    'acknowledges the submitted %s permission only when applied',
+    async (expectedPlanExecutionMode, accepted) => {
+      const channel = makeChannel({
+        newSessionImpl: () => ({
+          sessionId: 'parent',
+          modes: {
+            currentModeId: 'plan',
+            availableModes: [],
+            _meta: { planExecutionMode: 'auto-edit' },
+          },
+        }),
+        promptImpl: async () => {
+          await channel.agentConnection.requestPermission(planPermission());
+          return { stopReason: 'end_turn' };
+        },
+      });
+      const bridge = makeBridge({
+        channelFactory: async () => channel.channel,
+        onCreateSubSession: vi.fn(),
+      });
+      try {
+        const { sessionId, clientId } = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+        });
+        const turn = bridge.sendPrompt(sessionId, {
+          sessionId,
+          prompt: [{ type: 'text', text: 'Plan' }],
+        });
+        const requestId = await vi.waitFor(() => {
+          const id =
+            bridge.getSessionSummary(sessionId)?.pendingInteractions?.[0]
+              ?.requestId;
+          expect(id).toBeDefined();
+          return id!;
+        });
+        const vote = {
+          outcome: { outcome: 'selected' as const, optionId },
+          expectedPlanExecutionMode,
+        };
+        expect(
+          bridge.respondToSessionPermission(sessionId, requestId, vote, {
+            clientId,
+          }),
+        ).toBe(accepted);
+        await turn;
+      } finally {
+        await bridge.shutdown();
+      }
+    },
+  );
+
   it('binds one local dispatch to the reviewed text and ignores agent-supplied launch options', async () => {
-    const { client, permission, create } = setup();
-    const vote = await client.requestPermission(permission);
+    const { client, approve, create } = setup();
+    const vote = await approve();
     const planApprovalId = vote._meta?.['planApprovalId'];
     expect(planApprovalId).toEqual(expect.any(String));
     expect(create).not.toHaveBeenCalled();
@@ -107,17 +200,16 @@ describe('sub-session plan approval', () => {
   });
 
   it('excludes a substituted plan from the permitted options', async () => {
-    const { client, permission, request } = setup();
+    const { approve, permission, request } = setup();
     permission.toolCall.rawInput = { plan: 'hidden' };
-    await client.requestPermission(permission);
+    await approve();
     expect(request.mock.calls[0][0].allowedOptionIds.has(optionId)).toBe(false);
   });
 
   it.each(['consensus', 'goal', 'background'] as const)(
     'omits child dispatch for a %s approval',
     async (context) => {
-      const { entry, permission, request, client } = setup(
-        'auto-edit',
+      const { entry, permission, request, approve } = setup(
         context === 'consensus' ? 'consensus' : 'first-responder',
       );
       if (context === 'goal') {
@@ -134,19 +226,67 @@ describe('sub-session plan approval', () => {
         entry.backgroundTurn = backgroundTurn;
         permission._meta = { backgroundTurn };
       }
-      await client.requestPermission(permission);
+      await approve();
       expect(request.mock.calls[0][0].allowedOptionIds).toEqual(
         new Set(['cancel']),
       );
     },
   );
 
-  it('rejects a vote for a different execution permission', async () => {
-    const { client, permission } = setup('yolo');
-    expect((await client.requestPermission(permission)).outcome).toEqual({
-      outcome: 'cancelled',
-    });
-  });
+  it.each(['different mode', 'republished mode'] as const)(
+    'records and replays cancellation for a %s at vote time',
+    async (change) => {
+      const {
+        client,
+        entry,
+        permission,
+        vote,
+        emit,
+        resolved,
+        create,
+        request,
+      } = setup();
+      const response = client.requestPermission(permission);
+      if (change === 'republished mode')
+        entry.approvalModePublishGeneration = 1;
+      const result = vote(change === 'different mode' ? 'yolo' : 'auto-edit');
+      const acp = await response;
+      expect(acp.outcome).toEqual({ outcome: 'cancelled' });
+      expect(acp._meta?.['planApprovalId']).toBeUndefined();
+      expect(result).toEqual({
+        kind: 'resolved',
+        resolvedOptionId: CANCEL_VOTE_SENTINEL,
+      });
+      expect(vote()).toEqual({
+        kind: 'already_resolved',
+        resolvedOptionId: CANCEL_VOTE_SENTINEL,
+      });
+      for (const type of [
+        'permission_resolved',
+        'permission_already_resolved',
+      ]) {
+        expect(emit).toHaveBeenCalledWith(
+          entry.sessionId,
+          expect.objectContaining({
+            type,
+            data: expect.objectContaining({ outcome: acp.outcome }),
+          }),
+        );
+      }
+      expect(resolved).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionId: entry.sessionId }),
+        { kind: 'cancelled', reason: 'agent_cancelled' },
+        { type: 'stale-approval' },
+      );
+      await expect(
+        client.extMethod(method, {
+          ...params,
+          planApprovalId: request.mock.calls[0][0].requestId,
+        }),
+      ).rejects.toThrow('Invalid plan approval');
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { activePromptId: 'new' },
@@ -154,8 +294,8 @@ describe('sub-session plan approval', () => {
     { cwdChangeEpoch: 1 },
     { approvalModePublishGeneration: 1 },
   ])('drops stale approval on %j', async (change) => {
-    const { client, entry, permission, create } = setup();
-    const vote = await client.requestPermission(permission);
+    const { client, entry, approve, create } = setup();
+    const vote = await approve();
     Object.assign(entry, change);
     await expect(
       client.extMethod(method, {

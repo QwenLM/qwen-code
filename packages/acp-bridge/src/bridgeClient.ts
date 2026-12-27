@@ -1365,6 +1365,7 @@ export class BridgeClient implements Client {
           : {}),
         originatorClientId: permissionOriginator,
         ...(desktopProject ? { desktopProject: true as const } : {}),
+        ...(plan && { isVoteCurrent: plan.isVoteCurrent }),
         allowedOptionIds,
         issuedAtMs: Date.now(),
       };
@@ -1373,10 +1374,7 @@ export class BridgeClient implements Client {
         this.permissionTimeoutMs,
       );
       const vote = this.planApprovals.finish(entry, plan, resolution);
-      if (vote === 'cancel') {
-        return { outcome: { outcome: 'cancelled' } };
-      }
-      if (vote !== 'skip') {
+      if (vote) {
         return { ...resolutionToAcpResponse(resolution), _meta: vote };
       }
       if (

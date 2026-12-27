@@ -14,7 +14,10 @@ import {
   MAX_SUB_SESSION_PROMPT_CHARS,
   type CreateSubSessionInfo,
 } from './bridgeOptions.js';
-import type { PermissionResolution } from './permission/permission.js';
+import type {
+  PermissionResolution,
+  PermissionVote,
+} from './permission/permission.js';
 import { isReservedStandaloneSessionSourceType } from './session/session-source.js';
 
 export const PLAN_SUB_SESSION_OPTION_ID = 'execute_in_sub_session';
@@ -22,6 +25,7 @@ export const PLAN_SUB_SESSION_OPTION_ID = 'execute_in_sub_session';
 export interface PlanSubSession {
   requestId: string;
   text: string;
+  isVoteCurrent: (vote: PermissionVote) => boolean;
   approvedPlan: NonNullable<CreateSubSessionInfo['approvedPlan']>;
 }
 
@@ -58,7 +62,7 @@ export function preparePlanSubSession(
   } = entry;
   const current = () =>
     resolve(sessionId) === entry &&
-    entry.promptActive &&
+    entry.promptActive === true &&
     entry.activePromptId === promptId &&
     entry.cancelBroadcastPromptId !== promptId &&
     !entry.closing &&
@@ -73,6 +77,9 @@ export function preparePlanSubSession(
   return {
     requestId,
     text,
+    isVoteCurrent: (vote) =>
+      vote.optionId !== PLAN_SUB_SESSION_OPTION_ID ||
+      (vote.metadata?.['expectedPlanExecutionMode'] === mode && current()),
     approvedPlan: {
       mode,
       cwd,
@@ -153,21 +160,14 @@ export class PlanSubSessionApprovals {
     entry: BridgeClientSessionEntry,
     plan: PlanSubSession | undefined,
     resolution: PermissionResolution,
-  ): 'skip' | 'cancel' | { planApprovalId: string } {
+  ): { planApprovalId: string } | undefined {
     if (
+      !plan ||
       resolution.kind !== 'option' ||
       resolution.optionId !== PLAN_SUB_SESSION_OPTION_ID
     ) {
-      return 'skip';
+      return;
     }
-    if (
-      !plan ||
-      resolution.metadata?.['expectedPlanExecutionMode'] !==
-        plan.approvedPlan.mode
-    ) {
-      return 'cancel';
-    }
-    plan.approvedPlan.assertCurrent();
     this.#approved.set(entry, plan);
     return { planApprovalId: plan.requestId };
   }
