@@ -7,7 +7,9 @@ import {
   type JavaAgentAction,
   type JavaAgentSession,
   type JavaManagedAgentClientOptions,
+  type ManagedWorkspaceGitHubPrListRaw,
 } from './java-managed-agent-client';
+import { ManagedPrListTimeout } from './managed-pr-list-timeout';
 import {
   projectJavaAgentEvent,
   projectJavaAgentItem,
@@ -74,6 +76,110 @@ function rethrowGitHubPrError(err: unknown): never {
     });
   }
   throw err;
+}
+
+function listCacheMetadata(
+  raw: ManagedWorkspaceGitHubPrListRaw,
+  displayed?: string,
+) {
+  const {
+    cacheState,
+    entryId,
+    remainingMs,
+    retryAfterMs,
+    fetchedAt,
+    retainEntryId,
+  } = raw;
+  const reusable =
+    typeof remainingMs === 'number' &&
+    Number.isInteger(remainingMs) &&
+    remainingMs > 0 &&
+    remainingMs <= 600_000;
+  const retry =
+    typeof retryAfterMs === 'number' &&
+    Number.isInteger(retryAfterMs) &&
+    retryAfterMs >= 0 &&
+    retryAfterMs <= 30_000;
+  if (
+    raw.kind === 'revalidationTimeout' &&
+    displayed &&
+    retainEntryId === displayed &&
+    reusable &&
+    retry &&
+    raw.pullRequests === undefined &&
+    entryId === undefined &&
+    cacheState === undefined &&
+    fetchedAt === undefined &&
+    raw.truncated === undefined &&
+    raw.limit === undefined
+  ) {
+    throw new ManagedPrListTimeout(displayed, remainingMs, retryAfterMs);
+  }
+  if (
+    raw.kind !== 'ok' ||
+    !Array.isArray(raw.pullRequests) ||
+    raw.pullRequests.length > 30 ||
+    raw.limit !== 30 ||
+    typeof raw.truncated !== 'boolean' ||
+    typeof fetchedAt !== 'number' ||
+    !Number.isSafeInteger(fetchedAt) ||
+    fetchedAt <= 0 ||
+    retainEntryId !== undefined ||
+    (cacheState !== 'live' && cacheState !== 'fresh' && cacheState !== 'stale')
+  )
+    throw new Error('Invalid Managed GitHub list response');
+  if (
+    cacheState === 'live' &&
+    entryId === undefined &&
+    remainingMs === undefined &&
+    retryAfterMs === undefined
+  )
+    return { cacheState, fetchedAt };
+  if (
+    typeof entryId !== 'string' ||
+    !entryId.trim() ||
+    entryId.length > 128 ||
+    !reusable ||
+    (retryAfterMs !== undefined && (!retry || cacheState !== 'stale'))
+  )
+    throw new Error('Invalid Managed GitHub cache metadata');
+  const seen = new Set<number>();
+  let repository: string | undefined;
+  for (const row of raw.pullRequests) {
+    const url =
+      typeof row.url === 'string' &&
+      /^https:\/\/github\.com\/([\w-]+\/(?!\.{1,2}\/)[\w.-]+)\/pull\/([1-9]\d*)$/.exec(
+        row.url,
+      );
+    if (
+      !url ||
+      (repository && repository !== url[1]) ||
+      !Number.isSafeInteger(row.number) ||
+      String(row.number) !== url[2] ||
+      seen.has(row.number) ||
+      typeof row.title !== 'string' ||
+      typeof row.author !== 'string' ||
+      typeof row.headRefName !== 'string' ||
+      typeof row.headSha !== 'string' ||
+      !/^[a-f0-9]{40}$/.test(row.headSha) ||
+      !Number.isSafeInteger(row.updatedAt) ||
+      !['open', 'draft'].includes(row.state) ||
+      !['passing', 'failing', 'pending', 'none'].includes(row.checks) ||
+      ![null, 'approved', 'changes_requested', 'review_required'].includes(
+        row.reviewDecision,
+      )
+    )
+      throw new Error('Invalid cached pull request');
+    repository = url[1];
+    seen.add(row.number);
+  }
+  return {
+    cacheState,
+    fetchedAt,
+    entryId,
+    remainingMs,
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+  };
 }
 
 function requireDiagnosticSnapshot<
@@ -1358,6 +1464,9 @@ export function createJavaManagedAgentProvider(
                   page.capabilities?.localDirectoryImport === true,
                 supportsApprovalModeSelection:
                   page.capabilities?.approvalModeSelection === true,
+                ...(page.capabilities?.githubPrListCache === 1
+                  ? { githubPrListCache: true }
+                  : {}),
                 ...(page.capabilities?.githubPrCiPreview === 1
                   ? { githubPrCiPreview: true }
                   : {}),
@@ -1456,20 +1565,33 @@ export function createJavaManagedAgentProvider(
               ...(query?.author ? { author: query.author } : {}),
               ...(query?.search ? { search: query.search } : {}),
               ...(query?.limit ? { limit: query.limit } : {}),
+              ...(query?.cacheMode
+                ? {
+                    cacheMode: query.cacheMode,
+                    ...(query.refresh ? { refresh: true } : {}),
+                    ...(query.ifEntryId ? { ifEntryId: query.ifEntryId } : {}),
+                  }
+                : {}),
             },
             query?.signal,
           );
         } catch (err) {
           rethrowGitHubPrError(err);
         }
-        if (raw.kind === 'ok') {
+        if (
+          raw.kind === 'ok' ||
+          (query?.cacheMode && raw.kind === 'revalidationTimeout')
+        ) {
+          const metadata = query?.cacheMode
+            ? listCacheMetadata(raw, query.ifEntryId)
+            : { fetchedAt: Date.now() };
           return {
             v: 1,
             workspaceCwd: workspaceId,
             available: true,
             pullRequests: raw.pullRequests ?? [],
             truncated: Boolean(raw.truncated),
-            fetchedAt: Date.now(),
+            ...metadata,
             limit: raw.limit ?? query?.limit ?? 30,
           };
         }

@@ -58,13 +58,17 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
         }
         boolean preview = request.get("github") instanceof Map<?, ?> operation
                 && ("preview".equals(operation.get("operation")) || "previewChecks".equals(operation.get("operation")));
-        if (preview) {
+        boolean verified = request.get("github") instanceof Map<?, ?> list && "listVerified".equals(list.get("operation"));
+        if (verified) {
+            requireLocalCapability(node, entry, "workspaceGitHubListCache");
+        } else if (preview) {
             requireLocalCapability(node, entry, "workspaceGitHubCiPreview");
         } else {
             requireLocalGitHubCapability(node, entry);
         }
         var command = List.of(node, entry, "managed-runtime-bootstrap");
-        var exchange = preview ? HostCommandRunner.runGitHubPreview(command, input)
+        var exchange = verified ? HostCommandRunner.runGitHubList(command, input)
+                : preview ? HostCommandRunner.runGitHubPreview(command, input)
                 : HostCommandRunner.run(command, input, Duration.ofSeconds(30), MAX_GITHUB_RESPONSE_BYTES);
         if (exchange.exitCode() != 0 || exchange.stdout().length > MAX_GITHUB_RESPONSE_BYTES) {
             throw new RuntimeBrokerException(502, "workspace_github_unavailable",
@@ -77,7 +81,7 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             throw new RuntimeBrokerException(502, "workspace_github_unavailable",
                     "Workspace GitHub response could not be parsed.", true);
         }
-        if ((!preview || envelope.size() == 3)
+        if ((!(preview || verified) || envelope.size() == 3)
                 && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
                 && Boolean.TRUE.equals(envelope.get("ok"))
                 && envelope.get("result") instanceof Map<?, ?> result) {
@@ -89,8 +93,17 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
 
     @Override
     public boolean supportsGitHubPreview(String node, String entry) {
+        return supportsVerifiedGitHub(node, entry, "workspaceGitHubCiPreview");
+    }
+
+    @Override
+    public boolean supportsGitHubListCache(String node, String entry) {
+        return supportsVerifiedGitHub(node, entry, "workspaceGitHubListCache");
+    }
+
+    private static boolean supportsVerifiedGitHub(String node, String entry, String capability) {
         try {
-            requireLocalCapability(node, entry, "workspaceGitHubCiPreview");
+            requireLocalCapability(node, entry, capability);
             requireLocalCapability(node, entry, "workspaceGitHubListIdentity");
             return Files.isRegularFile(Path.of(entry).toRealPath().resolveSibling("managed-workspace-github-identity.mjs"),
                     java.nio.file.LinkOption.NOFOLLOW_LINKS);

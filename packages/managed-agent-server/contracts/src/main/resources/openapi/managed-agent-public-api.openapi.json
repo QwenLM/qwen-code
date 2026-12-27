@@ -16568,6 +16568,11 @@
                 "type": "boolean",
                 "description": "Trusted single-user local deployment can browse and import existing host directories without a pre-registered Workspace. Missing or false means unsupported."
               },
+              "githubPrListCache": {
+                "type": "integer",
+                "enum": [1],
+                "description": "Explicitly negotiated full GitHub PR list caching. Absent when disabled."
+              },
               "githubPrCiPreview": {
                 "type": "integer",
                 "enum": [1],
@@ -22224,6 +22229,21 @@
         "additionalProperties": false,
         "required": ["workspaceId"],
         "properties": {
+          "cacheMode": {
+            "type": "string",
+            "enum": ["prefer", "revalidate"],
+            "description": "Only when githubPrListCache is 1. Omit for legacy live reads."
+          },
+          "refresh": {
+            "type": "boolean",
+            "description": "Manual refresh with prefer bypasses freshness, not authorization."
+          },
+          "ifEntryId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Displayed version. Required for revalidate; optional for manual refresh."
+          },
           "workspaceId": {
             "type": "string",
             "minLength": 1,
@@ -22361,8 +22381,22 @@
       "WebShellWorkspaceGitHubPrListResponse": {
         "type": "object",
         "additionalProperties": true,
+        "description": "Negotiated ok responses carry cacheState and fetchedAt. Only reusable versions carry entryId and remainingMs. A revalidationTimeout is not a list and authorizes retention only for the matching retainEntryId until the original deadline.",
         "required": ["kind"],
         "properties": {
+          "cacheState": {
+            "type": "string",
+            "enum": ["fresh", "stale", "live"]
+          },
+          "fetchedAt": { "type": "integer", "format": "int64", "minimum": 1 },
+          "entryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "retainEntryId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "remainingMs": { "type": "integer", "minimum": 1, "maximum": 600000 },
+          "retryAfterMs": { "type": "integer", "minimum": 0, "maximum": 30000 },
           "protocolVersion": {
             "type": "integer"
           },

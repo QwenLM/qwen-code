@@ -264,6 +264,13 @@ class WorkspaceFileProcessTest {
         Files.writeString(entry, script.replace("workspaceGitHub:1", "workspaceGitHubCiPreview:1"));
         assertThat(process.supportsGitHubPreview(node, entry.toString())).isTrue();
         assertThat(WorkspaceFileProcess.github(node, entry.toString(), request)).containsKey("github");
+        var list = Map.<String, Object>of("github", Map.of("protocolVersion", 1, "operation", "listVerified"));
+        assertThat(process.supportsGitHubListCache(node, entry.toString())).isFalse();
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), list))
+                .isInstanceOf(RuntimeBrokerException.class);
+        Files.writeString(entry, script.replace("workspaceGitHub:1", "workspaceGitHubListCache:1"));
+        assertThat(process.supportsGitHubListCache(node, entry.toString())).isTrue();
+        assertThat(WorkspaceFileProcess.github(node, entry.toString(), list)).containsKey("github");
         Files.writeString(entry, script);
         assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
                 .isInstanceOf(RuntimeBrokerException.class);

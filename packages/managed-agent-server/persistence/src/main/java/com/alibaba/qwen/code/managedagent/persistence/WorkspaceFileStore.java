@@ -46,7 +46,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 @Component
-public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
+public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseable {
     private static final int MAX_EDIT_BYTES = 256 * 1024;
     private static final int EDIT_CHUNK_BYTES = 40 * 1024;
 
@@ -360,6 +360,62 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         return github(tenantId, actorId, new Locator(sessionId, workspaceId, cwdRelative), githubRequest);
     }
 
+    private final WorkspaceGitHubListCache lists = new WorkspaceGitHubListCache(githubReads, System::nanoTime);
+
+    @Override
+    public void close() {
+        lists.close();
+    }
+
+    @Override
+    public boolean supportsListCache() {
+        var broker = properties.getRuntimeBroker();
+        return properties.getHarness().isWorkspaceFilesEnabled()
+                && localFiles.supportsGitHubListCache(broker.getNodeExecutable(), broker.getWorkerEntry());
+    }
+
+    @Override
+    public void revokeLists(String tenant, String actor, String workspace) {
+        lists.revoke(tenant, actor, workspace);
+    }
+
+    @Override
+    public Map<String, Object> list(String tenant, String actor, WorkspaceSelection selection, ListOptions options,
+            boolean defaultQuery, int limit, Supplier<WorkspaceToken> credentials, Supplier<Map<String, Object>> live) {
+        return lists.request(() -> {
+            if (!defaultQuery) {
+                return GitHubListResult.live(live.get(), limit);
+            }
+            var locator = new Locator(null, selection.workspaceId(), selection.cwdRelative());
+            var owner = new WorkspaceGitHubListCache.Owner(tenant, actor, selection);
+            Scope before;
+            WorkspaceToken credential;
+            try {
+                before = readScope(tenant, actor, locator, true);
+                credential = credentials.get();
+            } catch (RuntimeException denied) {
+                revokeLists(tenant, actor, selection.workspaceId());
+                throw denied;
+            }
+            if (!"LOCAL".equals(before.kind()) || credential == null || credential.generation() == null
+                    || credential.generation().isBlank() || !supportsListCache()) {
+                revokeLists(tenant, actor, selection.workspaceId());
+                return GitHubListResult.live(live.get(), limit);
+            }
+            var root = guard.fileRoot(before.binding());
+            Supplier<String> probe = () -> previewIdentity(root, before);
+            Runnable verify = () -> {
+                requirePreviewScope(tenant, actor, locator, before, root);
+                if (!credential.equals(credentials.get())) {
+                    throw changed();
+                }
+            };
+            return lists.read(owner, options, before.revision(), credential.generation(), probe, verify,
+                    () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified",
+                            "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"))));
+        });
+    }
+
     @Override
     public boolean supportsPreview() {
         var broker = properties.getRuntimeBroker();
@@ -417,7 +473,8 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
 
     private String previewIdentity(Map<String, String> root, Scope scope) {
         var result = localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"));
-        if (result.get("github") instanceof Map<?, ?> identity && "ok".equals(identity.get("kind"))
+        if (result.size() == 1 && result.get("github") instanceof Map<?, ?> identity && identity.size() == 3
+                && Integer.valueOf(1).equals(identity.get("protocolVersion")) && "ok".equals(identity.get("kind"))
                 && identity.get("key") instanceof String key && key.matches("[0-9a-f]{64}")) {
             return key;
         }
@@ -431,7 +488,8 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     }
 
     public Map<String, Object> github(String tenant, String actor, Locator locator, Map<String, Object> github) {
-        if ("preview".equals(github.get("operation")) || "previewChecks".equals(github.get("operation"))) {
+        if ("listVerified".equals(github.get("operation")) || "preview".equals(github.get("operation"))
+                || "previewChecks".equals(github.get("operation"))) {
             throw LocalWorkspaceFiles.unsupported();
         }
         boolean allowWorkspaceReader = locator.sessionId() == null;

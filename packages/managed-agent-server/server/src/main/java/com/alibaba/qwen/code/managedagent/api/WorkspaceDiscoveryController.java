@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreview;
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
@@ -35,6 +36,12 @@ public class WorkspaceDiscoveryController {
     private final ManagedAgentSettings settings;
     private final ManagedArtifactReader artifacts;
     private ManagedGitHubPrPreview preview;
+    private ManagedGitHubPrService github;
+
+    @Autowired
+    public void configureGitHub(ManagedGitHubPrService value) {
+        github = value;
+    }
 
     @Autowired
     public void configurePreview(ManagedGitHubPrPreview value) {
@@ -82,7 +89,8 @@ public class WorkspaceDiscoveryController {
                 page.nextCursor(), new WebShellCapabilities(true, false, creation.enabled(), true,
                         creation.directorySelectionEnabled(), creation.localDirectoryImportEnabled(),
                         settings.getArtifacts().isEnabled() && artifacts.supported(),
-                        preview != null && preview.available() ? 1 : null)));
+                        preview != null && preview.available() ? 1 : null,
+                        github != null && github.listCacheAvailable() ? 1 : null)));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/get")
@@ -164,12 +172,13 @@ public class WorkspaceDiscoveryController {
             boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,
             boolean workspaceDirectorySelection, boolean localDirectoryImport,
             boolean workspaceArtifactLibrary,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrCiPreview) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrCiPreview,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrListCache) {
         public WebShellCapabilities(boolean workspaceBinding,
                 boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,
                 boolean workspaceDirectorySelection, boolean localDirectoryImport, boolean workspaceArtifactLibrary) {
             this(workspaceBinding, workspaceContext, workspaceCreation, approvalModeSelection,
-                    workspaceDirectorySelection, localDirectoryImport, workspaceArtifactLibrary, null);
+                    workspaceDirectorySelection, localDirectoryImport, workspaceArtifactLibrary, null, null);
         }
         public WebShellCapabilities(boolean workspaceBinding,
                 boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,

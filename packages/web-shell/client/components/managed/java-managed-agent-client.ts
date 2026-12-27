@@ -98,14 +98,10 @@ export interface ManagedWorkspaceGitHubCredentialStatus {
   localGhFallbackEnabled: boolean;
 }
 
-export interface ManagedWorkspaceGitHubPrListRaw {
-  protocolVersion?: number;
-  kind: string;
-  pullRequests?: DaemonGitHubPullRequest[];
-  truncated?: boolean;
-  limit?: number;
-  message?: string;
-}
+export type ManagedWorkspaceGitHubPrListRaw =
+  Schemas['WebShellWorkspaceGitHubPrListResponse'] & {
+    pullRequests?: DaemonGitHubPullRequest[];
+  };
 
 export interface ManagedWorkspaceGitHubPrFilesRaw {
   protocolVersion?: number;
@@ -402,14 +398,7 @@ export class JavaManagedAgentClient {
   }
 
   listWorkspaceGitHubPrs(
-    request: {
-      workspaceId: string;
-      cwdRelative?: string;
-      state?: 'open' | 'closed' | 'merged' | 'all';
-      author?: string;
-      search?: string;
-      limit?: number;
-    },
+    request: Schemas['WebShellWorkspaceGitHubPrListRequest'],
     signal?: AbortSignal,
   ): Promise<ManagedWorkspaceGitHubPrListRaw> {
     return this.post('/workspaces/github/prs/list', request, signal);

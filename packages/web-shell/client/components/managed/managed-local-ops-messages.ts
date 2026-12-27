@@ -15,6 +15,9 @@ type MessageEntry =
  * builds so exported HTML transcripts stay lean.
  */
 export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
+  'managed.prListExpired': 'This list has expired. Refresh to load it again.',
+  'managed.prListTimeout':
+    'Refresh timed out. Showing the last successful result.',
   'managed.prPreview': 'PR quick preview',
   'managed.prPreviewFull': 'Open full list',
   'managed.prPreviewLoad': 'Load CI',
@@ -227,6 +230,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.worker.pair': 'Pair',
 };
 export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'managed.prListExpired': '一覧の有効期限が切れました。更新してください。',
+  'managed.prListTimeout':
+    '更新がタイムアウトしました。前回取得した結果を表示しています。',
   'managed.prPreview': 'PR クイックプレビュー',
   'managed.prPreviewFull': '全件表示',
   'managed.prPreviewLoad': 'CI を読み込む',
@@ -445,6 +451,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'managed.prListExpired': '列表已过期，请刷新。',
+  'managed.prListTimeout': '刷新超时，正在显示上次成功获取的结果。',
   'managed.prPreview': 'PR 快速预览',
   'managed.prPreviewFull': '打开完整列表',
   'managed.prPreviewLoad': '加载 CI',
@@ -651,6 +659,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'managed.prListExpired': '清單已過期，請重新整理。',
+  'managed.prListTimeout': '重新整理逾時，正在顯示上次成功取得的結果。',
   'managed.prPreview': 'PR 快速預覽',
   'managed.prPreviewFull': '開啟完整清單',
   'managed.prPreviewLoad': '載入 CI',
@@ -858,6 +868,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
+  'managed.prListExpired': 'Срок действия списка истёк. Обновите его.',
+  'managed.prListTimeout':
+    'Время обновления истекло. Показан последний успешный результат.',
   'managed.prPreview': 'Быстрый просмотр PR',
   'managed.prPreviewFull': 'Открыть полный список',
   'managed.prPreviewLoad': 'Загрузить CI',
@@ -1076,6 +1089,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
+  'managed.prListExpired': 'انتهت صلاحية القائمة. حدّثها لتحميلها مجددًا.',
+  'managed.prListTimeout': 'انتهت مهلة التحديث. تُعرض آخر نتيجة ناجحة.',
   'managed.prPreview': 'معاينة سريعة لطلبات السحب',
   'managed.prPreviewFull': 'فتح القائمة الكاملة',
   'managed.prPreviewLoad': 'تحميل نتائج CI',

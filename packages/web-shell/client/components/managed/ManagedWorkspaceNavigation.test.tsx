@@ -454,6 +454,30 @@ describe('Managed workspace navigation', () => {
     ).not.toBeNull();
   });
 
+  it('opts discovered workspaces into list caching independently of preview', async () => {
+    const open = vi.fn();
+    list.mockResolvedValue({
+      supported: true,
+      data: [{ ...workspace, defaultCwdRelative: 'src' }],
+      githubPrListCache: true,
+    });
+    await render({
+      provider: {
+        ...provider,
+        githubPrs: {} as NonNullable<ManagedAgentProvider['githubPrs']>,
+      },
+      onOpenGitHubPrs: open,
+    });
+    await act(async () =>
+      group('a')
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Pull requests: Project"]',
+        )!
+        .click(),
+    );
+    expect(open).toHaveBeenCalledWith('a', 'Project', 'src', undefined, true);
+  });
+
   it('passes the workspace defaultCwdRelative to the PR handler', async () => {
     const openGitHubPrs = vi.fn();
     list.mockResolvedValue({

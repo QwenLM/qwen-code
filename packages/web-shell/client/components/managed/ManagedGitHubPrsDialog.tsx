@@ -50,6 +50,7 @@ function sourceLabel(
 
 export function ManagedGitHubPrsDialog({
   githubPrs,
+  githubPrListCache,
   workspaceId,
   workspaceLabel,
   cwdRelative = '.',
@@ -61,6 +62,7 @@ export function ManagedGitHubPrsDialog({
 }: {
   modalRestoreFocusRef?: React.RefObject<HTMLElement | null>;
   githubPrs: NonNullable<ManagedAgentProvider['githubPrs']>;
+  githubPrListCache?: boolean;
   workspaceId: string;
   workspaceLabel: string;
   cwdRelative?: string;
@@ -144,11 +146,11 @@ export function ManagedGitHubPrsDialog({
   const listPullRequestFiles = useCallback<
     GitHubPrsAdapter['listPullRequestFiles']
   >(
-    (prNumber) =>
+    (prNumber, _repo, signal) =>
       githubPrs.listWorkspacePrFiles(
         workspaceId,
         prNumber,
-        { clientId },
+        { clientId, ...(signal ? { signal } : {}) },
         cwdRelative,
       ),
     [clientId, cwdRelative, githubPrs, workspaceId],
@@ -157,6 +159,7 @@ export function ManagedGitHubPrsDialog({
     () => ({
       listPullRequests,
       listPullRequestFiles,
+      githubPrListCache,
       supportsRefresh: true,
       readOnly: true,
       linkedSessionsByPrUrl,
@@ -164,6 +167,7 @@ export function ManagedGitHubPrsDialog({
     }),
     [
       activityByPrUrl,
+      githubPrListCache,
       linkedSessionsByPrUrl,
       listPullRequestFiles,
       listPullRequests,
@@ -320,6 +324,16 @@ export function ManagedGitHubPrsDialog({
         )}
 
         <GitHubPrsContent
+          key={
+            githubPrListCache
+              ? JSON.stringify([
+                  clientId,
+                  workspaceId,
+                  cwdRelative,
+                  reloadNonce,
+                ])
+              : undefined
+          }
           workspaceCwd={workspaceId}
           adapter={adapter}
           reloadNonce={reloadNonce}

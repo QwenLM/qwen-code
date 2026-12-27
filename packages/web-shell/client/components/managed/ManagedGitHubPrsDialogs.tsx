@@ -48,7 +48,13 @@ export function ManagedGitHubPrsDialogs({
         clientId={clientId}
         onClose={closeWorkspace}
         onOpenFull={() =>
-          controller.openWorkspace?.(workspaceId, label, cwdRelative)
+          controller.openWorkspace?.(
+            workspaceId,
+            label,
+            cwdRelative,
+            undefined,
+            githubPrsWorkspace.githubPrListCache,
+          )
         }
       />
     );
@@ -59,6 +65,7 @@ export function ManagedGitHubPrsDialogs({
         <ManagedGitHubPrsDialog
           key={`${storageKey}:gh:${githubPrsWorkspace.workspaceId}`}
           githubPrs={githubPrs}
+          githubPrListCache={githubPrsWorkspace.githubPrListCache}
           workspaceId={githubPrsWorkspace.workspaceId}
           workspaceLabel={githubPrsWorkspace.label}
           cwdRelative={githubPrsWorkspace.cwdRelative}

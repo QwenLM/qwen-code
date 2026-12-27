@@ -9,6 +9,7 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import { z } from 'zod';
 import {
   aggregateChecks,
+  parseGhPrList,
   type GitHubCheckRollupEntry,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 
@@ -27,6 +28,7 @@ const common = {
 };
 const requestSchema = z.discriminatedUnion('operation', [
   z.strictObject({ ...common, operation: z.literal('preview') }),
+  z.strictObject({ ...common, operation: z.literal('listVerified') }),
   z.strictObject({
     ...common,
     operation: z.literal('previewChecks'),
@@ -139,13 +141,22 @@ const list = z.object({
     )
     .max(30),
 });
+const verifiedRow = list.shape.nodes.element.extend({
+  headRefName: text,
+  baseRefName: text,
+  mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']),
+  reviewDecision: z
+    .enum(['APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'])
+    .nullable(),
+});
+const verifiedList = list.extend({ nodes: z.array(verifiedRow).max(30) });
 const envelope = z.object({
   errors: z.array(z.never()).optional(),
   data: z.object({
     repository: z.object({
       id: text,
       nameWithOwner: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
-      visibility: z.literal('PUBLIC'),
+      visibility: z.enum(['PUBLIC', 'PRIVATE', 'INTERNAL']),
       pullRequests: z.unknown().optional(),
       pullRequest: z.unknown().optional(),
     }),
@@ -180,19 +191,29 @@ function rollup(row: z.infer<typeof pr>) {
   return commit.statusCheckRollup?.contexts;
 }
 
-function previewRows(raw: unknown, repositoryName: string) {
-  const { nodes, pageInfo, totalCount } = list.parse(raw);
+function validateWindow(
+  { nodes, pageInfo, totalCount }: z.infer<typeof list>,
+  repositoryName: string,
+) {
   requireValid(
     nodes.length === Math.min(30, totalCount) &&
       pageInfo.hasNextPage === totalCount > 30,
   );
   const seen = new Set<number>();
-  const rows = nodes.map((row) => {
+  for (const row of nodes) {
     requireValid(
       !seen.has(row.number) &&
         row.url === `https://github.com/${repositoryName}/pull/${row.number}`,
     );
     seen.add(row.number);
+  }
+}
+
+function previewRows(raw: unknown, repositoryName: string) {
+  const window = list.parse(raw);
+  validateWindow(window, repositoryName);
+  const { nodes, pageInfo } = window;
+  const rows = nodes.map((row) => {
     const c = rollup(row);
     if (c) histogram(c);
     return {
@@ -230,20 +251,13 @@ function fields(cursor?: string | null) {
   return `number state headRefOid commits(last:1) {nodes {commit {oid statusCheckRollup {${contexts}}}}}`;
 }
 
-export async function fetchManagedGitHubPreview(
-  raw: unknown,
-  repo: string,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-) {
-  const request = requestSchema.parse(raw);
-  const [, owner, name] = repo.split('/');
-  const slug = `${owner}/${name}`;
-  const detail = request.operation === 'previewChecks';
-  if (detail)
-    requireValid(request.repositoryName.toLowerCase() === slug.toLowerCase());
-  const incomplete = { protocolVersion: 1, kind: 'previewIncomplete' };
-  const deadline = performance.now() + 10_000;
+class IncompleteChecks extends Error {}
+class QueryTimeout extends Error {}
+
+function* checkPages(
+  first: z.infer<typeof pr>,
+): Generator<string, GitHubCheckRollupEntry[], z.infer<typeof pr>> {
+  let row = first;
   const entries: GitHubCheckRollupEntry[] = [];
   const ids = new Set<string>();
   const cursors = new Set<string>();
@@ -252,70 +266,12 @@ export async function fetchManagedGitHubPreview(
     new Map<string, number>(),
   ] as const;
   let baseline: ReturnType<typeof histogram> | undefined;
-  let cursor: string | null = null;
   for (;;) {
-    const selection = detail
-      ? `pullRequest(number:${request.number}) {${fields(cursor)}}`
-      : `pullRequests(first:30,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}) {
-        totalCount pageInfo {hasNextPage} nodes {title url author {login} isDraft updatedAt ${fields()}}
-      }`;
-    const query = `query {repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) {id nameWithOwner visibility ${selection}}}`;
-    const remaining = Math.floor(deadline - performance.now());
-    if (remaining <= 0 && detail) return incomplete;
-    requireValid(remaining > 0);
-    const signal = AbortSignal.timeout(remaining);
-    let stdout: string;
-    try {
-      ({ stdout } = await exec(
-        'gh',
-        ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${query}`],
-        {
-          cwd,
-          env: { ...env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
-          signal,
-          killSignal: 'SIGKILL',
-          maxBuffer: 2 * 1024 * 1024,
-        },
-      ));
-    } catch (error) {
-      if (
-        detail &&
-        signal.aborted &&
-        error instanceof Error &&
-        error.name === 'AbortError'
-      )
-        return incomplete;
-      throw error;
-    }
-    const {
-      id: repositoryId,
-      nameWithOwner: repositoryName,
-      visibility,
-      pullRequests,
-      pullRequest,
-    } = envelope.parse(JSON.parse(stdout)).data.repository;
-    requireValid(repositoryName.toLowerCase() === slug.toLowerCase());
-    const proof = {
-      protocolVersion: 1,
-      repositoryId,
-      repositoryName,
-      visibility,
-    };
-    if (!detail) {
-      const result = previewRows(pullRequests, repositoryName);
-      requireValid(performance.now() < deadline);
-      return { ...proof, kind: 'preview', ...result };
-    }
     requireValid(
-      repositoryId === request.repositoryId &&
-        repositoryName === request.repositoryName,
-    );
-    const row = pr.parse(pullRequest);
-    requireValid(
-      row.number === request.number && row.headRefOid === request.headSha,
+      row.number === first.number && row.headRefOid === first.headRefOid,
     );
     const contexts = rollup(row);
-    if (!contexts) return incomplete;
+    if (!contexts) throw new IncompleteChecks();
     const c = page.parse(contexts);
     const expected = histogram(c);
     const { hasNextPage, endCursor } = c.pageInfo;
@@ -341,25 +297,135 @@ export async function fetchManagedGitHubPreview(
       );
     }
     requireValid(c.nodes.length <= c.totalCount);
-    if (hasNextPage) {
-      requireValid(
-        c.nodes.length > 0 &&
-          endCursor !== null &&
-          !cursors.has(endCursor) &&
-          ids.size < c.totalCount,
-      );
-      cursors.add(endCursor);
-      cursor = endCursor;
-    } else {
-      requireValid(ids.size === c.totalCount);
-    }
     // Both histograms include every context, so equality also pins totalCount.
     baseline ??= expected;
-    if (!isDeepStrictEqual(expected, baseline)) return incomplete;
+    const consistent = isDeepStrictEqual(expected, baseline);
     if (!hasNextPage) {
-      if (!isDeepStrictEqual(actual, baseline)) return incomplete;
-      const value = aggregateChecks(entries);
-      if (performance.now() >= deadline) return incomplete;
+      requireValid(ids.size === c.totalCount);
+      if (!consistent || !isDeepStrictEqual(actual, baseline))
+        throw new IncompleteChecks();
+      return entries;
+    }
+    requireValid(
+      c.nodes.length > 0 &&
+        endCursor !== null &&
+        !cursors.has(endCursor) &&
+        ids.size < c.totalCount,
+    );
+    if (!consistent) throw new IncompleteChecks();
+    cursors.add(endCursor);
+    row = yield endCursor;
+  }
+}
+
+export async function fetchManagedGitHubGraphQL(
+  raw: unknown,
+  repo: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+) {
+  const request = requestSchema.parse(raw);
+  const [, owner, name] = repo.split('/');
+  const slug = `${owner}/${name}`.toLowerCase();
+  const verified = request.operation === 'listVerified';
+  let observed: z.infer<typeof envelope>['data']['repository'] | undefined;
+  const deadline = performance.now() + 10_000;
+  async function query(selection: string) {
+    const graphql = `query {repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) {id nameWithOwner visibility ${selection}}}`;
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw new IncompleteChecks();
+    const signal = AbortSignal.timeout(remaining);
+    let stdout: string;
+    try {
+      ({ stdout } = await exec(
+        'gh',
+        [
+          'api',
+          'graphql',
+          '--hostname',
+          'github.com',
+          '-f',
+          `query=${graphql}`,
+        ],
+        {
+          cwd,
+          env: { ...env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
+          signal,
+          killSignal: 'SIGKILL',
+          maxBuffer: 2 * 1024 * 1024,
+        },
+      ));
+    } catch (error) {
+      if (
+        signal.aborted &&
+        error instanceof Error &&
+        error.name === 'AbortError'
+      )
+        throw new QueryTimeout();
+      throw error;
+    }
+    const result = envelope.parse(JSON.parse(stdout)).data.repository;
+    requireValid(
+      result.nameWithOwner.toLowerCase() === slug &&
+        (verified || result.visibility === 'PUBLIC'),
+    );
+    // A replacement or visibility change must survive rejection of the page.
+    if (verified) observed = result;
+    return result;
+  }
+
+  const detail = request.operation === 'previewChecks';
+  if (detail) requireValid(request.repositoryName.toLowerCase() === slug);
+  const single = (n: number, cursor: string | null) =>
+    `pullRequest(number:${n}) {${fields(cursor)}}`;
+  const selection = detail
+    ? single(request.number, null)
+    : `pullRequests(first:30,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}) {
+        totalCount pageInfo {hasNextPage} nodes {title url author {login} isDraft updatedAt
+        ${verified ? 'headRefName baseRefName mergeable reviewDecision' : ''} ${fields(verified ? null : undefined)}}
+      }`;
+  try {
+    const {
+      id: repositoryId,
+      nameWithOwner: repositoryName,
+      visibility,
+      pullRequests,
+      pullRequest,
+    } = await query(selection);
+    const proof = {
+      protocolVersion: 1,
+      repositoryId,
+      repositoryName,
+      visibility,
+    };
+    function checks(row: z.infer<typeof pr>) {
+      const pages = checkPages(row);
+      let step = pages.next();
+      return async () => {
+        while (!step.done) {
+          const page = await query(single(row.number, step.value));
+          requireValid(
+            page.id === repositoryId &&
+              page.nameWithOwner === repositoryName &&
+              page.visibility === visibility,
+          );
+          step = pages.next(pr.parse(page.pullRequest));
+        }
+        return step.value;
+      };
+    }
+    if (detail) {
+      requireValid(
+        repositoryId === request.repositoryId &&
+          repositoryName === request.repositoryName,
+      );
+      const row = pr.parse(pullRequest);
+      requireValid(
+        row.number === request.number && row.headRefOid === request.headSha,
+      );
+      const finish = checks(row);
+      const value = aggregateChecks(await finish());
+      if (performance.now() >= deadline) throw new IncompleteChecks();
       return {
         ...proof,
         kind: 'previewChecks',
@@ -368,5 +434,58 @@ export async function fetchManagedGitHubPreview(
         ci: { state: 'confirmed', value },
       };
     }
+    if (!verified) {
+      const result = previewRows(pullRequests, repositoryName);
+      requireValid(performance.now() < deadline);
+      return { ...proof, kind: 'preview', ...result };
+    }
+    const window = verifiedList.parse(pullRequests);
+    validateWindow(window, repositoryName);
+    // Reject malformed first pages before a continuation timeout can mask them.
+    const pending = window.nodes.map((row) => ({
+      row,
+      finish: rollup(row) ? checks(row) : undefined,
+    }));
+    const rows = [];
+    for (const { row, finish } of pending) {
+      const statusCheckRollup = finish ? await finish() : [];
+      const { commits: _commits, ...columns } = row;
+      rows.push({ ...columns, statusCheckRollup });
+    }
+    const mapped = parseGhPrList(JSON.stringify(rows));
+    requireValid(mapped.length === rows.length && performance.now() < deadline);
+    return {
+      ...proof,
+      kind: 'ok',
+      pullRequests: mapped,
+      limit: 30,
+      truncated: mapped.length >= 30,
+    };
+  } catch (error) {
+    if (
+      detail &&
+      (error instanceof IncompleteChecks || error instanceof QueryTimeout)
+    )
+      return { protocolVersion: 1, kind: 'previewIncomplete' };
+    if (observed) {
+      const {
+        id: repositoryId,
+        nameWithOwner: repositoryName,
+        visibility,
+      } = observed;
+      return {
+        protocolVersion: 1,
+        kind:
+          error instanceof QueryTimeout && visibility === 'PUBLIC'
+            ? 'listTimeout'
+            : 'listUnavailable',
+        repositoryId,
+        repositoryName,
+        visibility,
+      };
+    }
+    if (verified && error instanceof QueryTimeout)
+      return { protocolVersion: 1, kind: 'listTimeout' };
+    throw error;
   }
 }

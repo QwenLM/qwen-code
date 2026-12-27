@@ -32,7 +32,7 @@ import {
   resolveVerifiedWorkspaceRepo,
   stripTrailingDotHost,
 } from './managed-workspace-github-repo.js';
-import { fetchManagedGitHubPreview } from './managed-workspace-github-preview.js';
+import { fetchManagedGitHubGraphQL } from './managed-workspace-github-preview.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import {
   isValidSessionPrUrl,
@@ -280,11 +280,16 @@ export async function runManagedWorkspaceGitHub(
   sessionScope?: SessionWorkspaceFileScope,
 ): Promise<Record<string, unknown>> {
   const request = asObject(rawRequest);
+  const verified = request['operation'] === 'listVerified';
   if (
+    verified ||
     request['operation'] === 'preview' ||
     request['operation'] === 'previewChecks'
   ) {
-    const unavailable = { protocolVersion: 1, kind: 'previewUnavailable' };
+    const unavailable = {
+      protocolVersion: 1,
+      kind: verified ? 'listUnavailable' : 'previewUnavailable',
+    };
     try {
       if (sessionScope || request['protocolVersion'] !== 1) return unavailable;
       const auth = parseAuth(request['auth']);
@@ -299,7 +304,7 @@ export async function runManagedWorkspaceGitHub(
       );
       const env = buildManagedGitHubEnv(auth, undefined, root)!;
       const before = await readGitHubRepoIdentity(root, dirs, env);
-      const result = await fetchManagedGitHubPreview(
+      const result = await fetchManagedGitHubGraphQL(
         request,
         before.repo,
         dirs.base,

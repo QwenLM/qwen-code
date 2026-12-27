@@ -67,6 +67,7 @@ export function useManagedGitHubPrs({
     ManagedGitHubPrsWorkspace & {
       scope: typeof scope;
       previewTrigger?: React.RefObject<HTMLElement | null>;
+      githubPrListCache?: boolean;
     }
   >();
   useEffect(() => setGithubPrsWorkspace(undefined), [scope]);
@@ -225,7 +226,7 @@ export function useManagedGitHubPrs({
 
   const invalidatePreview = useCallback(() => {
     setGithubPrsWorkspace((current) =>
-      current?.preview ? undefined : current,
+      current?.preview || current?.githubPrListCache ? undefined : current,
     );
   }, []);
   const openWorkspace =
@@ -235,8 +236,10 @@ export function useManagedGitHubPrs({
           label: string,
           cwdRelative?: string,
           previewTrigger?: HTMLButtonElement,
+          githubPrListCache?: boolean,
         ) => {
           setGithubPrsWorkspace({
+            githubPrListCache,
             previewTrigger: previewTrigger
               ? { current: previewTrigger }
               : githubPrsWorkspace?.previewTrigger,

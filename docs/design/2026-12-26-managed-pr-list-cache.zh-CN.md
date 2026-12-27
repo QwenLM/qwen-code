@@ -2,7 +2,7 @@
 
 [English](2026-12-26-managed-pr-list-cache.md) | [简体中文](2026-12-26-managed-pr-list-cache.zh-CN.md)
 
-**2026-12-26 · 原型评估稿，生产方案尚未实现或冻结。** 基线 `cd4df6d56d`，扩展 [#21479](https://github.com/QwenLM/qwen-code/pull/21479) 引入的[共享 GitHub PR 能力](2026-12-19-managed-shared-github-pr.zh-CN.md)。复核时 [#22516](https://github.com/QwenLM/qwen-code/pull/22516) 仍处于开放状态，提交为 `6bccce1451`。编码前检查其实际合入版本。复用其凭据选择、主机与远端规则、错误展示及 OpenAPI 变更，不依赖尚未合入的行为。
+**2026-12-27 · 2C 实验性实现，默认关闭。** 本地 Managed 服务通过 `QWEN_MANAGED_GITHUB_PR_LIST_CACHE=true` 和配套打包 Worker 显式启用。600 秒策略尚未获准默认上线。CI 结果不完整时不得填充缓存。基线 `953ed48016`，扩展 [#21479](https://github.com/QwenLM/qwen-code/pull/21479) 引入的[共享 GitHub PR 能力](2026-12-19-managed-shared-github-pr.zh-CN.md)。复核时 [#22516](https://github.com/QwenLM/qwen-code/pull/22516) 仍处于开放状态，提交为 `6bccce1451`。编码前检查其实际合入版本。复用其凭据选择、主机与远端规则、错误展示及 OpenAPI 变更，不依赖尚未合入的行为。
 
 ## 1. 目标与限制
 
@@ -70,13 +70,13 @@ PR 2 仅覆盖 `LOCAL` 存储上的 Managed 工作区 `list` 操作，包括 `--
 
 扩展[私有 OpenAPI](../../packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json) 的 `POST /api/agent/web-shell/v1/workspaces/github/prs/list`，重新生成类型并更新[手写原始客户端](../../packages/web-shell/client/components/managed/java-managed-agent-client.ts)、[提供方](../../packages/web-shell/client/components/managed/java-managed-agent-provider.ts)、[Managed 适配器](../../packages/web-shell/client/components/managed/ManagedGitHubPrsDialog.tsx)及[共享弹窗](../../packages/web-shell/client/components/dialogs/GitHubPrsDialogContent.tsx)。仅启用且支持时声明 `capabilities.githubPrListCache`。旧客户端不发新字段；新客户端连接旧主机也不发。旧请求继续实时读取。已协商请求遇到旧 Worker 时，Java 校验原实时结果并补齐 `cacheState: live` 和 `fetchedAt`，不含 `entryId` 或 `remainingMs`。客户端丢弃此前可复用的版本。必填字段缺失绝不是降级信号。
 
-| 请求或结果              | 语义                                                                                                                                                                                                  |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cacheMode: prefer`     | 打开时返回 `fresh`，或立即返回 `stale`，或未命中时等待 `live`。                                                                                                                                       |
-| `cacheMode: revalidate` | 每个可见陈旧版本自动执行一次。必须携带 `ifEntryId`。同一已验证键下若已替换，返回当前版本。条目不存在时要求实时读取。陈旧响应不得触发循环。                                                            |
-| `refresh: true`         | 手动刷新，与 `cacheMode: prefer` 配合。展示可复用列表时回传 `ifEntryId`。即使新鲜也发起实时查询或加入等价任务。拒绝矛盾组合。手动操作取代界面的自动请求，不取消共享任务。                             |
-| 成功                    | `kind: ok`、显式 `pullRequests`、`limit`、`truncated`、`fetchedAt`、`cacheState`。可复用的响应还必须有 `entryId` 和正数 `remainingMs`。不可复用的 `live` 不含这两个字段。协商路径不回退到客户端时间。 |
-| 失败                    | 仅明确识别出列表子进程启动后的查询超时，才可在结构化错误体携带 `retainEntryId` 和 `remainingMs`。完整复验后，请求携带的版本必须等于服务端仍有效的条目。不比较时间戳，不接受单独的保留布尔值。         |
+| 请求或结果              | 语义                                                                                                                                                                                                                                                                                                  |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cacheMode: prefer`     | 打开时返回 `fresh`，或立即返回 `stale`，或未命中时等待 `live`。                                                                                                                                                                                                                                       |
+| `cacheMode: revalidate` | 每个可见陈旧版本自动执行一次。必须携带 `ifEntryId`。同一已验证键下若已替换，返回当前版本。条目不存在时要求实时读取。陈旧响应不得触发循环。                                                                                                                                                            |
+| `refresh: true`         | 手动刷新，与 `cacheMode: prefer` 配合。展示可复用列表时回传 `ifEntryId`。即使新鲜也发起实时查询或加入等价任务。拒绝矛盾组合。手动操作取代界面的自动请求，不取消共享任务。                                                                                                                             |
+| 成功                    | `kind: ok`、显式 `pullRequests`、`limit`、`truncated`、`fetchedAt`、`cacheState`。可复用的响应还必须有 `entryId` 和正数 `remainingMs`。不可复用的 `live` 不含这两个字段。协商路径不回退到客户端时间。                                                                                                 |
+| 失败                    | 仅明确识别出列表子进程启动后的查询超时，才可返回不含列表行的 HTTP 200 `kind: revalidationTimeout`、`retainEntryId`、`remainingMs` 和 `retryAfterMs`。提供方将此协商控制响应转为类型化错误，不转为空列表。完整复验后，请求携带的版本必须等于服务端仍有效的条目。不比较时间戳，不接受单独的保留布尔值。 |
 
 保持原有状态码及可操作的凭据提示。结构化元数据贯通 Java 错误映射、客户端错误解析、提供方及适配器。区分 Worker 明确报告的列表查询超时与进程失败、取消、总期限耗尽、程序缺失、响应超限及拒绝访问。不得解析本地化文案。未知错误包括语义不明的 `403` 均不授权保留。观测到失效或结果不可信时清除相关服务端条目。任何缺少匹配保留许可的错误均清空协商视图。仅浏览器断连不构成展示旧值的许可。
 

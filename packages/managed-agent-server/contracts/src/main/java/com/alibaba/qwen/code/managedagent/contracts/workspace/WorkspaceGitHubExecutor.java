@@ -16,6 +16,20 @@ public interface WorkspaceGitHubExecutor {
         }
     }
 
+    record ListOptions(boolean revalidate, boolean refresh, String ifEntryId) { }
+
+    default boolean supportsListCache() {
+        return false;
+    }
+
+    default Map<String, Object> list(String tenant, String actor, WorkspaceSelection selection,
+            ListOptions options, boolean defaultQuery, int limit, Supplier<WorkspaceToken> credentials,
+            Supplier<Map<String, Object>> live) {
+        throw LocalWorkspaceFiles.unsupported();
+    }
+
+    default void revokeLists(String tenant, String actor, String workspace) { }
+
     default boolean supportsPreview() {
         return false;
     }

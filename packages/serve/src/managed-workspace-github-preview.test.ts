@@ -18,6 +18,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { parseGhPrList } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { workspaceFileDirectories } from './managed-workspace-files.js';
 import { runManagedWorkspaceGitHub } from './managed-workspace-github.js';
 import { runManagedRuntimeBootstrap } from './managed-runtime-bootstrap.js';
@@ -195,6 +196,323 @@ describe('managed GitHub preview v1', () => {
     gh.mockReset();
   });
   afterAll(() => rmSync(root, { force: true, recursive: true }));
+
+  describe('listVerified', () => {
+    const request = { ...preview, operation: 'listVerified' };
+    const failed = { protocolVersion: 1, kind: 'listUnavailable' };
+    const page = {
+      ...empty,
+      nodes: [],
+      pageInfo: { hasNextPage: false, endCursor: null },
+    };
+    function full(contexts: unknown = page, n = 7) {
+      return {
+        ...row(contexts, n),
+        headRefName: 'feature',
+        baseRefName: 'main',
+        mergeable: 'UNKNOWN',
+        reviewDecision: null,
+      };
+    }
+    it.each([true, false])(
+      'advertises cache only with packaged identity: %s',
+      async (enabled) => {
+        vi.stubGlobal('__QWEN_GITHUB_IDENTITY_WORKER__', enabled);
+        const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+        try {
+          await runManagedRuntimeBootstrap(true);
+          const { capabilities } = JSON.parse(String(write.mock.calls[0]![0]));
+          expect(capabilities.workspaceGitHubListIdentity).toBe(
+            enabled ? 1 : undefined,
+          );
+          expect(capabilities.workspaceGitHubListCache).toBe(
+            enabled ? 1 : undefined,
+          );
+        } finally {
+          write.mockRestore();
+          vi.unstubAllGlobals();
+        }
+      },
+    );
+    it.each(['PUBLIC', 'PRIVATE', 'INTERNAL'])(
+      'proves even empty %s lists in one call',
+      async (visibility) => {
+        gh.mockResolvedValueOnce(
+          response({
+            visibility,
+            pullRequests: {
+              totalCount: 0,
+              nodes: [],
+              pageInfo: { hasNextPage: false },
+            },
+          }),
+        );
+        expect(await run(request)).toEqual({
+          ...proof,
+          visibility,
+          kind: 'ok',
+          gitIdentity: await expectedKey(),
+          pullRequests: [],
+          limit: 30,
+          truncated: false,
+        });
+        expect(gh).toHaveBeenCalledTimes(1);
+        const query = gh.mock.calls[0]![0][5];
+        expect(query).toContain(
+          'id nameWithOwner visibility pullRequests(first:30,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC})',
+        );
+        expect(query).toContain(
+          'headRefName baseRefName mergeable reviewDecision',
+        );
+        expect(query).toContain('contexts(first:100, after:null)');
+      },
+    );
+    it('retains legacy truncation at exactly 30', async () => {
+      gh.mockResolvedValueOnce(
+        list(Array.from({ length: 30 }, (_, i) => full(page, i + 1))),
+      );
+      expect(await run(request)).toMatchObject({
+        kind: 'ok',
+        limit: 30,
+        truncated: true,
+      });
+    });
+    it.each(['SUCCESS', 'CANCELLED'])(
+      'maps all columns through core after %s rerun',
+      async (conclusion) => {
+        const { first, last } = pages();
+        first.checkRunCountsByState[1]!.state = conclusion;
+        last.checkRunCountsByState[0]!.state = conclusion;
+        Object.assign(last.nodes[0]!, { conclusion });
+        const a = full(first);
+        const b = {
+          ...full(page, 8),
+          author: { login: 'alice' },
+          updatedAt: '2026-12-27T00:00:01.999Z',
+          mergeable: 'CONFLICTING',
+          reviewDecision: 'CHANGES_REQUESTED',
+          isDraft: true,
+        };
+        gh.mockResolvedValueOnce(list([a, b])).mockResolvedValueOnce(
+          response({ pullRequest: row(last) }),
+        );
+        const expected = parseGhPrList(
+          JSON.stringify([
+            {
+              ...a,
+              statusCheckRollup: [...first.nodes, ...last.nodes].map(
+                (item) => ({ ...item, workflowName: 'CI' }),
+              ),
+            },
+            { ...b, statusCheckRollup: [] },
+          ]),
+        );
+        expect(expected.map((p) => p.checks)).toEqual([
+          'none',
+          conclusion === 'SUCCESS' ? 'passing' : 'failing',
+        ]);
+        expect(await run(request)).toEqual({
+          ...proof,
+          kind: 'ok',
+          gitIdentity: await expectedKey(),
+          pullRequests: expected,
+          limit: 30,
+          truncated: false,
+        });
+        expect(gh).toHaveBeenCalledTimes(2);
+        expect(gh.mock.calls[1]![0][5]).toContain('after:"next"');
+      },
+    );
+    it.each([
+      { limit: 30 },
+      { state: 'open' },
+      { auth: { mode: 'local_gh' } },
+      { auth: { ...preview.auth, host: 'enterprise.example' } },
+      { auth: { ...preview.auth, other: true } },
+      { protocolVersion: 2 },
+    ])('rejects unsupported request %#', async (override) => {
+      expect(await run({ ...request, ...override })).toEqual(failed);
+      expect(gh).not.toHaveBeenCalled();
+    });
+    async function provenFailure() {
+      return { ...proof, ...failed, gitIdentity: await expectedKey() };
+    }
+    it('maps explicit null to none but requires the rollup field and matching commit', async () => {
+      const absent = full(null);
+      Reflect.deleteProperty(
+        absent.commits.nodes[0]!.commit,
+        'statusCheckRollup',
+      );
+      const mismatch = full(null);
+      mismatch.commits.nodes[0]!.commit.oid = 'b'.repeat(40);
+      gh.mockResolvedValueOnce(list([full(null)]))
+        .mockResolvedValueOnce(list([absent]))
+        .mockResolvedValueOnce(list([mismatch]));
+      expect(await run(request)).toMatchObject({
+        kind: 'ok',
+        pullRequests: [{ checks: 'none' }],
+      });
+      expect(await run(request)).toEqual(await provenFailure());
+      expect(await run(request)).toEqual(await provenFailure());
+    });
+    it.each(['PUBLIC', 'PRIVATE', 'INTERNAL'])(
+      'preserves %s proof on continuation timeout or error',
+      async (visibility) => {
+        const { first } = pages();
+        const initial = response({
+          visibility,
+          id: 'R2',
+          pullRequests: {
+            nodes: [full(first)],
+            totalCount: 1,
+            pageInfo: { hasNextPage: false },
+          },
+        });
+        const controller = new AbortController();
+        const timeout = vi
+          .spyOn(AbortSignal, 'timeout')
+          .mockReturnValue(controller.signal);
+        try {
+          gh.mockResolvedValueOnce(initial)
+            .mockRejectedValueOnce(new Error('denied'))
+            .mockResolvedValueOnce(initial)
+            .mockImplementationOnce(() => {
+              controller.abort(new DOMException('deadline', 'TimeoutError'));
+              throw Object.assign(new Error(), { name: 'AbortError' });
+            });
+          const expected = {
+            ...(await provenFailure()),
+            visibility,
+            repositoryId: 'R2',
+          };
+          expect(await run(request)).toEqual(expected);
+          expect(await run(request)).toEqual({
+            ...expected,
+            kind: visibility === 'PUBLIC' ? 'listTimeout' : 'listUnavailable',
+          });
+          expect(gh).toHaveBeenCalledTimes(4);
+        } finally {
+          timeout.mockRestore();
+        }
+      },
+    );
+    it.each([
+      response({}),
+      list([full(), null]),
+      list([full(), full()]),
+      list([full(empty)]),
+      list([row(page)]),
+      list([{ ...full(), mergeable: 'YES' }]),
+      list([{ ...full(), url: 'https://github.com/org/else/pull/7' }]),
+      list([full()], 2),
+    ])(
+      'never drops malformed rows or admits summary data %#',
+      async (reply) => {
+        gh.mockResolvedValueOnce(reply);
+        expect(await run(request)).toEqual(await provenFailure());
+      },
+    );
+    it('rejects a malformed later row before requesting any continuation', async () => {
+      gh.mockResolvedValueOnce(list([full(pages().first), full(empty, 8)]));
+      expect(await run(request)).toEqual(await provenFailure());
+      expect(gh).toHaveBeenCalledTimes(1);
+    });
+    it('rejects session scope before gh', async () => {
+      expect(
+        await runManagedWorkspaceGitHub(root, '.', request, identity, {
+          sessionId: 'session',
+          contextDigest: 'a'.repeat(64),
+          worktreeId: 'tree',
+          worktreeRevision: 1,
+          cwdRelative: '.',
+          worktreeRootIdentity: identity,
+        }),
+      ).toEqual(failed);
+      expect(gh).not.toHaveBeenCalled();
+    });
+    it.each(['id', 'visibility', 'commit', 'duplicate', 'missing'])(
+      'rejects changed page %s',
+      async (change) => {
+        const { first, last } = pages();
+        if (change === 'duplicate') last.nodes[0]!.id = '0';
+        const pr = row(change === 'missing' ? null : last);
+        if (change === 'commit')
+          pr.headRefOid = pr.commits.nodes[0]!.commit.oid = 'b'.repeat(40);
+        gh.mockResolvedValueOnce(list([full(first)])).mockResolvedValueOnce(
+          response({
+            pullRequest: pr,
+            ...(change === 'id'
+              ? { id: 'R2' }
+              : change === 'visibility'
+                ? { visibility: 'PRIVATE' }
+                : {}),
+          }),
+        );
+        expect(await run(request)).toEqual({
+          ...(await provenFailure()),
+          repositoryId: change === 'id' ? 'R2' : 'R',
+          visibility: change === 'visibility' ? 'PRIVATE' : 'PUBLIC',
+        });
+      },
+    );
+    it('does not misclassify subprocess failure, cancellation or exhausted budget as query timeout', async () => {
+      gh.mockRejectedValueOnce(new Error('timeout')).mockRejectedValueOnce(
+        Object.assign(new Error(), { name: 'AbortError' }),
+      );
+      expect(await run(request)).toEqual(failed);
+      expect(await run(request)).toEqual(failed);
+      let t = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => t);
+      try {
+        gh.mockImplementationOnce(() => {
+          t = 10001;
+          return list([full(pages().first)]);
+        });
+        expect(await run(request)).toEqual(await provenFailure());
+        expect(gh).toHaveBeenCalledTimes(3);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    it.each(['ok', 'timeout', 'changed', 'changedTimeout'])(
+      'rechecks identity on %s',
+      async (mode) => {
+        const controller = new AbortController();
+        const timeout = vi
+          .spyOn(AbortSignal, 'timeout')
+          .mockReturnValue(controller.signal);
+        const gitIdentity = await expectedKey();
+        try {
+          gh.mockImplementationOnce(() => {
+            if (mode.startsWith('changed'))
+              git(
+                'remote',
+                'set-url',
+                'origin',
+                'https://github.com/org/else.git',
+              );
+            if (mode.toLowerCase().includes('timeout')) {
+              controller.abort(new DOMException('deadline', 'TimeoutError'));
+              throw Object.assign(new Error(), { name: 'AbortError' });
+            }
+            return list([]);
+          });
+          const result = await run(request);
+          if (mode === 'ok')
+            expect(result).toMatchObject({ kind: 'ok', gitIdentity });
+          else
+            expect(result).toEqual(
+              mode === 'timeout'
+                ? { protocolVersion: 1, kind: 'listTimeout', gitIdentity }
+                : failed,
+            );
+        } finally {
+          timeout.mockRestore();
+          git('remote', 'set-url', 'origin', 'https://github.com/org/repo.git');
+        }
+      },
+    );
+  });
 
   it('advertises preview separately from legacy github', async () => {
     const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);

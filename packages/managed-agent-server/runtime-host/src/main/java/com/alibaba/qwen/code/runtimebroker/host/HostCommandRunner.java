@@ -40,6 +40,11 @@ public final class HostCommandRunner {
                 Mode.GITHUB_PREVIEW);
     }
 
+    static Result runGitHubList(List<String> command, byte[] input) {
+        return run(command, input, Duration.ofSeconds(20), true, WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES,
+                Mode.GITHUB_PREVIEW);
+    }
+
     static Result runGitIdentity(List<String> command, byte[] input) {
         return run(command, input, Duration.ofSeconds(5), true, RECORD_LIMIT, Mode.GIT_IDENTITY);
     }
