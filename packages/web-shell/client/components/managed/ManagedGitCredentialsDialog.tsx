@@ -45,22 +45,23 @@ export function ManagedGitCredentialsDialog({
   );
 }
 
-function sourceLabel(status: CredentialStatus | null, zh: boolean): string {
-  if (!status) return zh ? '检查凭据状态…' : 'Checking credentials…';
+function sourceLabel(
+  status: CredentialStatus | null,
+  t: (key: string) => string,
+  zh: boolean,
+): string {
+  if (!status) return t('managed.githubPrs.credential.checking');
   const host = status.host ? ` (${status.host})` : '';
+  const fallback = zh ? '回退：' : 'Fallback: ';
   switch (status.source) {
     case 'workspace':
-      return zh
-        ? `工作区 GitHub Token${host}`
-        : `Workspace GitHub token${host}`;
+      return `${t('managed.githubPrs.credential.sourceWorkspace')}${host}`;
     case 'channel':
-      return zh
-        ? `回退：GitHub Channel Token${host}`
-        : `Fallback: GitHub Channel token${host}`;
+      return `${fallback}${t('managed.githubPrs.credential.sourceChannel')}${host}`;
     case 'local_gh':
-      return zh ? '回退：本机 gh 登录态' : 'Fallback: Host gh CLI login';
+      return `${fallback}${t('managed.githubPrs.credential.sourceLocalGh')}`;
     default:
-      return zh ? '未配置 GitHub Token' : 'No GitHub token configured';
+      return t('managed.githubPrs.credential.sourceNone');
   }
 }
 
@@ -69,8 +70,10 @@ export function ManagedGitCredentialControls({
   workspaceId,
   onChanged,
 }: CredentialProps & { onChanged?: () => void }) {
-  const { language } = useI18n();
+  const { t, language } = useI18n();
   const zh = language === 'zh-CN' || language === 'zh-TW';
+  const tRef = useRef(t);
+  tRef.current = t;
   const [status, setStatus] = useState<CredentialStatus | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [host, setHost] = useState('');
@@ -107,7 +110,7 @@ export function ManagedGitCredentialControls({
             setError(
               err instanceof Error
                 ? err.message
-                : 'Failed to load GitHub credentials',
+                : tRef.current('managed.githubPrs.credential.loadFailed'),
             );
           }
         },
@@ -144,11 +147,9 @@ export function ManagedGitCredentialControls({
       if (err instanceof Error && (!value || !err.message.includes(value))) {
         setError(err.message);
       } else if (clear) {
-        setError(
-          zh ? '清除 GitHub Token 失败' : 'Failed to clear GitHub token',
-        );
+        setError(tRef.current('managed.githubPrs.credential.clearFailed'));
       } else {
-        setError(zh ? '保存 GitHub Token 失败' : 'Failed to save GitHub token');
+        setError(tRef.current('managed.githubPrs.credential.saveFailed'));
       }
     } finally {
       if (!signal?.aborted) setSaving(false);
@@ -163,7 +164,7 @@ export function ManagedGitCredentialControls({
           <KeyRoundIcon className="size-3.5 shrink-0" aria-hidden="true" />
           {(!error || status) && (
             <span role="status" className="break-all">
-              {sourceLabel(status, zh)}
+              {sourceLabel(status, t, zh)}
             </span>
           )}
         </div>
@@ -175,7 +176,7 @@ export function ManagedGitCredentialControls({
               size="sm"
               onClick={() => setRetry((n) => n + 1)}
             >
-              {zh ? '重试' : 'Retry'}
+              {t('managed.githubPrs.credential.retry')}
             </Button>
           )}
           {saved && (
@@ -186,7 +187,7 @@ export function ManagedGitCredentialControls({
               disabled={saving}
               onClick={() => void update(true)}
             >
-              {zh ? '清除 Token' : 'Clear token'}
+              {t('managed.githubPrs.credential.clear')}
             </Button>
           )}
           <Button
@@ -201,16 +202,10 @@ export function ManagedGitCredentialControls({
             }}
           >
             {showForm
-              ? zh
-                ? '收起'
-                : 'Hide'
+              ? t('managed.githubPrs.credential.hide')
               : saved
-                ? zh
-                  ? '更新 Token'
-                  : 'Update token'
-                : zh
-                  ? '配置 Token'
-                  : 'Configure token'}
+                ? t('managed.githubPrs.credential.update')
+                : t('managed.githubPrs.credential.configure')}
           </Button>
         </div>
       </div>
@@ -235,8 +230,8 @@ export function ManagedGitCredentialControls({
             onChange={(event) =>
               setHasToken(Boolean(event.target.value.trim()))
             }
-            placeholder="GitHub token"
-            aria-label="GitHub token"
+            placeholder={t('managed.githubPrs.credential.tokenPlaceholder')}
+            aria-label={t('managed.githubPrs.credential.tokenAria')}
             className="flex-auto basis-80"
           />
           <Input
@@ -244,10 +239,8 @@ export function ManagedGitCredentialControls({
             value={host}
             disabled={saving}
             onChange={(event) => setHost(event.target.value)}
-            placeholder={
-              zh ? '可选主机 (默认 github.com)' : 'Optional host (github.com)'
-            }
-            aria-label="GitHub host"
+            placeholder={t('managed.githubPrs.credential.hostPlaceholder')}
+            aria-label={t('managed.githubPrs.credential.hostAria')}
             className="flex-auto basis-64"
           />
           <Button
@@ -255,7 +248,9 @@ export function ManagedGitCredentialControls({
             size="sm"
             disabled={saving || !hasToken || !status}
           >
-            {saving ? (zh ? '保存中…' : 'Saving…') : zh ? '保存' : 'Save'}
+            {saving
+              ? t('managed.githubPrs.credential.saving')
+              : t('managed.githubPrs.credential.save')}
           </Button>
         </form>
       )}

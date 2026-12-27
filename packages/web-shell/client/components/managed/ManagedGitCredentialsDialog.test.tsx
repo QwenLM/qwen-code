@@ -25,6 +25,7 @@ const prefix = `${baseUrl}/api/agent/web-shell/v1/workspaces/github/credentials/
 
 describe('ManagedGitCredentialsDialog', () => {
   let root: Root;
+  let container: HTMLDivElement;
   let portal: HTMLDivElement;
   let client: JavaManagedAgentClient;
   const fetch = vi.fn<typeof globalThis.fetch>();
@@ -32,8 +33,9 @@ describe('ManagedGitCredentialsDialog', () => {
 
   beforeEach(() => {
     portal = document.createElement('div');
-    document.body.append(portal);
-    root = createRoot(document.createElement('div'));
+    container = document.createElement('div');
+    document.body.append(container, portal);
+    root = createRoot(container);
     fetch.mockReset();
     close.mockReset();
     client = new JavaManagedAgentClient({ baseUrl, fetch });
@@ -42,6 +44,7 @@ describe('ManagedGitCredentialsDialog', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     portal.remove();
+    container.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
