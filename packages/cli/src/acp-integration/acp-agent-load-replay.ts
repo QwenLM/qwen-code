@@ -133,6 +133,7 @@ export async function appendRecoveredShellsToReplay(
   replayEnvelope: BridgeLoadReplayEnvelope | undefined,
   maxReplayBytes: number,
   hideInheritedHistory = false,
+  deferReported = false,
 ): Promise<{
   replayEnvelope: BridgeLoadReplayEnvelope | undefined;
   liveNotices: InterruptedShellNotice[];
@@ -161,6 +162,9 @@ export async function appendRecoveredShellsToReplay(
     ) {
       envelope = target;
       recordInterruptedShellNotice(config, notice);
+      if (deferReported) {
+        deferInterruptedShellReported(config, notice.taskId);
+      }
     } else {
       liveNotices.push(notice);
     }

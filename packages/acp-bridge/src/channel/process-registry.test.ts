@@ -1039,9 +1039,13 @@ describe('ProcessRegistry', () => {
     const tracked = new ProcessRegistry()
       .reserve()
       .attach(child, { ownsProcessTree: true });
+    const prepareShutdown = vi.fn(async () => {
+      expect(mockExecFile).not.toHaveBeenCalled();
+    });
+    tracked.prepareShutdown = prepareShutdown;
+    await tracked.terminate(true);
 
-    await tracked.terminate();
-
+    expect(prepareShutdown).toHaveBeenCalledOnce();
     expect(mockExecFile).toHaveBeenCalledWith(
       TASKKILL,
       ['/f', '/t', '/pid', '1234'],

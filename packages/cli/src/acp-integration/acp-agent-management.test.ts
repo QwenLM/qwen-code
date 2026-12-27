@@ -1460,6 +1460,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
       expect(recording.flush).toHaveBeenCalled();
       expect(recording.close).toHaveBeenCalled();
       const shells = innerConfig.getBackgroundShellRegistry();
+      expect(shells.abortAll).not.toHaveBeenCalled();
       expect(shells.settlePendingExits).toHaveBeenCalled();
       expect(
         shells.settlePendingExits.mock.invocationCallOrder[0],

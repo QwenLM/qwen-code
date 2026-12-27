@@ -132,14 +132,12 @@ describe('BackgroundShellRegistry', () => {
     it('enriches owner identity after registration and rewrites the status sidecar', () => {
       const entry = makeEntry({ shellId: 'a' });
       reg.register(entry);
-
       reg.setOwnerIdentity('a', {
         ownerAgentId: 'agent-a',
         ownerPromptId: 'prompt-1',
         ownerCallId: 'call-agent',
         ownerRecordUuid: 'record-1',
       });
-
       expect(reg.get('a')).toMatchObject({
         ownerAgentId: 'agent-a',
         ownerPromptId: 'prompt-1',
@@ -156,13 +154,11 @@ describe('BackgroundShellRegistry', () => {
         ownerRecordUuid: 'record-1',
       });
     });
-
     it('ignores owner enrichment for an unknown shell id', () => {
       expect(() =>
         reg.setOwnerIdentity('missing', { ownerAgentId: 'agent-a' }),
       ).not.toThrow();
     });
-
     it('lists all entries via getAll', () => {
       const a = makeEntry({ shellId: 'a' });
       const b = makeEntry({ shellId: 'b' });
@@ -809,7 +805,6 @@ describe('BackgroundShellRegistry', () => {
       reg.cancel('a', 2000);
       expect(reg.get('a')!.interruptedBy).toBe('session_dispose');
     });
-
     it('suppresses the generic cancellation notification when an interruption reason is recorded', () => {
       const callback = vi.fn();
       reg.setNotificationCallback(callback);
@@ -818,7 +813,6 @@ describe('BackgroundShellRegistry', () => {
       reg.cancel('a', 2000);
       expect(callback).not.toHaveBeenCalled();
     });
-
     it('does not overwrite an earlier abort with an interruption reason', () => {
       const ac = addWithController('a');
       reg.requestCancel('a');
@@ -826,11 +820,11 @@ describe('BackgroundShellRegistry', () => {
       expect(ac.signal.aborted).toBe(true);
       expect(reg.get('a')!.interruptedBy).toBeUndefined();
     });
-
     it('keeps the observed outcome when the child already exited and output is flushing', () => {
       const callback = vi.fn();
       reg.setNotificationCallback(callback);
       const ac = addWithController('a');
+      const running = addWithController('b');
       const settle = vi.fn(() => {
         reg.complete('a', 0, 2000);
       });
@@ -845,8 +839,9 @@ describe('BackgroundShellRegistry', () => {
       reg.settlePendingExits();
       expect(reg.get('a')!.status).toBe('completed');
       expect(callback.mock.calls[0]?.[2].status).toBe('completed');
+      expect(reg.get('b')!.status).toBe('running');
+      expect(running.signal.aborted).toBe(false);
     });
-
     it('lets a plain stop leave a pending exit to settle with its real outcome', () => {
       const ac = addWithController('a');
       const settle = vi.fn(() => {
@@ -860,7 +855,6 @@ describe('BackgroundShellRegistry', () => {
       settle();
       expect(reg.get('a')!.status).toBe('completed');
     });
-
     it('is a no-op on a terminal entry', () => {
       const ac = addWithController('a');
       reg.complete('a', 0, 1500);
@@ -1131,7 +1125,6 @@ describe('BackgroundShellRegistry', () => {
         );
       },
     );
-
     it('marks only interruptions before abort and preserves the first cause', () => {
       const e = addDir('a');
       const failed = addDir('b');
@@ -1160,7 +1153,6 @@ describe('BackgroundShellRegistry', () => {
         'interruptedBy',
       );
     });
-
     it('writes cancelled for every running entry on abortAll', () => {
       const a = addDir('a');
       const b = addDir('b');

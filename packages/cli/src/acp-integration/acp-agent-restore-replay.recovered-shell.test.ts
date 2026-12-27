@@ -364,6 +364,24 @@ describe('cold load replay with recovered shells', () => {
         readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
       ).resolves.toContain('1');
       await expect(collect()).resolves.toEqual([]);
+      const marker = join(dir, 'shell-bg_aaaa0001.reported');
+      await rm(marker, { force: true });
+      const replayed = await appendRecoveredShellsToReplay(
+        innerConfig,
+        'persisted-1',
+        undefined,
+        4096,
+        false,
+        true,
+      );
+      expect(replayed.liveNotices).toEqual([]);
+      await expect(readFile(marker, 'utf8')).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      await expect(
+        flushInterruptedShellReported(innerConfig, ['bg_aaaa0001']),
+      ).resolves.toBe(1);
+      await expect(readFile(marker, 'utf8')).resolves.toContain('1');
     } finally {
       await rm(temp, { recursive: true, force: true });
     }

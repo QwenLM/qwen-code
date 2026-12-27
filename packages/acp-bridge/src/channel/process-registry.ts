@@ -388,10 +388,30 @@ class TrackedChild implements TrackedChildProcess {
       return;
     }
     if (process.platform === 'win32') {
-      await this.terminateWindowsTree(rootPid);
+      const startedAt = Date.now();
+      await this.prepareShutdownForTree(daemonShutdown);
+      await this.terminateWindowsTree(rootPid, startedAt);
       return;
     }
     await this.terminatePosixTree(rootPid, daemonShutdown);
+  }
+
+  private async prepareShutdownForTree(daemonShutdown: boolean): Promise<void> {
+    // Descendants receive TERM first. Let the private ACP owner settle its
+    // shells before their exit callbacks can report a spurious signal failure.
+    if (
+      !daemonShutdown ||
+      !this.prepareShutdown ||
+      this.forceKillRequested ||
+      this.rootHasExited
+    ) {
+      return;
+    }
+    try {
+      await waitForPromise(this.prepareShutdown(), 500);
+    } catch {
+      // A broken channel must never prevent process-tree cleanup.
+    }
   }
 
   private async terminatePosixTree(
@@ -402,20 +422,7 @@ class TrackedChild implements TrackedChildProcess {
     if (!this.rootHasExited) {
       await this.mergeAsynchronousSnapshot(rootPid, true);
     }
-    // Descendants receive TERM first. Let the private ACP owner settle its
-    // shells before their exit callbacks can report a spurious signal failure.
-    if (
-      daemonShutdown &&
-      this.prepareShutdown &&
-      !this.forceKillRequested &&
-      !this.rootHasExited
-    ) {
-      try {
-        await waitForPromise(this.prepareShutdown(), 500);
-      } catch {
-        // A broken channel must never prevent process-tree cleanup.
-      }
-    }
+    await this.prepareShutdownForTree(daemonShutdown);
     let escalated = this.forceKillRequested;
     let rootSignalled = this.signalKnownGroups(
       escalated ? 'SIGKILL' : 'SIGTERM',
@@ -482,8 +489,10 @@ class TrackedChild implements TrackedChildProcess {
     }
   }
 
-  private async terminateWindowsTree(rootPid: number): Promise<void> {
-    const startedAt = Date.now();
+  private async terminateWindowsTree(
+    rootPid: number,
+    startedAt: number,
+  ): Promise<void> {
     let treeKillError: Error | undefined;
     try {
       await taskkill(rootPid);

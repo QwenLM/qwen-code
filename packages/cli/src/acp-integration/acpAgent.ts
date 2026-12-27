@@ -5509,7 +5509,6 @@ class QwenAgent implements Agent {
           if (flushError !== undefined && requireFlush) {
             throw flushError;
           }
-          // Settle pending exits before close() stops accepting writes.
           const config = session.getConfig();
           config.getBackgroundShellRegistry?.()?.settlePendingExits?.();
 
@@ -7160,6 +7159,9 @@ class QwenAgent implements Agent {
                 replayEnvelope,
                 maxReplayBytes,
                 shouldHideInheritedHistory(params),
+                this.clientCapabilities?._meta?.[
+                  RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
+                ] === true && !provisionalStandalone,
               );
               replayEnvelope = recoveredShells.replayEnvelope;
               interruptedShellLiveNotices = recoveredShells.liveNotices;
@@ -10976,10 +10978,8 @@ class QwenAgent implements Agent {
         this.shutdownPrepared = true;
         for (const owner of this.sessions.values()) {
           owner.shutdownPrepared = true;
-          owner
-            .getConfig()
-            .getBackgroundShellRegistry()
-            .abortAll('daemon_shutdown');
+          const registry = owner.getConfig().getBackgroundShellRegistry();
+          registry.abortAll('daemon_shutdown');
         }
         return {};
       }

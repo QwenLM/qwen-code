@@ -417,13 +417,11 @@ describe('createAcpSessionBridge — session restore replay', () => {
       };
     };
     const bridge = makeBridge({ channelFactory: factory });
-
     const loaded = await bridge.loadSession({
       sessionId: 'bulk-replay-with-live-update',
       workspaceCwd: WS_A,
       historyReplay: 'response',
     });
-
     expect(loaded.compactedReplay?.map((event) => event.type)).toEqual([
       'session_update',
     ]);
@@ -445,7 +443,6 @@ describe('createAcpSessionBridge — session restore replay', () => {
         content: { type: 'text', text: 'restore-time notice' },
       },
     });
-
     await bridge.shutdown();
   });
 
@@ -633,13 +630,11 @@ describe('createAcpSessionBridge — session restore replay', () => {
       };
     };
     const bridge = makeBridge({ channelFactory: factory });
-
     const resumed = await bridge.resumeSession({
       sessionId: 'resumed-with-live-update',
       workspaceCwd: WS_A,
     });
     expect(resumed.lastEventId).toBe(0);
-
     const iterator = bridge
       .subscribeEvents(resumed.sessionId, { lastEventId: resumed.lastEventId })
       [Symbol.asyncIterator]();
@@ -654,7 +649,6 @@ describe('createAcpSessionBridge — session restore replay', () => {
       }),
     ]);
     if (timer) clearTimeout(timer);
-
     expect(next.value.type).toBe('session_update');
     expect(next.value.data).toMatchObject({
       sessionId: 'resumed-with-live-update',
@@ -663,7 +657,6 @@ describe('createAcpSessionBridge — session restore replay', () => {
         content: { text: 'resume-time notice' },
       },
     });
-
     await iterator.return?.();
     await bridge.shutdown();
   });
