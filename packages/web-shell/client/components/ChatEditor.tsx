@@ -327,7 +327,10 @@ interface ChatEditorProps {
     commitAccepted?: import('../hooks/useComposerCore').ComposerSubmitCommit,
     metadata?: ComposerSubmitMetadata,
   ) => boolean | void;
-  onInputTextChange?: (text: string) => void;
+  onInputTextChange?: (
+    text: string,
+    suppressSessionSuggestion?: boolean,
+  ) => void;
   onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
   onDraftReplaced?: () => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
@@ -533,6 +536,7 @@ interface ChatEditorProps {
   composerInputVersion?: number;
   builtinAtProviders?: WebShellBuiltinAtProvidersConfig;
   atProviders?: readonly WebShellAtProvider[];
+  assetSource?: import('../hooks/use-asset-reference').AssetSource;
   composerTagIcons?: WebShellComposerTagIconMap;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
@@ -2323,6 +2327,7 @@ export const ChatEditor = memo(
       composerInputVersion,
       builtinAtProviders: resolvedBuiltinAtProviders,
       atProviders: resolvedAtProviders,
+      assetSource: props.assetSource,
       atWorkspaceCwd,
       composerScopeKey,
       disableLegacyHistoryFallback:
@@ -5344,7 +5349,8 @@ export const ChatEditor = memo(
                                 : undefined
                             }
                             onRemove={
-                              tag.removable !== false
+                              tag.removable !== false &&
+                              (!disabled || tag.kind !== 'table-selection')
                                 ? () => {
                                     core.removeTopTag(tag.id);
                                     core.viewRef.current?.focus();
