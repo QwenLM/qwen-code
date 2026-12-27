@@ -220,16 +220,17 @@ function persistWorkspaceIncludeDirectories(
 async function applyDirectoryChangeToLiveSessions(
   host: WorkspaceDirectoriesHost,
   action: 'add' | 'remove',
-  canonicalPath: string,
+  directories: readonly string[],
   options?: { persist?: boolean },
 ): Promise<string[]> {
+  if (directories.length === 0) return [];
   const warnings: string[] = [];
   for (const sessionId of host.getActiveSessionIds()) {
     try {
       const result =
         action === 'add'
-          ? await host.addDirectories(sessionId, [canonicalPath], options)
-          : await host.removeDirectories(sessionId, [canonicalPath], options);
+          ? await host.addDirectories(sessionId, directories, options)
+          : await host.removeDirectories(sessionId, directories, options);
       for (const failure of result.failed ?? []) {
         warnings.push(failure.error);
       }
@@ -403,12 +404,51 @@ export async function handleWorkspaceDirectories(
     );
   }
 
-  const warnings = await applyDirectoryChangeToLiveSessions(
-    host,
-    action,
-    canonicalPath,
-    { persist: true },
+  // When permissions.additionalDirectories was present, legacy adaptation
+  // ignored context.includeDirectories for existing live sessions. Deleting
+  // the shadow key unshadows those surviving entries, so announce them too.
+  const additionalCanonical = new Set(
+    additionalEntries.map(({ canonical }) => canonical),
   );
+  const nextCanonical = new Set(nextEntries.map(({ canonical }) => canonical));
+  const unshadowedCanonical: string[] = [];
+  if (listChanged && additionalEntries.length > 0) {
+    const seenUnshadowed = new Set<string>();
+    for (const { canonical } of includeEntries) {
+      if (
+        !additionalCanonical.has(canonical) &&
+        nextCanonical.has(canonical) &&
+        canonical !== canonicalPath &&
+        !seenUnshadowed.has(canonical)
+      ) {
+        seenUnshadowed.add(canonical);
+        unshadowedCanonical.push(canonical);
+      }
+    }
+  }
+
+  const warnings =
+    action === 'add'
+      ? await applyDirectoryChangeToLiveSessions(
+          host,
+          'add',
+          [...unshadowedCanonical, canonicalPath],
+          { persist: true },
+        )
+      : [
+          ...(await applyDirectoryChangeToLiveSessions(
+            host,
+            'remove',
+            [canonicalPath],
+            { persist: true },
+          )),
+          ...(await applyDirectoryChangeToLiveSessions(
+            host,
+            'add',
+            unshadowedCanonical,
+            { persist: false },
+          )),
+        ];
 
   return {
     primaryDirectory,
@@ -486,7 +526,7 @@ export async function handleWorkspaceDirectoryChange(
   const warnings = await applyDirectoryChangeToLiveSessions(
     host,
     action,
-    canonicalPath,
+    [canonicalPath],
     { persist: false },
   );
 

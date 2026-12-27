@@ -367,15 +367,15 @@ function defaultReadWorkspaceOutputLanguage(
   const effectiveEnv: NodeJS.ProcessEnv = hostEnv
     ? { ...process.env, ...hostEnv }
     : process.env;
-  const userConfigDir = getGlobalQwenDirLite(effectiveEnv);
-  const userDotEnv = readEnvFile(userConfigDir);
-  const userCustomEnv = buildCustomEnv(userDotEnv, hostEnv);
+  // Match SettingsService.resolve(): user and flag layers expand against the
+  // base environment without loading ~/.qwen/.env.
+  const baseCustomEnv = buildCustomEnv({}, hostEnv);
 
   // Match QwenSettingsService: the flag layer (--settings) is not run through
   // 0.28 key adaptation, so sessions only observe the kernel `language` key.
   if (flagSettings && typeof flagSettings['language'] === 'string') {
     return resolveEnvVarsInObject(flagSettings['language'], {
-      customEnv: userCustomEnv,
+      customEnv: baseCustomEnv,
     });
   }
 
@@ -383,10 +383,7 @@ function defaultReadWorkspaceOutputLanguage(
     return undefined;
   }
   const workspaceConfigDir = path.join(workspaceDir, SETTINGS_DIRECTORY_NAME);
-  const workspaceEnvPath = path.join(workspaceConfigDir, '.env');
-  const projectDotEnv = existsSync(workspaceEnvPath)
-    ? readEnvFile(workspaceConfigDir)
-    : userDotEnv;
+  const projectDotEnv = readEnvFile(workspaceConfigDir);
   const projectCustomEnv = buildCustomEnv(projectDotEnv, hostEnv);
 
   const projectValue = readOutputLanguageFromFile(
@@ -418,10 +415,10 @@ function defaultReadEffectiveOutputLanguage(
     ? { ...process.env, ...hostEnv }
     : process.env;
   const userConfigDir = getGlobalQwenDirLite(effectiveEnv);
-  const userCustomEnv = buildCustomEnv(readEnvFile(userConfigDir), hostEnv);
+  const baseCustomEnv = buildCustomEnv({}, hostEnv);
   return readOutputLanguageFromFile(
     path.join(userConfigDir, 'settings.json'),
-    userCustomEnv,
+    baseCustomEnv,
   );
 }
 

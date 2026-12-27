@@ -35,6 +35,7 @@ import {
   coreEvents,
   getSessionTranscriptPath,
 } from '@qwen-code/core';
+import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
 import {
   CHANNEL_LIVENESS_VERSION,
   TOOL_GUARD_REQUIRED_VALUE,
@@ -180,9 +181,16 @@ export class QwenAcpServer extends AcpServer {
     });
     const getPrimaryDirectory = () =>
       this.options.primaryDirectory ?? process.cwd();
+    // Match prepareQwenSettings: only daemon-spawned ACP children enable
+    // legacyFolderTrust; standalone headless ACP sessions trust the workspace.
+    const isWorkspaceTrusted = (workspaceDir: string) =>
+      this.options.parentCapability !== undefined
+        ? isLegacyFolderTrusted(workspaceDir)
+        : true;
     const languageHandlers = createLanguageHandlers({
       isLive: (sessionId) => this.manager.isLive(sessionId),
       getPrimaryDirectory,
+      isTrusted: isWorkspaceTrusted,
       setSessionLanguage: (sessionId, language) =>
         this.manager.setLanguage(
           this.getCallContext(sessionId),
@@ -195,6 +203,7 @@ export class QwenAcpServer extends AcpServer {
     });
     const workspaceDirectoryHandlers = createWorkspaceDirectoryHandlers({
       getPrimaryDirectory,
+      isTrusted: isWorkspaceTrusted,
       getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
       addDirectories: (sessionId, directories, dirOptions) =>
         this.manager.addDirectories(

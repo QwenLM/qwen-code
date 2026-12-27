@@ -295,6 +295,58 @@ describe('qwen/control/workspace/directories', () => {
     expect(savedAfterRemove['permissions']).toBeUndefined();
   });
 
+  it('announces unshadowed context.includeDirectories entries to existing live sessions when migrating off permissions.additionalDirectories', async () => {
+    const { root, project, extra } = await makeSandbox();
+    const sub = path.join(project, 'sub');
+    const addedDir = path.join(root, 'added-dir');
+    await Promise.all([
+      mkdir(sub, { recursive: true }),
+      mkdir(addedDir, { recursive: true }),
+    ]);
+    const settingsPath = path.join(project, '.qwen', 'settings.json');
+    await mkdir(path.dirname(settingsPath), { recursive: true });
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        permissions: { additionalDirectories: [extra] },
+        context: { includeDirectories: ['./sub'] },
+      }),
+    );
+    const { host, addDirectories, removeDirectories } = makeHost(project, {
+      getActiveSessionIds: () => ['s1'],
+    });
+
+    const added = await handleWorkspaceDirectories(
+      { action: 'add', path: addedDir },
+      host,
+    );
+    expect(added.directories).toEqual([sub, extra, addedDir]);
+    expect(addDirectories).toHaveBeenCalledWith('s1', [sub, addedDir], {
+      persist: true,
+    });
+
+    // Removing the shadow entry also announces surviving unshadowed entries.
+    addDirectories.mockClear();
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        permissions: { additionalDirectories: [extra] },
+        context: { includeDirectories: ['./sub'] },
+      }),
+    );
+    const removed = await handleWorkspaceDirectories(
+      { action: 'remove', path: extra },
+      host,
+    );
+    expect(removed.directories).toEqual([sub]);
+    expect(removeDirectories).toHaveBeenCalledWith('s1', [extra], {
+      persist: true,
+    });
+    expect(addDirectories).toHaveBeenCalledWith('s1', [sub], {
+      persist: false,
+    });
+  });
+
   it('matches and removes entries using ${VAR:-DEFAULT} and workspace .env placeholders', async () => {
     const { root, project } = await makeSandbox();
     const store = path.join(root, 'store');

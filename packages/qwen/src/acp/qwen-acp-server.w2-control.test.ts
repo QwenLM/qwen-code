@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
@@ -263,5 +270,61 @@ describe('QwenAcpServer W2 language and workspace directory control methods', ()
         cwd: project,
       }),
     ).rejects.toMatchObject({ code: -32601 });
+  });
+
+  it('aligns folder-trust gating with standalone vs daemon-spawned ACP sessions', async () => {
+    const { project, qwenHome, extra } = await makeSandbox();
+    await mkdir(path.join(project, '.qwen'), { recursive: true });
+    await writeFile(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+    );
+    await writeFile(
+      path.join(qwenHome, 'trustedFolders.json'),
+      JSON.stringify({ [project]: 'DO_NOT_TRUST' }),
+    );
+    await writeFile(
+      path.join(project, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { outputLanguage: 'Chinese' } }),
+    );
+
+    // Standalone ACP (no parentCapability): matches headless session trust.
+    const standalone = setup({
+      primaryDirectory: project,
+      parentCapability: undefined,
+    });
+    standalone.live.add(ID);
+    await standalone.server.extMethod(SERVE_CONTROL_EXT_METHODS.userLanguage, {
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+    expect(standalone.setLanguageForAllSessions).toHaveBeenCalledWith(
+      'Chinese',
+    );
+
+    // Daemon-spawned ACP (parentCapability set): gates by legacyFolderTrust.
+    const daemon = setup({
+      primaryDirectory: project,
+      parentCapability: 'daemon-secret',
+    });
+    daemon.live.add(ID);
+    await daemon.server.extMethod(SERVE_CONTROL_EXT_METHODS.userLanguage, {
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+    expect(daemon.setLanguageForAllSessions).toHaveBeenCalledWith(null);
+    await expect(
+      daemon.server.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceDirectories, {
+        action: 'add',
+        path: extra,
+      }),
+    ).rejects.toMatchObject({
+      code: -32005,
+      data: { errorKind: 'untrusted_workspace' },
+    });
   });
 });

@@ -705,4 +705,52 @@ describe('qwen/control/user/language', () => {
     expect(result).toEqual({ language: 'zh', sessions: 0, failed: 0 });
     expect(setLanguageForAllSessions).not.toHaveBeenCalled();
   });
+
+  it('resolves user-scope outputLanguage placeholders against the base env without ~/.qwen/.env, matching QwenSettingsService', async () => {
+    const root = await makeTempDir('qwen-lang-user-dotenv-');
+    const qwenHome = path.join(root, '.qwen');
+    const workspace = path.join(root, 'project');
+    await mkdir(qwenHome, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    await writeFile(path.join(qwenHome, '.env'), 'USR_LANG=Korean\n');
+    await writeFile(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({ general: { outputLanguage: '${USR_LANG:-Chinese}' } }),
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+
+    const service = new QwenSettingsService();
+    service.configureDefaults(
+      {
+        schema: {},
+        validation: {
+          safeParse: (data: unknown) => ({ success: true, data }),
+        },
+      } as unknown as Parameters<SettingsService['configureDefaults']>[0],
+      { resolveTrust: () => true, recomputeTrust: false },
+    );
+    service.initialize({
+      userConfigDir: qwenHome,
+      projectConfigDirName: '.qwen',
+    });
+    const sessionResolved = service.resolve({ projectPath: workspace }).merged
+      .language;
+
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: SESSION_ID, ok: true },
+    ]);
+    const { handlers } = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+    });
+    await handlers.userLanguage({
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+
+    expect(sessionResolved).toBe('Chinese');
+    expect(setLanguageForAllSessions).toHaveBeenCalledWith(sessionResolved);
+  });
 });
