@@ -104,6 +104,7 @@ export const ExtensionListStep = ({
       case ExtensionUpdateState.UPDATED_NEEDS_RESTART:
       case ExtensionUpdateState.UPDATED_WITH_WARNINGS:
         return theme.status.warning;
+      case 'git_credentials_required':
       case ExtensionUpdateState.ERROR:
         return theme.status.error;
       case ExtensionUpdateState.UP_TO_DATE:
@@ -124,6 +125,9 @@ export const ExtensionListStep = ({
       'checking...': t('checking...'),
       'not updatable': t('not updatable'),
       error: t('error'),
+      git_credentials_required: t(
+        'Check your Git credentials and retry the update.',
+      ),
     };
     return stateMap[state] || state;
   };

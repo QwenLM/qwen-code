@@ -58,7 +58,7 @@ function createMockExtension(overrides: Partial<Extension> = {}): Extension {
 function createMockExtensionManager(
   extensions: Extension[],
   checkCallback?: (
-    callback: (extensionName: string, state: ExtensionUpdateState) => void,
+    callback: Parameters<ExtensionManager['checkForAllExtensionUpdates']>[0],
   ) => Promise<void>,
   updateResult?: ExtensionUpdateInfo | undefined,
 ): ExtensionManager {
@@ -66,7 +66,9 @@ function createMockExtensionManager(
     getLoadedExtensions: vi.fn(() => extensions),
     checkForAllExtensionUpdates: vi.fn(
       async (
-        callback: (extensionName: string, state: ExtensionUpdateState) => void,
+        callback: Parameters<
+          ExtensionManager['checkForAllExtensionUpdates']
+        >[0],
       ) => {
         if (checkCallback) {
           await checkCallback(callback);
@@ -373,6 +375,38 @@ describe('useExtensionUpdates', () => {
   afterEach(() => {
     fs.rmSync(tempHomeDir, { recursive: true, force: true });
     vi.clearAllMocks();
+  });
+
+  it('keeps a credential failure until a later update check replaces it', async () => {
+    const extension = createMockExtension();
+    const manager = createMockExtensionManager(
+      [extension],
+      async (callback) => {
+        callback(
+          extension.name,
+          ExtensionUpdateState.ERROR,
+          'git_credentials_required',
+        );
+      },
+    );
+    const { result } = renderHook(() =>
+      useExtensionUpdates(manager, vi.fn(), tempHomeDir),
+    );
+
+    await waitFor(() =>
+      expect(result.current.extensionsUpdateState.get(extension.name)).toBe(
+        'git_credentials_required',
+      ),
+    );
+    act(() => {
+      result.current.dispatchExtensionStateUpdate({
+        type: 'SET_STATE',
+        payload: { name: extension.name, state: ExtensionUpdateState.ERROR },
+      });
+    });
+    expect(result.current.extensionsUpdateState.get(extension.name)).toBe(
+      ExtensionUpdateState.ERROR,
+    );
   });
 
   it('should check for updates and log a message if an update is available', async () => {

@@ -7,7 +7,10 @@
 import { render } from 'ink-testing-library';
 import { vi } from 'vitest';
 import { useUIState } from '../../contexts/UIStateContext.js';
-import { ExtensionUpdateState } from '../../state/extensions.js';
+import {
+  ExtensionUpdateState,
+  type ExtensionUpdateDisplayState,
+} from '../../state/extensions.js';
 import { ExtensionsList } from './ExtensionsList.js';
 import { createMockCommandContext } from '../../../test-utils/mockCommandContext.js';
 
@@ -27,7 +30,7 @@ describe('<ExtensionsList />', () => {
 
   const mockUIState = (
     extensions: unknown[],
-    extensionsUpdateState: Map<string, ExtensionUpdateState>,
+    extensionsUpdateState: Map<string, ExtensionUpdateDisplayState>,
   ) => {
     mockUseUIState.mockReturnValue({
       commandContext: createMockCommandContext({
@@ -62,7 +65,10 @@ describe('<ExtensionsList />', () => {
     expect(lastFrame()).toContain('(unknown state)');
   });
 
-  const stateTestCases = [
+  const stateTestCases: Array<{
+    state: ExtensionUpdateDisplayState;
+    expectedText: string;
+  }> = [
     {
       state: ExtensionUpdateState.CHECKING_FOR_UPDATES,
       expectedText: '(checking for updates)',
@@ -82,6 +88,10 @@ describe('<ExtensionsList />', () => {
     {
       state: ExtensionUpdateState.ERROR,
       expectedText: '(error)',
+    },
+    {
+      state: 'git_credentials_required',
+      expectedText: 'Check your Git credentials and retry the update.',
     },
     {
       state: ExtensionUpdateState.UP_TO_DATE,
