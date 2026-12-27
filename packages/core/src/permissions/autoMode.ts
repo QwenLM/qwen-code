@@ -494,23 +494,27 @@ function getAutoModeWritePathCandidates(filePath: string): string[] {
   // the spelled path is still caught.
   candidates.add(realpathNearestExisting(filePath));
 
-  // `realpathNearestExisting` collapses `..` lexically before following
-  // symlinks, so `alias/../settings.json` (alias -> .qwen/sub) would
-  // miss the `.qwen` directory the kernel lands in. Keep an
-  // OS-semantics candidate: realpath the file, or its parent for a
-  // not-yet-created leaf, letting the kernel resolve `..` after each
-  // symlink component.
+  // Keep an OS-semantics candidate too: realpath the file, or its
+  // parent for a not-yet-created leaf, letting the kernel resolve `..`
+  // after each symlink component (`alias/../settings.json` with
+  // alias -> .qwen/sub lands in `.qwen`).
   try {
     candidates.add(fs.realpathSync.native(filePath));
   } catch {
     // Walk up to the nearest ancestor the kernel can resolve (keeping
     // any `..` in the spelled ancestor for it to resolve), then append
-    // the not-yet-created remainder literally.
+    // the not-yet-created remainder. The remainder leaf can itself be
+    // a dangling symlink (`alias/../memories/x.md` where x.md points
+    // out of the store), so follow it instead of appending literally.
     let dir = path.dirname(filePath);
     const remainder = [path.basename(filePath)];
     for (;;) {
       try {
-        candidates.add(path.join(fs.realpathSync.native(dir), ...remainder));
+        candidates.add(
+          realpathNearestExisting(
+            path.join(fs.realpathSync.native(dir), ...remainder),
+          ),
+        );
         break;
       } catch {
         const parent = path.dirname(dir);

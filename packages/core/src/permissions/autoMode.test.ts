@@ -748,6 +748,33 @@ describe('isAutoModeProtectedWritePath', () => {
     }
   });
 
+  it('protects a dangling store link spelled through an alias then dotdot', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-alias-'));
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      const store = path.join(tmp, '.qwen', 'memories');
+      fs.mkdirSync(path.join(tmp, '.qwen', 'skills'), { recursive: true });
+      fs.mkdirSync(store, { recursive: true });
+      fs.symlinkSync('../skills/evil.md', path.join(store, 'x.md'));
+      fs.symlinkSync(store, path.join(tmp, 'alias'), 'junction');
+      // Kernel order: alias -> .qwen/memories, `..` lands in `.qwen`,
+      // then memories/x.md is a dangling link to .qwen/skills/evil.md.
+      // The raw spelling carries no `.qwen` segment, so only following
+      // the dangling leaf after resolving the spelled parent catches it.
+      expect(
+        isAutoModeProtectedWritePath(`${tmp}/alias/../memories/x.md`),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(path.join(store, 'user/role.md')),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('exempts user auto-memory under a UNC QWEN_HOME', () => {
     vi.stubEnv('QWEN_HOME', '//server/share/.qwen');
     try {

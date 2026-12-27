@@ -294,6 +294,25 @@ describe('atomicWriteFile', () => {
   });
 
   itPosix(
+    'should resolve dotdot after an intermediate symlink in kernel order',
+    async () => {
+      // store/x.md -> sub/../settings.json with sub -> elsewhere/skills.
+      // Kernel order lands in elsewhere/settings.json; lexically
+      // collapsing `sub/..` would write store/settings.json instead,
+      // diverging from where path classification resolves the link.
+      fsSync.mkdirSync(tmp('store'));
+      fsSync.mkdirSync(tmp('elsewhere', 'skills'), { recursive: true });
+      fsSync.symlinkSync(tmp('elsewhere', 'skills'), tmp('store', 'sub'));
+      fsSync.symlinkSync('sub/../settings.json', tmp('store', 'x.md'));
+
+      await atomicWriteFile(tmp('store', 'x.md'), 'kernel order');
+
+      expect(read(tmp('elsewhere', 'settings.json'))).toBe('kernel order');
+      expect(fsSync.existsSync(tmp('store', 'settings.json'))).toBe(false);
+    },
+  );
+
+  itPosix(
     'should use atomic rename when ownership matches (inode changes)',
     async () => {
       const filePath = existing('mine.txt', 'original');
@@ -465,6 +484,21 @@ describe('atomicWriteFileSync', () => {
     expect(fsSync.readlinkSync(link)).toBe(real);
     expect(read(real)).toBe('updated via symlink');
   });
+
+  itPosix(
+    'should resolve dotdot after an intermediate symlink in kernel order',
+    () => {
+      fsSync.mkdirSync(tmp('store'));
+      fsSync.mkdirSync(tmp('elsewhere', 'skills'), { recursive: true });
+      fsSync.symlinkSync(tmp('elsewhere', 'skills'), tmp('store', 'sub'));
+      fsSync.symlinkSync('sub/../settings.json', tmp('store', 'x.md'));
+
+      atomicWriteFileSync(tmp('store', 'x.md'), 'kernel order');
+
+      expect(read(tmp('elsewhere', 'settings.json'))).toBe('kernel order');
+      expect(fsSync.existsSync(tmp('store', 'settings.json'))).toBe(false);
+    },
+  );
 
   it('should write through a broken symlink without replacing it', () => {
     const realFile = tmp('target.txt');

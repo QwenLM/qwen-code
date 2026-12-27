@@ -710,6 +710,22 @@ describe('realpathNearestExisting', () => {
   );
 
   itPosix(
+    'resolves dotdot in the spelled input after a symlink component',
+    () => {
+      fs.mkdirSync(at('home', '.qwen', 'memories'), { recursive: true });
+      fs.mkdirSync(at('home', '.qwen', 'skills'), { recursive: true });
+      link(path.join('home', '.qwen', 'memories', 'x.md'), '../skills/evil.md');
+      link('alias', at('home', '.qwen', 'memories'), 'dir');
+      // Kernel order: alias -> home/.qwen/memories, `..` lands in
+      // home/.qwen, then memories/x.md dangles to .qwen/skills/evil.md.
+      // Lexically collapsing `alias/..` first would miss the leaf link.
+      expect(realpathNearestExisting(`${at('alias')}/../memories/x.md`)).toBe(
+        at('home', '.qwen', 'skills', 'evil.md'),
+      );
+    },
+  );
+
+  itPosix(
     'gives up safely on a symlink cycle instead of looping forever',
     () => {
       const a = link('cycle-a', at('cycle-b'));
@@ -721,7 +737,7 @@ describe('realpathNearestExisting', () => {
 });
 
 describe('realpathNearestExistingAsync', () => {
-  const { real, link } = useRealRoot('realpath-nearest-async-');
+  const { at, real, link } = useRealRoot('realpath-nearest-async-');
 
   it('matches the sync variant across the canonicalization cases', async () => {
     for (const target of [real('file.txt'), real('a', 'b.txt'), absent]) {
@@ -737,6 +753,24 @@ describe('realpathNearestExistingAsync', () => {
       real('absent.txt'),
     );
   });
+
+  itPosix(
+    'resolves dotdot after an intermediate symlink in a dangling target',
+    async () => {
+      fs.mkdirSync(at('elsewhere', 'skills'), { recursive: true });
+      fs.mkdirSync(at('store'), { recursive: true });
+      link(path.join('store', 'sub'), at('elsewhere', 'skills'), 'dir');
+      // Kernel order, mirroring the sync variant: x.md -> sub
+      // (-> elsewhere/skills), then `..` lands in elsewhere/.
+      const l = link(path.join('store', 'x.md'), 'sub/../settings.json');
+      await expect(realpathNearestExistingAsync(l)).resolves.toBe(
+        at('elsewhere', 'settings.json'),
+      );
+      await expect(
+        realpathNearestExistingAsync(`${at('store', 'sub')}/../settings.json`),
+      ).resolves.toBe(at('elsewhere', 'settings.json'));
+    },
+  );
 });
 
 describe('shortenPath', () => {
