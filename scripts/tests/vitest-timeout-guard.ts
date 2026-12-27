@@ -134,11 +134,13 @@ function asSourceFile(
 /**
  * Finds all `setConfig({ testTimeout: ... })` calls regardless of receiver
  * spelling (dot, bracket, optional chain, aliased import, destructured, or
- * multiline) while ignoring comments and strings.
+ * multiline) while ignoring comments and strings. Pass `keys` to widen the
+ * scan to sibling knobs such as `hookTimeout`.
  */
-export function findSetConfigTestTimeoutOverrides(
+export function findSetConfigTimeoutOverrides(
   source: string | ts.SourceFile,
   filePath = 'fixture.ts',
+  keys: readonly string[] = ['testTimeout'],
 ): SetConfigTimeoutMatch[] {
   const sf = asSourceFile(source, filePath);
   const matches: SetConfigTimeoutMatch[] = [];
@@ -151,25 +153,17 @@ export function findSetConfigTestTimeoutOverrides(
       ts.isObjectLiteralExpression(node.arguments[0])
     ) {
       for (const prop of node.arguments[0].properties) {
-        if (
-          ts.isPropertyAssignment(prop) &&
-          getPropertyNameText(prop.name) === 'testTimeout'
-        ) {
-          const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-          matches.push({
-            line: line + 1,
-            literalMs: evalConstantNumber(prop.initializer),
-          });
-        } else if (
-          ts.isShorthandPropertyAssignment(prop) &&
-          prop.name.text === 'testTimeout'
-        ) {
-          const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-          matches.push({
-            line: line + 1,
-            literalMs: null,
-          });
+        let key: string | null = null;
+        let literalMs: number | null = null;
+        if (ts.isShorthandPropertyAssignment(prop)) {
+          key = prop.name.text;
+        } else if (ts.isPropertyAssignment(prop)) {
+          key = getPropertyNameText(prop.name);
+          literalMs = evalConstantNumber(prop.initializer);
         }
+        if (key === null || !keys.includes(key)) continue;
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+        matches.push({ line: line + 1, literalMs });
       }
     }
     ts.forEachChild(node, visit);

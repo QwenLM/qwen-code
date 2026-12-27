@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import {
   collectTestFiles,
   findPerTestTimeoutCaps,
-  findSetConfigTestTimeoutOverrides,
+  findSetConfigTimeoutOverrides,
 } from './vitest-timeout-guard.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -34,7 +34,7 @@ describe('vitest timeout guard scanner', () => {
       const testTimeout = 30_000;
       v.setConfig({ testTimeout });
     `;
-    expect(findSetConfigTestTimeoutOverrides(sample)).toEqual([
+    expect(findSetConfigTimeoutOverrides(sample)).toEqual([
       { line: 4, literalMs: 30_000 },
       { line: 5, literalMs: 15_000 },
       { line: 6, literalMs: 20_000 },
@@ -51,7 +51,7 @@ describe('vitest timeout guard scanner', () => {
       const doc = "vi.setConfig({ testTimeout: 30000 })";
       manager.setConfig({ getHookSystem: () => null });
     `;
-    expect(findSetConfigTestTimeoutOverrides(sample)).toEqual([]);
+    expect(findSetConfigTimeoutOverrides(sample)).toEqual([]);
   });
 
   it('distinguishes dynamic slow-host expressions from flat numeric literals', () => {
@@ -62,12 +62,29 @@ describe('vitest timeout guard scanner', () => {
       vi.setConfig({ testTimeout: 60_000 });
       vi.setConfig({ testTimeout: 30_000 });
     `;
-    expect(findSetConfigTestTimeoutOverrides(sample)).toEqual([
+    expect(findSetConfigTimeoutOverrides(sample)).toEqual([
       { line: 3, literalMs: null },
       { line: 4, literalMs: null },
       { line: 5, literalMs: 60_000 },
       { line: 6, literalMs: 30_000 },
     ]);
+  });
+
+  it('scans hookTimeout only when the caller asks for it', () => {
+    const sample = `
+      vi.setConfig({ hookTimeout: 15_000 });
+      vi.setConfig({ hookTimeout });
+    `;
+    expect(
+      findSetConfigTimeoutOverrides(sample, 'fixture.ts', [
+        'testTimeout',
+        'hookTimeout',
+      ]),
+    ).toEqual([
+      { line: 2, literalMs: 15_000 },
+      { line: 3, literalMs: null },
+    ]);
+    expect(findSetConfigTimeoutOverrides(sample)).toEqual([]);
   });
 
   it('detects per-test and per-describe caps below the suite ceiling while allowing higher overrides', () => {
@@ -98,13 +115,16 @@ describe('vitest timeout guard scanner', () => {
 });
 
 describe('core and cli suites do not clamp below the 60s slow-host ceiling', () => {
-  it('forbids flat literal setConfig testTimeout values under 60_000 in packages/core and packages/cli', () => {
+  it('forbids flat literal setConfig testTimeout or hookTimeout values under 60_000 in packages/core and packages/cli', () => {
     const violations: string[] = [];
     for (const root of ['packages/core/src', 'packages/cli/src']) {
       for (const filePath of collectTestFiles(join(REPO_ROOT, root))) {
         const src = readFileSync(filePath, 'utf8');
-        if (!src.includes('testTimeout')) continue;
-        for (const match of findSetConfigTestTimeoutOverrides(src, filePath)) {
+        if (!/testTimeout|hookTimeout/.test(src)) continue;
+        for (const match of findSetConfigTimeoutOverrides(src, filePath, [
+          'testTimeout',
+          'hookTimeout',
+        ])) {
           if (
             match.literalMs !== null &&
             match.literalMs > 0 &&

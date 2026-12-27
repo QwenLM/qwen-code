@@ -12,7 +12,7 @@ import { parse } from 'yaml';
 import {
   collectTestFiles,
   findPerTestTimeoutCaps,
-  findSetConfigTestTimeoutOverrides,
+  findSetConfigTimeoutOverrides,
   parseTestSource,
 } from './vitest-timeout-guard.js';
 
@@ -809,7 +809,7 @@ describe('scripts suite timeout', () => {
     for (const filePath of collectTestFiles(tests)) {
       const sf = parseTestSource(readFileSync(filePath, 'utf8'), filePath);
       expect(
-        findSetConfigTestTimeoutOverrides(sf, filePath),
+        findSetConfigTimeoutOverrides(sf, filePath),
         `${filePath} overrides the suite testTimeout via setConfig`,
       ).toEqual([]);
       expect(
@@ -846,7 +846,7 @@ describe('autofix-gate per-file ceiling floor', () => {
     for (const file of guarded) {
       const src = readFileSync(join(root, file), 'utf8');
       expect(
-        findSetConfigTestTimeoutOverrides(src, file),
+        findSetConfigTimeoutOverrides(src, file),
         `${file} overrides the testTimeout the lane grants`,
       ).toEqual([]);
       // A describe-level `{ timeout }` outranks --testTimeout exactly like a

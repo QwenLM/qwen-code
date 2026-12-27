@@ -58,6 +58,11 @@ vi.mock('../utils/debugLogger.js', async (importOriginal) => {
   };
 });
 
+// Vitest captures each test's timeout at registration, so this sits above the
+// first describe: inside one, the earlier suites would keep the 15s default.
+const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
+
 describe('isEphemeralSlug', () => {
   it('matches the agent-<7hex> pattern', () => {
     expect(isEphemeralSlug('agent-aabbccd')).toBe(true);
@@ -90,9 +95,6 @@ describe('isEphemeralSlug', () => {
  * see.
  */
 describe('cleanupStaleAgentWorktrees', () => {
-  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
-  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
-
   // Repo sits one level down so the worktrees dir and any siblings stay
   // inside a per-test parent that afterEach can remove wholesale.
   let repoParent: string;
@@ -750,9 +752,6 @@ describe('worktreeHasWork', () => {
 });
 
 describe('cleanupStaleAgentWorktreesWithStats enumeration completeness', () => {
-  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
-  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
-
   let parent: string;
   let repoRoot: string;
 
@@ -811,9 +810,6 @@ describe('cleanupStaleAgentWorktreesWithStats enumeration completeness', () => {
 });
 
 describe('cleanupStaleAgentWorktreesWithStats protected-cwd canonicalization', () => {
-  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
-  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
-
   let parent: string;
   let linkParent: string;
   let repoRoot: string;
