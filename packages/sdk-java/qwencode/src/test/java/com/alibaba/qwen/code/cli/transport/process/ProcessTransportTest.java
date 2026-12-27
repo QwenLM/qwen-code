@@ -350,6 +350,51 @@ class ProcessTransportTest {
     }
 
     @Test
+    @EnabledOnOs(OS.LINUX)
+    @org.junit.jupiter.api.Timeout(15)
+    void sessionCloseReapsLateGrandchild() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.isExecutable(Path.of("/usr/bin/setsid")));
+        Path script = tempDir.resolve("launcher.sh");
+        Files.writeString(script, "#!/bin/sh\nIFS= read -r init\n"
+                + "echo '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"response\":{}}}'\n"
+                + "IFS= read -r go\n"
+                + "(while [ ! -f \"$0.spawn\" ]; do sleep 0.02; done\n"
+                + "sleep 30 & echo $! > \"$0.pid\"; wait) </dev/null >/dev/null 2>&1 &\necho $! > \"$0.cli\"\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        Process control = new ProcessBuilder("sleep", "30").start();
+        ProcessHandle cli = null;
+        ProcessHandle child = null;
+        try {
+            Session session = new Session(transport);
+            transport.inputNoWaitResponse("go");
+            assertTrue(transport.process.waitFor(3, TimeUnit.SECONDS));
+            cli = ProcessHandle.of(Long.parseLong(Files.readString(Path.of(script + ".cli")).trim())).orElseThrow();
+            Thread.sleep(1500);
+            Files.createFile(Path.of(script + ".spawn"));
+            Path pid = Path.of(script + ".pid");
+            for (int i = 0; i < 100 && (!Files.exists(pid) || Files.size(pid) == 0); i++) {
+                Thread.sleep(20);
+            }
+            child = ProcessHandle.of(Long.parseLong(Files.readString(pid).trim())).orElseThrow();
+            assertTrue(child.isAlive());
+            session.close();
+            assertTrue(control.isAlive());
+            cli.onExit().get(2, TimeUnit.SECONDS);
+            child.onExit().get(2, TimeUnit.SECONDS);
+        } finally {
+            control.destroyForcibly();
+            if (child != null) {
+                child.destroyForcibly();
+            }
+            if (cli != null) {
+                cli.destroyForcibly();
+            }
+            transport.close();
+        }
+    }
+
+    @Test
     @DisabledOnOs(OS.WINDOWS)
     @org.junit.jupiter.api.Timeout(10)
     void failedRestartPreservesLiveTransport() throws Exception {

@@ -51,6 +51,7 @@ public class ProcessTransport implements Transport {
 
     protected Process process;
     private CompletableFuture<Instant> launcherExit;
+    private String sessionMarker;
     protected BufferedWriter processInput;
     protected BufferedReader processOutput;
     protected BufferedReader processError;
@@ -132,7 +133,12 @@ public class ProcessTransport implements Transport {
 
         // A launcher can exit between snapshots, reparenting its children before descendants() sees them.
         boolean isolate = isolateLauncher(processBuilder);
+        String marker = isolate ? java.util.UUID.randomUUID().toString() : null;
+        if (isolate) {
+            processBuilder.environment().put("QWEN_SDK_SESSION_MARKER", marker);
+        }
         Process nextProcess = processBuilder.start();
+        sessionMarker = marker;
         launcherExit = isolate ? nextProcess.onExit().thenApply(ignored -> Instant.now()) : null;
         Output previousStdout = clearStdout();
         this.turnTimeout = nextTurnTimeout;
@@ -221,6 +227,7 @@ public class ProcessTransport implements Transport {
         }
         Instant exited = launcherExit.getNow(Instant.now());
         launcherExit = null;
+        String marker = "QWEN_SDK_SESSION_MARKER=" + sessionMarker;
         String session = Long.toString(target.pid());
         if (ProcessHandle.of(target.pid()).isPresent()) {
             return;
@@ -232,8 +239,12 @@ public class ProcessTransport implements Transport {
                     String stat = Files.readString(Path.of("/proc", Long.toString(handle.pid()), "stat"));
                     String[] fields = stat.substring(stat.lastIndexOf(')') + 2).split(" ", 5);
                     if (fields.length >= 4 && session.equals(fields[3])) {
-                        // A later process may have reused the session ID before close().
-                        handle.info().startInstant().filter(start -> !start.isAfter(exited)).ifPresent(start -> handle.destroyForcibly());
+                        // Late descendants must prove ownership even if the numeric session ID was reused.
+                        if (handle.info().startInstant().filter(start -> !start.isAfter(exited)).isPresent()
+                                || java.util.Arrays.asList(Files.readString(Path.of("/proc", Long.toString(handle.pid()), "environ"),
+                                        StandardCharsets.ISO_8859_1).split("\0")).contains(marker)) {
+                            handle.destroyForcibly();
+                        }
                     }
                 } catch (IOException ignored) {
                     // Process exited or is not visible to this user.
