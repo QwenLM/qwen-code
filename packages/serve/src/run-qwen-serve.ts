@@ -3536,6 +3536,11 @@ async function runQwenServeImpl(
               chromeExtensionOriginAllowed))),
   };
   const channelsDisabled = deps.disableChannels === true;
+  const channelsDisabledError = () =>
+    Object.assign(
+      new Error('Channels are disabled in trusted-local Managed mode.'),
+      { code: 'channel_worker_not_enabled' },
+    );
   if (channelsDisabled && opts.channelSelection !== undefined) {
     throw new Error('trusted-local does not support Channels.');
   }
@@ -4874,12 +4879,7 @@ async function runQwenServeImpl(
   const setChannelWorkerSelection = async (
     selection: ServeChannelSelection,
   ): Promise<ChannelWorkerSetResult> => {
-    if (channelsDisabled) {
-      throw Object.assign(
-        new Error('Channels are disabled in trusted-local Managed mode.'),
-        { code: 'channel_worker_not_enabled' },
-      );
-    }
+    if (channelsDisabled) throw channelsDisabledError();
     if (channelControlDraining) throw daemonDrainingError();
     const manager = await ensureChannelWorkerManager?.();
     if (!manager) throw new Error('Channel worker manager is unavailable.');
@@ -4905,12 +4905,7 @@ async function runQwenServeImpl(
   const addChannelsToSelection = async (
     names: readonly string[],
   ): Promise<void> => {
-    if (channelsDisabled) {
-      throw Object.assign(
-        new Error('Channels are disabled in trusted-local Managed mode.'),
-        { code: 'channel_worker_not_enabled' },
-      );
-    }
+    if (channelsDisabled) throw channelsDisabledError();
     if (channelControlDraining) throw daemonDrainingError();
     // Backstop, currently redundant: the sole caller (the registration hook)
     // already skips before its once-per-run mark while the decline stands, so
@@ -10823,12 +10818,7 @@ async function runQwenServeImpl(
       };
 
       ensureChannelWorkerManager = (): Promise<ChannelWorkerManager> => {
-        if (channelsDisabled) {
-          throw Object.assign(
-            new Error('Channels are disabled in trusted-local Managed mode.'),
-            { code: 'channel_worker_not_enabled' },
-          );
-        }
+        if (channelsDisabled) throw channelsDisabledError();
         if (channelWorkerManager) return Promise.resolve(channelWorkerManager);
         if (channelWorkerManagerStarting) return channelWorkerManagerStarting;
         const starting = (async () => {
