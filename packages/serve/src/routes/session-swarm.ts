@@ -189,12 +189,10 @@ export function registerSessionSwarmRoutes(
           ).resolveOwnedPersistedSessionId(id),
         );
         if (storedId === 'conflict') {
-          res
-            .status(409)
-            .json({
-              code: 'session_conflict',
-              error: 'Conflicting persisted session.',
-            });
+          res.status(409).json({
+            code: 'session_conflict',
+            error: 'Conflicting persisted session.',
+          });
           return;
         }
         if (storedId === id) owners.push(runtime);
@@ -264,12 +262,10 @@ export function registerSessionSwarmRoutes(
         orchestrator.getActiveSwarmForSession(resolved.sessionId)?.swarmId !==
         expected
       ) {
-        res
-          .status(409)
-          .json({
-            code: 'swarm_changed',
-            error: 'This Swarm is no longer active.',
-          });
+        res.status(409).json({
+          code: 'swarm_changed',
+          error: 'This Swarm is no longer active.',
+        });
         return undefined;
       }
     }
@@ -470,16 +466,22 @@ export function registerSessionSwarmRoutes(
     }, 25_000);
     keepalive.unref?.();
 
-    let removeCloseListener: (() => void) | undefined;
     function cleanup() {
-      removeCloseListener?.();
       clearInterval(keepalive);
       unsubscribe();
       release();
       if (!res.writableEnded && !res.destroyed) res.end();
     }
-    removeCloseListener = resolved.runtime.generationGuard?.onClose?.(cleanup);
-    if (res.destroyed) cleanup();
-    res.on('close', cleanup);
+    const removeCloseListener =
+      resolved.runtime.generationGuard?.onClose?.(cleanup);
+    if (res.destroyed) {
+      removeCloseListener?.();
+      cleanup();
+      return;
+    }
+    res.once('close', () => {
+      removeCloseListener?.();
+      cleanup();
+    });
   });
 }
