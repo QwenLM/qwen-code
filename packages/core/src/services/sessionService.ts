@@ -4137,13 +4137,11 @@ export class SessionService {
     if (!physical.location || (forMove && physical.location !== 'active')) {
       return undefined;
     }
-    const identity = harnessWrite.selectPrimaryMaintainableIdentity(
-      physical,
-      (state) => this.resolveReadSessionFilePath(sessionId, state).filePath,
-    );
-    if (!identity) {
+    if (physical.location === 'conflict') {
       throw new SessionTranscriptChangedError();
     }
+    const identity = harnessWrite.selectLegacyMaintainableIdentity(physical);
+    if (!identity) return undefined;
     const maxBytes = SESSION_TRANSCRIPT_MAX_INDEX_BYTES;
     if (identity.size > maxBytes) {
       throw new SessionTranscriptTooLargeError(
@@ -4259,10 +4257,7 @@ export class SessionService {
     } catch {
       return undefined;
     }
-    const identity = harnessWrite.selectPrimaryMaintainableIdentity(
-      physical,
-      (state) => this.resolveReadSessionFilePath(sessionId, state).filePath,
-    );
+    const identity = harnessWrite.selectLegacyMaintainableIdentity(physical);
     if (!identity) {
       return undefined;
     }

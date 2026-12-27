@@ -636,6 +636,7 @@ describe('SessionService Harness write operations and full-text search', () => {
       process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = '1';
       const emptyId = 'eeee5555-5555-4555-8555-555555555555';
       const corruptId = 'eeee5556-5556-4556-8556-555555555556';
+      const validHarnessId = 'eeee5557-5557-4557-8557-555555555557';
       const service = new SessionService(workspaceCwd, { runtimeBaseDir });
       const harnessDir = service.getHarnessProjectDir();
       const chatsDir = service.getChatsDirForArchiveState('active');
@@ -655,12 +656,18 @@ describe('SessionService Harness write operations and full-text search', () => {
         path.join(chatsDir, `${corruptId}.jsonl`),
         makeLegacyLines(corruptId, workspaceCwd, 'fallback-needle-from-legacy'),
       );
+      fs.writeFileSync(
+        path.join(harnessDir, `${validHarnessId}.jsonl`),
+        makeHarnessLines(validHarnessId, workspaceCwd, {
+          prompt: 'fallback-needle-from-legacy',
+        }),
+      );
 
       const res = await service.searchSessionContent(
         'fallback-needle-from-legacy',
       );
       expect(new Set(res.hits.map((h) => h.sessionId))).toEqual(
-        new Set([emptyId, corruptId]),
+        new Set([emptyId, corruptId, validHarnessId]),
       );
     });
 
@@ -743,7 +750,7 @@ describe('SessionService Harness write operations and full-text search', () => {
     );
 
     it.skipIf(!hasLocalScanner)(
-      'ranks newer Rust legacy hits ahead of older Harness hits when maxResults is capped',
+      'ranks newer Harness hits ahead of older Rust legacy hits when maxResults is capped',
       async () => {
         delete process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
         let spawnCount = 0;
@@ -762,15 +769,15 @@ describe('SessionService Harness write operations and full-text search', () => {
           fs.mkdirSync(harnessDir, { recursive: true });
           fs.mkdirSync(chatsDir, { recursive: true });
 
-          const newerLegacyId = 'ffff2222-0000-4000-8000-000000000001';
-          const olderHarnessId = 'ffff2222-1111-4111-8111-111111111111';
+          const olderLegacyId = 'ffff2222-0000-4000-8000-000000000001';
+          const newerHarnessId = 'ffff2222-1111-4111-8111-111111111111';
           const oldDate = new Date('2025-01-01T00:00:00.000Z');
           const newDate = new Date('2026-06-01T00:00:00.000Z');
 
           for (let i = 0; i < 18; i++) {
             const sid =
               i === 1
-                ? newerLegacyId
+                ? olderLegacyId
                 : `ffff2222-0000-4000-8000-${String(i).padStart(12, '0')}`;
             const p = path.join(chatsDir, `${sid}.jsonl`);
             fs.writeFileSync(
@@ -778,26 +785,35 @@ describe('SessionService Harness write operations and full-text search', () => {
               makeLegacyLines(
                 sid,
                 workspaceCwd,
-                sid === newerLegacyId ? 'ranking-order-needle' : `filler ${i}`,
+                sid === olderLegacyId ? 'ranking-order-needle' : `filler ${i}`,
               ),
             );
-            if (sid === newerLegacyId) fs.utimesSync(p, newDate, newDate);
+            fs.utimesSync(p, oldDate, oldDate);
           }
-          const harnessPath = path.join(harnessDir, `${olderHarnessId}.jsonl`);
+          const harnessPath = path.join(harnessDir, `${newerHarnessId}.jsonl`);
           fs.writeFileSync(
             harnessPath,
-            makeHarnessLines(olderHarnessId, workspaceCwd, {
+            makeHarnessLines(newerHarnessId, workspaceCwd, {
               prompt: 'ranking-order-needle',
             }),
           );
-          fs.utimesSync(harnessPath, oldDate, oldDate);
+          fs.utimesSync(harnessPath, newDate, newDate);
 
           const topOne = await service.searchSessionContent(
             'ranking-order-needle',
             { maxResults: 1 },
           );
           expect(spawnCount).toBeGreaterThan(0);
-          expect(topOne.hits.map((h) => h.sessionId)).toEqual([newerLegacyId]);
+          expect(topOne.hits.map((h) => h.sessionId)).toEqual([newerHarnessId]);
+
+          const topTwo = await service.searchSessionContent(
+            'ranking-order-needle',
+            { maxResults: 2 },
+          );
+          expect(topTwo.hits.map((h) => h.sessionId)).toEqual([
+            newerHarnessId,
+            olderLegacyId,
+          ]);
         } finally {
           resetSessionSearchScannerForTesting();
         }
@@ -960,33 +976,6 @@ describe('SessionService Harness write operations and full-text search', () => {
       expect((await service.unarchiveSessions([id])).unarchived).toEqual([id]);
       expect(fs.readFileSync(harnessGenPath, 'utf8')).not.toBe(genAfterArchive);
       expect(fs.existsSync(legacyGenPath)).toBe(false);
-    });
-
-    it('resolves readSessionReferenceSource for same-project Harness sessions and rejects foreign ones', async () => {
-      const ownId = 'aaaa1313-1313-4313-8313-131313131313';
-      const foreignId = 'aaaa1414-1414-4414-8414-141414141414';
-      const foreignCwd = path.join(tmpRoot, 'OtherWorkspace');
-      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
-      const harnessDir = service.getHarnessProjectDir();
-      fs.mkdirSync(harnessDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(harnessDir, `${ownId}.jsonl`),
-        makeHarnessLines(ownId, workspaceCwd, { prompt: 'Own reference' }),
-      );
-      fs.writeFileSync(
-        path.join(harnessDir, `${foreignId}.jsonl`),
-        makeHarnessLines(foreignId, foreignCwd, {
-          prompt: 'Foreign reference',
-        }),
-      );
-
-      const controller = new AbortController();
-      expect(
-        await service.readSessionReferenceSource(ownId, controller.signal),
-      ).toEqual({});
-      expect(
-        await service.readSessionReferenceSource(foreignId, controller.signal),
-      ).toBeUndefined();
     });
   });
 });

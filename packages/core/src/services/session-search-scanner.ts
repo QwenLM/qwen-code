@@ -1516,6 +1516,7 @@ export async function searchSessionContentInDir(options: {
     string,
     Awaited<ReturnType<typeof readHarnessTranscriptMetaAsync>> | null
   >();
+  let harnessOversizedSkipped = false;
   if (harnessDir !== undefined && harnessFileNames.length > 0) {
     for (const [index, name] of harnessFileNames.entries()) {
       if (SESSION_FILE_PATTERN.test(name)) {
@@ -1523,8 +1524,14 @@ export async function searchSessionContentInDir(options: {
         try {
           const st = fs.lstatSync(filePath);
           if (st.isSymbolicLink() || !st.isFile()) continue;
-          if (st.size === 0 || st.size > MAX_HARNESS_SEARCH_BYTES) continue;
+          if (st.size === 0) continue;
           const lowerName = name.toLowerCase();
+          if (st.size > MAX_HARNESS_SEARCH_BYTES) {
+            if (!legacyLowerNames.has(lowerName)) {
+              harnessOversizedSkipped = true;
+            }
+            continue;
+          }
           if (legacyLowerNames.has(lowerName)) {
             const meta = await readHarnessTranscriptMetaAsync(filePath, {
               signal,
@@ -1563,7 +1570,13 @@ export async function searchSessionContentInDir(options: {
     sessionFileCount - shadowedLegacyLowerNames.size,
   );
   const totalCandidateCount = nonShadowedLegacyCount + harnessCandidates.length;
-  if (totalCandidateCount === 0) return { hits: [], timedOut: false };
+  if (totalCandidateCount === 0) {
+    return {
+      hits: [],
+      timedOut: false,
+      ...(harnessOversizedSkipped ? { truncated: true } : {}),
+    };
+  }
 
   const effectiveMaxFiles =
     maxFiles === Number.POSITIVE_INFINITY
@@ -1772,7 +1785,9 @@ export async function searchSessionContentInDir(options: {
       return {
         hits: finalHits,
         timedOut: result.timedOut,
-        ...(totalCandidateCount > effectiveMaxFiles ? { truncated: true } : {}),
+        ...(totalCandidateCount > effectiveMaxFiles || harnessOversizedSkipped
+          ? { truncated: true }
+          : {}),
       };
     };
     const rustRawMaxFiles = Math.min(
@@ -1895,7 +1910,7 @@ export async function searchSessionContentInDir(options: {
     (a, b) =>
       b.mtime - a.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
   );
-  const truncated = files.length > effectiveMaxFiles;
+  const truncated = files.length > effectiveMaxFiles || harnessOversizedSkipped;
   const boundedFiles = files.slice(0, effectiveMaxFiles);
   signal?.throwIfAborted();
 

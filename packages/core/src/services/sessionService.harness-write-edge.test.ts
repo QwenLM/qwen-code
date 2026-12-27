@@ -9,6 +9,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionService } from './sessionService.js';
+import {
+  SESSION_ARTIFACT_PERSISTENCE_VERSION,
+  stableSessionArtifactId,
+} from './session-artifact-persistence.js';
 import { clearChatsDirIndexCacheForTesting } from './session-dir-index-cache.js';
 import { resetSessionTranscriptIndexCacheForTest } from './session-transcript-reader.js';
 
@@ -79,10 +83,10 @@ function makeLegacyLines(
       sessionId,
       timestamp: '2026-04-01T08:00:02.000Z',
       type: 'system',
-      subtype: 'session_title',
+      subtype: 'custom_title',
       cwd,
       version: '0.32.0',
-      systemPayload: { title, titleSource: 'manual' },
+      systemPayload: { customTitle: title, titleSource: 'manual' },
     });
   }
   return records.map((record) => JSON.stringify(record)).join('\n') + '\n';
@@ -182,7 +186,7 @@ describe('SessionService Harness write edge cases', () => {
       const res = await service.archiveSessions([id]);
       expect(res.archived).toEqual([]);
       expect(res.errors).toHaveLength(1);
-      expect(res.errors[0]?.error.message).toMatch(/EACCES|archive/i);
+      expect(res.errors[0]?.error.message).toContain('EACCES');
       expect(renameSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
       expect(fs.readFileSync(legacyActivePath, 'utf8')).toBe(legacyContent);
       expect(fs.readFileSync(harnessActivePath, 'utf8')).toBe(harnessContent);
@@ -193,49 +197,165 @@ describe('SessionService Harness write edge cases', () => {
     }
   });
 
-  it('selects preferred identity in resolveArtifactScanCandidate for same-ID active shadow pair', async () => {
-    const id = '30303030-3030-4030-8030-303030303030';
+  it('routes artifact journal reads and removals to the legacy file on dual-format sessions and skips Harness-only sessions', async () => {
+    const dualId = '30303030-3030-4030-8030-303030303030';
+    const harnessOnlyId = '31313131-3131-4131-8131-313131313131';
     const service = new SessionService(workspaceCwd, { runtimeBaseDir });
     const harnessDir = service.getHarnessProjectDir();
     const chatsDir = service.getChatsDirForArchiveState('active');
     fs.mkdirSync(harnessDir, { recursive: true });
     fs.mkdirSync(chatsDir, { recursive: true });
 
-    const harnessPath = path.join(harnessDir, `${id}.jsonl`);
+    const harnessPath = path.join(harnessDir, `${dualId}.jsonl`);
+    const harnessBytes = makeHarnessLines(dualId, workspaceCwd, {
+      prompt: 'Harness primary',
+    });
+    fs.writeFileSync(harnessPath, harnessBytes);
     fs.writeFileSync(
-      harnessPath,
-      makeHarnessLines(id, workspaceCwd, { prompt: 'Harness primary' }),
-    );
-    fs.writeFileSync(
-      path.join(chatsDir, `${id}.jsonl`),
-      makeLegacyLines(id, workspaceCwd, 'Legacy shadow'),
+      path.join(harnessDir, `${harnessOnlyId}.jsonl`),
+      makeHarnessLines(harnessOnlyId, workspaceCwd, { prompt: 'Harness only' }),
     );
 
-    const candidate = await service.resolveArtifactScanCandidate(id);
-    expect(candidate).toBeDefined();
-    expect(candidate?.filePath).toBe(harnessPath);
+    const legacyPath = path.join(chatsDir, `${dualId}.jsonl`);
+    const stamp = '2026-04-01T08:00:00.000Z';
+    const artifactId = stableSessionArtifactId(dualId, 'workspace:report.md');
+    const legacyRecords = [
+      {
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId: dualId,
+        cwd: workspaceCwd,
+        timestamp: stamp,
+        version: '0.32.0',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Make report' }] },
+      },
+      {
+        uuid: 'art-1',
+        parentUuid: 'u-1',
+        sessionId: dualId,
+        cwd: workspaceCwd,
+        timestamp: stamp,
+        version: '0.32.0',
+        type: 'system',
+        subtype: 'session_artifact_event',
+        systemPayload: {
+          v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
+          sessionId: dualId,
+          sequence: 1,
+          recordedAt: stamp,
+          changes: [
+            {
+              action: 'created',
+              artifactId,
+              artifact: {
+                id: artifactId,
+                title: 'Report',
+                kind: 'file',
+                storage: 'workspace',
+                workspacePath: 'report.md',
+                source: 'tool',
+                status: 'available',
+                retention: 'restorable',
+                clientRetained: false,
+                createdAt: stamp,
+                updatedAt: stamp,
+              },
+            },
+          ],
+        },
+      },
+      {
+        uuid: 'a-1',
+        parentUuid: 'u-1',
+        sessionId: dualId,
+        cwd: workspaceCwd,
+        timestamp: stamp,
+        version: '0.32.0',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'Done' }] },
+      },
+    ];
+    fs.writeFileSync(
+      legacyPath,
+      legacyRecords.map((r) => JSON.stringify(r)).join('\n') + '\n',
+    );
+
+    // Dual-format session selects the legacy transcript for artifact journal ops.
+    const candidate = await service.resolveArtifactScanCandidate(dualId);
+    expect(candidate?.filePath).toBe(legacyPath);
+    expect(
+      await service.resolveArtifactScanCandidate(harnessOnlyId),
+    ).toBeUndefined();
+    expect(
+      await service.readSessionArtifactSnapshot(harnessOnlyId),
+    ).toBeUndefined();
+
+    const snapBefore = await service.readSessionArtifactSnapshot(dualId);
+    expect(snapBefore?.artifacts.map((a) => a.id)).toEqual([artifactId]);
+
+    const lease = await service.acquireSessionMaintenanceLease(dualId, {
+      processKind: 'daemon',
+      reclaimPolicy: 'never',
+    });
+    try {
+      const removed = await service.removeSessionArtifactsForLibrary(
+        dualId,
+        [artifactId],
+        {
+          assertStorageUnchanged: async () => {},
+          assertCanMutate: () => {},
+        },
+      );
+      expect(removed).toEqual([artifactId]);
+    } finally {
+      await lease.release();
+    }
+
+    const snapAfter = await service.readSessionArtifactSnapshot(dualId);
+    expect(snapAfter?.artifacts).toEqual([]);
+    // Harness transcript must remain completely untouched by legacy artifact writes.
+    expect(fs.readFileSync(harnessPath, 'utf8')).toBe(harnessBytes);
   });
 
   it('refuses foreign-project Harness files on archiveSessions and removeSession without mutating them', async () => {
-    const id = '40404040-4040-4040-8040-404040404040';
+    const foreignId = '40404040-4040-4040-8040-404040404040';
+    const ownId = '41414141-4141-4141-8141-414141414141';
     const foreignCwd = path.join(tmpRoot, 'other-workspace');
     const service = new SessionService(workspaceCwd, { runtimeBaseDir });
     const harnessDir = service.getHarnessProjectDir();
-    const foreignFile = path.join(harnessDir, `${id}.jsonl`);
+    const foreignFile = path.join(harnessDir, `${foreignId}.jsonl`);
+    const ownFile = path.join(harnessDir, `${ownId}.jsonl`);
+    const foreignContent = makeHarnessLines(foreignId, foreignCwd, {
+      prompt: 'Foreign project session',
+    });
     fs.mkdirSync(harnessDir, { recursive: true });
+    fs.writeFileSync(foreignFile, foreignContent);
     fs.writeFileSync(
-      foreignFile,
-      makeHarnessLines(id, foreignCwd, { prompt: 'Foreign project session' }),
+      ownFile,
+      makeHarnessLines(ownId, workspaceCwd, { prompt: 'In-project control' }),
     );
 
-    const archiveRes = await service.archiveSessions([id]);
-    expect(archiveRes.archived).toEqual([]);
+    const archiveRes = await service.archiveSessions([foreignId, ownId]);
+    expect(archiveRes.archived).toEqual([ownId]);
     expect(archiveRes.errors).toEqual([]);
-    expect(archiveRes.notFound).toEqual([id]);
-    expect(fs.existsSync(foreignFile)).toBe(true);
+    expect(archiveRes.notFound).toEqual([foreignId]);
+    expect(fs.readFileSync(foreignFile, 'utf8')).toBe(foreignContent);
+    expect(
+      fs.existsSync(path.join(harnessDir, 'archive', `${foreignId}.jsonl`)),
+    ).toBe(false);
+    expect(
+      fs.existsSync(
+        path.join(
+          service.getChatsDirForArchiveState('active'),
+          `${foreignId}.jsonl`,
+        ),
+      ),
+    ).toBe(false);
 
-    expect(await service.removeSession(id)).toBe(false);
-    expect(fs.existsSync(foreignFile)).toBe(true);
+    expect(await service.removeSession(foreignId)).toBe(false);
+    expect(fs.readFileSync(foreignFile, 'utf8')).toBe(foreignContent);
+    expect(await service.removeSession(ownId)).toBe(true);
   });
 
   it('preserves Harness transcript when resolving cross-format archive and unarchive conflicts', async () => {
@@ -308,36 +428,57 @@ describe('SessionService Harness write edge cases', () => {
     expect(fs.existsSync(lActive2)).toBe(true);
   });
 
-  it('keeps legacy twin searchable when same-ID Harness file exceeds search byte cap', async () => {
+  it('keeps legacy twin searchable and marks Harness-only oversized files truncated when exceeding search byte cap', async () => {
     const prevDisable = process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
     process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = '1';
     try {
-      const id = '70707070-7070-4070-8070-707070707070';
+      const pairedId = '70707070-7070-4070-8070-707070707070';
+      const harnessOnlyId = '71717171-7171-4171-8171-717171717171';
       const service = new SessionService(workspaceCwd, { runtimeBaseDir });
       const harnessDir = service.getHarnessProjectDir();
       const chatsDir = service.getChatsDirForArchiveState('active');
       fs.mkdirSync(harnessDir, { recursive: true });
       fs.mkdirSync(chatsDir, { recursive: true });
 
-      const harnessPath = path.join(harnessDir, `${id}.jsonl`);
+      const pairedHarnessPath = path.join(harnessDir, `${pairedId}.jsonl`);
       fs.writeFileSync(
-        harnessPath,
-        makeHarnessLines(id, workspaceCwd, { prompt: 'Oversized harness' }),
+        pairedHarnessPath,
+        makeHarnessLines(pairedId, workspaceCwd, {
+          prompt: 'Oversized paired harness',
+        }),
       );
-      fs.truncateSync(harnessPath, 257 * 1024 * 1024);
+      fs.truncateSync(pairedHarnessPath, 257 * 1024 * 1024);
       fs.writeFileSync(
-        path.join(chatsDir, `${id}.jsonl`),
+        path.join(chatsDir, `${pairedId}.jsonl`),
         makeLegacyLines(
-          id,
+          pairedId,
           workspaceCwd,
           'oversized-harness-legacy-fallback-needle',
         ),
       );
 
-      const res = await service.searchSessionContent(
+      const pairedRes = await service.searchSessionContent(
         'oversized-harness-legacy-fallback-needle',
       );
-      expect(res.hits.map((h) => h.sessionId)).toEqual([id]);
+      expect(pairedRes.hits.map((h) => h.sessionId)).toEqual([pairedId]);
+      expect(pairedRes.truncated).toBeFalsy();
+
+      // Add a Harness-only oversized file (no legacy twin) — search must
+      // disclose truncation rather than reporting a complete empty result.
+      const onlyHarnessPath = path.join(harnessDir, `${harnessOnlyId}.jsonl`);
+      fs.writeFileSync(
+        onlyHarnessPath,
+        makeHarnessLines(harnessOnlyId, workspaceCwd, {
+          prompt: 'oversized-only-missing-needle',
+        }),
+      );
+      fs.truncateSync(onlyHarnessPath, 257 * 1024 * 1024);
+
+      const onlyRes = await service.searchSessionContent(
+        'oversized-only-missing-needle',
+      );
+      expect(onlyRes.hits).toEqual([]);
+      expect(onlyRes.truncated).toBe(true);
     } finally {
       if (prevDisable === undefined) {
         delete process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
@@ -421,5 +562,32 @@ describe('SessionService Harness write edge cases', () => {
         process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = prevDisable;
       }
     }
+  });
+
+  it('resolves readSessionReferenceSource for same-project Harness sessions and rejects foreign ones', async () => {
+    const ownId = 'aaaa1313-1313-4313-8313-131313131313';
+    const foreignId = 'aaaa1414-1414-4414-8414-141414141414';
+    const foreignCwd = path.join(tmpRoot, 'OtherWorkspace');
+    const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+    const harnessDir = service.getHarnessProjectDir();
+    fs.mkdirSync(harnessDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(harnessDir, `${ownId}.jsonl`),
+      makeHarnessLines(ownId, workspaceCwd, { prompt: 'Own reference' }),
+    );
+    fs.writeFileSync(
+      path.join(harnessDir, `${foreignId}.jsonl`),
+      makeHarnessLines(foreignId, foreignCwd, {
+        prompt: 'Foreign reference',
+      }),
+    );
+
+    const controller = new AbortController();
+    expect(
+      await service.readSessionReferenceSource(ownId, controller.signal),
+    ).toEqual({});
+    expect(
+      await service.readSessionReferenceSource(foreignId, controller.signal),
+    ).toBeUndefined();
   });
 });

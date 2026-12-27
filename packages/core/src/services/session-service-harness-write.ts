@@ -130,6 +130,17 @@ export function selectPrimaryMaintainableIdentity(
   );
 }
 
+export function selectLegacyMaintainableIdentity(
+  snapshot: MaintainableSnapshot,
+): MaintainableFileIdentity | undefined {
+  if (!snapshot.location || snapshot.location === 'conflict') {
+    return undefined;
+  }
+  return snapshot.identities.find(
+    (identity) => identity.state === snapshot.location && !identity.isHarness,
+  );
+}
+
 export function planStateTransition(
   identities: readonly MaintainableFileIdentity[],
   direction: 'archive' | 'unarchive',
