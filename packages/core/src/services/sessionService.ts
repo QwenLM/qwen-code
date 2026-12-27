@@ -5885,16 +5885,24 @@ export class SessionService {
           moves,
           async () => {
             // Sync every new directory entry before removing any durable source.
-            const existingParent = createdDirectory
-              ? path.dirname(createdDirectory)
-              : targetDirectory;
+            // On Windows mkdir returns a `\\?\` path, so compare in that form.
+            const existingParent = path.toNamespacedPath(
+              createdDirectory
+                ? path.dirname(createdDirectory)
+                : targetDirectory,
+            );
             for (
               let directory = targetDirectory;
               ;
               directory = path.dirname(directory)
             ) {
               await fsyncDirectoryBestEffort(directory);
-              if (directory === existingParent) break;
+              if (
+                path.toNamespacedPath(directory) === existingParent ||
+                directory === path.dirname(directory)
+              ) {
+                break;
+              }
             }
             await options.assertStorageUnchanged?.();
             assertReady();

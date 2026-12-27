@@ -197,6 +197,20 @@ describe('SessionService.moveSessionToProject', () => {
     );
   });
 
+  it('finishes when mkdir reports the created directory in another spelling', async () => {
+    const sourcePath = writeTranscript();
+    const mkdir = fs.mkdirSync;
+    vi.spyOn(fs, 'mkdirSync').mockImplementation((directory, options) => {
+      mkdir(directory, options);
+      return '//?/another/spelling';
+    });
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    expect(existsSync(sourcePath)).toBe(false);
+    expect(await listedIds(target)).toEqual([SESSION_ID]);
+  });
+
   it('reports surviving targets when both the move and its rollback fail', async () => {
     const original = writeTranscript();
     const published = target.getSessionTranscriptPath(SESSION_ID);
