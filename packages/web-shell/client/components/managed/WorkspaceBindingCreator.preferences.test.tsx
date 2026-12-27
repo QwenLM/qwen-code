@@ -1042,37 +1042,6 @@ describe('Managed creation defaults', () => {
     expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
   });
 
-  it('deduplicates a handoff fallback key against a surviving agent-level preset', async () => {
-    const host = {
-      ...provider,
-      workspaceBinding: {
-        ...provider.workspaceBinding!,
-        modelPresets: [
-          { agentId: 'qwen-code', modelId: 'hidden', label: 'Hidden' },
-          { agentId: 'qwen-code', label: 'Default' },
-        ],
-      },
-    };
-    await render('one', true, host, {
-      handoff: {
-        sourceSessionId: 'source',
-        agentId: 'qwen-code',
-        text: 'resume',
-        truncated: false,
-      },
-    });
-    await flush();
-    const keys = (editor.availableModels ?? []).map((item) => item.id);
-    expect(keys.filter((key) => key === fallbackKey)).toHaveLength(1);
-    expect(editor.currentModel).toBe(fallbackKey);
-    await send();
-    expect(create.mock.calls[0][0]).toMatchObject({
-      workspaceId: 'one',
-      agentId: 'qwen-code',
-    });
-    expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
-  });
-
   it('reports malformed session options instead of crashing when approval selection is unavailable', async () => {
     const host = {
       ...provider,

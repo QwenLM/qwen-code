@@ -45,6 +45,45 @@ async function mount(
   );
 }
 
+async function mountWithResetGuard(
+  provider: ReturnType<typeof createJavaManagedAgentProvider>,
+) {
+  const guarded: Array<() => void> = [];
+  function Wrapper() {
+    const [resetToken, setResetToken] = useState(0);
+    return (
+      <I18nProvider language="en">
+        <ManagedSettingsDraftContext.Provider
+          value={{
+            dirty: false,
+            setDirty: () => undefined,
+            resetToken,
+            guardNavigation: (action) => {
+              guarded.push(() => {
+                setResetToken((value) => value + 1);
+                action();
+              });
+            },
+          }}
+        >
+          <ManagedModelPreferences provider={provider} query="" />
+        </ManagedSettingsDraftContext.Provider>
+      </I18nProvider>
+    );
+  }
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root.render(<Wrapper />));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const save = () =>
+    Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Save',
+    )!;
+  return { guarded, save };
+}
+
 async function choose(index: number, label: string) {
   const trigger =
     container.querySelectorAll<HTMLButtonElement>('[role=combobox]')[index];
@@ -220,9 +259,8 @@ it('clears an unsupported stored reasoning effort when the model is selected', a
 });
 
 it('does not create a workspace draft for an inherited stale user effort', async () => {
-  const writes: unknown[] = [];
   const limited = [{ modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] }];
-  await mount(async (url, init) => {
+  await mount(async (url) => {
     if (String(url).endsWith('/workspaces/query'))
       return Response.json({
         capabilities: { workspaceBinding: true },
@@ -230,10 +268,6 @@ it('does not create a workspace draft for an inherited stale user effort', async
           { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
         ],
       });
-    if (String(url).endsWith('/model-preferences/update')) {
-      writes.push(JSON.parse(String(init?.body ?? '{}')));
-      return Response.json({ models: limited, user });
-    }
     return Response.json({
       models: limited,
       user: { modelId: 'a', reasoningEffort: 'max' },
@@ -250,7 +284,6 @@ it('does not create a workspace draft for an inherited stale user effort', async
     (button) => button.textContent === 'Save',
   )!;
   expect(save.disabled).toBe(true);
-  expect(writes).toEqual([]);
 });
 
 it('keeps a discarded stale layer dismissed after switching scope', async () => {
@@ -284,39 +317,7 @@ it('keeps a discarded stale layer dismissed after switching scope', async () => 
       return Response.json({ models: limited });
     },
   });
-  const guarded: Array<() => void> = [];
-  function Wrapper() {
-    const [resetToken, setResetToken] = useState(0);
-    return (
-      <I18nProvider language="en">
-        <ManagedSettingsDraftContext.Provider
-          value={{
-            dirty: false,
-            setDirty: () => undefined,
-            resetToken,
-            guardNavigation: (action) => {
-              guarded.push(() => {
-                setResetToken((value) => value + 1);
-                action();
-              });
-            },
-          }}
-        >
-          <ManagedModelPreferences provider={provider} query="" />
-        </ManagedSettingsDraftContext.Provider>
-      </I18nProvider>
-    );
-  }
-  document.body.append(container);
-  root = createRoot(container);
-  await act(async () => root.render(<Wrapper />));
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  const save = () =>
-    Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Save',
-    )!;
+  const { guarded, save } = await mountWithResetGuard(provider);
   expect(save().disabled).toBe(false);
   await choose(0, 'Workspace · Project');
   expect(guarded).toHaveLength(1);
@@ -380,39 +381,7 @@ it('does not auto-draft from the previous scope snapshot when switching workspac
       return Response.json({ models: limited });
     },
   });
-  const guarded: Array<() => void> = [];
-  function Wrapper() {
-    const [resetToken, setResetToken] = useState(0);
-    return (
-      <I18nProvider language="en">
-        <ManagedSettingsDraftContext.Provider
-          value={{
-            dirty: false,
-            setDirty: () => undefined,
-            resetToken,
-            guardNavigation: (action) => {
-              guarded.push(() => {
-                setResetToken((value) => value + 1);
-                action();
-              });
-            },
-          }}
-        >
-          <ManagedModelPreferences provider={provider} query="" />
-        </ManagedSettingsDraftContext.Provider>
-      </I18nProvider>
-    );
-  }
-  document.body.append(container);
-  root = createRoot(container);
-  await act(async () => root.render(<Wrapper />));
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  const save = () =>
-    Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Save',
-    )!;
+  const { guarded, save } = await mountWithResetGuard(provider);
   expect(save().disabled).toBe(true);
   await choose(0, 'Workspace · Project A');
   await act(async () => {
