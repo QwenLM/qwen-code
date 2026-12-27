@@ -122,6 +122,7 @@ export function GoalStagesInlineCard({
     goal,
     onResume: goalContext.onResume,
     busy: goalContext.busy,
+    readOnly: goalContext.readOnly,
     focusFallback: () =>
       cardRef.current?.querySelector<HTMLElement>(
         '[data-testid="goal-stages-inline-toggle"]',

@@ -478,6 +478,27 @@ describe('GoalsDialog confirmation edge cases', () => {
     );
   });
 
+  it('closes a confirmation when its goal becomes read-only', async () => {
+    const onError = vi.fn();
+    const goal = stopped({ limitKind: 'token_budget' });
+    await mount([goal], { onError });
+    click(findButton('Authorize and resume'));
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    actions.listGoals.mockResolvedValue({
+      goals: [{ ...goal, readOnly: true }],
+      droppedCount: 0,
+    });
+    click(findButton('Refresh'));
+    await flush();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'The goal changed. Review it and try again.',
+      }),
+      'The goal changed. Review it and try again.',
+    );
+  });
+
   it('keeps a confirmation open when the polling refresh rejects', async () => {
     const onError = vi.fn();
     const goal = stopped({ limitKind: 'token_budget' });

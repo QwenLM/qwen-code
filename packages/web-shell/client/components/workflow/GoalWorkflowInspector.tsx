@@ -95,6 +95,7 @@ export function GoalWorkflowInspector({
     goal,
     onResume: goalContext.onResume,
     busy: goalContext.busy,
+    readOnly: goalContext.readOnly,
     focusFallback: () =>
       rootRef.current?.querySelector<HTMLElement>(
         '[data-testid="workflow-goal-pause"], [data-testid="workflow-goal-resume"], [data-testid="workflow-goal-expand"]',

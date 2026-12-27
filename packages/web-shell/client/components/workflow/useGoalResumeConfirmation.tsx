@@ -30,11 +30,13 @@ export function useGoalResumeConfirmation({
   goal,
   onResume,
   busy = false,
+  readOnly = false,
   focusFallback,
 }: {
   goal: Goal | null;
   onResume?: (expected?: GoalControlExpectation) => void;
   busy?: boolean;
+  readOnly?: boolean;
   focusFallback?: () => HTMLElement | null;
 }): GoalResumeConfirmation {
   const [pending, setPending] = useState<GoalControlExpectation | null>(null);
@@ -42,7 +44,8 @@ export function useGoalResumeConfirmation({
   const focusFallbackRef = useRef(focusFallback);
   focusFallbackRef.current = focusFallback;
   const pendingStale = Boolean(
-    pending && (!goal || goalChangedSince(goal, pending)),
+    pending &&
+      (readOnly || !onResume || !goal || goalChangedSince(goal, pending)),
   );
 
   useEffect(() => {
@@ -68,7 +71,7 @@ export function useGoalResumeConfirmation({
   ]);
 
   const requestResume = useCallback(() => {
-    if (!onResume) return;
+    if (readOnly || !onResume) return;
     if (goal && needsGoalAuthorization(goal)) {
       setPending({
         goalId: goal.goalId,
@@ -79,10 +82,10 @@ export function useGoalResumeConfirmation({
       return;
     }
     onResume();
-  }, [goal, onResume]);
+  }, [goal, onResume, readOnly]);
 
   const confirmDialog =
-    !busy && goal && pending && !pendingStale ? (
+    !busy && !readOnly && goal && pending && !pendingStale ? (
       <GoalActionConfirm
         goal={goal}
         action="resume"

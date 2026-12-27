@@ -31,10 +31,17 @@ function limitedSnapshot(
   };
 }
 
-function FocusFallbackHarness({ snapshot }: { snapshot: GoalSnapshotV2 }) {
+function FocusFallbackHarness({
+  snapshot,
+  readOnly = false,
+}: {
+  snapshot: GoalSnapshotV2;
+  readOnly?: boolean;
+}) {
   const { requestResume, confirmDialog } = useGoalResumeConfirmation({
     goal: snapshot.goal,
-    onResume: vi.fn(),
+    onResume: readOnly ? undefined : vi.fn(),
+    readOnly,
     focusFallback: () =>
       document.querySelector<HTMLElement>(
         '[data-testid="workflow-focus-fallback"]',
@@ -42,7 +49,7 @@ function FocusFallbackHarness({ snapshot }: { snapshot: GoalSnapshotV2 }) {
   });
   return (
     <div>
-      {snapshot.goal?.status === 'usage_limited' && (
+      {!readOnly && snapshot.goal?.status === 'usage_limited' && (
         <button data-testid="workflow-resume-trigger" onClick={requestResume}>
           Resume
         </button>
@@ -218,6 +225,28 @@ describe('workflow Goal resume confirmation', () => {
     });
     click('[data-testid="workflow-resume-trigger"]');
     click('[data-slot="alert-dialog-action"]');
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-testid="workflow-focus-fallback"]'),
+    );
+  });
+
+  it('closes a renewal confirmation and restores fallback focus when the surface becomes read-only', () => {
+    const render = (snapshot: GoalSnapshotV2, readOnly = false) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <FocusFallbackHarness snapshot={snapshot} readOnly={readOnly} />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    render(limitedSnapshot(2));
+    click('[data-testid="workflow-resume-trigger"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    render(limitedSnapshot(2), true);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(document.activeElement).toBe(
       container.querySelector('[data-testid="workflow-focus-fallback"]'),

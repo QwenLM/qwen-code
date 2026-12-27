@@ -289,24 +289,26 @@ export function GoalsDialog({
     returnFocus?: HTMLElement | null;
   } | null>(null);
   const pending = confirm?.item.snapshot.goal;
-  const current =
-    confirm &&
-    goals?.find(
-      (item) =>
-        item.sessionId === confirm.item.sessionId &&
-        item.workspaceCwd === confirm.item.workspaceCwd,
-    )?.snapshot.goal;
+  const currentItem = confirm
+    ? goals?.find(
+        (item) =>
+          item.sessionId === confirm.item.sessionId &&
+          item.workspaceCwd === confirm.item.workspaceCwd,
+      )
+    : undefined;
+  const current = currentItem?.snapshot.goal;
   const listReliable = !unreliableWorkspaces.has(
     confirm?.item.workspaceCwd ?? '',
   );
   const stale = pending
-    ? confirm?.action === 'clear'
-      ? current
-        ? goalClearChangedSince(current, pending)
-        : listReliable
-      : current
-        ? goalChangedSince(current, pending)
-        : listReliable
+    ? currentItem?.readOnly === true ||
+      (confirm?.action === 'clear'
+        ? current
+          ? goalClearChangedSince(current, pending)
+          : listReliable
+        : current
+          ? goalChangedSince(current, pending)
+          : listReliable)
     : false;
   const [busySessionIds, setBusySessionIds] = useState<Set<string>>(
     () => new Set(),

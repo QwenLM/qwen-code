@@ -167,9 +167,10 @@ function VisibleGoalStrip({
 
   const pendingStale =
     pending &&
-    (pending.action === 'clear'
-      ? goalClearChangedSince(goal, pending)
-      : goalChangedSince(goal, pending));
+    (readOnly ||
+      (pending.action === 'clear'
+        ? goalClearChangedSince(goal, pending)
+        : goalChangedSince(goal, pending)));
   useEffect(() => {
     if (!pendingStale) return;
     setPending(null);

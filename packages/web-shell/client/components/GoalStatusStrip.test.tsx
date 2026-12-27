@@ -50,7 +50,7 @@ describe('GoalStatusStrip', () => {
   function render(
     status: NonNullable<GoalSnapshotV2['goal']>['status'],
     overrides: Partial<NonNullable<GoalSnapshotV2['goal']>> = {},
-    props: { busy?: boolean } = {},
+    props: { busy?: boolean; readOnly?: boolean } = {},
   ) {
     const handlers = {
       onEdit: vi.fn(),
@@ -244,6 +244,17 @@ describe('GoalStatusStrip', () => {
     render('usage_limited', { limitKind: 'token_budget' }, { busy: true });
     render('usage_limited', { limitKind: 'token_budget' }, { busy: false });
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it('closes a pending confirmation and focuses the summary when readOnly turns on', () => {
+    render('usage_limited', { limitKind: 'token_budget' });
+    click('[aria-label="Authorize and resume"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    render('usage_limited', { limitKind: 'token_budget' }, { readOnly: true });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
   });
 
   it('focuses the summary after direct resume and pause controls disappear', () => {
