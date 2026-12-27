@@ -121,6 +121,13 @@ it('never projects daily repeats for a one-shot', async () => {
   await open({ recurring: false });
   openEditMenu();
   expect(screen.getByText('*/5 * * * *')).toBeTruthy();
+  expect(
+    screen.getAllByText('Runs once at the next match (Every 5 minutes)'),
+  ).toHaveLength(2);
+  fireEvent.change(screen.getByLabelText('Frequency'), {
+    target: { value: 'hourly' },
+  });
+  expect(screen.getAllByText(/^Runs once at the next match/)).toHaveLength(2);
   expect(screen.queryByText(/scheduled triggers per day/)).toBeNull();
 });
 

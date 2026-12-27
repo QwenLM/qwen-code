@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo, useRef, useState } from 'react';
+import { type RefObject, useMemo, useRef, useState } from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import type { DaemonScheduledTask } from '../../daemon/workspace/types';
 import { useI18n } from '../../i18n';
@@ -22,6 +22,7 @@ export function useScheduledTaskList(
   primaryCwd?: string,
 ) {
   const [filters, setFilters] = useState(initialFilters);
+  const searchRef = useRef<HTMLInputElement>(null);
   const labels = useMemo(() => {
     const paths = new Set(
       tasks?.map((task) => task.workspaceCwd ?? primaryCwd),
@@ -40,8 +41,10 @@ export function useScheduledTaskList(
   );
   return {
     visible,
+    searchRef,
     controls: tasks?.length ? (
       <ScheduledTaskListControls
+        searchRef={searchRef}
         filters={filters}
         onChange={setFilters}
         labels={labels}
@@ -52,18 +55,19 @@ export function useScheduledTaskList(
 }
 
 function ScheduledTaskListControls({
+  searchRef,
   filters,
   onChange,
   labels,
   counts,
 }: {
+  searchRef: RefObject<HTMLInputElement | null>;
   filters: typeof initialFilters;
   onChange: (filters: typeof initialFilters) => void;
   labels: ReadonlyMap<string, string>;
   counts: ReturnType<typeof selectScheduledTasks>['counts'];
 }) {
   const { t } = useI18n();
-  const search = useRef<HTMLInputElement>(null);
   const [expanded, setExpanded] = useState(false);
   const active = [
     filters.workspace,
@@ -99,7 +103,7 @@ function ScheduledTaskListControls({
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <Input
-          ref={search}
+          ref={searchRef}
           type="search"
           className="h-9 flex-[1_1_18rem]"
           aria-label={t('scheduledTasks.list.search')}
@@ -176,7 +180,7 @@ function ScheduledTaskListControls({
             className="min-h-9 text-xs"
             onClick={() => {
               onChange({ ...initialFilters, sort: filters.sort });
-              search.current?.focus();
+              searchRef.current?.focus();
             }}
           >
             {t('scheduledTasks.list.clear')}

@@ -20,15 +20,16 @@ const outcomes = {
 export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
   const { t } = useI18n();
   const run = latestTaskRun(task.runs);
-  const gate = task.gate ? task.gateStatus?.lastOutcome : undefined;
+  const gateStatus = task.gate ? task.gateStatus : undefined;
+  const gate = gateStatus?.lastOutcome;
   const activity = latestActivity(task);
   const hasActivity = activity !== null;
   const showGate =
-    gate !== undefined &&
+    gateStatus &&
     (gate === 'failed' ||
       gate === 'blocked' ||
       !run ||
-      activity?.kind !== 'run');
+      gateStatus.lastAt >= run.at);
   const runGate =
     run?.gate === 'failed'
       ? 'failed'
@@ -63,7 +64,11 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
         ) : run.withheld ? (
           <span>{t('scheduledTasks.runKind.withheld')}</span>
         ) : runGate ? (
-          <span className={styles.warning}>{t(outcomes[runGate])}</span>
+          <span>
+            {t('scheduledTasks.previousCheck', {
+              result: t(outcomes[runGate]),
+            })}
+          </span>
         ) : (
           <span>{t('scheduledTasks.triggered')}</span>
         )

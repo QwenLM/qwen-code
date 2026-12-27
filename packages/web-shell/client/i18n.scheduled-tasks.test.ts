@@ -46,6 +46,8 @@ const SCHEDULED_TASK_UI_KEYS = [
   'scheduledTasks.advanced',
   'scheduledTasks.sessionModel',
   'scheduledTasks.confirmOneShot',
+  'scheduledTasks.oneShotSchedule',
+  'scheduledTasks.previousCheck',
   'scheduledTasks.nextRunLocal',
   'scheduledTasks.dailyTriggers',
   'scheduledTasks.gateTip',
@@ -82,6 +84,8 @@ describe('scheduled tasks UI translations', () => {
       }
       for (const [key, vars] of [
         ['scheduledTasks.confirmOneShot', { name: 'Task' }],
+        ['scheduledTasks.oneShotSchedule', { schedule: '09:00' }],
+        ['scheduledTasks.previousCheck', { result: 'Failed' }],
         ['scheduledTasks.nextRunLocal', { when: 'Today' }],
         ['scheduledTasks.dailyTriggers', { count: 24 }],
       ] as const) {

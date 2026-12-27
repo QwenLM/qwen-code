@@ -10,6 +10,66 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
+test('keeps keyboard focus in the list when a task disappears', async ({
+  page,
+  baseURL,
+}) => {
+  const scenario = createWebShellDaemonScenario();
+  scenario.capabilities.features.push('scheduled_task_owner_selection');
+  await installMockDaemon(page, scenario, { baseURL: baseURL! });
+  const tasks = ['alpha', 'beta'].map((name) => ({
+    id: name,
+    name,
+    prompt: 'Check changes',
+    enabled: true,
+    recurring: true,
+    createdAt: 1,
+    lastFiredAt: null,
+    nextRunAt: null,
+    cron: '0 9 * * *',
+    sessionId: null,
+    runs: [],
+  }));
+  await page.route('**/scheduled-tasks', (route) =>
+    route.fulfill({ json: { tasks } }),
+  );
+  await page.route('**/scheduled-tasks/*', (route) => {
+    expect(new URL(route.request().url()).pathname).toBe(
+      `/scheduled-tasks/${tasks[0]!.id}`,
+    );
+    if (route.request().method() === 'DELETE') {
+      tasks.shift();
+      return route.fulfill({ json: { ok: true } });
+    }
+    expect(route.request().method()).toBe('PATCH');
+    expect(route.request().postDataJSON()).toMatchObject({ enabled: false });
+    tasks[0]!.enabled = false;
+    return route.fulfill({ json: tasks[0] });
+  });
+
+  await page.goto('/scheduled-tasks?language=en-US');
+  const search = page.getByRole('searchbox');
+  await search.fill('alpha');
+  await page.getByRole('button', { name: 'Enabled 1' }).click();
+  await page.getByRole('switch').press('Space');
+  await expect(page.getByText('No matching tasks')).toBeVisible();
+  await expect(search).toBeFocused();
+  await page.getByRole('button', { name: 'All 1' }).click();
+  for (const name of ['alpha', 'beta']) {
+    await search.fill(name);
+    await page
+      .getByRole('button', { name: 'More task actions' })
+      .press('Enter');
+    page.once('dialog', (dialog) => dialog.accept());
+    await page.getByRole('menuitem', { name: 'Delete' }).press('Enter');
+    await expect(
+      name === 'alpha'
+        ? search
+        : page.getByRole('button', { name: 'New scheduled task' }),
+    ).toBeFocused();
+  }
+});
+
 for (const mobile of [false, true]) {
   test.describe(mobile ? 'phone' : 'desktop', () => {
     test.use({

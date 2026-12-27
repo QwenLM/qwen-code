@@ -2435,6 +2435,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'scheduledTasks.summary': 'Configuration summary',
         'scheduledTasks.advanced': 'Advanced settings',
         'scheduledTasks.sessionModel': 'Use session model',
+        'scheduledTasks.oneShotSchedule': (v) =>
+          `Runs once at the next match (${v?.schedule})`,
+        'scheduledTasks.previousCheck': (v) => `Previous check · ${v?.result}`,
         'scheduledTasks.confirmOneShot': (v) =>
           `Run “${v?.name}” now? This uses its only run. It will not run at its scheduled time.`,
         'scheduledTasks.nextRunLocal': (v) =>

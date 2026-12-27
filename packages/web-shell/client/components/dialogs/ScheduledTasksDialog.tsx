@@ -51,6 +51,7 @@ import { useI18n } from '../../i18n';
 import { useWebShellPortalRoot } from '../../portalRoot';
 import { getComposerTagIconUrl } from '../../utils/composerTag';
 import { cssUrlValue } from '../../utils/cssUrlVar';
+import { isFocusUnclaimed } from '../../utils/dom';
 import { getModelDisplayName } from '../../utils/modelDisplay';
 import { workspaceLabel, workspaceLabelForCwd } from '../../utils/workspace';
 import { WorkspacePill } from '../WorkspacePill';
@@ -772,7 +773,7 @@ export function ScheduledTasksDialog({
     : undefined;
 
   const [tasks, setTasks] = useState<DaemonScheduledTask[] | null>(null);
-  const { controls, visible } = useScheduledTaskList(
+  const { controls, visible, searchRef } = useScheduledTaskList(
     tasks,
     workspaceLabelCandidates,
     primaryWorkspaceCwd,
@@ -892,7 +893,16 @@ export function ScheduledTasksDialog({
   const [formError, setFormError] = useState<string | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
   const menuTriggersRef = useRef(new Map<string, HTMLButtonElement>());
-  const modalRestoreFocusRef = useRef<HTMLElement | null>(null);
+  const cardFocusRef = useRef<HTMLElement | null>(null);
+  const newTaskRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    // A refresh can remove the focused card after a dialog or menu closes.
+    const trigger = cardFocusRef.current;
+    if (showForm || webhookTask || !trigger || trigger.isConnected) return;
+    cardFocusRef.current = null;
+    const fallback = searchRef.current ?? newTaskRef.current;
+    if (fallback && isFocusUnclaimed(fallback.getRootNode())) fallback.focus();
+  }, [visible, showForm, webhookTask, searchRef]);
   const menuHandoffRef = useRef(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const showGate = Boolean(
@@ -1127,7 +1137,11 @@ export function ScheduledTasksDialog({
   }, [tasks, reload]);
 
   const previewCron = buildCron(builder);
-  const previewLabel = previewCron ? describeCron(previewCron, t) : null;
+  const schedule = previewCron ? describeCron(previewCron, t) : null;
+  const previewLabel =
+    schedule && !editedRecurring
+      ? t('scheduledTasks.oneShotSchedule', { schedule })
+      : schedule;
   const currentSessionDisabledReason = (() => {
     if (!currentSessionSchedulingAvailable) {
       return t('scheduledTasks.session.currentUnsupported');
@@ -1383,7 +1397,7 @@ export function ScheduledTasksDialog({
   }, [workspaceIdentity, resetForm]);
 
   const openCreate = useCallback(() => {
-    modalRestoreFocusRef.current = null;
+    cardFocusRef.current = null;
     setEditingId(null);
     setEditingSessionId(undefined);
     // Default to the locked workspace, or primary when the page is unlocked.
@@ -1884,6 +1898,7 @@ export function ScheduledTasksDialog({
             {t('scheduledTasks.createViaChat')}
           </button>
           <button
+            ref={newTaskRef}
             type="button"
             className={styles.primaryButton}
             onClick={openCreate}
@@ -1899,7 +1914,7 @@ export function ScheduledTasksDialog({
             editingId ? 'scheduledTasks.editTitle' : 'scheduledTasks.new',
           )}
           size="md"
-          modalRestoreFocusRef={modalRestoreFocusRef}
+          modalRestoreFocusRef={cardFocusRef}
           onClose={resetForm}
           dismissible={!submitting}
         >
@@ -2568,7 +2583,15 @@ export function ScheduledTasksDialog({
       )}
 
       {controls}
-      <div className={styles.list}>
+      <div
+        className={styles.list}
+        onFocus={(event) => {
+          // Portalled menu items disappear before the card does.
+          if (event.currentTarget.contains(event.target)) {
+            cardFocusRef.current = event.target;
+          }
+        }}
+      >
         {visible.map((task) => {
           const title = task.name || task.prompt;
           const taskWorkspaceCwd =
@@ -2649,7 +2672,7 @@ export function ScheduledTasksDialog({
                       <DropdownMenuItem
                         className="min-h-10"
                         onSelect={() => {
-                          modalRestoreFocusRef.current =
+                          cardFocusRef.current =
                             menuTriggersRef.current.get(taskKey(task)) ?? null;
                           menuHandoffRef.current = true;
                           openEdit(task);
@@ -2663,7 +2686,7 @@ export function ScheduledTasksDialog({
                         <DropdownMenuItem
                           className="min-h-10"
                           onSelect={() => {
-                            modalRestoreFocusRef.current =
+                            cardFocusRef.current =
                               menuTriggersRef.current.get(taskKey(task)) ??
                               null;
                             menuHandoffRef.current = true;
@@ -2905,7 +2928,7 @@ export function ScheduledTasksDialog({
           task={webhookTask}
           baseUrl={workspace.baseUrl}
           actions={actions}
-          modalRestoreFocusRef={modalRestoreFocusRef}
+          modalRestoreFocusRef={cardFocusRef}
           onClose={() => setWebhookTask(null)}
           onChanged={() => {
             void reload();

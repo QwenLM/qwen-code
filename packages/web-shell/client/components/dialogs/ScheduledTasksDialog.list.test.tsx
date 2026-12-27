@@ -165,7 +165,7 @@ it('keeps same-id cross-workspace actions scoped after filtering and restores fo
   expect(screen.getByText('Core nightly')).toBeTruthy();
 });
 
-it('restores focus to the card More button after closing Edit opened from the menu', async () => {
+it('restores focus to More or to search when an edit removes the matching card', async () => {
   actions.listScheduledTasks.mockResolvedValue([task({ name: 'Focus task' })]);
   actions.listSessionGroups.mockResolvedValue({
     groups: [],
@@ -186,6 +186,8 @@ it('restores focus to the card More button after closing Edit opened from the me
   );
 
   await screen.findByText('Focus task');
+  const search = screen.getByRole('searchbox');
+  fireEvent.change(search, { target: { value: 'Focus' } });
   const more = screen.getByRole('button', { name: 'More task actions' });
   fireEvent.keyDown(more, { key: 'Enter' });
   const editItem = screen.getByRole('menuitem', { name: 'Edit' });
@@ -196,6 +198,16 @@ it('restores focus to the card More button after closing Edit opened from the me
   fireEvent.click(editItem);
   fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(document.activeElement).toBe(more));
+
+  fireEvent.keyDown(more, { key: 'Enter' });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+  fireEvent.change(await screen.findByDisplayValue('Focus task'), {
+    target: { value: 'Renamed' },
+  });
+  actions.listScheduledTasks.mockResolvedValueOnce([task({ name: 'Renamed' })]);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText('No matching tasks');
+  expect(document.activeElement).toBe(search);
 });
 
 it('renders legacy tasks without run history defensively', async () => {
@@ -267,6 +279,7 @@ it('does not resume a persistent one-shot prompt after unmounting during dispatc
   actions.runScheduledTask.mockReturnValueOnce(dispatch.promise);
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   const onRunPrompt = vi.fn();
+  const onTaskMutated = vi.fn();
   const onError = vi.fn();
 
   const { unmount } = render(
@@ -275,6 +288,7 @@ it('does not resume a persistent one-shot prompt after unmounting during dispatc
         <ScheduledTasksDialog
           onRunPrompt={onRunPrompt}
           onCreateViaChat={vi.fn()}
+          onTaskMutated={onTaskMutated}
           onError={onError}
         />
       </I18nProvider>
@@ -287,6 +301,11 @@ it('does not resume a persistent one-shot prompt after unmounting during dispatc
   unmount();
   await act(async () => dispatch.resolve(oneShot));
 
+  expect(onTaskMutated).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: undefined,
+    sessionId: oneShot.sessionId,
+  });
+  expect(actions.listScheduledTasks).toHaveBeenCalledTimes(2);
   expect(onRunPrompt).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledTimes(1);
   expect(onError).toHaveBeenCalledWith(

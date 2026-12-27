@@ -253,9 +253,9 @@ export async function runScheduledTaskManually(
         task.workspaceId,
         fresh.sessionId,
       );
-      if (current(false) && isDirectDispatchCurrent?.() !== false) {
-        await reload();
-      }
+      // The session still needs to know the task was consumed after the
+      // management page closes. Only prompt delivery requires that page.
+      if (current(false)) await reload();
       if (!current(false) || isDirectDispatchCurrent?.() === false) {
         // The server has already consumed the one-shot. Do not resume an old
         // owner's prompt and supersede a newer run, but never hide the loss.

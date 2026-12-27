@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-The schedule follows optional routing and Gate fields. Users must scroll past them to set the time and cannot review the effective configuration before saving. Change only the create/edit form in `ScheduledTasksDialog.tsx`, its CSS module, translations and tests. Leave the list, cron preview contents, daemon and request formats unchanged.
+The schedule follows optional routing and Gate fields. Users must scroll past them to set the time and cannot review the effective configuration before saving. Change only the create/edit form in `ScheduledTasksDialog.tsx`, its CSS module, translations and tests. Leave the list, cron parsing, daemon and request formats unchanged.
 
 ## Decisions
 
@@ -12,6 +12,7 @@ The schedule follows optional routing and Gate fields. Users must scroll past th
 - Explain independent runs (default), a dedicated conversation and binding the current conversation where supported. Keep delivery visible beside this decision; never switch modes automatically to enable delivery.
 - Keep model/group and eligible Gate fields mounted in a disclosure. Open saved settings on edit and reveal invalid fields on submit. Reapplying a template changes only name, prompt and schedule among the inputs.
 - Derive a final summary from the draft: workspace, schedule, session, effective model policy and delivery destinations. Never present inactive model overrides as effective.
+- For one-shot edits, both the preview and summary state that the task runs once at the next cron match. Saving preserves the original recurrence.
 
 ## Acceptance and open questions
 

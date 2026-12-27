@@ -2396,6 +2396,9 @@ export const ZH: Messages = {
         'scheduledTasks.summary': '配置摘要',
         'scheduledTasks.advanced': '高级设置',
         'scheduledTasks.sessionModel': '跟随会话模型',
+        'scheduledTasks.oneShotSchedule': (v) =>
+          `仅在下次匹配时运行一次（${v?.schedule}）`,
+        'scheduledTasks.previousCheck': (v) => `上次检查 · ${v?.result}`,
         'scheduledTasks.confirmOneShot': (v) =>
           `立即运行“${v?.name}”？这将用掉唯一一次运行机会，任务不会再按原定时间运行。`,
         'scheduledTasks.nextRunLocal': (v) =>

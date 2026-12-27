@@ -1890,6 +1890,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'scheduledTasks.summary': 'ملخص الإعدادات',
   'scheduledTasks.advanced': 'إعدادات متقدمة',
   'scheduledTasks.sessionModel': 'استخدام نموذج الجلسة',
+  'scheduledTasks.oneShotSchedule': (v) =>
+    `تعمل مرة واحدة عند التطابق التالي (${v?.['schedule']})`,
+  'scheduledTasks.previousCheck': (v) => `الفحص السابق · ${v?.['result']}`,
   'scheduledTasks.confirmOneShot': (v) =>
     `هل تريد تشغيل «${v?.['name']}» الآن؟ هذه هي المرة الوحيدة للتشغيل، ولن تعمل المهمة في موعدها المحدد.`,
   'scheduledTasks.nextRunLocal': (v) =>

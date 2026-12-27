@@ -322,6 +322,9 @@ export const RU_PART3: Record<
   'scheduledTasks.summary': 'Сводка настроек',
   'scheduledTasks.advanced': 'Дополнительные настройки',
   'scheduledTasks.sessionModel': 'Модель сессии',
+  'scheduledTasks.oneShotSchedule': (v) =>
+    `Один запуск при следующем совпадении (${v?.schedule})`,
+  'scheduledTasks.previousCheck': (v) => `Предыдущая проверка · ${v?.result}`,
   'scheduledTasks.confirmOneShot': (v) =>
     `Запустить «${v?.name}» сейчас? Это единственный запуск. В назначенное время задача уже не запустится.`,
   'scheduledTasks.nextRunLocal': (v) =>

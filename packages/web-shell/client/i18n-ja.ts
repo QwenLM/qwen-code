@@ -2459,6 +2459,9 @@ ${v.url}`
   'scheduledTasks.summary': '設定の概要',
   'scheduledTasks.advanced': '詳細設定',
   'scheduledTasks.sessionModel': 'セッションのモデルを使用',
+  'scheduledTasks.oneShotSchedule': (v) =>
+    `次に条件に一致したときに1回だけ実行（${v?.schedule}）`,
+  'scheduledTasks.previousCheck': (v) => `前回のチェック · ${v?.result}`,
   'scheduledTasks.confirmOneShot': (v) =>
     `「${v?.name}」を今すぐ実行しますか？一度限りの実行なので、予定時刻には実行されません。`,
   'scheduledTasks.nextRunLocal': (v) =>

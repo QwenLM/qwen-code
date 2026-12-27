@@ -2259,6 +2259,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.summary': '設定摘要',
   'scheduledTasks.advanced': '進階設定',
   'scheduledTasks.sessionModel': '沿用會話模型',
+  'scheduledTasks.oneShotSchedule': (v) =>
+    `僅在下次符合排程時執行一次（${v?.schedule}）`,
+  'scheduledTasks.previousCheck': (v) => `上次檢查 · ${v?.result}`,
   'scheduledTasks.confirmOneShot': (v) =>
     `立即執行「${v?.name}」？這會用掉唯一一次執行機會，任務不會再按原定時間執行。`,
   'scheduledTasks.nextRunLocal': (v) =>

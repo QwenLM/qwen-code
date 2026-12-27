@@ -89,6 +89,18 @@ it('reports only the latest trigger, not completion or a stale failure', () => {
   expect(status([], 'delivered').textContent).toBe('Gate delivered');
 });
 
+it('keeps the gate result alongside dispatch at the same scheduled instant', () => {
+  const run = { at: 3, gate: 'delivered' } as const;
+  const triggered = status([run], 'delivered');
+  expect(triggered.textContent).toContain('Gate delivered');
+  expect(triggered.textContent).toContain('Triggered');
+  const missed = status([{ ...run, sessionDispatchFailed: true }], 'delivered');
+  expect(missed.textContent).toContain('Gate delivered');
+  expect(missed.querySelector(`.${styles.warning}`)?.textContent).toBe(
+    'Dispatch failed · no session',
+  );
+});
+
 it('shows a newer manual run instead of an older informational gate status', () => {
   const card = status([{ at: 5 }], 'quiet');
   expect(card.textContent).toContain('Triggered');
@@ -96,15 +108,21 @@ it('shows a newer manual run instead of an older informational gate status', () 
   expect(card.querySelector(`.${styles.warning}`)).toBeNull();
 });
 
-it('never labels a gate-failed or blocked run as Triggered', () => {
-  const gated = status([{ at: 5, gate: 'failed' }], 'failed');
-  expect(gated.textContent).toBe('Gate failed');
-  expect(gated.querySelectorAll(`.${styles.warning}`)).toHaveLength(1);
+it.each(['failed', 'blocked'] as const)(
+  'distinguishes current and historical %s checks after replacing or clearing a gate',
+  (gate) => {
+    const runs = [{ at: 3, gate }];
+    const current = status(runs, gate);
+    expect(current.textContent).toBe(`Gate ${gate}`);
+    expect(current.querySelectorAll(`.${styles.warning}`)).toHaveLength(1);
 
-  const cleared = status([{ at: 5, gate: 'blocked' }], 'blocked', null);
-  expect(cleared.textContent).toBe('Gate blocked');
-  expect(cleared.querySelector(`.${styles.warning}`)).not.toBeNull();
-});
+    for (const command of ['replacement', null]) {
+      const history = status(runs, undefined, command);
+      expect(history.textContent).toBe(`Previous check · Gate ${gate}`);
+      expect(history.querySelector(`.${styles.warning}`)).toBeNull();
+    }
+  },
+);
 
 it('lets a newer quiet gate check supersede an older failed or blocked run', () => {
   const quietAfterFailure = status([{ at: 1, gate: 'failed' }], 'quiet');
