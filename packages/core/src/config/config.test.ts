@@ -836,6 +836,31 @@ describe('bareEnabledGrantWarnings', () => {
     ).toEqual([pairWarning]);
   });
 
+  it('warns only for missing extension grants when the bare name is registered', () => {
+    const skills = [rustPdf, { name: 'pdf' }, otherPdf];
+    const pair = lists(['pdf'], ['pdf']);
+    const bothOff = new Set(['rust:pdf', 'other:pdf']);
+    const prefix =
+      "Warning: 'pdf' in skills.enabled cancels the matching " +
+      'skills.defaultDisabled entry. It names a registered skill and ' +
+      'does not enable ';
+    expect(bareEnabledGrantWarnings(pair, skills, rustOff)).toEqual([
+      prefix + "'rust:pdf', which defaults off.",
+    ]);
+    expect(bareEnabledGrantWarnings(pair, skills, bothOff)).toEqual([
+      prefix + "'rust:pdf', 'other:pdf', which default off.",
+    ]);
+    const qualified = lists(['pdf', 'rust:pdf'], ['pdf']);
+    expect(bareEnabledGrantWarnings(qualified, skills, bothOff)).toEqual([
+      prefix + "'other:pdf', which defaults off.",
+    ]);
+    expect(bareEnabledGrantWarnings(qualified, skills, rustOff)).toEqual([]);
+    expect(bareEnabledGrantWarnings(pair, skills)).toEqual([]);
+    expect(bareEnabledGrantWarnings(lists(['pdf']), skills, rustOff)).toEqual(
+      [],
+    );
+  });
+
   it('names only the same-authored members that really default off', () => {
     const skills = [rustPdf, otherPdf];
     expect(
@@ -2466,11 +2491,12 @@ describe('Server Config (config.ts)', () => {
       );
     });
 
-    it('surfaces the default-off pair warning named by registry identity', async () => {
+    const initializeWithDefaultOffPdf = async (extra: SkillConfig[] = []) => {
       // The pure function is pinned above; this pins the caller half: the
       // default-off set initialize() collects must carry registry names,
       // or the pair warning goes silent while the skill stays off.
       vi.mocked(SkillManager.prototype.listSkills).mockResolvedValueOnce([
+        ...extra,
         {
           name: 'rust:pdf',
           authoredName: 'pdf',
@@ -2493,10 +2519,23 @@ describe('Server Config (config.ts)', () => {
         workspaceEnabled: null,
       });
       await config.initialize();
+      return warningsOf(config);
+    };
 
-      expect(warningsOf(config)).toContain(
+    it('surfaces the default-off pair warning named by registry identity', async () => {
+      expect(await initializeWithDefaultOffPdf()).toContain(
         "enables the extension skill 'rust:pdf', which defaults off",
       );
+    });
+
+    it('keeps the personal pdf grant when reporting the disabled extension', async () => {
+      const warnings = await initializeWithDefaultOffPdf([
+        { name: 'pdf', level: 'user' } as SkillConfig,
+      ]);
+      expect(warnings).toContain(
+        "does not enable 'rust:pdf', which defaults off",
+      );
+      expect(warnings).not.toContain("Replace the bare 'pdf'");
     });
 
     it('stays silent without a provider', async () => {

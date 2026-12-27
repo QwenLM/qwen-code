@@ -326,6 +326,8 @@ The surfaces where you read and choose Skills also name the owner: the Skills pa
 
 `skills.enabled` is the exception, and the one visible change for an existing settings file: it grants capability, so it matches the registered name only. `skills.enabled: ["pdf"]` no longer opts an extension's `pdf` in on its own — write `skills.enabled: ["rust:pdf"]`. The one bare pair that keeps working is a pre-prefix opt-in sitting in `skills.defaultDisabled` with the same spelling: cancellation compares the entries themselves, so `defaultDisabled: ["pdf"]` + `enabled: ["pdf"]` cancels the entry — the skill then ends up enabled per the enablement stored for this workspace, else the extension's own default; for a default-off skill, write `rust:pdf` in `skills.enabled`.
 
+If you have a personal Skill named `pdf`, keep its `pdf` entry. When both lists contain `pdf`, Qwen Code warns at startup if `rust:pdf` still defaults off and has no explicit grant. To opt in to the extension Skill as well, add `rust:pdf` alongside `pdf` in `skills.enabled`. Any matching `skills.disabled` entry still blocks it.
+
 Toggling a Skill in the Skills panel writes the registered name and removes only that entry, so enabling `rust:pdf` leaves a legacy `disabled: ["pdf"]` untouched. When that legacy entry sits in a higher scope — system defaults, user, or system settings — the panel says so and locks the row, naming the scope to edit rather than offering a toggle that cannot move it. A legacy entry in this workspace's own settings locks the row the same way, naming the entry and its scope (`skills.disabled 'pdf' (Workspace)` or `skills.defaultDisabled 'pdf' (Workspace)`) so you know which list in which file to edit.
 
 Two limits worth knowing:
