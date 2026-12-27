@@ -70,6 +70,7 @@ describe('AddWorkspaceDialog folder browser', () => {
       '#add-workspace-path',
     )!;
     expect(document.activeElement).toBe(path);
+    expect(document.querySelector('[role="status"]')).toBeNull();
     await act(async () => path.form!.requestSubmit());
     expect(path.getAttribute('aria-invalid')).toBe('true');
     expect(document.querySelector('[role="alert"]')?.textContent).toBe(

@@ -158,6 +158,13 @@ describe('AddWorkspaceDialog touch input sizing', () => {
           onAdd={vi.fn()}
           onPick={vi.fn()}
           browseDirectories
+          initialPath="/home/me/"
+          onSuggest={async () => ({
+            dir: '/home/me',
+            sep: '/',
+            suggestions: [{ name: 'code', path: '/home/me/code' }],
+            truncated: false,
+          })}
           displayNameEnabled
           gitClone={{ start: vi.fn(), poll: vi.fn(), cancel: vi.fn() }}
         />,
@@ -178,6 +185,21 @@ describe('AddWorkspaceDialog touch input sizing', () => {
         document.querySelectorAll<HTMLButtonElement>('button'),
       ).find((button) => button.textContent?.includes('Browse'))!;
       expect(dirBrowseBtn.className.split(/\s+/)).not.toContain('h-11');
+
+      const status = document.querySelector('[role="status"]')!;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      const list = document.querySelector('[role="listbox"]')!;
+      for (const element of [status, list]) {
+        expect(element.classList.contains('max-sm:min-h-28')).toBe(true);
+        expect(element.classList.contains('min-h-28')).toBe(false);
+      }
+      const row = list.querySelector('[role="option"]')!;
+      for (const token of ['py-3', 'leading-5']) {
+        expect(row.classList.contains(`max-sm:${token}`)).toBe(true);
+        expect(row.classList.contains(token)).toBe(false);
+      }
     } finally {
       matchMediaSpy.mockRestore();
     }
