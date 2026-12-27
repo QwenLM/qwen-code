@@ -158,6 +158,7 @@ import {
   findRetryableManagedTurnError,
   markRetryableManagedTurnError,
 } from './managed-turn-retry';
+import { ManagedInboxStatusPanel } from './ManagedInboxStatusPanel';
 import { ManagedPendingActionsHeader } from './ManagedPendingActionsHeader';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedDeliverablePanel } from './ManagedDeliverablePanel';
@@ -1742,6 +1743,7 @@ function ManagedSessionsContent({
     chatController.pendingApprovals[0]?.request ??
     chatController.pendingQuestions[0]?.request ??
     null;
+  const pendingActionsBlocked = hasPendingActions || Boolean(pendingApproval);
   // The reason line below is mounted exactly when this holds, so the dialog can
   // point at it without ever leaving a dangling IDREF. A latch-only render has
   // no `alert` node and no operable option left, so this line is the only place
@@ -1851,8 +1853,7 @@ function ManagedSessionsContent({
       !hasRetryAction ||
       busy ||
       compression.blocked ||
-      pendingApproval ||
-      hasPendingActions
+      pendingActionsBlocked
     )
       return;
     const retry = (event: KeyboardEvent) => {
@@ -1894,8 +1895,7 @@ function ManagedSessionsContent({
     hasRetryAction,
     busy,
     compression.blocked,
-    pendingApproval,
-    hasPendingActions,
+    pendingActionsBlocked,
     retryMessage,
     portalRoot,
   ]);
@@ -2907,8 +2907,7 @@ function ManagedSessionsContent({
     canCancel: canCancelActiveTurn,
     blocked:
       !interactive ||
-      Boolean(pendingApproval) ||
-      hasPendingActions ||
+      pendingActionsBlocked ||
       busy ||
       Boolean(
         confirmation ||
@@ -3981,27 +3980,7 @@ function ManagedSessionsContent({
               {t('managed.todo.loadedWindow')}
             </p>
           )}
-          {approvals.inboxStatus && (
-            <div className="max-h-[30vh] shrink-0 overflow-y-auto px-3 py-2">
-              {approvals.inboxStatus === 'loading' ? (
-                <p role="status" className="text-sm">
-                  {t('common.loading')}
-                </p>
-              ) : (
-                <p role="alert" className="text-sm text-destructive">
-                  {t('sessionsOverview.fleet.inboxUnavailable')}
-                </p>
-              )}
-              {approvals.actions.length > 0 && (
-                <ManagedPendingActionsHeader
-                  actions={approvals.actions}
-                  selectedAction={undefined}
-                  sessionId={sessionId}
-                  onSelect={approvals.select}
-                />
-              )}
-            </div>
-          )}
+          <ManagedInboxStatusPanel inbox={approvals} session={sessionId} />
           {!sessionId && provider.workspaceBinding && pendingElsewhereBanner}
           {!(!sessionId && provider.workspaceBinding) && (
             <ToolDetailsContext.Provider value={loadToolDetails}>
@@ -4498,8 +4477,7 @@ function ManagedSessionsContent({
                     compression.isBlocked() ||
                     busy ||
                     Boolean(active) ||
-                    Boolean(pendingApproval) ||
-                    hasPendingActions ||
+                    pendingActionsBlocked ||
                     Boolean(pending) ||
                     modelChange.isBlocked() ||
                     approvalChange.options.approvalRevision !==
@@ -4511,8 +4489,7 @@ function ManagedSessionsContent({
                             !busy &&
                             !encoding.current &&
                             !active &&
-                            !pendingApproval &&
-                            !hasPendingActions &&
+                            !pendingActionsBlocked &&
                             !pendingRef.current &&
                             !modelChange.isBlocked() &&
                             !compression.isBlocked()
@@ -4535,9 +4512,7 @@ function ManagedSessionsContent({
                     approvalChange.blocked ||
                     compression.blocked ||
                     busy ||
-                    ((Boolean(active) ||
-                      Boolean(pendingApproval) ||
-                      hasPendingActions) &&
+                    ((Boolean(active) || pendingActionsBlocked) &&
                       !approvalChange.options.liveSupported) ||
                     summary?.phase === 'cancelling' ||
                     Boolean(pending) ||
@@ -4552,7 +4527,7 @@ function ManagedSessionsContent({
                           busy ||
                           encoding.current ||
                           pendingRef.current ||
-                          ((active || pendingApproval || hasPendingActions) &&
+                          ((active || pendingActionsBlocked) &&
                             !approvalChange.options?.liveSupported) ||
                           summary?.phase === 'cancelling' ||
                           modelChange.isBlocked() ||
@@ -4722,8 +4697,7 @@ function ManagedSessionsContent({
                             modelChange.isBlocked() ||
                             busy ||
                             Boolean(active) ||
-                            Boolean(pendingApproval) ||
-                            hasPendingActions ||
+                            pendingActionsBlocked ||
                             Boolean(pending) ||
                             approvalChange.options.approvalRevision !==
                               (summary?.approvalRevision ?? 0)
@@ -4869,12 +4843,9 @@ function ManagedSessionsContent({
               />
             </ToolDetailsContext.Provider>
           )}
-          {!composerVisible &&
-            !pendingApproval &&
-            !hasPendingActions &&
-            cancelButton && (
-              <div className="flex shrink-0 justify-end">{cancelButton}</div>
-            )}
+          {!composerVisible && !pendingActionsBlocked && cancelButton && (
+            <div className="flex shrink-0 justify-end">{cancelButton}</div>
+          )}
           {interactive &&
             artifactLibraryWorkspace &&
             provider.workspaceArtifacts &&
