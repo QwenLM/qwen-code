@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { Message } from '../../adapters/types';
 import { recordMessageProjectionDelta } from '../../utils/modelSwitchMessages';
 import {
+  displayAutofixTranscriptMessages,
   isAutofixPrAnswerPayload,
   sessionUsesAutofixPr,
   stripLeakedAutofixPrAnswerJson,
@@ -133,6 +134,16 @@ describe('stripLeakedAutofixPrAnswerJson', () => {
     expect(stripLeakedAutofixPrAnswerJson(onlyCode)).toBe(codeOnlyItem);
   });
 
+  it('strips a trailing json fence inside a blockquote without marker residue', () => {
+    const onlyCode = `Prose\n\n> \`\`\`json\n> ${JSON.stringify(VALID_ANSWER)}\n> \`\`\``;
+    expect(stripLeakedAutofixPrAnswerJson(onlyCode)).toBe('Prose');
+
+    const withQuoteProse = `Prose\n\n> Note\n> \`\`\`json\n> ${JSON.stringify(VALID_ANSWER)}\n> \`\`\``;
+    expect(stripLeakedAutofixPrAnswerJson(withQuoteProse)).toBe(
+      'Prose\n\n> Note',
+    );
+  });
+
   it('treats an unclosed trailing json fence like the rendered code block', () => {
     const unclosedFence = `In progress:\n\n\`\`\`json\n${JSON.stringify(VALID_ANSWER)}`;
     expect(stripLeakedAutofixPrAnswerJson(unclosedFence)).toBe('In progress:');
@@ -251,6 +262,46 @@ describe('sessionUsesAutofixPr', () => {
     expect(sessionUsesAutofixPr(next)).toBe(true);
   });
 
+  it('re-scans when a tool_group replace-one delta turns pending into completed', () => {
+    const previous: Message[] = [
+      { id: 'u', role: 'user', content: 'hello' },
+      {
+        id: 't',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'c1',
+            toolName: 'run_shell_command',
+            status: 'in_progress',
+            args: { command: 'qwen autofix-pr status 42' },
+          },
+        ],
+      },
+    ];
+    expect(sessionUsesAutofixPr(previous)).toBe(false);
+    const next: Message[] = [
+      previous[0]!,
+      {
+        id: 't',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'c1',
+            toolName: 'run_shell_command',
+            status: 'completed',
+            args: { command: 'qwen autofix-pr status 42' },
+          },
+        ],
+      },
+    ];
+    recordMessageProjectionDelta(next, {
+      kind: 'replace-one',
+      previous,
+      index: 1,
+    });
+    expect(sessionUsesAutofixPr(next)).toBe(true);
+  });
+
   it("matches core's canonical /autofix-pr prompt trigger forms", () => {
     const prompts = [
       'Please execute `/autofix-pr status` now.',
@@ -273,6 +324,10 @@ describe('sessionUsesAutofixPr', () => {
       "bash -c 'qwen autofix-pr status 42'",
       '/usr/bin/env qwen autofix-pr status 42',
       'env -i qwen autofix-pr status 42',
+      "env -S 'qwen autofix-pr status 42'",
+      "env --split-string='qwen autofix-pr status 42'",
+      "env -S'qwen autofix-pr status 42'",
+      "env -S 'FOO=1' qwen autofix-pr status 42",
       'sudo qwen autofix-pr status 42',
       '$(qwen autofix-pr status 42)',
       '(qwen autofix-pr status)',
@@ -733,5 +788,74 @@ describe('sessionUsesAutofixPr', () => {
       },
     ];
     expect(sessionUsesAutofixPr(messages)).toBe(false);
+  });
+
+  it('bounds shell gate work on oversized wrapper commands', () => {
+    const longFlag = `bash -${'c'.repeat(100_000)} ! autofix-pr`;
+    const longCommand: Message[] = [
+      {
+        id: 't1',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'c1',
+            toolName: 'run_shell_command',
+            status: 'completed',
+            args: { command: longFlag },
+          },
+        ],
+      },
+    ];
+    expect(sessionUsesAutofixPr(longCommand)).toBe(false);
+
+    const nestedEval = `${'eval '.repeat(16)}${' '.repeat(20_000)}autofix-pr`;
+    const nestedCommand: Message[] = [
+      {
+        id: 't2',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'c2',
+            toolName: 'run_shell_command',
+            status: 'completed',
+            args: { command: nestedEval },
+          },
+        ],
+      },
+    ];
+    expect(sessionUsesAutofixPr(nestedCommand)).toBe(false);
+  });
+});
+
+describe('displayAutofixTranscriptMessages', () => {
+  it('returns the original array and rows when nothing changes', () => {
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', content: '/autofix-pr 42' },
+      { id: 'a1', role: 'assistant', content: 'Plain reply' },
+    ];
+    const first = displayAutofixTranscriptMessages(messages);
+    expect(first).toBe(messages);
+    expect(first[1]).toBe(messages[1]);
+    expect(displayAutofixTranscriptMessages(messages)).toBe(messages);
+  });
+
+  it('caches displayed message rows and transcript arrays across calls', () => {
+    const answer = JSON.stringify(VALID_ANSWER);
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', content: '/autofix-pr 42' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: `Summary\n\n\`\`\`json\n${answer}\n\`\`\``,
+      },
+    ];
+    const stripped = displayAutofixTranscriptMessages(messages);
+    expect(stripped).not.toBe(messages);
+    expect(stripped[1]?.content).toBe('Summary');
+    expect(displayAutofixTranscriptMessages(messages)).toBe(stripped);
+
+    const freshCopy = [...messages];
+    const strippedCopy = displayAutofixTranscriptMessages(freshCopy);
+    expect(strippedCopy[1]).toBe(stripped[1]);
   });
 });

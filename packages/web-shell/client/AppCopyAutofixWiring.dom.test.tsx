@@ -40,4 +40,38 @@ describe('App /copy autofix wiring', () => {
       expect(writeText).toHaveBeenCalledWith('Round summary.'),
     );
   });
+
+  it('forwards live responsiveness when the transcript has no settled verdict', async () => {
+    const writeText = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue();
+    const leaked = [
+      'Streaming summary.',
+      '',
+      '```json',
+      JSON.stringify({
+        verified: true,
+        verification: 'ok',
+        commits: [],
+        items: [],
+      }),
+      '```',
+    ].join('\n');
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', content: '/autofix-pr 42' },
+      { id: 'a1', role: 'assistant', content: leaked, isStreaming: true },
+    ];
+    testState.blocks = [{ id: 'assistant', text: 'raw' }];
+    testState.messages = messages;
+    testState.streamingState = 'responding';
+    testState.messageListIsMessageSettled = () => undefined;
+    testState.prompt = '/copy';
+
+    renderApp();
+    await flush();
+
+    expect(testState.latestMessageListProps?.isResponding).toBe(true);
+    await clickSubmit(document.body);
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(leaked));
+  });
 });

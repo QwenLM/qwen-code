@@ -88,14 +88,7 @@ const SHELL_COMMAND_PREFIX_KEYWORDS = new Set([
   'until',
 ]);
 
-const ENV_OPTIONS_WITH_VALUE = new Set([
-  '-u',
-  '--unset',
-  '-C',
-  '--chdir',
-  '-S',
-  '--split-string',
-]);
+const ENV_OPTIONS_WITH_VALUE = new Set(['-u', '--unset', '-C', '--chdir']);
 
 const SUDO_OPTIONS_WITH_VALUE = new Set([
   '-u',
@@ -209,8 +202,15 @@ type ShellToken =
     }
   | { type: 'newline' };
 
+interface ShellWorkBudget {
+  remaining: number;
+}
+
+const SHELL_MAX_LEX_CHARS = 32_768;
+
 interface ShellLexerState {
   depth: number;
+  budget: ShellWorkBudget;
   matched: boolean;
   malformed: boolean;
 }
@@ -365,6 +365,7 @@ function readCommandSubstitution(
   input: string,
   start: number,
   depth: number,
+  budget: ShellWorkBudget,
 ): { end: number; matched: boolean; raw: string } {
   let i = start + 2;
   let parens = 1;
@@ -420,7 +421,7 @@ function readCommandSubstitution(
         const inner = input.slice(start + 2, i - 1);
         return {
           end: i,
-          matched: isAutofixPrCliCommandInternal(inner, depth + 1),
+          matched: isAutofixPrCliCommandInternal(inner, depth + 1, budget),
           raw: input.slice(start, i),
         };
       }
@@ -435,6 +436,7 @@ function readBacktickSubstitution(
   input: string,
   start: number,
   depth: number,
+  budget: ShellWorkBudget,
 ): { end: number; matched: boolean; raw: string } {
   let i = start + 1;
   let inner = '';
@@ -451,7 +453,7 @@ function readBacktickSubstitution(
       i++;
       return {
         end: i,
-        matched: isAutofixPrCliCommandInternal(inner, depth + 1),
+        matched: isAutofixPrCliCommandInternal(inner, depth + 1, budget),
         raw: input.slice(start, i),
       };
     }
@@ -465,6 +467,7 @@ function skipParameterExpansion(
   input: string,
   start: number,
   depth: number,
+  budget: ShellWorkBudget,
 ): { end: number; matched: boolean; raw: string } {
   let depthBraces = 1;
   let i = start + 2;
@@ -493,13 +496,13 @@ function skipParameterExpansion(
           break;
         }
         if (c === '$' && input[i + 1] === '(' && input[i + 2] !== '(') {
-          const sub = readCommandSubstitution(input, i, depth);
+          const sub = readCommandSubstitution(input, i, depth, budget);
           matched ||= sub.matched;
           i = sub.end;
           continue;
         }
         if (c === '`') {
-          const bt = readBacktickSubstitution(input, i, depth);
+          const bt = readBacktickSubstitution(input, i, depth, budget);
           matched ||= bt.matched;
           i = bt.end;
           continue;
@@ -509,7 +512,7 @@ function skipParameterExpansion(
       continue;
     }
     if (ch === '$' && input[i + 1] === '(' && input[i + 2] !== '(') {
-      const sub = readCommandSubstitution(input, i, depth);
+      const sub = readCommandSubstitution(input, i, depth, budget);
       matched ||= sub.matched;
       i = sub.end;
       continue;
@@ -519,7 +522,7 @@ function skipParameterExpansion(
       continue;
     }
     if (ch === '`') {
-      const bt = readBacktickSubstitution(input, i, depth);
+      const bt = readBacktickSubstitution(input, i, depth, budget);
       matched ||= bt.matched;
       i = bt.end;
       continue;
@@ -654,21 +657,36 @@ function readShellWord(
           continue;
         }
         if (c === '$' && input[i + 1] === '(') {
-          const sub = readCommandSubstitution(input, i, state.depth);
+          const sub = readCommandSubstitution(
+            input,
+            i,
+            state.depth,
+            state.budget,
+          );
           if (sub.matched) state.matched = true;
           value += sub.raw;
           i = sub.end;
           continue;
         }
         if (c === '$' && input[i + 1] === '{') {
-          const param = skipParameterExpansion(input, i, state.depth);
+          const param = skipParameterExpansion(
+            input,
+            i,
+            state.depth,
+            state.budget,
+          );
           if (param.matched) state.matched = true;
           value += param.raw;
           i = param.end;
           continue;
         }
         if (c === '`') {
-          const bt = readBacktickSubstitution(input, i, state.depth);
+          const bt = readBacktickSubstitution(
+            input,
+            i,
+            state.depth,
+            state.budget,
+          );
           if (bt.matched) state.matched = true;
           value += bt.raw;
           i = bt.end;
@@ -681,7 +699,7 @@ function readShellWord(
       continue;
     }
     if (ch === '`') {
-      const bt = readBacktickSubstitution(input, i, state.depth);
+      const bt = readBacktickSubstitution(input, i, state.depth, state.budget);
       if (bt.matched) state.matched = true;
       value += bt.raw;
       i = bt.end;
@@ -695,14 +713,24 @@ function readShellWord(
         continue;
       }
       if (input[i + 1] === '(') {
-        const sub = readCommandSubstitution(input, i, state.depth);
+        const sub = readCommandSubstitution(
+          input,
+          i,
+          state.depth,
+          state.budget,
+        );
         if (sub.matched) state.matched = true;
         value += sub.raw;
         i = sub.end;
         continue;
       }
       if (input[i + 1] === '{') {
-        const param = skipParameterExpansion(input, i, state.depth);
+        const param = skipParameterExpansion(
+          input,
+          i,
+          state.depth,
+          state.budget,
+        );
         if (param.matched) state.matched = true;
         value += param.raw;
         i = param.end;
@@ -858,9 +886,22 @@ function tokenizeShellInput(
   return tokens;
 }
 
+function isCombinedShellCFlag(word: string): boolean {
+  if (word.length < 2 || word[0] !== '-') return false;
+  let hasC = false;
+  for (let i = 1; i < word.length; i++) {
+    const code = word.charCodeAt(i);
+    const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+    if (!isLetter) return false;
+    if (code === 99) hasC = true;
+  }
+  return hasC;
+}
+
 function commandWordsInvokeAutofixPr(
   words: readonly string[],
   depth: number,
+  budget: ShellWorkBudget,
 ): boolean {
   let idx = 0;
   while (idx < words.length) {
@@ -884,6 +925,34 @@ function commandWordsInvokeAutofixPr(
         }
         if (ENV_ASSIGNMENT_RE.test(word)) {
           idx++;
+          continue;
+        }
+        if (word === '-S' || word === '--split-string') {
+          idx++;
+          if (idx < words.length) {
+            const splitValue = words[idx]!;
+            idx++;
+            if (isAutofixPrCliCommandInternal(splitValue, depth + 1, budget)) {
+              return true;
+            }
+          }
+          continue;
+        }
+        if (word.startsWith('--split-string=')) {
+          const splitValue = word.slice('--split-string='.length);
+          idx++;
+          if (isAutofixPrCliCommandInternal(splitValue, depth + 1, budget)) {
+            return true;
+          }
+          continue;
+        }
+        if (word.startsWith('-S') && word.length > 2) {
+          let splitValue = word.slice(2);
+          if (splitValue.startsWith('=')) splitValue = splitValue.slice(1);
+          idx++;
+          if (isAutofixPrCliCommandInternal(splitValue, depth + 1, budget)) {
+            return true;
+          }
           continue;
         }
         if (word.startsWith('-')) {
@@ -966,18 +1035,21 @@ function commandWordsInvokeAutofixPr(
     }
     if (exeBase === 'eval') {
       const rest = words.slice(idx + 1).join(' ');
-      return rest.length > 0 && isAutofixPrCliCommandInternal(rest, depth + 1);
+      return (
+        rest.length > 0 &&
+        isAutofixPrCliCommandInternal(rest, depth + 1, budget)
+      );
     }
     if (SHELL_INTERPRETER_BASENAMES.has(exeBase)) {
       for (let j = idx + 1; j < words.length; j++) {
         const word = words[j]!;
         if (word === '--') break;
         if (!word.startsWith('-')) continue;
-        if (/^-[A-Za-z]*c[A-Za-z]*$/.test(word)) {
+        if (isCombinedShellCFlag(word)) {
           const script = words[j + 1];
           return (
             typeof script === 'string' &&
-            isAutofixPrCliCommandInternal(script, depth + 1)
+            isAutofixPrCliCommandInternal(script, depth + 1, budget)
           );
         }
       }
@@ -1018,12 +1090,13 @@ function commandWordsInvokeAutofixPr(
 function analyzeShellTokens(
   tokens: readonly ShellToken[],
   depth: number,
+  budget: ShellWorkBudget,
 ): boolean {
   let words: string[] = [];
   let skipNextWord = false;
   const flush = (): boolean => {
     const matched =
-      words.length > 0 && commandWordsInvokeAutofixPr(words, depth);
+      words.length > 0 && commandWordsInvokeAutofixPr(words, depth, budget);
     words = [];
     return matched;
   };
@@ -1054,20 +1127,26 @@ function analyzeShellTokens(
 function isAutofixPrCliCommandInternal(
   command: string,
   depth: number,
+  budget: ShellWorkBudget,
 ): boolean {
   if (depth > 16 || !command.includes('autofix-pr')) return false;
+  budget.remaining -= command.length;
+  if (budget.remaining < 0) return false;
   const normalized = normalizeShellInput(command);
   const state: ShellLexerState = {
     depth,
+    budget,
     matched: false,
     malformed: false,
   };
   const tokens = tokenizeShellInput(normalized, state);
-  return state.matched || analyzeShellTokens(tokens, depth);
+  return state.matched || analyzeShellTokens(tokens, depth, budget);
 }
 
 function isAutofixPrCliCommand(command: string): boolean {
-  return isAutofixPrCliCommandInternal(command, 0);
+  return isAutofixPrCliCommandInternal(command, 0, {
+    remaining: SHELL_MAX_LEX_CHARS,
+  });
 }
 
 function unwrapTool(tool: ACPToolCall): {
@@ -1238,7 +1317,10 @@ function findTrailingCodeNode(
   if (last.type === 'code') {
     const codeStart = last.position?.start?.offset;
     if (codeStart == null) return null;
-    if (container.type === 'listItem' && children.length === 1) {
+    if (
+      (container.type === 'listItem' || container.type === 'blockquote') &&
+      children.length === 1
+    ) {
       const itemStart = container.position?.start?.offset;
       return { code: last, cutOffset: itemStart ?? codeStart };
     }
@@ -1269,13 +1351,11 @@ function parseAutofixAnswerJson(raw: string): boolean {
  * Uses the renderer's Markdown AST so fences nested in lists match what is
  * displayed and raw HTML blocks are never truncated.
  */
-export function stripLeakedAutofixPrAnswerJson(content: string): string {
-  const trimmedEnd = content.trimEnd();
-  if (!trimmedEnd) return content;
-  const lastChar = trimmedEnd[trimmedEnd.length - 1];
-  if (lastChar !== '`' && lastChar !== '~' && lastChar !== '}') {
-    return content;
-  }
+const STRIPPED_CONTENT_CACHE_LIMIT = 64;
+const STRIPPED_CONTENT_CACHE_MAX_CHARS = 16_384;
+const strippedContentCache = new Map<string, string>();
+
+function computeStrippedAutofixPrAnswerJson(content: string): string {
   const tree = parseMarkdownTree(content);
   if (!tree?.children?.length) return content;
   const lastNode = tree.children[tree.children.length - 1]!;
@@ -1290,7 +1370,9 @@ export function stripLeakedAutofixPrAnswerJson(content: string): string {
     if (content.slice(codeEnd).trim().length > 0) return content;
     const rawValue = (code.value ?? content.slice(codeStart, codeEnd)).trim();
     if (!parseAutofixAnswerJson(rawValue)) return content;
-    const prefix = content.slice(0, cutOffset).trimEnd();
+    const lineStart =
+      cutOffset > 0 ? content.lastIndexOf('\n', cutOffset - 1) + 1 : 0;
+    const prefix = content.slice(0, lineStart).trimEnd();
     return prefix.length > 0 ? prefix : content;
   }
 
@@ -1308,12 +1390,38 @@ export function stripLeakedAutofixPrAnswerJson(content: string): string {
   return content;
 }
 
+export function stripLeakedAutofixPrAnswerJson(content: string): string {
+  const trimmedEnd = content.trimEnd();
+  if (!trimmedEnd) return content;
+  const lastChar = trimmedEnd[trimmedEnd.length - 1];
+  if (lastChar !== '`' && lastChar !== '~' && lastChar !== '}') {
+    return content;
+  }
+  const cacheable = content.length <= STRIPPED_CONTENT_CACHE_MAX_CHARS;
+  if (cacheable) {
+    const cached = strippedContentCache.get(content);
+    if (cached !== undefined) return cached;
+  }
+  const stripped = computeStrippedAutofixPrAnswerJson(content);
+  if (cacheable) {
+    if (strippedContentCache.size >= STRIPPED_CONTENT_CACHE_LIMIT) {
+      const oldestKey = strippedContentCache.keys().next().value;
+      if (oldestKey !== undefined) strippedContentCache.delete(oldestKey);
+    }
+    strippedContentCache.set(content, stripped);
+  }
+  return stripped;
+}
+
 export interface AutofixAssistantDisplayMessage {
   readonly content: string;
   readonly isStreaming?: boolean;
   readonly parentToolCallId?: string;
   readonly agentMessage?: unknown;
 }
+
+const settledAssistantDisplayCache = new WeakMap<object, string>();
+const idleStreamingAssistantDisplayCache = new WeakMap<object, string>();
 
 /**
  * Single display decision for assistant reply text across transcript bubbles,
@@ -1331,20 +1439,49 @@ export function displayAssistantContent(
   ) {
     return message.content;
   }
-  return stripLeakedAutofixPrAnswerJson(message.content);
+  if (message.isStreaming === true) {
+    const cached = idleStreamingAssistantDisplayCache.get(message);
+    if (cached !== undefined) return cached;
+    const stripped = stripLeakedAutofixPrAnswerJson(message.content);
+    idleStreamingAssistantDisplayCache.set(message, stripped);
+    return stripped;
+  }
+  const cached = settledAssistantDisplayCache.get(message);
+  if (cached !== undefined) return cached;
+  const stripped = stripLeakedAutofixPrAnswerJson(message.content);
+  settledAssistantDisplayCache.set(message, stripped);
+  return stripped;
 }
+
+const displayedTranscriptCache = new WeakMap<
+  readonly Message[],
+  readonly Message[]
+>();
+const displayedAssistantRowCache = new WeakMap<Message, Message>();
 
 export function displayAutofixTranscriptMessages(
   messages: readonly Message[],
 ): readonly Message[] {
+  const cachedTranscript = displayedTranscriptCache.get(messages);
+  if (cachedTranscript !== undefined) return cachedTranscript;
   const stripAutofix = sessionUsesAutofixPr(messages);
-  if (!stripAutofix) return messages;
-  return messages.map((message) =>
-    message.role === 'assistant'
-      ? {
-          ...message,
-          content: displayAssistantContent(message, { stripAutofix: true }),
-        }
-      : message,
-  );
+  if (!stripAutofix) {
+    displayedTranscriptCache.set(messages, messages);
+    return messages;
+  }
+  let changed = false;
+  const displayed = messages.map((message) => {
+    if (message.role !== 'assistant') return message;
+    let next = displayedAssistantRowCache.get(message);
+    if (next === undefined) {
+      const content = displayAssistantContent(message, { stripAutofix: true });
+      next = content === message.content ? message : { ...message, content };
+      displayedAssistantRowCache.set(message, next);
+    }
+    if (next !== message) changed = true;
+    return next;
+  });
+  const result = changed ? displayed : messages;
+  displayedTranscriptCache.set(messages, result);
+  return result;
 }
