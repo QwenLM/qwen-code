@@ -1724,8 +1724,10 @@ export async function handleSessionTranscript(
   const loaded = await loadProjectedTranscript(sessionId, parsed.cwd, host, {
     flushLive:
       parsed.direction === 'backward' ||
-      parsed.beforeRecordId !== undefined ||
-      parsed.atRecordId !== undefined,
+      (parsed.beforeRecordId !== undefined && parsed.snapshot === undefined) ||
+      (parsed.atRecordId !== undefined &&
+        decodedSnapshot !== undefined &&
+        !decodedSnapshot.g.startsWith('m:')),
   });
   if (!loaded) {
     if (parsed.cursor !== undefined || parsed.snapshot !== undefined) {

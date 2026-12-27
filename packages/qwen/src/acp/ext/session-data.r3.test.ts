@@ -453,5 +453,44 @@ describe('R3 review regressions', () => {
     };
     expect(atRes.targetRecordId).toBe('u-2');
     expect(atRes.events[0]?.data.content?.text).toBe('turn 2');
+
+    // Snapshot-anchored beforeRecordId must NOT flush (preserves m: snapshots).
+    const memDir = await makeDir('mem-snap-');
+    const memFile = path.join(memDir, `${SID}.jsonl`);
+    const memLive = [
+      uRec('u-1', null, memDir, 'mem 1'),
+      uRec('u-2', 'u-1', memDir, 'mem 2'),
+    ];
+    let allowWrite = false;
+    const memFlush = vi.fn(async () => {
+      if (allowWrite) {
+        await writeFile(
+          memFile,
+          memLive.map((e) => JSON.stringify(e)).join('\n') + '\n',
+        );
+      }
+    });
+    const memHost = makeHost(memDir, {
+      isLive: () => true,
+      getLiveMessages: () => memLive,
+      persistSessionCheckpoint: memFlush,
+    });
+    const memSnap = (
+      (await memHost.get(SERVE_STATUS_EXT_METHODS.sessionTurnIndex)!({
+        sessionId: SID,
+      })) as { snapshot: string }
+    ).snapshot;
+    memFlush.mockClear();
+    allowWrite = true;
+    const memRes = (await memHost.get(
+      SERVE_STATUS_EXT_METHODS.sessionTranscript,
+    )!({
+      sessionId: SID,
+      snapshot: memSnap,
+      beforeRecordId: 'u-2',
+      limit: 5,
+    })) as { events: Array<{ data: { content?: { text?: string } } }> };
+    expect(memFlush).not.toHaveBeenCalled();
+    expect(memRes.events[0]?.data.content?.text).toBe('mem 1');
   });
 });
