@@ -180,6 +180,8 @@ export interface DaemonConnectionState {
   tokenUsage?: DaemonTokenUsage;
   /** Authoritative Goal v2 state for the current session. */
   goalState?: GoalSnapshotV2;
+  /** True when `goalState` came from persisted disk state on a `-32601` engine. */
+  goalReadOnly?: boolean;
   /** Latest SSE `swarm_updated` notification for the current session. */
   swarmUpdate?: SwarmUpdatedSignal;
   backgroundTurn?: DaemonBackgroundTurn;
