@@ -75,6 +75,7 @@ let lastSessionMock:
       cancelPendingPrompt: ReturnType<typeof vi.fn>;
       cancelPromptAdmission: ReturnType<typeof vi.fn>;
       sendUpdate: ReturnType<typeof vi.fn>;
+      restoreSessionReasoningSelection: ReturnType<typeof vi.fn>;
       dispose: ReturnType<typeof vi.fn>;
       shouldHintAskUserQuestionRestore?: ReturnType<typeof vi.fn>;
     }
@@ -263,6 +264,7 @@ function makeRestoreInnerConfig(
     assertCanStartTurn: vi.fn().mockResolvedValue(undefined),
     getSessionService: vi.fn(),
     consumeSessionRestoreProjection: vi.fn(),
+    getSessionRestoreRuntime: vi.fn(),
     suppressRestorableAskUserQuestionPreservation: vi.fn(),
     // load path reads back the persisted conversation here and feeds
     // it to `session.replayHistory`. resume path doesn't read this.
@@ -461,6 +463,17 @@ function bindRestoreMocks(opts: {
       ? await hostPolicy?.sessionRestore?.projectionSource(argv.resume)
       : undefined;
     innerConfig.consumeSessionRestoreProjection.mockReturnValue(projection);
+    const restoreProjection = projection as
+      | { runtime?: Record<string, unknown>; startTime?: string }
+      | undefined;
+    innerConfig.getSessionRestoreRuntime.mockReturnValue(
+      restoreProjection?.runtime
+        ? {
+            ...restoreProjection.runtime,
+            conversationStartTime: restoreProjection.startTime,
+          }
+        : undefined,
+    );
     return innerConfig as unknown as Config;
   });
   vi.mocked(SessionService).mockImplementation(
@@ -484,6 +497,7 @@ function bindRestoreMocks(opts: {
     const releaseCloseGate = vi.fn();
     const sessionMock = {
       getDefaultReasoningConfig: vi.fn(),
+      restoreSessionReasoningSelection: vi.fn(),
       getId: vi.fn().mockReturnValue('persisted-1'),
       shouldHintAskUserQuestionRestore: vi
         .fn()
