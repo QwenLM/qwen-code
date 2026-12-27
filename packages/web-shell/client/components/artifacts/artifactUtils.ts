@@ -384,6 +384,7 @@ export async function downloadWorkspaceFile(
   workspacePath: string,
   mimeType = 'application/octet-stream',
   isCancelled?: () => boolean,
+  onSaved?: () => void,
 ): Promise<void> {
   const blob = await readWorkspaceFileAsBlob(
     (filePath, opts) => workspaceActions.readFileBytes(filePath, opts),
@@ -398,6 +399,7 @@ export async function downloadWorkspaceFile(
     blob,
     workspaceFileName(workspacePath) ?? workspacePath,
     isCancelled,
+    onSaved,
   );
 }
 

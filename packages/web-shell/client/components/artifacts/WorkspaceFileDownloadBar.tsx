@@ -78,8 +78,7 @@ export function useWorkspaceFileDownload({
       workspacePath,
       mimeType,
       isCancelled,
-    )
-      .then(() => {
+      () => {
         if (isCancelled()) return;
         setDownloaded(true);
         confirmTimerRef.current = setTimeout(() => {
@@ -88,7 +87,8 @@ export function useWorkspaceFileDownload({
             setDownloaded(false);
           }
         }, DOWNLOAD_CONFIRMED_MS);
-      })
+      },
+    )
       .catch((reason: unknown) => {
         if (!isCancelled()) {
           onErrorRef.current?.(formatErrorRef.current(reason));

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { Blob as NodeBlob } from 'node:buffer';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonWorkspaceActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { installBridge } from '../../test/download-bridge';
 import { WorkspaceFileDownloadFrame } from './WorkspaceFileDownloadBar';
 
 const { mockGetDocument } = vi.hoisted(() => ({
@@ -92,6 +94,7 @@ afterEach(() => {
     Reflect.deleteProperty(URL, 'revokeObjectURL');
   }
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function createActions(text = 'file-body') {
@@ -264,6 +267,43 @@ describe('WorkspaceFileDownloadFrame', () => {
       );
     });
     expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('only confirms a workspace download after Android saves it', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+    const { frames, reply } = installBridge(false);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceFileDownloadFrame
+            workspacePath="reports/summary.md"
+            workspaceActions={createActions()}
+          >
+            <div>preview</div>
+          </WorkspaceFileDownloadFrame>
+        </I18nProvider>,
+      );
+    });
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Download summary.md"]',
+    )!;
+
+    await act(async () => button.click());
+    expect(button.disabled).toBe(true);
+    await act(async () => reply('cancelled'));
+    expect(button.disabled).toBe(false);
+    expect(button.dataset.downloaded).toBeUndefined();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    await act(async () => button.click());
+    expect(frames).toHaveLength(2);
+    expect(button.dataset.downloaded).toBeUndefined();
+    await act(async () => reply('saved'));
+    expect(button.dataset.downloaded).toBe('true');
   });
 
   it('displays the workspace path in the header bar and shows a transient download confirmation', async () => {
