@@ -75,10 +75,11 @@ permissions:
   contents: 'read'
 
 concurrency:
-  # Draft, clobber, and release-event runs for the same version all write
-  # `desktop-v<version>`, so normalize the version (with a leading `v`) to
-  # serialize them without letting unrelated release tags cancel each other.
-  group: "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || format('publish-{0}', github.event.release.tag_name || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version))) }}"
+  # Draft, clobber, and eligible release-event runs for the same version all
+  # write `desktop-v<version>`, so normalize the version (with a leading `v`)
+  # to serialize them. Route skipped release events to per-tag skip groups so
+  # they cannot cancel a waiting manual dispatch or another release.
+  group: "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || (github.event_name == 'release' && (github.repository != 'QwenLM/qwen-code' || vars.RELEASE_DESKTOP_SYNC_PUBLISH != 'true' || !startsWith(github.event.release.tag_name, 'v') || github.event.release.prerelease != false)) && format('skip-{0}', github.event.release.tag_name) || format('publish-{0}', github.event.release.tag_name || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version))) }}"
   cancel-in-progress: false
 
 env:

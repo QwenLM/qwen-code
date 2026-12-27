@@ -445,7 +445,7 @@ describe('Desktop OSS mirror workflow', () => {
   it('mirrors only published stable Desktop releases', () => {
     expect(syncWorkflow).not.toContain('pull_request:');
     expect(releaseWorkflow).toContain(
-      "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || format('publish-{0}', github.event.release.tag_name || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version))) }}",
+      "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || (github.event_name == 'release' && (github.repository != 'QwenLM/qwen-code' || vars.RELEASE_DESKTOP_SYNC_PUBLISH != 'true' || !startsWith(github.event.release.tag_name, 'v') || github.event.release.prerelease != false)) && format('skip-{0}', github.event.release.tag_name) || format('publish-{0}', github.event.release.tag_name || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version))) }}",
     );
     // Both flags write the same tag; splitting the group would race them.
     expect(releaseYaml.concurrency.group).not.toContain('inputs.draft');

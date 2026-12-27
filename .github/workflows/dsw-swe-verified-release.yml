@@ -141,7 +141,7 @@ jobs:
     # Serialize only runnable dispatches on the shared DSW runner host so
     # skipped release tags never enter or cancel the dispatch queue.
     concurrency:
-      group: "${{ needs.release_gate.result == 'success' && needs.release_gate.outputs.should_run == 'true' && 'dsw-swe-verified-release-dispatch' || format('dsw-swe-verified-release-skip-{0}', github.event.release.tag_name || inputs.release_tag) }}"
+      group: "${{ needs.release_gate.result == 'success' && needs.release_gate.outputs.should_run == 'true' && 'dsw-swe-verified-release-job:dispatch' || format('dsw-swe-verified-release-job:skip-{0}', github.event.release.tag_name || inputs.release_tag) }}"
       cancel-in-progress: false
     runs-on: ['self-hosted', 'Linux', 'X64', 'qwen-benchmark-dsw-hk-eas']
     timeout-minutes: 100

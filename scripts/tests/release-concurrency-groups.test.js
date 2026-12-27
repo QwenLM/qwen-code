@@ -102,13 +102,25 @@ function evalActionsExpression(source, ctx) {
     return Boolean(val);
   }
 
+  function toActionsNumber(val) {
+    if (val === null || val === undefined || val === '') return 0;
+    if (typeof val === 'boolean') return val ? 1 : 0;
+    if (typeof val === 'number') return val;
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      return trimmed === '' ? 0 : Number(trimmed);
+    }
+    return Number.NaN;
+  }
+
   function actionsEqual(a, b) {
     if (typeof a === 'string' && typeof b === 'string') {
       return a.toLowerCase() === b.toLowerCase();
     }
-    if (a == null && b === '') return true;
-    if (b == null && a === '') return true;
-    return a === b;
+    if (typeof a === typeof b) {
+      return a === b;
+    }
+    return toActionsNumber(a) === toActionsNumber(b);
   }
 
   function parseOr() {
@@ -323,7 +335,10 @@ describe('release-listening workflow concurrency groups', () => {
       const evalGroup = (opts) =>
         evalTemplate(
           doc.concurrency.group,
-          releaseContext(workflowName, opts),
+          releaseContext(workflowName, {
+            vars: { RELEASE_DESKTOP_SYNC_PUBLISH: 'true' },
+            ...opts,
+          }),
         ).toLowerCase();
 
       const stableCli = evalGroup({ tagName: 'v0.32.0', prerelease: false });
@@ -350,7 +365,7 @@ describe('release-listening workflow concurrency groups', () => {
     },
   );
 
-  it('keeps cancel-in-progress: false on every job-level concurrency block in release listeners', () => {
+  it('keeps cancel-in-progress: false and disjoint group names on every job-level concurrency block in release listeners', () => {
     for (const { name, doc } of listeners) {
       for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
         if (job?.concurrency) {
@@ -358,6 +373,30 @@ describe('release-listening workflow concurrency groups', () => {
             job.concurrency['cancel-in-progress'],
             `${name}:${jobName}`,
           ).toBe(false);
+          for (const tag of ['v0.32.0', 'stable', 'dispatch']) {
+            const ctx = releaseContext(doc.name, {
+              tagName: tag,
+              needs: {
+                prepare: { result: 'success', outputs: { is_stable: 'true' } },
+                release_gate: {
+                  result: 'success',
+                  outputs: { should_run: 'true' },
+                },
+              },
+            });
+            const wfGroup = evalTemplate(
+              doc.concurrency.group,
+              ctx,
+            ).toLowerCase();
+            const jobGroup = evalTemplate(
+              job.concurrency.group,
+              ctx,
+            ).toLowerCase();
+            expect(
+              jobGroup,
+              `${name}:${jobName} collided with workflow group for tag ${tag}`,
+            ).not.toBe(wfGroup);
+          }
         }
       }
     }
@@ -385,12 +424,22 @@ describe('release-listening workflow concurrency groups', () => {
       expect(other).not.toBe(rel);
     }
 
-    // desktop-release.yml: release, draft, and clobber for same version (with or without leading v) serialize
+    // desktop-release.yml: release, draft, and clobber for same version (with or without leading v) serialize; skipped releases stay isolated
     {
       const doc = byName['desktop-release.yml'];
       const rel = evalTemplate(
         doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.0' }),
+        releaseContext(doc.name, {
+          tagName: 'v0.32.0',
+          vars: { RELEASE_DESKTOP_SYNC_PUBLISH: 'true' },
+        }),
+      );
+      const pausedRel = evalTemplate(
+        doc.concurrency.group,
+        releaseContext(doc.name, {
+          tagName: 'v0.32.0',
+          vars: {},
+        }),
       );
       const draftNoV = evalTemplate(
         doc.concurrency.group,
@@ -418,7 +467,10 @@ describe('release-listening workflow concurrency groups', () => {
       );
       const other = evalTemplate(
         doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.1' }),
+        releaseContext(doc.name, {
+          tagName: 'v0.32.1',
+          vars: { RELEASE_DESKTOP_SYNC_PUBLISH: 'true' },
+        }),
       );
       const verify = evalTemplate(
         doc.concurrency.group,
@@ -434,17 +486,25 @@ describe('release-listening workflow concurrency groups', () => {
       );
       expect(draftNoV).toBe(rel);
       expect(clobberWithV).toBe(rel);
+      expect(pausedRel).not.toBe(rel);
       expect(other).not.toBe(rel);
       expect(verify).not.toBe(rel);
       expect(dry).not.toBe(rel);
     }
 
-    // release-vscode-companion.yml: release and manual dispatch (with or without leading v, or via ref) serialize
+    // release-vscode-companion.yml: release and manual dispatch (with or without leading v, or via ref) serialize; paused releases stay isolated
     {
       const doc = byName['release-vscode-companion.yml'];
       const rel = evalTemplate(
         doc.concurrency.group,
         releaseContext(doc.name, { tagName: 'v0.32.0' }),
+      );
+      const pausedRel = evalTemplate(
+        doc.concurrency.group,
+        releaseContext(doc.name, {
+          tagName: 'v0.32.0',
+          vars: { RELEASE_VSCODE_SYNC_PUBLISH: 'false' },
+        }),
       );
       const dispNoV = evalTemplate(
         doc.concurrency.group,
@@ -478,6 +538,7 @@ describe('release-listening workflow concurrency groups', () => {
       expect(dispNoV).toBe(rel);
       expect(dispWithV).toBe(rel);
       expect(dispByRef).toBe(rel);
+      expect(pausedRel).not.toBe(rel);
       expect(other).not.toBe(rel);
       expect(dry).not.toBe(rel);
     }
