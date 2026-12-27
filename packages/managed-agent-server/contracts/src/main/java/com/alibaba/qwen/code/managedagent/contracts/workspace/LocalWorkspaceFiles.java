@@ -13,6 +13,9 @@ public interface LocalWorkspaceFiles {
     default boolean supportsGitHubPreview(String node, String entry) {
         return false;
     }
+    default Map<String, Object> readGit(String node, String entry, Map<String, Object> request) {
+        throw unsupported();
+    }
     default Map<String, Object> readGitHub(String node, String entry, Map<String, Object> request, Long deadlineNanos) {
         throw unsupported();
     }

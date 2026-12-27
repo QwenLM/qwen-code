@@ -1147,6 +1147,8 @@ export class ManagedHookRuntime {
         config.type === HookType.Http
           ? [interpolateUrl(config.url, config.allowedEnvVars ?? [])]
           : undefined,
+        undefined,
+        process.env['QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK'] === 'true',
       );
       dispatched = true;
       onStage('dispatched');
