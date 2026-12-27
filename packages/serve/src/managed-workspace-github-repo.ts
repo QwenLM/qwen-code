@@ -30,7 +30,13 @@ export function stripTrailingDotHost(host: string): string {
   return `${hostname.endsWith('.') ? hostname.slice(0, -1) : hostname}${port}`;
 }
 
-export function urlEndpointHost(url: string): string | undefined {
+export interface EndpointHost {
+  host: string;
+  effectivePort: string;
+  defaultPort: boolean;
+}
+
+export function parseEndpointHost(url: string): EndpointHost | undefined {
   try {
     const parsed = new URL(url);
     if (
@@ -40,14 +46,51 @@ export function urlEndpointHost(url: string): string | undefined {
     ) {
       return undefined;
     }
-    if (parsed.protocol === 'http:') {
-      const port = parsed.port || '80';
-      return stripTrailingDotHost(`${parsed.hostname.toLowerCase()}:${port}`);
-    }
-    return stripTrailingDotHost(canonicalGhRepoHost(parsed.host) || '');
+    const normalized = stripTrailingDotHost(parsed.host);
+    const canonical = canonicalGhRepoHost(normalized);
+    if (!canonical) return undefined;
+    return {
+      host: canonical,
+      effectivePort:
+        parsed.port || (parsed.protocol === 'http:' ? '80' : '443'),
+      defaultPort: parsed.port === '',
+    };
   } catch {
     return undefined;
   }
+}
+
+function endpointHostFromCanonical(host: string): EndpointHost {
+  try {
+    const parsed = new URL(`https://${host}`);
+    return {
+      host,
+      effectivePort: parsed.port || '443',
+      defaultPort: parsed.port === '',
+    };
+  } catch {
+    return { host, effectivePort: '443', defaultPort: true };
+  }
+}
+
+function splitHostPort(host: string): { hostname: string; port: string } {
+  try {
+    const parsed = new URL(`https://${host}`);
+    return { hostname: parsed.hostname.toLowerCase(), port: parsed.port };
+  } catch {
+    return { hostname: host.toLowerCase(), port: '' };
+  }
+}
+
+export function endpointMatchesBoundHost(
+  endpoint: EndpointHost,
+  boundHost: string,
+): boolean {
+  const bound = splitHostPort(boundHost);
+  const target = splitHostPort(endpoint.host);
+  if (bound.hostname !== target.hostname) return false;
+  if (bound.port) return endpoint.effectivePort === bound.port;
+  return endpoint.defaultPort;
 }
 
 function isPathWithin(target: string, boundaryReal: string): boolean {
@@ -196,14 +239,18 @@ export function findGitRootWithin(
 }
 
 type VerifiedWorkspaceRepo =
-  | { kind: 'ok'; repo: string; host: string }
+  | { kind: 'ok'; repo: string }
   | { kind: 'not_a_repo' }
   | { kind: 'host_mismatch' }
   | { kind: 'unresolved' };
 
 interface ParsedRemoteTarget {
-  host: string;
-  repo: string;
+  slug: string;
+  endpoint: EndpointHost;
+}
+
+function remoteKey({ slug, endpoint }: ParsedRemoteTarget): string {
+  return `${endpoint.host}/${endpoint.effectivePort}/${slug.toLowerCase()}`;
 }
 
 function parseRemoteTargetFromUrl(
@@ -211,8 +258,8 @@ function parseRemoteTargetFromUrl(
 ): ParsedRemoteTarget | undefined {
   const webUrl = normalizeRemoteToWebUrl(rawUrl);
   if (!webUrl) return undefined;
-  const endpointHost = urlEndpointHost(webUrl);
-  if (!endpointHost) return undefined;
+  const endpoint = parseEndpointHost(webUrl);
+  if (!endpoint) return undefined;
   let parsed: URL;
   try {
     parsed = new URL(webUrl);
@@ -226,11 +273,7 @@ function parseRemoteTargetFromUrl(
   if (owner === '.' || owner === '..' || name === '.' || name === '..') {
     return undefined;
   }
-  // Always host-qualify the slug: gh resolves a hostless OWNER/REPO against
-  // its default host (GH_HOST), which can point somewhere else entirely.
-  const repo = `${endpointHost}/${owner}/${name}`;
-  if (!isSafeGhRepoArg(repo)) return undefined;
-  return { host: endpointHost, repo };
+  return { slug: `${owner}/${name}`, endpoint };
 }
 
 function parseGhResolvedTarget(
@@ -245,16 +288,14 @@ function parseGhResolvedTarget(
   if (!isSafeGhRepoArg(trimmed)) return undefined;
   const explicitHost = ghRepoArgHost(trimmed);
   if (explicitHost) {
-    const slash = trimmed.indexOf('/');
-    const rest = trimmed.slice(slash + 1);
-    const repo = `${explicitHost}/${rest}`;
-    return isSafeGhRepoArg(repo) ? { host: explicitHost, repo } : undefined;
+    return {
+      slug: trimmed.slice(trimmed.indexOf('/') + 1),
+      endpoint: endpointHostFromCanonical(explicitHost),
+    };
   }
-  // Hostless OWNER/REPO in gh-resolved inherits the remote's host when present.
+  // Hostless OWNER/REPO in gh-resolved requires a parseable remote URL to inherit its host.
   const fromUrl = remoteUrl ? parseRemoteTargetFromUrl(remoteUrl) : undefined;
-  const host = fromUrl?.host ?? 'github.com';
-  const repo = `${host}/${trimmed}`;
-  return isSafeGhRepoArg(repo) ? { host, repo } : undefined;
+  return fromUrl ? { slug: trimmed, endpoint: fromUrl.endpoint } : undefined;
 }
 
 async function readLocalGitRemotes(
@@ -324,7 +365,9 @@ async function readLocalGitRemotes(
 export async function resolveVerifiedWorkspaceRepo(
   gitRootCheck: { gitRoot?: string; escaped: boolean },
   env: Readonly<Record<string, string | undefined>> | undefined,
-  allowHost: (host: string) => boolean | Promise<boolean>,
+  allowHost: (
+    endpoint: EndpointHost,
+  ) => string | undefined | Promise<string | undefined>,
 ): Promise<VerifiedWorkspaceRepo> {
   if (gitRootCheck.escaped || !gitRootCheck.gitRoot) {
     return { kind: 'not_a_repo' };
@@ -355,7 +398,7 @@ export async function resolveVerifiedWorkspaceRepo(
       return { kind: 'unresolved' };
     }
     const distinct = new Set(
-      ghResolvedEntries.map((entry) => entry.target!.repo.toLowerCase()),
+      ghResolvedEntries.map((entry) => remoteKey(entry.target!)),
     );
     if (distinct.size !== 1) {
       return { kind: 'unresolved' };
@@ -386,7 +429,7 @@ export async function resolveVerifiedWorkspaceRepo(
     if (!selected) {
       const distinct = new Map<string, ParsedRemoteTarget>();
       for (const target of parsedByName.values()) {
-        distinct.set(target.repo.toLowerCase(), target);
+        distinct.set(remoteKey(target), target);
       }
       if (distinct.size === 1) {
         selected = distinct.values().next().value;
@@ -400,10 +443,13 @@ export async function resolveVerifiedWorkspaceRepo(
     return { kind: 'unresolved' };
   }
 
-  if (!(await allowHost(selected.host))) {
+  const host = await allowHost(selected.endpoint);
+  if (!host) {
     return { kind: 'host_mismatch' };
   }
-  return { kind: 'ok', repo: selected.repo, host: selected.host };
+  // Always qualify the slug with the verified API host, independent of GH_HOST.
+  const repo = `${host}/${selected.slug}`;
+  return isSafeGhRepoArg(repo) ? { kind: 'ok', repo } : { kind: 'unresolved' };
 }
 
 export async function readGitHubRepoIdentity(
@@ -412,19 +458,17 @@ export async function readGitHubRepoIdentity(
   env: NodeJS.ProcessEnv,
 ) {
   const check = findGitRootWithin(dirs.base, root);
-  const target = await resolveVerifiedWorkspaceRepo(
-    check,
-    env,
-    (host) => host === 'github.com',
+  const target = await resolveVerifiedWorkspaceRepo(check, env, (endpoint) =>
+    endpointMatchesBoundHost(endpoint, 'github.com') ? 'github.com' : undefined,
   );
   await dirs.verify();
   if (!check.gitRoot || target.kind !== 'ok') throw new Error();
   const gitVersion = dirs.directoryVersion(check.gitRoot);
   const cwdVersion = dirs.directoryVersion(dirs.base);
   if (!gitVersion || !cwdVersion) throw new Error();
-  const { host, repo } = target;
+  const { repo } = target;
   const key = createHash('sha256')
-    .update(JSON.stringify([gitVersion, cwdVersion, host, repo]))
+    .update(JSON.stringify([gitVersion, cwdVersion, 'github.com', repo]))
     .digest('hex');
   return { key, repo };
 }

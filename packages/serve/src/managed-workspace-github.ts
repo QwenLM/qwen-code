@@ -28,12 +28,17 @@ import {
   readGitHubRepoIdentity,
   resolveVerifiedWorkspaceRepo,
   stripTrailingDotHost,
-  urlEndpointHost,
+  parseEndpointHost,
+  endpointMatchesBoundHost,
+  type EndpointHost,
 } from './managed-workspace-github-repo.js';
 import { fetchManagedGitHubPreview } from './managed-workspace-github-preview.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import {
   isValidSessionPrUrl,
+  SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+  SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
+  SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT,
   SESSION_PR_LIST_LIMIT,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
@@ -104,9 +109,9 @@ function parseConfiguredHost(raw: string): string {
       refuse('invalid_auth');
     }
   }
-  const canonical = canonicalGhRepoHost(trimmed);
+  const canonical = canonicalGhRepoHost(stripTrailingDotHost(trimmed));
   if (!canonical) refuse('invalid_auth');
-  return stripTrailingDotHost(canonical);
+  return canonical;
 }
 
 function parseAuth(raw: unknown): ManagedGitHubAuth {
@@ -206,19 +211,23 @@ export function buildManagedGitHubEnv(
   return env;
 }
 
-async function isAllowedTargetHost(
-  endpointHost: string | undefined,
+async function allowedTargetHost(
+  endpoint: EndpointHost | undefined,
   auth: ManagedGitHubAuth,
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
   options: { allowWorkspaceRemote: boolean },
-): Promise<boolean> {
-  if (!endpointHost) return false;
+): Promise<string | undefined> {
+  if (!endpoint) return undefined;
   if (auth.mode === 'token') {
-    const boundHost = auth.host ? canonicalGhRepoHost(auth.host) : 'github.com';
-    return endpointHost === boundHost;
+    const boundHost = auth.host ?? 'github.com';
+    return endpointMatchesBoundHost(endpoint, boundHost)
+      ? boundHost
+      : undefined;
   }
-  return isAllowedPrSelectorHost(endpointHost, cwd, env, options);
+  return (await isAllowedPrSelectorHost(endpoint.host, cwd, env, options))
+    ? endpoint.host
+    : undefined;
 }
 
 function scrubError(
@@ -319,12 +328,27 @@ export async function runManagedWorkspaceGitHub(
   const gitRoot = gitRootCheck.gitRoot;
   const env = buildManagedGitHubEnv(auth, undefined, root);
   const resolveRepo = () =>
-    resolveVerifiedWorkspaceRepo(gitRootCheck, env, (host) =>
-      isAllowedTargetHost(host, auth, cwd, env, {
+    resolveVerifiedWorkspaceRepo(gitRootCheck, env, (endpoint) =>
+      allowedTargetHost(endpoint, auth, cwd, env, {
         allowWorkspaceRemote: false,
       }),
     );
   const operation = request['operation'];
+
+  async function verifiedPrUrl(url: string, allowWorkspaceRemote: boolean) {
+    const host = await allowedTargetHost(
+      parseEndpointHost(url),
+      auth,
+      cwd,
+      env,
+      {
+        allowWorkspaceRemote,
+      },
+    );
+    // gh uses HTTPS for its API even when the input is an HTTP remote.
+    // Keep an explicitly bound :80, but never infer API port 80 from HTTP.
+    return host ? `https://${host}${new URL(url).pathname}` : undefined;
+  }
 
   if (operation === 'list') {
     let state: GitHubPullRequestListState = 'open';
@@ -420,15 +444,11 @@ export async function runManagedWorkspaceGitHub(
   }
 
   if (operation === 'resolve') {
-    const reference = parseReference(request['ref']);
+    let reference = parseReference(request['ref']);
     let resolvedRepo: string | undefined;
     if (/^https?:\/\//i.test(reference)) {
-      const targetHost = urlEndpointHost(reference);
-      if (
-        !(await isAllowedTargetHost(targetHost, auth, cwd, env, {
-          allowWorkspaceRemote: !gitRootCheck.escaped,
-        }))
-      ) {
+      const target = await verifiedPrUrl(reference, !gitRootCheck.escaped);
+      if (!target) {
         await directories.verify();
         return {
           protocolVersion: 1,
@@ -436,6 +456,7 @@ export async function runManagedWorkspaceGitHub(
           reason: 'failed',
         };
       }
+      reference = target;
     } else {
       const verifiedRepo = await resolveRepo();
       if (verifiedRepo.kind !== 'ok') {
@@ -549,19 +570,12 @@ export async function runManagedWorkspaceGitHub(
       }
       urls.push(canonical);
     }
-    const allowedUrls: string[] = [];
-    const disallowedUrls = new Set<string>();
+    const targets = new Map<string, string>();
     for (const url of urls) {
-      const targetHost = urlEndpointHost(url);
-      const allowed = await isAllowedTargetHost(targetHost, auth, cwd, env, {
-        allowWorkspaceRemote: false,
-      });
-      if (allowed) {
-        allowedUrls.push(url);
-      } else {
-        disallowedUrls.add(url);
-      }
+      const target = await verifiedPrUrl(url, false);
+      if (target) targets.set(url, target);
     }
+    const allowedUrls = [...new Set(targets.values())];
     const [viewsMap, activitiesMap] =
       allowedUrls.length > 0
         ? await Promise.all([
@@ -573,7 +587,8 @@ export async function runManagedWorkspaceGitHub(
     const observedAt = new Date().toISOString();
     const results: Array<Record<string, unknown>> = [];
     for (const url of urls) {
-      if (disallowedUrls.has(url)) {
+      const target = targets.get(url);
+      if (!target) {
         results.push({
           url,
           requestedUrl: url,
@@ -582,8 +597,8 @@ export async function runManagedWorkspaceGitHub(
         });
         continue;
       }
-      const viewResult = viewsMap.get(url);
-      const activityResult = activitiesMap.get(url);
+      const viewResult = viewsMap.get(target);
+      const activityResult = activitiesMap.get(target);
       if (viewResult?.kind === 'ok') {
         const view = viewResult.view;
         const activity: Record<string, unknown> = {
@@ -622,9 +637,29 @@ export async function runManagedWorkspaceGitHub(
           if (activityResult.verification) {
             activity['verification'] = activityResult.verification;
           }
-          if (activityResult.unresolvedReviewThreads !== undefined) {
+          if (
+            typeof activityResult.unresolvedReviewThreads === 'number' &&
+            activityResult.unresolvedReviewThreads > 0
+          ) {
             activity['unresolvedReviewThreads'] =
               activityResult.unresolvedReviewThreads;
+            if (
+              activityResult.unresolvedReviewThreadAuthors &&
+              activityResult.unresolvedReviewThreadAuthors.length > 0
+            ) {
+              activity['unresolvedReviewThreadAuthors'] =
+                activityResult.unresolvedReviewThreadAuthors.slice(
+                  0,
+                  SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT,
+                );
+              if (
+                activityResult.unresolvedReviewThreadAuthors.length >
+                SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT
+              ) {
+                activity['unresolvedReviewThreadAuthorsTotal'] =
+                  activityResult.unresolvedReviewThreadAuthors.length;
+              }
+            }
           }
           if (activityResult.unresolvedReviewThreadsTruncated) {
             activity['unresolvedReviewThreadsTruncated'] = true;
@@ -633,8 +668,30 @@ export async function runManagedWorkspaceGitHub(
             activityResult.approvedBy &&
             activityResult.approvedBy.length > 0
           ) {
-            activity['approvedBy'] = activityResult.approvedBy;
-            activity['approvedByTotal'] = activityResult.approvedBy.length;
+            activity['approvedBy'] = activityResult.approvedBy.slice(
+              0,
+              SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+            );
+            if (
+              activityResult.approvedBy.length >
+              SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT
+            ) {
+              activity['approvedByTotal'] = activityResult.approvedBy.length;
+            }
+          }
+          if (activityResult.changesRequestedBy !== undefined) {
+            activity['changesRequestedBy'] =
+              activityResult.changesRequestedBy.slice(
+                0,
+                SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
+              );
+            if (
+              activityResult.changesRequestedBy.length >
+              SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT
+            ) {
+              activity['changesRequestedByTotal'] =
+                activityResult.changesRequestedBy.length;
+            }
           }
         }
         results.push({

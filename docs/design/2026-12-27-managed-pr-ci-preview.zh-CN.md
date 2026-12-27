@@ -2,7 +2,7 @@
 
 [English](2026-12-27-managed-pr-ci-preview.md) | [简体中文](2026-12-27-managed-pr-ci-preview.zh-CN.md)
 
-**2026-12-27 · 实验性实现，默认关闭。** 启动本地 Managed 时设置 `QWEN_MANAGED_GITHUB_PR_CI_PREVIEW=true` 并使用匹配的打包 Worker。在已配置工作区 GitHub 令牌的工作区中，选择完整列表旁的 PR 快速预览。两种私有接口请求除认证身份外均需 `clientId`。只有 `reason: incomplete` 允许显式逐行重试，容量错误清空视图。 基线 `cd4df6d56d`。这是[PR 2 缓存设计](2026-12-26-managed-pr-list-cache.zh-CN.md)冷读实验后的替代展示路径，不放宽缓存准入条件。评审时 [#22516](https://github.com/QwenLM/qwen-code/pull/22516) 仍开放，提交为 `d5f30d281a`。实施前复核实际合入的凭据、远端、错误和契约行为。不依赖未合入代码。
+**2026-12-27 · 实验性实现，默认关闭。** 启动本地 Managed 时设置 `QWEN_MANAGED_GITHUB_PR_CI_PREVIEW=true` 并使用匹配的打包 Worker。在已配置工作区 GitHub 令牌的工作区中，选择完整列表旁的 PR 快速预览。两种私有接口请求除认证身份外均需 `clientId`。只有 `reason: incomplete` 允许显式逐行重试，容量错误清空视图。 基线 `cd4df6d56d`。这是[PR 2 缓存设计](2026-12-26-managed-pr-list-cache.zh-CN.md)冷读实验后的替代展示路径，不放宽缓存准入条件。实现与 [#22516](https://github.com/QwenLM/qwen-code/pull/22516) 合入后的主分支 `66ad678c74` 共用仓库选择和主机端口校验逻辑，预览仅支持 `github.com`。
 
 ## 1. 实验确认了什么
 

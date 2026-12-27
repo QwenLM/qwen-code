@@ -3669,16 +3669,21 @@ export interface components {
         };
         WebShellSessionPrBindRequest: {
             sessionId: string;
-            ref?: string | null;
-            number?: number | null;
-            url?: string | null;
+            ref?: string;
+            number?: number;
+            url?: string;
             state?: string | null;
             headRefName?: string | null;
             baseRefName?: string | null;
             isDraft?: boolean | null;
             /** @enum {string|null} */
             role?: "author" | "review" | "watch" | null;
-        } | unknown | unknown;
+        } & ({
+            ref: string;
+        } | {
+            url: string;
+            number: number;
+        });
         WebShellSessionPrUnbindRequest: {
             sessionId: string;
             number: number;
@@ -6602,6 +6607,15 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            /** @description The updated Session PR bindings exceed the 64 KiB inline resource limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             503: components["responses"]["Unavailable"];
         };
     };
@@ -6662,6 +6676,15 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            /** @description The refreshed Session PR bindings exceed the 64 KiB inline resource limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             503: components["responses"]["Unavailable"];
         };
     };
