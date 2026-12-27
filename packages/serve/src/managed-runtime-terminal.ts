@@ -572,6 +572,7 @@ export class ManagedRuntimeTerminals {
     this.registry.dispose();
     this.owners.clear();
     this.commands.clear();
+    for (const client of this.wss.clients) client.terminate();
     this.wss.close();
   }
 }

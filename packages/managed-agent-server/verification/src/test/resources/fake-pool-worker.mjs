@@ -1,13 +1,29 @@
 import { createServer } from 'node:http';
-import { existsSync, unlinkSync } from 'node:fs';
+import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
 
 const MAX_SLOTS = 16;
 let forceFullOnce = false;
 let alwaysFull = false;
+let dropReplyMarker;
+let dropAllReplies = false;
+let dropReplays = false;
+let failUnregisterOnce = false;
 let foreignReadyHost = false;
 let exitOnRegisterMarker = null;
 for (const arg of process.argv.slice(2)) {
+  if (arg === '--drop-replays') {
+    dropReplays = true;
+  }
+  if (arg === '--drop-all-replies') {
+    dropAllReplies = true;
+  }
+  if (arg.startsWith('--drop-reply-marker=')) {
+    dropReplyMarker = arg.slice('--drop-reply-marker='.length);
+  }
+  if (arg === '--fail-unregister-once') {
+    failUnregisterOnce = true;
+  }
   if (arg === '--always-full') {
     alwaysFull = true;
   }
@@ -133,6 +149,15 @@ const server = createServer(async (req, res) => {
       }
       slotsById.set(key, slot);
       slotsByToken.set(slot.token, slot);
+      if (dropReplays && isExisting) {
+        res.destroy();
+        return;
+      }
+      if (dropReplyMarker && (dropAllReplies || !existsSync(dropReplyMarker))) {
+        writeFileSync(dropReplyMarker, String(server.address().port));
+        res.destroy();
+        return;
+      }
       send(res, 200, {
         protocolVersion: 1,
         physicalWorkerId: boot.physicalWorkerId,
@@ -148,14 +173,22 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (url === '/internal/managed-runtime-pool/v1/contexts/unregister') {
+      if (failUnregisterOnce) {
+        failUnregisterOnce = false;
+        send(res, 503, { code: 'managed_runtime_pool_unregister_failed' });
+        return;
+      }
       const key = identityKey(body);
       const slot = slotsById.get(key);
       if (slot) {
         slotsByToken.delete(slot.token);
         slotsById.delete(key);
+        if (dropAllReplies && dropReplyMarker) {
+          writeFileSync(dropReplyMarker, 'unregistered');
+        }
       }
       send(res, 200, {
-        protocolVersion: 1,
+        ...body,
         stopped: true,
         remainingContexts: slotsById.size,
       });

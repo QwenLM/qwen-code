@@ -5,10 +5,15 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import { MANAGED_RUNTIME_TERMINAL_ROUTE } from './managed-runtime-terminal.js';
+import { MANAGED_SHELL_PUBLISHER_ROUTE } from './managed-shell-publisher.js';
+import { PUBLICATION_INSTALL_ROUTE } from './remote-shell-result-publication.js';
 import {
   MANAGED_RUNTIME_POOL_ATTEST_PATH,
   MANAGED_RUNTIME_POOL_REGISTER_PATH,
@@ -26,6 +31,7 @@ import {
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { computeManagedContextDigest } from './managed-workspace-binding.js';
 import {
+  MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
   WORKSPACE_ACTIVATION_ROUTE,
   WORKSPACE_CAPABILITY_DIGEST,
   WORKSPACE_CONTEXT_CONFIG_REF,
@@ -460,6 +466,60 @@ describe('managed-runtime-pool-worker', () => {
       'BETA_CONTENT',
     );
 
+    const fixtures = JSON.parse(
+      await readFile(
+        new URL(
+          '../../core/src/managed-runtime/contracts/managed-tool-publication-v1.fixtures.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as { cases: Array<{ id: string; value: Record<string, unknown> }> };
+    const grant = fixtures.cases.find(
+      (item) => item.id === 'distinct-model-runtime-ids',
+    )!.value;
+    for (const boot of [bootA, bootB]) {
+      const publisher = await postSlotJson(
+        url,
+        MANAGED_SHELL_PUBLISHER_ROUTE.path,
+        boot,
+        {
+          protocolVersion: 3,
+          toolResult: 'managed-tool-result/1',
+          sessionId: 'sess-shared-id',
+          publisher: {
+            url: 'http://127.0.0.1:43123/internal/hosted-shell-publisher/v1',
+            token: 'A'.repeat(43),
+          },
+        },
+      );
+      expect(publisher.status).toBe(200);
+      const publication = await postSlotJson(
+        url,
+        PUBLICATION_INSTALL_ROUTE.path,
+        boot,
+        {
+          protocolVersion: 3,
+          publication: 'managed-tool-publication/1',
+          publicationId: grant['publicationId'],
+          publicationToken: 'A'.repeat(43),
+          serviceBaseUrl: 'http://127.0.0.1:1/',
+          binding: {
+            ...grant,
+            sessionKey: {
+              tenantId: boot.tenantId,
+              workspaceId: boot.workspaceId,
+              sessionId: 'sess-shared-id',
+            },
+          },
+        },
+      );
+      expect(publication.status).toBe(200);
+      await expect(publication.json()).resolves.toMatchObject({
+        installed: true,
+      });
+    }
+
     // Pool rejects managedExtensions slots explicitly with profile_unsupported
     const extBoot = {
       ...makeSlotBoot('ext-unsupported', dirA),
@@ -546,6 +606,42 @@ describe('managed-runtime-pool-worker', () => {
     expect(JSON.stringify(bodyB2.result.responseParts)).toContain(
       'BETA_CONTENT',
     );
+  });
+
+  it('closes upgraded terminal sockets before waiting for the HTTP server', async () => {
+    const pool = await startManagedRuntimePoolWorker(POOL_BOOT);
+    openPools.add(pool);
+    const boot = {
+      ...makeSlotBoot('terminal', await makeWorkspaceDir('terminal', 'test')),
+      capabilityDigest: MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
+    };
+    const registration = await postJson(
+      pool.ready.url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot },
+    );
+    expect(registration.status).toBe(200);
+    const url = new URL(MANAGED_RUNTIME_TERMINAL_ROUTE.path, pool.ready.url);
+    url.protocol = 'ws:';
+    url.search = '?terminalId=terminal-a&cwd=session-a&replay=1';
+    const socket = new WebSocket(url, {
+      headers: {
+        Authorization: `Bearer ${boot.token}`,
+        'Cache-Control': 'no-store',
+        'X-Qwen-Managed-Lease-Id': boot.leaseId,
+        'X-Qwen-Managed-Lease-Epoch': String(boot.epoch),
+      },
+    });
+    try {
+      await once(socket, 'open');
+      const closed = once(socket, 'close', {
+        signal: AbortSignal.timeout(5000),
+      });
+      await Promise.all([pool.close(), closed]);
+    } finally {
+      socket.terminate();
+    }
   });
 
   it('enforces the per-worker slot cap, recycles capacity after unregister, and never replays a fenced identity', async () => {

@@ -14,7 +14,7 @@
 
 - 在 `LocalProcessRuntimeProvisioner` 下，让共享的物理 `managed-runtime-worker` Node.js 进程承载多个相互隔离的 Managed Context Workspace 绑定，并将每个物理池进程封顶在 `MAX_SLOTS_PER_WORKER = 16` 个槽位以限制共享故障半径。
 - 完整保留既有的按 Workspace 独立的 Runtime binding 身份、按绑定签发的租约 token、挂载根目录边界、`ManagedToolExecutor` 实例、`WorkspaceActivations` 以及 Session/执行归属。
-- 将池控制凭据（`poolToken`）严格保存在 Java Broker 内存中（绝不落盘到 `LocalRuntimeStore`，也绝不暴露给 Hosted Harness 或 HTTP 客户端）。
+- 池控制令牌仅保存在 Broker 和 worker 内存中，不写入 `LocalRuntimeStore`，也不向 Hosted Harness 或 Workspace 客户端返回。
 - 关闭或释放单个 Workspace 绑定时，立即隔离并清理该 Workspace 槽位，而不杀死同一物理 PID 上仍在运行的其他 Workspace。
 - 在装配期拒绝（`LocalProcessRuntimeProvisioner.withPhysicalWorkerPool` 抛出 `IllegalArgumentException`）与 `provider-options.cgroup-root`、`private-rootfs` confinement 或 managed-extension 执行的组合，并在每次请求分发时排除 confined capability digest。
 - 不修改数据库 schema baseline，并在 `physical-worker-pool-enabled=false` 时完全保持既有单进程行为。
@@ -57,13 +57,16 @@
 - `LocalRuntimeStore` 磁盘记录只保存 `(handle, state, pid, started, endpoint, pooled)`，绝不写入 `poolToken` 或槽位 token。非池记录保持原有 6 键 JSON 格式不变（省略 `pooled`）；池记录额外持久化 `"pooled": true`，确保即使在 Broker 重启后也能永久识别该绑定属于池槽位。
 - 池 worker 默认使用 `--max-old-space-size=2048`（尊重显式运维覆盖）替代单 Workspace worker 的 512 MiB 默认堆上限，避免最多 16 个并发槽位被人为限制在单 Workspace 的堆上限内。
 - **Drain（`stopDrained`）**：当绑定槽位托管于当前 `LocalPhysicalWorkerPool` 追踪的池 worker 上时，`stopDrained` 仅调用 `/contexts/unregister` 卸载该槽位、校验 `stopped: true`、从 `owned` 移除租约并仅将该绑定置为 `RETIRED`，不杀死共享物理进程。
-- **优雅停机与崩溃重启后的 Drain**：在优雅 durable `close()` 时，`LocalProcessRuntimeProvisioner` 调用 `closeSharedWorkersGracefully()` 让所有共享池 worker 收到 SIGTERM 干净退出（10 秒宽限后强杀兜底），正常重启绝不遗留孤儿池进程或无法释放的槽位。Broker 重启后，这些绑定的持久记录通过与非池 durable worker 停机期间死亡完全相同的 `processAbsent()` → `RETIRED` / `LOST` 标准对账路径恢复，`stopDrained` 在 `processAbsent()` 成立后干净完成。在 JVM 崩溃等非优雅退出（`close()` 未执行）场景下，存活的池 worker 继续通过各自绑定的槽位 token（`v3/attest`）被接管；`LocalRuntimeStore` 中的 `pooled` 标记保证 `stopDrained` 绝不落入单 worker 的 `worker.destroy()` 分支，对 `poolToken` 已不在内存的存活共享 worker 以可重试 `503 workspace_close_stop_unconfirmed` fail-closed 而不是误杀兄弟 Workspace。`attestOperatorStop` 对池记录支持凭 `processAbsent()` 或槽位 token 已被围栏的证明（`/v3/attest` 返回 HTTP 401 `managed_runtime_unauthorized`）完成运维恢复。
+- 正常停机时，持久化 Broker 停止空闲 worker，保留有预留槽位的 worker。重启后，Broker 使用已保存的租约和 `v3/attest` 接管各个存活槽位。新绑定使用新的进程池。
+- 关闭已接管的槽位时，Broker 使用当前或历史凭证密钥、池专用标签、主机启动和命名空间标识、PID 及进程启动时间，在内存中重新派生控制令牌。worker 只接收派生后的令牌。经过认证的注销请求携带 `closeIfEmpty: true`，最后一个槽位清理完毕后旧 worker 自行退出。没有匹配的密钥时，排空操作返回可重试的 `503 workspace_close_stop_unconfirmed`。槽位返回 HTTP 401 时仍可能有写操作正在退出。运维确认停止需要原进程已退出或已有退役记录。
+- 每个 Workspace 使用独立的 Tool v3 发布器注册表和 publication 安装路由。停机时先关闭已升级的 Web Terminal 连接，再等待 HTTP 监听器停止。
 - **非持久释放（`stop`）**：仅在 `/contexts/unregister` 成功（或确认 worker 进程已死亡）后才从 `owned` 移除租约；若卸载遇到瞬时失败则以失败的 `CompletionStage`（可重试错误）向上返回并保留 `owned` 归属，使后续重试能够继续完成槽位清理。同 `seed` 的 `startPooled` 重试收敛到已拥有的在线 lease，不会冲突报错或在 `finally` 中误注销已发放槽位。
 - **崩溃恢复**：若共享物理进程异常退出，既有绑定在 reconcile 时按 `NOT_FOUND`（`JOURNAL_LOST`）安全收敛，后续新的 provision 会自动拉起替代物理 Worker。
 
 ### 槽位上限与多池扩容
 
-- Java `LocalPhysicalWorkerPool` 根据注册/卸载回执（`contextCount` / `remainingContexts`）记录每个在线池 worker 的权威 `activeSlots` 计数，并将新绑定分配给槽位数小于 `MAX_SLOTS_PER_WORKER = 16` 的池 worker。当已有池 worker 达到 16 槽时，Java 会拉起新的物理池 worker，并在既有池 worker 释放容量后优先复用空闲容量。
+- Java 按 seed 预留槽位，注册中的请求也计入 16 个槽位的上限。池满时，同一 seed 的重试仍复用原槽位。worker 明确返回容量已满后才可重新选址。容量重试耗尽时返回可重试的 `503 runtime_pool_capacity`，并恢复持久化的 INTENT，使 Broker 可以重试原绑定。
+- 发送持久化注册请求前，Java 先记录选中的进程和端点。若响应丢失，Java 在原 worker 上重试。即使 Broker 重启，也能通过对账确认已注册的槽位。注册结果未知时禁止另建第二个槽位。
 - Node 侧独立强制 `MAX_MANAGED_RUNTIME_POOL_SLOTS = 16` 硬上限作为纵深防御，超出上限时返回 `503 managed_runtime_pool_full`。
 - 在 `provider-options.cgroup-root` 或 `private-rootfs` 配置下绝不创建池槽位（`withPhysicalWorkerPool(true)` 在装配期抛出 `IllegalArgumentException`），在开启 Managed Extension 执行（设置了 `managedExtensionCacheDirectory`）时也绝不创建池槽位，同样排除 Linux cgroup 受限持久 unit 及 confined capability digest。
 
@@ -86,10 +89,14 @@
 
 ## 风险与权衡
 
-- **故障半径**：共享物理池进程若发生未捕获崩溃或 OOM，最多影响该进程上的 `MAX_SLOTS_PER_WORKER`（16）个 Workspace（各自通过标准 Broker reconcile 路径独立恢复）。
-- **持久模式 Broker 重启**：因 `poolToken` 仅驻留内存，重启前物理 Worker 上存活的槽位仍可通过数据库加密保存的槽位 token 经 `v3/attest` 接管，而重启后新创建的 Workspace 会启动新的池 Worker 进程。
+- 单个进程崩溃最多影响 16 个 Workspace。若 worker 日志丢失，受影响的绑定可能需要运维恢复后才能替换。
+- 在使用旧凭证密钥启动的 worker 全部排空前，需要保留相应的历史密钥。关闭池化配置后，新绑定不再进入进程池，既有槽位仍可排空。
 
 ## 验证结果
+
+回归测试覆盖 Broker 重启后重新获取绑定、密钥轮换后独立排空多个槽位、注册响应丢失、容量恢复后重试原绑定、各槽位的 Tool v3 发布，以及终端保持连接时停机。
+
+以下是初始版本的验证记录。
 
 - **Node 单测与隔离测试**（`packages/serve/src/managed-runtime-pool-worker.test.ts` 及 `managed-context-worker.test.ts`、`managed-runtime-worker-routes.test.ts`、`managed-runtime-attestation-worker.test.ts`、`process-env-guard.test.ts`）：全部通过，覆盖严格 boot 校验、双 Workspace 同 `sessionId`/`callId` 并发 `read_file` 与 `run_shell_command`、跨 Workspace 路径逃逸拦截、跨 Workspace attest 409、pool/slot token 隔离以及单槽卸载不影响兄弟槽位。
 - **Java 单测与真实 Worker 互通测试**（`LocalPhysicalWorkerPoolTest`、`ManagedLocalConfigurationTest`、`LocalProcessRuntimeProvisionerTest`、`DurableLocalProcessRuntimeProvisionerTest`、`LocalRuntimeProviderFactoryTest`、`RuntimeBrokerServiceTest`）：307 个用例通过（macOS 下 1 个 Linux 专属用例跳过），Checkstyle 与 SpotBugs 均 0 违规，包含真实 `node packages/cli/dist/index.js managed-runtime-worker` 多 Workspace 共享单进程、隔离、释放、持久 `stopDrained` 与崩溃替换验证。

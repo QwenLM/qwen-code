@@ -13,6 +13,8 @@ import com.alibaba.qwen.code.runtimebroker.host.MacOsHostIdentity;
 import com.alibaba.qwen.code.runtimebroker.host.RuntimeStateFiles;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.codec.digest.HmacAlgorithms;
+import org.apache.commons.codec.digest.HmacUtils;
 
 import java.io.IOException;
 import java.net.URI;
@@ -256,6 +258,12 @@ final class LocalRuntimeStore {
     static boolean supported(RuntimeResourceHandle handle) {
         return handle != null && RuntimeProviderKinds.LOCAL_PROCESS.equals(handle.getKind())
                 && (handle.getVersion() == 2 || RuntimeProviderKinds.isLocalProcessCgroup(handle));
+    }
+
+    byte[] poolKey(byte[] credentialKey) {
+        return new HmacUtils(HmacAlgorithms.HMAC_SHA_256, credentialKey)
+                .hmac("managed-runtime-pool/1:" + identity.hostId() + ":" + identity.bootId()
+                        + ":" + identity.pidNamespace() + ":" + identity.timeNamespace());
     }
 
     boolean hasConfinement() {

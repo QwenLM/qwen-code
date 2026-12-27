@@ -68,6 +68,7 @@ const UNREGISTER_REQUEST_KEYS = Object.freeze([
   'runtimeIncarnation',
   'runtimeInstanceId',
 ]);
+const RETIRE_REQUEST_KEYS = ['closeIfEmpty', ...UNREGISTER_REQUEST_KEYS];
 const POOL_CONTROL_PATHS = new Set<string>([
   MANAGED_RUNTIME_POOL_ATTEST_PATH,
   MANAGED_RUNTIME_POOL_REGISTER_PATH,
@@ -479,7 +480,7 @@ export async function startManagedRuntimePoolWorker(
         try {
           const subApp = createManagedRuntimeHttpApp();
           subApp.disable('x-powered-by');
-          const capturePublisher = isWorkspaceToolCapability(
+          const remotePublishers = isWorkspaceToolCapability(
             slotBoot.capabilityDigest,
           )
             ? new ManagedShellPublisherRegistry({
@@ -490,15 +491,16 @@ export async function startManagedRuntimePoolWorker(
           executor = registerManagedContextRoutes(
             subApp,
             slotBoot,
-            capturePublisher,
+            undefined,
+            remotePublishers,
           );
           const routePlan = resolveManagedRuntimeWorkerRoutePlan({
             bootVersion: 2,
             capabilityDigest: slotBoot.capabilityDigest,
             managedExtensions: false,
             csi: false,
-            capturePublisher: capturePublisher !== undefined,
-            remotePublishers: false,
+            capturePublisher: false,
+            remotePublishers: remotePublishers !== undefined,
             publication: false,
           });
           const interactiveTerminal =
@@ -618,7 +620,12 @@ export async function startManagedRuntimePoolWorker(
     async (req: Request, res: Response) => {
       if (
         !isPlainObject(req.body) ||
-        !hasExactKeys(req.body, UNREGISTER_REQUEST_KEYS) ||
+        !hasExactKeys(
+          req.body,
+          req.body['closeIfEmpty'] === true
+            ? RETIRE_REQUEST_KEYS
+            : UNREGISTER_REQUEST_KEYS,
+        ) ||
         req.body['protocolVersion'] !== 1 ||
         !isNonEmptyString(req.body['runtimeInstanceId']) ||
         !isNonEmptyString(req.body['runtimeIncarnation']) ||
@@ -679,6 +686,15 @@ export async function startManagedRuntimePoolWorker(
         if (closingSlots.get(identityKey) === slot) {
           closingSlots.delete(identityKey);
         }
+      }
+      if (
+        req.body['closeIfEmpty'] === true &&
+        !slotsByIdentity.size &&
+        !closingSlots.size &&
+        !registering.size
+      ) {
+        isClosing = true;
+        res.once('finish', () => void handle.close());
       }
       res.status(200).json({
         protocolVersion: 1,
@@ -785,7 +801,7 @@ export async function startManagedRuntimePoolWorker(
   });
 
   let closing: Promise<void> | undefined;
-  return {
+  const handle: ManagedRuntimePoolWorkerHandle = {
     ready,
     close: () => {
       closing ??= (async () => {
@@ -796,29 +812,23 @@ export async function startManagedRuntimePoolWorker(
         slotsByTokenHash.clear();
         slotsByIdentity.clear();
         closingSlots.clear();
-        server.closeAllConnections();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-        await Promise.allSettled([
-          ...closingPromises.values(),
-          releaseScannerWorkerMode(),
-        ]);
-        const errors: unknown[] = [];
-        await Promise.all(
-          slots.map(async (slot) => {
-            if (!slot.closed) {
-              slot.terminals?.dispose();
-              try {
-                await slot.executor.close();
-                slot.closed = true;
-              } catch (error) {
-                errors.push(error);
-              }
-            }
-          }),
+        const stopped = new Promise<void>((resolve) =>
+          server.close(() => resolve()),
         );
-        if (errors.length > 0) throw errors[0];
+        server.closeAllConnections();
+        const results = await Promise.allSettled([
+          stopped,
+          ...slots.map(
+            (slot) => closingPromises.get(slot.identityKey) ?? closeSlot(slot),
+          ),
+        ]);
+        await releaseScannerWorkerMode();
+        for (const result of results) {
+          if (result.status === 'rejected') throw result.reason;
+        }
       })();
       return closing;
     },
   };
+  return handle;
 }

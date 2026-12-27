@@ -258,9 +258,14 @@ class LocalPhysicalWorkerPoolTest {
         try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
                 List.of("node", script.toString()), stateDir, TRANSPORT)
                 .withPhysicalWorkerPool(true)) {
-            for (int index = 0; index < total; index++) {
-                leases.add(join(provisioner.provision(requests.get(index), seeds.get(index))));
+            List<CompletionStage<RuntimeLease>> pending = new ArrayList<>();
+            for (int index = 0; index < total - 1; index++) {
+                pending.add(provisioner.provision(requests.get(index), seeds.get(index)));
             }
+            for (var lease : pending) {
+                leases.add(join(lease));
+            }
+            leases.add(join(provisioner.provision(requests.getLast(), seeds.getLast())));
             Map<java.net.URI, Long> byEndpoint = leases.stream()
                     .collect(Collectors.groupingBy(RuntimeLease::getEndpoint, Collectors.counting()));
             assertEquals(2, byEndpoint.size(), "17 Workspaces must scale across two physical pool workers");
@@ -271,6 +276,8 @@ class LocalPhysicalWorkerPoolTest {
 
             // Release the lone binding on the second physical worker; that physical worker stays alive with 0 slots.
             java.net.URI firstEndpoint = leases.get(0).getEndpoint();
+            RuntimeLease retry = join(provisioner.provision(requests.getFirst(), seeds.getFirst()));
+            assertEquals(firstEndpoint, retry.getEndpoint(), "Full workers must retain their existing leases");
             RuntimeLease loneOnSecond = leases.stream()
                     .filter(lease -> !lease.getEndpoint().equals(firstEndpoint))
                     .findFirst()
@@ -360,14 +367,14 @@ class LocalPhysicalWorkerPoolTest {
     }
 
     @Test
-    void durablePoolGracefulCloseStopsPoolWorkersAndAllowsCleanDrainAfterRestart() throws Exception {
+    void durablePoolRestartReadoptsBothSlotsAndDrainsIndependentlyAfterKeyRotation() throws Exception {
         Path root = temporary.toRealPath();
         Path stateDir = root.resolve("state-graceful-restart");
         Path wsA = Files.createDirectories(root.resolve("ws-ga"));
         Path wsB = Files.createDirectories(root.resolve("ws-gb"));
-        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        Path script = Path.of("../../cli/dist/index.js").toAbsolutePath().normalize();
         assumeTrue(Files.isRegularFile(script));
-        List<String> command = List.of("node", script.toString());
+        List<String> command = List.of("node", script.toString(), "managed-runtime-worker");
 
         RuntimeProvisionRequest reqA = managedRequest("ws-ga", wsA, "storage:ga");
         RuntimeProvisionRequest reqB = managedRequest("ws-gb", wsB, "storage:gb");
@@ -375,23 +382,32 @@ class LocalPhysicalWorkerPoolTest {
         RuntimeProvisionSeed seedB = RuntimeProvisionSeed.create("binding-gb", 1);
         LocalRuntimeStore store = new LocalRuntimeStore(stateDir, DurableLocalProcessRuntimeProvisionerTest.HOST);
 
-        long sharedPid;
+        byte[] originalKey = new byte[32];
+        byte[] rotatedKey = new byte[32];
+        rotatedKey[0] = 1;
+        ProcessHandle shared;
+        RuntimeLease leaseB;
+        RuntimeResourceHandle handleB;
         RuntimeLease leaseA;
         RuntimeResourceHandle handleA;
         try (LocalProcessRuntimeProvisioner first = new LocalProcessRuntimeProvisioner(
-                command, stateDir, TRANSPORT, null, store).withPhysicalWorkerPool(true)) {
+                command, stateDir, TRANSPORT, null, store)
+                .withPoolRecoveryKeys(List.of(originalKey)).withPhysicalWorkerPool(true)) {
             handleA = join(first.ensureResource(reqA, seedA, null));
-            RuntimeResourceHandle handleB = join(first.ensureResource(reqB, seedB, null));
+            handleB = join(first.ensureResource(reqB, seedB, null));
             leaseA = join(first.provision(reqA, seedA));
-            join(first.provision(reqB, seedB));
-            sharedPid = store.locked(reqA, seedA, handleA, false, (r, reg) -> reg).pid();
+            leaseB = join(first.provision(reqB, seedB));
+            shared = store.locked(reqA, seedA, handleA, false, (r, reg) -> reg.process());
+            spawnedWorkers.add(shared);
         }
 
-        assertTrue(!ProcessHandle.of(sharedPid).map(ProcessHandle::isAlive).orElse(false),
-                "Graceful durable close() must cleanly stop shared pool workers so none are orphaned");
+        assertTrue(shared.isAlive());
 
         try (LocalProcessRuntimeProvisioner second = new LocalProcessRuntimeProvisioner(
-                command, stateDir, TRANSPORT, null, store).withPhysicalWorkerPool(true)) {
+                command, stateDir, TRANSPORT, null, store)
+                .withPoolRecoveryKeys(List.of(rotatedKey, originalKey))) {
+            assertEquals(RuntimeObservation.Outcome.READY, join(second.reconcile(reqA, seedA, handleA, leaseA)).getOutcome());
+            assertEquals(RuntimeObservation.Outcome.READY, join(second.reconcile(reqB, seedB, handleB, leaseB)).getOutcome());
             RuntimeBindingRecord drainingA = new RuntimeBindingRecord("binding-ga", reqA, seedA, 1,
                     RuntimeBindingRecord.State.DRAINING, leaseA, handleA, 1, true, null, null, 0, 0, null,
                     Instant.now(), Instant.now());
@@ -399,6 +415,12 @@ class LocalPhysicalWorkerPoolTest {
             assertTrue(receipt.matches(drainingA));
             assertEquals(LocalRuntimeStore.State.RETIRED,
                     store.locked(reqA, seedA, handleA, false, (r, reg) -> reg).state());
+            join(second.confirm(reqB, leaseB));
+            RuntimeBindingRecord drainingB = new RuntimeBindingRecord("binding-gb", reqB, seedB, 1,
+                    RuntimeBindingRecord.State.DRAINING, leaseB, handleB, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            assertTrue(join(second.stopDrained(drainingB)).matches(drainingB));
+            shared.onExit().get(10, TimeUnit.SECONDS);
         }
     }
 
@@ -470,9 +492,10 @@ class LocalPhysicalWorkerPoolTest {
         try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
                 List.of("node", script.toString()), root.resolve("state-ns"), TRANSPORT)
                 .withPhysicalWorkerPool(true)) {
-            RuntimeLease first = join(provisioner.provision(reqA, seedA));
-            // Idempotent retry with the SAME seed must return the live lease, never unregister it.
-            RuntimeLease second = join(provisioner.provision(reqA, seedA));
+            var pending = provisioner.provision(reqA, seedA);
+            var retry = provisioner.provision(reqA, seedA);
+            RuntimeLease first = join(pending);
+            RuntimeLease second = join(retry);
             assertEquals(first.getLeaseId(), second.getLeaseId());
             assertEquals(first.getEndpoint(), second.getEndpoint());
             assertEquals(first.getToken(), second.getToken());
@@ -502,12 +525,12 @@ class LocalPhysicalWorkerPoolTest {
                     () -> provisioner.provision(reqA, seedA).toCompletableFuture().get(60, TimeUnit.SECONDS));
             assertTrue(failure.getCause() instanceof RuntimeBrokerException);
             RuntimeBrokerException brokerError = (RuntimeBrokerException) failure.getCause();
-            assertEquals("runtime_pool_slot_refused", brokerError.getCode());
+            assertEquals("runtime_pool_capacity", brokerError.getCode());
             assertTrue(brokerError.isRetryable());
 
             LocalRuntimeStore.Registration reg = store.locked(reqA, seedA, handleA, false, (r, rec) -> rec);
             assertEquals(LocalRuntimeStore.State.INTENT, reg.state(),
-                    "Unconfirmed pooled launch must remain INTENT, never stranded in LAUNCHING");
+                    "Explicit capacity refusal must restore INTENT, never stranded in LAUNCHING");
             assertEquals(0, reg.pid());
 
             RuntimeBindingRecord draining = new RuntimeBindingRecord("binding-rf", reqA, seedA, 1,
@@ -527,11 +550,14 @@ class LocalPhysicalWorkerPoolTest {
         RuntimeProvisionRequest reqA = managedRequest("ws-rel", wsA, "storage:rel");
         RuntimeProvisionSeed seedA = RuntimeProvisionSeed.create("binding-rel", 1);
 
-        // Fake worker with no --always-full succeeds initially; then close pool lease via bad route? Instead verify normal release completes cleanly and lease becomes unusable while sibling stays live.
         try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
-                List.of("node", script.toString()), root.resolve("state-rel"), TRANSPORT)
+                List.of("node", script.toString(), "--fail-unregister-once"), root.resolve("state-rel"), TRANSPORT)
                 .withPhysicalWorkerPool(true)) {
             RuntimeLease leaseA = join(provisioner.provision(reqA, seedA));
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> join(provisioner.release(reqA, leaseA)));
+            assertEquals("workspace_close_stop_unconfirmed", ((RuntimeBrokerException) failure.getCause()).getCode());
+            join(provisioner.confirm(reqA, leaseA));
             join(provisioner.release(reqA, leaseA));
             assertFalse(provisioner.isUsable(leaseA));
         }
@@ -586,6 +612,58 @@ class LocalPhysicalWorkerPoolTest {
 
             RuntimeProvisionRequest normalReq = managedRequest("ws-conf", ws, "storage:conf");
             assertTrue((boolean) method.invoke(provisioner, normalReq));
+        }
+    }
+
+    @Test
+    void lostRegistrationReplyReplaysOnTheOriginalWorker() throws Exception {
+        Path root = temporary.toRealPath();
+        Path marker = root.resolve("committed-port");
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        RuntimeProvisionRequest request = managedRequest("ws-retry",
+                Files.createDirectories(root.resolve("ws-retry")), "storage:retry");
+        RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("binding-retry", 1);
+        List<String> command = List.of("node", script.toString(), "--drop-reply-marker=" + marker);
+        try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
+                command, root.resolve("state"), TRANSPORT).withPhysicalWorkerPool(true)) {
+            RuntimeLease lease = join(provisioner.provision(request, seed));
+            assertEquals(Integer.parseInt(Files.readString(marker)), lease.getEndpoint().getPort());
+            join(provisioner.confirm(request, lease));
+            join(provisioner.release(request, lease));
+        }
+    }
+
+    @Test
+    void lostReplayRepliesKeepAnIssuedSlotUsable() throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        RuntimeProvisionRequest request = managedRequest("ws-live",
+                Files.createDirectories(root.resolve("ws-live")), "storage:live");
+        RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("binding-live", 1);
+        List<String> command = List.of("node", script.toString(), "--drop-replays");
+        try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
+                command, root.resolve("state"), TRANSPORT).withPhysicalWorkerPool(true)) {
+            RuntimeLease lease = join(provisioner.provision(request, seed));
+            assertThrows(ExecutionException.class, () -> join(provisioner.provision(request, seed)));
+            join(provisioner.confirm(request, lease));
+            join(provisioner.release(request, lease));
+        }
+    }
+
+    @Test
+    void persistentReplyLossRollsBackAnUnissuedSlot() throws Exception {
+        Path root = temporary.toRealPath();
+        Path marker = root.resolve("slot-state");
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        RuntimeProvisionRequest request = managedRequest("ws-lost",
+                Files.createDirectories(root.resolve("ws-lost")), "storage:lost");
+        RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("binding-lost", 1);
+        List<String> command = List.of("node", script.toString(),
+                "--drop-reply-marker=" + marker, "--drop-all-replies");
+        try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
+                command, root.resolve("state"), TRANSPORT).withPhysicalWorkerPool(true)) {
+            assertThrows(ExecutionException.class, () -> join(provisioner.provision(request, seed)));
+            assertEquals("unregistered", Files.readString(marker));
         }
     }
 

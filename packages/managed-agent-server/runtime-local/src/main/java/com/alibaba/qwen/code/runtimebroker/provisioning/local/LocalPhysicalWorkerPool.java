@@ -5,6 +5,8 @@ import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import org.apache.commons.codec.digest.HmacAlgorithms;
+import org.apache.commons.codec.digest.HmacUtils;
 
 import java.io.IOException;
 import java.net.URI;
@@ -17,9 +19,8 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,10 +29,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * Manages shared local physical {@code managed-runtime-worker} processes that
@@ -47,7 +47,6 @@ final class LocalPhysicalWorkerPool {
     static final String UNREGISTER_PATH = "/internal/managed-runtime-pool/v1/contexts/unregister";
     static final int MAX_SLOTS_PER_WORKER = 16;
     private static final int MAX_REGISTER_ROUNDS = 6;
-    private static final int IDENTITY_CLOSING_RETRIES = 10;
     private static final int CONTROL_BODY_LIMIT = 32 * 1024;
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(15);
@@ -60,73 +59,130 @@ final class LocalPhysicalWorkerPool {
     private final HttpClient client;
     private final ReentrantLock lock = new ReentrantLock();
     private final ConcurrentLinkedQueue<ActiveWorker> workers = new ConcurrentLinkedQueue<>();
+    private final Map<RuntimeProvisionSeed, ActiveWorker> placements = new HashMap<>();
+    private final List<ReentrantLock> seedLocks = Stream.generate(ReentrantLock::new).limit(64).toList();
+    private final List<byte[]> recoveryKeys;
     private volatile boolean closed;
 
     LocalPhysicalWorkerPool(Supplier<ProcessBuilder> processFactory,
-            Path workingDirectory, boolean durable, ExecutorService readers) {
+            Path workingDirectory, boolean durable, ExecutorService readers, List<byte[]> recoveryKeys) {
+        this.recoveryKeys = recoveryKeys;
         this.processFactory = processFactory;
         this.workingDirectory = workingDirectory;
         this.durable = durable;
         this.readers = readers;
-        this.client = HttpClient.newBuilder()
+        this.client = newClient();
+    }
+
+    private static HttpClient newClient() {
+        return HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(CONNECT_TIMEOUT)
                 .build();
     }
 
+    @FunctionalInterface
+    interface PlacementRecorder {
+        void save(ActiveWorker worker) throws IOException;
+    }
+
     ActiveWorker registerContext(Map<String, Object> bootDocument, RuntimeProvisionSeed seed) {
-        List<ActiveWorker> excludedWorkers = new ArrayList<>();
-        List<ActiveWorker> attemptedWorkers = new ArrayList<>();
+        return registerContext(bootDocument, seed, worker -> {});
+    }
+
+    // Durable requests are already serialized by LocalRuntimeStore. For ephemeral
+    // leases serialize adoption, rollback and release without blocking the whole pool.
+    <T> T withSeed(RuntimeProvisionSeed seed, Supplier<T> operation) {
+        ReentrantLock guard = seedLocks.get(Math.floorMod(seed.hashCode(), seedLocks.size()));
+        guard.lock();
         try {
-            int identityClosingAttempts = 0;
-            for (int round = 0; round < MAX_REGISTER_ROUNDS; round++) {
-                ActiveWorker worker = selectWorker(excludedWorkers);
-                attemptedWorkers.add(worker);
-                try {
-                    postRegister(worker, bootDocument, seed);
-                    return worker;
-                } catch (PoolSlotFullException full) {
-                    worker.activeSlots.set(MAX_SLOTS_PER_WORKER);
-                    excludedWorkers.add(worker);
-                } catch (PoolWorkerClosingException closing) {
-                    workers.remove(worker);
-                    excludedWorkers.add(worker);
-                } catch (PoolIdentityClosingException identityClosing) {
-                    identityClosingAttempts++;
-                    if (identityClosingAttempts >= IDENTITY_CLOSING_RETRIES) {
-                        break;
-                    }
-                    if (!sleepQuietly(100)) {
-                        break;
-                    }
-                    round--;
-                } catch (IOException transportError) {
-                    // The slot may or may not have been created before the transport
-                    // failure; exclude this worker for placement and move to another.
-                    excludedWorkers.add(worker);
-                    if (!worker.isAlive()) {
-                        workers.remove(worker);
-                    }
-                }
-            }
-            throw new RuntimeBrokerException(503, "runtime_pool_slot_refused",
-                    "Managed Runtime pool workers could not confirm a new context.", true);
-        } catch (RuntimeException error) {
-            cleanupAttemptedWorkers(attemptedWorkers, seed);
-            throw error;
+            return operation.get();
+        } finally {
+            guard.unlock();
         }
     }
 
-    private void cleanupAttemptedWorkers(List<ActiveWorker> attemptedWorkers, RuntimeProvisionSeed seed) {
-        for (ActiveWorker worker : attemptedWorkers) {
+    ActiveWorker registerContext(Map<String, Object> bootDocument, RuntimeProvisionSeed seed,
+            PlacementRecorder recorder) {
+        ActiveWorker prior;
+        lock.lock();
+        try {
+            prior = placements.get(seed);
+        } finally {
+            lock.unlock();
+        }
+        ActiveWorker unconfirmed = null;
+        for (int round = 0; round < MAX_REGISTER_ROUNDS; round++) {
+            ActiveWorker worker = reserve(seed, recorder);
             try {
-                if (worker.isAlive()) {
-                    postControl(worker, UNREGISTER_PATH, unregisterPayload(seed));
+                postRegister(worker, bootDocument, seed);
+                return worker;
+            } catch (PoolSlotFullException full) {
+                forget(seed, worker, true);
+                if (round + 1 == MAX_REGISTER_ROUNDS) {
+                    throw new RuntimeBrokerException(503, "runtime_pool_capacity",
+                            "Managed Runtime pool workers are full.", true);
                 }
-            } catch (IOException | RuntimeException ignored) {
-                // Best-effort cleanup of unconfirmed pool registrations.
+            } catch (PoolWorkerClosingException closing) {
+                forget(seed, worker, true);
+            } catch (PoolIdentityClosingException closing) {
+                if (!sleepQuietly(100)) {
+                    break;
+                }
+            } catch (IOException transportError) {
+                // Only replay an ambiguous registration on its original worker.
+                if (!worker.isAlive()) {
+                    forget(seed, worker, false);
+                } else if (worker == unconfirmed || round + 1 == MAX_REGISTER_ROUNDS) {
+                    if (!durable && worker != prior) {
+                        unregisterContextBestEffort(worker.url(), seed);
+                    }
+                    throw provisionFailed("Managed Runtime pool registration is unconfirmed.", transportError);
+                } else {
+                    unconfirmed = worker;
+                }
             }
+        }
+        throw new RuntimeBrokerException(503, "runtime_pool_slot_refused",
+                "Managed Runtime pool workers could not confirm a new context.", true);
+    }
+
+    private ActiveWorker reserve(RuntimeProvisionSeed seed, PlacementRecorder recorder) {
+        lock.lock();
+        try {
+            if (closed) {
+                throw closedRefusal();
+            }
+            ActiveWorker worker = placements.get(seed);
+            if (worker != null && worker.isAlive()) {
+                return worker;
+            }
+            worker = selectWorker();
+            recorder.save(worker);
+            placements.put(seed, worker);
+            worker.reservedSlots++;
+            return worker;
+        } catch (IOException error) {
+            throw provisionFailed("Managed Runtime pool placement could not be recorded.", error);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void forget(RuntimeProvisionSeed seed, ActiveWorker worker, boolean refused) {
+        lock.lock();
+        try {
+            if (placements.remove(seed, worker)) {
+                worker.reservedSlots--;
+                worker.refused = refused;
+                if (refused && worker.reservedSlots == 0) {
+                    workers.remove(worker);
+                    worker.process.destroy();
+                }
+            }
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -145,38 +201,63 @@ final class LocalPhysicalWorkerPool {
     }
 
     void unregisterContext(URI endpoint, RuntimeProvisionSeed seed) {
-        ActiveWorker worker = findWorkerByEndpoint(endpoint);
+        // A retry may follow a successful unregister whose RETIRED write failed.
+        ActiveWorker worker = workers.stream().filter(candidate -> candidate.url().equals(endpoint))
+                .findFirst().orElse(null);
         if (worker == null) {
-            throw new RuntimeBrokerException(503, "workspace_close_stop_unconfirmed",
-                    "Pooled worker is no longer active.", true);
+            throw stopUnconfirmed(null);
         }
         try {
-            ControlResponse response = postControl(worker, UNREGISTER_PATH, unregisterPayload(seed));
-            if (response.status() != 200) {
-                throw new RuntimeBrokerException(503, "workspace_close_stop_unconfirmed",
-                        "Pooled worker refused context unregister (" + response.status() + ").", true);
-            }
-            Map<String, Object> parsed = JsonCodec.parseObject(response.body(),
-                    "Managed Runtime pool unregister response");
-            Long remaining = BrokerValues.exactLong(parsed.get("remainingContexts"));
-            if (!Long.valueOf(1L).equals(BrokerValues.exactLong(parsed.get("protocolVersion")))
-                    || !Boolean.TRUE.equals(parsed.get("stopped"))) {
-                throw new RuntimeBrokerException(503, "workspace_close_stop_unconfirmed",
-                        "Pooled worker unregister response was invalid.", true);
-            }
-            if (remaining != null && remaining >= 0 && remaining <= MAX_SLOTS_PER_WORKER) {
-                worker.activeSlots.set(remaining.intValue());
-            } else {
-                worker.activeSlots.updateAndGet(value -> Math.max(0, value - 1));
+            if (worker.isAlive()) {
+                confirmUnregister(postControl(worker, UNREGISTER_PATH, unregisterPayload(seed)), seed);
             }
         } catch (IOException error) {
-            if (!worker.isAlive()) {
-                workers.remove(worker);
-                return;
+            if (worker.isAlive()) {
+                throw stopUnconfirmed(error);
             }
-            throw new RuntimeBrokerException(503, "workspace_close_stop_unconfirmed",
-                    "Pooled worker context unregister failed.", true, error);
         }
+        forget(seed, worker, false);
+    }
+
+    static void retireDetached(LocalRuntimeStore.Registration registration,
+            RuntimeProvisionSeed seed, List<byte[]> keys) {
+        Map<String, Object> payload = unregisterPayload(seed);
+        payload.put("closeIfEmpty", true);
+        try (HttpClient client = newClient()) {
+            for (byte[] key : keys) {
+                String token = controlToken(key, registration.pid(), registration.started());
+                ControlResponse response = postControl(client, registration.endpoint(), token, UNREGISTER_PATH, payload);
+                if (response.status() != 401) {
+                    confirmUnregister(response, seed);
+                    return;
+                }
+            }
+        } catch (IOException error) {
+            throw stopUnconfirmed(error);
+        }
+        throw stopUnconfirmed(null);
+    }
+
+    private static void confirmUnregister(ControlResponse response, RuntimeProvisionSeed seed) {
+        if (response.status() != 200) {
+            throw stopUnconfirmed(null);
+        }
+        Map<String, Object> parsed = JsonCodec.parseObject(response.body(), "Managed Runtime pool unregister response");
+        Long remaining = BrokerValues.exactLong(parsed.get("remainingContexts"));
+        if (!Long.valueOf(1L).equals(BrokerValues.exactLong(parsed.get("protocolVersion")))
+                || !Boolean.TRUE.equals(parsed.get("stopped"))
+                || !seed.getProvisionalRuntimeId().equals(parsed.get("runtimeInstanceId"))
+                || !seed.getGatewayIncarnation().equals(parsed.get("runtimeIncarnation"))
+                || !seed.getLeaseId().equals(parsed.get("leaseId"))
+                || !Long.valueOf(seed.getEpoch()).equals(BrokerValues.exactLong(parsed.get("epoch")))
+                || remaining == null || remaining < 0 || remaining > MAX_SLOTS_PER_WORKER) {
+            throw stopUnconfirmed(null);
+        }
+    }
+
+    private static RuntimeBrokerException stopUnconfirmed(Throwable cause) {
+        return new RuntimeBrokerException(503, "workspace_close_stop_unconfirmed",
+                "Pooled worker context unregister was not confirmed.", true, cause);
     }
 
     private static Map<String, Object> unregisterPayload(RuntimeProvisionSeed seed) {
@@ -189,14 +270,11 @@ final class LocalPhysicalWorkerPool {
         return payload;
     }
 
-    void unregisterContextBestEffort(RuntimeLease lease, RuntimeProvisionSeed seed) {
-        if (workers.isEmpty() || lease == null || seed == null) {
-            return;
-        }
+    void unregisterContextBestEffort(URI endpoint, RuntimeProvisionSeed seed) {
         try {
-            unregisterContext(lease, seed);
+            unregisterContext(endpoint, seed);
         } catch (RuntimeException ignored) {
-            // Non-durable release or failed-adopt rollback is best-effort when the worker is already down.
+            // Retain an uncertain placement so the next retry cannot switch workers.
         }
     }
 
@@ -215,105 +293,41 @@ final class LocalPhysicalWorkerPool {
             closed = true;
             List<Process> processes = workers.stream()
                     .filter(ActiveWorker::isAlive)
+                    .filter(worker -> !durable || worker.reservedSlots == 0)
                     .map(ActiveWorker::process)
                     .toList();
             workers.clear();
+            placements.clear();
             return processes;
         } finally {
             lock.unlock();
         }
     }
 
-    void closeSharedWorkersGracefully() {
-        List<Process> processes = snapshotProcessesAndClose();
-        if (processes.isEmpty()) {
-            return;
-        }
-        processes.forEach(Process::destroy);
-        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        boolean interrupted = false;
-        for (Process process : processes) {
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) {
-                break;
-            }
-            try {
-                process.waitFor(remaining, TimeUnit.NANOSECONDS);
-            } catch (InterruptedException interruption) {
-                interrupted = true;
-                break;
-            }
-        }
-        for (Process process : processes) {
-            if (process.isAlive()) {
-                process.destroyForcibly();
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    private ActiveWorker selectWorker(Collection<ActiveWorker> excluded) {
-        if (closed) {
-            throw closedRefusal();
-        }
+    private ActiveWorker selectWorker() {
+        workers.removeIf(worker -> !worker.isAlive());
+        placements.values().removeIf(worker -> !worker.isAlive());
         for (ActiveWorker candidate : workers) {
-            if (!excluded.contains(candidate) && candidate.hasCapacity() && candidate.isAlive()) {
+            if (candidate.hasCapacity()) {
                 return candidate;
             }
         }
-        ActiveWorker spawned;
-        lock.lock();
-        try {
-            if (closed) {
-                throw closedRefusal();
-            }
-            for (ActiveWorker candidate : workers) {
-                if (!excluded.contains(candidate) && candidate.hasCapacity() && candidate.isAlive()) {
-                    return candidate;
-                }
-            }
-            workers.removeIf(candidate -> !candidate.isAlive());
-        } finally {
-            lock.unlock();
-        }
-        spawned = spawnWorker();
-        boolean keepSpawned = false;
-        lock.lock();
-        try {
-            if (closed) {
-                throw closedRefusal();
-            }
-            for (ActiveWorker candidate : workers) {
-                if (!excluded.contains(candidate) && candidate.hasCapacity() && candidate.isAlive()) {
-                    return candidate;
-                }
-            }
-            workers.add(spawned);
-            keepSpawned = true;
-            return spawned;
-        } finally {
-            lock.unlock();
-            if (!keepSpawned && spawned.process.isAlive()) {
-                spawned.process.destroyForcibly();
-            }
-        }
-    }
-
-    private ActiveWorker findWorkerByEndpoint(URI endpoint) {
-        for (ActiveWorker candidate : workers) {
-            if (candidate.url().equals(endpoint)) {
-                return candidate;
-            }
-        }
-        return null;
+        ActiveWorker spawned = spawnWorker();
+        workers.add(spawned);
+        return spawned;
     }
 
     private ActiveWorker spawnWorker() {
         String workerId = UUID.randomUUID().toString();
         String incarnation = UUID.randomUUID().toString();
+        if (durable) {
+            return spawnDurableWorker(workerId, incarnation);
+        }
         String token = randomToken();
+        return spawnEphemeralWorker(workerId, incarnation, token, boot(workerId, incarnation, token));
+    }
+
+    private static byte[] boot(String workerId, String incarnation, String token) {
         Map<String, Object> boot = new LinkedHashMap<>();
         boot.put("physicalWorkerId", workerId);
         boot.put("physicalWorkerIncarnation", incarnation);
@@ -324,9 +338,7 @@ final class LocalPhysicalWorkerPool {
         if (encoded.length > CONTROL_BODY_LIMIT) {
             throw new IllegalArgumentException("Managed Runtime pool boot exceeds 32 KiB.");
         }
-        return durable
-                ? spawnDurableWorker(workerId, incarnation, token, encoded)
-                : spawnEphemeralWorker(workerId, incarnation, token, encoded);
+        return encoded;
     }
 
     private ActiveWorker spawnEphemeralWorker(String workerId, String incarnation,
@@ -365,8 +377,7 @@ final class LocalPhysicalWorkerPool {
         }
     }
 
-    private ActiveWorker spawnDurableWorker(String workerId, String incarnation,
-            String token, byte[] encoded) {
+    private ActiveWorker spawnDurableWorker(String workerId, String incarnation) {
         ProcessBuilder builder = processFactory.get();
         Path readyFile = null;
         Process process = null;
@@ -374,15 +385,17 @@ final class LocalPhysicalWorkerPool {
         try {
             readyFile = createReadyFile();
             process = builder.redirectOutput(readyFile.toFile()).start();
-            try (var input = process.getOutputStream()) {
-                input.write(encoded);
-            }
-            byte[] readyBytes = waitForReadyFile(process, readyFile);
-            URI url = parsePoolReady(readyBytes, workerId, incarnation);
             String started = LocalRuntimeStore.startIdentity(process.toHandle());
             if (started == null) {
                 throw provisionFailed("Managed Runtime pool worker exited before startup completed.", null);
             }
+            String token = recoveryKeys.isEmpty() ? randomToken()
+                    : controlToken(recoveryKeys.getFirst(), process.pid(), started);
+            try (var input = process.getOutputStream()) {
+                input.write(boot(workerId, incarnation, token));
+            }
+            byte[] readyBytes = waitForReadyFile(process, readyFile);
+            URI url = parsePoolReady(readyBytes, workerId, incarnation);
             ActiveWorker worker = new ActiveWorker(process, process.pid(), started, url,
                     workerId, incarnation, token);
             attestPool(worker);
@@ -516,7 +529,6 @@ final class LocalPhysicalWorkerPool {
                 // Non-JSON error bodies are treated as generic registration failures.
             }
             if ("managed_runtime_pool_full".equals(code)) {
-                worker.activeSlots.set(MAX_SLOTS_PER_WORKER);
                 throw new PoolSlotFullException();
             }
             if ("managed_runtime_pool_closing".equals(code)) {
@@ -538,20 +550,23 @@ final class LocalPhysicalWorkerPool {
             throw new RuntimeBrokerException(503, "runtime_provision_failed",
                     "Managed context startup failed; recovery is blocked.", false);
         }
-        Long contextCount = BrokerValues.exactLong(parsed.get("contextCount"));
-        if (contextCount != null && contextCount >= 0 && contextCount <= MAX_SLOTS_PER_WORKER) {
-            worker.activeSlots.set(contextCount.intValue());
-        } else {
-            worker.activeSlots.updateAndGet(value -> Math.min(MAX_SLOTS_PER_WORKER, value + 1));
+        Long count = BrokerValues.exactLong(parsed.get("contextCount"));
+        if (count == null || count < 1 || count > MAX_SLOTS_PER_WORKER) {
+            throw provisionFailed("Managed Runtime pool context count is invalid.", null);
         }
     }
 
     private ControlResponse postControl(ActiveWorker worker, String path,
             Map<String, Object> payload) throws IOException {
+        return postControl(client, worker.url(), worker.token(), path, payload);
+    }
+
+    private static ControlResponse postControl(HttpClient client, URI endpoint, String token,
+            String path, Map<String, Object> payload) throws IOException {
         byte[] encoded = JsonCodec.encode(payload);
-        HttpRequest request = HttpRequest.newBuilder(worker.url().resolve(path))
+        HttpRequest request = HttpRequest.newBuilder(endpoint.resolve(path))
                 .timeout(REQUEST_TIMEOUT)
-                .header("Authorization", "Bearer " + worker.token())
+                .header("Authorization", "Bearer " + token)
                 .header("Cache-Control", "no-store")
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(encoded))
@@ -567,6 +582,11 @@ final class LocalPhysicalWorkerPool {
             Thread.currentThread().interrupt();
             throw provisionFailed("Managed Runtime pool control request was interrupted.", interrupted);
         }
+    }
+
+    private static String controlToken(byte[] key, long pid, String started) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(
+                new HmacUtils(HmacAlgorithms.HMAC_SHA_256, key).hmac(pid + ":" + started));
     }
 
     private static String randomToken() {
@@ -603,7 +623,8 @@ final class LocalPhysicalWorkerPool {
         final String physicalWorkerId;
         final String physicalWorkerIncarnation;
         final String token;
-        final AtomicInteger activeSlots = new AtomicInteger();
+        int reservedSlots;
+        boolean refused;
 
         ActiveWorker(Process process, long pid, String started, URI url,
                 String physicalWorkerId, String physicalWorkerIncarnation, String token) {
@@ -649,7 +670,7 @@ final class LocalPhysicalWorkerPool {
         }
 
         boolean hasCapacity() {
-            return activeSlots.get() < MAX_SLOTS_PER_WORKER;
+            return !refused && reservedSlots < MAX_SLOTS_PER_WORKER;
         }
 
         boolean matches(long candidatePid, String candidateStarted, URI candidateEndpoint) {
