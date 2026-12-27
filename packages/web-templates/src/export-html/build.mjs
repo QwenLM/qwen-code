@@ -981,7 +981,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and macOS (Node 24.12.0), with component CSS unchanged at 2,062,472,
 // third-party inputs unchanged, and the forbidden-input guard passing.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_824;
+// The merged tree with PR #22528 (the skill-editor message modules are
+// transcript-stubbed to empty objects; their import/spread scaffolding in the
+// active locale catalogs adds ~60 bytes) measures 2,163,556 injected JS bytes
+// locally on Node 26.12.1, with component CSS unchanged at 2,062,472,
+// third-party inputs unchanged, and the forbidden-input guard passing.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_163_556;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
