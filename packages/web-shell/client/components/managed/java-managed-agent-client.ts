@@ -19,6 +19,7 @@ import type {
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
+import type { Locator, Query, Result } from './managed-workspace-git';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import type {
   ManagedWorkspaceFileQueryRequest,
@@ -385,6 +386,27 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<ManagedSessionPrsResponse> {
     return this.post('/sessions/prs/refresh', { sessionId }, signal);
+  }
+
+  async readWorkspaceGit(
+    request: Locator & Query,
+    signal?: AbortSignal,
+  ): Promise<Result> {
+    const result = await this.post<Result>(
+      '/workspaces/git/read',
+      request,
+      signal,
+    );
+    if (
+      result.operation !== request.operation ||
+      result.data.v !== (request.operation === 'status' ? 2 : 1) ||
+      (result.operation === 'diffFile' &&
+        request.operation === 'diffFile' &&
+        result.data.path !== request.path)
+    ) {
+      throw new Error('Invalid workspace Git response');
+    }
+    return result;
   }
 
   listWorkspaceGitHubPrs(

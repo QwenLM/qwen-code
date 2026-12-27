@@ -1,0 +1,24 @@
+import type {
+  DaemonGitLog,
+  DaemonWorkspaceGitDiff,
+  DaemonWorkspaceGitDiffHunks,
+  DaemonWorkspaceGitStatus,
+} from '@qwen-code/sdk/daemon';
+
+export type Locator =
+  | { sessionId: string }
+  | { workspaceId: string; cwdRelative: string };
+
+export type Query =
+  | { operation: 'status' }
+  | { operation: 'diff' }
+  | { operation: 'diffFile'; path: string }
+  | { operation: 'log'; skip?: number; limit?: number };
+
+type Public<T> = Omit<T, 'workspaceCwd' | 'worktreeSupported'>;
+
+export type Result =
+  | { operation: 'status'; data: Public<DaemonWorkspaceGitStatus> }
+  | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
+  | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
+  | { operation: 'log'; data: Public<DaemonGitLog> };

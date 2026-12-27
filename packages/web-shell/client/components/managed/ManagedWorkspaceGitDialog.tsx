@@ -1,0 +1,318 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useI18n } from '../../i18n';
+import { GitDiffHunks } from '../changes/GitDiffHunks';
+import { sanitizeControlChars } from '../messages/toolFormatting';
+import { Button } from '../ui/button';
+import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
+import type { JavaManagedAgentClient } from './java-managed-agent-client';
+import type { Locator, Query, Result } from './managed-workspace-git';
+
+interface Props {
+  client: Pick<JavaManagedAgentClient, 'readWorkspaceGit'>;
+  locator: Locator;
+  onClose: () => void;
+}
+
+type ReadGit = (query: Query, signal: AbortSignal) => Promise<Result>;
+
+export function ManagedWorkspaceGitDialog({ client, locator, onClose }: Props) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(true);
+  const target =
+    'sessionId' in locator
+      ? { sessionId: locator.sessionId }
+      : { workspaceId: locator.workspaceId, cwdRelative: locator.cwdRelative };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          setOpen(false);
+          onClose();
+        }
+      }}
+    >
+      <DialogContent
+        aria-describedby={undefined}
+        className="flex flex-col overflow-hidden sm:max-w-3xl"
+      >
+        <DialogTitle className="pe-8">{t('branchPicker.label')}</DialogTitle>
+        {open && (
+          <Repository
+            key={JSON.stringify(target)}
+            client={client}
+            locator={target}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Repository({ client, locator }: Omit<Props, 'onClose'>) {
+  const { t } = useI18n();
+  const [target] = useState(locator);
+  const read = useCallback<ReadGit>(
+    (query, signal) => client.readWorkspaceGit({ ...target, ...query }, signal),
+    [client, target],
+  );
+  const [history, setHistory] = useState(false);
+  const [snapshot, setSnapshot] = useState<{
+    read: ReadGit;
+    status?: Extract<Result, { operation: 'status' }>['data'];
+  }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    read({ operation: 'status' }, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (
+          result.operation !== 'status' ||
+          !result.data.branch ||
+          typeof result.data.hasHead !== 'boolean' ||
+          typeof result.data.detached !== 'boolean' ||
+          ![
+            result.data.staged,
+            result.data.unstaged,
+            result.data.untracked,
+            result.data.conflicted,
+          ].every(Number.isInteger)
+        ) {
+          setSnapshot({ read });
+        } else {
+          setSnapshot({ read, status: result.data });
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSnapshot({ read });
+      });
+    return () => controller.abort();
+  }, [read]);
+  if (snapshot?.read !== read)
+    return <p role="status">{t('gitDiff.loading')}</p>;
+  const { status } = snapshot;
+  if (!status?.branch) return <p role="alert">{t('gitDiff.unavailable')}</p>;
+  const branch = sanitizeControlChars(status.branch);
+  return (
+    <div className="min-h-0 space-y-3 overflow-y-auto [overflow-wrap:anywhere] tabular-nums">
+      <div className="font-medium">
+        {status.detached
+          ? `${t('git.detached')}: ${branch}`
+          : t('git.currentBranch', { branch })}
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+        {(['staged', 'unstaged', 'untracked', 'conflicted'] as const).map(
+          (name) => (
+            <span key={name}>{t(`git.${name}`, { count: status[name]! })}</span>
+          ),
+        )}
+      </div>
+      {!status.hasHead ? (
+        <p>{t('gitLog.empty')}</p>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-1">
+            <Button
+              variant={history ? 'ghost' : 'secondary'}
+              aria-pressed={!history}
+              onClick={() => setHistory(false)}
+            >
+              {t('gitDiff.title')}
+            </Button>
+            <Button
+              variant={history ? 'secondary' : 'ghost'}
+              aria-pressed={history}
+              onClick={() => setHistory(true)}
+            >
+              {t('gitLog.title')}
+            </Button>
+          </div>
+          <GitPanel key={String(history)} read={read} history={history} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
+  const { t } = useI18n();
+  const [skip, setSkip] = useState(0);
+  const [result, setResult] = useState<Result>();
+  const [failed, setFailed] = useState(false);
+  const [path, setPath] = useState<string>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const query: Query = history
+      ? { operation: 'log', skip, limit: 50 }
+      : { operation: 'diff' };
+    read(query, controller.signal)
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        if (page.operation !== query.operation) {
+          setFailed(true);
+          return;
+        }
+        setResult((previous) => {
+          if (
+            page.operation === 'log' &&
+            previous?.operation === 'log' &&
+            page.data.available
+          ) {
+            return {
+              operation: 'log',
+              data: {
+                ...page.data,
+                entries: [...previous.data.entries, ...page.data.entries],
+              },
+            };
+          }
+          return page;
+        });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, [read, history, skip]);
+  if (failed)
+    return <p role="alert">{t(history ? 'gitLog.error' : 'gitDiff.error')}</p>;
+  if (!result)
+    return (
+      <p role="status">{t(history ? 'gitLog.loading' : 'gitDiff.loading')}</p>
+    );
+  if (result.operation === 'log') {
+    const { available, entries, hasMore } = result.data;
+    if (!available) return <p>{t('gitLog.unavailable')}</p>;
+    if (!entries.length) return <p>{t('gitLog.empty')}</p>;
+    return (
+      <>
+        <ol className="divide-y">
+          {entries.map((entry, index) => (
+            <li key={`${entry.sha}:${index}`} className="py-2">
+              <div>{sanitizeControlChars(entry.subject)}</div>
+              <div className="text-xs text-muted-foreground">
+                <code>{sanitizeControlChars(entry.shortSha)}</code> ·{' '}
+                {sanitizeControlChars(entry.authorName)} ·{' '}
+                {new Date(entry.authorDate * 1000).toLocaleString()}
+              </div>
+            </li>
+          ))}
+        </ol>
+        {hasMore &&
+          (entries.length > 10000 ? (
+            <p role="note">{t('managed.truncated')}</p>
+          ) : (
+            <Button
+              variant="outline"
+              disabled={skip === entries.length}
+              onClick={() => setSkip(entries.length)}
+            >
+              {t(
+                skip === entries.length
+                  ? 'gitLog.loadingMore'
+                  : 'gitLog.loadMore',
+              )}
+            </Button>
+          ))}
+      </>
+    );
+  }
+  if (result.operation !== 'diff') return null;
+  const {
+    available,
+    files,
+    filesCount,
+    linesAdded,
+    linesRemoved,
+    hiddenCount,
+  } = result.data;
+  if (!available) return <p>{t('gitDiff.unavailable')}</p>;
+  if (!filesCount) return <p>{t('gitDiff.empty')}</p>;
+  return (
+    <>
+      <p>
+        {t('gitDiff.summary', {
+          count: filesCount,
+          added: linesAdded,
+          removed: linesRemoved,
+        })}
+      </p>
+      <ul className="divide-y">
+        {files.map((file) => {
+          const expanded = path === file.path;
+          const label = sanitizeControlChars(
+            file.oldPath ? `${file.oldPath} → ${file.path}` : file.path,
+          );
+          return (
+            <li key={file.path}>
+              <button
+                type="button"
+                className="flex w-full flex-wrap items-center gap-2 rounded-sm px-1 py-2 text-start enabled:hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                disabled={file.isBinary}
+                aria-expanded={file.isBinary ? undefined : expanded}
+                onClick={() => setPath(expanded ? undefined : file.path)}
+              >
+                <bdi className="min-w-0 flex-1 basis-40 font-mono text-xs">
+                  {label}
+                </bdi>
+                {file.isUntracked && t('gitDiff.untracked')}
+                {file.isDeleted && t('gitDiff.deleted')}
+                <span>
+                  {file.isBinary
+                    ? t('gitDiff.binary')
+                    : `+${file.truncated ? '≥' : ''}${file.added ?? 0} −${file.removed ?? 0}`}
+                </span>
+              </button>
+              {file.truncated && <p role="note">{t('gitDiff.truncated')}</p>}
+              {expanded && <FileDiff read={read} path={file.path} />}
+            </li>
+          );
+        })}
+      </ul>
+      {hiddenCount > 0 && (
+        <p role="note">{t('gitDiff.hidden', { count: hiddenCount })}</p>
+      )}
+    </>
+  );
+}
+
+function FileDiff({ read, path }: { read: ReadGit; path: string }) {
+  const { t } = useI18n();
+  const [diff, setDiff] = useState<
+    Extract<Result, { operation: 'diffFile' }>['data'] | null
+  >();
+  useEffect(() => {
+    const controller = new AbortController();
+    read({ operation: 'diffFile', path }, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (result.operation !== 'diffFile' || result.data.path !== path) {
+          setDiff(null);
+          return;
+        }
+        setDiff({
+          ...result.data,
+          hunks: result.data.hunks.map((hunk) => ({
+            ...hunk,
+            lines: hunk.lines.map(sanitizeControlChars),
+          })),
+        });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDiff(null);
+      });
+    return () => controller.abort();
+  }, [read, path]);
+  if (diff === null) return <p role="alert">{t('gitDiff.fileError')}</p>;
+  if (!diff) return <p role="status">{t('gitDiff.loading')}</p>;
+  return (
+    <div className="overflow-x-auto" dir="ltr">
+      {diff.available && diff.hunks.length ? (
+        <GitDiffHunks path={path} hunks={diff.hunks} />
+      ) : (
+        t('gitDiff.noDiff')
+      )}
+      {diff.truncated && <p role="note">{t('gitDiff.truncated')}</p>}
+    </div>
+  );
+}
