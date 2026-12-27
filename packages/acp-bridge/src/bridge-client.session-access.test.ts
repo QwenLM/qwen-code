@@ -58,6 +58,13 @@ it('resolves an owned caller through its workspace even with a different cwd', a
   expect(resolve).toHaveBeenCalledOnce();
 });
 
+it('keeps one-time prompts when a wired resolver declines access', async () => {
+  const resolve = vi.fn().mockReturnValue(undefined);
+  const request = await startSession(resolve);
+  await expect(request(params)).resolves.toEqual({});
+  expect(resolve).toHaveBeenCalledWith(WS_A, params.directory);
+});
+
 it('keeps one-time prompts for channels and unwired hosts', async () => {
   const resolve = vi.fn().mockReturnValue({ root: WS_B });
   const channel = await startSession(resolve, 'channel');
