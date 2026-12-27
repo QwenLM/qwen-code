@@ -2,7 +2,7 @@
 
 [English](2026-12-25-hosted-step-handover.md) | [简体中文](2026-12-25-hosted-step-handover.zh-CN.md)
 
-状态：已在当前分支实现，2026-12-25。基线：`main` 的 `0822ae4e22`，第 1 节描述的是基线行为。本设计在只处理空闲 Session 的 [2026-12-24-hosted-drain-hook-mcp-handover](2026-12-24-hosted-drain-hook-mcp-handover.zh-CN.md) 基础上扩展，并复用 [2026-11-16-managed-stateless-harness](2026-11-16-managed-stateless-harness.zh-CN.md) 的收尾流程。
+状态：已实现，2026-12-25：两步之间的 Turn 见 [#22428](https://github.com/QwenLM/qwen-code/pull/22428)，等待用户的 Turn（第 3.8 节）在当前分支。基线：`main` 的 `0822ae4e22`，第 1 节描述的是基线行为。本设计在只处理空闲 Session 的 [2026-12-24-hosted-drain-hook-mcp-handover](2026-12-24-hosted-drain-hook-mcp-handover.zh-CN.md) 基础上扩展，并复用 [2026-11-16-managed-stateless-harness](2026-11-16-managed-stateless-harness.zh-CN.md) 的收尾流程。
 
 ## 1. 问题与现状
 
@@ -21,10 +21,11 @@ Harness 收到 SIGTERM 后停止接收新工作，把空闲的 Session 交接给
 - 正在退出的 Harness 在 Turn 的当前一步结束后，把它交给另一个 Harness。工具、Hook 和模型请求都不会执行两次，已发布的文字不会丢失。
 - 下一个 Harness 立即开始，不需要等租约到期。
 - 跑过 Shell 的空闲 Session，无论是否带 MCP，都不再拖住退出。
+- 在部署允许停靠的情况下，等待用户的 Turn 不再拖住退出。
 
 不在范围内：
 
-- 等待审批的 Turn。它仍像现在一样被拒绝；后续改动会用现有的审批停靠来交接它。
+- 审批停靠拒绝的等待中 Turn，以及默认打开停靠（[#20037](https://github.com/QwenLM/qwen-code/issues/20037)）。
 - 单步本身超过退出上限，例如一条很长的 Shell 命令。上限仍需要覆盖最长的一步。
 - 有存活的后台 Shell、Monitor 或子 Agent 的 Turn，子 Session 的 Turn，由唤醒启动的 Turn，以及还有其他未处理输入的 Session。它们留到自己结束。
 - 崩溃后的恢复。
@@ -74,7 +75,8 @@ Session 走空闲挂起的收尾流程，沿用现有的顺序、重试和闸门
 
 ### 3.6 失败处理
 
-- **owner 无法关闭，或 Store 没有应答。** 适用空闲挂起的重试和关闭的闸门。租约到期后，Turn 由另一个 Harness 恢复，等同于在步边界上崩溃，而那时没有任何正在执行的工作。
+- **冻结之前的检查失败**，例如读取 Store 出错。本次尝试被撤销，Turn 在本进程继续，下一步结束后再问一次。
+- **收尾过程中 owner 无法关闭，或 Store 没有应答。** 适用空闲挂起的重试和关闭的闸门。租约到期后，Turn 由另一个 Harness 恢复，等同于在步边界上崩溃，而那时没有任何正在执行的工作。
 - **结束标记丢失。** 日志已封存，但派发租约要到期（60 秒）才会释放，之后 Turn 被派发。前几步已发布的文字可能被清空，与现在的任何一次接管相同。
 - **进程在交接途中被杀。** 同上。
 - **此时收到取消。** 冻结之前取消优先，Turn 在本进程取消。冻结之后 Session 答复正在关闭，取消由下一个 Harness 处理。
@@ -84,6 +86,15 @@ Session 走空闲挂起的收尾流程，沿用现有的顺序、重试和闸门
 - **只调大退出上限。** 仍有很多 Turn 会被切断，每次发布也要等最长的那个 Turn。但为了容纳较长的单步，上限仍然需要。
 - **在步边界直接退出，不做交接。** 可以恢复，但要等租约到期，并且文字会被撤回。
 - **在一步的中途迁移 Turn。** 模型流和正在运行的命令都无法迁移。
+
+### 3.8 等待用户的 Turn
+
+[审批停靠](2026-11-21-managed-action-parking.zh-CN.md)已经能让等待审批或等待回答的 Turn 离开它的 Harness：Session 带着 `parkedTurn` 封存，结束标记为 `parked`，答复到达后再次派发该 Turn。有两点使它对退出没有帮助：
+
+- **它只在空闲延迟之后开始，而且在正在退出的 Harness 上从不开始。** 现在，退出流程会在下一轮（0.5 秒）停靠这类 Turn，沿用审批停靠的准入规则和收尾流程。被这些规则拒绝的 Turn 像以前一样留下。
+- **答复可能在 Harness 停靠途中到达。** 此时控制面会拒绝 `parked`，因为已经没有打开的 Action。而 writer 已经封存，在派发租约到期（60 秒）之前没有人能继续这个 Turn。现在控制面把这种情况当作 `handed_over` 处理：释放租约并保留文字，由下一次扫描派发该 Turn。这对退出之外的停靠同样有用。期间被取消的 Turn 仍会被拒绝。
+
+停靠默认仍然关闭。chart 的 `server.actionParking` 会同时打开 `action-parking.enabled` 和 `runtime-broker.mcp-parking.enabled`，因为带 MCP 的 Session 两者都需要。打开后，等待中的 Turn 在退出之外也会停靠，空闲延迟为 60 秒。
 
 ## 4. 风险
 
@@ -96,11 +107,14 @@ Session 走空闲挂起的收尾流程，沿用现有的顺序、重试和闸门
 
 单元测试：
 
-- `hosted-harness-session.step-handover.test.ts`：正在退出的 Harness 在一步结束后交接 Turn，静默、封存、结束标记、释放的顺序符合预期；第二个 Harness 接管后再次交接。Harness 没有退出、能力位缺失、Harness 不自己推送事件时，Turn 留在本进程。已取消的 Turn 按取消处理。
+- `hosted-harness-session.step-handover.test.ts`：正在退出的 Harness 在一步结束后交接 Turn，静默、封存、结束标记、释放的顺序符合预期；第二个 Harness 接管后再次交接。Harness 没有退出、能力位缺失、Harness 不自己推送事件、交接时读取 Store 失败时，Turn 留在本进程。已取消的 Turn 按取消处理。
+- `hosted-harness-session.approval-drain.test.ts`：退出流程立即停靠等待中的 Turn 并释放其 Session；没有停靠能力位时，Turn 留在本进程。
 - `hosted-harness-session.drain-release.test.ts`：跑过 Shell 的空闲 Session，以及带 MCP 的 Shell Session，都会被释放。
-- `HarnessEventIngestTest`：`handed_over` 释放租约，Turn 可被再次派发，文字保留；日志领先于已推送事件时，该标记被拒绝。
+- `HarnessEventIngestTest`：`handed_over` 释放租约，Turn 可被再次派发，文字保留；日志领先于已推送事件时，该标记被拒绝。在答复之后到达的 `parked` 标记会让 Turn 被交接。
 
 `HostedHookMessageDisplayReloadIT` 中的 `sigtermHandsARunningTurnToTheNextHarnessAfterItsStepOnMySql` 使用真实进程：MySQL、两个打包后的 Harness 和一个持久 Worker。第一个 Harness 在一次模型请求期间收到 SIGTERM，该请求随后要求执行一个工具。
+
+`HostedPublicWorkspaceIT` 中的 `sigtermParksAWaitingApprovalAtOnceAndANewHarnessResumesItOnMySql` 在审批未处理时停止一个 Harness。进程必须远早于空闲延迟和退出上限退出；批准后，新的 Harness 完成该 Turn。
 
 另有一个使用相同组件的本地探测程序，同时运行多个 Session，并先后停止两个 Harness，退出上限为 20 秒。这些 Session 覆盖单独和同时使用 Hook、MCP、Shell 的情况，以及文件工具：
 
@@ -123,3 +137,4 @@ Session 走空闲挂起的收尾流程，沿用现有的顺序、重试和闸门
 - 有后台工作的 Turn、由唤醒启动的 Turn，以及工具结果未知的 Turn，绝不交接。
 - 控制面或 Harness 不认识该能力位时，退出流程对运行中 Turn 的处理与以前相同。
 - 跑过 Shell 的空闲 Session 不会拖住退出。
+- 打开停靠后，等待用户的 Turn 不会拖住退出；无论答复在迁移之前、途中还是之后给出，都只生效一次。

@@ -1312,7 +1312,7 @@ class ManagedAgentServerIntegrationTest {
 
         store.materializeNextBatch(tenant, sessionId, 100);
         store.retractContinuationOutput(tenant, sessionId, turn.turnId(),
-                owner, "boot_old", "epoch_old");
+                owner, "boot_old", "epoch_old", 0);
 
         assertThat(assertEventsNameTheMessages(tenant, sessionId))
                 .filteredOn(event -> event.type().endsWith(".delta"))
@@ -2137,7 +2137,7 @@ class ManagedAgentServerIntegrationTest {
                 .isNotEmpty();
 
         store.retractContinuationOutput(tenant, session.sessionId(),
-                turn.turnId(), owner, "boot_old", "epoch_old");
+                turn.turnId(), owner, "boot_old", "epoch_old", 0);
 
         assertThat(store.findEvents(tenant, session.sessionId(), 0, 20))
                 .satisfies(events -> {

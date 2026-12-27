@@ -21,7 +21,11 @@
 //                          declared cross-workspace test fixture inputs)
 //   3. vitestConfigHash  — shared repo-level Vitest/sequencer/setup files plus
 //                          the workspace's own vitest*.config.* files
-//   4. runtime context   — platform, arch, Node version, and coverage flag
+//   4. runtime context   — platform, Node major version, shard, and coverage
+//                          flag globally; process.arch additionally pinned for
+//                          ARCH_SENSITIVE_WORKSPACES only so Linux X64 main
+//                          runs can warm caches for Linux ARM64 PR runners on
+//                          pure JS/TS workspaces.
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -39,7 +43,35 @@ import { hashWorkspaces, isTestFile } from '../ci-build-cache.mjs';
 import { isEntryPoint } from '../lib/entry-point.js';
 import { getWorkspacePackageJsonPaths } from '../workspaces.js';
 
-export const CACHE_SCHEMA_VERSION = 1;
+export const CACHE_SCHEMA_VERSION = 2;
+
+// Workspace-relative cache directory written by CI (`actions/cache` requires a
+// relative path so its version hash matches across runner slots). Excluded from
+// file collection and hashing so its presence inside the repo root never
+// perturbs workspace digests even when unignored.
+export const IGNORED_CACHE_DIRS = ['.qwen-unit-test-cache'];
+
+// Workspaces that compile or load native binaries/addons (node-gyp, C/C++,
+// Rust/NAPI-RS/UniFFI) whose unit-test pass results must stay strictly pinned
+// to `process.arch`. Pure JS/TS workspaces omit `arch` from their signature so
+// Linux X64 `push: main` runs can warm caches for the Linux ARM64
+// `ecs-qwen-ephemeral` runners that serve untrusted fork PRs.
+export const ARCH_SENSITIVE_WORKSPACES = new Set([
+  'packages/audio-capture',
+  'packages/core',
+  'packages/cua-driver/typescript',
+  'packages/harness/cli',
+  'packages/harness/core',
+  'packages/node-repl',
+  'packages/qwen-live',
+]);
+
+export function isIgnoredCachePath(relPath) {
+  if (typeof relPath !== 'string') return false;
+  return IGNORED_CACHE_DIRS.some(
+    (dir) => relPath === dir || relPath.startsWith(`${dir}/`),
+  );
+}
 
 // Shared repo-level test runner configs and helpers that can change unit-test
 // behavior across workspaces even though they are outside `GLOBAL_BUILD_SCRIPTS`.
@@ -86,21 +118,79 @@ function defaultRoot() {
   );
 }
 
+export function parseNodeMajor(nodeVersion) {
+  if (
+    typeof nodeVersion === 'number' &&
+    Number.isInteger(nodeVersion) &&
+    nodeVersion > 0
+  ) {
+    return nodeVersion;
+  }
+  if (typeof nodeVersion !== 'string') return null;
+  const match = /^v?(\d+)(?:\.|$)/.exec(nodeVersion.trim());
+  if (!match) return null;
+  const major = Number(match[1]);
+  return Number.isInteger(major) && major > 0 ? major : null;
+}
+
+export function resolveNodeMajor(context) {
+  if (!context || typeof context !== 'object') return null;
+  const hasMajor = context.nodeMajor !== undefined;
+  const hasVersion = context.nodeVersion !== undefined;
+  if (!hasMajor && !hasVersion) return null;
+  const fromMajor = hasMajor ? parseNodeMajor(context.nodeMajor) : null;
+  const fromVersion = hasVersion ? parseNodeMajor(context.nodeVersion) : null;
+  if (hasMajor && hasVersion) {
+    if (
+      fromMajor === null ||
+      fromVersion === null ||
+      fromMajor !== fromVersion
+    ) {
+      return null;
+    }
+    return fromMajor;
+  }
+  return hasMajor ? fromMajor : fromVersion;
+}
+
 export function defaultRuntimeContext(env = process.env, runtime = process) {
   return {
     platform: runtime.platform,
     arch: runtime.arch,
     nodeVersion: runtime.version,
+    nodeMajor: parseNodeMajor(runtime.version),
+    shard: env.UNIT_TEST_SHARD ?? '',
     coverage: env.QWEN_CI_COVERAGE === '1',
   };
 }
 
 export function isSameRuntimeContext(a, b) {
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (
+    typeof a.platform !== 'string' ||
+    !a.platform ||
+    typeof b.platform !== 'string' ||
+    !b.platform
+  ) {
+    return false;
+  }
+  if (
+    typeof a.arch !== 'string' ||
+    !a.arch ||
+    typeof b.arch !== 'string' ||
+    !b.arch
+  ) {
+    return false;
+  }
+  const majorA = resolveNodeMajor(a);
+  const majorB = resolveNodeMajor(b);
+  if (majorA === null || majorB === null || majorA !== majorB) return false;
+  const shardA = a.shard ?? '';
+  const shardB = b.shard ?? '';
+  if (typeof shardA !== 'string' || typeof shardB !== 'string') return false;
   return (
     a.platform === b.platform &&
-    a.arch === b.arch &&
-    a.nodeVersion === b.nodeVersion &&
+    shardA === shardB &&
     Boolean(a.coverage) === Boolean(b.coverage)
   );
 }
@@ -122,9 +212,17 @@ function comparePath(a, b) {
  * @param {{name: string, dir: string, deps: string[], hasTestCi?: boolean}[]} workspaces
  * @param {{path: string, blob: string}[]} files
  * @param {{
- *   context?: {platform: string, arch: string, nodeVersion: string, coverage: boolean},
+ *   context?: {
+ *     platform: string,
+ *     arch: string,
+ *     nodeVersion?: string,
+ *     nodeMajor?: number,
+ *     shard?: string,
+ *     coverage: boolean,
+ *   },
  *   extraInputs?: Record<string, string[]>,
  *   extraTestDeps?: Record<string, string[]>,
+ *   archSensitiveWorkspaces?: Set<string>,
  * }} [options]
  */
 export function computeWorkspaceTestSignatures(
@@ -133,9 +231,25 @@ export function computeWorkspaceTestSignatures(
   options = {},
 ) {
   const context = options.context ?? defaultRuntimeContext();
+  const nodeMajor = resolveNodeMajor(context);
+  if (nodeMajor === null) {
+    throw new Error(
+      `Invalid Node runtime version in cache context: ${JSON.stringify(context.nodeVersion ?? context.nodeMajor)}`,
+    );
+  }
+  const shardScope = context.shard ?? '';
+  if (typeof shardScope !== 'string') {
+    throw new Error(
+      `Invalid shard in cache context: ${JSON.stringify(context.shard)}`,
+    );
+  }
   const extraInputs = options.extraInputs ?? EXTRA_WORKSPACE_TEST_INPUTS;
   const extraTestDeps = options.extraTestDeps ?? EXTRA_WORKSPACE_TEST_DEPS;
-  const sortedFiles = [...files].sort(comparePath);
+  const archSensitiveWorkspaces =
+    options.archSensitiveWorkspaces ?? ARCH_SENSITIVE_WORKSPACES;
+  const sortedFiles = files
+    .filter((entry) => !isIgnoredCachePath(entry.path))
+    .sort(comparePath);
   const filesByPath = new Map(sortedFiles.map((entry) => [entry.path, entry]));
   const workspacesByDir = new Map(workspaces.map((w) => [w.dir, w]));
 
@@ -200,10 +314,17 @@ export function computeWorkspaceTestSignatures(
       .update(`own\0${ownVitestHashes.get(ws.dir).digest('hex')}\n`)
       .digest('hex');
 
+    const archSensitive = archSensitiveWorkspaces.has(ws.dir);
+    if (archSensitive && (typeof context.arch !== 'string' || !context.arch)) {
+      throw new Error(
+        `Missing arch in cache context for arch-sensitive workspace: ${ws.dir}`,
+      );
+    }
+    const archScope = archSensitive ? context.arch : 'any';
     const signature = createHash('sha256')
       .update(`v${CACHE_SCHEMA_VERSION}\0`)
       .update(
-        `${context.platform}\0${context.arch}\0${context.nodeVersion}\0${context.coverage ? '1' : '0'}\0`,
+        `${context.platform}\0${archScope}\0node${nodeMajor}\0${shardScope}\0${context.coverage ? '1' : '0'}\0`,
       )
       .update(`build\0${buildInputHash}\n`)
       .update(`tests\0${ownTestFilesHash}\n`)
@@ -214,6 +335,7 @@ export function computeWorkspaceTestSignatures(
       name: ws.name,
       dir: ws.dir,
       hasTestCi: Boolean(ws.hasTestCi),
+      archSensitive,
       signature,
       buildInputHash,
       ownTestFilesHash,
@@ -283,6 +405,7 @@ export function collectRepoFiles(root, commit) {
         const [meta, path] = line.split('\t');
         return { path, blob: meta.split(' ')[2] };
       })
+      .filter((entry) => !isIgnoredCachePath(entry.path))
       .sort(comparePath);
   }
 
@@ -341,6 +464,7 @@ export function collectRepoFiles(root, commit) {
   }
 
   return [...byPath.entries()]
+    .filter(([path]) => !isIgnoredCachePath(path))
     .map(([path, blob]) => ({ path, blob }))
     .sort(comparePath);
 }

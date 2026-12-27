@@ -24,6 +24,8 @@ If work is still pending when the first turn ends, its reply is delivered at onc
 
 The final message is not only the last reply, because the report is not always last. A run that has reported can still get a notice, for example about a timer it stopped or a wait that ran out, and the turn this starts ends with a short remark. Sending only that remark would lose the report. If the replies exceed the delivery size limit, the oldest text is dropped, so the end of the run is kept.
 
+The checks of a recurring job are the exception. A run can watch its work with a job that fires every few minutes, and each check that finds the work unfinished ends with a line of progress. While the job stays scheduled, the reply of its next check replaces that of the previous one. The check that ends the job replaces nothing, because a run may write its report in one check and stop the job only in the next. The final message therefore carries at most one line of progress for each job before the report.
+
 WeCom and Feishu webhooks also enforce destination-specific byte limits. Before sending, the worker drops whole replies from the start until the remaining replies fit. A Generic Webhook receiver can enforce its own limit. If it explicitly returns HTTP 413 for a combined message, the worker makes one further attempt with the last reply by itself. Other destinations still receive the combined message if they accept it.
 
 The alternative is to hold the first reply and send one message. It needs a time limit, because a run may start a server that never exits, and a daemon restart while waiting would lose the only message. With two messages the first one is never worse than today, so no limit is needed.
@@ -33,7 +35,10 @@ The alternative is to hold the first reply and send one message. It needs a time
 Background shells, agents, monitors, workflows and loop wakeups already carry the work chain id of the turn that started them, and turns they wake continue that chain. Each scheduled fire starts a chain of its own, and a user's prompt never joins it. The run is pending while any of these exist for its chain:
 
 - a running background shell, agent, monitor or workflow, or a queued notification from one, by the same check that `per_task` Channel output uses;
-- a pending or queued loop wakeup.
+- a pending or queued loop wakeup;
+- a session-only job the run created with `cron_create`, recurring or one-shot, until it is deleted, expires or has fired for the last time. The bundled loop skill uses such a job when it is given a fixed interval.
+
+A check fired by such a job continues the run's chain only while the run still owes its final message. In every other case, such as a loop the user started in the conversation, a check stays a turn of its own, as before. A durable job never belongs to a run: it outlives the run and can fire in another session.
 
 A turn's reply counts under the rules the first turn already follows: the turn must end normally, and only its final block without tool calls is used. A turn that failed, was cancelled, or was stopped by loop protection does not count.
 
@@ -61,13 +66,17 @@ The kind of task, the kind it was registered as, and the order of edits and fire
 ## Limits
 
 - A run that leaves something running for good, such as a server, never settles, so only its first message is delivered, as today.
+- A recurring job that is never deleted keeps its run open until the job expires, after 7 days by default. A report written meanwhile, for example after a background command finished, waits until then. The run's first message is not affected.
+- The daemon keeps the session of a scheduled task alive while the task exists. A one-shot task is gone once it has fired, so its session can be closed after 30 idle minutes, and a recurring job with a longer interval ends with it.
 - Pending state lives in memory. If the session or daemon stops while the run waits, the final message is lost. The work it waits for ends with the session as well.
 - A user prompt that interrupts the turn writing the report also stops its delivery.
 
 ## Validation and acceptance
 
 - One message, without a stage, when no work outlives the first turn.
-- Interim at once, then the later replies in one message after all work of the run has settled, for a background shell and for a loop wakeup.
+- Interim at once, then the later replies in one message after all work of the run has settled, for a background shell, a loop wakeup and a recurring job.
+- Of the checks of a recurring job, the final message carries the last progress and the report. A report written one check before the job is deleted is kept.
+- Checks of a job that no waiting run created are not delivered and start their own chain.
 - A report stays in the final message when a later notice of the same run produces another reply.
 - Later replies above the size limit lose their oldest text, not their newest.
 - When a combined message exceeds a WeCom or Feishu webhook limit, the replies that fit after dropping the earliest replies are delivered together once.
@@ -76,4 +85,4 @@ The kind of task, the kind it was registered as, and the order of edits and fire
 - The daemon refuses a final message without an interim one, a repeated one, and one with another id, target, session or workspace.
 - After edits by another daemon that this one has not seen, including a change between one-shot and recurring, a final message reaches only the current targets, and is not lost when the scheduler removed the task.
 - A deletion that lands just after the scheduler removed the task still stops the final message.
-- End to end: a real daemon, a cron fire, a real model and a webhook Channel; the receiver gets both messages.
+- End to end: a real daemon, a cron fire, a real model and a webhook Channel; the receiver gets both messages, also when the run waits with the loop skill at a fixed interval.

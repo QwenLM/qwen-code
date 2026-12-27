@@ -4280,6 +4280,7 @@ class HarnessCoordinatorTest {
         when(recovery.isContinuationReady()).thenReturn(true);
         when(recovery.getCheckpointId()).thenReturn("checkpoint-1");
         when(recovery.getActivationId()).thenReturn("activation-1");
+        when(recovery.savedReplySequence()).thenReturn(null);
         when(runtimeWarmer.isEnabled()).thenReturn(false);
         when(store.claimTurn(eq(tenantId), eq(sessionId), eq(turnId),
                 anyString(), any(Duration.class)))
@@ -4332,7 +4333,7 @@ class HarnessCoordinatorTest {
         verify(store, never()).releaseTurnLease(eq(tenantId), eq(sessionId),
                 eq(turnId), anyString());
         verify(store).retractContinuationOutput(eq(tenantId), eq(sessionId),
-                eq(turnId), anyString(), eq("boot-old"), eq("epoch-old"));
+                eq(turnId), anyString(), eq("boot-old"), eq("epoch-old"), eq(0L));
     }
 
     @Test
@@ -4358,6 +4359,7 @@ class HarnessCoordinatorTest {
         when(recovery.isContinuationReady()).thenReturn(true);
         when(recovery.getCheckpointId()).thenReturn("checkpoint-1");
         when(recovery.getActivationId()).thenReturn("activation-1");
+        when(recovery.savedReplySequence()).thenReturn(12L);
         when(runtimeWarmer.isEnabled()).thenReturn(false);
         when(store.claimTurn(eq(tenantId), eq(sessionId), eq(turnId),
                 anyString(), any(Duration.class)))
@@ -4392,7 +4394,7 @@ class HarnessCoordinatorTest {
         InOrder recoveryOrder = inOrder(store, harness);
         recoveryOrder.verify(store).retractContinuationOutput(eq(tenantId),
                 eq(sessionId), eq(turnId), anyString(), eq("boot-old"),
-                eq("epoch-old"));
+                eq("epoch-old"), eq(13L));
         recoveryOrder.verify(harness).continueManagedRuntime(tenantId,
                 sessionId, promptId, "checkpoint-1", "activation-1");
     }

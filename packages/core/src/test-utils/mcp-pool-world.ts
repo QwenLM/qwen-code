@@ -34,6 +34,18 @@ export async function settle() {
 }
 
 /**
+ * `settle` for orders nothing gates: also waits for the connects and closes
+ * that the pool still runs, however long a busy machine takes for them.
+ */
+export async function settlePool(pool: McpTransportPool) {
+  const { settling } = pool as unknown as { settling: Set<Promise<unknown>> };
+  do {
+    await Promise.all(settling);
+    await settle();
+  } while (settling.size > 0);
+}
+
+/**
  * Makes creating a transport take `turns()` turns of the event loop, as it
  * does when a token has to be refreshed first. Until the transport exists an
  * attempt has nothing that could be closed. Undone by `vi.restoreAllMocks`.

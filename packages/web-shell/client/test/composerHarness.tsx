@@ -19,6 +19,7 @@ import {
   type UseComposerCoreReturn,
 } from '../hooks/useComposerCore';
 import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
+import { ArrowKeyHistoryContext } from '../WebShellContexts';
 
 const originalMatchMedia = window.matchMedia;
 const originalMaxTouchPoints = Object.getOwnPropertyDescriptor(
@@ -64,6 +65,8 @@ export type ComposerHarnessProps = {
   prepareSubmit?: UseComposerCoreOptions['prepareSubmit'];
   onInputTextChange?: (text: string) => void;
   commands?: CommandInfo[];
+  reservedSlashCommandNames?: readonly string[];
+  resolveSlashCommand?: (input: string) => boolean;
   skills?: SkillInfo[];
   allowEmptySlashMenu?: boolean;
   disabled?: boolean;
@@ -76,6 +79,7 @@ export type ComposerHarnessProps = {
   fileReferenceActions?: UseComposerCoreOptions['fileReferenceActions'];
   persistFileReferences?: boolean;
   attachmentsEnabled?: boolean;
+  onImageIngestionNotice?: UseComposerCoreOptions['onImageIngestionNotice'];
   followupState?: UseComposerCoreOptions['followupState'];
   onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
   onDismissFollowup?: UseComposerCoreOptions['onDismissFollowup'];
@@ -98,6 +102,8 @@ export function ComposerHarness({
   prepareSubmit,
   onInputTextChange,
   commands = [],
+  reservedSlashCommandNames,
+  resolveSlashCommand,
   skills = [],
   allowEmptySlashMenu,
   disabled,
@@ -112,6 +118,7 @@ export function ComposerHarness({
   fileReferenceActions,
   persistFileReferences,
   attachmentsEnabled,
+  onImageIngestionNotice,
   followupState,
   onAcceptFollowup,
   onDismissFollowup,
@@ -122,6 +129,8 @@ export function ComposerHarness({
     prepareSubmit,
     onInputTextChange,
     commands,
+    reservedSlashCommandNames,
+    resolveSlashCommand,
     skills,
     allowEmptySlashMenu,
     disabled,
@@ -136,6 +145,7 @@ export function ComposerHarness({
     fileReferenceActions,
     persistFileReferences,
     attachmentsEnabled,
+    onImageIngestionNotice,
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
@@ -307,5 +317,76 @@ export async function mountComposerHarness(
     getExpandedTextarea: () =>
       query('textarea[data-expanded]') as HTMLTextAreaElement,
     getCodeMirrorContent: () => query('.cm-content'),
+  };
+}
+
+export async function mountReplyQuoteHarness(
+  options: {
+    touch?: boolean;
+    sessionId?: string;
+    disabled?: boolean;
+    composerInputText?: string;
+    composerInput?: WebShellComposerInput;
+    composerInputVersion?: number;
+    arrowKeyHistoryEnabled?: boolean;
+    commands?: CommandInfo[];
+    reservedSlashCommandNames?: readonly string[];
+    resolveSlashCommand?: (input: string) => boolean;
+    onSubmit?: UseComposerCoreOptions['onSubmit'];
+    onNotice?: UseComposerCoreOptions['onImageIngestionNotice'];
+  } = {},
+) {
+  const onSubmit = options.onSubmit ?? vi.fn(() => true);
+  const onNotice = options.onNotice ?? vi.fn();
+  let latest!: UseComposerCoreReturn;
+  let inputVersion = options.composerInputVersion ?? 1;
+  let arrowEnabled = options.arrowKeyHistoryEnabled ?? true;
+  const wrap =
+    options.arrowKeyHistoryEnabled === undefined
+      ? undefined
+      : (children: React.ReactNode) => (
+          <ArrowKeyHistoryContext.Provider value={{ enabled: arrowEnabled }}>
+            {children}
+          </ArrowKeyHistoryContext.Provider>
+        );
+  const mount = await mountComposerHarness({
+    coarse: Boolean(options.touch),
+    sessionId: options.sessionId,
+    disabled: options.disabled,
+    commands: options.commands,
+    reservedSlashCommandNames: options.reservedSlashCommandNames,
+    resolveSlashCommand: options.resolveSlashCommand,
+    onSubmit,
+    onImageIngestionNotice: onNotice,
+    composerInput:
+      options.composerInput ??
+      (options.composerInputText !== undefined
+        ? { text: options.composerInputText }
+        : undefined),
+    composerInputVersion: inputVersion,
+    onComposer: (composer) => {
+      latest = composer;
+    },
+    wrap,
+  });
+  return {
+    ...mount,
+    getLatest: () => latest,
+    onSubmit,
+    onNotice,
+    render: (sessionId?: string) => {
+      mount.render(sessionId === undefined ? {} : { sessionId });
+    },
+    setComposerInput: (input: WebShellComposerInput | undefined) => {
+      inputVersion += 1;
+      mount.render({
+        composerInput: input,
+        composerInputVersion: inputVersion,
+      });
+    },
+    setArrowKeyHistoryEnabled: (enabled: boolean) => {
+      arrowEnabled = enabled;
+      mount.render({});
+    },
   };
 }

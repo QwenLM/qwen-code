@@ -92,6 +92,10 @@
       "en": "SSH Runtime nodes: hosts the server reaches over SSH, on which users may register Workspaces whose Runtime workers then run there.",
       "zh": "SSH Runtime 节点：服务端通过 SSH 访问的主机，用户可以在这些主机上登记 Workspace，其 Runtime worker 随后在该主机上运行。"
     },
+    "qwen.managed-agent.security": {
+      "en": "Optional startup admission, not isolation certification.",
+      "zh": "可选的启动准入检查，不是隔离认证。"
+    },
     "qwen.managed-agent.session-resource-gc": {
       "en": "Optional collection of retired MySQL-only Session resources with SQL polling and RocketMQ wakeups.",
       "zh": "可选的纯 MySQL 已退役 Session 资源回收，支持 SQL 轮询和 RocketMQ 唤醒。"
@@ -130,6 +134,10 @@
       "en": "The Managed Agent ID selected when an ACP client creates a Session with `session/new`.",
       "zh": "ACP 客户端通过 `session/new` 创建 Session 时选用的 Managed Agent ID。",
       "type": "string"
+    },
+    "qwen.managed-agent.security.profile": {
+      "en": "Unset preserves existing checks. Set `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local` on `qwen serve --managed` only for one trusted host and domain without external forwarding. Requires a compatible launcher and server, `127.0.0.1` or `::1`, signed authentication and no extra listeners, Channels or Worker Gateway. Empty, unknown, `enterprise` and `untrusted-saas` values refuse startup.",
+      "zh": "未设时保留原检查。仅在无外部转发的单一可信主机和信任域上为 `qwen serve --managed` 设置 `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local`。要求兼容的启动器和服务端、`127.0.0.1` 或 `::1`、签名认证且无额外监听、Channels 或 Worker Gateway。空值、未知值、`enterprise` 和 `untrusted-saas` 均拒启。"
     },
     "qwen.managed-agent.session-resource-gc.enabled": {
       "en": "Enable GC for retired MySQL-only Sessions. Requires tool publication and Session resource externalization, packing, and eviction to be disabled. Sessions with historical external resources, captures, or packs are held. Uses the existing tool-publication deletion grace.",
@@ -575,8 +583,8 @@
       "zh": "Harness 必须声明的能力摘要，格式为 `sha256:` 加 64 位小写十六进制字符，须与 Harness 的 `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` 一致；不一致时协商失败。`qwen.managed-agent.harness.enabled` 为 true 时必填，除非由 `qwen.managed-agent.harness.credentials-file` 提供；两者同时设置时启动时拒绝。"
     },
     "qwen.managed-agent.harness.claim-deadline": {
-      "en": "How long a Turn that has not been submitted waits for a Hosted Harness poller to claim its Session before it fails with `hosted_harness_capacity_unavailable`. The wait starts at the later of the Turn's acceptance and the Session's current claim demand, so a Turn queued behind earlier work starts waiting only when the demand is recorded. Wake recovery, decisions, relays and the automation scanner keep waiting, since their work proceeds when a claim arrives. A package preparation, inspection or preview that no poller advertising `managed-package-preparation-link/1` receives within it fails with `package_preparation_unavailable`; these run only with `qwen.managed-agent.object-storage.enabled`, moving their bytes through signed links under `extension-preparation/` in the tool publication bucket. Set it above the time the deployment needs to add capacity. Must be positive; a number without a unit is read as seconds.",
-      "zh": "一个尚未提交的 Turn 等待 Hosted Harness poller 认领其 Session 的最长时间，超过后以 `hosted_harness_capacity_unavailable` 失败。等待从 Turn 受理时间与该 Session 当前认领需求的记录时间中较晚的一个开始计时，因此排在先前工作之后的 Turn 只在需求被记录后才开始计时。唤醒恢复、决策、转发和自动化扫描会继续等待，因为它们的工作在认领到达后继续。在此时间内没有被声明 `managed-package-preparation-link/1` 的 poller 接收的 package preparation、inspection 或 preview 以 `package_preparation_unavailable` 失败；它们只在启用 `qwen.managed-agent.object-storage.enabled` 时运行，字节通过 tool publication bucket 中 `extension-preparation/` 下的签名链接传输。应设为大于部署扩容所需的时间。必须为正值；不带单位的数字按秒解析。"
+      "en": "How long a Turn or context compression operation that has not been submitted waits for a Hosted Harness poller to claim its Session before it fails with `hosted_harness_capacity_unavailable`. The claim wait starts at the later of the operation's acceptance and the Session's current claim demand, so work queued behind earlier activity starts waiting only when the demand is recorded; other pre-execution handoff waits and uncoded local preparation retries for context compression are bounded from operation acceptance. Wake recovery, decisions, relays and the automation scanner keep waiting, since their work proceeds when a claim arrives. A package preparation, inspection or preview that no poller advertising `managed-package-preparation-link/1` receives within it fails with `package_preparation_unavailable`; these run only with `qwen.managed-agent.object-storage.enabled`, moving their bytes through signed links under `extension-preparation/` in the tool publication bucket. Set it above the time the deployment needs to add capacity. Must be positive; a number without a unit is read as seconds.",
+      "zh": "一个尚未提交的 Turn 或上下文压缩操作等待 Hosted Harness poller 认领其 Session 的最长时间，超过后以 `hosted_harness_capacity_unavailable` 失败。认领等待从操作受理时间与该 Session 当前认领需求的记录时间中较晚的一个开始计时，因此排在先前工作之后的任务只在需求被记录后才开始计时；上下文压缩的其他执行前交接等待与无错误码的本地准备重试则从操作受理时间起算。唤醒恢复、决策、转发和自动化扫描会继续等待，因为它们的工作在认领到达后继续。在此时间内没有被声明 `managed-package-preparation-link/1` 的 poller 接收的 package preparation、inspection 或 preview 以 `package_preparation_unavailable` 失败；它们只在启用 `qwen.managed-agent.object-storage.enabled` 时运行，字节通过 tool publication bucket 中 `extension-preparation/` 下的签名链接传输。应设为大于部署扩容所需的时间。必须为正值；不带单位的数字按秒解析。"
     },
     "qwen.managed-agent.harness.connect-timeout": {
       "en": "Reserved client timeout value for the Hosted Harness SDK configuration. Must be positive; a number without a unit is read as seconds.",
@@ -754,6 +762,10 @@
     "qwen.managed-agent.runtime-broker.local-directory-import-enabled": {
       "en": "Whether WebShell may import an existing directory on this host as a Workspace, registering its parent as storage and granting the importing actor OWNER access. For a trusted single-user host: startup requires a loopback `server.address` with signed authentication or `qwen.managed-agent.trusted-actor-header`, plus `qwen.managed-agent.harness.workspace-files-enabled`, `qwen.managed-agent.runtime-broker.durable-local-process` and `qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled`.",
       "zh": "是否允许 WebShell 将本机上已有的目录导入为 Workspace：导入时把其父目录登记为存储，并授予发起导入的 actor OWNER 权限。仅适用于可信的单用户主机：要求 `server.address` 为回环地址并使用 signed 认证或 `qwen.managed-agent.trusted-actor-header`，同时开启 `qwen.managed-agent.harness.workspace-files-enabled`、`qwen.managed-agent.runtime-broker.durable-local-process` 和 `qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled`，否则启动时拒绝。"
+    },
+    "qwen.managed-agent.runtime-broker.local-github-auth-enabled": {
+      "en": "Whether local Workspace GitHub PR operations may fall back to the host user's `gh` CLI authentication when neither a Workspace GitHub token nor an active GitHub Channel token is configured. Intended only for single-user local `qwen serve --managed`: startup refuses it unless the Runtime Broker is enabled with the `local-process` provisioner and SSH provisioners are disabled. Defaults to `false` (remote multi-tenant deployments are strictly token-only).",
+      "zh": "当工作区未配置显式 GitHub token 且未绑定活跃 GitHub Channel token 时，是否允许本地 Workspace 的 GitHub PR 操作回退使用宿主机用户的 `gh` CLI 登录态。仅适用于单用户本地 `qwen serve --managed`：除非启用了 `local-process` provisioner 的 Runtime Broker 且关闭了 SSH provisioner，否则启动时拒绝。默认为 `false`（远端多租户部署严格仅认显式 token）。"
     },
     "qwen.managed-agent.runtime-broker.local-warm-pool-size": {
       "en": "Number of anonymous pre-warmed `--standby` local Runtime worker processes kept ready for non-durable `local-process` provisioning (`0` disables pre-warming; valid range `0` to `16`, recommended `2` to `4` when enabled). Standby workers contain no tenant, Workspace, credential or ledger state, listen on no sockets and are strictly single-use per Runtime lease. Durable mode (`qwen.managed-agent.runtime-broker.durable-local-process`) and Linux cgroup launches explicitly bypass the pool and cold-start instead because they require per-resource stdout file redirection or pre-spawn cgroup enrollment.",

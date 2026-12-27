@@ -15,6 +15,8 @@ import { isLoopbackBind } from './loopback-binds.js';
 
 const HOSTED_HARNESS_MAX_SESSIONS_ENV = 'QWEN_HOSTED_HARNESS_MAX_SESSIONS';
 const HOSTED_HARNESS_MAX_TURNS_ENV = 'QWEN_HOSTED_HARNESS_MAX_TURNS';
+export const HOSTED_HARNESS_MAX_IMPORTS_ENV = 'QWEN_HOSTED_HARNESS_MAX_IMPORTS';
+export const DEFAULT_HOSTED_HARNESS_MAX_IMPORTS = 2;
 export const HOSTED_HARNESS_DRAIN_TIMEOUT_MS_ENV =
   'QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS';
 export const DEFAULT_HOSTED_HARNESS_DRAIN_TIMEOUT_MS = 45_000;
@@ -44,6 +46,14 @@ export function hostedHarnessMaxSessions(): number | undefined {
 /** Turns this Harness runs at once before the control plane holds its prompts back. */
 export function hostedHarnessMaxTurns(): number | undefined {
   return positiveLimit(HOSTED_HARNESS_MAX_TURNS_ENV);
+}
+
+/** Concurrent JSONL session imports this Harness runs at once. */
+export function hostedHarnessMaxImports(): number {
+  return (
+    positiveLimit(HOSTED_HARNESS_MAX_IMPORTS_ENV) ??
+    DEFAULT_HOSTED_HARNESS_MAX_IMPORTS
+  );
 }
 
 const HOSTED_RECOVERY_IMAGE_ENV = 'QWEN_HOSTED_RECOVERY_IMAGE';
@@ -177,6 +187,7 @@ export function validateHostedHarnessProfile(
   }
   hostedHarnessMaxSessions();
   hostedHarnessMaxTurns();
+  hostedHarnessMaxImports();
   hostedHarnessDrainTimeoutMs();
   hostedRecoveryImages();
 }

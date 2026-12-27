@@ -110,7 +110,7 @@ test('Send cancels on ASR error; a fresh dictation sends only its own final once
   await ui.expectSentOnce(`${draft} dictated tail`);
 });
 
-test('Enter cancels on empty final; only a new Send submits the original draft @smoke', async ({
+test('Enter cancels on empty final; only a new Send submits the original draft', async ({
   page,
   baseURL,
 }) => {
@@ -126,7 +126,7 @@ test('Enter cancels on empty final; only a new Send submits the original draft @
   await ui.expectSentOnce(draft);
 });
 
-test('a transcription timeout preserves text and attachments @smoke', async ({
+test('a transcription timeout preserves text and attachments', async ({
   page,
   baseURL,
 }) => {
@@ -155,7 +155,7 @@ test('a transcription timeout preserves text and attachments @smoke', async ({
   await expect(attachments).toContainText('notes.txt');
 });
 
-test('cancelling a connecting capture also cancels the pending Send @smoke', async ({
+test('cancelling a connecting capture also cancels the pending Send', async ({
   page,
   baseURL,
 }) => {
@@ -174,7 +174,7 @@ test('cancelling a connecting capture also cancels the pending Send @smoke', asy
   await ui.expectPreserved();
 });
 
-test('Enter during an active turn queues only a successful dictation @smoke', async ({
+test('Enter during an active turn queues only a successful dictation', async ({
   page,
   baseURL,
 }) => {
@@ -208,7 +208,7 @@ test('Enter during an active turn queues only a successful dictation @smoke', as
   expect(ui.daemon.promptRequests()).toHaveLength(1);
 });
 
-test('Stop inserts the final once without sending @smoke', async ({
+test('Stop inserts the final once without sending', async ({
   page,
   baseURL,
 }) => {

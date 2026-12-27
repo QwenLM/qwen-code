@@ -670,16 +670,19 @@ command, delivery row, claim or lease. The same key replays the recorded outcome
 with the replay flag set; changed content or a different Session conflicts. After
 the transaction commits, the request sends one best-effort journal notification
 carrying the committed revision, so the Harness watermark orders concurrent and
-late notifications and a lost reply is replayed without another write. A failed
-notification (Harness unavailable, generation mismatch, sealed journal, transport
-error) is logged and never fails the rename: the journal copy lags until a later
-rename carries a higher revision, the same divergence the system already tolerates
-for auto titles. The notification is sent only when the Harness advertises title
-protocol version 1 and is skipped otherwise; a rename is no longer refused before
-admission for an unavailable or unsupported Harness. The `rename` capability
-advertisement stays Harness-bound (available and fenced-title support) by design:
-it reports whether the journal copy can stay in sync, not whether the SQL rename
-can succeed. Because rename holds no delivery, it blocks neither close, archive,
+late notifications and a lost reply is replayed without another write. It reaches
+only a Harness that currently holds the Session: without one it is skipped, and
+the rename never asks a Harness to claim the Session. A failed notification
+(Harness unavailable, generation mismatch, sealed journal, transport error) is
+logged and never fails the rename. After a failed or skipped notification the
+journal copy lags until a later rename reaches the Harness, the same divergence
+the system already tolerates for auto titles. The notification is sent only when
+the Harness advertises title protocol version 1 and is skipped otherwise; a
+rename is no longer refused before admission for an unavailable or unsupported
+Harness. The `rename` capability advertisement stays Harness-bound (available
+and fenced-title support) by design: it reports whether the journal copy can
+stay in sync, not whether the SQL rename can succeed. Because rename holds no
+delivery, it blocks neither close, archive,
 delete and cwd changes nor workspace migration, and no recovery worker redelivers
 or reconciles a title. A same-key retry settles a leftover `PENDING` or `FAILED`
 `RENAME_SESSION` receipt from a pre-upgrade binary under a new revision. Until
@@ -908,10 +911,12 @@ reports down, so include it in the readiness group, for example
 `management.endpoint.health.group.readiness.include=readinessState,db,harnessContract`.
 
 Every Session without a live pull holder records claim demand and waits for a
-claim. A Turn that has not been submitted fails with
-`hosted_harness_capacity_unavailable` once its wait exceeds
+claim. A Turn or context compression operation that has not been submitted
+fails with `hosted_harness_capacity_unavailable` once its claim wait exceeds
 `qwen.managed-agent.harness.claim-deadline` (120 seconds by default), counted
-from the later of its acceptance and the Session's demand. Lifecycle
+from the later of its acceptance and the Session's demand (other pre-execution
+handoff waits and uncoded local preparation retries for context compression are
+bounded from operation acceptance). Lifecycle
 operations, side queries, client-files registration, MCP management,
 extensions, automations, and channels all route over claims and the holder
 channel.
@@ -1217,7 +1222,7 @@ without a pre-registered parent or grant. Import keeps the project in place,
 automatically registers its projects parent outside Git worktrees, grants the
 current actor OWNER access, and sets the project as the initial working directory.
 The parent shares file access and catalog-local leases across projects; this is not a filesystem sandbox or a global parent-directory claim. New imports use `imported-<receipt key>` storage IDs and private registration metadata below `runtime-broker.state-directory/imported-projects/<storage ID>`. Independent local catalogs may import the same project while leaving any global storage marker untouched. Whole-storage migration, physical recovery and exclusive file-history rewind are unavailable for these shared imports; own-process Runtime recovery remains available. Existing owned roots are reused while sessions run.
-Private Runtime state and creation roots must stay outside imported parents.
+Private Runtime state and creation roots must stay outside imported storage. If the parent contains either private directory, a writable project outside Git worktrees that is not a direct child of the filesystem root is registered as its own storage root instead, with `.` as the initial working directory.
 Remote listeners cannot enable this local feature, including with the insecure
 bind override. Signed mode retains signature validation and does not accept a
 trusted actor header in its place. This capability is for a trusted single-user
@@ -1251,13 +1256,21 @@ policy for later Turns while retaining the original definition.
 
 ### Structured user questions
 
-Root Sessions using `hosted-workspace-files/1`, `/2`, `/3`, or
-`hosted-workspace-shell/1` expose `ask_user_question`, including public Plan
-mode. The tool asks one to four required questions, each offering two to four
-choices and a custom-text answer. Single-choice questions accept one option or
-custom text; multiple-choice questions also allow both together. The tool must
-be the only call in its batch. MCP/Hook Sessions, child Sessions and
-foreground-only workers do not expose it.
+Root Sessions using `hosted-workspace-files/1` to `/4`,
+`hosted-workspace-shell/1`, `/3`, `/4` or `hosted-workspace-mcp/1` expose
+`ask_user_question`, including public Plan mode. The tool asks one to four
+required questions, each offering two to four choices and a custom-text answer.
+Single-choice questions accept one option or custom text; multiple-choice
+questions also allow both together. The tool must be the only call in its batch.
+Built-in public children at depth 1 expose it on an ordinary local Workspace.
+Other child Sessions, including those with Hooks or MCP, do not, and neither do
+foreground-only workers or Sessions whose definition pins a Hook catalog without
+an MCP server.
+
+In a Session with Hooks, PreToolUse and PermissionRequest run before the
+question is shown, in every approval mode, and either may refuse it. A
+PermissionRequest allow has no effect, because only the user can answer.
+PostToolUse runs after the answer.
 
 The question appears as a pending Action with `kind: question`. WebShell keeps
 the answer draft visible until delivery is confirmed; refreshing retrieves the
@@ -1364,7 +1377,7 @@ Managed BTW and recap generation is opt-in through `qwen.managed-agent.side-quer
 
 WebShell provides `/btw <question>`, a private history panel and `/recap`. BTW retains the current actor's latest 20 successful pairs. Automatic recap defaults off; after at least five minutes away it waits for main/queue idle, needs three successful user turns initially and two new turns after a successful recap, and rechecks content and main-input boundaries before display. Queries have a five-minute deadline, one provider attempt and four physical execution slots per Harness. Stop affects only the side query. Disabling admission preserves authorized result reads and accepted work. The V1 baseline includes `ma_side_query`; recreate development catalogs. See the [design](../../docs/design/2026-11-09-managed-btw-recap.md) and [implementation evidence](../../docs/plans/2026-11-09-managed-btw-recap.md).
 
-Idle Workspace Sessions support manual context compression when the Harness advertises `context-compression/1`. Send `POST /v1/agents/sessions/{sessionId}/compress` with `Idempotency-Key` and `{ "expected_compaction_revision": 0 }`, using the Session's current `compaction_revision`; WebShell uses `/api/agent/web-shell/v1/sessions/compress` and camelCase fields. The public `context_compression` capability advertises deployment support; the WebShell `contextCompression` capability also reflects the current caller grant and execution facts. A Workspace OPERATOR or OWNER can admit the durable `context_compression` operation; the existing operation query returns `pending`, `running`, `recovery_blocked`, `completed` or `failed`, and a completed outcome is `compressed` or `noop`. Same-key retries resolve the original operation before mutable capability, revision and busy checks. Compression refuses active or queued Turns, approvals, unsettled Hooks and conflicting context work. It does not create a user Turn or change approval, Plan or Workspace context revisions. After compression, context usage stays unknown until the next main-model observation. Deploy matching Server/Broker, Harness and WebShell builds using the current V1 baseline; stop new compression admission and settle accepted operations before rollback. Existing retained journals establish their compaction revision on first read; if that evidence is unavailable, the capability is false and the revision is omitted.
+Idle Workspace Sessions — including cleanly idle-suspended Sessions whose sealed journal head can safely resume — support manual context compression when the Harness advertises `context-compression/1`. Send `POST /v1/agents/sessions/{sessionId}/compress` with `Idempotency-Key` and `{ "expected_compaction_revision": 0 }`, using the Session's current `compaction_revision`; WebShell uses `/api/agent/web-shell/v1/sessions/compress` and camelCase fields. The public `context_compression` capability advertises deployment support; the WebShell `contextCompression` capability also reflects the current caller grant and execution facts. A Workspace OPERATOR or OWNER can admit the durable `context_compression` operation; when the Session is suspended, the control plane acquires a Harness poller as needed and bounds claim waits (from the later of acceptance and claim demand) and other pre-execution handoff waits (from acceptance) by `qwen.managed-agent.harness.claim-deadline` (failing with `hosted_harness_capacity_unavailable` and withdrawing unclaimed demand when capacity cannot be acquired in time; persistent uncoded local preparation errors before submission settle terminally as `context_compression_unavailable`). The existing operation query returns `pending`, `running`, `recovery_blocked`, `completed` or `failed`, and a completed outcome is `compressed` or `noop`. Same-key retries resolve the original operation before mutable capability, revision and busy checks. Compression refuses active or queued Turns, approvals, unsettled Hooks, unresolved wake work, unsafe recovery states and conflicting context work. It does not create a user Turn or change approval, Plan or Workspace context revisions. After compression, context usage stays unknown until the next main-model observation. Deploy matching Server/Broker, Harness and WebShell builds using the current V1 baseline; stop new compression admission and settle accepted operations before rollback. Existing retained journals establish their compaction revision on first read; if that evidence is unavailable, the capability is false and the revision is omitted. See the [idle-suspended compression design](../../docs/design/2026-12-27-managed-idle-suspended-context-compression.md) ([简体中文](../../docs/design/2026-12-27-managed-idle-suspended-context-compression.zh-CN.md)).
 
 Schema V5 adds the current selection to the Session and copies it into each newly admitted Turn. Retries and recovery send that Turn's fixed model, never a later Session choice. No explicit selection preserves the original AgentDefinition/deployment behavior. Selection does not change the AgentDefinition identity, instructions, tools or approval policy. Each newly committed selection clears the latest context observation, including A→B→A without a Turn, until a new successful model request supplies usage. `modelSelection` in the summary describes the next-Turn setting; `modelContext` describes an actual successful request. An unavailable selected model fails closed rather than falling back to the deployment model.
 
@@ -2151,6 +2164,15 @@ preflight checks target interpreters and directly resolvable commands without
 running Hooks or connecting MCP; complex authored Shell expressions are checked
 when their approved invocation executes. Argument placeholders inside nested Shell
 substitution, backticks or heredocs are rejected explicitly.
+
+HTTP Hooks refuse private, link-local and shared (100.64.0.0/10) addresses by
+default, and a refused package Hook counts as failed and blocks the action it
+guards. If your Hook service is on an internal network, start the Worker with
+`QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true`. This applies to every HTTP Hook on
+that Worker, whoever published it, so limit what the Worker can reach with your
+network policy. Cloud metadata endpoints stay refused. A local-process Worker takes
+the variable from the server process and an external Worker from its own
+environment; an SSH Worker does not support it.
 
 See the linked [English design](../../docs/design/2026-10-24-managed-extension-packages.md)
 and [Chinese design](../../docs/design/2026-10-24-managed-extension-packages.zh-CN.md).

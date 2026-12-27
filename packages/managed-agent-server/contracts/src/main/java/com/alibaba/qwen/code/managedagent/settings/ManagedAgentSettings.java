@@ -111,8 +111,9 @@ public interface ManagedAgentSettings {
         public Duration getConnectTimeout();
         public Duration getRequestTimeout();
         public Duration getTurnDeadline();
+        public static final Duration DEFAULT_CLAIM_DEADLINE = Duration.ofSeconds(120);
         public default Duration getClaimDeadline() {
-            return Duration.ofSeconds(120);
+            return DEFAULT_CLAIM_DEADLINE;
         }
     }
     public interface SessionStore {
@@ -291,6 +292,9 @@ public interface ManagedAgentSettings {
         public List<? extends WorkspaceMount> getWorkspaceMounts();
         public String getWorkspaceCreationRoot();
         public boolean isLocalDirectoryImportEnabled();
+        public default boolean isLocalGithubAuthEnabled() {
+            return false;
+        }
         public interface WorkspaceMount {
             public String tenantId();
             public String storageId();

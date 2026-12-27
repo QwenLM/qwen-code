@@ -256,6 +256,11 @@ class SshSessionWorktreeTest {
 
         var frozen = sshService.freezeFiles(scope.binding(), scope.sessionFileScope());
         assertThat(frozen.request().get("sessionFileScope")).isEqualTo(scope.sessionFileScope());
+
+        sshService.github(scope.binding(), scope.sessionFileScope(),
+                Map.of("protocolVersion", 1, "operation", "list",
+                        "auth", Map.of("mode", "token", "token", "ghp_test")));
+        assertThat(connections.lastRequest.get("sessionFileScope")).isEqualTo(scope.sessionFileScope());
     }
 
     @Test
@@ -690,6 +695,12 @@ class SshSessionWorktreeTest {
             if (op.startsWith("worktree-")) {
                 Map<String, Object> versioned = new LinkedHashMap<>(result);
                 versioned.put("qwenVersion", worktreeQwenVersion);
+                return versioned;
+            }
+            if (request.containsKey("github")) {
+                Map<String, Object> versioned = new LinkedHashMap<>(result);
+                versioned.put("qwenVersion", worktreeQwenVersion);
+                versioned.put("github", Map.of("protocolVersion", 1, "kind", "ok", "pullRequests", List.of()));
                 return versioned;
             }
             return result;

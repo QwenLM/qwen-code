@@ -2153,25 +2153,19 @@ export function viewWorkingDirectoryProblem(
   return undefined;
 }
 
-function runGhPrView(
-  url: string,
-  cwd: string,
-  env?: Readonly<Record<string, string | undefined>>,
-  signal?: AbortSignal,
-): Promise<string> {
-  return runGh(
-    ['pr', 'view', url, '--json', GH_PR_VIEW_FIELDS],
-    cwd,
-    env,
-    GH_TIMEOUT_MS,
-    signal,
-  );
+function prViewUrlArgs(pr: ParsedPullRequestViewUrl): string[] | undefined {
+  if (!pr.hasPort) return [pr.canonicalUrl];
+  // gh pr view drops the port from URL arguments. Its --repo form preserves it.
+  const repo = `${pr.host}/${pr.owner}/${pr.repo}`;
+  // URL has already parsed and normalized bracketed IPv6 literals, which
+  // the bare repository slug validator does not accept.
+  if (!isSafeGhRepoArg(repo) && !pr.hostname.startsWith('[')) return undefined;
+  return [String(pr.number), '--repo', repo];
 }
 
 /**
- * View one PR by its web URL with the `gh` CLI. Going by URL, never by
- * number, makes `gh` resolve the PR's own repository instead of the one the
- * working directory belongs to, so `cwd` only sets where the child runs; it
+ * View one PR by its web URL with the `gh` CLI. The URL determines the
+ * repository, so `cwd` only sets where the child runs. It
  * must be an existing directory the process can enter (otherwise the view
  * fails as `cwd_missing` or `cwd_unusable` before any process starts), and
  * the caller passes a private one,
@@ -2190,8 +2184,9 @@ export async function fetchGitHubPullRequestView(
   env?: Readonly<Record<string, string | undefined>>,
   options?: { signal?: AbortSignal },
 ): Promise<FetchGitHubPullRequestViewResult> {
-  const viewUrl = pullRequestViewUrl(url);
-  if (viewUrl === undefined) {
+  const parsed = parsePullRequestViewUrlParts(url);
+  const selector = parsed && prViewUrlArgs(parsed);
+  if (!selector) {
     return {
       kind: 'failed',
       reason: 'not_a_pr_url',
@@ -2207,7 +2202,13 @@ export async function fetchGitHubPullRequestView(
   }
   let stdout: string;
   try {
-    stdout = await runGhPrView(viewUrl, cwd, env, options?.signal);
+    stdout = await runGh(
+      ['pr', 'view', ...selector, '--json', GH_PR_VIEW_FIELDS],
+      cwd,
+      env,
+      GH_TIMEOUT_MS,
+      options?.signal,
+    );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return { kind: 'cli_unavailable' };
@@ -3885,7 +3886,7 @@ export type FetchGitHubPullRequestFilesResult =
        * slug to 400 without matching the human-readable prose (which a reword
        * would silently break). Mirrors the view helper's `reason`.
        */
-      reason?: 'invalid_repo';
+      reason?: 'invalid_repo' | 'repository_changed';
     };
 
 interface GhPrFileEntry {
@@ -4809,8 +4810,12 @@ export async function fetchPullRequestByReference(
   cwd: string,
   reference: string,
   env?: Readonly<Record<string, string | undefined>>,
+  options?: { repo?: string; skipGitRootLookup?: boolean },
 ): Promise<PullRequestReferenceResolution> {
   const childEnv = ghEnv(env);
+  if (options?.repo !== undefined && !isSafeGhRepoArg(options.repo)) {
+    return { status: 'error', reason: 'failed' };
+  }
   // A missing cwd spawns the same ENOENT as a missing gh binary; classify
   // it as 'failed' so 'unavailable' keeps meaning "gh is not installed".
   // Check the caller-named cwd BEFORE resolving the git root: findGitRoot
@@ -4821,11 +4826,23 @@ export async function fetchPullRequestByReference(
     return { status: 'error', reason: 'failed' };
   }
   // A URL names its own repo, but a bare number needs the checkout's repo
-  // context; outside a repo gh still runs (and fails) in the given cwd.
-  const runDir = findGitRoot(cwd) ?? cwd;
+  // context; callers that already validated cwd confinement can pass
+  // skipGitRootLookup so gh never runs with a parent checkout outside the
+  // Workspace as its working directory.
+  const runDir = options?.skipGitRootLookup ? cwd : (findGitRoot(cwd) ?? cwd);
+  const parsed = parsePullRequestViewUrlParts(reference);
+  const selector = parsed ? prViewUrlArgs(parsed) : [reference];
+  if (!selector || (parsed && options?.repo !== undefined)) {
+    return { status: 'error', reason: 'failed' };
+  }
+  const args = ['pr', 'view', ...selector];
+  if (options?.repo !== undefined) {
+    args.push('--repo', options.repo);
+  }
+  args.push('--json', 'number,url,state');
   const { error, stdout } = await execTrackedGhSubprocess(
     resolveGhBinary(childEnv, runDir),
-    ['pr', 'view', reference, '--json', 'number,url,state'],
+    args,
     {
       cwd: runDir,
       timeout: GH_TIMEOUT_MS,

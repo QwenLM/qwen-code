@@ -19,6 +19,7 @@ interface MockGoal {
   setAt: number;
   lastReason?: string;
   hasActivePrompt: boolean;
+  readOnly?: boolean;
   snapshot: {
     v: 2;
     activity: 'idle' | 'running' | 'verifying';
@@ -2152,5 +2153,47 @@ describe('GoalsDialog multi-workspace', () => {
     click(document.querySelector('button[aria-label="Edit goal"]'));
     expect(document.querySelector('textarea')).not.toBeNull();
     expect(document.querySelector('select')).toBeNull();
+  });
+
+  it('hides edit, pause, resume, and clear controls for readOnly persisted goals', async () => {
+    const pausedSnapshot = (goalId: string) => ({
+      v: 2 as const,
+      activity: 'idle' as const,
+      goal: {
+        goalId,
+        revision: 1,
+        objective: 'paused goal',
+        status: 'paused' as const,
+        evidenceCursor: { recordId: null },
+        turnCount: 1,
+        activeTimeMs: 1000,
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    });
+    await mount([
+      baseGoal({
+        sessionId: 's-ro',
+        readOnly: true,
+        snapshot: pausedSnapshot('g-ro'),
+      }),
+      baseGoal({ sessionId: 's-rw', snapshot: pausedSnapshot('g-rw') }),
+    ]);
+
+    expect(
+      document.querySelectorAll('[data-testid="goal-open-session"]'),
+    ).toHaveLength(2);
+    expect(
+      document.querySelectorAll('button[aria-label="Edit goal"]'),
+    ).toHaveLength(1);
+    expect(
+      document.querySelectorAll('button[aria-label="Pause goal"]'),
+    ).toHaveLength(0);
+    expect(
+      document.querySelectorAll('button[aria-label="Resume goal"]'),
+    ).toHaveLength(1);
+    expect(
+      document.querySelectorAll('button[aria-label="Clear goal"]'),
+    ).toHaveLength(1);
   });
 });

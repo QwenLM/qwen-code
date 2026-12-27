@@ -1,0 +1,283 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { once } from 'node:events';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
+
+const cli = `
+import { appendFileSync, writeFileSync } from 'node:fs';
+const [command, action, ...args] = process.argv.slice(2);
+const option = name => args.find(a => a.startsWith('--' + name + '=')).split('=')[1];
+if (command !== 'worker' || process.env.QWEN_SERVER_TOKEN || process.env.QWEN_PERSONAL_WORKER_CONFIG || process.env.OPENAI_API_KEY || args.join(' ').includes('enrollment-secret')) process.exit(2);
+const config = option('config');
+const expectedHome = config.replace(/[\\/]config\\.json$/, '');
+if (process.env.HOME !== expectedHome || process.env.USERPROFILE !== expectedHome) process.exit(7);
+if (action === 'connect') {
+  if (process.send || process.env.QWEN_MANAGED_WORKER_IPC) process.exit(5);
+  let token = '';
+  for await (const part of process.stdin) token += part;
+  if (!args.includes('--token-stdin') || token !== 'enrollment-secret') process.exit(3);
+  const serverUrl = option('server');
+  writeFileSync(config, JSON.stringify({ version: 1, nodeId: 'node', deviceToken: 'device-secret', serverUrl, displayName: token, allowedRoots: args.filter(a => a.startsWith('--root=')).map(a => a.slice(7)), allowShell: !args.includes('--no-shell') }), { mode: 0o600 });
+  writeFileSync(config + '.env.json', JSON.stringify({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }));
+  if (serverUrl.endsWith('/fail')) { console.error(token); process.exit(1); }
+  if (serverUrl.endsWith('/hang')) { writeFileSync('pending', ''); setInterval(() => {}, 1000); }
+} else if (action === 'start') {
+  if (!process.send || process.env.QWEN_MANAGED_WORKER_IPC !== '1') process.exit(6);
+  process.on('message', event => {
+    if (event === 'disconnect') process.disconnect();
+    else if (typeof event === 'string') process.send({ type: 'worker.gateway', event, at: Date.now() });
+    else if (event && typeof event === 'object') process.send({ type: 'worker.gateway', event: event.event, at: event.at });
+  });
+  appendFileSync('starts', process.pid + '\\n');
+  setInterval(() => {}, 1000);
+} else process.exit(4);
+`;
+
+describe('ManagedLocalPersonalWorker', () => {
+  let directory: string;
+  let entry: string;
+  let worker: ManagedLocalPersonalWorker;
+  const file = (name: string) => path.join(directory, 'personal-worker', name);
+  const input = {
+    serverUrl: 'https://gateway.example',
+    token: 'enrollment-secret',
+    allowedRoots: [path.resolve('first root'), path.resolve('second')],
+    allowShell: false,
+  };
+  const empty = {
+    paired: false,
+    running: false,
+    enabled: false,
+    gatewayState: 'offline',
+  };
+
+  beforeEach(async () => {
+    directory = await mkdtemp(path.resolve('.worker-test-'));
+    entry = path.join(directory, 'cli.mjs');
+    await writeFile(entry, cli);
+    worker = new ManagedLocalPersonalWorker(directory, entry, process.env);
+    vi.stubEnv('QWEN_SERVER_TOKEN', 'private');
+    vi.stubEnv('OPENAI_API_KEY', 'private');
+    vi.stubEnv(
+      'QWEN_PERSONAL_WORKER_CONFIG',
+      path.join(directory, 'standalone'),
+    );
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await worker.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it('pairs privately, serializes grants and returns only public fields', async () => {
+    expect(await worker.status()).toEqual(empty);
+    await expect(worker.start()).rejects.toThrow();
+    const first = worker.pair(input);
+    await expect(worker.pair(input)).rejects.toThrow(/Disconnect/);
+    expect(await first).toEqual({
+      paired: true,
+      running: false,
+      enabled: false,
+      gatewayState: 'offline',
+      serverUrl: input.serverUrl,
+      allowedRoots: input.allowedRoots,
+      allowShell: false,
+    });
+    expect(existsSync(path.join(directory, 'standalone'))).toBe(false);
+    if (process.platform !== 'win32') {
+      expect(statSync(file('')).mode & 0o777).toBe(0o700);
+      expect(statSync(file('config.json')).mode & 0o777).toBe(0o600);
+    }
+    await worker.resume();
+    expect((await worker.status()).running).toBe(false);
+    expect(await worker.disconnect()).toEqual(empty);
+    expect(existsSync(file('config.json'))).toBe(false);
+    expect((await worker.pair({ ...input, allowShell: true })).allowShell).toBe(
+      true,
+    );
+  });
+
+  it('starts once, preserves opt-in across shutdown and disables on stop', async () => {
+    await worker.pair(input);
+    await Promise.all([worker.start(), worker.start(), worker.resume()]);
+    const pids = () =>
+      readFileSync(file('starts'), 'utf8').trim().split('\n').map(Number);
+    await vi.waitFor(() => expect(pids()).toHaveLength(1));
+    await Promise.all([worker.close(), worker.close()]);
+    expect(() => process.kill(pids()[0], 0)).toThrow();
+    expect(await worker.status()).toMatchObject({
+      running: false,
+      enabled: true,
+    });
+    await expect(worker.start()).rejects.toThrow();
+    worker = new ManagedLocalPersonalWorker(directory, entry, process.env);
+    await worker.resume();
+    await vi.waitFor(() => expect(pids()).toHaveLength(2));
+    expect(await worker.stop()).toMatchObject({
+      running: false,
+      enabled: false,
+    });
+    await worker.close();
+    worker = new ManagedLocalPersonalWorker(directory, entry, process.env);
+    await worker.resume();
+    expect((await worker.status()).running).toBe(false);
+    await worker.start();
+    expect(await worker.disconnect()).toEqual(empty);
+  });
+
+  it('isolates exits and permits restart without losing the preference', async () => {
+    await worker.pair(input);
+    await writeFile(entry, 'process.exit(1);');
+    await worker.start();
+    await vi.waitFor(async () =>
+      expect(await worker.status()).toMatchObject({
+        running: false,
+        enabled: true,
+        gatewayState: 'offline',
+      }),
+    );
+    await writeFile(entry, cli);
+    expect((await worker.start()).running).toBe(true);
+  });
+
+  it('expires confirmations and isolates them across crashes and manual restarts', async () => {
+    await worker.pair(input);
+    expect(await worker.start()).toMatchObject({ gatewayState: 'connecting' });
+    const child = worker['child']!;
+    const expectState = async (gatewayState: string) => {
+      await vi.waitFor(async () => {
+        const status = await worker.status();
+        expect(status.gatewayState).toBe(gatewayState);
+        expect(status).not.toHaveProperty('displayName');
+        expect(JSON.stringify(status)).not.toContain(input.token);
+        if (gatewayState !== 'online')
+          expect(status).not.toHaveProperty('lastGatewayAckAt');
+      });
+    };
+    const before = Date.now();
+    child.send('ack');
+    await expectState('online');
+    const ack = (await worker.status()).lastGatewayAckAt!;
+    expect(ack).toBeGreaterThanOrEqual(before);
+    expect(ack).toBeLessThanOrEqual(Date.now());
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(ack + 45_000);
+    try {
+      expect((await worker.status()).gatewayState).toBe('unknown');
+      expect(await worker.status()).not.toHaveProperty('lastGatewayAckAt');
+    } finally {
+      clock.mockRestore();
+    }
+    child.send('ack');
+    await expectState('online');
+    child.send('reconnecting');
+    await expectState('reconnecting');
+    const reconnectClock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.now() + 45_000);
+    try {
+      expect((await worker.status()).gatewayState).toBe('unknown');
+    } finally {
+      reconnectClock.mockRestore();
+    }
+    child.send('ack');
+    await expectState('online');
+    child.kill('SIGKILL');
+    await expectState('offline');
+    expect(await worker.status()).toMatchObject({
+      running: false,
+      enabled: true,
+    });
+    await worker.start();
+    child.emit('message', {
+      type: 'worker.gateway',
+      event: 'ack',
+      at: Date.now(),
+    });
+    await expectState('connecting');
+    worker['child']!.send('ack');
+    await expectState('online');
+    worker['child']!.send('disconnect');
+    await expectState('unknown');
+    expect((await worker.status()).running).toBe(true);
+    await worker.stop();
+    await expectState('offline');
+  });
+
+  it('cleans failed enrollment and masks malformed credentials', async () => {
+    await expect(
+      worker.pair({ ...input, serverUrl: input.serverUrl + '/fail' }),
+    ).rejects.toThrow(/^Personal worker pairing failed\.$/);
+    expect(await worker.status()).toEqual(empty);
+    await worker.pair(input);
+    await writeFile(file('config.json'), 'device-secret');
+    await expect(worker.resume()).resolves.toBeUndefined();
+    await expect(worker.status()).rejects.toThrow(
+      /^Invalid personal worker configuration\.$/,
+    );
+    expect(await worker.disconnect()).toEqual(empty);
+  });
+
+  it('rejects future-dated IPC acknowledgments without suppressing later offline state', async () => {
+    await worker.pair(input);
+    await worker.start();
+    const child = worker['child']!;
+    const received = once(child, 'message');
+    child.send({ event: 'ack', at: Date.now() + 60_000 });
+    await received;
+    expect((await worker.status()).gatewayState).not.toBe('online');
+    child.send('offline');
+    await vi.waitFor(async () => {
+      expect(await worker.status()).toMatchObject({
+        running: true,
+        gatewayState: 'offline',
+      });
+    });
+  });
+
+  it('resolves PATH and SystemRoot case-insensitively from a plain env object', async () => {
+    await worker.close();
+    worker = new ManagedLocalPersonalWorker(directory, entry, {
+      Path: 'mixed-path',
+      systemroot: 'mixed-root',
+    });
+    await worker.pair(input);
+    expect(
+      JSON.parse(readFileSync(`${file('config.json')}.env.json`, 'utf8')),
+    ).toEqual({ PATH: 'mixed-path', SystemRoot: 'mixed-root' });
+  });
+
+  it('replaces a damaged private configuration by pairing again', async () => {
+    await worker.pair(input);
+    await writeFile(file('config.json'), 'broken', { mode: 0o600 });
+    await expect(worker.status()).rejects.toThrow(
+      /^Invalid personal worker configuration\.$/,
+    );
+    expect((await worker.pair(input)).paired).toBe(true);
+  });
+
+  it('cancels in-flight enrollment and prevents a queued start on close', async () => {
+    const pairing = worker.pair({
+      ...input,
+      serverUrl: input.serverUrl + '/hang',
+    });
+    const pending = Promise.allSettled([pairing, worker.start()]);
+    await vi.waitFor(() => expect(existsSync(file('pending'))).toBe(true));
+    expect(await worker.status()).toEqual(empty);
+    await worker.close();
+    await expect(worker.disconnect()).rejects.toThrow(/closed/);
+    expect((await pending).map((r) => r.status)).toEqual([
+      'rejected',
+      'rejected',
+    ]);
+    expect(await worker.status()).toEqual(empty);
+  });
+});

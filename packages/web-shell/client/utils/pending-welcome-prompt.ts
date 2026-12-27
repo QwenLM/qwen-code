@@ -7,6 +7,7 @@
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { DaemonUserMessage } from '../adapters/messageTypes.js';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes.js';
+import { startsWithShellBang } from '../components/composer/shell-mode-input.js';
 
 export interface PendingWelcomePrompt {
   readonly token: symbol;
@@ -43,7 +44,7 @@ export function shouldShowPendingWelcomePrompt(params: {
   if (
     trimmed.startsWith('/') ||
     (params.shellCommandEnabled !== false &&
-      trimmed.startsWith('!') &&
+      startsWithShellBang(trimmed) &&
       !/[\r\n]/.test(trimmed))
   ) {
     return false;
