@@ -1,0 +1,19 @@
+# Managed action retries within one page
+
+[English](managed-response-guard.md) | [简体中文](managed-response-guard.zh-CN.md)
+
+## Problem and scope
+
+A hook-local lock disappears on remount or timeout. HTTP 202 means admission, not delivery. Protect session responses and future Inbox callers within one page, not across tabs, refresh or page closure. No Inbox write UI, persistent state, server or Legacy changes.
+
+## Decision
+
+Share a synchronous reservation between both Managed controller bindings and `useManagedActions`. Bind the provider identity and client to the source session and Action. Pin kind, both revisions and the existing canonical response key; do not retain question text or credentials. Reject conflicting or expired attempts. Keep uncertain reservations across navigation and identity changes. A different identity cannot resume the original request.
+
+Only explicit identical retries may replay a lost admission. With an operation ID, the Java provider follows that operation instead of submitting again. Keep the controller's pending operation until authoritative settlement. Never infer delivery from an absent list row. Ambiguous failures can prevent further decisions until expiry; this is preferable to guessing.
+
+The Java provider binds reservations to the server and `productScope`. Without an explicit actor scope, a replacement provider cannot prove continuity and cannot resume a reserved Action. Ignore stale rows after authoritative completion or cancellation. Only `action_response_delivery_failed` permits explicit replay of the same decision after a failed operation; a failed query never falls back to writing.
+
+## Acceptance
+
+Exercise overlapping mounts, switching back, timeouts before and after admission, canonical question ordering, refusal, expiry and terminal results with mock transports. Run focused Web Shell tests, build, typecheck, bundle and managed-host build. Compare isolated Chromium at 1280 and 390 pixels against D3b: no second write on conflict or known operation. No live approvals.

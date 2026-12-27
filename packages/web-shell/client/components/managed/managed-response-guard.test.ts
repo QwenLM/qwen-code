@@ -1,0 +1,231 @@
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentPendingPermissionAction,
+} from './managed-agent-provider';
+import { sendManagedResponse } from './managed-response-guard';
+import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
+import { pendingQuestion } from './managed-question.test-fixtures';
+import { questionResponseKey } from './managed-question-response';
+
+type Actions = NonNullable<ManagedAgentProvider['actions']>;
+const action: ManagedAgentPendingPermissionAction = {
+  sessionId: 's',
+  actionId: 'a',
+  functionCallId: 'f',
+  toolName: 'mock',
+  inputRevision: 1,
+  policyRevision: 'p',
+  expiresAt: Date.now() + 600000,
+  options: [
+    { id: 'allow', label: 'Allow' },
+    { id: 'deny', label: 'Deny' },
+  ],
+};
+const command = { clientId: 'first', idempotencyKey: 'a:allow' };
+function fixture(responseScope?: string) {
+  const respond = vi.fn<Actions['respond']>();
+  const confirmResponse = vi.fn<NonNullable<Actions['confirmResponse']>>();
+  const provider = {
+    actions: {
+      respond,
+      confirmResponse,
+      responseScope: responseScope
+        ? { key: responseScope, identity: responseScope }
+        : undefined,
+    },
+  } as unknown as ManagedAgentProvider;
+  return { respond, confirmResponse, provider };
+}
+describe('page-local managed responses', () => {
+  it('fails closed across Java provider recreation without a proven identity', async () => {
+    const options = {
+      baseUrl: 'https://fixture.invalid',
+      fetch: vi.fn<typeof fetch>().mockRejectedValue(new Error('disconnect')),
+    };
+    const first = createJavaManagedAgentProvider(options);
+    const next = createJavaManagedAgentProvider({
+      ...options,
+      enableTurnTimings: false,
+    });
+    await expect(
+      sendManagedResponse(first, action, 'allow', command),
+    ).rejects.toThrow('disconnect');
+    expect(await sendManagedResponse(next, action, 'allow', command)).toBe(
+      false,
+    );
+    expect(
+      await sendManagedResponse(next, action, 'deny', {
+        ...command,
+        idempotencyKey: 'a:deny',
+      }),
+    ).toBe(false);
+    expect(options.fetch).toHaveBeenCalledTimes(1);
+  });
+  it('does not partition the same Action by default agent or workspace UI', async () => {
+    const options = {
+      baseUrl: 'https://fixture.invalid/',
+      productScope: 'host:actor',
+      fetch: vi.fn<typeof fetch>().mockRejectedValue(new Error('lost')),
+    };
+    const first = createJavaManagedAgentProvider(options);
+    await expect(
+      sendManagedResponse(first, action, 'allow', command),
+    ).rejects.toThrow('lost');
+    for (const enableWorkspaceBinding of [false, true]) {
+      const next = createJavaManagedAgentProvider({
+        ...options,
+        baseUrl: 'https://fixture.invalid',
+        agentId: 'alternate',
+        enableWorkspaceBinding,
+      });
+      expect(
+        await sendManagedResponse(next, action, 'deny', {
+          ...command,
+          idempotencyKey: 'a:deny',
+        }),
+      ).toBe(false);
+    }
+    expect(options.fetch).toHaveBeenCalledTimes(1);
+  });
+  it('retains the decision after failed delivery and only explicitly retries the original key', async () => {
+    const { provider, respond } = fixture();
+    respond.mockImplementationOnce(async (_, __, opts) => {
+      const op = { sessionId: 's', operationId: 'original' };
+      opts.onAccepted?.(op);
+      opts.onSettlement?.({ ...op, status: 'failed' });
+      throw { code: 'action_response_delivery_failed' };
+    });
+    await expect(
+      sendManagedResponse(provider, action, 'allow', command),
+    ).rejects.toMatchObject({ code: 'action_response_delivery_failed' });
+    expect(
+      await sendManagedResponse(provider, action, 'deny', {
+        ...command,
+        idempotencyKey: 'a:deny',
+      }),
+    ).toBe(false);
+    expect(await sendManagedResponse(provider, action, 'allow', command)).toBe(
+      true,
+    );
+    expect(respond.mock.calls.map((call) => call[2].idempotencyKey)).toEqual([
+      'a:allow',
+      'a:allow',
+    ]);
+  });
+  it('fences a reconstructed provider, session switch, client change, conflicting option and stale revisions', async () => {
+    const first = fixture('actor-a');
+    const back = fixture('actor-a');
+    const other = fixture('actor-b');
+    let disconnect!: () => void;
+    first.respond.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          disconnect = () => reject(new Error('lost'));
+        }),
+    );
+    const inFlight = sendManagedResponse(
+      first.provider,
+      action,
+      'allow',
+      command,
+    );
+    const send = (changes: Partial<ManagedAgentPendingPermissionAction> = {}) =>
+      sendManagedResponse(
+        back.provider,
+        { ...action, ...changes },
+        'allow',
+        command,
+      );
+    expect(await send()).toBe(false);
+    disconnect();
+    await expect(inFlight).rejects.toThrow('lost');
+    expect(
+      await sendManagedResponse(back.provider, action, 'deny', {
+        ...command,
+        idempotencyKey: 'a:deny',
+      }),
+    ).toBe(false);
+    expect(
+      await sendManagedResponse(back.provider, action, 'allow', {
+        ...command,
+        clientId: 'other',
+      }),
+    ).toBe(false);
+    expect(await send({ inputRevision: 2 })).toBe(false);
+    expect(await send({ policyRevision: 'v2' })).toBe(false);
+    expect(await send({ expiresAt: 0 })).toBe(false);
+    expect(back.respond).not.toHaveBeenCalled();
+    expect(
+      await sendManagedResponse(other.provider, action, 'allow', command),
+    ).toBe(true);
+    expect(await send({ sessionId: 'different' })).toBe(true);
+    expect(await send()).toBe(true);
+    expect(await send({ inputRevision: 2 })).toBe(false);
+    expect(back.respond).toHaveBeenCalledTimes(2);
+  });
+  it('rejects changed question text and a different key after disconnect', async () => {
+    const { provider, respond } = fixture();
+    const q = pendingQuestion();
+    const answers = [
+      { questionId: 'q1', text: 'one' },
+      { questionId: 'q2', text: 'two' },
+    ];
+    const idempotencyKey = questionResponseKey(q, answers);
+    respond.mockRejectedValueOnce(new Error('lost'));
+    const send = (items: typeof answers, key: string) =>
+      sendManagedResponse(
+        provider,
+        q,
+        { kind: 'question', answers: items },
+        { ...command, idempotencyKey: key },
+      );
+    await expect(send(answers, idempotencyKey)).rejects.toThrow('lost');
+    const changed = [answers[0], { questionId: 'q2', text: 'three' }];
+    expect(await send(changed, questionResponseKey(q, changed))).toBe(false);
+    expect(await send(changed, idempotencyKey)).toBe(false);
+    expect(await send(answers, 'different')).toBe(false);
+    expect(await send(answers, idempotencyKey)).toBe(true);
+    expect(respond).toHaveBeenCalledTimes(2);
+  });
+  it.each(['action_cancelled', 'action_expired', 'action_already_resolved'])(
+    'does not replay after %s even when a stale read lists it',
+    async (code) => {
+      const { provider, respond } = fixture();
+      respond.mockRejectedValueOnce({ status: 409, code });
+      await expect(
+        sendManagedResponse(provider, action, 'allow', command),
+      ).rejects.toMatchObject({ code });
+      expect(
+        await sendManagedResponse(provider, action, 'allow', command),
+      ).toBe(false);
+      expect(respond).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('never falls back to a write after admission or a failed query', async () => {
+    const { provider, respond, confirmResponse } = fixture();
+    const send = () => sendManagedResponse(provider, action, 'allow', command);
+    respond.mockImplementation(async (_, __, opts) =>
+      opts.onAccepted?.({ sessionId: 's', operationId: 'op' }),
+    );
+    await expect(send()).rejects.toThrow('not confirmed');
+    confirmResponse
+      .mockRejectedValueOnce({ status: 403 })
+      .mockImplementationOnce(async (_, operationId, opts) =>
+        opts.onSettlement?.({
+          sessionId: 'wrong',
+          operationId,
+          status: 'completed',
+        }),
+      )
+      .mockImplementationOnce(async (sessionId, operationId, opts) =>
+        opts.onSettlement?.({ sessionId, operationId, status: 'completed' }),
+      );
+    await expect(send()).rejects.toEqual({ status: 403 });
+    await expect(send()).rejects.toThrow('mismatch');
+    expect(await send()).toBe(true);
+    expect(await send()).toBe(false);
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(confirmResponse).toHaveBeenCalledTimes(3);
+  });
+});

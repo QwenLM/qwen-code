@@ -694,11 +694,20 @@ describe('useManagedActions', () => {
     expect(hook.latest?.answerError).toEqual(new Error('offline'));
     expect(hook.latest?.loadError).toBeUndefined();
 
-    await act(() => hook.latest!.respond(pending, 'allow'));
-    expect(respond).toHaveBeenLastCalledWith(pending, 'allow', {
-      clientId: 'client-1',
-      idempotencyKey: 'tool_approval_1:allow',
+    await act(async () => {
+      expect(await hook.latest!.respond(pending, 'allow')).toBe('skipped');
     });
+    expect(respond).toHaveBeenCalledTimes(1);
+    await act(() => hook.latest!.respond(pending, 'deny'));
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(respond).toHaveBeenLastCalledWith(
+      pending,
+      'deny',
+      expect.objectContaining({
+        clientId: 'client-1',
+        idempotencyKey: 'tool_approval_1:deny',
+      }),
+    );
     await vi.waitFor(() => expect(listPending).toHaveBeenCalledTimes(2));
     expect(hook.latest?.action).toBeUndefined();
     hook.rerender({ events: [update(8)] });
@@ -1245,18 +1254,21 @@ describe('useManagedActions', () => {
     const ended = Object.assign(new Error('Action decision expired'), {
       code: 'action_response_decision_expired',
     });
-    const listPending = vi.fn().mockResolvedValue([expired]);
+    const listPending = vi
+      .fn()
+      .mockResolvedValueOnce([pending])
+      .mockResolvedValue([expired]);
     const respond = vi.fn().mockRejectedValue(ended);
     const provider = {
       actions: { listPending, respond },
     } as unknown as ManagedAgentProvider;
     const hook = mount(provider, { enabled: true, events: [] });
-    await vi.waitFor(() => expect(hook.latest?.action).toEqual(expired));
+    await vi.waitFor(() => expect(hook.latest?.action).toEqual(pending));
 
     await act(async () => {
       await expect(hook.latest!.respond(pending, 'allow')).rejects.toBe(ended);
     });
-    expect(hook.latest?.action).toEqual(expired);
+    expect(hook.latest?.action).toEqual(pending);
     expect(hook.latest?.answerError).toBe(ended);
 
     // A later read still lists the Action, and the reason survives it.
@@ -1265,8 +1277,12 @@ describe('useManagedActions', () => {
     await vi.waitFor(() =>
       expect(listPending.mock.calls.length).toBeGreaterThan(reads),
     );
-    expect(hook.latest?.action).toEqual(expired);
+    await vi.waitFor(() => expect(hook.latest?.action).toEqual(expired));
     expect(hook.latest?.answerError).toBe(ended);
+    await act(async () => {
+      expect(await hook.latest!.respond(expired, 'allow')).toBe('skipped');
+    });
+    expect(respond).toHaveBeenCalledTimes(1);
   });
 
   it('drops an approval another client already answered', async () => {
@@ -1293,7 +1309,7 @@ describe('useManagedActions', () => {
     await vi.waitFor(() => expect(listPending).toHaveBeenCalledTimes(2));
   });
 
-  it('shows an ended approval again when the next read still lists it', async () => {
+  it('keeps a cancelled approval hidden when a stale read still lists it', async () => {
     const ended = Object.assign(new Error('Action cancelled'), {
       status: 409,
       code: 'action_cancelled',
@@ -1308,8 +1324,15 @@ describe('useManagedActions', () => {
 
     await act(() => hook.latest!.respond(pending, 'allow'));
     await vi.waitFor(() => expect(listPending).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(hook.latest?.action).toEqual(pending));
+    await act(async () => Promise.resolve());
+    expect(hook.latest?.action).toBeUndefined();
     expect(hook.latest?.answerError).toBeUndefined();
+    act(() => root?.unmount());
+    const again = mount(provider, { enabled: true, events: [] });
+    await vi.waitFor(() => expect(again.latest?.loaded).toBe(true));
+    expect(listPending).toHaveBeenCalledTimes(3);
+    expect(again.latest?.actions).toEqual([]);
+    expect(respond).toHaveBeenCalledTimes(1);
   });
 
   it('does not retry a read the service answered definitively', async () => {

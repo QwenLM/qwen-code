@@ -4137,7 +4137,8 @@ function ManagedSessionsContent({
                   approvals.action && managedActionKey(approvals.action)
                 }
                 questionKey={
-                  approvals.action && managedActionKey(approvals.action)
+                  approvals.action &&
+                  `${managedActionKey(approvals.action)}:${approvals.questionRetry}`
                 }
                 planExecutionMode={
                   approvals.action?.sessionId === sessionId &&

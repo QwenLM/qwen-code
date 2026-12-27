@@ -7,6 +7,7 @@ import type {
   ManagedAgentSessionEvent,
 } from './managed-agent-provider';
 import { isNonRetryableClientError } from './managed-request-error';
+import { responseEnded, sendManagedResponse } from './managed-response-guard';
 import type { ManagedQuestionDraft } from './managed-question-response';
 import {
   canonicalQuestionAnswers,
@@ -82,6 +83,7 @@ export interface ManagedActionsState {
   cancelInboxFocus(): void;
   inboxStatus?: 'loading' | 'unavailable';
   questionDraft: ManagedQuestionDraft;
+  questionRetry?: number;
   setQuestionDraft(
     action: ManagedAgentPendingAction,
     draft: ManagedQuestionDraft,
@@ -171,6 +173,7 @@ export function useManagedActions(
     ReadonlySet<string>
   >(new Set());
   const [revision, setRevision] = useState(0);
+  const [questionRetry, setQuestionRetry] = useState({ key: '', count: 0 });
   const inbox = useRef<
     { credentials: typeof credentials; target: InboxTarget } | undefined
   >(undefined);
@@ -199,10 +202,6 @@ export function useManagedActions(
     }
   }
   const loadFailures = useRef(0);
-  // Actions hidden because the service reported them ended when answered. A
-  // read that still lists one shows it again, so a wrong report cannot hide
-  // an approvable Action.
-  const endedAnswers = useRef(new Set<string>());
   const inFlight = useRef(new Map<string, typeof owner>());
   const trigger = useMemo(() => {
     let last = 0;
@@ -228,7 +227,6 @@ export function useManagedActions(
     else cancelInboxFocus();
     setSubmitting(new Set());
     loadFailures.current = 0;
-    endedAnswers.current.clear();
   }, [owner, cancelInboxFocus]);
 
   useEffect(() => {
@@ -283,23 +281,16 @@ export function useManagedActions(
         signal: abort.signal,
         ...(includeChildren ? { includeChildren: true } : {}),
       })
-      .then((actions) => {
+      .then((listedActions) => {
         if (abort.signal.aborted || ownerRef.current !== owner) return;
         loadFailures.current = 0;
+        const actions = listedActions.filter(
+          (entry) =>
+            !responseEnded(owner.credentials.provider, clientId, entry),
+        );
         finishInboxRead(actions);
         setPending({ owner, actions });
         setLoadError(undefined);
-        const stillListed = actions
-          .map(managedActionKey)
-          .filter((id) => endedAnswers.current.has(id));
-        endedAnswers.current.clear();
-        if (stillListed.length > 0) {
-          setAnswered((current) => {
-            const next = new Set(current);
-            for (const id of stillListed) next.delete(id);
-            return next;
-          });
-        }
         const listed = new Set(actions.map(managedActionKey));
         setAnswerErrors(
           (current) => new Map([...current].filter(([key]) => listed.has(key))),
@@ -400,8 +391,14 @@ export function useManagedActions(
     )
       setSelection({ owner, key: selectedIdentity });
   }, [owner, selectedIdentity, selection]);
-  const current = useRef({ owner, actions, answered, reader });
-  current.current = { owner, actions, answered, reader };
+  const current = useRef({
+    owner,
+    actions,
+    answered,
+    reader,
+    forbiddenSessions,
+  });
+  current.current = { owner, actions, answered, reader, forbiddenSessions };
 
   const select = useCallback(
     (target: ManagedAgentPendingAction) => {
@@ -449,7 +446,15 @@ export function useManagedActions(
           managedActionKey(entry) === key && !current.current.answered.has(key),
       );
       const actionReader = current.current.reader;
-      if (!target || !actionReader) return 'skipped';
+      if (
+        !target ||
+        !actionReader ||
+        (requested.kind ?? 'permission') !== (target.kind ?? 'permission') ||
+        requested.expiresAt !== target.expiresAt ||
+        requested.functionCallId !== target.functionCallId ||
+        current.current.forbiddenSessions.has(target.sessionId)
+      )
+        return 'skipped';
       if (inFlight.current.get(key) === owner) return 'skipped';
       if (inbox.current) cancelInboxFocus();
       inFlight.current.set(key, owner);
@@ -461,6 +466,7 @@ export function useManagedActions(
         );
       if (target.kind !== 'question')
         setAnswered((current) => new Set(current).add(key));
+      let admitted = false;
       try {
         if ((target.kind === 'question') !== (typeof response !== 'string')) {
           throw new Error('Action response kind does not match the request');
@@ -474,14 +480,32 @@ export function useManagedActions(
             : response;
         const idempotencyKey =
           target.kind === 'question' && typeof submitted !== 'string'
-            ? await questionResponseKey(target, submitted.answers)
+            ? questionResponseKey(target, submitted.answers)
             : `${target.actionId}:${submitted}`;
         if (!isPending()) return 'skipped';
-        await actionReader.respond(target, submitted, {
-          clientId,
-          idempotencyKey,
-          ...options,
-        });
+        const sent = await sendManagedResponse(
+          credentials.provider,
+          target,
+          submitted,
+          {
+            ...options,
+            onAccepted(admission) {
+              admitted = true;
+              options?.onAccepted?.(admission);
+            },
+            clientId,
+            idempotencyKey,
+          },
+        );
+        if (!sent) {
+          if (isPending())
+            setAnswered((current) => {
+              const next = new Set(current);
+              next.delete(key);
+              return next;
+            });
+          return 'skipped';
+        }
         // The send already completed; even if a concurrent re-list dropped the
         // action before the response settled, report `'responded'` rather than
         // `'skipped'` so callers do not treat a delivered answer as refused.
@@ -522,7 +546,6 @@ export function useManagedActions(
         if (endedAction(failure)) {
           // No retry can succeed, so keep the card hidden and read the list
           // again instead of offering an answer the service will refuse.
-          endedAnswers.current.add(key);
           setAnswered((current) => new Set(current).add(key));
           setAnswerErrors((current) => {
             const next = new Map(current);
@@ -542,6 +565,9 @@ export function useManagedActions(
           next.delete(key);
           return next;
         });
+        // AskUserQuestion latches on admission. Rehydrate its draft if delivery fails later.
+        if (admitted && target.kind === 'question')
+          setQuestionRetry((previous) => ({ key, count: previous.count + 1 }));
         setAnswerErrors((current) => new Map(current).set(key, failure));
         throw failure;
       } finally {
@@ -576,6 +602,7 @@ export function useManagedActions(
     focusInboxAction,
     cancelInboxFocus,
     inboxStatus,
+    questionRetry: selectedKey === questionRetry.key ? questionRetry.count : 0,
     questionDraft: selectedKey
       ? (drafts.get(selectedKey) ?? EMPTY_QUESTION_DRAFT)
       : EMPTY_QUESTION_DRAFT,

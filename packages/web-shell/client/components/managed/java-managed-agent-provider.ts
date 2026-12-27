@@ -26,6 +26,7 @@ import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-type
 import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
 import type {
   ManagedAgentCommandOptions,
+  ManagedAgentOperationObserver,
   ManagedAgentPendingAction,
   ManagedAgentProvider,
   ManagedAgentRequestOptions,
@@ -324,6 +325,29 @@ export function createJavaManagedAgentProvider(
   const agentId = options.agentId ?? 'qwen-code';
   if (options.enableWorkspaceBinding && !options.productScope?.trim()) {
     throw new Error('Workspace binding requires an explicit productScope');
+  }
+  async function followResponse(
+    sessionId: string,
+    accepted: JavaCommandOperation,
+    command: ManagedAgentRequestOptions & ManagedAgentOperationObserver,
+  ) {
+    command.onAccepted?.({ ...accepted, sessionId });
+    const result = await settleActionResponse(
+      client,
+      sessionId,
+      accepted,
+      command.signal,
+    );
+    command.onSettlement?.({ ...result, sessionId });
+    // Only completion proves delivery; preserve failure codes for ended Actions.
+    if (result.status !== 'completed') {
+      throw Object.assign(
+        new Error(
+          `Managed Agent approval answer ${result.status} (${result.failureCode ?? 'unknown'})`,
+        ),
+        { code: result.failureCode ?? 'unknown' },
+      );
+    }
   }
   async function createWorkspaceSession(
     request: {
@@ -1123,6 +1147,15 @@ export function createJavaManagedAgentProvider(
       },
     },
     actions: {
+      responseScope: {
+        key: JSON.stringify([
+          serverKey(options),
+          options.productScope?.trim() || null,
+        ]),
+        identity: options.productScope?.trim()
+          ? options.productScope
+          : Symbol(),
+      },
       async listPending(sessionId, request) {
         const actions: ManagedAgentPendingAction[] = [];
         const cursors = new Set<string>();
@@ -1181,36 +1214,21 @@ export function createJavaManagedAgentProvider(
         ) {
           throw new Error('Managed Agent action response identity mismatch');
         }
-        command.onAccepted?.({
-          ...accepted,
-          sessionId: accepted.sessionId ?? action.sessionId,
-        });
-        const result = await settleActionResponse(
-          client,
-          action.sessionId,
-          accepted,
+        await followResponse(action.sessionId, accepted, command);
+      },
+      async confirmResponse(sessionId, operationId, command) {
+        const operation = await client.queryOperation(
+          { sessionId, operationId },
           command.signal,
         );
-        command.onSettlement?.({
-          ...result,
-          sessionId: result.sessionId ?? action.sessionId,
-        });
-        // A cancelled or recovery-blocked operation did not apply the answer,
-        // so the card must stay rather than hide as if it had. The failure
-        // code rides the error so the hook can tell an ended Action (no
-        // retry can succeed) from a delivery failure worth retrying.
         if (
-          result.status === 'failed' ||
-          result.status === 'cancelled' ||
-          result.status === 'recovery_blocked'
-        ) {
-          throw Object.assign(
-            new Error(
-              `Managed Agent approval answer ${result.status} (${result.failureCode ?? 'unknown'})`,
-            ),
-            { code: result.failureCode ?? 'unknown' },
-          );
-        }
+          operation.operationId !== operationId ||
+          operation.type !== 'action_response' ||
+          (operation.sessionId !== undefined &&
+            operation.sessionId !== sessionId)
+        )
+          throw new Error('Managed Agent action response identity mismatch');
+        await followResponse(sessionId, operation, command);
       },
     },
     toolDetails: {
@@ -2100,14 +2118,16 @@ function requireMcpManagementSnapshot(
   return snapshot;
 }
 
-function storageKey(options: JavaManagedAgentProviderOptions): string {
+function serverKey(options: JavaManagedAgentProviderOptions): string {
   const base = new URL(
     options.baseUrl,
     typeof window === 'undefined' ? 'http://localhost' : window.location.origin,
   );
-  base.search = '';
-  base.hash = '';
-  const baseKey = `${base.origin}${base.pathname.replace(/\/+$/, '')}`;
+  return `${base.origin}${base.pathname.replace(/\/+$/, '')}`;
+}
+
+function storageKey(options: JavaManagedAgentProviderOptions): string {
+  const baseKey = serverKey(options);
   const scope = options.productScope ?? 'default';
   const prefix = `${baseKey}:managed:${scope}`;
   return options.enableWorkspaceBinding
