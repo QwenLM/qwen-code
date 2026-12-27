@@ -102,6 +102,11 @@
   overflow-y: auto;
 }
 
+.text:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
 .reason {
   color: var(--status-attention-fg);
 }

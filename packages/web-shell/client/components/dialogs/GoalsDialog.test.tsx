@@ -1058,6 +1058,25 @@ describe('GoalsDialog', () => {
     expect(details.open).toBe(false);
   });
 
+  it('closes More actions when keyboard focus leaves to another control', async () => {
+    await mount([baseGoal()]);
+    const details = document.querySelector('details')!;
+    const summary = details.querySelector('summary')!;
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    await act(async () => {
+      details.open = true;
+      details.dispatchEvent(new Event('toggle'));
+    });
+    act(() => {
+      summary.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }),
+      );
+    });
+    expect(details.open).toBe(false);
+    outside.remove();
+  });
+
   it('clears a goal after confirmation and reloads the list', async () => {
     await mount([baseGoal()]);
     actions.listGoals.mockResolvedValue({ goals: [], droppedCount: 0 });
@@ -1073,6 +1092,9 @@ describe('GoalsDialog', () => {
       expectedRevision: 1,
     });
     expect(document.body.textContent).toContain('No active goals');
+    expect(document.activeElement).toBe(
+      document.querySelector('[role="list"]'),
+    );
   });
 
   it('does not clear when confirmation is cancelled', async () => {

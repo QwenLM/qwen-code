@@ -22356,6 +22356,7 @@ export function App({
     async (
       action: 'create' | 'replace' | 'edit' | 'pause' | 'resume' | 'clear',
       objective?: string,
+      expected?: { goalId: string; revision: number },
     ) => {
       const busyOwner = sessionOwnerGuard.capture();
       const busySessionId = connectionRef.current.sessionId;
@@ -22366,6 +22367,13 @@ export function App({
       try {
         const snapshot = await refreshGoal();
         const goal = snapshot.goal;
+        if (
+          expected &&
+          (goal?.goalId !== expected.goalId ||
+            goal?.revision !== expected.revision)
+        ) {
+          throw new Error(t('goals.error.goalChanged'));
+        }
         if (
           (action === 'replace' || action === 'edit') &&
           goal?.goalId !== expectedGoalId
@@ -22881,10 +22889,15 @@ export function App({
   );
 
   const runGoalControl = useCallback(
-    (action: 'pause' | 'resume' | 'clear') => {
-      void controlCurrentGoal(action).catch((error: unknown) => {
-        reportError(error, t(`goals.error.${action}Failed`));
-      });
+    (
+      action: 'pause' | 'resume' | 'clear',
+      expected?: { goalId: string; revision: number },
+    ) => {
+      void controlCurrentGoal(action, undefined, expected).catch(
+        (error: unknown) => {
+          reportError(error, t(`goals.error.${action}Failed`));
+        },
+      );
     },
     [controlCurrentGoal, reportError, t],
   );
@@ -31771,8 +31784,10 @@ export function App({
                                       setGoalEditOpen(true);
                                     },
                                     onPause: () => runGoalControl('pause'),
-                                    onResume: () => runGoalControl('resume'),
-                                    onClear: () => runGoalControl('clear'),
+                                    onResume: (expected) =>
+                                      runGoalControl('resume', expected),
+                                    onClear: (expected) =>
+                                      runGoalControl('clear', expected),
                                     onOpenGoals: projectFeaturesAvailable
                                       ? openGoals
                                       : undefined,

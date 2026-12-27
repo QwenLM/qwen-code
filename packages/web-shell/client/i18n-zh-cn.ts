@@ -4156,6 +4156,7 @@ export const ZH: Messages = {
         'goals.details': '目标详情',
         'goals.blockedHint': '请打开会话处理阻塞问题，再恢复执行。',
         'goals.limitedHint': '请先在会话中查看受限原因，再决定是否重试。',
+        'goals.error.goalChanged': '目标已发生变化，请重新查看后再试。',
       }),
   'goals.budget.turns': '轮数',
   'goals.budget.tokens': 'Token 数',

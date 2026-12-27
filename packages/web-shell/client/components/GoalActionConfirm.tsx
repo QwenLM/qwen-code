@@ -57,7 +57,10 @@ export function GoalActionConfirm({
           <AlertDialogTitle>{label}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
             {t(clear ? 'goals.confirmClear' : 'goals.confirmRenew')}
-            <span className="mt-2 block max-h-[30vh] overflow-y-auto whitespace-pre-wrap text-foreground">
+            <span
+              tabIndex={0}
+              className="mt-2 block max-h-[30vh] overflow-y-auto whitespace-pre-wrap text-foreground"
+            >
               {goal.objective}
             </span>
           </AlertDialogDescription>

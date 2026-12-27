@@ -1168,6 +1168,7 @@ export function ChatPane({
     async (
       action: 'replace' | 'edit' | 'pause' | 'resume' | 'clear',
       objective?: string,
+      expected?: { goalId: string; revision: number },
     ) => {
       const busyOwner = sessionOwnerGuard.capture();
       const busySessionId = connectionRef.current.sessionId;
@@ -1178,6 +1179,13 @@ export function ChatPane({
       try {
         const snapshot = (await actions.getGoal()).snapshot;
         const goal = snapshot.goal;
+        if (
+          expected &&
+          (goal?.goalId !== expected.goalId ||
+            goal?.revision !== expected.revision)
+        ) {
+          throw new Error(t('goals.error.goalChanged'));
+        }
         if (
           (action === 'replace' || action === 'edit') &&
           goal?.goalId !== expectedGoalId
@@ -1212,9 +1220,12 @@ export function ChatPane({
   );
 
   const runGoalControl = useCallback(
-    (action: 'pause' | 'resume' | 'clear') => {
+    (
+      action: 'pause' | 'resume' | 'clear',
+      expected?: { goalId: string; revision: number },
+    ) => {
       const owner = sessionOwnerGuard.capture();
-      void controlGoal(action).catch((error: unknown) => {
+      void controlGoal(action, undefined, expected).catch((error: unknown) => {
         // A control dropped because the pane moved to another session is not a
         // failure the user needs to see — `handleGoalEditSave` and the main
         // composer swallow the same race.
@@ -3164,8 +3175,10 @@ export function ChatPane({
                                         setGoalEditOpen(true);
                                       },
                                       onPause: () => runGoalControl('pause'),
-                                      onResume: () => runGoalControl('resume'),
-                                      onClear: () => runGoalControl('clear'),
+                                      onResume: (expected) =>
+                                        runGoalControl('resume', expected),
+                                      onClear: (expected) =>
+                                        runGoalControl('clear', expected),
                                       onOpenGoals,
                                     }
                                   : undefined

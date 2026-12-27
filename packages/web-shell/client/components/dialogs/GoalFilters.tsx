@@ -108,8 +108,7 @@ export function useGoalFilters(
   const byGroup = {
     all: matching,
     active: matching.filter(
-      ({ snapshot }) =>
-        snapshot.goal?.status === 'active' && snapshot.activity !== 'verifying',
+      ({ snapshot }) => snapshot.goal?.status === 'active',
     ),
     verifying: matching.filter(
       ({ snapshot }) =>

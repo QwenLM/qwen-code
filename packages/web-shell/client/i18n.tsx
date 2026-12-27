@@ -4402,6 +4402,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'goals.blockedHint':
           'Open the session to resolve the blocker before resuming.',
         'goals.limitedHint': 'Check the session for the cause before retrying.',
+        'goals.error.goalChanged': 'The goal changed. Review it and try again.',
       }),
   'goals.budget.turns': 'Turns',
   'goals.budget.tokens': 'Tokens',

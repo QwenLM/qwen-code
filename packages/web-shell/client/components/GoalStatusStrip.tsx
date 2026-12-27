@@ -51,8 +51,8 @@ export interface GoalStatusStripProps {
   busy?: boolean;
   onEdit: () => void;
   onPause: () => void;
-  onResume: () => void;
-  onClear: () => void;
+  onResume: (expected?: { goalId: string; revision: number }) => void;
+  onClear: (expected?: { goalId: string; revision: number }) => void;
   /** Open the Goals page listing every goal. Absent on surfaces where that
    * page is unavailable — the affordance then does not render. */
   onOpenGoals?: () => void;
@@ -143,7 +143,10 @@ function VisibleGoalStrip({
   const [expanded, setExpanded] = useState(false);
   const [pending, setPending] = useState<{
     action: 'clear' | 'resume';
+    goalId: string;
     revision: number;
+    status: GoalStatus;
+    limitKind: NonNullable<GoalSnapshotV2['goal']>['limitKind'];
   } | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -154,8 +157,27 @@ function VisibleGoalStrip({
     return () => window.clearInterval(id);
   }, [expanded, goal.status]);
 
+  const pendingStale =
+    pending &&
+    (pending.goalId !== goal.goalId ||
+      pending.revision !== goal.revision ||
+      pending.status !== goal.status ||
+      pending.limitKind !== goal.limitKind);
+  useEffect(() => {
+    if (pendingStale) setPending(null);
+  }, [pendingStale]);
+
   const renew = needsGoalAuthorization(goal);
   const resumeLabel = t(renew ? 'goals.renew' : 'goal.resume');
+  const requestConfirmation = (action: 'clear' | 'resume') => {
+    setPending({
+      action,
+      goalId: goal.goalId,
+      revision: goal.revision,
+      status: goal.status,
+      limitKind: goal.limitKind,
+    });
+  };
 
   const canPause = goal.status === 'active';
   const canResume = canResumeGoal(goal);
@@ -229,10 +251,7 @@ function VisibleGoalStrip({
             type="button"
             className={styles.action}
             onClick={
-              renew
-                ? () =>
-                    setPending({ action: 'resume', revision: goal.revision })
-                : onResume
+              renew ? () => requestConfirmation('resume') : () => onResume()
             }
             disabled={busy}
             title={resumeLabel}
@@ -243,7 +262,7 @@ function VisibleGoalStrip({
         )}
       </div>
       <div id={detailsId} className={styles.details} hidden={!expanded}>
-        <div className={styles.text}>
+        <div className={styles.text} tabIndex={0}>
           {goal.objective}
           {!canPause && goal.lastReason && (
             <div className={styles.reason}>{goal.lastReason}</div>
@@ -278,9 +297,7 @@ function VisibleGoalStrip({
         <button
           type="button"
           className={styles.action}
-          onClick={() =>
-            setPending({ action: 'clear', revision: goal.revision })
-          }
+          onClick={() => requestConfirmation('clear')}
           disabled={busy}
           title={t('goals.clear')}
           aria-label={t('goals.clear')}
@@ -290,12 +307,19 @@ function VisibleGoalStrip({
       </div>
       {!busy &&
         pending &&
-        pending.revision === goal.revision &&
+        !pendingStale &&
         (pending.action === 'clear' || renew) && (
           <GoalActionConfirm
             goal={goal}
             action={pending.action}
-            onConfirm={pending.action === 'clear' ? onClear : onResume}
+            onConfirm={() => {
+              const expected = {
+                goalId: pending.goalId,
+                revision: pending.revision,
+              };
+              if (pending.action === 'clear') onClear(expected);
+              else onResume(expected);
+            }}
             onClose={() => setPending(null)}
           />
         )}

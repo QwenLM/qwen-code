@@ -135,8 +135,8 @@ it('counts after workspace and text search, keeps filters during partial refresh
   expect(visible()).toBe('deploy-id,b,a');
   await choose('goals.workspace', 'Project /a');
   expect(visible()).toBe('b,a');
-  click('goals.filterActive 0');
-  expect(visible()).toBe('');
+  click('goals.filterActive 1');
+  expect(visible()).toBe('a');
   click('goal.activity.verifying 1');
   expect(visible()).toBe('a');
   expect(container.textContent).toContain('goals.filterAll 2');

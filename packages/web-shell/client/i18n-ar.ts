@@ -81,6 +81,7 @@ export const AR: Messages = {
         'goals.details': 'تفاصيل الهدف',
         'goals.blockedHint': 'افتح الجلسة لحل المشكلة قبل المتابعة.',
         'goals.limitedHint': 'تحقق من السبب في الجلسة قبل إعادة المحاولة.',
+        'goals.error.goalChanged': 'تغيّر الهدف. راجع الهدف ثم حاول مرة أخرى.',
       }),
   ...AR_TRANSCRIPT_MESSAGES,
   ...AR_INTERACTIVE_MESSAGES,

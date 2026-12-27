@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { buildGoalControlRequest } from '../../utils/goalControlRequest';
 import { canResumeGoal } from '../../utils/goalGate';
 import {
@@ -54,6 +61,7 @@ const TICK_INTERVAL_MS = 1000;
 
 function GoalObjective({ text }: { text: string }) {
   const { t } = useI18n();
+  const contentId = useId();
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -71,6 +79,7 @@ function GoalObjective({ text }: { text: string }) {
     <div>
       <div
         ref={ref}
+        id={contentId}
         className={styles.cardTitle}
         data-expanded={expanded}
         title={text}
@@ -82,6 +91,7 @@ function GoalObjective({ text }: { text: string }) {
           type="button"
           className={styles.iconAction}
           aria-expanded={expanded}
+          aria-controls={contentId}
           onClick={() => setExpanded(!expanded)}
         >
           {t(expanded ? 'common.collapse' : 'common.expand')}
@@ -123,6 +133,10 @@ function GoalCardMenu({
       className={styles.more}
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
+      onBlur={(event) => {
+        const next = event.relatedTarget as Node | null;
+        if (next && !event.currentTarget.contains(next)) setOpen(false);
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && open) {
           event.stopPropagation();
@@ -311,6 +325,7 @@ export function GoalsDialog({
     () => new Set(),
   );
   const busySessionIdsRef = useRef<Set<string>>(new Set());
+  const listRef = useRef<HTMLDivElement>(null);
 
   const [showForm, setShowForm] = useState(false);
   const [editingGoal, setEditingGoal] = useState<DaemonGoal | null>(null);
@@ -615,6 +630,9 @@ export function GoalsDialog({
           }),
         );
         await reload();
+        if (action === 'clear' && mountedRef.current) {
+          listRef.current?.focus();
+        }
       } catch (err) {
         await reload();
         onError(err, t(`goals.error.${action}Failed`));
@@ -801,7 +819,7 @@ export function GoalsDialog({
       {/* Explicit list semantics: these are divs, and even a real <ul> loses its
           implicit role under `display: flex` in Safari. Without them a screen
           reader cannot announce "list, N items" or navigate goal by goal. */}
-      <div className={styles.list} role="list">
+      <div ref={listRef} className={styles.list} role="list" tabIndex={-1}>
         {visibleGoals.map((item) => {
           const goal = item.snapshot.goal;
           if (!goal) return null;

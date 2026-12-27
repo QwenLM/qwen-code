@@ -4377,6 +4377,8 @@ ${v.url}`
         'goals.blockedHint':
           'セッションを開いて問題を解決してから再開してください。',
         'goals.limitedHint': '再試行の前にセッションで原因を確認してください。',
+        'goals.error.goalChanged':
+          '目標が変更されました。確認してからやり直してください。',
       }),
   'goals.budget.turns': 'ターン数',
   'goals.budget.tokens': 'トークン',

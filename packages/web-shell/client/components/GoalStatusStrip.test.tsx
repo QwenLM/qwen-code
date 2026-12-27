@@ -100,6 +100,7 @@ describe('GoalStatusStrip', () => {
     expect(details.textContent).toContain('4s');
     click('[aria-label="Resume goal"]');
     expect(handlers.onResume).toHaveBeenCalledOnce();
+    expect(handlers.onResume).toHaveBeenCalledWith();
     render('active', { goalId: 'another' });
     expect(
       container.querySelector('button[aria-expanded="false"]'),
@@ -120,9 +121,43 @@ describe('GoalStatusStrip', () => {
       click('[aria-label="Authorize and resume"]');
       click('[data-slot="alert-dialog-action"]');
       expect(next.onResume).toHaveBeenCalledOnce();
+      expect(next.onResume).toHaveBeenCalledWith({
+        goalId: 'goal-1',
+        revision: 3,
+      });
       expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     },
   );
+
+  it('drops a pending confirmation when the goal changes without a revision bump', () => {
+    render('usage_limited', { limitKind: 'token_budget' });
+    click('[aria-label="Authorize and resume"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    render('active');
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    const current = render('usage_limited', { limitKind: 'turn_budget' });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    click('[aria-label="Authorize and resume"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    click('[data-slot="alert-dialog-action"]');
+    expect(current.onResume).toHaveBeenCalledOnce();
+    expect(current.onResume).toHaveBeenCalledWith({
+      goalId: 'goal-1',
+      revision: 2,
+    });
+  });
+
+  it('discards a pending clear confirmation after a status change', () => {
+    render('active');
+    click('button[aria-expanded="false"]');
+    click('[aria-label="Clear goal"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    const paused = render('paused');
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    render('active');
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(paused.onClear).not.toHaveBeenCalled();
+  });
 
   it('shows pause for an active Goal and wires actions', () => {
     const handlers = render('active');
@@ -149,6 +184,10 @@ describe('GoalStatusStrip', () => {
     click('[aria-label="Clear goal"]');
     click('[data-slot="alert-dialog-action"]');
     expect(handlers.onClear).toHaveBeenCalledOnce();
+    expect(handlers.onClear).toHaveBeenCalledWith({
+      goalId: 'goal-1',
+      revision: 2,
+    });
     expect(container.querySelector('[aria-label="Resume goal"]')).toBeNull();
   });
 
