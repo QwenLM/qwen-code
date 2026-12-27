@@ -365,7 +365,7 @@ async function readLocalGitRemotes(
 export async function resolveVerifiedWorkspaceRepo(
   gitRootCheck: { gitRoot?: string; escaped: boolean },
   env: Readonly<Record<string, string | undefined>> | undefined,
-  allowHost: (
+  resolveHost: (
     endpoint: EndpointHost,
   ) => string | undefined | Promise<string | undefined>,
 ): Promise<VerifiedWorkspaceRepo> {
@@ -443,7 +443,7 @@ export async function resolveVerifiedWorkspaceRepo(
     return { kind: 'unresolved' };
   }
 
-  const host = await allowHost(selected.endpoint);
+  const host = await resolveHost(selected.endpoint);
   if (!host) {
     return { kind: 'host_mismatch' };
   }
@@ -458,17 +458,17 @@ export async function readGitHubRepoIdentity(
   env: NodeJS.ProcessEnv,
 ) {
   const check = findGitRootWithin(dirs.base, root);
+  const host = 'github.com';
   const target = await resolveVerifiedWorkspaceRepo(check, env, (endpoint) =>
-    endpointMatchesBoundHost(endpoint, 'github.com') ? 'github.com' : undefined,
+    endpointMatchesBoundHost(endpoint, host) ? host : undefined,
   );
   await dirs.verify();
   if (!check.gitRoot || target.kind !== 'ok') throw new Error();
   const gitVersion = dirs.directoryVersion(check.gitRoot);
   const cwdVersion = dirs.directoryVersion(dirs.base);
   if (!gitVersion || !cwdVersion) throw new Error();
-  const { repo } = target;
   const key = createHash('sha256')
-    .update(JSON.stringify([gitVersion, cwdVersion, 'github.com', repo]))
+    .update(JSON.stringify([gitVersion, cwdVersion, host, target.repo]))
     .digest('hex');
-  return { key, repo };
+  return { key, repo: target.repo };
 }

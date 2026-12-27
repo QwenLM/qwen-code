@@ -24,13 +24,13 @@ import {
   type GitHubPullRequestListState,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
+  type EndpointHost,
+  endpointMatchesBoundHost,
   findGitRootWithin,
+  parseEndpointHost,
   readGitHubRepoIdentity,
   resolveVerifiedWorkspaceRepo,
   stripTrailingDotHost,
-  parseEndpointHost,
-  endpointMatchesBoundHost,
-  type EndpointHost,
 } from './managed-workspace-github-repo.js';
 import { fetchManagedGitHubPreview } from './managed-workspace-github-preview.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
