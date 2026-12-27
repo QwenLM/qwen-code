@@ -128,9 +128,46 @@ class SessionRecoveryServiceTest {
     @Test
     void aFirstTurnThatFailedWithItsWorktreeDoesNotReadAsReady() {
         failBeforeAnyClaim();
-        when(store.findSessionWorktree("tenant", "session")).thenReturn(new SessionWorktreeStore.Descriptor(
-                "worktree", "session", "workspace", "failed", "branch", "commit", ".", null, 1, "worktree_prepare_failed"));
+        worktree("failed");
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
+    }
+
+    // The worktree decides only whether another Turn can start, not whose cleanup is still owed.
+    @ParameterizedTest
+    @ValueSource(strings = {"CANCELLED", "FAILED"})
+    void aBlockedWorktreeStillLetsTheSettledPromptsCleanupBeRetried(String status) {
+        endBeforeAdmission(status);
+        worktree("blocked");
+        when(harness.inspectRecovery("tenant", "session", null)).thenReturn(new RecoveryStatus(
+                "cleanup_pending", "runtime_cleanup_pending", "prior-prompt", true, true, false));
+        when(harness.recheckRecoveryCleanup("tenant", "session", "prior-prompt")).thenReturn(true);
+        assertThat(service.query("tenant", "actor", "session").actions().recheck()).isTrue();
+        assertThat(service.recheck("tenant", "actor", "session", "turn").nextTurnAllowed()).isFalse();
+        verify(harness).recheckRecoveryCleanup("tenant", "session", "prior-prompt");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CANCELLED", "FAILED"})
+    void aReadyHarnessCannotHideABlockedWorktree(String status) {
+        endBeforeAdmission(status);
+        worktree("blocked");
+        when(harness.inspectRecovery("tenant", "session", null))
+                .thenReturn(new RecoveryStatus("ready", null, "prior-prompt", true, true, true));
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("operator_required");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+    }
+
+    @Test
+    void aFirstTurnCancelledWhileItsWorktreeIsPreparingNeedsNoOperator() {
+        endBeforeAdmission("CANCELLED");
+        jdbc.update("DELETE FROM ma_turn");
+        jdbc.update("DELETE FROM ma_session_head");
+        worktree("preparing");
+        when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(
+                new SessionRecord("tenant", "session", "qwen-code", "title", "ACTIVE",
+                        null, null, 0, 0, 1, 1, null, 1));
+        assertThat(service.query("tenant", "actor", "session").state()).isEqualTo("ready");
     }
 
     @ParameterizedTest
@@ -1189,6 +1226,11 @@ class SessionRecoveryServiceTest {
         when(store.findLatestTurns("tenant", List.of("session"))).thenReturn(Map.of("session",
                 new TurnSummary("session", "turn", "FAILED", 1, 2L, code)));
         when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(failed));
+    }
+
+    private void worktree(String state) {
+        when(store.findSessionWorktree("tenant", "session")).thenReturn(new SessionWorktreeStore.Descriptor(
+                "worktree", "session", "workspace", state, "branch", "commit", ".", null, 1, null));
     }
 
     private void cancelBeforeAdmission() {

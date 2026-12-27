@@ -176,9 +176,10 @@ public class SessionRecoveryService {
                     turn, false, false, cancel);
         }
         boolean localCancellation = cancelledBeforeAdmission(turn);
-        boolean unsubmitted = unsubmitted(session, turn);
+        boolean unsubmitted = neverSubmitted(turn);
         boolean initial = turn == null || unsubmitted
-                && recovery.nonInitialTurns(session.tenantId(), session.sessionId()) == 0;
+                && recovery.nonInitialTurns(session.tenantId(), session.sessionId()) == 0
+                && (localCancellation || worktreeReady(session));
         if (initial && (heads.isEmpty() || journals.hasPristineInitialJournal(session.tenantId(),
                 session.sessionId(), session.workspace() == null ? null : session.workspace().getWorkspaceId()))) {
             return view("ready", "ready", turn, true, false, false);
@@ -256,7 +257,8 @@ public class SessionRecoveryService {
                 && "ACTIVE".equals(head.journalState())
                 && harness.cachedRecoveryAttachment(session.tenantId(), session.sessionId()) == null
                 && nativelySettled(session, turn, unsubmitted)
-                && !recovery.hasUnsettledWork(session.tenantId(), session.sessionId())) {
+                && !recovery.hasUnsettledWork(session.tenantId(), session.sessionId())
+                && (!unsubmitted || worktreeReady(session))) {
             return view("ready", "ready", turn, true, false, false);
         }
         if (evidence == null || "recovery_evidence_unavailable".equals(evidence.reasonCode())) {
@@ -267,7 +269,9 @@ public class SessionRecoveryService {
         }
         if ("ready".equals(evidence.state()) && evidence.nextTurnAllowed() && evidence.inputSettled()
                 && evidence.continuationReady()) {
-            return view("ready", "ready", turn, true, false, false);
+            return unsubmitted && !worktreeReady(session)
+                    ? view("operator_required", "recovery_evidence_unavailable", turn, false, false, false)
+                    : view("ready", "ready", turn, true, false, false);
         }
         // An active Turn returned from the durable branch above, so the
         // evidence-driven arms below only see settled Turns, where a Harness
@@ -323,7 +327,7 @@ public class SessionRecoveryService {
     }
 
     private String cleanupPrompt(SessionRecord session, TurnRecord turn) {
-        if (!unsubmitted(session, turn)) {
+        if (!neverSubmitted(turn)) {
             return turn.promptId();
         }
         RecoveryStatus evidence = evidence(session, null);
@@ -340,17 +344,16 @@ public class SessionRecoveryService {
                 && StringUtils.isNotBlank(evidence.promptId());
     }
 
-    // No Harness received this Turn, so the Session stands where the input before it left it. A failed
-    // worktree ends a Turn the same way, but it also refuses every later one.
-    private boolean unsubmitted(SessionRecord session, TurnRecord turn) {
-        return cancelledBeforeAdmission(turn) || neverSubmitted(turn) && ManagedUserMessagePolicy.ready(
-                store.findSessionWorktree(session.tenantId(), session.sessionId()));
+    // A worktree that is not ready refuses every later Turn, whatever the input before this one left.
+    private boolean worktreeReady(SessionRecord session) {
+        return ManagedUserMessagePolicy.ready(store.findSessionWorktree(session.tenantId(), session.sessionId()));
     }
 
     private static boolean cancelledBeforeAdmission(TurnRecord turn) {
         return neverSubmitted(turn) && "CANCELLED".equals(turn.status());
     }
 
+    // No Harness received this Turn, so the Session stands where the input before it left it.
     private static boolean neverSubmitted(TurnRecord turn) {
         return turn != null && ("CANCELLED".equals(turn.status()) || "FAILED".equals(turn.status()))
                 && !turn.submissionAttempted() && turn.harnessEventEpoch() == null;

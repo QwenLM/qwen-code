@@ -200,7 +200,7 @@ class SessionRecoveryInitialStateTest {
 
     @ParameterizedTest
     @CsvSource({"FAILED,terminal", "CANCELLED,terminal", "FAILED,runtime", "FAILED,attachment", "FAILED,sealed",
-            "FAILED,worktree", "FAILED,admitted", "CANCELLED,admitted", "FAILED,earlier-admitted"})
+            "FAILED,worktree", "CANCELLED,worktree", "FAILED,admitted", "CANCELLED,admitted", "FAILED,earlier-admitted"})
     void anUnsubmittedTurnCannotHideWhatTheTurnBeforeItLeft(String status, String cut) {
         settleNatively();
         String earlier = endBeforeSubmission(status, "earlier");
