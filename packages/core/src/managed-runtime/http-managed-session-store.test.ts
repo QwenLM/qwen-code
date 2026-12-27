@@ -4612,41 +4612,47 @@ describe('HTTP Managed Session store', () => {
           ).resolves.toBe('completed');
           expect(run).toHaveBeenCalledOnce();
         } else if (failure === 'exhausted-503') {
-          // An exhausted 503 is an unknown outcome, not a dead journal: the
-          // Store settles it against the durable head, and the retry below
-          // proves the log is still writable.
           await expect(operation).rejects.toThrow(
             'session log append outcome is unknown',
           );
           expect(run).not.toHaveBeenCalled();
-          expect(requests.length).toBeGreaterThanOrEqual(3);
+          expect(requests).toHaveLength(9);
+          const restoresBefore = server.fetch.mock.calls.filter(([input]) =>
+            requestUrl(input).includes('/restore'),
+          ).length;
+          expect(restoresBefore).toBeGreaterThanOrEqual(2);
           expect(session.authority.writesStopped).toBe(false);
           armed = false;
           await expect(
             controller.runHookOperation(
               {
-                operationId: 'notification-retry',
-                occurrenceId: 'notification-retry',
+                operationId: 'notification',
+                occurrenceId: 'notification',
                 originTurnId: null,
               },
               run,
             ),
           ).resolves.toBe('completed');
           expect(run).toHaveBeenCalledOnce();
+          expect(
+            server.fetch.mock.calls.filter(([input]) =>
+              requestUrl(input).includes('/restore'),
+            ).length,
+          ).toBeGreaterThan(restoresBefore);
+          expect(session.authority.currentActivation?.epoch).toBe(4);
         } else {
           await expect(operation).rejects.toThrow('writes stopped');
           expect(run).not.toHaveBeenCalled();
-          expect(requests).toHaveLength(
-            failure === 'exhausted-503' ? 3 : uncertainLifecycle ? 2 : 1,
-          );
+          expect(requests).toHaveLength(uncertainLifecycle ? 2 : 1);
           expect(session.authority.writesStopped).toBe(true);
           await expect(controller.runTurn('next-turn', run)).rejects.toThrow(
             'current Session activation',
           );
         }
-        if (!refused && failure !== 'exhausted-503')
+        if (!refused)
           expect(requests.every((body) => body === requests[0])).toBe(true);
       } finally {
+        armed = false;
         await session.close();
       }
     },
@@ -5873,6 +5879,8 @@ describe('HTTP Managed Session store', () => {
         renewals: server.renewCount,
         activationRequests,
       };
+      expect(stoppedAt.renewals).toBe(0);
+      expect(stoppedAt.activationRequests).toBeGreaterThanOrEqual(1);
       await vi.advanceTimersByTimeAsync(90_000);
       expect(server.renewCount).toBe(stoppedAt.renewals);
       expect(activationRequests).toBe(stoppedAt.activationRequests);
@@ -5922,14 +5930,13 @@ describe('HTTP Managed Session store', () => {
       unavailable = false;
       await vi.advanceTimersByTimeAsync(25_000);
       expect(session.authority.writesStopped).toBe(false);
-      expect(session.authority.currentActivation?.phase).toBe('active');
-      // The outage's failed re-acquisitions come first; the recovered one is
-      // what moved the writer generation.
       expect(
-        server.fetch.mock.calls.filter(([input]) =>
-          requestUrl(input).endsWith('/writers:acquire'),
-        ).length,
-      ).toBeGreaterThanOrEqual(2);
+        server.commits.filter(
+          (commit) => commit['operation'] === 'renewActivation',
+        ),
+      ).toHaveLength(2);
+      expect(session.authority.currentActivation?.renewalSeq).toBe(2);
+      expect(server.replayedGrants).toBeGreaterThanOrEqual(1);
       const messageRef = await stores.resourceStore.publish(
         'managed-message',
         MESSAGE_BODY,
@@ -6133,11 +6140,30 @@ describe('HTTP Managed Session store', () => {
       await vi.advanceTimersByTimeAsync(500);
       await session.authority.settlePendingAppend().catch(() => undefined);
       expect(session.authority.writesStopped).toBe(true);
-      // A fenced log must not keep extending the lease it just acquired:
-      // the takeover this error asks for can only start once it lapses.
-      const renewalsAtFence = server.renewCount;
+      const probeRef = await stores.resourceStore.publish(
+        'managed-message',
+        MESSAGE_BODY,
+      );
+      await expect(
+        appendMessage(
+          session,
+          session.authority.committedSequence + 1,
+          probeRef,
+        ),
+      ).rejects.toThrow(/different transaction at this append position/);
+      const acquiresCount = () =>
+        server.fetch.mock.calls.filter(([input]) =>
+          requestUrl(input).endsWith('/writers:acquire'),
+        ).length;
+      const atFence = {
+        renewals: server.renewCount,
+        acquires: acquiresCount(),
+        commits: server.commits.length,
+      };
       await vi.advanceTimersByTimeAsync(90_000);
-      expect(server.renewCount).toBe(renewalsAtFence);
+      expect(server.renewCount).toBe(atFence.renewals);
+      expect(acquiresCount()).toBe(atFence.acquires);
+      expect(server.commits).toHaveLength(atFence.commits);
     } finally {
       await stores.close().catch(() => undefined);
       await vi.advanceTimersByTimeAsync(1000);
@@ -6285,10 +6311,12 @@ describe('HTTP Managed Session store', () => {
     let unavailable = false;
     let duringSettlement = false;
     let lapsedRead = false;
+    let replayedAtLapsedRead = 0;
     server.fetch.mockImplementation(async (input, init) => {
       const url = requestUrl(input);
       if (duringSettlement && !lapsedRead && url.includes('/restore')) {
         lapsedRead = true;
+        replayedAtLapsedRead = server.replayedGrants;
         vi.setSystemTime(Date.now() + 60_000);
         return jsonResponse(
           {
@@ -6323,6 +6351,7 @@ describe('HTTP Managed Session store', () => {
       duringSettlement = true;
       await vi.advanceTimersByTimeAsync(25_000);
       expect(lapsedRead).toBe(true);
+      expect(server.replayedGrants).toBeGreaterThan(replayedAtLapsedRead);
       expect(session.authority.writesStopped).toBe(false);
       const messageRef = await stores.resourceStore.publish(
         'managed-message',

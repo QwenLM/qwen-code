@@ -348,8 +348,11 @@ export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
    */
   subagentType?: string;
   /**
-   * The agent that produced this tool call, when it was not the session's
-   * root agent. Same shape and source as `DaemonUiTextEvent.agent`.
+   * The agent associated with this tool call. Normally names the non-root
+   * agent that produced the call; on replayed Agent tool results it instead
+   * carries the spawned child subagent's identity reconstructed from
+   * `task_execution` metadata so the reducer can backfill the Agent tool
+   * block. Same shape and source as `DaemonUiTextEvent.agent`.
    */
   agent?: DaemonAgentIdentity;
   details?: string;
@@ -1218,9 +1221,11 @@ export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
    */
   subagentId?: string;
   /**
-   * The agent that produced this block, when it was not the session's root
-   * agent. Carried through from the event so renderers can attribute a block
-   * by path without walking `parentToolCallId` chains.
+   * The agent associated with this block. Normally names the non-root agent
+   * that produced the tool call; on a replayed Agent tool card it carries the
+   * spawned child subagent's identity backfilled from the closing
+   * `task_execution` result. Carried through from the event so renderers can
+   * attribute a block by path without walking `parentToolCallId` chains.
    */
   agent?: DaemonAgentIdentity;
   /**

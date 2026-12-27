@@ -395,12 +395,30 @@ const mem0Build = esbuild.build({
   },
 });
 
+const workerGatewayBuild = esbuild.build({
+  entryPoints: {
+    cli: 'packages/worker-gateway/src/cli.ts',
+  },
+  bundle: true,
+  outdir: 'dist/worker-gateway',
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  packages: 'bundle',
+  banner: {
+    js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+  },
+  write: true,
+  keepNames: true,
+});
+
 Promise.all([
   mainBuild,
   workerBuild,
   codeModeHostBuild,
   sandboxWorkersBuild,
   mem0Build,
+  workerGatewayBuild,
 ])
   .then(([{ metafile }]) => {
     if (process.env.DEV === 'true') {

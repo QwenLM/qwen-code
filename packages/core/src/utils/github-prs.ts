@@ -3885,7 +3885,7 @@ export type FetchGitHubPullRequestFilesResult =
        * slug to 400 without matching the human-readable prose (which a reword
        * would silently break). Mirrors the view helper's `reason`.
        */
-      reason?: 'invalid_repo';
+      reason?: 'invalid_repo' | 'repository_changed';
     };
 
 interface GhPrFileEntry {
