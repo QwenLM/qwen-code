@@ -266,12 +266,7 @@ describe('inline markdown link label escape handling', () => {
       <TableRenderer
         headers={['C']}
         rows={[
-          [
-            '[Fix \\[CLI\\]](https://example.com/pr/42) ' +
-              BT +
-              '.\\_build.ps1' +
-              BT,
-          ],
+          ['[Fix \\[CLI\\] ``.\\_build.ps1``](https://example.com/pr/42)'],
         ]}
         contentWidth={120}
       />,
@@ -283,12 +278,13 @@ describe('inline markdown link label escape handling', () => {
     expect(tFrame).not.toContain('\\[');
   });
 
-  it('renders labels with one level of plain paired brackets while preferring inner links', () => {
+  it('renders plain paired brackets in link labels', () => {
     const one = renderWithProviders(
-      <RenderInline text="[API [v2]](./api.md)" />,
+      <RenderInline text="[API [v2]](./api.md) [Read [map[key]]](./map.md)" />,
     );
     const f1 = stripAnsi(one.lastFrame() ?? '').replace(/\s+/g, ' ');
     expect(f1).toContain('API [v2] (./api.md)');
+    expect(f1).toContain('Read [map[key]] (./map.md)');
     expect(f1).not.toContain('[API [v2]]');
 
     const two = renderWithProviders(
@@ -297,5 +293,15 @@ describe('inline markdown link label escape handling', () => {
     const f2 = stripAnsi(two.lastFrame() ?? '').replace(/\s+/g, ' ');
     expect(f2).toContain('Fix [CLI] regression');
     expect(f2).not.toContain('[Fix [CLI] regression]');
+  });
+
+  it('keeps long prose links intact in both tokenization and capture', () => {
+    const label = 'long caption '.repeat(20) + 'end';
+    const text = `[${label}](./notes.md)`;
+    expect(text.match(new RegExp(MD_LINK_PATTERN))?.[0]).toBe(text);
+    expect(text.match(MD_LINK_CAPTURE)?.slice(1)).toEqual([
+      label,
+      './notes.md',
+    ]);
   });
 });

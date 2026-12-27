@@ -139,6 +139,7 @@ export function buildSentCompletionNotification(
     boundedStopReason
       .replace(/[^\w.-]+/g, ' ')
       .replace(/_+/g, ' ')
+      .replace(/\b(www)\./gi, '$1 ')
       .replace(/\s+/g, ' ')
       .trim() || 'error';
   const displayStatusText =

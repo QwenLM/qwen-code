@@ -9,6 +9,12 @@ export const INLINE_MATH_MAX_CHARS = 1024;
 export const INLINE_CODE_SPAN_PATTERN_SOURCE = String.raw`(?<!\`)(?<inlineCodeFence>\`+)(?!\`).+?(?<!\`)\k<inlineCodeFence>(?!\`)`;
 
 const INLINE_CODE_SPAN_RE = new RegExp(INLINE_CODE_SPAN_PATTERN_SOURCE, 'g');
+const LINK_LABEL_TOKEN_RE = new RegExp(
+  INLINE_CODE_SPAN_PATTERN_SOURCE +
+    '|' +
+    /\\[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~]/.source,
+  'g',
+);
 
 export interface InlineMathSpan {
   content: string;
@@ -45,35 +51,9 @@ export function unescapeMarkdownDollars(text: string): string {
 }
 
 export function unescapeMarkdownLinkLabel(text: string): string {
-  const punct = /^[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~]$/;
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    const ch = text[i]!;
-    if (ch === '\\' && i + 1 < text.length) {
-      const next = text[i + 1]!;
-      if (punct.test(next)) {
-        out += next;
-        i += 2;
-        continue;
-      }
-      out += ch;
-      i += 1;
-      continue;
-    }
-    // CommonMark: backslash escapes do not apply inside code spans.
-    if (ch === '`') {
-      const end = text.indexOf('`', i + 1);
-      if (end !== -1) {
-        out += text.slice(i, end + 1);
-        i = end + 1;
-        continue;
-      }
-    }
-    out += ch;
-    i += 1;
-  }
-  return out;
+  return text.replace(LINK_LABEL_TOKEN_RE, (token) =>
+    token.startsWith('\\') ? token.slice(1) : token,
+  );
 }
 
 export function unescapeMarkdownBeforeMath(text: string): string {

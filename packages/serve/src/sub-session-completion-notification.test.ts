@@ -97,6 +97,15 @@ describe('linkedCompletionNotification title handling', () => {
     expect(n.modelText).toContain('<status>failed</status>');
   });
 
+  it('keeps www addresses out of Markdown autolinks without changing the model reason', () => {
+    const reason = 'stop WWW.example.org or www.example.com';
+    const n = buildSentCompletionNotification('sub-1', 'worker', '', reason);
+    expect(n.displayText).toContain(
+      'failed (stop WWW example.org or www example.com)',
+    );
+    expect(n.modelText).toContain(`failed (${reason})`);
+  });
+
   it('keeps ordinary stopReason tokens unchanged in displayText', () => {
     const n = buildSentCompletionNotification(
       'sub-1',
