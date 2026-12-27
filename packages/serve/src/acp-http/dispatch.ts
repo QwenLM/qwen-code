@@ -2769,7 +2769,11 @@ export class AcpDispatcher {
                 },
                 ownership,
               );
-              if (method === 'session/load') {
+              if (
+                method === 'session/load' &&
+                !initialReplayOnDelivery &&
+                conn.sessions.get(sessionId)?.stream !== undefined
+              ) {
                 void delivery.then(
                   (outcome) => {
                     if (outcome === 'delivered') {
@@ -6224,6 +6228,7 @@ export class AcpDispatcher {
       // behind an unreachable watermark — the cascading-freeze fix.
       let sawEviction = false;
       let subscribeFromEventId = lastEventId;
+      let initialReplayAckPending = false;
       if (conn.hasInitialReplayPending(sessionId)) {
         const snapshot = this.bridge.getSessionReplaySnapshot(sessionId);
         if (snapshot) {
@@ -6257,6 +6262,7 @@ export class AcpDispatcher {
             subscribeFromEventId ?? 0,
             snapshot.lastEventId,
           );
+          initialReplayAckPending = true;
         } else {
           writeStderrLine(
             `qwen serve: /acp initial replay skipped (no snapshot) session=${logSafe(sessionId)}`,
@@ -6294,6 +6300,10 @@ export class AcpDispatcher {
         if (event.type === 'replay_complete') {
           conn.endReplayDeferral(sessionId, lastDeliveredId, sawEviction);
           conn.markInitialReplayComplete(sessionId);
+          if (initialReplayAckPending) {
+            initialReplayAckPending = false;
+            void this.bridge.ackRecoveredShells?.(sessionId);
+          }
           // Operator breadcrumb for "did resume recover the gap?": one line per
           // resumed stream stating the cursor it resumed from, how far delivery
           // reached, the bus-reported replayed count, and whether the ring had

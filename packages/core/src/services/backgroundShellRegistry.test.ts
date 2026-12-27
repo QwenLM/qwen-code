@@ -801,14 +801,11 @@ describe('BackgroundShellRegistry', () => {
 
     it('records an interruption reason when requested', () => {
       const ac = addWithController('a');
-
       reg.requestCancel('a', 'session_dispose');
-
       const e = reg.get('a')!;
       expect(ac.signal.aborted).toBe(true);
       expect(e.status).toBe('running');
       expect(e.interruptedBy).toBe('session_dispose');
-
       reg.cancel('a', 2000);
       expect(reg.get('a')!.interruptedBy).toBe('session_dispose');
     });
@@ -817,19 +814,15 @@ describe('BackgroundShellRegistry', () => {
       const callback = vi.fn();
       reg.setNotificationCallback(callback);
       addWithController('a');
-
       reg.requestCancel('a', 'session_dispose');
       reg.cancel('a', 2000);
-
       expect(callback).not.toHaveBeenCalled();
     });
 
     it('does not overwrite an earlier abort with an interruption reason', () => {
       const ac = addWithController('a');
-
       reg.requestCancel('a');
       reg.requestCancel('a', 'session_dispose');
-
       expect(ac.signal.aborted).toBe(true);
       expect(reg.get('a')!.interruptedBy).toBeUndefined();
     });
@@ -842,16 +835,13 @@ describe('BackgroundShellRegistry', () => {
         reg.complete('a', 0, 2000);
       });
       reg.get('a')!.settlePendingExit = settle;
-
       reg.requestCancel('a', 'session_dispose');
-
       const e = reg.get('a')!;
       expect(ac.signal.aborted).toBe(false);
       expect(e.status).toBe('running');
       expect(e.notified).toBe(false);
       expect(e.interruptedBy).toBeUndefined();
       expect(settle).not.toHaveBeenCalled();
-
       settle();
       expect(reg.get('a')!.status).toBe('completed');
       expect(callback.mock.calls[0]?.[2].status).toBe('completed');
@@ -863,12 +853,10 @@ describe('BackgroundShellRegistry', () => {
         reg.complete('a', 0, 2000);
       });
       reg.get('a')!.settlePendingExit = settle;
-
       reg.requestCancel('a');
       expect(ac.signal.aborted).toBe(false);
       expect(reg.get('a')!.notified).toBe(false);
       expect(settle).not.toHaveBeenCalled();
-
       settle();
       expect(reg.get('a')!.status).toBe('completed');
     });
