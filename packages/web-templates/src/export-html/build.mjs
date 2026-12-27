@@ -981,13 +981,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and macOS (Node 24.12.0), with component CSS unchanged at 2,062,472,
 // third-party inputs unchanged, and the forbidden-input guard passing.
 // Re-track with the same 713 / 1,713 margins.
-// The merged tree with PR #22528 and main 75a6eb6e00083 (the skill-editor
-// message modules are transcript-stubbed to empty objects; their import/spread
-// scaffolding in the active locale catalogs adds ~60 bytes) measures 2,163,584
-// injected JS bytes locally on Node 26.12.1, with third-party inputs unchanged
-// and the forbidden-input guard passing. Re-track with the same 713 / 1,713
-// margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_163_584;
+// Main 51496322574c measures 2,163,524 injected JS bytes on macOS (Node
+// 24.12.0, component CSS 2,068,155), leaving 13 bytes below the previous
+// 2,163,537 ceiling. Moving StatsMessage's unavailable notice off
+// transcript-stubbed tokenUsage.unavailable onto stats.unavailable adds 209
+// injected JS bytes across the transcript-inlined EN/ZH-CN/AR catalogs,
+// measuring 2,163,733 bytes with component CSS unchanged at 2,068,155,
+// third-party inputs unchanged, and the forbidden-input guard passing.
+// The merged tree with PR #22528 (the skill-editor message modules are
+// transcript-stubbed to empty objects; their import/spread scaffolding in the
+// active locale catalogs adds ~60 bytes) measures 2,163,793 injected JS bytes
+// locally on Node 26.12.1, with third-party inputs unchanged and the
+// forbidden-input guard passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_163_793;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
