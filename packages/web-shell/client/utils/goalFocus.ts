@@ -59,27 +59,32 @@ export function useGoalFocusFallback(
 
   useEffect(() => {
     if (!visible || !goalId) return;
-    const isOwnStrip = (target: EventTarget | null): boolean => {
+    const isOwnFocusOwner = (target: EventTarget | null): boolean => {
       if (!(target instanceof Element)) return false;
       const strip = target.closest<HTMLElement>(
         '[data-testid="goal-status-strip"]',
       );
-      return strip?.dataset.goalId === goalId;
+      if (strip?.dataset.goalId === goalId) return true;
+      const dialogOwner = target.closest<HTMLElement>(
+        '[data-goal-focus-owner]',
+      );
+      return dialogOwner?.dataset.goalFocusOwner === goalId;
     };
-    focusedInStripRef.current = isOwnStrip(deepActiveElement());
+    focusedInStripRef.current = isOwnFocusOwner(deepActiveElement());
     const onFocusIn = (event: FocusEvent) => {
-      focusedInStripRef.current = isOwnStrip(eventTarget(event));
+      focusedInStripRef.current = isOwnFocusOwner(eventTarget(event));
     };
     const onFocusOut = (event: FocusEvent) => {
       const oldTarget = eventTarget(event);
       queueMicrotask(() => {
         if (oldTarget instanceof Element && oldTarget.isConnected) {
-          focusedInStripRef.current = isOwnStrip(deepActiveElement());
+          focusedInStripRef.current = isOwnFocusOwner(deepActiveElement());
         }
       });
     };
     const onPointerDown = (event: PointerEvent) => {
-      if (!isOwnStrip(eventTarget(event))) focusedInStripRef.current = false;
+      if (!isOwnFocusOwner(eventTarget(event)))
+        focusedInStripRef.current = false;
     };
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('focusout', onFocusOut);

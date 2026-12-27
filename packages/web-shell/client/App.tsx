@@ -29093,6 +29093,7 @@ export function App({
               objective={goalSnapshot.goal.objective}
               saving={goalControlBusy}
               error={goalEditError}
+              goalFocusOwner={goalSnapshot.goal.goalId}
               onSave={handleGoalEditSave}
               onClose={() => {
                 if (goalControlBusy) return;

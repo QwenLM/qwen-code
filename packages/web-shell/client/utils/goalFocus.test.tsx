@@ -101,6 +101,23 @@ describe('useGoalFocusFallback', () => {
     host.remove();
   });
 
+  it('tracks focus inside a portaled dialog owned by the goal', async () => {
+    const fallback = vi.fn();
+    render({ goalId: 'g1', status: 'active' }, fallback);
+    const dialog = document.createElement('div');
+    dialog.dataset.goalFocusOwner = 'g1';
+    const button = document.createElement('button');
+    dialog.appendChild(button);
+    document.body.appendChild(dialog);
+    await act(async () => {
+      button.focus();
+      await Promise.resolve();
+    });
+    render({ goalId: 'g1', status: 'complete' }, fallback);
+    expect(fallback).toHaveBeenCalledOnce();
+    dialog.remove();
+  });
+
   it('does not restore focus after the user moved focus outside the strip', () => {
     const fallback = vi.fn();
     render({ goalId: 'g1', status: 'active' }, fallback);

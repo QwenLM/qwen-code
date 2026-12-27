@@ -873,6 +873,22 @@ describe('GoalsDialog', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('focuses the list when a confirmed renewal fails after its trigger is disabled', async () => {
+    const onError = vi.fn();
+    const goal = stopped({ limitKind: 'token_budget' });
+    await mount([goal], { onError });
+    actions.controlGoal.mockRejectedValue(new Error('renew failed'));
+    click(findButton('Authorize and resume'));
+    click(document.querySelector('[data-slot="alert-dialog-action"]'));
+    await flush();
+    expect(onError).toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(
+        document.querySelector('[role="list"]'),
+      ),
+    );
+  });
+
   it('keeps a clear confirmation when only the goal status changes', async () => {
     const onError = vi.fn();
     await mount([baseGoal()], { onError });

@@ -20,12 +20,14 @@ export function GoalActionConfirm({
   onConfirm,
   onClose,
   returnFocusElement,
+  focusOwner,
 }: {
   goal: Goal;
   action: 'clear' | 'resume';
   onConfirm: () => void;
   onClose: () => void;
   returnFocusElement?: HTMLElement | null;
+  focusOwner?: string;
 }) {
   const { t } = useI18n();
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -35,6 +37,7 @@ export function GoalActionConfirm({
   return (
     <AlertDialog open onOpenChange={(open) => !open && onClose()}>
       <AlertDialogContent
+        data-goal-focus-owner={focusOwner}
         onOpenAutoFocus={() => {
           const origin = returnFocusElement?.isConnected
             ? returnFocusElement
@@ -48,15 +51,35 @@ export function GoalActionConfirm({
           event.preventDefault();
           const target = returnFocus.current;
           if (!target?.isConnected) return;
-          const ownerGoalId =
-            target.closest<HTMLElement>('[data-goal-id]')?.dataset.goalId;
-          if (
-            ownerGoalId !== undefined &&
-            ownerGoalId !== originGoalIdRef.current
-          ) {
-            return;
-          }
-          target.focus();
+          const focusTarget = () => {
+            if (!target.isConnected) return false;
+            if (
+              target.hasAttribute('disabled') ||
+              target.getAttribute('aria-disabled') === 'true'
+            ) {
+              return false;
+            }
+            const ownerGoalId =
+              target.closest<HTMLElement>('[data-goal-id]')?.dataset.goalId;
+            if (
+              ownerGoalId !== undefined &&
+              ownerGoalId !== originGoalIdRef.current
+            ) {
+              return false;
+            }
+            target.focus();
+            return document.activeElement === target;
+          };
+          if (focusTarget()) return;
+          if (!target.isConnected) return;
+          const observer = new MutationObserver(() => {
+            if (focusTarget() || !target.isConnected) observer.disconnect();
+          });
+          observer.observe(target, {
+            attributes: true,
+            attributeFilter: ['disabled', 'aria-disabled'],
+          });
+          window.setTimeout(() => observer.disconnect(), 5_000);
         }}
       >
         <AlertDialogHeader>

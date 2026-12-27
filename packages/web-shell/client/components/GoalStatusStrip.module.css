@@ -182,3 +182,14 @@
     overflow-wrap: anywhere;
   }
 }
+
+@media (pointer: coarse) {
+  .summary,
+  .action {
+    min-height: 44px;
+  }
+
+  .action {
+    min-width: 44px;
+  }
+}

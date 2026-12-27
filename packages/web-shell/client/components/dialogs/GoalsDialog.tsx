@@ -629,12 +629,12 @@ export function GoalsDialog({
           }),
         );
         await reload();
-        if (mountedRef.current) setListFocusRequested(true);
       } catch (err) {
         await reload();
         onError(err, t(`goals.error.${action}Failed`));
       } finally {
         setSessionBusy(item.sessionId, false);
+        if (mountedRef.current) setListFocusRequested(true);
       }
     },
     [actions, onError, reload, setSessionBusy, t],

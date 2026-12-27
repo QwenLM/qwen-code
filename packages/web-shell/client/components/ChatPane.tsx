@@ -2775,6 +2775,7 @@ export function ChatPane({
           objective={connection.goalState.goal.objective}
           saving={goalControlBusy}
           error={goalEditError}
+          goalFocusOwner={connection.goalState.goal.goalId}
           onSave={handleGoalEditSave}
           onClose={() => {
             if (goalControlBusy) return;
