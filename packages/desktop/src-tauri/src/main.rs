@@ -5,11 +5,10 @@ mod lifecycle_gate;
 mod runtime;
 mod tray;
 
-use command_group::GroupChild;
 use desktop_state::{default_window_size, restore_window, zoom_after, SettingsStore, DEFAULT_ZOOM};
 use runtime::{
     graceful_stop_runtime_handle, resolve_workspace, stop_runtime_handle, DesktopRuntime,
-    GracefulStopOutcome,
+    GracefulStopOutcome, SharedChild,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -173,14 +172,14 @@ struct RuntimeStopped {
 // orphaning it in its own process group.
 struct PendingRuntime {
     generation: u64,
-    child: Arc<Mutex<Option<GroupChild>>>,
+    child: SharedChild,
     stopping: Arc<AtomicBool>,
 }
 
 impl PendingRuntime {
-    fn stop(&self) {
+    fn stop(&self) -> GracefulStopOutcome {
         self.stopping.store(true, Ordering::SeqCst);
-        stop_runtime_handle(&self.child);
+        stop_runtime_handle(&self.child)
     }
 
     fn stop_gracefully(&self, graceful_timeout: Duration) -> GracefulStopOutcome {
@@ -1160,16 +1159,20 @@ fn stop_runtime(app: &AppHandle) {
     state.start_generation.fetch_add(1, Ordering::SeqCst);
     state.starting.store(0, Ordering::SeqCst);
     lock(&state.preview_origins).clear();
+    let mut outcome = GracefulStopOutcome::NoChild;
     let runtime = lock(&state.runtime).take();
     if let Some(runtime) = runtime {
-        runtime.stop();
+        outcome = outcome.merge(runtime.stop());
     }
     // Kill any daemon still inside DesktopRuntime::start's startup wait.
     // Shares the child handle with a live runtime, so the take() inside
     // stop_runtime_handle keeps this idempotent.
     let pending = lock(&state.pending_runtime).take();
     if let Some(pending) = pending {
-        pending.stop();
+        outcome = outcome.merge(pending.stop());
+    }
+    if !outcome.verified() {
+        state.stop_unconfirmed.store(true, Ordering::SeqCst);
     }
 }
 

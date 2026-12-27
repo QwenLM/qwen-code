@@ -9,7 +9,7 @@
 ## 非目标
 
 - 在现有只读路由已能提供完整信号的前提下，不新增 daemon HTTP 接口，也不修改 `packages/serve/src/daemon-status-health.ts` 或 `packages/serve/src/routes/health.ts`。
-- 不额外构建自定义 WebView 托盘弹窗，沿用操作系统原生托盘菜单，保持低内存占用与跨平台一致性。
+- 不替换 Web Shell 界面，也不额外构建自定义 WebView 托盘弹窗；沿用操作系统原生托盘菜单，保持低内存占用与跨平台一致性。
 - 托盘任务中心仅面向 Desktop 自身托管的本地 bundled `qwen serve` daemon，不覆盖远端 daemon。
 
 ## 架构设计
@@ -33,7 +33,7 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 - **运行中 · 活跃状态未知**：daemon 有响应，但活跃状态上报处于 degraded/不完整；菜单头 `Daemon: Running · activity unknown`，tooltip `Qwen Code — Running · activity unknown`，macOS 菜单栏标题显示 `?`。New Session 仍可用，并继续展示已知的活跃项/溢出提示。
 - **运行中 · 空闲**：菜单头 `Daemon: Idle`，tooltip `Qwen Code — Idle`，macOS 菜单栏标题置空。
 - **启动中**：菜单头 `Daemon: Starting…`，tooltip `Qwen Code — Starting daemon…`，macOS 菜单栏标题显示 `…`。
-- **已停止**：菜单头 `Daemon: Stopped`，tooltip `Qwen Code — Daemon stopped`，macOS 菜单栏标题置空。
+- **已停止**：菜单头 `Daemon: Stopped`，tooltip `Qwen Code — Daemon stopped`，macOS 菜单栏标题置空。若最近一次启动失败，tooltip 显示 `Qwen Code — Stopped (<error>)`，菜单并追加一条禁用的 `tray:status-error` 行（错误文本截断）以便在托盘内追溯原因。经过验证的托盘 Stop 会将主窗口导航到 bootstrap 的 `stopped` 界面（`Local daemon stopped`）并显示可用的 Retry 按钮，Retry 即手动停止后的恢复入口。
 
 #### 动态菜单结构
 
@@ -51,7 +51,7 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 #### 轮询、去重与点击跳转
 
 - 后台轮询线程每 5 秒刷新一次，并在 daemon 状态变更或更新检查完成后通过条件变量即时唤醒刷新。已注册 daemon 的 health 探测无法读取时，托盘渲染空的 `RunningUnknown` 快照而不是冻结旧快照；最近一次活跃缓存仅保留至 TTL 过期，确保真正卡死的 daemon 仍能在退出/更新时 fail-open。
-- 每次刷新构建不可变 `TraySnapshot` 并做 `PartialEq` 比较，仅在内容确实变化时调用 `set_menu` / `set_tooltip` / `set_title`，避免无谓菜单重建与界面闪烁。在 `set_menu` 前先切换 target 映射，避免新菜单已显示但映射仍过期；若 `set_menu` 失败则恢复旧映射。会话菜单项 ID 内嵌会话 ID 而非列表下标，避免旧菜单事件在刷新后解析到错误会话。
+- 每次刷新构建不可变 `TraySnapshot` 并做 `PartialEq` 比较，仅在内容确实变化时调用 `set_menu` / `set_tooltip` / `set_title`，避免无谓菜单重建与界面闪烁。在 `set_menu` 前先切换 target 映射，避免新菜单已显示但映射仍过期；若 `set_menu` 失败则恢复旧映射。会话菜单项 ID 内嵌无歧义的 `(分区, 工作区身份, 会话 ID)` 元组（工作区 ID，缺失时回退到 cwd）而非列表下标，避免旧菜单事件在刷新后解析到错误会话或工作区。
 - 点击任意会话项先聚焦主窗口：若主窗口已处于本地 daemon Web Shell 同源页面，则直接通过 `eval` 派发 `window.dispatchEvent(new CustomEvent('qwen:open-session', { detail: { sessionId, workspaceCwd } }))`（复用 `packages/web-shell/client/App.tsx` 既有监听器）实现无刷新跳转；若主窗口仍在 bootstrap 页面，则导航至 `/session/<encodedId>?workspace=<encodedWorkspaceId>#token=<token>`。
 - 点击 `New Session` 聚焦主窗口后，若已在 Web Shell 则派发 `window.dispatchEvent(new CustomEvent('qwen:new-session'))`（在 `App.tsx` 中新增最小监听调用 `createNewSession({ kind: 'inherit', leaveLive: true })`）；否则导航回 Web Shell 根路径。
 - 平台交互约定：macOS 左键直接展开菜单（`show_menu_on_left_click(true)`）；Windows 左键单击/双击拉起主窗口、右键展开菜单（`show_menu_on_left_click(false)`）；Linux 由系统托盘指示器托管菜单。
@@ -73,7 +73,8 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 `DesktopRuntime::stop_gracefully` 在更新安装或被守卫的退出前优雅停止 daemon，并返回自身观测结果（`NoChild` / `Exited` / `Unverified`），不再轮询 `command_group` 已经回收的 PID：
 
 - **Unix**：向子进程组发送 `SIGTERM`（`command_group::UnixChildExt::signal`），每 50ms 轮询 `try_wait()` 最长 5 秒，同时观测进程组存活（Linux 扫描 `/proc` 中组内非僵尸进程；其他 Unix 使用 `kill(-pgid, 0)`）；超时升级为 `SIGKILL`（`child.kill()`）+ `wait()` 并等待 2 秒确认进程组消失。只有观测到进程组已退出才返回 `Exited`，否则返回 `Unverified`。
-- **Windows**：终止进程组 Job Object（`child.kill()`）并等待 completion port 与进程句柄（`child.wait()`），按等待成功/失败映射为 `Exited`/`Unverified`。
+- **Windows**：每个启动进程同时登记到 kill-on-close Job Object；即使 leader 已退出也总是终止整个 job、回收子进程句柄，并最多轮询 `QueryInformationJobObject(JobObjectBasicAccountingInformation)` 2 秒要求 `ActiveProcesses == 0`，否则返回 `Unverified`。
+- 并发停止调用共享同一份 per-child 停止状态与条件变量：第二个停止会等待正在进行的清理并接收同一结果（包括 `Unverified`），已完成失败结果也会继续传播给后续停止/退出/更新路径。硬停止返回自身观测结果（空且从未启动的 handle 才是 `NoChild`），`stop_runtime` 在合并结果未验证时置位 `stop_unconfirmed`。
 - `stop_runtime_gracefully` 合并 runtime 与 pending 的停止观测（`Unverified` 优先），串行化并发优雅停止，并在启动任务的 spawn/pending 登记及 finalize 阶段共享 `graceful_stop_serial` + `runtime_spawn_serial`，避免 spawn 期间误报 `NoChild`、避免优雅停止进行中又启动新 daemon，也避免旧启动任务覆盖新状态的 origin/导航。它会在释放停止闸门前将 `Unverified` 写入 `stop_unconfirmed`。
 - 更新安装、托盘 Stop/Restart 及退出均要求已验证结果；遇到 `Unverified` 时更新取消，托盘 Stop/Restart 弹出错误并拒绝启动第二个 daemon，退出则取消并报错而不是可能遗留仍在运行的 daemon。`mark_stop_unconfirmed` 会置位进程级 `stop_unconfirmed`，在用户检查残留进程并重启应用前拒绝后续托盘/bootstrap/Web Shell 启动及更新安装。
 

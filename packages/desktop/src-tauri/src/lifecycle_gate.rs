@@ -468,10 +468,18 @@ pub(crate) fn fetch_session_catalog(
     base_url: &Url,
     token: &str,
 ) -> Result<SessionCatalogFetch, String> {
+    fetch_session_catalog_with_timeout(base_url, token, CATALOG_TIMEOUT)
+}
+
+fn fetch_session_catalog_with_timeout(
+    base_url: &Url,
+    token: &str,
+    timeout: Duration,
+) -> Result<SessionCatalogFetch, String> {
     let url = base_url
         .join("sessions/catalog")
         .map_err(|error| format!("Failed to construct session catalog URL: {error}"))?;
-    let deadline = Instant::now() + CATALOG_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let first = send_catalog_request(&url, token, None, None, deadline)?;
     let mut incomplete = first.error.is_some();
     let mut sessions = Vec::new();
@@ -492,13 +500,19 @@ pub(crate) fn fetch_session_catalog(
                 break;
             }
             pages += 1;
-            let page = send_catalog_request(
+            let page = match send_catalog_request(
                 &url,
                 token,
                 Some(&selector),
                 Some(&current_cursor),
                 deadline,
-            )?;
+            ) {
+                Ok(page) => page,
+                Err(_) => {
+                    incomplete = true;
+                    break;
+                }
+            };
             if page.error.is_some() {
                 incomplete = true;
             }
@@ -986,7 +1000,8 @@ pub(crate) async fn confirm_and_install_update(
 #[cfg(test)]
 mod tests {
     use super::{
-        claim_commit, compute_active_task_count, fetch_session_catalog, format_active_work_warning,
+        claim_commit, compute_active_task_count, fetch_session_catalog,
+        fetch_session_catalog_with_timeout, format_active_work_warning,
         format_update_confirm_message, interpret_exit_dialog_result, is_session_active,
         probe_active_work, probe_daemon_health, remaining_catalog_time,
         should_prevent_window_close, truncate_chars, try_begin_lifecycle_action_flag,
@@ -1520,6 +1535,54 @@ mod tests {
     fn catalog_pagination_shares_one_deadline() {
         assert!(remaining_catalog_time(Instant::now()).is_err());
         assert!(remaining_catalog_time(Instant::now() + Duration::from_secs(5)).is_ok());
+        let page1 = r#"{"workspaces":[{"workspace":"/repo","workspaceId":"ws-1","cwd":"/repo","nextCursor":"page-2","sessions":[{"sessionId":"s-1","displayName":"Page one"}]}]}"#;
+        let page2 = r#"{"workspaces":[{"workspace":"/repo","workspaceId":"ws-1","cwd":"/repo","sessions":[{"sessionId":"s-2","displayName":"Page two"}]}]}"#;
+        let (url, server) = spawn_mock_daemon_with_pages(
+            MockReply::ok("{}"),
+            vec![
+                MockReply::delayed_ok(page1, Duration::from_millis(200)),
+                MockReply::delayed_ok(page2, Duration::from_millis(200)),
+            ],
+            "tok",
+            2,
+        );
+        let started = Instant::now();
+        let fetched = fetch_session_catalog_with_timeout(&url, "tok", Duration::from_millis(300));
+        let elapsed = started.elapsed();
+        server.join().expect("server finishes");
+        let fetched = fetched.expect("timed-out continuation keeps the fetched page");
+        assert!(
+            fetched.incomplete,
+            "per-page deadline would have completed both pages"
+        );
+        assert_eq!(fetched.sessions.len(), 1);
+        assert_eq!(fetched.sessions[0].session_id, "s-1");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "shared deadline should stop paging promptly: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn continuation_failure_keeps_parsed_rows_and_marks_incomplete() {
+        let health =
+            r#"{"status":"ok","sessions":2,"activeWork":true,"activeWorkReporting":"full"}"#;
+        let page1 = r#"{"workspaces":[{"workspace":"/repo","workspaceId":"ws-1","cwd":"/repo","nextCursor":"page-2","sessions":[{"sessionId":"s-1","displayName":"Page one active","hasActivePrompt":true}]}]}"#;
+        let (url, server) = spawn_mock_daemon_with_pages(
+            MockReply::ok(health),
+            vec![
+                MockReply::ok(page1),
+                MockReply::status(500, r#"{"error":"boom"}"#),
+            ],
+            "tok",
+            3,
+        );
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(work.probe_incomplete);
+        assert!(work.needs_warning());
+        assert_eq!(work.active_count, 1);
+        assert_eq!(work.active_titles, vec!["Page one active"]);
     }
 
     #[test]

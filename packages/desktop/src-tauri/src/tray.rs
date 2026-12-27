@@ -32,6 +32,10 @@ const MAX_ERROR_LABEL_CHARS: usize = 56;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const CACHE_FRESHNESS: Duration = Duration::from_secs(15);
 
+fn is_cached_active_fresh(age: Duration) -> bool {
+    age <= CACHE_FRESHNESS
+}
+
 const MENU_OPEN_WINDOW: &str = "tray:open-window";
 const MENU_NEW_SESSION: &str = "tray:new-session";
 const MENU_START_DAEMON: &str = "tray:start-daemon";
@@ -131,7 +135,7 @@ impl TrayController {
     pub(crate) fn cached_active_work(&self) -> Option<ActiveWorkSummary> {
         let guard = lock(&self.cached_active);
         let cached = guard.as_ref()?;
-        if cached.captured_at.elapsed() <= CACHE_FRESHNESS {
+        if is_cached_active_fresh(cached.captured_at.elapsed()) {
             Some(cached.summary.clone())
         } else {
             None
@@ -590,6 +594,30 @@ pub(crate) fn escape_menu_label(label: &str) -> String {
     label.replace('&', "&&")
 }
 
+fn session_menu_target(
+    section_prefix: &str,
+    item: &TraySessionItem,
+) -> (String, TraySessionTarget) {
+    let workspace = item
+        .workspace_id
+        .as_deref()
+        .or(item.workspace_cwd.as_deref())
+        .unwrap_or("");
+    let id = format!(
+        "{section_prefix}{}:{workspace}:{}",
+        workspace.len(),
+        item.session_id
+    );
+    (
+        id,
+        TraySessionTarget {
+            session_id: item.session_id.clone(),
+            workspace_id: item.workspace_id.clone(),
+            workspace_cwd: item.workspace_cwd.clone(),
+        },
+    )
+}
+
 fn build_tray_menu(
     app: &AppHandle,
     snapshot: &TraySnapshot,
@@ -637,15 +665,8 @@ fn build_tray_menu(
         builder = builder.item(&section);
 
         for item in &snapshot.active_sessions {
-            let id = format!("{MENU_SESSION_ACTIVE_PREFIX}{}", item.session_id);
-            targets.insert(
-                id.clone(),
-                TraySessionTarget {
-                    session_id: item.session_id.clone(),
-                    workspace_id: item.workspace_id.clone(),
-                    workspace_cwd: item.workspace_cwd.clone(),
-                },
-            );
+            let (id, target) = session_menu_target(MENU_SESSION_ACTIVE_PREFIX, item);
+            targets.insert(id.clone(), target);
             let menu_item =
                 MenuItemBuilder::with_id(&id, escape_menu_label(&format_session_menu_label(item)))
                     .build(app)
@@ -677,15 +698,8 @@ fn build_tray_menu(
         builder = builder.item(&section);
 
         for item in &snapshot.recent_sessions {
-            let id = format!("{MENU_SESSION_RECENT_PREFIX}{}", item.session_id);
-            targets.insert(
-                id.clone(),
-                TraySessionTarget {
-                    session_id: item.session_id.clone(),
-                    workspace_id: item.workspace_id.clone(),
-                    workspace_cwd: item.workspace_cwd.clone(),
-                },
-            );
+            let (id, target) = session_menu_target(MENU_SESSION_RECENT_PREFIX, item);
+            targets.insert(id.clone(), target);
             let menu_item =
                 MenuItemBuilder::with_id(&id, escape_menu_label(&format_session_menu_label(item)))
                     .build(app)
@@ -1182,10 +1196,13 @@ mod tests {
     use super::{
         build_new_session_script, build_open_session_script, build_tray_snapshot,
         escape_menu_label, format_macos_title, format_session_menu_label, format_status_header,
-        format_tooltip, running_unknown_snapshot, TrayDaemonStatus, TraySessionItem,
-        TraySessionKind, TraySnapshot, MAX_ACTIVE_SESSIONS, MAX_RECENT_SESSIONS,
+        format_tooltip, is_cached_active_fresh, running_unknown_snapshot, session_menu_target,
+        TrayDaemonStatus, TraySessionItem, TraySessionKind, TraySnapshot, CACHE_FRESHNESS,
+        MAX_ACTIVE_SESSIONS, MAX_RECENT_SESSIONS, MENU_SESSION_ACTIVE_PREFIX,
+        MENU_SESSION_RECENT_PREFIX,
     };
     use crate::lifecycle_gate::{CatalogSessionEntry, DaemonHealthSnapshot};
+    use std::time::Duration;
 
     fn make_session(
         id: &str,
@@ -1258,7 +1275,8 @@ mod tests {
         assert_eq!(snapshot.overflow_active_count, 2);
         assert_eq!(snapshot.active_sessions[0].session_id, "act-7");
         assert_eq!(snapshot.active_sessions[4].session_id, "act-3");
-        assert_eq!(snapshot.recent_sessions.len(), MAX_RECENT_SESSIONS);
+        assert_eq!(MAX_RECENT_SESSIONS, 5);
+        assert_eq!(snapshot.recent_sessions.len(), 5);
         assert_eq!(snapshot.recent_sessions[0].session_id, "rec-6");
         assert_eq!(
             snapshot.recent_sessions[0].kind,
@@ -1411,6 +1429,118 @@ mod tests {
             idle_unknown.status,
             TrayDaemonStatus::RunningUnknown { active_count: 0 }
         );
+    }
+
+    #[test]
+    fn active_prompt_ranks_between_waiting_and_background_with_label() {
+        let mut waiting = make_session(
+            "s-wait",
+            Some("Waiting"),
+            "/repo",
+            "2026-12-22T08:00:00.000Z",
+            false,
+        );
+        waiting.is_waiting_for_permission = true;
+        let prompt = make_session(
+            "s-prompt",
+            Some("Running prompt"),
+            "/repo",
+            "2026-12-22T09:00:00.000Z",
+            true,
+        );
+        let mut background = make_session(
+            "s-bg",
+            Some("Background"),
+            "/repo",
+            "2026-12-22T10:00:00.000Z",
+            false,
+        );
+        background.has_running_background_tasks = true;
+        let health = DaemonHealthSnapshot {
+            status: "ok".to_string(),
+            sessions: 3,
+            active_prompts: 1,
+            active_work: true,
+            ..DaemonHealthSnapshot::default()
+        };
+        let (snapshot, _) =
+            build_tray_snapshot(&health, &[background, prompt, waiting], None, false, false);
+        let ids: Vec<_> = snapshot
+            .active_sessions
+            .iter()
+            .map(|item| item.session_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["s-wait", "s-prompt", "s-bg"]);
+        assert_eq!(
+            snapshot.active_sessions[1].kind,
+            TraySessionKind::ActivePrompt
+        );
+        assert_eq!(
+            format_session_menu_label(&snapshot.active_sessions[1]),
+            "● Running prompt"
+        );
+    }
+
+    #[test]
+    fn session_menu_ids_include_workspace_identity_for_both_sections() {
+        let mut a = make_session(
+            "shared",
+            Some("A"),
+            "/ws-a",
+            "2026-12-22T10:00:00.000Z",
+            true,
+        );
+        a.workspace_id = Some("ws-a".to_string());
+        let mut b = make_session(
+            "shared",
+            Some("B"),
+            "/ws-b",
+            "2026-12-22T10:00:00.000Z",
+            true,
+        );
+        b.workspace_id = Some("ws-b".to_string());
+        let mut recent_a = a.clone();
+        recent_a.has_active_prompt = false;
+        let mut recent_b = b.clone();
+        recent_b.has_active_prompt = false;
+        let (snapshot, _) = build_tray_snapshot(
+            &DaemonHealthSnapshot {
+                status: "ok".to_string(),
+                sessions: 4,
+                active_prompts: 2,
+                active_work: true,
+                active_work_reporting: Some("full".to_string()),
+                ..DaemonHealthSnapshot::default()
+            },
+            &[a, b, recent_a, recent_b],
+            None,
+            false,
+            false,
+        );
+        let mut targets = std::collections::HashMap::new();
+        for item in &snapshot.active_sessions {
+            let (id, target) = session_menu_target(MENU_SESSION_ACTIVE_PREFIX, item);
+            targets.insert(id, target);
+        }
+        for item in &snapshot.recent_sessions {
+            let (id, target) = session_menu_target(MENU_SESSION_RECENT_PREFIX, item);
+            targets.insert(id, target);
+        }
+        assert_eq!(targets.len(), 4, "duplicate menu IDs overwrote targets");
+        let resolved: Vec<_> = targets
+            .values()
+            .map(|t| t.workspace_id.as_deref())
+            .collect();
+        assert_eq!(resolved.iter().filter(|w| **w == Some("ws-a")).count(), 2);
+        assert_eq!(resolved.iter().filter(|w| **w == Some("ws-b")).count(), 2);
+    }
+
+    #[test]
+    fn cached_active_work_freshness_is_bounded() {
+        assert!(is_cached_active_fresh(CACHE_FRESHNESS));
+        assert!(!is_cached_active_fresh(
+            CACHE_FRESHNESS + Duration::from_millis(1)
+        ));
     }
 
     #[test]
@@ -1570,7 +1700,10 @@ mod tests {
         assert!(script.contains(r#"\"</script>"#));
         assert!(script.contains("/tmp/a'b"));
 
+        assert!(script.contains("\"sessionId\":"));
+        assert!(script.contains("\"workspaceCwd\":"));
         let no_ws = build_open_session_script("sess-1", None).expect("serialize script");
+        assert!(no_ws.contains("\"sessionId\":"));
         assert!(!no_ws.contains("workspaceCwd"));
 
         assert_eq!(

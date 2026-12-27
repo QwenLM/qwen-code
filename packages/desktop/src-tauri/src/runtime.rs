@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Condvar, Mutex, MutexGuard,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -45,6 +45,202 @@ impl GracefulStopOutcome {
 const FAILURE_OUTPUT_LIMIT: usize = 16 * 1024;
 static NEXT_RUNTIME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+struct StopState {
+    in_flight: bool,
+    outcome: Option<GracefulStopOutcome>,
+}
+
+struct SharedChildInner {
+    child: Mutex<Option<GroupChild>>,
+    stop_state: Mutex<StopState>,
+    stop_done: Condvar,
+}
+
+#[derive(Clone)]
+pub(crate) struct SharedChild {
+    inner: Arc<SharedChildInner>,
+}
+
+impl SharedChild {
+    fn new(child: GroupChild) -> Self {
+        Self::from_child(Some(child))
+    }
+
+    #[cfg(test)]
+    fn empty() -> Self {
+        Self::from_child(None)
+    }
+
+    fn from_child(child: Option<GroupChild>) -> Self {
+        Self {
+            inner: Arc::new(SharedChildInner {
+                child: Mutex::new(child),
+                stop_state: Mutex::new(StopState {
+                    in_flight: false,
+                    outcome: None,
+                }),
+                stop_done: Condvar::new(),
+            }),
+        }
+    }
+
+    fn lock_child(&self) -> MutexGuard<'_, Option<GroupChild>> {
+        match self.inner.child.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn stop_with(&self, graceful_timeout: Option<Duration>) -> GracefulStopOutcome {
+        self.stop_with_operation(move |taken| match taken {
+            Some(mut child) => {
+                let waited = match graceful_timeout {
+                    Some(timeout) => stop_runtime_child_gracefully(&mut child, timeout),
+                    None => stop_runtime_child(&mut child),
+                };
+                stop_outcome(true, waited)
+            }
+            None => stop_outcome(false, false),
+        })
+    }
+
+    fn stop_with_operation<F>(&self, operation: F) -> GracefulStopOutcome
+    where
+        F: FnOnce(Option<GroupChild>) -> GracefulStopOutcome,
+    {
+        let mut state = match self.inner.stop_state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        while state.in_flight {
+            state = match self.inner.stop_done.wait(state) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+        if let Some(outcome) = state.outcome {
+            return outcome;
+        }
+        state.in_flight = true;
+        drop(state);
+        let taken = self.lock_child().take();
+        let outcome = operation(taken);
+        let mut state = match self.inner.stop_state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.in_flight = false;
+        state.outcome = Some(outcome);
+        self.inner.stop_done.notify_all();
+        outcome
+    }
+}
+
+#[cfg(windows)]
+mod windows_job {
+    use std::collections::HashMap;
+    use std::io;
+    use std::sync::{Mutex, OnceLock};
+    use std::thread;
+    use std::time::{Duration, Instant};
+    use winapi::shared::minwindef::{DWORD, FALSE, LPVOID};
+    use winapi::um::handleapi::CloseHandle;
+    use winapi::um::jobapi2::{
+        AssignProcessToJobObject, CreateJobObjectW, QueryInformationJobObject,
+        SetInformationJobObject, TerminateJobObject,
+    };
+    use winapi::um::winnt::{
+        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, HANDLE,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    struct SendHandle(HANDLE);
+    unsafe impl Send for SendHandle {}
+
+    static JOBS: OnceLock<Mutex<HashMap<u32, SendHandle>>> = OnceLock::new();
+
+    fn jobs() -> &'static Mutex<HashMap<u32, SendHandle>> {
+        JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(super) fn register(pid: u32, process: HANDLE) -> io::Result<()> {
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &mut info as *mut _ as LPVOID,
+                std::mem::size_of_val(&info) as DWORD,
+            ) == FALSE
+            {
+                CloseHandle(job);
+                return Err(io::Error::last_os_error());
+            }
+            if AssignProcessToJobObject(job, process) == FALSE {
+                CloseHandle(job);
+                return Err(io::Error::last_os_error());
+            }
+            jobs()
+                .lock()
+                .map_err(|_| io::Error::new(io::ErrorKind::Other, "windows job registry poisoned"))?
+                .insert(pid, SendHandle(job));
+        }
+        Ok(())
+    }
+
+    pub(super) fn terminate(pid: u32) {
+        if let Ok(jobs) = jobs().lock() {
+            if let Some(handle) = jobs.get(&pid) {
+                unsafe {
+                    TerminateJobObject(handle.0, 1);
+                }
+            }
+        }
+    }
+
+    pub(super) fn wait_empty_and_close(pid: u32, timeout: Duration) -> bool {
+        let Ok(mut jobs) = jobs().lock() else {
+            return false;
+        };
+        let Some(handle) = jobs.remove(&pid) else {
+            return false;
+        };
+        drop(jobs);
+        let deadline = Instant::now() + timeout;
+        let mut empty = false;
+        loop {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    handle.0,
+                    JobObjectBasicAccountingInformation,
+                    &mut info as *mut _ as LPVOID,
+                    std::mem::size_of_val(&info) as DWORD,
+                    std::ptr::null_mut(),
+                )
+            } != FALSE;
+            if ok && info.ActiveProcesses == 0 {
+                empty = true;
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        unsafe {
+            CloseHandle(handle.0);
+        }
+        empty
+    }
+}
+
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeStopped {
@@ -56,7 +252,7 @@ pub struct DesktopRuntime {
     id: u64,
     pub base_url: Url,
     token: String,
-    child: Arc<Mutex<Option<GroupChild>>>,
+    child: SharedChild,
     stopping: Arc<AtomicBool>,
 }
 
@@ -70,7 +266,7 @@ impl DesktopRuntime {
         workspace: &Path,
         conversations_dir: Option<&Path>,
         log_path: &Path,
-        on_spawned: impl FnOnce(Arc<Mutex<Option<GroupChild>>>, Arc<AtomicBool>),
+        on_spawned: impl FnOnce(SharedChild, Arc<AtomicBool>),
     ) -> Result<Self, String> {
         let id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
         let layout = RuntimeLayout::resolve(app)?;
@@ -125,9 +321,9 @@ impl DesktopRuntime {
         // Share the child before blocking on startup so a concurrent stop
         // (app exit, restart, or a newer start) can kill an in-flight daemon
         // instead of orphaning it in its own process group.
-        let child = Arc::new(Mutex::new(Some(child)));
+        let child = SharedChild::new(child);
         let stopping = Arc::new(AtomicBool::new(false));
-        on_spawned(Arc::clone(&child), Arc::clone(&stopping));
+        on_spawned(child.clone(), Arc::clone(&stopping));
 
         let base_url = match wait_for_listening(&child, listen_receiver, &token, &failure_output) {
             Ok(url) => url,
@@ -136,7 +332,7 @@ impl DesktopRuntime {
                 return Err(error);
             }
         };
-        monitor_runtime(app.clone(), id, Arc::clone(&child), Arc::clone(&stopping));
+        monitor_runtime(app.clone(), id, child.clone(), Arc::clone(&stopping));
 
         Ok(Self {
             id,
@@ -147,9 +343,9 @@ impl DesktopRuntime {
         })
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&self) -> GracefulStopOutcome {
         self.stopping.store(true, Ordering::SeqCst);
-        stop_runtime_handle(&self.child);
+        stop_runtime_handle(&self.child)
     }
 
     pub fn stop_gracefully(&self, graceful_timeout: Duration) -> GracefulStopOutcome {
@@ -200,8 +396,17 @@ impl Drop for DesktopRuntime {
 // creation flags with the builder's own.
 #[cfg(windows)]
 fn spawn_runtime_group(command: &mut Command) -> std::io::Result<GroupChild> {
+    use std::os::windows::io::AsRawHandle;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    command.group().creation_flags(CREATE_NO_WINDOW).spawn()
+    let mut builder = command.group();
+    builder.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
+    let mut child = builder.spawn()?;
+    if let Err(error) = windows_job::register(child.id(), child.inner().as_raw_handle()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(child)
 }
 
 #[cfg(not(windows))]
@@ -366,10 +571,13 @@ fn open_log(path: &Path) -> Result<File, String> {
         .map_err(|error| format!("Failed to open desktop runtime log: {error}"))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn stop_runtime_child(child: &mut GroupChild) -> bool {
+    let pid = child.id();
+    windows_job::terminate(pid);
     let _ = child.kill();
-    child.wait().is_ok()
+    let _ = child.wait();
+    windows_job::wait_empty_and_close(pid, Duration::from_secs(2))
 }
 
 #[cfg(unix)]
@@ -489,9 +697,7 @@ fn stop_runtime_child_gracefully(child: &mut GroupChild, graceful_timeout: Durat
 
 #[cfg(windows)]
 fn stop_runtime_child_gracefully(child: &mut GroupChild, _graceful_timeout: Duration) -> bool {
-    if matches!(child.try_wait(), Ok(Some(_))) {
-        return true;
-    }
+    // Always terminate the whole job, even if the leader already exited.
     stop_runtime_child(child)
 }
 
@@ -506,31 +712,17 @@ fn stop_outcome(took_child: bool, wait_succeeded: bool) -> GracefulStopOutcome {
 // Kills and reaps the child behind a shared startup/runtime handle. The
 // `Option::take` makes concurrent stops (pending stop vs `DesktopRuntime::stop`)
 // idempotent: whichever runs first owns the kill.
-pub(crate) fn stop_runtime_handle(child: &Mutex<Option<GroupChild>>) {
-    let taken = match child.lock() {
-        Ok(mut guard) => guard.take(),
-        Err(poisoned) => poisoned.into_inner().take(),
-    };
-    if let Some(mut child) = taken {
-        let _ = stop_runtime_child(&mut child);
-    }
+pub(crate) fn stop_runtime_handle(child: &SharedChild) -> GracefulStopOutcome {
+    child.stop_with(None)
 }
 
 // Gracefully stops the bundled daemon and reports whether this stop observed
 // the process-group exit through try_wait/wait.
 pub(crate) fn graceful_stop_runtime_handle(
-    child: &Mutex<Option<GroupChild>>,
+    child: &SharedChild,
     graceful_timeout: Duration,
 ) -> GracefulStopOutcome {
-    let taken = match child.lock() {
-        Ok(mut guard) => guard.take(),
-        Err(poisoned) => poisoned.into_inner().take(),
-    };
-    let Some(mut child) = taken else {
-        return stop_outcome(false, false);
-    };
-    let waited = stop_runtime_child_gracefully(&mut child, graceful_timeout);
-    stop_outcome(true, waited)
+    child.stop_with(Some(graceful_timeout))
 }
 
 fn append_log(log: &Mutex<File>, stream: &str, line: &str) {
@@ -542,42 +734,25 @@ fn append_log(log: &Mutex<File>, stream: &str, line: &str) {
     let _ = log.flush();
 }
 
-fn monitor_runtime(
-    app: AppHandle,
-    id: u64,
-    child: Arc<Mutex<Option<GroupChild>>>,
-    stopping: Arc<AtomicBool>,
-) {
+fn monitor_runtime(app: AppHandle, id: u64, child: SharedChild, stopping: Arc<AtomicBool>) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(250));
         if stopping.load(Ordering::SeqCst) {
             return;
         }
         let exit = {
-            let mut guard = match child.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut guard = child.lock_child();
             let Some(process) = guard.as_mut() else {
                 return;
             };
             match process.try_wait() {
-                Ok(Some(status)) => {
-                    if let Some(mut process) = guard.take() {
-                        let _ = process.kill();
-                    }
-                    Some(status.to_string())
-                }
+                Ok(Some(status)) => Some(status.to_string()),
                 Ok(None) => None,
-                Err(error) => {
-                    if let Some(mut process) = guard.take() {
-                        let _ = process.kill();
-                    }
-                    Some(format!("failed to inspect daemon: {error}"))
-                }
+                Err(error) => Some(format!("failed to inspect daemon: {error}")),
             }
         };
         if let Some(status) = exit {
+            let _ = stop_runtime_handle(&child);
             if !stopping.load(Ordering::SeqCst) {
                 let _ = app.emit(
                     "runtime-process-stopped",
@@ -611,11 +786,8 @@ enum StartupChildState {
     Stopped,
 }
 
-fn startup_child_state(child: &Mutex<Option<GroupChild>>) -> Result<StartupChildState, String> {
-    let mut guard = match child.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+fn startup_child_state(child: &SharedChild) -> Result<StartupChildState, String> {
+    let mut guard = child.lock_child();
     let Some(process) = guard.as_mut() else {
         return Ok(StartupChildState::Stopped);
     };
@@ -627,7 +799,7 @@ fn startup_child_state(child: &Mutex<Option<GroupChild>>) -> Result<StartupChild
 }
 
 fn wait_for_listening(
-    child: &Mutex<Option<GroupChild>>,
+    child: &SharedChild,
     listen_receiver: std::sync::mpsc::Receiver<Url>,
     token: &str,
     failure_output: &Mutex<String>,
@@ -669,7 +841,7 @@ fn wait_for_listening(
 }
 
 fn wait_for_health(
-    child: &Mutex<Option<GroupChild>>,
+    child: &SharedChild,
     base_url: Url,
     token: &str,
     deadline: Instant,
@@ -824,16 +996,15 @@ mod tests {
     #[cfg(unix)]
     use super::{
         graceful_stop_runtime_handle, is_pid_alive, process_group_alive, stop_outcome,
-        stop_runtime_handle, wait_for_listening, GracefulStopOutcome,
+        stop_runtime_handle, wait_for_listening, GracefulStopOutcome, SharedChild,
     };
     #[cfg(windows)]
     use super::{layout_from_root, spawn_runtime_group};
     use std::path::Path;
     #[cfg(windows)]
     use std::path::PathBuf;
-    #[cfg(unix)]
-    use std::sync::Arc;
     use std::sync::Mutex;
+    use std::time::Duration;
     use url::Url;
 
     #[test]
@@ -955,7 +1126,7 @@ mod tests {
             id: 1,
             base_url: Url::parse("http://127.0.0.1:49152/").expect("base URL"),
             token: "secret-token".to_string(),
-            child: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            child: super::SharedChild::empty(),
             stopping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         assert_eq!(
@@ -1195,23 +1366,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pending_stop_reaps_a_child_taken_from_the_shared_handle() {
-        let handle = Arc::new(Mutex::new(Some(spawn_sleep("30"))));
+        let handle = SharedChild::new(spawn_sleep("30"));
         let started = std::time::Instant::now();
-        stop_runtime_handle(&handle);
+        assert_eq!(stop_runtime_handle(&handle), GracefulStopOutcome::Exited);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(10),
             "stop blocked, so the child was not killed"
         );
-        assert!(handle.lock().expect("handle").is_none());
+        assert!(handle.lock_child().is_none());
     }
 
     #[cfg(unix)]
     #[test]
     fn wait_for_listening_reports_a_stop_during_startup() {
-        let handle = Arc::new(Mutex::new(Some(spawn_sleep("30"))));
+        let handle = SharedChild::new(spawn_sleep("30"));
         let failure_output = Mutex::new(String::new());
         let (_listen_sender, listen_receiver) = std::sync::mpsc::channel::<Url>();
-        let stopper = Arc::clone(&handle);
+        let stopper = handle.clone();
         let stopper_thread = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(200));
             stop_runtime_handle(&stopper);
@@ -1261,7 +1432,8 @@ mod tests {
         assert!(ready_file.exists(), "trap shell never became ready");
         assert!(is_pid_alive(pid));
 
-        let handle = Arc::new(Mutex::new(Some(child)));
+        let handle = SharedChild::new(child);
+        let started = std::time::Instant::now();
         let outcome = graceful_stop_runtime_handle(&handle, std::time::Duration::from_secs(3));
         let caught = std::fs::read_to_string(&caught_file).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&marker_dir);
@@ -1272,10 +1444,14 @@ mod tests {
             "expected observed exit after SIGTERM"
         );
         assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "SIGTERM exit should not wait out the full grace window"
+        );
+        assert!(
             caught.contains("caught"),
             "expected process to run its SIGTERM trap before exiting"
         );
-        assert!(handle.lock().expect("handle").is_none());
+        assert!(handle.lock_child().is_none());
     }
 
     #[cfg(unix)]
@@ -1312,11 +1488,12 @@ mod tests {
             "term-ignoring shell never became ready"
         );
 
-        let handle = Arc::new(Mutex::new(Some(child)));
+        let pgid = child.id() as i32;
+        let handle = SharedChild::new(child);
         let started = std::time::Instant::now();
-        let outcome =
-            graceful_stop_runtime_handle(&handle, std::time::Duration::from_millis(200));
+        let outcome = graceful_stop_runtime_handle(&handle, std::time::Duration::from_millis(200));
         let elapsed = started.elapsed();
+        let group_alive = process_group_alive(pgid);
         let _ = std::fs::remove_dir_all(&marker_dir);
 
         assert_eq!(
@@ -1328,7 +1505,8 @@ mod tests {
             elapsed >= std::time::Duration::from_millis(180),
             "expected graceful window before SIGKILL escalation, elapsed: {elapsed:?}"
         );
-        assert!(elapsed < std::time::Duration::from_secs(5));
+        assert!(elapsed < std::time::Duration::from_secs(2));
+        assert!(!group_alive, "process group survived SIGKILL escalation");
     }
 
     #[cfg(unix)]
@@ -1345,8 +1523,10 @@ mod tests {
         ));
         std::fs::create_dir_all(&marker_dir).expect("create marker dir");
         let ready_file = marker_dir.join("ready");
+        let caught_file = marker_dir.join("caught");
         let script = format!(
-            "sleep 30 & echo ready > \"{}\"; exit 0",
+            "sh -c 'trap \"echo caught > \\\"{}\\\"; exit 0\" TERM; while true; do sleep 1; done' & echo ready > \"{}\"; exit 0",
+            caught_file.display(),
             ready_file.display(),
         );
         let child = std::process::Command::new("sh")
@@ -1362,12 +1542,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(ready_file.exists(), "group leader never became ready");
-        let handle = Arc::new(Mutex::new(Some(child)));
+        let handle = SharedChild::new(child);
         let outcome = graceful_stop_runtime_handle(&handle, std::time::Duration::from_secs(3));
         let group_alive = process_group_alive(pgid);
+        let caught = std::fs::read_to_string(&caught_file).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&marker_dir);
 
         assert_eq!(outcome, GracefulStopOutcome::Exited);
+        assert!(
+            caught.contains("caught"),
+            "SIGTERM must reach group members after the leader exits"
+        );
         assert!(
             !group_alive,
             "a process-group member outlived the reported stop"
@@ -1377,10 +1562,76 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn graceful_stop_of_empty_handle_reports_no_child() {
-        let handle = Mutex::new(None);
+        let handle = SharedChild::empty();
         assert_eq!(
             graceful_stop_runtime_handle(&handle, std::time::Duration::from_millis(1)),
             GracefulStopOutcome::NoChild
+        );
+        assert_eq!(stop_runtime_handle(&handle), GracefulStopOutcome::NoChild);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_outcome_merge_prefers_unverified_and_exited() {
+        use super::GracefulStopOutcome::{Exited, NoChild, Unverified};
+        for left in [NoChild, Exited, Unverified] {
+            for right in [NoChild, Exited, Unverified] {
+                let expected = if left == Unverified || right == Unverified {
+                    Unverified
+                } else if left == Exited || right == Exited {
+                    Exited
+                } else {
+                    NoChild
+                };
+                assert_eq!(left.merge(right), expected, "{left:?} + {right:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_stops_wait_for_in_flight_and_propagate_failure() {
+        let handle = SharedChild::empty();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let first_handle = handle.clone();
+        let first = std::thread::spawn(move || {
+            first_handle.stop_with_operation(|_| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                GracefulStopOutcome::Unverified
+            })
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first stop entered");
+        let (second_done_tx, second_done_rx) = std::sync::mpsc::channel();
+        let second_handle = handle.clone();
+        let second = std::thread::spawn(move || {
+            let outcome = second_handle.stop_with(Some(Duration::from_millis(10)));
+            let _ = second_done_tx.send(outcome);
+        });
+        assert!(
+            second_done_rx
+                .recv_timeout(Duration::from_millis(150))
+                .is_err(),
+            "second stop reported success while cleanup was still in flight"
+        );
+        release_tx.send(()).expect("release first stop");
+        assert_eq!(
+            first.join().expect("first joins"),
+            GracefulStopOutcome::Unverified
+        );
+        assert_eq!(
+            second_done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("second completes"),
+            GracefulStopOutcome::Unverified
+        );
+        second.join().expect("second joins");
+        assert_eq!(
+            stop_runtime_handle(&handle),
+            GracefulStopOutcome::Unverified,
+            "completed failed stop must keep propagating"
         );
     }
 
@@ -1389,9 +1640,6 @@ mod tests {
     fn stop_outcome_keeps_unverified_wait_result() {
         assert_eq!(stop_outcome(false, true), GracefulStopOutcome::NoChild);
         assert_eq!(stop_outcome(true, true), GracefulStopOutcome::Exited);
-        assert_eq!(
-            stop_outcome(true, false),
-            GracefulStopOutcome::Unverified
-        );
+        assert_eq!(stop_outcome(true, false), GracefulStopOutcome::Unverified);
     }
 }
