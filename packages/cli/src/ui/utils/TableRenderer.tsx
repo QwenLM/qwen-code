@@ -16,6 +16,7 @@ import {
   mergeInlineMathMatches,
   unescapeMarkdownBeforeMath,
   unescapeMarkdownDollars,
+  unescapeMarkdownLinkLabel,
 } from './inline-math.js';
 import {
   INK_INLINE_MARKDOWN_PATTERN,
@@ -324,7 +325,7 @@ function renderMarkdownToAnsi(text: string, enableInlineMath = false): string {
     ) {
       const linkMatch = fullMatch.match(MD_LINK_CAPTURE);
       if (linkMatch) {
-        const labelText = unescapeMarkdownDollars(linkMatch[1] ?? '');
+        const labelText = unescapeMarkdownLinkLabel(linkMatch[1] ?? '');
         const url = linkMatch[2] ?? '';
         // When OSC 8 wraps, show only the label — long URLs in narrow
         // table cells were the worst offender for layout cluttering, so
