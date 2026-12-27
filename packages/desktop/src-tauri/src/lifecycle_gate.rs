@@ -384,14 +384,7 @@ pub(crate) fn probe_daemon_health(
     Ok(snapshot)
 }
 
-fn send_catalog_request(
-    url: &Url,
-    token: &str,
-    selector: Option<&str>,
-    cursor: Option<&str>,
-    deadline: Instant,
-) -> Result<SessionCatalogResponse, String> {
-    let agent = build_catalog_agent(remaining_catalog_time(deadline)?);
+fn catalog_request_body(selector: Option<&str>, cursor: Option<&str>) -> serde_json::Value {
     let workspaces = match selector {
         Some(selector) => {
             let mut entry = serde_json::Map::new();
@@ -403,11 +396,21 @@ fn send_catalog_request(
         }
         None => serde_json::json!("all"),
     };
-    let body = serde_json::json!({
+    serde_json::json!({
         "workspaces": workspaces,
         "options": {"sortBy": "recencyAt", "archiveState": "active", "size": 100},
     })
-    .to_string();
+}
+
+fn send_catalog_request(
+    url: &Url,
+    token: &str,
+    selector: Option<&str>,
+    cursor: Option<&str>,
+    deadline: Instant,
+) -> Result<SessionCatalogResponse, String> {
+    let agent = build_catalog_agent(remaining_catalog_time(deadline)?);
+    let body = catalog_request_body(selector, cursor).to_string();
     let response = agent
         .post(url.as_str())
         .header("Authorization", &format!("Bearer {token}"))
@@ -1000,14 +1003,15 @@ pub(crate) async fn confirm_and_install_update(
 #[cfg(test)]
 mod tests {
     use super::{
-        claim_commit, compute_active_task_count, fetch_session_catalog,
+        catalog_request_body, claim_commit, compute_active_task_count, fetch_session_catalog,
         fetch_session_catalog_with_timeout, format_active_work_warning,
         format_update_confirm_message, interpret_exit_dialog_result, is_session_active,
         probe_active_work, probe_daemon_health, remaining_catalog_time,
         should_prevent_window_close, truncate_chars, try_begin_lifecycle_action_flag,
         update_commit_blocks_user_exit, update_confirmation_required, update_failure_recovery,
         update_stop_guard, ActiveWorkSummary, CatalogSessionEntry, DaemonHealthSnapshot,
-        ExitDecision, UpdateStopGuard, CANCEL_LABEL, KEEP_RUNNING_IN_TRAY_LABEL, QUIT_ANYWAY_LABEL,
+        ExitDecision, UpdateStopGuard, CANCEL_LABEL, KEEP_RUNNING_IN_TRAY_LABEL, MAX_CATALOG_PAGES,
+        QUIT_ANYWAY_LABEL,
     };
     use std::io::{ErrorKind, Read, Write};
     use std::net::TcpListener;
@@ -1517,6 +1521,35 @@ mod tests {
             assert!(work.probe_incomplete, "marker={marker}");
             assert!(work.needs_warning(), "marker={marker}");
         }
+    }
+
+    #[test]
+    fn catalog_request_body_pins_cursor_and_page_cap() {
+        assert_eq!(MAX_CATALOG_PAGES, 5);
+        let body = catalog_request_body(Some("/repo"), Some("page-2"));
+        assert_eq!(body["workspaces"][0]["workspace"], "/repo");
+        assert_eq!(body["workspaces"][0]["cursor"], "page-2");
+        assert_eq!(body["options"]["size"], 100);
+        let all = catalog_request_body(None, None);
+        assert_eq!(all["workspaces"], "all");
+        assert!(all["workspaces"][0].get("cursor").is_none());
+    }
+
+    #[test]
+    fn catalog_cursor_without_selector_marks_probe_unknown() {
+        let health =
+            r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let catalog = r#"{"workspaces":[{"nextCursor":"page-2","sessions":[{"sessionId":"s-1","displayName":"Only row"}]}]}"#;
+        let (url, server) = spawn_mock_daemon_with_pages(
+            MockReply::ok(health),
+            vec![MockReply::ok(catalog)],
+            "tok",
+            2,
+        );
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(work.probe_incomplete);
+        assert!(work.needs_warning());
     }
 
     #[test]

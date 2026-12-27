@@ -693,6 +693,13 @@ async fn choose_conversations_dir(
     app: AppHandle,
 ) -> Result<Option<String>, String> {
     require_desktop_origin(&webview)?;
+    let state = app.state::<ApplicationState>();
+    if let Some(reason) = runtime_start_block_reason(
+        state.stop_unconfirmed.load(Ordering::SeqCst),
+        state.exit_confirmed.load(Ordering::SeqCst),
+    ) {
+        return Err(reason.to_string());
+    }
     let folder = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || {
@@ -1132,9 +1139,23 @@ fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, is_runt
     tray::request_refresh(app);
 }
 
+pub(crate) fn latch_stop_unconfirmed(flag: &AtomicBool) {
+    flag.store(true, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+#[test]
+fn stop_unconfirmed_latch_flips_to_true() {
+    let flag = AtomicBool::new(false);
+    latch_stop_unconfirmed(&flag);
+    assert!(flag.load(Ordering::SeqCst));
+    latch_stop_unconfirmed(&flag);
+    assert!(flag.load(Ordering::SeqCst));
+}
+
 pub(crate) fn mark_stop_unconfirmed(app: &AppHandle) {
     let state = app.state::<ApplicationState>();
-    state.stop_unconfirmed.store(true, Ordering::SeqCst);
+    latch_stop_unconfirmed(&state.stop_unconfirmed);
     *lock(&state.origin) = None;
     lock(&state.preview_origins).clear();
     state.manually_stopped.store(false, Ordering::SeqCst);
@@ -1181,7 +1202,7 @@ fn stop_runtime(app: &AppHandle) {
         outcome = outcome.merge(pending.stop());
     }
     if !outcome.verified() {
-        state.stop_unconfirmed.store(true, Ordering::SeqCst);
+        latch_stop_unconfirmed(&state.stop_unconfirmed);
     }
 }
 
@@ -1211,7 +1232,7 @@ pub(crate) fn stop_runtime_gracefully(
     if !outcome.verified() {
         // Record the failure before releasing the stop gate so a concurrent
         // start task cannot spawn a replacement daemon.
-        state.stop_unconfirmed.store(true, Ordering::SeqCst);
+        latch_stop_unconfirmed(&state.stop_unconfirmed);
     }
     outcome
 }

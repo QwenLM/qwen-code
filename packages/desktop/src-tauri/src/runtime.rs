@@ -1545,7 +1545,15 @@ mod tests {
         let handle = SharedChild::new(child);
         let outcome = graceful_stop_runtime_handle(&handle, std::time::Duration::from_secs(3));
         let group_alive = process_group_alive(pgid);
-        let caught = std::fs::read_to_string(&caught_file).unwrap_or_default();
+        let caught_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut caught = String::new();
+        while std::time::Instant::now() < caught_deadline {
+            caught = std::fs::read_to_string(&caught_file).unwrap_or_default();
+            if caught.contains("caught") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let _ = std::fs::remove_dir_all(&marker_dir);
 
         assert_eq!(outcome, GracefulStopOutcome::Exited);
