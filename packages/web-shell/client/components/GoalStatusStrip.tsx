@@ -40,6 +40,8 @@ export function hasVisibleGoal<T extends { status: GoalStatus }>(
 export interface GoalStatusStripProps {
   snapshot: GoalSnapshotV2;
   busy?: boolean;
+  /** True when the goal came from persisted disk state on an engine without goal control methods. */
+  readOnly?: boolean;
   onEdit: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -114,6 +116,7 @@ export function getGoalTurnBudgetLabel(
 export function GoalStatusStrip({
   snapshot,
   busy = false,
+  readOnly = false,
   onEdit,
   onPause,
   onResume,
@@ -133,8 +136,8 @@ export function GoalStatusStrip({
 
   if (!hasVisibleGoal(goal)) return null;
 
-  const canPause = goal.status === 'active';
-  const canResume = canResumeGoal(goal);
+  const canPause = !readOnly && goal.status === 'active';
+  const canResume = !readOnly && canResumeGoal(goal);
   const tokenLabel = getGoalTokenLabel(goal, t);
   const turnLabel = getGoalTurnBudgetLabel(goal, t);
 
@@ -210,16 +213,18 @@ export function GoalStatusStrip({
             <Target size={16} aria-hidden="true" />
           </button>
         )}
-        <button
-          type="button"
-          className={styles.action}
-          onClick={onEdit}
-          disabled={busy}
-          title={t('goal.edit')}
-          aria-label={t('goal.edit')}
-        >
-          <Pencil size={16} aria-hidden="true" />
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            className={styles.action}
+            onClick={onEdit}
+            disabled={busy}
+            title={t('goal.edit')}
+            aria-label={t('goal.edit')}
+          >
+            <Pencil size={16} aria-hidden="true" />
+          </button>
+        )}
         {canPause && (
           <button
             type="button"
@@ -244,16 +249,18 @@ export function GoalStatusStrip({
             <Play size={16} aria-hidden="true" />
           </button>
         )}
-        <button
-          type="button"
-          className={styles.action}
-          onClick={onClear}
-          disabled={busy}
-          title={t('goals.clear')}
-          aria-label={t('goals.clear')}
-        >
-          <Trash2 size={16} aria-hidden="true" />
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            className={styles.action}
+            onClick={onClear}
+            disabled={busy}
+            title={t('goals.clear')}
+            aria-label={t('goals.clear')}
+          >
+            <Trash2 size={16} aria-hidden="true" />
+          </button>
+        )}
       </div>
     </div>
   );
