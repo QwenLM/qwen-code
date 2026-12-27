@@ -1117,6 +1117,7 @@ export async function executeHostedTurn(
                     : undefined,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
+                  askUserQuestionEnabled: session.askUserQuestionEnabled,
                   deliverables: session.stores?.deliverables,
                   deliverableTracking: (() => {
                     session.deliverableTracking?.untrackedWorkspacePaths.clear();

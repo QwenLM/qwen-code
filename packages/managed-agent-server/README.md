@@ -1267,6 +1267,18 @@ Other child Sessions, including those with Hooks or MCP, do not, and neither do
 foreground-only workers or Sessions whose definition pins a Hook catalog without
 an MCP server.
 
+Callers can opt a Session out of `ask_user_question` at creation by passing
+`ask_user_question_enabled: false` to `POST /v1/agents/sessions` or
+`askUserQuestionEnabled: false` to `POST /api/agent/web-shell/v1/sessions/create`
+(requires Harness capability `ask-user-question-control/1`). The setting applies
+from the first Turn (including input submitted at creation), persists across
+idle suspension and Harness reattachment, and is inherited by child Sessions
+spawned from that Session. Omitting the field or passing `true` preserves the
+profile's default eligibility and cannot enable questions on an ineligible
+profile. Disabling `ask_user_question` leaves command/file approvals and
+`exit_plan_mode` unchanged; if a model still attempts `ask_user_question`, the
+Harness returns a clear tool refusal without creating a pending Action.
+
 In a Session with Hooks, PreToolUse and PermissionRequest run before the
 question is shown, in every approval mode, and either may refuse it. A
 PermissionRequest allow has no effect, because only the user can answer.

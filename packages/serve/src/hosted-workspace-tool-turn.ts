@@ -154,7 +154,7 @@ import {
 import {
   HOSTED_PUBLIC_PLAN_TOOL,
   HOSTED_PUBLIC_PLAN_READS,
-  HOSTED_PUBLIC_PLAN_REFUSAL,
+  hostedPublicPlanRefusal,
   hostedPublicPlanActive,
   isHostedPublicPlanProfile,
 } from './hosted-plan-mode.js';
@@ -1922,6 +1922,7 @@ export class HostedWorkspaceToolTurn {
   private readonly hooks?: HostedHookSession;
   private readonly profile?: string;
   private readonly foregroundOnly: boolean;
+  private readonly askUserQuestionEnabled: boolean;
   private readonly childRuns?: HostedChildRunSession;
   private readonly monitors?: HostedMonitorSession;
   private readonly loops?: HostedLoopSession;
@@ -2028,6 +2029,7 @@ export class HostedWorkspaceToolTurn {
       hooks?: HostedHookSession;
       profile?: string;
       foregroundOnly?: boolean;
+      askUserQuestionEnabled?: boolean;
       childDepth?: number;
       processChildMember?: boolean;
       childRuns?: HostedChildRunSession;
@@ -2147,6 +2149,7 @@ export class HostedWorkspaceToolTurn {
       throw new Error('A memory-only Turn requires a saved memory binding.');
     this.extensionConfig = extras?.extensionConfig;
     this.foregroundOnly = extras?.foregroundOnly === true;
+    this.askUserQuestionEnabled = extras?.askUserQuestionEnabled !== false;
     this.mcp = this.foregroundOnly ? undefined : extras?.mcp;
     this.clientFiles = this.foregroundOnly ? undefined : extras?.clientFiles;
     this.hooks = this.foregroundOnly ? undefined : extras?.hooks;
@@ -2369,6 +2372,7 @@ export class HostedWorkspaceToolTurn {
 
   private questionsAdmitted(): boolean {
     return (
+      this.askUserQuestionEnabled &&
       this.approval !== undefined &&
       // A question waits on its saved batch, so the owner must be one that the
       // batch can name.
@@ -2862,7 +2866,9 @@ export class HostedWorkspaceToolTurn {
   }
 
   planModeInstructions(): string {
-    return this.planning ? HOSTED_PUBLIC_PLAN_REFUSAL : '';
+    return this.planning
+      ? hostedPublicPlanRefusal(this.questionsAdmitted())
+      : '';
   }
 
   /** Which side of its lineage this Session's send_message addresses. */
@@ -4724,7 +4730,10 @@ export class HostedWorkspaceToolTurn {
               )
             )) ||
           (!declarations.some((tool) => tool.name === call.name) &&
-            !(skill && call.isClientInitiated)) ||
+            !(skill && call.isClientInitiated) &&
+            !(
+              call.name === 'ask_user_question' && !this.askUserQuestionEnabled
+            )) ||
           ids.has(call.callId) ||
           // Refuse a call whose arguments arrived unterminated even when the
           // output token limit was not what cut them: this profile commits to a
@@ -4781,20 +4790,28 @@ export class HostedWorkspaceToolTurn {
           !HOSTED_PUBLIC_PLAN_READS.has(call.name) &&
           !(this.memory && HOSTED_MEMORY_READS.has(call.name))
         ) {
-          validationError = denied(HOSTED_PUBLIC_PLAN_REFUSAL);
+          validationError = denied(
+            hostedPublicPlanRefusal(this.questionsAdmitted()),
+          );
           input = { ...call.args };
         } else if (call.name === 'ask_user_question') {
           input = { ...call.args };
-          try {
-            hostedQuestions(input);
-            if (source.length !== 1 || !this.questionsAdmitted()) {
-              validationError =
-                'ask_user_question must be the only call in a supported Session batch.';
-              if (source.length === 1) validationAdmission = 'denied';
+          if (!this.askUserQuestionEnabled) {
+            validationError = denied(
+              'ask_user_question is disabled for this Session. Continue without asking structured user questions.',
+            );
+          } else {
+            try {
+              hostedQuestions(input);
+              if (source.length !== 1 || !this.questionsAdmitted()) {
+                validationError =
+                  'ask_user_question must be the only call in a supported Session batch.';
+                if (source.length === 1) validationAdmission = 'denied';
+              }
+            } catch (cause) {
+              if (!(cause instanceof HostedQuestionInputError)) throw cause;
+              validationError = cause.message;
             }
-          } catch (cause) {
-            if (!(cause instanceof HostedQuestionInputError)) throw cause;
-            validationError = cause.message;
           }
         } else if (planExit) {
           input = { ...call.args };
@@ -7162,7 +7179,9 @@ export class HostedWorkspaceToolTurn {
         !HOSTED_MEMORY_READS.has(request.call.name) &&
         (await hostedPublicPlanActive(this.session, this.promptId))
       )
-        throw new HostedToolRecoveryRequiredError(HOSTED_PUBLIC_PLAN_REFUSAL);
+        throw new HostedToolRecoveryRequiredError(
+          hostedPublicPlanRefusal(this.questionsAdmitted()),
+        );
       state.acceptedMemoryInputId ??= this.memoryInputId(
         messageId,
         (state.memoryRecords ??= await this.session.sink.project()),
