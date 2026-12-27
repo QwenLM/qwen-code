@@ -183,7 +183,7 @@ describe('linkedCompletionNotification title handling', () => {
   });
 
   it('summaryTitleXml fallback escapes special chars in compact summaries and pair stays under cap', () => {
-    const result = '&'.repeat(1000) + 'a'.repeat(27448) + ' THE END';
+    const result = '&'.repeat(6500) + 'a'.repeat(27000) + ' THE END';
     const { live, persisted } = buildSentCompletionPair({
       sessionId: '&1234567-0000-1111-2222-333333333333',
       label: 'X',
