@@ -756,6 +756,14 @@ describe('Hosted real-process gates', () => {
     expect(read(hostedTestPath('HostedHookStreamGapIT'))).toContain(
       '"target/fg13-cases"',
     );
+    // FG6e's public-admission stream-gap evidence lives in
+    // target/fg6e-public-cases/.
+    expect(upload.with.path).toContain(
+      'packages/managed-agent-server/verification/target/fg6e-public-cases/',
+    );
+    expect(
+      read(hostedTestPath('HostedPublicWorkspaceSseGapGateSupport')),
+    ).toContain('"target/fg6e-public-cases"');
     // The boot-lease fault gates copy each Harness log there.
     expect(upload.with.path).toContain(
       'packages/managed-agent-server/verification/target/boot-lease-cases/',

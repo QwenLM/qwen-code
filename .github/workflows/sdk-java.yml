@@ -1556,7 +1556,7 @@ jobs:
     needs: ['build-cli-bundle']
     if: "${{ inputs.tier != 'fast' && inputs.hosted_shards != '[]' }}"
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
-    # The step ceilings today (249 + 20 + 50 + 20 = 339 — the FG8 letters
+    # The step ceilings today (250 + 20 + 50 + 20 = 340 — the FG8 letters
     # grew the shared failsafe fork to 3600 s, FG9 slice 3 to 3990 s, the
     # FG10b–f workflow relay letters to 4484 s, the FG12a MCP reply-loss
     # letter to 4499 s, the FG12c restart matrix to 4548 s, the FG13c Hook
@@ -1990,6 +1990,7 @@ jobs:
             packages/managed-agent-server/verification/target/fg11-cases/
             packages/managed-agent-server/verification/target/fg12-cases/
             packages/managed-agent-server/verification/target/fg13-cases/
+            packages/managed-agent-server/verification/target/fg6e-public-cases/
             packages/managed-agent-server/verification/target/l4-shell-lifecycle/
             packages/managed-agent-server/verification/target/boot-lease-cases/
           retention-days: 7
