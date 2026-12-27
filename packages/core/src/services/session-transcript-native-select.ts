@@ -2238,6 +2238,24 @@ export async function tryReadPageWithRustSelect(
     throw createSnapshotUnavailableError(sessionId);
   }
   if (raw.status === 'invalid_cursor') {
+    if (!cursor && beforeRecordId !== undefined && beforeRecordId.length > 0) {
+      const sidecarTelemetry = await readSessionTelemetrySidecarRecords(
+        sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
+        (record) =>
+          record.sessionId === sessionId && record.uuid === beforeRecordId,
+      );
+      signal?.throwIfAborted();
+      if (sidecarTelemetry.length > 0) {
+        modeHookForTest?.({
+          op: 'page',
+          filePath,
+          mode: 'fallback',
+          reason: 'telemetry_sidecar_before_record_id',
+          stdoutBytes: cmdResult.stdoutBytes,
+        });
+        return { kind: 'fallback' };
+      }
+    }
     modeHookForTest?.({
       op: 'page',
       filePath,

@@ -36,6 +36,7 @@ describe('GoalEditDialog', () => {
               <GoalEditDialog
                 objective="ship every surface"
                 saving
+                goalFocusOwner="goal-ship"
                 onSave={onSave}
                 onClose={onClose}
               />
@@ -48,6 +49,7 @@ describe('GoalEditDialog', () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     const dialog = portalRoot.querySelector('[role="dialog"]')!;
     expect(dialog.getAttribute('aria-label')).toBe('Edit goal');
+    expect(dialog.getAttribute('data-goal-focus-owner')).toBe('goal-ship');
     expect(dialog.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(
       'ship every surface',
     );
