@@ -44,7 +44,7 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 5. 快捷控制项：
    - `Open Qwen Code`：取消最小化、显示并聚焦主窗口。
    - `New Session`：聚焦主窗口并触发新建会话（daemon 未运行时禁用）。
-   - 本地 Daemon 控制：运行中/启动中显示 `Restart Local Daemon` 与 `Stop Local Daemon`；已停止时显示 `Start Local Daemon`。
+   - 运行或启动中显示 `Restart Local Daemon` 与 `Stop Local Daemon`，已停止时显示 `Start Local Daemon`。执行启动操作时会重新检查当前状态，避免旧菜单或尚未关闭的工作区选择器替换正在运行或启动的 daemon。
    - 更新控制：检测到新版本时显示 `Restart and Update to v<version>…`，否则显示 `Check for Updates…`。未配置更新源的构建点击检查时提示 `Desktop updates are not available in this build.`，而不是声称已是最新版。
    - `Quit Qwen Code`：统一进入退出保护闸门。
 
@@ -72,9 +72,9 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 `DesktopRuntime::stop_gracefully` 在更新安装或被守卫的退出前优雅停止 daemon，并返回自身观测结果（`NoChild` / `Exited` / `Unverified`），不再轮询 `command_group` 已经回收的 PID：
 
-- **Unix**：向子进程组发送 `SIGTERM`（`command_group::UnixChildExt::signal`），每 50ms 轮询 `try_wait()` 最长 5 秒，同时观测进程组存活（Linux 扫描 `/proc` 中组内非僵尸进程；其他 Unix 使用 `kill(-pgid, 0)`）；超时升级为 `SIGKILL`（`child.kill()`）+ `wait()` 并等待 2 秒确认进程组消失。只有观测到进程组已退出才返回 `Exited`，否则返回 `Unverified`。
-- **Windows**：每个启动进程同时登记到 kill-on-close Job Object；即使 leader 已退出也总是终止整个 job、回收子进程句柄，并最多轮询 `QueryInformationJobObject(JobObjectBasicAccountingInformation)` 2 秒要求 `ActiveProcesses == 0`，否则返回 `Unverified`。
-- 并发停止调用共享同一份 per-child 停止状态与条件变量：第二个停止会等待正在进行的清理并接收同一结果（包括 `Unverified`），已完成失败结果也会继续传播给后续停止/退出/更新路径。硬停止返回自身观测结果（空且从未启动的 handle 才是 `NoChild`），`stop_runtime` 在合并结果未验证时置位 `stop_unconfirmed`。
+- **Unix** 向进程组发送 `SIGTERM`，每 50 毫秒调用一次 `try_wait()`，最多等待 5 秒。超时后发送 `SIGKILL`，继续轮询最多 2 秒。两个阶段都需要确认组长已退出且组内没有存活进程。Linux 检查 `/proc` 中的非僵尸进程，其他 Unix 系统使用 `kill(-pgid, 0)`。
+- **Windows** 以挂起状态创建 daemon，将它加入关闭时会终止所有成员的 Job Object，再恢复执行。这样最早启动的工作进程也会加入同一个 Job。即使主进程已经退出，停止时仍会终止整个 Job，最多轮询 `QueryInformationJobObject` 2 秒，直到确认 `ActiveProcesses == 0`。
+- 每个子进程通过 `OnceLock` 向所有调用方返回首次停止的结果。如果结果为 `Unverified`，清理逻辑会在唤醒等待方之前设置应用级 `stop_unconfirmed` 标记。即使启动清理已经移除了待启动句柄、停止操作返回 `NoChild`，安装程序也会在停止后再次检查这个标记。
 - `stop_runtime_gracefully` 合并 runtime 与 pending 的停止观测（`Unverified` 优先），串行化并发优雅停止，并在启动任务的 spawn/pending 登记及 finalize 阶段共享 `graceful_stop_serial` + `runtime_spawn_serial`，避免 spawn 期间误报 `NoChild`、避免优雅停止进行中又启动新 daemon，也避免旧启动任务覆盖新状态的 origin/导航。它会在释放停止闸门前将 `Unverified` 写入 `stop_unconfirmed`。
 - 更新安装、托盘 Stop/Restart 及退出均要求已验证结果；遇到 `Unverified` 时更新取消，托盘 Stop/Restart 弹出错误并拒绝启动第二个 daemon，退出则取消并报错而不是可能遗留仍在运行的 daemon。`mark_stop_unconfirmed` 会置位进程级 `stop_unconfirmed`，在用户检查残留进程并重启应用前拒绝后续托盘/bootstrap/Web Shell 启动及更新安装。
 
@@ -108,6 +108,6 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
   - 覆盖活跃任务判定（含 fail-closed 的 `unknown`/`unsupported` 状态）、活跃/最近会话分组、等待优先排序、5 条上限截断、无可见列表时的 overflow 渲染、多工作区标识、菜单助记符转义、未知运行态、UTF-8 安全截断、tooltip/title 格式化及安全事件脚本拼装（`tray.rs`）。
   - 覆盖本地回环 Mock HTTP 服务下的活跃任务探测解析（200/503 degraded、计数、仅有后台任务行、catalog 成员错误、catalog 缺少 `workspaces` 包络、分页成功与翻页上限 unknown、共享超时预算过期、截断标记、慢 catalog 超出 2 秒 health 预算）、三态降级语义、生命周期动作互斥、提交/失败回滚/退出守卫谓词、三按钮结果跨平台解析、托盘初始化 panic 降级及告警/更新/无更新源文案格式化（`lifecycle_gate.rs`、`main.rs`）。
   - 覆盖 Unix 下 `SIGTERM` 优雅退出、超时升级强杀、leader 退出后进程组成员观测与 `NoChild`/`Exited`/`Unverified` 停止观测（`runtime.rs`）。
-  - `packages/desktop/scripts/test-release.js` 覆盖 bootstrap `stopped` 状态、Retry 可见性与静态脉冲样式。
+  - `packages/desktop/scripts/test-release.js` 覆盖停止页面、重试按钮和静态状态点，并检查工作区选择器取消或报错后能否保留较新的运行状态。
 - Web Shell 测试（`packages/web-shell`）：TypeScript `typecheck` 及定向 `vitest` 单测验证 `qwen:new-session` 在无 cwd 草稿、回退到受信任 primary workspace 和 standalone 草稿三种情况下均丢弃 Live 上下文（`leaveLive`），同时覆盖 `qwen:open-session`。
 - 需在真实 macOS（菜单栏标题角标、左键展开、Cmd+Q 保护与隐藏常驻）及 Windows（托盘左右键区分、NSIS/MSI 更新前释放文件锁）环境补做跨平台实机/CI 验证。

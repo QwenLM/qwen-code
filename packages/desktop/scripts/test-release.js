@@ -203,6 +203,9 @@ async function testBootstrapWorkspaceVisibility() {
   cancelled.listeners['runtime-failed']({ payload: 'runtime failed' });
   await cancelled.element('#choose').listeners.click();
   assert.equal(cancelled.body.dataset.state, 'idle');
+  assert.equal(cancelled.element('#retry').hidden, false);
+  await cancelled.element('#choose').listeners.click();
+  assert.equal(cancelled.element('#retry').hidden, false);
   assert.equal(cancelled.element('#workspace').hidden, false);
   assert.equal(
     cancelled.element('#workspace').textContent,
@@ -226,28 +229,46 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(stopped.element('#retry').hidden, false);
   assert.equal(stopped.element('#pulse').className, 'pulse stopped');
 
-  const stoppedDuringPicker = await createBootstrapHarness();
-  stoppedDuringPicker.resolveBootstrapState({
-    desktopVersion: '0.2.0',
-    status: 'stopped',
-    workspace: '/Users/example/Documents/Qwen',
-  });
-  await new Promise((resolve) => setImmediate(resolve));
-  const choosing = stoppedDuringPicker.element('#choose').listeners.click();
-  stoppedDuringPicker.listeners['runtime-failed']({
-    payload: 'runtime failed while choosing',
-  });
-  await choosing;
-  assert.equal(stoppedDuringPicker.body.dataset.state, 'error');
-  assert.equal(
-    stoppedDuringPicker.element('#title').textContent,
-    'Qwen Code could not start',
-  );
-  assert.equal(stoppedDuringPicker.element('#retry').hidden, false);
-  assert.equal(
-    stoppedDuringPicker.element('#error').textContent,
-    'runtime failed while choosing',
-  );
+  for (const rejectPicker of [false, true]) {
+    for (const event of ['runtime-starting', 'runtime-failed']) {
+      const picker = await createBootstrapHarness({ rejectPicker });
+      picker.resolveBootstrapState({
+        desktopVersion: '0.2.0',
+        status: 'stopped',
+        workspace: '/Users/example/Documents/Qwen',
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const choosing = picker.element('#choose').listeners.click();
+      const starting = event === 'runtime-starting';
+      const message = 'runtime failed while choosing';
+      picker.listeners[event]({
+        payload: starting ? '/new/workspace' : message,
+      });
+      await choosing;
+      assert.equal(picker.body.dataset.state, starting ? 'starting' : 'error');
+      assert.equal(
+        picker.element('#title').textContent,
+        starting ? 'Starting Qwen Code' : 'Qwen Code could not start',
+      );
+      assert.equal(picker.element('#retry').hidden, starting);
+      assert.equal(
+        picker.element('#error').textContent,
+        starting ? '' : message,
+      );
+      if (starting) {
+        picker.listeners['runtime-failed']({ payload: message });
+        assert.equal(
+          picker.element('#workspace').textContent,
+          '/new/workspace',
+        );
+      }
+    }
+  }
+
+  const rejected = await createBootstrapHarness({ rejectPicker: true });
+  await rejected.element('#choose').listeners.click();
+  assert.equal(rejected.body.dataset.state, 'error');
+  assert.match(rejected.element('#error').textContent, /picker failed/);
 
   // When an Intel (x64) build runs under Rosetta 2 on Apple Silicon and the
   // bundled runtime fails to start, the bootstrap screen guides the user to
@@ -503,7 +524,10 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(plainUpdate.element('#update').hidden, false);
 }
 
-async function createBootstrapHarness({ rejectDownload = false } = {}) {
+async function createBootstrapHarness({
+  rejectDownload = false,
+  rejectPicker = false,
+} = {}) {
   const elements = {};
   const element = (selector) => {
     elements[selector] ??= {
@@ -537,7 +561,10 @@ async function createBootstrapHarness({ rejectDownload = false } = {}) {
           return undefined;
         }
         if (command === 'open_logs') throw new Error('no file handler');
-        if (command === 'choose_workspace') return null;
+        if (command === 'choose_workspace') {
+          if (rejectPicker) throw new Error('picker failed');
+          return null;
+        }
         if (command === 'restart_runtime') return new Promise(() => {});
         throw new Error(`Unexpected desktop command: ${command}`);
       },

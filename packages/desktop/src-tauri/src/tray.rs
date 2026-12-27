@@ -601,6 +601,7 @@ fn session_menu_target(
     let workspace = item
         .workspace_id
         .as_deref()
+        .filter(|id| !id.is_empty())
         .or(item.workspace_cwd.as_deref())
         .unwrap_or("");
     let id = format!(
@@ -1316,11 +1317,11 @@ mod tests {
     use super::{
         build_new_session_script, build_open_session_script, build_tray_snapshot,
         escape_menu_label, format_macos_title, format_session_menu_label, format_status_header,
-        format_tooltip, is_cached_active_fresh, running_unknown_snapshot, session_menu_target,
-        to_tray_session_item, tray_menu_plan, TrayActiveMenuPlan, TrayDaemonMenuAction,
-        TrayDaemonStatus, TrayMenuPlan, TraySessionItem, TraySessionKind, TraySnapshot,
-        TrayUpdateMenuPlan, CACHE_FRESHNESS, MAX_ACTIVE_SESSIONS, MAX_MENU_TITLE_CHARS,
-        MAX_RECENT_SESSIONS, MENU_SESSION_ACTIVE_PREFIX, MENU_SESSION_RECENT_PREFIX,
+        format_tooltip, is_cached_active_fresh, running_unknown_snapshot, to_tray_session_item,
+        tray_menu_plan, TrayActiveMenuPlan, TrayDaemonMenuAction, TrayDaemonStatus, TrayMenuPlan,
+        TraySessionItem, TraySessionKind, TraySnapshot, TrayUpdateMenuPlan, CACHE_FRESHNESS,
+        MAX_ACTIVE_SESSIONS, MAX_MENU_TITLE_CHARS, MAX_RECENT_SESSIONS, MENU_SESSION_ACTIVE_PREFIX,
+        MENU_SESSION_RECENT_PREFIX,
     };
     use crate::lifecycle_gate::{CatalogSessionEntry, DaemonHealthSnapshot};
     use std::time::Duration;
@@ -1622,8 +1623,10 @@ mod tests {
         b.workspace_id = Some("ws-b".to_string());
         let mut recent_a = a.clone();
         recent_a.has_active_prompt = false;
+        recent_a.workspace_id = Some(String::new());
         let mut recent_b = b.clone();
         recent_b.has_active_prompt = false;
+        recent_b.workspace_id = Some(String::new());
         let (snapshot, _) = build_tray_snapshot(
             &DaemonHealthSnapshot {
                 status: "ok".to_string(),
@@ -1638,22 +1641,21 @@ mod tests {
             false,
             false,
         );
-        let mut targets = std::collections::HashMap::new();
-        for item in &snapshot.active_sessions {
-            let (id, target) = session_menu_target(MENU_SESSION_ACTIVE_PREFIX, item);
-            targets.insert(id, target);
-        }
-        for item in &snapshot.recent_sessions {
-            let (id, target) = session_menu_target(MENU_SESSION_RECENT_PREFIX, item);
-            targets.insert(id, target);
-        }
-        assert_eq!(targets.len(), 4, "duplicate menu IDs overwrote targets");
-        let resolved: Vec<_> = targets
-            .values()
-            .map(|t| t.workspace_id.as_deref())
+        let plan = tray_menu_plan(&snapshot);
+        let active = plan.active.expect("active section").sessions;
+        let targets: std::collections::HashMap<_, _> = active
+            .into_iter()
+            .chain(plan.recent)
+            .map(|entry| (entry.id, entry.target))
             .collect();
-        assert_eq!(resolved.iter().filter(|w| **w == Some("ws-a")).count(), 2);
-        assert_eq!(resolved.iter().filter(|w| **w == Some("ws-b")).count(), 2);
+        assert_eq!(targets.len(), 4, "duplicate menu IDs overwrote targets");
+        for name in ["ws-a", "ws-b"] {
+            let active = &targets[&format!("{MENU_SESSION_ACTIVE_PREFIX}4:{name}:shared")];
+            assert_eq!(active.workspace_id.as_deref(), Some(name));
+            let cwd = format!("/{name}");
+            let recent = &targets[&format!("{MENU_SESSION_RECENT_PREFIX}5:{cwd}:shared")];
+            assert_eq!(recent.workspace_cwd.as_deref(), Some(cwd.as_str()));
+        }
     }
 
     #[test]

@@ -78,6 +78,7 @@ function showFailure(message, kind = 'generic') {
 
 async function chooseWorkspace() {
   if (!invoke) return;
+  const retryWasHidden = retry.hidden;
   const previousStopped =
     document.body.dataset.state === 'stopped'
       ? {
@@ -96,14 +97,18 @@ async function chooseWorkspace() {
   );
   try {
     const path = await invoke('choose_workspace');
+    // The tray can start a daemon while the native picker is still open.
+    // Its event owns the new workspace and status, even if the picker fails.
+    if (runtimeEventRevision !== eventRevision) return;
     if (path) currentWorkspace = path;
-    else if (runtimeEventRevision !== eventRevision) {
-      return;
-    } else if (previousStopped) {
+    else if (previousStopped) {
       setStatus('stopped', previousStopped.heading, previousStopped.message);
-    } else
+    } else {
       setStatus('idle', 'Choose another workspace', 'No folder was selected.');
+      retry.hidden = retryWasHidden;
+    }
   } catch (failure) {
+    if (runtimeEventRevision !== eventRevision) return;
     currentErrorKind = null;
     setStatus(
       'error',
