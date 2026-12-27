@@ -90,6 +90,9 @@ import {
   mapSupportedCommands,
   mergeModelMetadata,
   reconcileContextUsageSnapshot,
+  resolveModelContextWindow,
+  resolveModelSelectionWindow,
+  resolveSessionContextModelUpdate,
   resolveSwitchDisplayNameHint,
   selectGoalState,
   selectGoalStateFromRead,
@@ -2849,6 +2852,7 @@ export function createDaemonSessionActions({
         'switch_model',
       );
       const isOwner = captureConfigOwner(session);
+      const initialModel = getConnection().currentModel;
       try {
         const result = await trackSessionConfigMutation(
           session,
@@ -2861,6 +2865,9 @@ export function createDaemonSessionActions({
         const modelGeneration = isOwner()
           ? ++modelMutationGeneration
           : undefined;
+        let expectedContextWindow: number | undefined;
+        let hasExpectedContextWindow = false;
+        let preservedLiveWindow = false;
         if (modelGeneration !== undefined) {
           setConnection((current) => {
             if (
@@ -2869,7 +2876,20 @@ export function createDaemonSessionActions({
             ) {
               return current;
             }
-            return { ...current, currentModel: modelId, reasoning: undefined };
+            const selection = resolveModelSelectionWindow(
+              current,
+              modelId,
+              initialModel,
+            );
+            preservedLiveWindow = selection.preservedLiveWindow;
+            expectedContextWindow = selection.contextWindow;
+            hasExpectedContextWindow = true;
+            return {
+              ...current,
+              currentModel: modelId,
+              contextWindow: selection.contextWindow,
+              reasoning: undefined,
+            };
           });
         }
         const configCurrent = beginSessionConfigRead(
@@ -2899,6 +2919,16 @@ export function createDaemonSessionActions({
             ) {
               return current;
             }
+            const nextContextWindow =
+              hasExpectedContextWindow &&
+              !preservedLiveWindow &&
+              current.contextWindow === expectedContextWindow
+                ? resolveModelContextWindow(
+                    context,
+                    modelId,
+                    current.contextWindow,
+                  )
+                : current.contextWindow;
             return {
               ...current,
               ...(context
@@ -2912,6 +2942,7 @@ export function createDaemonSessionActions({
                       : context.recovery,
                   }
                 : current.context,
+              contextWindow: nextContextWindow,
               reasoning: context
                 ? mapSessionContextReasoning(context)
                 : undefined,
@@ -3737,7 +3768,7 @@ export function createDaemonSessionActions({
         session,
       );
       const isOwner = captureConfigOwner(session);
-      const { models } = getConnection();
+      const { models, contextWindow: beforeContextWindow } = getConnection();
       try {
         const context = await withActionTimeout(
           dedup.fetchSessionContextDeduped(session, opts?.silent),
@@ -3750,6 +3781,12 @@ export function createDaemonSessionActions({
           if (context.sessionId !== session.sessionId)
             return { ...current, workflowModeStatus: 'unknown' };
           const currentMode = getModeFromSessionContext(context);
+          const modelUpdate = resolveSessionContextModelUpdate(
+            current,
+            context,
+            models,
+            beforeContextWindow,
+          );
           return {
             ...applyConfigOptions(current, context.state.configOptions ?? []),
             context: {
@@ -3763,10 +3800,7 @@ export function createDaemonSessionActions({
               currentMode !== undefined
                 ? getPlanExecutionMode(context)
                 : current.planExecutionMode,
-            currentModel:
-              current.models === models
-                ? (getModelFromSessionContext(context) ?? current.currentModel)
-                : current.currentModel,
+            ...modelUpdate,
             reasoning: mapSessionContextReasoning(context),
           };
         });
@@ -5107,17 +5141,6 @@ function getModeFromSessionContext(
       : undefined;
   const mode = modes?.['currentModeId'] ?? modes?.['currentMode'];
   return typeof mode === 'string' ? mode : undefined;
-}
-
-function getModelFromSessionContext(
-  context: DaemonSessionContextStatus,
-): string | undefined {
-  const models =
-    typeof context.state.models === 'object' && context.state.models !== null
-      ? (context.state.models as Record<string, unknown>)
-      : undefined;
-  const model = models?.['currentModelId'] ?? models?.['currentModel'];
-  return typeof model === 'string' ? model : undefined;
 }
 
 function requireSessionForAction(
