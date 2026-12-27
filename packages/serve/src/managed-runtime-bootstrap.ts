@@ -1204,13 +1204,28 @@ export async function executeSshBootstrap(
   );
 }
 
+declare const __QWEN_GITHUB_IDENTITY_WORKER__: boolean;
+
 export async function runManagedRuntimeBootstrap(
   help = false,
   workspaceFileUpload = false,
 ): Promise<void> {
   if (help) {
     process.stdout.write(
-      `${JSON.stringify({ protocolVersion: 1, capabilities: { workspaceFiles: 1, workspaceFileUpload: 1, workspaceGitHub: 1, workspaceGit: 1, workspaceFileSave: 1 } })}\n`,
+      `${JSON.stringify({
+        protocolVersion: 1,
+        capabilities: {
+          workspaceFiles: 1,
+          workspaceFileUpload: 1,
+          workspaceGitHub: 1,
+          workspaceGit: 1,
+          workspaceFileSave: 1,
+          ...(typeof __QWEN_GITHUB_IDENTITY_WORKER__ !== 'undefined' &&
+          __QWEN_GITHUB_IDENTITY_WORKER__
+            ? { workspaceGitHubListIdentity: 1 }
+            : {}),
+        },
+      })}\n`,
     );
     return;
   }
