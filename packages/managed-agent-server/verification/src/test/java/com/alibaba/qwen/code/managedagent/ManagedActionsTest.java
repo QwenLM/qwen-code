@@ -939,6 +939,17 @@ class ManagedActionsTest {
         }
         ActionJournal journal =
                 action(tenant, session, System.currentTimeMillis(), 9007199254740991L);
+        if (shell) {
+            String query = "/api/agent/web-shell/v1/sessions/query";
+            JsonNode owner = read(auth(post(query), tenant, "owner").contentType(MediaType.APPLICATION_JSON).content("{}"));
+            assertThat(owner.at("/data/0/sessionId").asText()).isEqualTo(session);
+            assertThat(owner.at("/data/0/pendingApproval").booleanValue()).isTrue();
+            assertThat(owner.at("/data/0/pendingQuestion").asText()).isEqualTo("false");
+            assertThat(owner.toString()).doesNotContain(journal.id, "options_json", "call-actions");
+            JsonNode other = read(auth(post(query), tenant, "other").contentType(MediaType.APPLICATION_JSON).content("{}"));
+            assertThat(other.at("/data/0/sessionId").asText()).isEqualTo(session);
+            assertThat(other.toString()).doesNotContain("pendingApproval", "pendingQuestion", journal.id);
+        }
         AtomicInteger delivered = new AtomicInteger();
         responses.put(
                 journal.id,

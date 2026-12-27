@@ -43,6 +43,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CornerDownRightIcon,
+  FolderSymlinkIcon,
   GitPullRequestIcon,
   InfoIcon,
   PowerOffIcon,
@@ -63,11 +64,14 @@ import {
 } from '@tanstack/react-table';
 import { useI18n } from '../i18n';
 import { useWebShellPortalRoot } from '../portalRoot';
+import { useWebShellNavigation } from '../navigation';
 import { McpAppGeneratedUiOwnerContext } from '../mcpAppHostContext';
 import { SessionPrBadge } from './SessionPrBadge';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { buildSplitUrl, MAX_SPLIT_PANES } from '../utils/splitUrl';
 import { workspaceLabel, workspaceLabelForCwd } from '../utils/workspace';
+import { MoveSessionDialog } from './dialogs/MoveSessionDialog';
+import { useOverviewSessionMove } from './overview/use-overview-session-move';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
@@ -270,6 +274,7 @@ interface SessionOverviewPanelProps {
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
     restoredSession?: DaemonSessionClient,
+    options?: { historyMode?: 'replace' },
   ) => void;
   onOpenSessionInPanel?: (target: SubSessionOpenTarget) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
@@ -313,6 +318,7 @@ function SessionOverviewPanelInner({
     [resourceHealth],
   );
   const generatedUiOwner = useContext(McpAppGeneratedUiOwnerContext);
+  const navigation = useWebShellNavigation();
   const connection = useConnection();
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
@@ -342,6 +348,10 @@ function SessionOverviewPanelInner({
     false;
   const sessionArchiveEnabled =
     connection.capabilities?.features?.includes('session_archive') ?? false;
+  const sessionMoveEnabled = Boolean(
+    connection.capabilities?.features?.includes('session_move_v1') &&
+      typeof workspace.client.moveSession === 'function',
+  );
   const sessionPrCapabilityFeatures =
     connection.capabilities?.features ?? workspace.capabilities?.features;
   const sessionPrUnbindEnabled =
@@ -373,6 +383,13 @@ function SessionOverviewPanelInner({
     });
   const currentWorkspaceCwd =
     connection.workspaceCwd || workspaceCwd || primaryCwd;
+  const currentSessionIdentity =
+    currentSessionId && currentContextKind !== 'standalone'
+      ? getSessionIdentity({
+          sessionId: currentSessionId,
+          workspaceCwd: currentWorkspaceCwd || '',
+        })
+      : null;
 
   // Live-state is the shared refresh path: it patches the catalog store's
   // sessions with hasActivePrompt / isWaitingForPermission /
@@ -1939,6 +1956,54 @@ function SessionOverviewPanelInner({
   }));
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
 
+  const moveRestoreFocusRef = useRef<HTMLElement | null>(null);
+  const {
+    moveTarget,
+    moveSubmitting,
+    moveError,
+    canMoveCard,
+    isMoveCardRunning,
+    requestMoveCards,
+    submitMove,
+    closeMoveDialog,
+  } = useOverviewSessionMove({
+    client: workspace.client,
+    mountedRef,
+    sessionMoveEnabled,
+    features: connection.capabilities?.features,
+    registeredWorkspaces,
+    lockedWorkspaceCwd: workspaceCwd,
+    primaryCwd,
+    batchBusy,
+    sessionByIdentity,
+    cardHasLiveWork,
+    currentSessionId,
+    currentSessionIdentity,
+    moveSession:
+      typeof workspace.client.moveSession === 'function'
+        ? workspace.client.moveSession.bind(workspace.client)
+        : undefined,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+    reloadData,
+    setRowSelection,
+    setActionError,
+    onOpenSession,
+    navigation,
+    panelRef,
+    moveRestoreFocusRef,
+    t,
+  });
+  const requestMoveCardsWithRestore = useCallback(
+    (
+      cards: Parameters<typeof requestMoveCards>[0],
+      restoreTarget: HTMLElement | null,
+    ) => {
+      moveRestoreFocusRef.current = restoreTarget;
+      requestMoveCards(cards);
+    },
+    [requestMoveCards],
+  );
+
   const sortByTime = useMemo<'asc' | 'desc' | undefined>(() => {
     const timeSort = sorting.find((entry) => entry.id === 'updatedAt');
     if (!timeSort) return undefined;
@@ -2648,6 +2713,35 @@ function SessionOverviewPanelInner({
                   <DownloadIcon className="size-4" />
                 </Button>
               )}
+              {canMoveCard(card) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className={cx(
+                    'shrink-0 text-muted-foreground hover:text-foreground',
+                    iconBtnSizeClass,
+                  )}
+                  disabled={
+                    batchBusy ||
+                    busy ||
+                    moveSubmitting ||
+                    isMoveCardRunning(card)
+                  }
+                  onClick={(event) =>
+                    requestMoveCardsWithRestore([card], event.currentTarget)
+                  }
+                  aria-label={t('sidebar.moveToWorkspace')}
+                  title={
+                    isMoveCardRunning(card)
+                      ? t('sidebar.moveRunningDisabled')
+                      : t('sidebar.moveToWorkspace')
+                  }
+                  data-web-shell-overview-row-move=""
+                >
+                  <FolderSymlinkIcon className="size-4" />
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -2692,7 +2786,7 @@ function SessionOverviewPanelInner({
         meta: {
           fixed: 'right',
           fixedEdge: true,
-          width: 180,
+          width: 220,
           fixedWidth: true,
           headerClassName: 'text-center',
           stopRowClick: true,
@@ -2707,6 +2801,10 @@ function SessionOverviewPanelInner({
       canCancelCard,
       canDeleteCard,
       canExportCard,
+      canMoveCard,
+      isMoveCardRunning,
+      moveSubmitting,
+      requestMoveCardsWithRestore,
       canExportSessions,
       canExportWorkspaceSessions,
       canReleaseCard,
@@ -2834,6 +2932,9 @@ function SessionOverviewPanelInner({
     selectedCount > 0 && selectedCards.every(canDeleteCard);
   const cancellableSelectedCards = selectedCards.filter(canCancelCard);
   const releasableSelectedCards = selectedCards.filter(canReleaseCard);
+  const movableSelectedCards = selectedCards.filter(
+    (card) => !isMoveCardRunning(card) && canMoveCard(card),
+  );
   const splitIds = selectedCards.map((card) => card.sessionId);
   const mobileSelectionAllowed =
     useMobileList &&
@@ -3392,6 +3493,8 @@ function SessionOverviewPanelInner({
                         canReleaseCard={canReleaseCard}
                         canRenameCard={canRenameCard}
                         canExportCard={canExportCard}
+                        canMoveCard={canMoveCard}
+                        isMoveCardRunning={isMoveCardRunning}
                         onOpenSession={openSession}
                         onToggleGroupExpanded={toggleGroupExpanded}
                         onEnterGroupSelection={
@@ -3401,6 +3504,12 @@ function SessionOverviewPanelInner({
                         onStartRename={startRename}
                         onStartBindPr={startBindPr}
                         onExport={handleExport}
+                        onRequestMove={(card, restoreFocusTarget) =>
+                          requestMoveCardsWithRestore(
+                            [card],
+                            restoreFocusTarget ?? null,
+                          )
+                        }
                         onRequestControl={(mutation, card) =>
                           setControlTarget({ mutation, cards: [card] })
                         }
@@ -3531,6 +3640,34 @@ function SessionOverviewPanelInner({
                           >
                             {t('sessionsOverview.bulkArchive')}
                           </Button>
+                          {sessionMoveEnabled && !workspaceCwd && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={
+                                movableSelectedCards.length === 0 ||
+                                batchBusy ||
+                                moveSubmitting
+                              }
+                              onClick={(event) =>
+                                requestMoveCardsWithRestore(
+                                  selectedCards,
+                                  event.currentTarget,
+                                )
+                              }
+                              title={
+                                movableSelectedCards.length > 0
+                                  ? t('sessionsOverview.bulkMoveHint', {
+                                      count: movableSelectedCards.length,
+                                    })
+                                  : t('sessionsOverview.actionUnavailable')
+                              }
+                              data-web-shell-overview-bulk-move=""
+                            >
+                              {t('sidebar.bulkMove')}
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             size="sm"
@@ -3596,9 +3733,10 @@ function SessionOverviewPanelInner({
                   {mobileSelection.activeSelectionMode && (
                     <OverviewMobileBatchBar
                       selectedCount={selectedCount}
-                      batchBusy={batchBusy}
+                      batchBusy={batchBusy || moveSubmitting}
                       cancellableCount={cancellableSelectedCards.length}
                       releasableCount={releasableSelectedCards.length}
+                      movableCount={movableSelectedCards.length}
                       canArchive={canArchiveSelection}
                       canDelete={canDeleteSelection}
                       canOpen={canOpenSelection}
@@ -3614,6 +3752,23 @@ function SessionOverviewPanelInner({
                           mutation: 'release',
                           cards: releasableSelectedCards,
                         })
+                      }
+                      onMove={
+                        sessionMoveEnabled && !workspaceCwd
+                          ? () => {
+                              const restoreTarget =
+                                portalRoot?.querySelector<HTMLElement>(
+                                  '[data-web-shell-overview-mobile-batch-more]',
+                                ) ??
+                                document.querySelector<HTMLElement>(
+                                  '[data-web-shell-overview-mobile-batch-more]',
+                                );
+                              requestMoveCardsWithRestore(
+                                selectedCards,
+                                restoreTarget ?? null,
+                              );
+                            }
+                          : undefined
                       }
                       onArchive={() => setArchiveTarget(selectedCards)}
                       onDelete={() => setDeleteTarget(selectedCards)}
@@ -3790,6 +3945,26 @@ function SessionOverviewPanelInner({
             sessionPrUnbindEnabled ? bindPrController.submitUnbind : undefined
           }
           onClose={bindPrController.close}
+        />
+      )}
+      {moveTarget && (
+        <MoveSessionDialog
+          targets={moveTarget.targets}
+          busy={moveSubmitting}
+          error={moveError}
+          sessionCount={moveTarget.cards.length}
+          skippedCount={moveTarget.skippedCount}
+          hasWorktreeSession={moveTarget.cards.some((card) => {
+            const worktree =
+              sessionByIdentity.get(getSessionIdentity(card))?.worktree ??
+              card.worktree;
+            return (
+              worktree !== undefined && worktree.worktreeRemoved === undefined
+            );
+          })}
+          modalRestoreFocusRef={moveRestoreFocusRef}
+          onSubmit={(targetCwd) => void submitMove(targetCwd)}
+          onClose={closeMoveDialog}
         />
       )}
     </div>

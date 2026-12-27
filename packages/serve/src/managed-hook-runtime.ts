@@ -848,6 +848,8 @@ export class ManagedHookRuntime {
       void done.finally(() => {
         mark('settled');
         answer();
+        if (entry.done === done) entry.done = undefined;
+        if (entry.started === answered) entry.started = undefined;
       });
       await answered;
       clearTimeout(timer);

@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -75,6 +76,27 @@ export const runs: Observation[] = [];
 export async function newSandbox(): Promise<Sandbox> {
   const sandbox = await createSandbox();
   onTestFinished(() => sandbox.cleanup());
+  return sandbox;
+}
+
+/** A sandbox whose PATH leads to no Node, Bun, ripgrep or Poppler. */
+export async function bareSandbox(): Promise<Sandbox> {
+  const sandbox = await newSandbox();
+  // The system tools without those: a host may have them in /usr/bin, and
+  // the kernel prefers them to its own.
+  const bin = path.join(sandbox.root, 'bin');
+  await fs.mkdir(bin);
+  const names = new Map<string, string>();
+  for (const dir of ['/usr/bin', '/bin']) {
+    for (const name of await fs.readdir(dir)) {
+      if (/^(node|nodejs|bun|rg|pdf.*)$/.test(name)) continue;
+      if (!names.has(name)) names.set(name, path.join(dir, name));
+    }
+  }
+  await Promise.all(
+    [...names].map(([name, file]) => fs.symlink(file, path.join(bin, name))),
+  );
+  sandbox.env['PATH'] = bin;
   return sandbox;
 }
 

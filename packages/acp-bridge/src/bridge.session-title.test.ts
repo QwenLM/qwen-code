@@ -80,6 +80,27 @@ describe('createAcpSessionBridge session title source', () => {
     await bridge.shutdown();
   });
 
+  it('exposes titleSource on the live session summary', async () => {
+    const bridge = makeBridge({ channelFactory: titleFactory(() => {}) });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    bridge.updateSessionMetadata(session.sessionId, {
+      displayName: 'Prompt derived',
+      titleSource: 'auto',
+    });
+    expect(bridge.getSessionSummary(session.sessionId)).toMatchObject({
+      displayName: 'Prompt derived',
+      titleSource: 'auto',
+    });
+    bridge.updateSessionMetadata(session.sessionId, {
+      displayName: 'Manual rename',
+    });
+    expect(bridge.getSessionSummary(session.sessionId)).toMatchObject({
+      displayName: 'Manual rename',
+      titleSource: 'manual',
+    });
+    await bridge.shutdown();
+  });
+
   it('keeps a child manual title over an in-flight initial auto title', async () => {
     const initialWrite = deferred<Record<string, unknown>>();
     const titleUpdates: unknown[] = [];

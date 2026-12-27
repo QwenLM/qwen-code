@@ -913,6 +913,7 @@ export async function main() {
             partialConfig,
             sandboxArgs,
             privateAcpChildEnv,
+            standbyBind ? { forwardStdin: true } : undefined,
           ),
         {
           onUpdateRelaunch,
