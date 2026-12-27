@@ -81,6 +81,7 @@ function rethrowGitHubPrError(err: unknown): never {
 function listCacheMetadata(
   raw: ManagedWorkspaceGitHubPrListRaw,
   displayed?: string,
+  requestedLimit = 30,
 ) {
   const {
     cacheState,
@@ -115,11 +116,22 @@ function listCacheMetadata(
   ) {
     throw new ManagedPrListTimeout(displayed, remainingMs, retryAfterMs);
   }
+  const live =
+    cacheState === 'live' &&
+    entryId === undefined &&
+    remainingMs === undefined &&
+    retryAfterMs === undefined;
+  const expectedLimit = live ? requestedLimit : 30;
+  const validLimit =
+    Number.isInteger(expectedLimit) &&
+    expectedLimit >= 1 &&
+    expectedLimit <= 100;
   if (
     raw.kind !== 'ok' ||
     !Array.isArray(raw.pullRequests) ||
-    raw.pullRequests.length > 30 ||
-    raw.limit !== 30 ||
+    !validLimit ||
+    raw.pullRequests.length > expectedLimit ||
+    raw.limit !== expectedLimit ||
     typeof raw.truncated !== 'boolean' ||
     typeof fetchedAt !== 'number' ||
     !Number.isSafeInteger(fetchedAt) ||
@@ -128,13 +140,7 @@ function listCacheMetadata(
     (cacheState !== 'live' && cacheState !== 'fresh' && cacheState !== 'stale')
   )
     throw new Error('Invalid Managed GitHub list response');
-  if (
-    cacheState === 'live' &&
-    entryId === undefined &&
-    remainingMs === undefined &&
-    retryAfterMs === undefined
-  )
-    return { cacheState, fetchedAt };
+  if (live) return { cacheState, fetchedAt };
   if (
     typeof entryId !== 'string' ||
     !entryId.trim() ||
@@ -1583,7 +1589,7 @@ export function createJavaManagedAgentProvider(
           (query?.cacheMode && raw.kind === 'revalidationTimeout')
         ) {
           const metadata = query?.cacheMode
-            ? listCacheMetadata(raw, query.ifEntryId)
+            ? listCacheMetadata(raw, query.ifEntryId, query?.limit ?? 30)
             : { fetchedAt: Date.now() };
           return {
             v: 1,

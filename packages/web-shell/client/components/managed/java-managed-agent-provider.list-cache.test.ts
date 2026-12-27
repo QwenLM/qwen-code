@@ -137,4 +137,40 @@ describe('Managed PR list negotiation', () => {
       setup({ ...snapshot, ...bad }).list('ws', { cacheMode: 'prefer' }),
     ).rejects.toThrow('Invalid');
   });
+  it('validates non-reusable live results against the requested limit while keeping cached results at 30', async () => {
+    const liveOf = (limit: number, count = 1) => ({
+      kind: 'ok',
+      pullRequests: Array.from({ length: count }, (_, i) => ({
+        ...row,
+        number: i + 1,
+        url: `https://github.com/org/repo/pull/${i + 1}`,
+      })),
+      limit,
+      truncated: false,
+      fetchedAt: 456,
+      cacheState: 'live',
+    });
+    const { list } = setup(
+      liveOf(10, 3),
+      liveOf(50, 40),
+      liveOf(30, 1),
+      { ...snapshot, limit: 50 },
+      liveOf(200, 1),
+    );
+    await expect(
+      list('ws', { cacheMode: 'prefer', limit: 10 }),
+    ).resolves.toMatchObject({ cacheState: 'live', limit: 10 });
+    await expect(
+      list('ws', { cacheMode: 'prefer', limit: 50 }),
+    ).resolves.toMatchObject({ cacheState: 'live', limit: 50 });
+    await expect(
+      list('ws', { cacheMode: 'prefer', limit: 50 }),
+    ).rejects.toThrow('Invalid Managed GitHub list response');
+    await expect(
+      list('ws', { cacheMode: 'prefer', limit: 50 }),
+    ).rejects.toThrow('Invalid Managed GitHub list response');
+    await expect(
+      list('ws', { cacheMode: 'prefer', limit: 200 }),
+    ).rejects.toThrow('Invalid Managed GitHub list response');
+  });
 });
