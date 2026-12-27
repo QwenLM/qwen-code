@@ -73,6 +73,10 @@ import {
 import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplayCompaction.js';
 import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
+import {
+  REASONING_EFFORT_TIERS,
+  type ReasoningEffort,
+} from '../core/reasoning-effort.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
 import {
@@ -893,6 +897,7 @@ export interface SessionModelRecordPayload {
   authType: string;
   baseUrl?: string;
   isRuntime?: boolean;
+  reasoningEffort?: ReasoningEffort | 'none';
 }
 
 export interface SessionWorkflowModeRecordPayload {
@@ -1004,6 +1009,13 @@ export function normalizeSessionModelPayload(
   if (payload.isRuntime) {
     normalized.isRuntime = true;
   }
+  const effort = payload.reasoningEffort;
+  if (
+    effort === 'none' ||
+    (effort && REASONING_EFFORT_TIERS.includes(effort))
+  ) {
+    normalized.reasoningEffort = effort;
+  }
   return normalized;
 }
 
@@ -1015,6 +1027,7 @@ export function sessionModelPayloadsEqual(
     a.modelId === b.modelId &&
     a.authType === b.authType &&
     (a.baseUrl ?? '') === (b.baseUrl ?? '') &&
+    a.reasoningEffort === b.reasoningEffort &&
     Boolean(a.isRuntime) === Boolean(b.isRuntime)
   );
 }
