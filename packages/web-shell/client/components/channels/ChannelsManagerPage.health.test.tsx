@@ -1024,6 +1024,48 @@ it('clears a failed card action only after success and without crossing workspac
   expect(host.textContent).not.toContain('root workspace conflict');
 });
 
+it('clears card action errors after a successful Retry reload', async () => {
+  const setStartup = vi.fn().mockRejectedValue(new Error('retry conflict'));
+  const reload = vi.fn().mockResolvedValue({
+    catalog: [],
+    snapshot: { revision: '2', instances },
+  });
+  const baseMock = {
+    channels: instances,
+    catalog: [],
+    snapshot: { revision: '1' },
+    setStartup,
+    reload,
+  };
+  channels.mockReturnValue(baseMock);
+  render('/a');
+  const more = host.querySelector('[aria-label="More actions for connected"]');
+  await act(async () => {
+    more?.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  await act(async () => {
+    document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')?.click();
+  });
+  expect(host.textContent).toContain('retry conflict');
+  channels.mockReturnValue({
+    ...baseMock,
+    error: new Error('load unavailable'),
+  });
+  render('/a');
+  const loadAlert = Array.from(host.querySelectorAll('[role="alert"]')).find(
+    (alert) => alert.textContent?.includes('load unavailable'),
+  );
+  const retry = loadAlert?.querySelector<HTMLButtonElement>('button');
+  expect(retry).toBeDefined();
+  await act(async () => {
+    retry?.click();
+  });
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(host.textContent).not.toContain('retry conflict');
+});
+
 it('skips journal reads for untrusted or empty workspaces', () => {
   render('/untrusted');
   expect(events).toHaveBeenLastCalledWith(

@@ -533,6 +533,11 @@ export function ChannelsManagerPage({
     [],
   );
 
+  const reloadWithErrorClear = useCallback(async () => {
+    const result = await reload();
+    if (result) clearWorkspaceActionErrors(activeWorkspaceCwd);
+  }, [activeWorkspaceCwd, clearWorkspaceActionErrors, reload]);
+
   const descriptorFor = useCallback(
     (channel: DaemonChannelInstanceSnapshot) =>
       manageableTypes.find(
@@ -763,11 +768,7 @@ export function ChannelsManagerPage({
               busy !== null ||
               deleting
             }
-            onClick={() =>
-              void reload().then((result) => {
-                if (result) clearWorkspaceActionErrors(activeWorkspaceCwd);
-              })
-            }
+            onClick={() => void reloadWithErrorClear()}
           >
             {loading ? <Spinner /> : <RefreshCwIcon />}
             {t('channels.action.refresh')}
@@ -814,7 +815,7 @@ export function ChannelsManagerPage({
               className="mt-2 w-fit"
               size="sm"
               variant="outline"
-              onClick={() => void reload()}
+              onClick={() => void reloadWithErrorClear()}
             >
               {t('channels.action.retry')}
             </Button>
@@ -1293,7 +1294,7 @@ export function ChannelsManagerPage({
             if (!open) setEditor(undefined);
           }}
           onSave={saveChannel}
-          onReload={reload}
+          onReload={reloadWithErrorClear}
           qrLoginActions={qrLogin}
           listPairingRequests={pairing.list}
           approvePairingRequest={pairing.approve}
