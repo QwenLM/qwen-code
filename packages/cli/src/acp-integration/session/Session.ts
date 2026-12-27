@@ -4157,6 +4157,7 @@ export class Session implements SessionContext {
     ) {
       throw new Error('Unable to reload model-provider settings from disk.');
     }
+    const previousRoute = this.effortPersistence.getModelRouteIdentity();
     this.config.reloadModelProvidersConfig(
       this.settings.merged.modelProviders,
       this.settings.merged.providerProtocol ?? {},
@@ -4166,6 +4167,10 @@ export class Session implements SessionContext {
     this.config.setVisionModel?.(this.settings.merged.visionModel);
     await this.config.setImageModel(this.settings.merged.imageModel);
     await this.config.setVideoModel?.(this.settings.merged.videoModel);
+    await this.effortPersistence.syncReasoningAfterReload(
+      previousRoute,
+      this.canBestEffortPersistReasoning(),
+    );
   }
 
   installPendingManagedConversationBinding(
@@ -5948,9 +5953,7 @@ export class Session implements SessionContext {
         !reasoningMeta?.[DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY] &&
         this.config.applyReasoningOverrides?.()
       ) {
-        this.reconcileReasoningSelection(this.config.getModel(), {
-          persist: false,
-        });
+        await this.effortPersistence.reconcileAfterOverrides();
       }
       const result = await this.#executePrompt(
         params,
@@ -12944,12 +12947,10 @@ export class Session implements SessionContext {
   async reloadReasoningForModelChange(previousRoute: string): Promise<void> {
     this.settings.reloadScopeFromDisk(SettingScope.User);
     this.settings.reloadScopeFromDisk(SettingScope.Workspace);
-    this.config.applyReasoningOverrides?.();
-    await this.effortPersistence.recordModelChange(previousRoute, {
-      persist: this.canBestEffortPersistReasoning(),
-      forceReconcile: true,
-      recordOnlyOnRouteChange: true,
-    });
+    await this.effortPersistence.syncReasoningAfterReload(
+      previousRoute,
+      this.canBestEffortPersistReasoning(),
+    );
   }
 
   notifyModelUpdated(): void {

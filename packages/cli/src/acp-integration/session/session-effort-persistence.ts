@@ -225,6 +225,30 @@ export class SessionEffortPersistence {
     }
   }
 
+  getModelRouteIdentity(): string {
+    return getSessionModelRouteIdentity(this.config);
+  }
+
+  async syncReasoningAfterReload(
+    previousRoute: string,
+    persist: boolean,
+  ): Promise<void> {
+    this.config.applyReasoningOverrides?.();
+    await this.recordModelChange(previousRoute, {
+      persist,
+      forceReconcile: true,
+      recordOnlyOnRouteChange: true,
+    });
+  }
+
+  async reconcileAfterOverrides(): Promise<void> {
+    const recordedBefore = this.recorded;
+    this.reconcile(this.config.getModel(), { persist: false });
+    if (this.recorded !== recordedBefore) {
+      await this.recordCurrentModel();
+    }
+  }
+
   async recordModelChange(
     previousRoute?: string,
     options: {

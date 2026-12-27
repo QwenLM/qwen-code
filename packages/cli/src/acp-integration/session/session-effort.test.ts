@@ -593,4 +593,48 @@ describe('daemon session effort', () => {
       expect.not.objectContaining({ reasoningEffort: 'max' }),
     );
   });
+
+  it('clears the recorded effort after a model-providers reload drops the selection', async () => {
+    vi.stubEnv('QWEN_CODE_SERVE', '1');
+    setTestModel('model-a');
+    const live = {
+      model: 'model-a',
+      authType: AuthType.USE_OPENAI,
+      reasoning: { effort: 'max' as const },
+    };
+    let efforts: string[] = ['low', 'max'];
+    const applyReasoningOverrides = vi.fn(() => {
+      efforts = ['low'];
+      return true;
+    });
+    Object.assign(mockConfig, {
+      getContentGeneratorConfig: () => live,
+      getModelsConfig: () => ({ getGenerationConfig: () => live }),
+      usesWorkspaceModelPreferences: vi.fn().mockReturnValue(true),
+      getModelPreferenceKey: vi.fn(() => 'openai/model-a'),
+      applyReasoningOverrides,
+      getResolvedModelConfig: vi.fn(() => ({
+        generationConfig: { reasoning: undefined },
+        capabilities: {
+          reasoning: {
+            thinking: true,
+            efforts,
+            defaultEffort: 'low',
+            disableField: 'reasoning_effort',
+          },
+        },
+      })),
+    });
+    mockSettings.merged.model = {};
+    await session.setSessionReasoningSelection('max');
+    mockChatRecordingService.recordSessionModel.mockClear();
+
+    await session.reloadModelProvidersFromDisk();
+
+    expect(applyReasoningOverrides).toHaveBeenCalledOnce();
+    expect(session.getSessionReasoningSelection()).toBeUndefined();
+    expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith(
+      expect.not.objectContaining({ reasoningEffort: 'max' }),
+    );
+  });
 });
