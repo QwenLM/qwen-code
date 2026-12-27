@@ -392,7 +392,6 @@ export function useManagedActions(
         loadFailures.current = 0;
         const actions = filterPendingResponses(
           owner.credentials.provider,
-          clientId,
           listedActions,
           responseAtStart,
           (entry) =>

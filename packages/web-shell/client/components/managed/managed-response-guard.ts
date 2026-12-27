@@ -67,7 +67,6 @@ function target(
 
 export function filterPendingResponses(
   provider: ManagedAgentProvider,
-  clientId: string,
   actions: ManagedAgentPendingAction[],
   sequence: number,
   previous: (
@@ -83,13 +82,7 @@ export function filterPendingResponses(
   for (const action of actions) {
     if (expired.has(terminalKey(provider, action))) continue;
     const entry = attempts.get(target(provider, action));
-    if (
-      entry?.completed &&
-      entry.clientId === clientId &&
-      entry.identity === provider.actions?.responseScope?.identity &&
-      entry.expiresAt === action.expiresAt
-    )
-      continue;
+    if (entry?.completed && entry.expiresAt === action.expiresAt) continue;
     // Ignore stale evidence without dropping a current draft or reviving a hidden row.
     if (
       action.responseFailureCode === 'action_response_delivery_failed' &&

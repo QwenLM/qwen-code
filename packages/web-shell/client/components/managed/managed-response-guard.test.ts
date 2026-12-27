@@ -217,6 +217,31 @@ describe('page-local managed responses', () => {
     expect(await send(answers, idempotencyKey)).toBe(true);
     expect(respond).toHaveBeenCalledTimes(2);
   });
+  it('hides cancelled rows across unscoped Java provider and client recreation', async () => {
+    const options = {
+      baseUrl: 'https://cancelled.invalid',
+      fetch: vi.fn<typeof fetch>(),
+    };
+    const original = createJavaManagedAgentProvider(options);
+    const next = createJavaManagedAgentProvider(options);
+    vi.spyOn(original.actions!, 'respond').mockRejectedValueOnce({
+      status: 409,
+      code: 'action_cancelled',
+    });
+    await expect(
+      sendManagedResponse(original, action, 'allow', command),
+    ).rejects.toMatchObject({ code: 'action_cancelled' });
+    expect(
+      filterPendingResponses(next, [action], currentResponseSequence()),
+    ).toEqual([]);
+    expect(
+      await sendManagedResponse(next, action, 'allow', {
+        ...command,
+        clientId: 'changed-client',
+      }),
+    ).toBe(false);
+    expect(options.fetch).not.toHaveBeenCalled();
+  });
   it('keeps a terminal first read across remount and stale responses, independently of client time', async () => {
     const { provider } = fixture('expired');
     const back = fixture('expired');
@@ -225,17 +250,11 @@ describe('page-local managed responses', () => {
       responseFailureCode: 'action_response_decision_expired',
     };
     expect(
-      filterPendingResponses(
-        provider,
-        'first',
-        [ended],
-        currentResponseSequence(),
-      ),
+      filterPendingResponses(provider, [ended], currentResponseSequence()),
     ).toEqual([]);
     expect(
       filterPendingResponses(
         back.provider,
-        'first',
         [action],
         currentResponseSequence(),
       ),
@@ -260,16 +279,9 @@ describe('page-local managed responses', () => {
     expect(
       await sendManagedResponse(back.provider, failed, 'allow', command),
     ).toBe(true);
-    expect(filterPendingResponses(provider, 'first', [failed], before)).toEqual(
-      [],
-    );
+    expect(filterPendingResponses(provider, [failed], before)).toEqual([]);
     expect(
-      filterPendingResponses(
-        provider,
-        'first',
-        [failed],
-        currentResponseSequence(),
-      ),
+      filterPendingResponses(provider, [failed], currentResponseSequence()),
     ).toEqual([failed]);
     expect(back.respond).toHaveBeenCalledTimes(1);
   });
