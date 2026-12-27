@@ -302,8 +302,8 @@ describe('personal-worker-service install, status, and log guards', () => {
       const warn = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
       try {
         await restartPersonalWorkerService({ env });
-        expect(warn).toHaveBeenCalledWith(
-          expect.stringContaining('could not trim'),
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          `Warning: could not close log file ${target.stderrLogPath}: Error: close failed\n`,
         );
         expect(runCommand).toHaveBeenCalledOnce();
         expect((await fs.stat(target.stderrLogPath!)).size).toBe(cap);

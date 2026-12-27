@@ -525,7 +525,7 @@ async function capDarwinLogFile(filePath: string): Promise<void> {
   } finally {
     await handle?.close().catch((error: unknown) => {
       process.stderr.write(
-        `Warning: could not trim ${filePath}: ${String(error)}\n`,
+        `Warning: could not close log file ${filePath}: ${String(error)}\n`,
       );
     });
   }
