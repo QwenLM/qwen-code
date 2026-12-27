@@ -12,6 +12,8 @@ import {
 import {
   buildGoalControlRequest,
   goalChangedSince,
+  goalClearChangedSince,
+  goalControlChangedSince,
 } from './goalControlRequest';
 
 const errors = {
@@ -56,6 +58,46 @@ describe('goalChangedSince', () => {
   it('detects a missing goal', () => {
     expect(goalChangedSince(null, expected)).toBe(true);
     expect(goalChangedSince(undefined, expected)).toBe(true);
+  });
+});
+
+describe('goalControlChangedSince', () => {
+  const expected = {
+    goalId: 'g1',
+    revision: 3,
+    status: 'usage_limited' as const,
+    limitKind: 'token_budget' as const,
+  };
+
+  it('clear tolerates status-only changes but rejects identity or limitKind changes', () => {
+    expect(
+      goalClearChangedSince(goal({ ...expected, status: 'paused' }), expected),
+    ).toBe(false);
+    expect(
+      goalClearChangedSince(goal({ ...expected, goalId: 'g2' }), expected),
+    ).toBe(true);
+    expect(
+      goalClearChangedSince(goal({ ...expected, revision: 4 }), expected),
+    ).toBe(true);
+    expect(
+      goalClearChangedSince(
+        goal({ ...expected, limitKind: 'turn_budget' }),
+        expected,
+      ),
+    ).toBe(true);
+  });
+
+  it('routes clear through identity+limitKind and resume through the full snapshot', () => {
+    const statusOnly = goal({ ...expected, status: 'paused' });
+    expect(goalControlChangedSince('clear', statusOnly, expected)).toBe(false);
+    expect(goalControlChangedSince('resume', statusOnly, expected)).toBe(true);
+    expect(
+      goalControlChangedSince(
+        'clear',
+        goal({ ...expected, goalId: 'g2' }),
+        expected,
+      ),
+    ).toBe(true);
   });
 });
 

@@ -4,7 +4,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GoalSnapshotV2 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
-import { hasVisibleGoal } from '../utils/goalGate';
 import {
   GoalStatusStrip,
   getGoalActiveTimeMs,
@@ -136,6 +135,11 @@ describe('GoalStatusStrip', () => {
       expect(
         document.querySelector('[role="alertdialog"]')?.textContent,
       ).toContain('ship every surface');
+      expect(
+        document
+          .querySelector('[data-goal-focus-owner]')
+          ?.getAttribute('data-goal-focus-owner'),
+      ).toBe('goal-1');
       expect(first.onResume).not.toHaveBeenCalled();
       const next = render('usage_limited', { limitKind, revision: 3 });
       expect(document.querySelector('[role="alertdialog"]')).toBeNull();
@@ -568,22 +572,6 @@ describe('GoalStatusStrip', () => {
     expect(goalStatusTone('blocked')).toBe('attention');
     expect(goalStatusTone('usage_limited')).toBe('attention');
     expect(goalStatusTone('complete')).toBe('done');
-  });
-
-  it('hides only absent and completed goals from the list-facing surfaces', () => {
-    // The strip, the sidebar reservation and the marker guard all read this
-    // one predicate, so every non-complete state must stay visible.
-    for (const status of [
-      'active',
-      'paused',
-      'blocked',
-      'usage_limited',
-    ] as const) {
-      expect(hasVisibleGoal({ status })).toBe(true);
-    }
-    expect(hasVisibleGoal({ status: 'complete' })).toBe(false);
-    expect(hasVisibleGoal(null)).toBe(false);
-    expect(hasVisibleGoal(undefined)).toBe(false);
   });
 
   it('opens stage progress when onOpenStages is wired and hides it otherwise', () => {

@@ -86,7 +86,7 @@ describe('canResumeGoal', () => {
     ).toBe(true);
   });
 
-  it('requires a fresh authorization only for budget limit kinds', () => {
+  it('requires fresh authorization for budget stops and spent ceilings', () => {
     for (const limitKind of [
       'token_budget',
       'turn_budget',
@@ -110,6 +110,44 @@ describe('canResumeGoal', () => {
         needsGoalAuthorization(goal({ status, limitKind: 'token_budget' })),
       ).toBe(false);
     }
+  });
+
+  it('confirms a spent ceiling even when limitKind is absent or the Goal is paused', () => {
+    expect(
+      needsGoalAuthorization(
+        goal({ status: 'usage_limited', tokensUsed: 1200, tokenBudget: 1000 }),
+      ),
+    ).toBe(true);
+    expect(
+      needsGoalAuthorization(
+        goal({ status: 'paused', tokensUsed: 1200, tokenBudget: 1000 }),
+      ),
+    ).toBe(true);
+    expect(
+      needsGoalAuthorization(
+        goal({ status: 'blocked', turnCount: 3, turnBudget: 3 }),
+      ),
+    ).toBe(true);
+    expect(
+      needsGoalAuthorization(
+        goal({
+          status: 'paused',
+          activeTimeMs: 6000,
+          activeTimeBudgetMs: 5000,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      needsGoalAuthorization(
+        goal({ status: 'paused', tokensUsed: 500, tokenBudget: 1000 }),
+      ),
+    ).toBe(false);
+    expect(needsGoalAuthorization(goal({ status: 'paused' }))).toBe(false);
+    expect(
+      needsGoalAuthorization(
+        goal({ status: 'active', tokensUsed: 2000, tokenBudget: 1000 }),
+      ),
+    ).toBe(false);
   });
 
   it('decides by status alone, never by stop metadata', () => {

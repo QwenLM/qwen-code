@@ -16,8 +16,8 @@ const coarseBlock =
 
 describe('GoalStatusStrip stylesheet', () => {
   it('keeps 44px touch targets for the summary and action controls on coarse pointers', () => {
-    expect(coarseBlock).toMatch(/\.summary[\s\S]*min-height:\s*44px/);
-    expect(coarseBlock).toMatch(/\.action[\s\S]*min-height:\s*44px/);
-    expect(coarseBlock).toMatch(/\.action[\s\S]*min-width:\s*44px/);
+    expect(coarseBlock).toMatch(/\.summary[^{]*\{[^}]*min-height:\s*44px/);
+    expect(coarseBlock).toMatch(/\.action[^{]*\{[^}]*min-height:\s*44px/);
+    expect(coarseBlock).toMatch(/\.action[^{]*\{[^}]*min-width:\s*44px/);
   });
 });

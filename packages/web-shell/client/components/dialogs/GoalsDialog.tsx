@@ -511,6 +511,7 @@ export function GoalsDialog({
     setEditingGoal(null);
     setFormError(null);
     setShowForm(false);
+    setListFocusRequested(true);
   }, []);
 
   const setSessionBusy = useCallback((sessionId: string, busy: boolean) => {

@@ -5,6 +5,7 @@
  */
 
 import type {
+  GoalLimitKind,
   GoalRecord,
   GoalSnapshotV2,
   GoalStatus,
@@ -63,25 +64,58 @@ export function canResumeGoal(goal: GoalResumeGateRecord): boolean {
 }
 
 /**
- * Mirrors `isGoalBudgetLimitKind` in
- * `packages/core/src/goals/goal-protocol.ts`; keep the two lists in sync.
+ * The budget kinds resume re-arms, derived from the SDK union so a newly added
+ * budget bound fails type-checking here until classified. Evidence kinds are
+ * the only non-budget members of `GoalLimitKind`; core's
+ * `isGoalBudgetLimitKind` is the runtime counterpart.
  */
-const BUDGET_LIMIT_KINDS = [
-  'token_budget',
-  'turn_budget',
-  'time_budget',
-] as const satisfies readonly NonNullable<GoalRecord['limitKind']>[];
-
-/** Whether resuming this Goal re-arms a spent budget authorization. */
-export function needsGoalAuthorization(
-  goal: Pick<GoalRecord, 'status' | 'limitKind'>,
-): boolean {
+type BudgetGoalLimitKind = Exclude<
+  GoalLimitKind,
+  'evidence_catalog' | 'checkpoint_request'
+>;
+const BUDGET_LIMIT_KINDS: Record<BudgetGoalLimitKind, true> = {
+  token_budget: true,
+  turn_budget: true,
+  time_budget: true,
+};
+function isBudgetLimitKind(
+  kind: GoalLimitKind | undefined,
+): kind is BudgetGoalLimitKind {
   return (
-    goal.status === 'usage_limited' &&
-    goal.limitKind !== undefined &&
-    BUDGET_LIMIT_KINDS.includes(
-      goal.limitKind as (typeof BUDGET_LIMIT_KINDS)[number],
-    )
+    kind !== undefined &&
+    Object.prototype.hasOwnProperty.call(BUDGET_LIMIT_KINDS, kind)
+  );
+}
+
+type GoalAuthorizationRecord = Pick<
+  GoalRecord,
+  | 'status'
+  | 'limitKind'
+  | 'tokensUsed'
+  | 'tokenBudget'
+  | 'turnCount'
+  | 'turnBudget'
+  | 'activeTimeMs'
+  | 'activeTimeBudgetMs'
+>;
+
+/**
+ * Whether resuming this stopped Goal re-arms a spent authorization window.
+ * Core's reducer re-arms every spent ceiling on resume, including records that
+ * predate `limitKind` and paused/blocked Goals whose ceiling was already spent;
+ * an unspent paused Goal resumes without a confirmation.
+ */
+export function needsGoalAuthorization(goal: GoalAuthorizationRecord): boolean {
+  if (goal.status === 'active' || goal.status === 'complete') return false;
+  if (goal.status === 'usage_limited' && isBudgetLimitKind(goal.limitKind)) {
+    return true;
+  }
+  return (
+    (goal.tokenBudget !== undefined &&
+      (goal.tokensUsed ?? 0) >= goal.tokenBudget) ||
+    (goal.turnBudget !== undefined && goal.turnCount >= goal.turnBudget) ||
+    (goal.activeTimeBudgetMs !== undefined &&
+      goal.activeTimeMs >= goal.activeTimeBudgetMs)
   );
 }
 

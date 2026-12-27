@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GoalSnapshotV2 } from '@qwen-code/sdk/daemon';
@@ -35,6 +35,39 @@ function FocusFallbackHarness({ snapshot }: { snapshot: GoalSnapshotV2 }) {
   const { requestResume, confirmDialog } = useGoalResumeConfirmation({
     goal: snapshot.goal,
     onResume: vi.fn(),
+    focusFallback: () =>
+      document.querySelector<HTMLElement>(
+        '[data-testid="workflow-focus-fallback"]',
+      ),
+  });
+  return (
+    <div>
+      {snapshot.goal?.status === 'usage_limited' && (
+        <button data-testid="workflow-resume-trigger" onClick={requestResume}>
+          Resume
+        </button>
+      )}
+      <button data-testid="workflow-focus-fallback" type="button">
+        Fallback
+      </button>
+      {confirmDialog}
+    </div>
+  );
+}
+
+function ConfirmedFocusHarness() {
+  const [snapshot, setSnapshot] = useState(limitedSnapshot(2));
+  const { requestResume, confirmDialog } = useGoalResumeConfirmation({
+    goal: snapshot.goal,
+    onResume: () => {
+      const active = limitedSnapshot(3);
+      active.goal = {
+        ...active.goal!,
+        status: 'active',
+        limitKind: undefined,
+      };
+      setSnapshot(active);
+    },
     focusFallback: () =>
       document.querySelector<HTMLElement>(
         '[data-testid="workflow-focus-fallback"]',
@@ -173,6 +206,22 @@ describe('workflow Goal resume confirmation', () => {
       status: 'usage_limited',
       limitKind: 'turn_budget',
     });
+  });
+
+  it('restores fallback focus after confirming a budget renewal', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <ConfirmedFocusHarness />
+        </I18nProvider>,
+      );
+    });
+    click('[data-testid="workflow-resume-trigger"]');
+    click('[data-slot="alert-dialog-action"]');
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-testid="workflow-focus-fallback"]'),
+    );
   });
 
   it('restores fallback focus when an external state change invalidates the confirmation', () => {
