@@ -425,6 +425,33 @@ class ExternalDefinitionApprovalChangeTest {
         return new TransactionTemplate(manager);
     }
 
+    @Test
+    void omittedProfileWithUnavailableFilesSelectsExternalShellOrRefusesWhenShellAlsoUnavailable() {
+        doReturn(false).when(extRegistry).externalFilesAvailable();
+        doReturn(false).when(extRegistry).externalFilesAllowed(any());
+        doReturn(false).when(extRegistry).externalExtensionsAvailable();
+        doReturn(false).when(extRegistry).externalExtensionsAllowed(any());
+        doReturn(true).when(extRegistry).externalShellAvailable();
+        doReturn(true).when(extRegistry).externalShellAllowed(any());
+
+        String sessionId = transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "actor", "null-profile-shell-only", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "default")).sessionId();
+        assertThat(jdbc.queryForObject(
+                "SELECT tool_profile FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, sessionId)).isEqualTo(WorkspaceToolProfiles.EXTERNAL_SHELL);
+
+        doReturn(false).when(extRegistry).externalShellAvailable();
+        doReturn(false).when(extRegistry).externalShellAllowed(any());
+        assertThatThrownBy(() -> transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "actor", "null-profile-neither", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "default")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                });
+    }
+
     private void assertCode(Runnable action, String code) {
         assertThatThrownBy(action::run).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getCode()).isEqualTo(code));

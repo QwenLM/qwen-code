@@ -836,19 +836,22 @@ export function GoalsDialog({
           // not bump the revision, so the version check passes and the edit
           // dead-ends in an error toast. Gate the affordance the way
           // pause/resume are gated.
-          const canEdit = goal.status !== 'complete';
-          const canPause = goal.status === 'active';
+          const readOnly = item.readOnly === true;
+          const canEdit = !readOnly && goal.status !== 'complete';
+          const canPause = !readOnly && goal.status === 'active';
           // Shared with `GoalStatusStrip` so the two gates cannot drift apart.
-          const canResume = canResumeGoal(goal);
+          const canResume = !readOnly && canResumeGoal(goal);
           const renew = needsGoalAuthorization(goal);
           const resumeLabel = t(renew ? 'goals.renew' : 'goal.resume');
-          const hint = renew
-            ? 'goals.confirmRenew'
-            : goal.status === 'blocked'
-              ? 'goals.blockedHint'
-              : goal.status === 'usage_limited'
-                ? 'goals.limitedHint'
-                : null;
+          const hint = readOnly
+            ? null
+            : renew
+              ? 'goals.confirmRenew'
+              : goal.status === 'blocked'
+                ? 'goals.blockedHint'
+                : goal.status === 'usage_limited'
+                  ? 'goals.limitedHint'
+                  : null;
           const tokenLabel = getGoalTokenLabel(goal, t);
           const activeTimeMs = getGoalActiveTimeMs(item.snapshot, now);
           const tone = goalStatusTone(goal.status);
@@ -966,22 +969,24 @@ export function GoalsDialog({
                       {renew && resumeLabel}
                     </button>
                   )}
-                  <GoalCardMenu
-                    goalLabel={item.displayName || item.sessionId}
-                    canEdit={canEdit}
-                    busy={busy}
-                    onEdit={(trigger) => {
-                      editRestoreFocusRef.current = trigger;
-                      openEdit(item);
-                    }}
-                    onClear={(trigger) =>
-                      setConfirm({
-                        item,
-                        action: 'clear',
-                        returnFocus: trigger,
-                      })
-                    }
-                  />
+                  {!readOnly && (
+                    <GoalCardMenu
+                      goalLabel={item.displayName || item.sessionId}
+                      canEdit={canEdit}
+                      busy={busy}
+                      onEdit={(trigger) => {
+                        editRestoreFocusRef.current = trigger;
+                        openEdit(item);
+                      }}
+                      onClear={(trigger) =>
+                        setConfirm({
+                          item,
+                          action: 'clear',
+                          returnFocus: trigger,
+                        })
+                      }
+                    />
+                  )}
                 </div>
               </div>
               <GoalObjective text={goal.objective} />

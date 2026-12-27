@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { GoalSnapshotV2 } from '@qwen-code/sdk/daemon';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -19,6 +20,7 @@ interface MockGoal {
   setAt: number;
   lastReason?: string;
   hasActivePrompt: boolean;
+  readOnly?: boolean;
   snapshot: {
     v: 2;
     activity: 'idle' | 'running' | 'verifying';
@@ -39,7 +41,7 @@ interface MockGoal {
       checkpointStalls?: number;
       lastCheckpointFailure?: string;
       lastReason?: string;
-      limitKind?: 'evidence_catalog' | 'checkpoint_request' | 'turn_budget';
+      limitKind?: NonNullable<GoalSnapshotV2['goal']>['limitKind'];
     };
   };
 }
@@ -2491,5 +2493,48 @@ describe('GoalsDialog multi-workspace', () => {
     await clickMoreAction('Edit goal');
     expect(document.querySelector('textarea')).not.toBeNull();
     expect(document.querySelector('select')).toBeNull();
+  });
+
+  it('hides edit, pause, resume, and clear controls for readOnly persisted goals', async () => {
+    const pausedSnapshot = (goalId: string) => ({
+      v: 2 as const,
+      activity: 'idle' as const,
+      goal: {
+        goalId,
+        revision: 1,
+        objective: 'paused goal',
+        status: 'paused' as const,
+        evidenceCursor: { recordId: null },
+        turnCount: 1,
+        activeTimeMs: 1000,
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    });
+    await mount([
+      baseGoal({
+        sessionId: 's-ro',
+        readOnly: true,
+        snapshot: pausedSnapshot('g-ro'),
+      }),
+      baseGoal({ sessionId: 's-rw', snapshot: pausedSnapshot('g-rw') }),
+    ]);
+
+    expect(
+      document.querySelectorAll('[data-testid="goal-open-session"]'),
+    ).toHaveLength(2);
+    expect(
+      document.querySelectorAll('button[aria-label^="More actions"]'),
+    ).toHaveLength(1);
+    expect(
+      document.querySelectorAll('button[aria-label="Pause goal"]'),
+    ).toHaveLength(0);
+    expect(
+      document.querySelectorAll('button[aria-label="Resume goal"]'),
+    ).toHaveLength(1);
+    await openMore();
+    expect(menuItem('Edit goal')).toBeTruthy();
+    expect(menuItem('Clear goal')).toBeTruthy();
+    await closeMenu();
   });
 });

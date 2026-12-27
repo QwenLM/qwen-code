@@ -134,23 +134,30 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
   }
 
   async function selectLocation(labelFragment: string) {
-    const trigger = document.querySelector<HTMLButtonElement>(
-      '[data-testid="managed-workspace-location-select"]',
+    const remoteRadio = document.querySelector<HTMLButtonElement>(
+      '[data-testid="workspace-target-remote-worker"]',
     );
-    expect(trigger).not.toBeNull();
+    expect(remoteRadio).not.toBeNull();
     await act(async () => {
-      trigger!.click();
-      await flush();
-    });
-    const option = [
-      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
-    ].find((item) => item.textContent?.includes(labelFragment));
-    expect(option).toBeDefined();
-    await act(async () => {
-      option!.click();
+      if (remoteRadio!.getAttribute('aria-checked') !== 'true') {
+        remoteRadio!.click();
+      }
       await flush();
     });
     await act(flush);
+    const option = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="workspace-remote-node-option"]',
+      ),
+    ].find((item) => item.textContent?.includes(labelFragment));
+    expect(option).toBeDefined();
+    if (option && !option.disabled) {
+      await act(async () => {
+        option.click();
+        await flush();
+      });
+      await act(flush);
+    }
   }
 
   async function clickButton(label: string) {
@@ -251,10 +258,16 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     };
     await renderDialog();
     expect(
+      document.querySelector('[data-testid="workspace-execution-target"]'),
+    ).toBeNull();
+    expect(
       document.querySelector(
         '[data-testid="managed-workspace-location-select"]',
       ),
     ).toBeNull();
+    expect(
+      document.querySelector('#managed-new-workspace-name'),
+    ).not.toBeNull();
   });
 
   it('browses a remote Personal Worker root, descends into a child directory, creates and reads back the workspace', async () => {
@@ -574,11 +587,23 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
 
     await renderDialog();
     await selectLocation('mac-office');
-    expect(document.body.textContent).toContain('offline');
+    const offlineOption = document.querySelector<HTMLButtonElement>(
+      '[data-testid="workspace-remote-node-option"][data-node-state="OFFLINE"]',
+    );
+    expect(offlineOption).not.toBeNull();
+    expect(offlineOption?.disabled).toBe(true);
+    expect(
+      document.querySelector(
+        '[data-testid="workspace-remote-no-online-nodes"]',
+      ),
+    ).not.toBeNull();
     const submit = [...document.querySelectorAll('button')].find(
       (item) => item.textContent?.trim() === 'Create workspace',
     );
     expect(submit?.disabled).toBe(true);
+    expect(
+      provider.workspaceBinding!.personalWorker!.createWorkspace,
+    ).not.toHaveBeenCalled();
   });
 
   it('keeps the probe banner visible when probing normalizes a non-canonical path', async () => {
@@ -1042,11 +1067,16 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
 
     expect(hostCreate).toHaveBeenCalledTimes(1);
     const hostKey = hostCreate.mock.calls[0]![1].idempotencyKey;
+    const localTarget = document.querySelector<HTMLButtonElement>(
+      '[data-testid="workspace-target-local"]',
+    );
+    expect(localTarget?.getAttribute('aria-checked')).toBe('true');
+    expect(localTarget?.textContent).toContain('Local');
     expect(
       document.querySelector(
         '[data-testid="managed-workspace-location-select"]',
-      )?.textContent,
-    ).toContain('Managed host');
+      ),
+    ).toBeNull();
 
     await clickButton('Retry the same request');
     expect(hostCreate).toHaveBeenCalledTimes(2);
@@ -1114,20 +1144,33 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     };
 
     await renderDialog();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
-      'Gateway unavailable',
-    );
-    const retryButton = [...document.querySelectorAll('button')].find(
-      (item) => item.textContent?.trim() === 'Retry' && !item.disabled,
-    );
-    expect(retryButton).toBeDefined();
-    await clickButton('Retry');
+    expect(
+      document.querySelector('[data-testid="workspace-execution-target"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="workspace-remote-error-refresh"]'),
+    ).not.toBeNull();
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-remote-error-refresh"]',
+        )!
+        .click();
+      await flush();
+    });
+    await act(flush);
     expect(listNodes).toHaveBeenCalledTimes(3);
+    expect(
+      document.querySelector('[data-testid="workspace-execution-target"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="workspace-remote-error-refresh"]'),
+    ).toBeNull();
     expect(
       document.querySelector(
         '[data-testid="managed-workspace-location-select"]',
       ),
-    ).not.toBeNull();
+    ).toBeNull();
   });
 
   it('probes an unprobed alias path before creating and submits the canonical remote path without freezing on denial', async () => {
@@ -1186,5 +1229,253 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
       expect.any(Object),
     );
     expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_remote_1');
+  });
+
+  function mockInlineProvider(
+    createPersonalWorkspace = vi.fn().mockResolvedValue({
+      workspaceId: 'pw_remote_1',
+      nodeId: 'pwn_mac_1',
+      canonicalRoot: '/Users/alice/Work',
+      virtualMountRoot: '/personal/pw_remote_1',
+      aliasPath: '/personal/pw_remote_1',
+      displayName: 'Work',
+      isolationClass: 'workspace',
+    }),
+  ) {
+    const createLocalWorkspace = vi.fn().mockResolvedValue({
+      workspaceId: 'ws_local_new',
+      displayName: 'local-repo',
+      state: 'active',
+      canCreateSession: true,
+    });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      createWorkspace: createLocalWorkspace,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
+        listDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+          directories: [],
+          truncated: false,
+        })),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
+        createWorkspace: createPersonalWorkspace,
+      },
+    };
+    return { createLocalWorkspace, createPersonalWorkspace };
+  }
+
+  it('mounts browser and isolation inside the single target section and submits workspace isolation remotely', async () => {
+    const { createLocalWorkspace, createPersonalWorkspace } =
+      mockInlineProvider();
+
+    await renderDialog();
+    await selectLocation('mac-office');
+
+    const sections = document.querySelectorAll(
+      '[data-testid="workspace-execution-target"]',
+    );
+    expect(sections.length).toBe(1);
+    expect(
+      document.querySelector(
+        '[data-testid="managed-workspace-location-select"]',
+      ),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-testid="workspace-remote-continue-bind"]'),
+    ).toBeNull();
+
+    const browser = document.querySelector(
+      '[data-testid="personal-worker-directory-browser"]',
+    );
+    expect(browser).not.toBeNull();
+    expect(sections[0]!.contains(browser!)).toBe(true);
+    expect(
+      document.querySelector('#managed-personal-worker-path'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('#managed-new-workspace-name'),
+    ).not.toBeNull();
+
+    const isolationGroup = document.querySelector(
+      '[role="group"][aria-label="Isolation class"]',
+    );
+    expect(isolationGroup).not.toBeNull();
+    const workspaceOption = [
+      ...isolationGroup!.querySelectorAll('button'),
+    ].find((button) => button.textContent?.trim() === 'workspace');
+    expect(workspaceOption).toBeDefined();
+    await act(async () => {
+      workspaceOption!.click();
+      await flush();
+    });
+    expect(workspaceOption!.getAttribute('aria-pressed')).toBe('true');
+
+    await clickButton('Create workspace');
+    expect(createPersonalWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nodeId: 'pwn_mac_1',
+        path: '/Users/alice/Work',
+        isolationClass: 'workspace',
+      }),
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
+    );
+    expect(createLocalWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('switches from remote browser back to unchanged local creation on the shared form', async () => {
+    const { createLocalWorkspace, createPersonalWorkspace } =
+      mockInlineProvider();
+
+    await renderDialog();
+    await selectLocation('mac-office');
+    expect(
+      document.querySelector(
+        '[data-testid="personal-worker-directory-browser"]',
+      ),
+    ).not.toBeNull();
+
+    const localRadio = document.querySelector<HTMLButtonElement>(
+      '[data-testid="workspace-target-local"]',
+    );
+    expect(localRadio).not.toBeNull();
+    await act(async () => {
+      localRadio!.click();
+      await flush();
+    });
+    await act(flush);
+    expect(localRadio!.getAttribute('aria-checked')).toBe('true');
+    expect(
+      document.querySelector(
+        '[data-testid="personal-worker-directory-browser"]',
+      ),
+    ).toBeNull();
+    expect(
+      document.querySelector(
+        '[data-testid="managed-workspace-location-select"]',
+      ),
+    ).toBeNull();
+
+    await setInputValue('managed-new-workspace-name', 'local-repo');
+    await clickButton('Create workspace');
+    expect(createLocalWorkspace).toHaveBeenCalledWith(
+      { displayName: 'local-repo' },
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
+    );
+    expect(createPersonalWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('enforces remote submit guards for empty/overlong paths, active browsing, and non-ACTIVE status', async () => {
+    const slowList = deferred<DirectoryListResult>();
+    const listDirectory = vi.fn(async (_nodeId: string, path: string) => {
+      if (path === '/Users/alice/git') return slowList.promise;
+      return {
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: path,
+        directories: [],
+        truncated: false,
+      };
+    });
+    const probeDirectory = vi.fn(async (_nodeId: string, path: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: path,
+    }));
+    const createPersonalWorkspace = vi.fn();
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi.fn().mockResolvedValue({
+          supported: true,
+          nodes: [
+            makeNode(),
+            makeNode({
+              nodeId: 'pwn_susp',
+              displayName: 'suspended-node',
+              status: 'SUSPENDED',
+            }),
+          ],
+        }),
+        listDirectory,
+        probeDirectory,
+        createWorkspace: createPersonalWorkspace,
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('mac-office');
+
+    const submitButton = () =>
+      [...document.querySelectorAll('button')].find(
+        (item) => item.textContent?.trim() === 'Create workspace',
+      )!;
+    const submitForm = async () => {
+      const form = submitButton().closest('form')!;
+      await act(async () => {
+        form.requestSubmit();
+        await flush();
+      });
+    };
+
+    expect(submitButton().disabled).toBe(false);
+
+    await setInputValue('managed-personal-worker-path', '');
+    expect(submitButton().disabled).toBe(true);
+    await submitForm();
+    expect(probeDirectory).not.toHaveBeenCalled();
+
+    await setInputValue('managed-personal-worker-path', 'a'.repeat(1025));
+    await selectLocation('mac-office');
+    expect(
+      document.querySelector<HTMLInputElement>('#managed-personal-worker-path')
+        ?.value,
+    ).toBe('a'.repeat(1025));
+    expect(submitButton().disabled).toBe(true);
+    await submitForm();
+    expect(probeDirectory).not.toHaveBeenCalled();
+
+    await clickButton('/Users/alice/git');
+    expect(listDirectory).toHaveBeenCalledWith(
+      'pwn_mac_1',
+      '/Users/alice/git',
+      expect.any(Object),
+    );
+    expect(submitButton().disabled).toBe(true);
+    await submitForm();
+    expect(probeDirectory).not.toHaveBeenCalled();
+
+    await act(async () => {
+      slowList.resolve({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: '/Users/alice/git',
+        directories: [],
+        truncated: false,
+      });
+      await slowList.promise;
+      await flush();
+    });
+    await act(flush);
+    expect(submitButton().disabled).toBe(false);
+
+    await selectLocation('suspended-node');
+    expect(submitButton().disabled).toBe(true);
+    await submitForm();
+    expect(probeDirectory).not.toHaveBeenCalled();
+    expect(createPersonalWorkspace).not.toHaveBeenCalled();
   });
 });

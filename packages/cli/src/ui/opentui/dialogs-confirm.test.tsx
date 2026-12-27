@@ -107,13 +107,14 @@ import type {
   ToolExecuteConfirmationDetails,
   ToolPlanConfirmationDetails,
 } from '@qwen-code/qwen-code-core';
+import { formatAutoModeMessage } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   buildConfirmationPrompt,
   OpenTuiProjectHooksApprovalDialog,
   OpenTuiToolConfirmation,
 } from './dialogs-confirm.js';
-import { setLanguageAsync } from '../../i18n/index.js';
+import { getCurrentLanguage, setLanguageAsync } from '../../i18n/index.js';
 import {
   layoutProjectHooksLines,
   PROJECT_HOOKS_DIALOG_DESCRIPTION,
@@ -319,6 +320,36 @@ describe('OpenTuiToolConfirmation', () => {
     mocks.state.keyboardHandlers.length = 0;
     mocks.state.pasteHandlers = [];
     mocks.state.dimensions = { width: 110, height: 40 };
+  });
+
+  it('localizes the AUTO warning and keeps the diagnostic', async ({
+    onTestFinished,
+  }) => {
+    const previous = getCurrentLanguage();
+    onTestFinished(() => setLanguageAsync(previous));
+    await setLanguageAsync('zh');
+    const reason = 'classifier_unavailable';
+    const { container } = render(
+      <OpenTuiToolConfirmation
+        call={{
+          callId: 'call-1',
+          name: 'run_shell_command',
+          confirmationDetails: {
+            ...execDetails(),
+            autoModeFallback: {
+              reason,
+              detail: 'timeout',
+              message: formatAutoModeMessage(reason, 'timeout'),
+            },
+          },
+        }}
+        config={trustedConfig}
+        onSettled={vi.fn()}
+      />,
+    );
+    expect(container.textContent).toContain(
+      '⚠ 自动模式无法判断此操作是否安全 (timeout)',
+    );
   });
 
   it('settles Cancel on Esc exactly once, whatever arrives afterwards', () => {
