@@ -535,6 +535,59 @@ describe('WorkspaceGitState', () => {
     state.dispose();
   });
 
+  it.each([
+    { head: 'main', branch: 'main', detached: false },
+    { head: 'a1b2c3d', branch: null, detached: true },
+  ])(
+    'never relabels cached counts from $head after checkout',
+    async ({ head, branch, detached }) => {
+      resolveBranchNameMock
+        .mockResolvedValueOnce(head)
+        .mockResolvedValue('feature');
+      watchRepoBranchMock.mockResolvedValue(() => {});
+      getGitWorkingTreeStatusMock.mockResolvedValueOnce(
+        summary({ branch, detached, staged: 3 }),
+      );
+      const state = new WorkspaceGitState();
+      const { bridge, publishWorkspaceEvent } = bridgeWith();
+      const fast = () => state.getStatus('/workspace', bridge);
+      const refresh = () =>
+        state.getStatus('/workspace', bridge, { wait: true });
+      const original = await refresh();
+      expect(original).toMatchObject({ branch: head, staged: 3 });
+      await expect(fast()).resolves.toEqual(original);
+
+      const [, onChange] = watchRepoBranchMock.mock.calls[0];
+      onChange();
+      await vi.waitFor(() =>
+        expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+          type: 'git_branch_changed',
+          data: { workspaceCwd: '/workspace', branch: 'feature' },
+        }),
+      );
+
+      const branchOnly = {
+        v: 2,
+        workspaceCwd: '/workspace',
+        branch: 'feature',
+      };
+      await expect(fast()).resolves.toEqual(branchOnly);
+      getGitWorkingTreeStatusMock.mockResolvedValueOnce(null);
+      await expect(refresh()).resolves.toEqual(branchOnly);
+      await expect(fast()).resolves.toEqual(branchOnly);
+
+      getGitWorkingTreeStatusMock.mockResolvedValueOnce(
+        summary({ branch: 'feature', staged: 3 }),
+      );
+      await refresh();
+      expect(publishWorkspaceEvent).toHaveBeenLastCalledWith({
+        type: 'git_status_changed',
+        data: expect.objectContaining({ branch: 'feature', staged: 3 }),
+      });
+      state.dispose();
+    },
+  );
+
   it('omits stale counts for failed waiters but keeps the fast-path cache', async () => {
     resolveBranchNameMock.mockResolvedValue('main');
     watchRepoBranchMock.mockResolvedValue(() => {});

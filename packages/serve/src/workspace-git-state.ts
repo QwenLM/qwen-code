@@ -43,6 +43,8 @@ interface WorkspaceGitEntry {
   dispose: () => void;
   /** Last computed working-tree summary; served as last-known on fast paths. */
   status?: GitWorkingTreeStatus;
+  /** Cache identity includes the watcher's short SHA for a detached HEAD. */
+  statusBranch?: string | null;
   statusComputedAt?: number;
   /** In-flight working-tree computation, shared by all callers. */
   statusPromise?: Promise<GitWorkingTreeStatus | undefined>;
@@ -122,9 +124,12 @@ export class WorkspaceGitState {
     const entry = await this.getOrCreateEntry(workspaceCwd, bridge);
     const wait = opts?.wait === true;
     const refresh = this.startRefresh(workspaceCwd, entry, bridge, wait);
-    // A failed refresh leaves the last-known summary for fast reads only.
-    const status = wait ? await refresh : entry.status;
-    return this.materialize(workspaceCwd, entry, status);
+    // Never label cached counts with a different checkout's branch.
+    const cached =
+      entry.branch === undefined || entry.branch === entry.statusBranch
+        ? entry.status
+        : undefined;
+    return this.materialize(workspaceCwd, entry, wait ? await refresh : cached);
   }
 
   dispose(): void {
@@ -219,6 +224,7 @@ export class WorkspaceGitState {
       return undefined;
     }
     entry.refreshStartedAt = Date.now();
+    const branchAtStart = entry.branch;
     const run = (async () => {
       const status = await getGitWorkingTreeStatus(workspaceCwd).catch(
         (err) => {
@@ -232,6 +238,7 @@ export class WorkspaceGitState {
       const changed =
         !entry.status || !sameWorkingTreeStatus(entry.status, status);
       entry.status = status;
+      entry.statusBranch = status.detached ? branchAtStart : status.branch;
       entry.statusComputedAt = Date.now();
       if (changed && !entry.disposed) {
         try {
