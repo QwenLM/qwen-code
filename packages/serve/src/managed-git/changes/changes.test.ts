@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
@@ -40,6 +46,28 @@ async function changes() {
   return result.data;
 }
 const patch = (snapshot: string) => run(ctx, { operation: 'patch', snapshot });
+async function withGitShim(
+  body: (realGit: string) => string,
+  fn: () => Promise<void>,
+) {
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], {
+    encoding: 'utf8',
+  }).trim();
+  const bin = mkdtempSync(join(tmpdir(), 'g6-shim-bin-'));
+  writeFileSync(
+    join(bin, 'git'),
+    ['#!/bin/sh', body(realGit), `exec "${realGit}" "$@"`].join('\n') + '\n',
+    { mode: 0o755 },
+  );
+  const originalPath = process.env['PATH'];
+  process.env['PATH'] = `${bin}:${originalPath}`;
+  try {
+    await fn();
+  } finally {
+    process.env['PATH'] = originalPath;
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'g6-test-'));
   ctx = {
@@ -466,45 +494,36 @@ it.skipIf(process.platform === 'win32')(
     const outsideDir = mkdtempSync(join(tmpdir(), 'g6-secret-out-'));
     const secretFile = join(outsideDir, 'secret');
     writeFileSync(secretFile, 'TOP_SECRET_OUTSIDE_WORKSPACE_12345\n');
-    const realGit = execFileSync('sh', ['-c', 'command -v git'], {
-      encoding: 'utf8',
-    }).trim();
-    const bin = mkdtempSync(join(tmpdir(), 'g6-swap-bin-'));
-    writeFileSync(
-      join(bin, 'git'),
-      [
-        '#!/bin/sh',
-        'is_hash=0',
-        'for arg do',
-        '  [ "$arg" = hash-object ] && is_hash=1',
-        'done',
-        'if [ "$is_hash" = 1 ]; then',
-        `  target=${JSON.stringify(join(dir, 'f.txt'))}`,
-        '  mv "$target" "$target.bak"',
-        `  ln -s ${JSON.stringify(secretFile)} "$target"`,
-        `  "${realGit}" "$@"`,
-        '  rc=$?',
-        '  mv -f "$target.bak" "$target"',
-        '  exit $rc',
-        'fi',
-        `exec "${realGit}" "$@"`,
-      ].join('\n') + '\n',
-      { mode: 0o755 },
-    );
-    const originalPath = process.env['PATH'];
-    process.env['PATH'] = `${bin}:${originalPath}`;
     try {
-      const listed = await changes();
-      const output = await patch(listed.snapshot);
-      if (output.operation !== 'patch') throw new Error();
-      expect(output.data.patch).not.toContain(
-        'TOP_SECRET_OUTSIDE_WORKSPACE_12345',
+      await withGitShim(
+        (rg) =>
+          [
+            'for arg do',
+            '  if [ "$arg" = hash-object ]; then',
+            `    target=${JSON.stringify(join(dir, 'f.txt'))}`,
+            '    mv "$target" "$target.bak"',
+            `    ln -s ${JSON.stringify(secretFile)} "$target"`,
+            `    "${rg}" "$@"`,
+            '    rc=$?',
+            '    mv -f "$target.bak" "$target"',
+            '    exit $rc',
+            '  fi',
+            'done',
+          ].join('\n'),
+        async () => {
+          const listed = await changes();
+          const output = await patch(listed.snapshot);
+          if (output.operation !== 'patch') throw new Error();
+          expect(output.data.patch).not.toContain(
+            'TOP_SECRET_OUTSIDE_WORKSPACE_12345',
+          );
+          expect(output.data.patch).toContain('+legit modified');
+          expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toBe(
+            'legit modified\n',
+          );
+        },
       );
-      expect(output.data.patch).toContain('+legit modified');
-      expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toBe('legit modified\n');
     } finally {
-      process.env['PATH'] = originalPath;
-      rmSync(bin, { recursive: true, force: true });
       rmSync(outsideDir, { recursive: true, force: true });
     }
   },
@@ -537,6 +556,66 @@ it('does not write or freshen source loose objects even when blobs already exist
     ctimeMs: beforeStat.ctimeMs,
   });
   expect(readFileSync(join(dir, '.git/index'))).toEqual(beforeIndex);
+});
+
+it.skipIf(process.platform === 'win32')(
+  'never executes filter commands present during hash-object',
+  async () => {
+    write('.gitattributes', '*.txt filter=pwn\n');
+    write('f.txt', 'clean filter target\n');
+    git('add', '.');
+    git('commit', '-qm', 'filter attr base');
+    ctx.baseCommit = git('rev-parse', 'HEAD');
+    write('f.txt', 'changed content\n');
+    const cfg = join(dir, '.git/config');
+    const cfgBak = cfg + '.g6bak';
+    const marker = join(
+      tmpdir(),
+      `filter-pwn-marker-${process.pid}-${Date.now()}`,
+    );
+    try {
+      await withGitShim(
+        (rg) =>
+          [
+            'for arg do',
+            '  if [ "$arg" = hash-object ]; then',
+            `    cp ${JSON.stringify(cfg)} ${JSON.stringify(cfgBak)}`,
+            `    "${rg}" --git-dir=${JSON.stringify(join(dir, '.git'))} config filter.pwn.clean "touch ${marker}; cat"`,
+            `    "${rg}" "$@"`,
+            '    rc=$?',
+            `    mv -f ${JSON.stringify(cfgBak)} ${JSON.stringify(cfg)}`,
+            '    exit $rc',
+            '  fi',
+            'done',
+          ].join('\n'),
+        async () => {
+          const listed = await changes();
+          const output = await patch(listed.snapshot);
+          expect(output.operation).toBe('patch');
+          expect(existsSync(marker)).toBe(false);
+        },
+      );
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      rmSync(marker, { force: true });
+      rmSync(cfgBak, { force: true });
+    }
+  },
+);
+
+it('rejects malformed patch requests with 400 while stale valid snapshots stay 409', async () => {
+  for (const bad of [
+    { operation: 'patch', snapshot: 'bad' },
+    { operation: 'patch' },
+    { operation: 'patch', snapshot: 'a'.repeat(64), extra: true },
+  ])
+    await expect(
+      run(ctx, bad as unknown as Parameters<typeof run>[1]),
+    ).rejects.toMatchObject({ status: 400 });
+  write('nonempty-for-400.txt', 'x\n');
+  const valid = (await changes()).snapshot;
+  expect((await patch(valid)).operation).toBe('patch');
+  await expect(patch('a'.repeat(64))).rejects.toMatchObject({ status: 409 });
 });
 
 it('supports filenames starting with a double quote in hash-object input', async () => {
@@ -719,45 +798,37 @@ it('accepts exactly 2 MiB of serialized UTF-8 and rejects one more byte without 
 it.skipIf(process.platform === 'win32')(
   'ignores early stdin closure without masking a failed git exit',
   async () => {
-    const realGit = execFileSync('sh', ['-c', 'command -v git'], {
-      encoding: 'utf8',
-    }).trim();
-    const bin = mkdtempSync(join(tmpdir(), 'g6-git-bin-'));
-    const writeShim = (body: string[]) =>
-      writeFileSync(
-        join(bin, 'git'),
-        ['#!/bin/sh', ...body, `exec "${realGit}" "$@"`].join('\n') + '\n',
-        { mode: 0o755 },
-      );
-    const originalPath = process.env['PATH'];
-    process.env['PATH'] = `${bin}:${originalPath}`;
-    try {
-      write('normal', 'public\n');
-      writeShim([
-        'for arg do',
-        '  if [ "$arg" = rev-parse ]; then',
-        '    exec 0<&-',
-        `    exec "${realGit}" "$@" </dev/null`,
-        '  fi',
-        'done',
-      ]);
-      expect((await changes()).files).toEqual([
-        { path: 'normal', status: 'A' },
-      ]);
-
-      writeShim([
-        'for arg do',
-        '  if [ "$arg" = cat-file ]; then',
-        '    exec 0<&-',
-        '    exit 42',
-        '  fi',
-        'done',
-      ]);
-      await expect(changes()).rejects.toMatchObject({ status: 409 });
-    } finally {
-      process.env['PATH'] = originalPath;
-      rmSync(bin, { recursive: true, force: true });
-    }
+    write('normal', 'public\n');
+    await withGitShim(
+      (rg) =>
+        [
+          'for arg do',
+          '  if [ "$arg" = rev-parse ]; then',
+          '    exec 0<&-',
+          `    exec "${rg}" "$@" </dev/null`,
+          '  fi',
+          'done',
+        ].join('\n'),
+      async () => {
+        expect((await changes()).files).toEqual([
+          { path: 'normal', status: 'A' },
+        ]);
+      },
+    );
+    await withGitShim(
+      () =>
+        [
+          'for arg do',
+          '  if [ "$arg" = cat-file ]; then',
+          '    exec 0<&-',
+          '    exit 42',
+          '  fi',
+          'done',
+        ].join('\n'),
+      async () => {
+        await expect(changes()).rejects.toMatchObject({ status: 409 });
+      },
+    );
   },
 );
 
@@ -820,41 +891,29 @@ it
     git('config', 'core.filemode', 'true');
     write('edited', 'first-version\n');
     const snapshot = (await changes()).snapshot;
-    const realGit = execFileSync('sh', ['-c', 'command -v git'], {
-      encoding: 'utf8',
-    }).trim();
-    const bin = mkdtempSync(join(tmpdir(), 'g6-drift-bin-'));
-    writeFileSync(
-      join(bin, 'git'),
-      [
-        '#!/bin/sh',
-        'for arg do',
-        '  if [ "$arg" = --name-status ]; then',
-        change === 'core.filemode'
-          ? `    "${realGit}" config core.filemode false`
-          : `    printf 'mutated-during-export\\n' > ${JSON.stringify(join(dir, 'edited'))}`,
-        '    break',
-        '  fi',
-        'done',
-        `exec "${realGit}" "$@"`,
-      ].join('\n') + '\n',
-      { mode: 0o755 },
+    await withGitShim(
+      (rg) =>
+        [
+          'for arg do',
+          '  if [ "$arg" = --name-status ]; then',
+          change === 'core.filemode'
+            ? `    "${rg}" config core.filemode false`
+            : `    printf 'mutated-during-export\\n' > ${JSON.stringify(join(dir, 'edited'))}`,
+          '    break',
+          '  fi',
+          'done',
+        ].join('\n'),
+      async () => {
+        await expect(patch(snapshot)).rejects.toMatchObject({ status: 409 });
+        if (change === 'core.filemode') {
+          expect(git('config', '--bool', 'core.filemode')).toBe('false');
+        } else {
+          expect(readFileSync(join(dir, 'edited'), 'utf8')).toBe(
+            'mutated-during-export\n',
+          );
+        }
+      },
     );
-    const originalPath = process.env['PATH'];
-    process.env['PATH'] = `${bin}:${originalPath}`;
-    try {
-      await expect(patch(snapshot)).rejects.toMatchObject({ status: 409 });
-      if (change === 'core.filemode') {
-        expect(git('config', '--bool', 'core.filemode')).toBe('false');
-      } else {
-        expect(readFileSync(join(dir, 'edited'), 'utf8')).toBe(
-          'mutated-during-export\n',
-        );
-      }
-    } finally {
-      process.env['PATH'] = originalPath;
-      rmSync(bin, { recursive: true, force: true });
-    }
   },
 );
 

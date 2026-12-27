@@ -244,6 +244,33 @@ it('refuses a patch reply with an unexpected protocol version', async () => {
   );
 });
 
+it('re-enables download after Refresh replaces an export error with a text list', async () => {
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => {});
+  vi.stubGlobal('URL', {
+    createObjectURL: vi.fn(() => 'blob:patch'),
+    revokeObjectURL: vi.fn(),
+  });
+  call
+    .mockResolvedValueOnce(result)
+    .mockRejectedValueOnce(new Error('transient patch failure'))
+    .mockResolvedValueOnce(result)
+    .mockResolvedValueOnce({
+      operation: 'patch',
+      data: { v: 1, patch: 'patch text' },
+    });
+  await render();
+  await act(async () => button(1).click());
+  expect(button(1).getAttribute('aria-disabled')).toBe('true');
+  expect(host.querySelector('[role=alert]')).not.toBeNull();
+  await act(async () => button(0).click());
+  expect(host.querySelector('[role=alert]')).toBeNull();
+  expect(button(1).getAttribute('aria-disabled')).toBe('false');
+  await act(async () => button(1).click());
+  expect(click).toHaveBeenCalledOnce();
+});
+
 it('deduplicates downloads triggered within the same tick', async () => {
   call
     .mockResolvedValueOnce(result)

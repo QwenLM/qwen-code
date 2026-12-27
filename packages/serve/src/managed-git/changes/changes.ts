@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -14,6 +20,7 @@ import { devNull, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isUtf8 } from 'node:buffer';
 import { constants, type Stats } from 'node:fs';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { workspaceFilePath } from '../../managed-workspace-files.js';
 import { checkedGitDirectory, copyIndex } from '../../workspace-git-read.js';
 
@@ -42,6 +49,7 @@ export type Output =
 
 const limit = 16 * 1024 * 1024;
 const replyLimit = 2 * 1024 * 1024;
+const log = createDebugLogger('MANAGED_GIT_SESSION_CHANGES');
 
 export function withinPathLimit(treePaths: number, currentPaths: number) {
   return treePaths <= 10000 && currentPaths <= 10000;
@@ -94,13 +102,15 @@ function safe(path: string) {
   return workspaceFilePath(path);
 }
 
-function debugFlags(raw: Buffer) {
+function parseIndexDebug(raw: Buffer) {
   if (!isUtf8(raw)) unavailable();
+  const entries: string[] = [];
   const flags: string[] = [];
   let pos = 0;
   while (pos < raw.length) {
     const nul = raw.indexOf(0, pos);
-    if (nul < 0) unavailable();
+    if (nul < 0 || nul === pos) unavailable();
+    const entry = raw.toString('utf8', pos, nul);
     pos = nul + 1;
     for (const pattern of [
       /^ {2}ctime: /,
@@ -119,10 +129,11 @@ function debugFlags(raw: Buffer) {
       raw.toString('utf8', pos, end),
     );
     if (!match) unavailable();
+    entries.push(entry);
     flags.push(match[1]);
     pos = end + 1;
   }
-  return flags;
+  return { entries, flags };
 }
 
 function envQuote(path: string) {
@@ -221,7 +232,9 @@ async function inspect(
           )
             reject(new PatchTooLarge());
           else if (error && !(allowOne && error.code === 1))
-            reject(new Error());
+            reject(
+              new Error(`git ${args[0]} failed (code ${String(error?.code)})`),
+            );
           else resolve(stdout);
         },
       );
@@ -230,9 +243,6 @@ async function inspect(
     });
   }
 
-  const repoGitDir = (await git(['rev-parse', '--absolute-git-dir']))
-    .toString()
-    .trimEnd();
   const commonRaw = (await git(['rev-parse', '--git-common-dir']))
     .toString()
     .trimEnd();
@@ -322,15 +332,11 @@ async function inspect(
     await git(['merge-base', '--is-ancestor', baseCommit, head], {
       index: sourceIndex,
     });
-    const index = names(
-      await git(['ls-files', '-v', '--stage', '-z'], { index: sourceIndex }),
-    );
-    const flags = debugFlags(
+    const { entries: index, flags } = parseIndexDebug(
       await git(['ls-files', '-v', '--stage', '--debug', '-z'], {
         index: sourceIndex,
       }),
     );
-    if (flags.length !== index.length) unavailable();
     const others = names(
       await git(['ls-files', '--others', '--exclude-standard', '-z'], {
         index: sourceIndex,
@@ -503,6 +509,10 @@ async function inspect(
     const netIndex = join(temp, `net-index-${captureSeq}`);
     await git(['read-tree', '--empty'], { index: netIndex });
     if (regular.length) {
+      const miniGitDir = join(temp, `hash-gitdir-${captureSeq}`);
+      await mkdir(join(miniGitDir, 'objects'), { recursive: true });
+      await mkdir(join(miniGitDir, 'refs'), { recursive: true });
+      await writeFile(join(miniGitDir, 'HEAD'), 'ref: refs/heads/main\n');
       const stdinPaths =
         regular
           .map((entry) =>
@@ -514,7 +524,7 @@ async function inspect(
       const blobIds = (
         await git(['hash-object', '-w', '--stdin-paths'], {
           cwd: workDir,
-          gitDir: repoGitDir,
+          gitDir: miniGitDir,
           alt: false,
           stdin: stdinPaths,
         })
@@ -782,6 +792,10 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
     }
   } catch (error) {
     if (error instanceof PatchTooLarge) throw error;
+    log.warn(
+      'Session changes unavailable: %s',
+      error instanceof Error ? error.message : String(error),
+    );
     return unavailable();
   }
   if (Buffer.byteLength(JSON.stringify(output)) > replyLimit)
