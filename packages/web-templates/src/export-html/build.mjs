@@ -985,9 +985,9 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and macOS (Node 24.12.0), with component CSS unchanged at 2,062,472,
 // third-party inputs unchanged, and the forbidden-input guard passing.
 // Re-track with the same 713 / 1,713 margins.
-// Merging main 962e541ba9d05 (including the PR watches refresh work) with
+// Merging main ca5ac5f3b6624 (including the PR watches refresh work) with
 // the branch CI guard strings measures 2,163,252 injected JS bytes on
-// Node 26.12.1 (component CSS 2,064,953). Re-track with the same 713 / 1,713
+// Node 26.12.1 (component CSS 2,067,116). Re-track with the same 713 / 1,713
 // margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_163_252;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
