@@ -92,7 +92,7 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
         return github(node, entry, request, null);
     }
 
-    private static Map<String, Object> github(String node, String entry, Map<String, Object> request, Long deadlineNanos) {
+    private static Map<String, Object> github(String node, String entry, Map<String, Object> request, Duration timeout) {
         if (node == null || node.isBlank() || entry == null || entry.isBlank()) {
             throw unsupported();
         }
@@ -120,7 +120,7 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             requireLocalGitHubCapability(node, entry);
         }
         var command = List.of(node, entry, "managed-runtime-bootstrap");
-        var exchange = verified ? HostCommandRunner.runGitHubList(command, input, deadlineNanos)
+        var exchange = verified ? HostCommandRunner.runGitHubList(command, input, timeout)
                 : preview ? HostCommandRunner.runGitHubPreview(command, input)
                 : HostCommandRunner.run(command, input, Duration.ofSeconds(30), MAX_GITHUB_RESPONSE_BYTES);
         if (exchange.exitCode() != 0 || exchange.stdout().length > MAX_GITHUB_RESPONSE_BYTES) {
@@ -365,5 +365,5 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
     }
     public Map<String, Object> readFiles(String node, String entry, Map<String, Object> request) { return read(node, entry, request); }
     public Map<String, Object> uploadFiles(String node, String entry, Map<String, Object> request) { return upload(node, entry, request); }
-    public Map<String, Object> readGitHub(String node, String entry, Map<String, Object> request, Long deadlineNanos) { return deadlineNanos == null ? github(node, entry, request) : github(node, entry, request, deadlineNanos); }
+    public Map<String, Object> readGitHub(String node, String entry, Map<String, Object> request, Duration timeout) { return timeout == null ? github(node, entry, request) : github(node, entry, request, timeout); }
 }

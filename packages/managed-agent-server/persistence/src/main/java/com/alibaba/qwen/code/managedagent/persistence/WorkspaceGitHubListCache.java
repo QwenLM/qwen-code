@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -28,6 +29,13 @@ import static com.alibaba.qwen.code.managedagent.persistence.GitHubListResult.un
 
 final class WorkspaceGitHubListCache implements AutoCloseable {
     static final long REQUEST_BUDGET_MS = 29_750;
+    // Worker listTimeout envelope is before(<=5s) + GraphQL(10s) + after(<=5s) + startup (~21s); 26s child cap leaves reserve below.
+    private static final long MAX_CHILD_BUDGET_MS = 26_000;
+    // Below a ~21s child budget, spawning the worker risks a Java timeout kill that evicts warm entries.
+    private static final long MIN_CHILD_BUDGET_MS = 21_000;
+    // Reserve after child return: 5.25s post-fetch probe cap + verify/publish slack; must exceed IDENTITY_RESERVE_MS.
+    private static final long CHILD_RESERVE_MS = 7_500;
+    // Reserve from deadline for a bounded probe wait: 5.25s probe run cap + 1.25s verify/publish margin.
     private static final long IDENTITY_RESERVE_MS = 6_500;
     record Owner(String tenant, String actor, WorkspaceSelection workspace) { }
     private record Key(Owner owner, PreviewScope scope) { }
@@ -61,10 +69,19 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
         this.clock = clock;
     }
 
-    Map<String, Object> request(Supplier<Map<String, Object>> read) {
+    static Duration listChildTimeout(long deadline) {
+        long budgetMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()) - CHILD_RESERVE_MS;
+        if (budgetMs < MIN_CHILD_BUDGET_MS) {
+            throw busy();
+        }
+        return Duration.ofMillis(Math.min(MAX_CHILD_BUDGET_MS, budgetMs));
+    }
+
+    Map<String, Object> request(long deadline, Supplier<Map<String, Object>> read) {
         Future<Map<String, Object>> task = tasks.submit(read::get);
         try {
-            return task.get(REQUEST_BUDGET_MS, TimeUnit.MILLISECONDS);
+            return task.get(Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())),
+                    TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw busy();
@@ -109,8 +126,7 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
 
     Map<String, Object> read(Owner owner, ListOptions options, String revision, String generation,
             Supplier<String> local, Runnable verify, Supplier<Map<String, Object>> fetch,
-            Supplier<Map<String, Object>> live) {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REQUEST_BUDGET_MS);
+            Supplier<Map<String, Object>> live, long deadline) {
         String git = null;
         try {
             git = identity(local, deadline);

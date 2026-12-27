@@ -71,7 +71,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         return cache.read(OWNER, options, "revision", "generation", () -> GIT, checks::incrementAndGet, () -> {
             calls.incrementAndGet();
             return Map.of("github", worker.get());
-        }, this::liveResult);
+        }, this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS));
     }
 
     private Map<String, Object> open() {
@@ -171,7 +171,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
             replacement.put("repositoryId", "new-id");
             var other = new Owner("tenant", "other", OWNER.workspace());
             assertThat(cache.read(other, OPEN, "revision", "generation", () -> GIT, checks::incrementAndGet,
-                    () -> Map.of("github", replacement), this::liveResult)).doesNotContainKey("entryId");
+                    () -> Map.of("github", replacement), this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS))).doesNotContainKey("entryId");
             release.countDown();
             assertThatThrownBy(old::get).hasCauseInstanceOf(ManagedAgentException.class);
             assertThat(read(OPEN, () -> replacement)).containsEntry("cacheState", "live").doesNotContainKey("entryId");
@@ -245,7 +245,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                         seen.countDown();
                         await(finish);
                         return Map.of("github", github("PUBLIC"));
-                    }, this::liveResult));
+                    }, this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS)));
             await(seen);
             assertThat(read(MANUAL, () -> github("PRIVATE"))).doesNotContainKey("entryId");
             finish.countDown();
@@ -256,7 +256,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
 
     private Map<String, Object> other(ListOptions options, Map<String, Object> result) {
         return cache.read(new Owner("tenant", "other", OWNER.workspace()), options, "revision", "generation",
-                () -> GIT, checks::incrementAndGet, () -> Map.of("github", result), this::liveResult);
+                () -> GIT, checks::incrementAndGet, () -> Map.of("github", result), this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS));
     }
 
     @Test
@@ -374,7 +374,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                             started.countDown();
                             await(release);
                             return Map.of("github", github("PUBLIC"));
-                        }, this::liveResult));
+                        }, this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS)));
                 await(started);
                 assertThatThrownBy(() -> other(MANUAL, error)).isInstanceOf(ManagedAgentException.class);
                 release.countDown();
@@ -443,7 +443,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                 started.countDown();
                 await(release);
                 return Map.of("github", github("PUBLIC"));
-            }, this::liveResult));
+            }, this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS)));
             await(started);
             var follower = new java.util.concurrent.FutureTask<>(this::open);
             awaitWaiting(Thread.ofVirtual().start(follower));
@@ -475,7 +475,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                             checks.incrementAndGet();
                             threads.add(Thread.currentThread());
                             joining.countDown();
-                        }, () -> { throw new AssertionError(); }, this::liveResult);
+                        }, () -> { throw new AssertionError(); }, this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS));
                 var second = pool.submit(follower::get);
                 var third = pool.submit(follower::get);
                 await(joining);
@@ -512,7 +512,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
             }
             var owner = new Owner("tenant", "actor-" + i, OWNER.workspace());
             cache.read(owner, OPEN, "revision", "generation", () -> GIT, checks::incrementAndGet,
-                    () -> Map.of("github", github("PUBLIC")), this::liveResult);
+                    () -> Map.of("github", github("PUBLIC")), this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS));
         }
         slots.acquireUninterruptibly(2);
         try {
@@ -523,7 +523,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
             slots.release(2);
         }
         assertThat(cache.read(new Owner("tenant", "actor-0", OWNER.workspace()), OPEN, "revision", "generation",
-                () -> GIT, checks::incrementAndGet, () -> Map.of("github", github("PUBLIC")), this::liveResult))
+                () -> GIT, checks::incrementAndGet, () -> Map.of("github", github("PUBLIC")), this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS)))
                 .containsEntry("cacheState", "live");
     }
 
@@ -544,6 +544,9 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
             }
             assertThat(github).isEqualTo(Map.of("protocolVersion", 1, "operation", "listVerified", "auth",
                     Map.of("mode", "token", "token", "test", "host", "github.com")));
+            java.time.Duration childBudget = call.getArgument(3);
+            assertThat(childBudget).isNotNull();
+            assertThat(childBudget.toMillis()).isBetween(21_000L, 26_000L);
             calls.incrementAndGet();
             return Map.of("github", github("PUBLIC"));
         });
@@ -694,11 +697,11 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                 for (int i = 1; i <= 8; i++) {
                     followersA.add(pool.submit(() -> cache.read(OWNER, OPEN, "revision", "generation",
                             () -> GIT, () -> {}, () -> { throw new AssertionError("follower fetch"); },
-                            this::liveResult)));
+                            this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS))));
                     waitUntil(() -> joinedFollowers(cache), i);
                 }
                 assertThatThrownBy(() -> cache.read(OWNER, OPEN, "revision", "generation",
-                        () -> GIT, () -> {}, () -> { throw new AssertionError("ninth fetch"); }, this::liveResult))
+                        () -> GIT, () -> {}, () -> { throw new AssertionError("ninth fetch"); }, this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS)))
                         .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                             assertThat(error.getStatus()).isEqualTo(503);
                             assertThat(error.getCode()).isEqualTo("workspace_files_busy");
@@ -733,7 +736,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                 // Pin the global follower counter at its cap while this flight has zero followers (< 8 per-flight cap).
                 ReflectionTestUtils.setField(cache, "followers", 32);
                 var attempt = new FutureTask<>(() -> cache.read(OWNER, OPEN, "revision", "generation",
-                        () -> GIT, () -> {}, () -> { throw new AssertionError("33rd fetch"); }, this::liveResult));
+                        () -> GIT, () -> {}, () -> { throw new AssertionError("33rd fetch"); }, this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS)));
                 Thread.ofVirtual().start(attempt);
                 try {
                     assertThatThrownBy(() -> attempt.get(2, TimeUnit.SECONDS))
@@ -757,9 +760,9 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         var ownerA = OWNER;
         var ownerB = new Owner("tenant", "actor-b", OWNER.workspace());
         var entryA = (String) cache.read(ownerA, OPEN, "revision", "generation", () -> GIT, checks::incrementAndGet,
-                () -> Map.of("github", github("PUBLIC")), this::liveResult).get("entryId");
+                () -> Map.of("github", github("PUBLIC")), this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS)).get("entryId");
         var entryB = (String) cache.read(ownerB, OPEN, "revision", "generation", () -> GIT, checks::incrementAndGet,
-                () -> Map.of("github", github("PUBLIC")), this::liveResult).get("entryId");
+                () -> Map.of("github", github("PUBLIC")), this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS)).get("entryId");
         seconds.set(60);
 
         var fetchAStarted = new CountDownLatch(1);
@@ -775,7 +778,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                             fetchAStarted.countDown();
                             await(releaseFetchA);
                             return Map.of("github", github("PUBLIC"));
-                        }, this::liveResult));
+                        }, this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS)));
                 assertThat(fetchAStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
                 var autoB = new ListOptions(true, false, entryB);
@@ -783,7 +786,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                         () -> GIT, checks::incrementAndGet, () -> {
                             bFetches.incrementAndGet();
                             return Map.of("github", github("PUBLIC"));
-                        }, this::liveResult)).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        }, this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS))).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                             assertThat(error.getStatus()).isEqualTo(503);
                             assertThat(error.getCode()).isEqualTo("workspace_files_busy");
                         });
@@ -793,7 +796,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
 
                 // B's cached entry survived the rejected automatic refresh.
                 var cachedB = cache.read(ownerB, OPEN, "revision", "generation", () -> GIT, checks::incrementAndGet,
-                        () -> Map.of("github", github("PUBLIC")), this::liveResult);
+                        () -> Map.of("github", github("PUBLIC")), this::liveResult, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS));
                 assertThat(cachedB).containsEntry("entryId", entryB).containsEntry("cacheState", "stale");
                 assertThat(bFetches.get()).isZero();
                 assertThat(aFetches.get()).isEqualTo(1);

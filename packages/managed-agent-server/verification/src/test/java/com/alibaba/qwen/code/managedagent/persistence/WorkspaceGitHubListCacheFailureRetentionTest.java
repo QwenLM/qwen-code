@@ -51,10 +51,77 @@ class WorkspaceGitHubListCacheFailureRetentionTest {
 
     private Map<String, Object> read(ListOptions options, Supplier<String> local,
             Supplier<Map<String, Object>> fetch) {
+        return read(options, local, fetch, System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS));
+    }
+
+    private Map<String, Object> read(ListOptions options, Supplier<String> local,
+            Supplier<Map<String, Object>> fetch, long deadline) {
         return cache.read(OWNER, options, "revision", "generation", local, () -> {}, () -> {
             calls.incrementAndGet();
             return Map.of("github", fetch.get());
-        }, WorkspaceGitHubListCacheFailureRetentionTest::liveMap);
+        }, WorkspaceGitHubListCacheFailureRetentionTest::liveMap, deadline);
+    }
+
+    @Test
+    void boundedProbeWaitTimeoutKeepsWarmEntryWithoutLeakingPermits() throws Exception {
+        String seedId = (String) read(OPEN, () -> GIT, () -> github()).get("entryId");
+        int seededCalls = calls.get();
+        Semaphore probe = (Semaphore) ReflectionTestUtils.getField(cache, "probe");
+        Semaphore queue = (Semaphore) ReflectionTestUtils.getField(cache, "queue");
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> {
+            try {
+                probe.acquire();
+                held.countDown();
+                release.await(5, TimeUnit.SECONDS);
+                probe.release();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertThat(held.await(5, TimeUnit.SECONDS)).isTrue();
+        try {
+            long shortDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            assertThatThrownBy(() -> read(OPEN, () -> GIT, () -> github(), shortDeadline))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            e -> assertThat(e.getCode()).isEqualTo("workspace_files_busy"));
+            assertThat(queue.availablePermits()).isEqualTo(9);
+            assertThat(probe.availablePermits()).isZero();
+        } finally {
+            release.countDown();
+            holder.join(5_000);
+        }
+        assertThat(probe.availablePermits()).isOne();
+        assertThat(read(OPEN, () -> GIT, () -> github()))
+                .containsEntry("entryId", seedId).containsEntry("cacheState", "fresh");
+        assertThat(calls.get()).isEqualTo(seededCalls);
+    }
+
+    @Test
+    void undersizedChildBudgetFailsFastWithBusyWithoutEvictingWarmEntry() {
+        String seedId = (String) read(OPEN, () -> GIT, () -> github()).get("entryId");
+        int seededCalls = calls.get();
+        long tightDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(26);
+        assertThatThrownBy(() -> WorkspaceGitHubListCache.listChildTimeout(tightDeadline))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        e -> assertThat(e.getCode()).isEqualTo("workspace_files_busy"));
+        assertThatThrownBy(() -> read(MANUAL, () -> GIT, () -> {
+            WorkspaceGitHubListCache.listChildTimeout(tightDeadline);
+            return github();
+        }, tightDeadline))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        e -> assertThat(e.getCode()).isEqualTo("workspace_files_busy"));
+        assertThat(calls.get()).isEqualTo(seededCalls + 1);
+        assertThat(read(OPEN, () -> GIT, () -> github()))
+                .containsEntry("entryId", seedId).containsEntry("cacheState", "fresh");
+        assertThat(calls.get()).isEqualTo(seededCalls + 1);
+        long farDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        assertThat(WorkspaceGitHubListCache.listChildTimeout(farDeadline).toMillis()).isEqualTo(26_000L);
+        long normalDeadline = System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS);
+        assertThat(WorkspaceGitHubListCache.listChildTimeout(normalDeadline).toMillis()).isBetween(21_000L, 23_000L);
     }
 
     @Test

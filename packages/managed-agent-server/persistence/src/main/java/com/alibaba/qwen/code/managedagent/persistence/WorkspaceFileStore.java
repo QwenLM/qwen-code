@@ -33,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -372,7 +373,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     public Map<String, Object> list(String tenant, String actor, WorkspaceSelection selection, ListOptions options,
             boolean defaultQuery, int limit, Supplier<WorkspaceToken> credentials, Supplier<Map<String, Object>> live) {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS);
-        return lists.request(() -> {
+        return lists.request(deadline, () -> {
             if (!defaultQuery) {
                 return GitHubListResult.live(live.get(), limit);
             }
@@ -399,11 +400,10 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
                     throw changed();
                 }
             };
-            return lists.read(owner, options, before.revision(), credential.generation(),
-                    () -> listIdentityKey(root, before), verify,
+            return lists.read(owner, options, before.revision(), credential.generation(), () -> listIdentityKey(root, before), verify,
                     () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified",
-                            "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com")), deadline),
-                    () -> GitHubListResult.live(live.get(), limit));
+                            "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com")), WorkspaceGitHubListCache.listChildTimeout(deadline)),
+                    () -> GitHubListResult.live(live.get(), limit), deadline);
         });
     }
 
@@ -664,10 +664,10 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         return request;
     }
 
-    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> github, Long deadline) {
+    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> github, Duration timeout) {
         var request = localProbe(root, binding, sessionFileScope);
         request.put("github", github);
-        return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request, deadline);
+        return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request, timeout);
     }
 
     private Map<String, Object> local(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> files) {

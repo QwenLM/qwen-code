@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.contracts.workspace;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 
+import java.time.Duration;
 import java.util.Map;
 public interface LocalWorkspaceFiles {
     int MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
@@ -16,7 +17,7 @@ public interface LocalWorkspaceFiles {
     default Map<String, Object> readGit(String node, String entry, Map<String, Object> request) {
         throw unsupported();
     }
-    default Map<String, Object> readGitHub(String node, String entry, Map<String, Object> request, Long deadlineNanos) {
+    default Map<String, Object> readGitHub(String node, String entry, Map<String, Object> request, Duration timeout) {
         throw unsupported();
     }
     static RuntimeBrokerException unsupported() {
