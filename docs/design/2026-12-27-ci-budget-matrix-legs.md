@@ -12,7 +12,7 @@ The pull-request budget gate recorded three numbers per workflow: declared jobs,
 
 ## Counted semantics
 
-Only workflows triggered by `pull_request`, `pull_request_target`, or `merge_group` are measured; every other workflow returns no measurement and needs no ledger row. Each measured workflow reports five columns:
+Only workflows triggered by `pull_request`, `pull_request_target`, or `merge_group` are measured; every other workflow whose `on:` is a block mapping returns no measurement and needs no ledger row. Trigger detection reads that block-mapping form alone: a scalar or flow `on:` (`on: push`, `on: [push]`) fails the step instead of returning nothing, and a block-sequence `on:` (`- pull_request`) is not recognised as a trigger, so such a workflow stays unmeasured. Both behaviours predate the matrix columns. Each measured workflow reports five columns:
 
 | Column                       | Definition                                                                                                        |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -24,37 +24,41 @@ Only workflows triggered by `pull_request`, `pull_request_target`, or `merge_gro
 
 Leg counting follows GitHub's matrix rules:
 
-- A dimension value may be a flow sequence (`[a, b]`, including multi-line), a block sequence, or a scalar.
-- Dimensions multiply into a Cartesian product, capped at 10,000 combinations.
+- A dimension value must be a flow sequence (`[a, b]`, including multi-line) or a block sequence. A plain scalar value is rejected, as GitHub itself requires an array.
+- Dimensions multiply into a Cartesian product. An expansion beyond 10,000 combinations is rejected, but that bound is this parser's own guard against materialising a product it cannot hold — GitHub's matrix limit is lower and is not modelled here.
 - `exclude` removes every combination that matches all of the entry's key/value pairs.
 - `include` augments an existing combination when its dimension keys match one, and otherwise adds a new leg. Keys that are not dimensions never affect matching.
 - Timeouts stay per job declaration; they are not multiplied by leg count, so matrix growth is enforced through `expanded jobs` alone.
 
 Anything the parser cannot resolve from the text is reported as dynamic rather than guessed:
 
-- `${{ ... }}` as a whole `strategy:` or `matrix:` value, or as a block-scalar body of either.
+- `${{ ... }}` as a whole `strategy:` or `matrix:` value, or as a block-scalar body of `matrix:`. A block scalar under `strategy:` is rejected instead, as is any other inline `strategy:` value besides `{}`, which counts one leg.
 - `${{ ... }}` as a dimension value, or inside any dimension item (flow or block sequence), whether or not the matrix also has `include`/`exclude`.
 - `${{ ... }}` in an `exclude` entry value when the matrix has dimensions.
-- `${{ ... }}` in an `include` entry's dimension keys, or in any key when the matrix has no dimensions — with no dimensions every entry adds a leg, so the expression decides the count.
+- `${{ ... }}` in an `include` entry's dimension values, or in any value when the matrix has no dimensions — with no dimensions every entry adds a leg, so the expression decides the count. An expression in an entry's _key_ is not read as dynamic: the entry still adds the one leg GitHub runs.
 - An expression-valued job-level `timeout-minutes`, which counts as unbounded instead.
 
 ## Accepted YAML subset and fail-closed errors
 
-The gate runs in the dependency-free helper lane, before that job installs anything, so it parses workflow YAML itself rather than adding a YAML dependency to the fast lint lane. The accepted subset is what the repository's workflows actually use: block mappings with two-space indentation, flow and block sequences, flow mappings of plain scalars, single- and double-quoted scalars, comments, and quoted `on:` / `timeout-minutes:` keys.
+The gate runs in the dependency-free helper lane, before that job installs anything, so it parses workflow YAML itself rather than adding a YAML dependency to the fast lint lane. The accepted subset is what the repository's workflows actually use: block mappings with two-space indentation, flow and block sequences, flow mappings of plain scalars, single- and double-quoted scalars, comments, and quoted `on:` / `timeout-minutes:` keys. Job-level keys sit four spaces deep, and a job body indented differently is rejected instead of being read as a matrix-less job. A double-quoted escape decodes to the character it names, so `"a\nb"` never compares equal to `anb`. Anchors, aliases and tags are rejected anywhere in a matrix, because their value comes from a part of the document this parser does not read.
 
 A shape outside that subset raises a distinct error and fails the step. It is never skipped and never approximated, because the gate's output is a budget certification:
 
-| Rejected shape                                                                                              | Error                                                                   |
-| ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Flow-style `on:`, `jobs:`, `strategy:`, or `matrix:` header                                                 | `Expected block-style ...`                                              |
-| YAML alias or anchor as a matrix or dimension value                                                         | `Expected block-style matrix`, `Unsupported matrix value for '<key>'`   |
-| Tab indentation                                                                                             | `Tabs are not supported in workflow indentation`                        |
-| Block scalar as a dimension value with no expression in its body                                            | `Unsupported block scalar in matrix '<key>'`                            |
-| Block scalar or flow collection as a mapping entry value (`include`, `exclude`, or a nested dimension item) | `Unsupported nested matrix value: <value>`                              |
-| Continuation line indented deeper than its mapping entry                                                    | `Unexpected indentation in matrix '<key>'`                              |
-| `include` / `exclude` entry that is not a mapping, or an empty mapping                                      | `Expected mapping in matrix include`, `Empty mapping in matrix exclude` |
-| Duplicate dimension key                                                                                     | `Duplicate matrix key: <key>`                                           |
-| Static expansion beyond 10,000 combinations                                                                 | `Matrix exceeds static expansion limit (10000)`                         |
+| Rejected shape                                                                                                      | Error                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Flow-style or scalar-shorthand `on:` / `jobs:` header (`on: [push]`, `on: push`)                                    | `Expected block-style on/jobs mapping`                                                                            |
+| Flow-style `matrix:` header, or a non-empty inline `strategy:` value other than `{}` or a `${{ ... }}` expression   | `Expected block-style matrix`, `Expected block-style strategy`                                                    |
+| YAML anchor, alias or tag anywhere in a matrix: a dimension value, a sequence item, or an `include`/`exclude` entry | `Unsupported YAML node property in matrix`, `Expected block-style matrix`, `Unsupported matrix value for '<key>'` |
+| Job body indented away from four spaces                                                                             | `Expected four-space indentation for job-level keys`                                                              |
+| Plain scalar as a dimension value                                                                                   | `Unsupported matrix value for '<key>'`                                                                            |
+| Double-quoted escape outside the YAML escape set                                                                    | `Unsupported YAML escape: \<sequence>`                                                                            |
+| Tab indentation                                                                                                     | `Tabs are not supported in workflow indentation`                                                                  |
+| Block scalar as a dimension value with no expression in its body                                                    | `Unsupported block scalar in matrix '<key>'`                                                                      |
+| Block scalar or flow collection as a mapping entry value (`include`, `exclude`, or a nested dimension item)         | `Unsupported nested matrix value: <value>`                                                                        |
+| Continuation line indented deeper than its mapping entry                                                            | `Unexpected indentation in matrix '<key>'`                                                                        |
+| `include` / `exclude` entry that is not a mapping, or an empty mapping                                              | `Expected mapping in matrix include`, `Empty mapping in matrix exclude`                                           |
+| Duplicate dimension key                                                                                             | `Duplicate matrix key: <key>`                                                                                     |
+| Static expansion beyond 10,000 combinations                                                                         | `Matrix exceeds static expansion limit (10000)`                                                                   |
 
 Two parsing rules carry most of the correctness:
 
@@ -75,7 +79,7 @@ The format moved from three numeric columns to five. A three-column row is rejec
 
 ## Verification
 
-`.github/scripts/check-ci-budget.test.mjs` runs on the dependency-free `node --test` lane (`HELPER_TESTS_DEP_FREE` in `ci.yml`) and pins each counting rule, each rejection above, and every ledger enforcement arm, including the conversion of a static matrix into a dynamic one. `.github/workflows/ci.yml` runs the gate over all 84 workflows in `.github/workflows`, so a shape the parser rejects reds the lint lane of the pull request that introduces it rather than a later one.
+`.github/scripts/check-ci-budget.test.mjs` runs on the dependency-free `node --test` lane (`HELPER_TESTS_DEP_FREE` in `ci.yml`) and pins each counting rule, each rejection above, and every ledger enforcement arm, including the conversion of a static matrix into a dynamic one. `.github/workflows/ci.yml` runs the gate over every file in `.github/workflows`, but only the ones carrying a pull-request trigger are parsed, so a rejected shape reds the lint lane of the pull request that introduces it — unless it sits in a push-only or scheduled workflow, where it surfaces only once that workflow gains a pull-request trigger.
 
 ## Non-goals
 

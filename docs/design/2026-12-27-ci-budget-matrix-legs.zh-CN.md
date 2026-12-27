@@ -12,7 +12,7 @@ PR 阶段预算门禁此前每个工作流只记录三个数字：声明的作�
 
 ## 计数语义
 
-只度量由 `pull_request`、`pull_request_target` 或 `merge_group` 触发的工作流；其他工作流不产生度量结果，也不需要账本行。每个被度量的工作流报告五列：
+只度量由 `pull_request`、`pull_request_target` 或 `merge_group` 触发的工作流；其他工作流只要 `on:` 是块式映射，就不产生度量结果，也不需要账本行。触发器识别只读块式映射这一种写法：标量或流式简写的 `on:`（`on: push`、`on: [push]`）会让该步骤失败而不是返回空结果，而块式序列的 `on:`（`- pull_request`）不会被识别为触发器，这类工作流因此不被度量。这两种行为都早于本次新增的矩阵列。每个被度量的工作流报告五列：
 
 | 列                           | 定义                                                          |
 | ---------------------------- | ------------------------------------------------------------- |
@@ -24,37 +24,41 @@ PR 阶段预算门禁此前每个工作流只记录三个数字：声明的作�
 
 腿数统计遵循 GitHub 的矩阵规则：
 
-- 维度值可以是流式序列（`[a, b]`，含多行写法）、块式序列或标量。
-- 多个维度按笛卡尔积相乘，上限 10,000 个组合。
+- 维度值必须是流式序列（`[a, b]`，含多行写法）或块式序列；普通标量值会被拒绝，GitHub 本身也要求维度是数组。
+- 多个维度按笛卡尔积相乘。展开超过 10,000 个组合会被拒绝，但这个上限是解析器自身的保护（避免物化它承载不了的乘积）——GitHub 的矩阵上限比它更低，此处不做建模。
 - `exclude` 移除与该条目全部键值对都匹配的组合。
 - `include` 的维度键能匹配到已有组合时只补充该组合的属性，否则新增一条腿；非维度键从不参与匹配。
 - 超时仍按作业声明计，不乘以腿数，因此矩阵扩张完全由 `expanded jobs` 这一列约束。
 
 凡是无法从文本解析确定的形态，一律记为动态而不做猜测：
 
-- `${{ ... }}` 作为整个 `strategy:` 或 `matrix:` 的值，或作为二者块标量的正文。
+- `${{ ... }}` 作为整个 `strategy:` 或 `matrix:` 的值，或作为 `matrix:` 块标量的正文。`strategy:` 下的块标量会被拒绝；除 `{}`（计 1 条腿）以外的其他内联 `strategy:` 值同样被拒绝。
 - `${{ ... }}` 作为维度值，或出现在任一维度项内部（流式或块式序列），无论该矩阵是否还有 `include`/`exclude`。
 - 矩阵存在维度时，`${{ ... }}` 出现在 `exclude` 条目的值中。
-- `${{ ... }}` 出现在 `include` 条目的维度键中；若矩阵没有维度，则出现在任一键中即算——没有维度时每个条目都会新增一条腿，因此表达式决定了计数。
+- `${{ ... }}` 出现在 `include` 条目维度键对应的值中；若矩阵没有维度，则出现在任意值中即算——没有维度时每个条目都会新增一条腿，因此表达式决定了计数。表达式出现在条目的**键**上时不记为动态：该条目仍新增 GitHub 实际会运行的那一条腿。
 - 作业级 `timeout-minutes` 为表达式时，改为计入无固定超时。
 
 ## 可接受的 YAML 子集与 fail-closed 错误集
 
-门禁运行在零依赖 helper 通道上，早于该作业安装任何依赖，因此它自行解析工作流 YAML，而不是给快速 lint 通道引入 YAML 依赖。可接受的子集就是仓库工作流实际使用的写法：两空格缩进的块式映射、流式与块式序列、由普通标量组成的流式映射、单引号与双引号标量、注释，以及带引号的 `on:` / `timeout-minutes:` 键。
+门禁运行在零依赖 helper 通道上，早于该作业安装任何依赖，因此它自行解析工作流 YAML，而不是给快速 lint 通道引入 YAML 依赖。可接受的子集就是仓库工作流实际使用的写法：两空格缩进的块式映射、流式与块式序列、由普通标量组成的流式映射、单引号与双引号标量、注释，以及带引号的 `on:` / `timeout-minutes:` 键。作业级键位于四空格缩进处，作业体缩进不同则会被拒绝，而不是被当作无矩阵作业。双引号转义会解码为它所指代的字符，因此 `"a\nb"` 永远不会与 `anb` 相等。矩阵中任何位置的锚点、别名与标签都会被拒绝，因为它们的取值来自本解析器不读取的文档其他部分。
 
 子集之外的形态会抛出各自的错误并让该步骤失败，既不会被跳过，也不会被近似处理，因为门禁的输出是一份预算证明：
 
-| 被拒绝的形态                                                      | 错误                                                                    |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| 流式写法的 `on:`、`jobs:`、`strategy:` 或 `matrix:` 头            | `Expected block-style ...`                                              |
-| matrix 或维度值使用 YAML 别名/锚点                                | `Expected block-style matrix`、`Unsupported matrix value for '<key>'`   |
-| 缩进使用 Tab                                                      | `Tabs are not supported in workflow indentation`                        |
-| 维度值为块标量且正文不含表达式                                    | `Unsupported block scalar in matrix '<key>'`                            |
-| 映射条目值（`include`、`exclude` 或嵌套维度项）是块标量或流式集合 | `Unsupported nested matrix value: <value>`                              |
-| 续行缩进深于其所属映射条目                                        | `Unexpected indentation in matrix '<key>'`                              |
-| `include` / `exclude` 条目不是映射，或是空映射                    | `Expected mapping in matrix include`、`Empty mapping in matrix exclude` |
-| 维度键重复                                                        | `Duplicate matrix key: <key>`                                           |
-| 静态展开超过 10,000 个组合                                        | `Matrix exceeds static expansion limit (10000)`                         |
+| 被拒绝的形态                                                                           | 错误                                                                                                              |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 流式或标量简写的 `on:` / `jobs:` 头（`on: [push]`、`on: push`）                        | `Expected block-style on/jobs mapping`                                                                            |
+| 流式写法的 `matrix:` 头，或除 `{}` 与 `${{ ... }}` 表达式之外的非空内联 `strategy:` 值 | `Expected block-style matrix`、`Expected block-style strategy`                                                    |
+| 矩阵中任何位置使用 YAML 锚点、别名或标签：维度值、序列项，或 `include`/`exclude` 条目  | `Unsupported YAML node property in matrix`、`Expected block-style matrix`、`Unsupported matrix value for '<key>'` |
+| 作业体缩进不是四空格                                                                   | `Expected four-space indentation for job-level keys`                                                              |
+| 维度值是普通标量                                                                       | `Unsupported matrix value for '<key>'`                                                                            |
+| 双引号转义不在 YAML 转义集内                                                           | `Unsupported YAML escape: \<sequence>`                                                                            |
+| 缩进使用 Tab                                                                           | `Tabs are not supported in workflow indentation`                                                                  |
+| 维度值为块标量且正文不含表达式                                                         | `Unsupported block scalar in matrix '<key>'`                                                                      |
+| 映射条目值（`include`、`exclude` 或嵌套维度项）是块标量或流式集合                      | `Unsupported nested matrix value: <value>`                                                                        |
+| 续行缩进深于其所属映射条目                                                             | `Unexpected indentation in matrix '<key>'`                                                                        |
+| `include` / `exclude` 条目不是映射，或是空映射                                         | `Expected mapping in matrix include`、`Empty mapping in matrix exclude`                                           |
+| 维度键重复                                                                             | `Duplicate matrix key: <key>`                                                                                     |
+| 静态展开超过 10,000 个组合                                                             | `Matrix exceeds static expansion limit (10000)`                                                                   |
 
 正确性主要由两条解析规则保证：
 
@@ -75,7 +79,7 @@ PR 阶段预算门禁此前每个工作流只记录三个数字：声明的作�
 
 ## 验证
 
-`.github/scripts/check-ci-budget.test.mjs` 跑在零依赖的 `node --test` 通道上（`ci.yml` 的 `HELPER_TESTS_DEP_FREE`），钉住上述每条计数规则、每条拒绝形态，以及账本校验的各个分支，包括把静态矩阵转换为动态矩阵的情形。`.github/workflows/ci.yml` 会对 `.github/workflows` 下全部 84 个工作流运行该门禁，因此解析器拒绝的形态会在引入它的那个 PR 的 lint 通道上判红，而不是留到之后的 PR。
+`.github/scripts/check-ci-budget.test.mjs` 跑在零依赖的 `node --test` 通道上（`ci.yml` 的 `HELPER_TESTS_DEP_FREE`），钉住上述每条计数规则、每条拒绝形态，以及账本校验的各个分支，包括把静态矩阵转换为动态矩阵的情形。`.github/workflows/ci.yml` 会对 `.github/workflows` 下每个文件运行该门禁，但只有带 pull-request 触发器的工作流会被解析，因此解析器拒绝的形态会在引入它的那个 PR 的 lint 通道上判红——除非它位于仅 push 或定时触发的工作流里，那种情况要等该工作流加上 pull-request 触发器才会暴露。
 
 ## 非目标
 
