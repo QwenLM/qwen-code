@@ -27,12 +27,25 @@ export function histogram(values: number[]) {
     if (edge > edges[edges.length - 1]! && edge < max) edges.push(edge);
   }
   edges.push(max);
-  const formatEdge = (n: number) => String(Number(n.toPrecision(6)));
+  const labels = edges.map((edge, i) => {
+    if (edge === min || edge === max) return edge;
+    const gap = Math.min(edge - edges[i - 1]!, edges[i + 1]! - edge);
+    // Bound rounding by bin width, even when the values have a large offset.
+    for (let digits = 6; digits < 17; digits++) {
+      const rounded = Number(edge.toPrecision(digits));
+      if (
+        Math.abs(rounded - edge) <= gap * 1e-5 &&
+        values.every((n) => (n < edge ? n < rounded : n >= rounded))
+      )
+        return rounded;
+    }
+    return edge;
+  });
   return edges.slice(1).map((end, i) => {
     const start = edges[i]!;
     const last = end === max;
     return {
-      label: `[${formatEdge(start)}, ${formatEdge(end)}${last ? ']' : ')'}`,
+      label: `[${labels[i]}, ${labels[i + 1]}${last ? ']' : ')'}`,
       count: values.filter((n) => n >= start && (last || n < end)).length,
     };
   });

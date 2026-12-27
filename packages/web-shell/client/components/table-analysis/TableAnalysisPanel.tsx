@@ -85,12 +85,13 @@ export function TableAnalysisPanel({
         event.key !== 'Escape' ||
         event.defaultPrevented ||
         isImeComposingEscape(event) ||
-        isEditableTarget(event.target) ||
         !event.composedPath().includes(section)
       )
         return;
-      event.preventDefault();
       event.stopPropagation();
+      // Stop the drawer's document capture even when the shadow host is the target.
+      if (isEditableTarget(event.composedPath()[0])) return;
+      event.preventDefault();
       closeHandlerRef.current();
     };
     window.addEventListener('keydown', onKeyDownCapture, true);

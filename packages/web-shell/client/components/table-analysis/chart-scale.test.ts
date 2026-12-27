@@ -38,3 +38,17 @@ it('collapses constant or unrepresentable ranges and centers coincident points',
   const x = numericPosition([9, 1, 3]);
   expect([9, 1, 3].map(x)).toEqual(['95%', '5%', '27.5%']);
 });
+
+it('keeps distinct histogram boundaries and never rounds a sample into another bin', () => {
+  const bins = histogram([1000000, 1000001, 1000002, 1000003, 1000004]);
+  expect(bins.map((b) => b.count)).toEqual([2, 1, 2]);
+  for (const [i, bin] of bins.entries()) {
+    const [start, end] = bin.label.slice(1, -1).split(', ').map(Number);
+    expect(start).toBeCloseTo(1000000 + (4 * i) / 3, 4);
+    expect(end).toBeCloseTo(1000000 + (4 * (i + 1)) / 3, 4);
+  }
+  expect(histogram([1, 1.234567, 1.469134])).toEqual([
+    { label: '[1, 1.234567)', count: 1 },
+    { label: '[1.234567, 1.469134]', count: 2 },
+  ]);
+});

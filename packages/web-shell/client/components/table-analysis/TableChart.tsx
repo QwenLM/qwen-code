@@ -229,6 +229,11 @@ function InteractiveChart({
   const tabStops = rows.flatMap((_, i) => groups.map((g) => g.numbers[i]));
   const tabStop =
     tabStops[cursor] != null ? cursor : tabStops.findIndex((n) => n != null);
+  // Without a shared row, up/down cannot move between the two lines.
+  const otherTabStop =
+    second && !primary.some((n, i) => n != null && second.numbers[i] != null)
+      ? tabStops.findIndex((n, i) => n != null && i % 2 !== tabStop % 2)
+      : -1;
   const values = all.filter((n) => n !== null);
   const min = Math.min(0, ...values);
   const max = Math.max(0, ...values);
@@ -248,26 +253,28 @@ function InteractiveChart({
   const zero = y(0);
   const selectNearest = (
     index: number,
-    fallbackSeries: number,
-    event?: { clientX: number; clientY: number },
+    series: number,
+    event: { clientX: number; clientY: number },
   ) => {
-    let series = fallbackSeries;
-    const candidates = groups.flatMap(({ numbers }, s) => {
-      const n = numbers[index];
-      return n === null ? [] : [{ s, n }];
-    });
-    const rect = plot.current?.getBoundingClientRect();
-    if (candidates.length > 1 && event && rect && rect.width && rect.height) {
-      const pointer = horizontal
-        ? ((event.clientX - rect.left) / rect.width) * 100
-        : ((event.clientY - rect.top) / rect.height) * 100;
-      const position = (n: number) => parseFloat(horizontal ? across(n) : y(n));
-      series = candidates.reduce((best, candidate) =>
-        Math.abs(position(candidate.n) - pointer) <
-        Math.abs(position(best.n) - pointer)
-          ? candidate
-          : best,
-      ).s;
+    if ((scatter || second) && plot.current) {
+      // Transparent hit areas overlap. Compare rendered centers, including in rotated views.
+      const selector = scatter
+        ? '[data-selection-index]'
+        : `[data-selection-index="${index}"]`;
+      let nearest = Infinity;
+      for (const mark of plot.current.querySelectorAll<SVGGElement>(selector)) {
+        const rect = mark.getBoundingClientRect();
+        if (!rect.width || !rect.height) continue;
+        const distance = Math.hypot(
+          event.clientX - rect.left - rect.width / 2,
+          event.clientY - rect.top - rect.height / 2,
+        );
+        if (distance < nearest) {
+          nearest = distance;
+          index = Number(mark.dataset.selectionIndex);
+          series = Number(mark.dataset.series);
+        }
+      }
     }
     select(index, series);
   };
@@ -552,6 +559,7 @@ function InteractiveChart({
                               />
                             )}
                             <g
+                              data-series={aggregate ? undefined : s}
                               data-selection-index={
                                 aggregate ? undefined : index
                               }
@@ -641,44 +649,33 @@ function InteractiveChart({
                       if (event.altKey || event.ctrlKey || event.metaKey)
                         return;
                       const buttons = Array.from(
-                        event.currentTarget.querySelectorAll<HTMLButtonElement>(
-                          'button:enabled',
-                        ),
+                        event.currentTarget.querySelectorAll('button'),
                       );
                       const i = buttons.findIndex((b) => b === event.target);
                       if (i < 0) return;
-                      const count = Math.max(1, groups.length);
-                      const series = i % count;
-                      const next =
-                        event.key === 'Home'
-                          ? 0
-                          : event.key === 'End'
-                            ? buttons.length - 1
-                            : event.key ===
-                                (horizontal ? 'ArrowDown' : 'ArrowRight')
-                              ? i + count
-                              : event.key ===
-                                  (horizontal ? 'ArrowUp' : 'ArrowLeft')
-                                ? i - count
-                                : event.key ===
-                                    (horizontal ? 'ArrowRight' : 'ArrowDown')
-                                  ? series + 1 < count
-                                    ? i + 1
-                                    : undefined
-                                  : event.key ===
-                                      (horizontal ? 'ArrowLeft' : 'ArrowUp')
-                                    ? series > 0
-                                      ? i - 1
-                                      : undefined
-                                    : undefined;
-                      if (
-                        next === undefined ||
-                        next < 0 ||
-                        next >= buttons.length
-                      )
-                        return;
+                      const forward = horizontal ? 'ArrowDown' : 'ArrowRight';
+                      const back = horizontal ? 'ArrowUp' : 'ArrowLeft';
+                      const { key } = event;
+                      let next: HTMLButtonElement | undefined;
+                      if (key === 'Home') {
+                        next = buttons.find((b) => !b.disabled);
+                      } else if (key === 'End') {
+                        next = buttons.reverse().find((b) => !b.disabled);
+                      } else if (key === forward || key === back) {
+                        const step =
+                          key === forward ? groups.length : -groups.length;
+                        let j = i + step;
+                        while (buttons[j]?.disabled) j += step;
+                        next = buttons[j];
+                      } else if (second) {
+                        if (key === 'ArrowDown' && i % 2 === 0)
+                          next = buttons[i + 1];
+                        if (key === 'ArrowUp' && i % 2 === 1)
+                          next = buttons[i - 1];
+                      }
+                      if (!next || next.disabled) return;
                       event.preventDefault();
-                      buttons[next]?.focus();
+                      next.focus();
                     }}
                   >
                     {rows.map((row, i) => (
@@ -703,7 +700,10 @@ function InteractiveChart({
                               point?.index === i && point.series === s
                             }
                             tabIndex={
-                              i * groups.length + s === tabStop ? 0 : -1
+                              i * groups.length + s === tabStop ||
+                              i * groups.length + s === otherTabStop
+                                ? 0
+                                : -1
                             }
                             onFocus={() => setCursor(i * groups.length + s)}
                             onClick={() => select(i, s)}

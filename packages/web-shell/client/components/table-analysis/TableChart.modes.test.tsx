@@ -110,21 +110,14 @@ it('selects the series nearest the pointer when two line hit areas overlap', asy
   mode('Line');
   choose(1, '0');
   choose(2, '2');
-  const svg = h.host.querySelector('svg')!;
-  vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
-    left: 0,
-    top: 0,
-    right: 100,
-    bottom: 100,
-    width: 100,
-    height: 100,
-    x: 0,
-    y: 0,
-    toJSON: () => ({}),
-  } as DOMRect);
-  const series1 = h.host.querySelectorAll('svg [data-selection-index="0"]')[1]!;
+  const marks = h.host.querySelectorAll('svg [data-selection-index="0"]');
+  marks.forEach((mark, i) =>
+    vi
+      .spyOn(mark, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(3.5, -0.7 - 3.3 * i, 18, 18)),
+  );
   act(() =>
-    series1.querySelector('ellipse')!.dispatchEvent(
+    marks[1]!.querySelector('ellipse')!.dispatchEvent(
       new MouseEvent('click', {
         bubbles: true,
         clientX: 12.5,
@@ -134,6 +127,101 @@ it('selects the series nearest the pointer when two line hit areas overlap', asy
   );
   click('[data-web-shell-chart-locate]');
   expect(locate).toHaveBeenCalledWith(1, 0);
+});
+
+it('locates and drafts the nearest scatter row through an overlapping hit area', async () => {
+  const locate = vi.fn();
+  const add = vi.fn(() => true as const);
+  await h.render(
+    <TableChart
+      selection={{
+        ...h.selection,
+        columns: [0, 4],
+        rowCount: 2,
+        value: (i, c) => (c === 0 ? [100, 105][i]! : 5),
+      }}
+      onLocate={locate}
+      onAdd={add}
+    />,
+  );
+  mode('Scatter');
+  const marks = h.host.querySelectorAll<SVGGElement>('[data-selection-index]');
+  marks.forEach((mark, i) =>
+    vi
+      .spyOn(mark, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(91, 106 - 7 * i, 18, 18)),
+  );
+  const hit = marks[1]!.querySelector('ellipse')!;
+  const press = (clientY: number) =>
+    act(() => {
+      hit.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, clientX: 100, clientY }),
+      );
+    });
+  press(108);
+  click('[data-web-shell-chart-locate]');
+  expect(locate).toHaveBeenLastCalledWith(6, 0);
+  press(115);
+  click('[data-web-shell-chart-locate]');
+  click('[data-web-shell-chart-point-add]');
+  expect(locate).toHaveBeenLastCalledWith(7, 0);
+  expect(add).toHaveBeenCalledWith(
+    expect.objectContaining({ address: 'E7, A7' }),
+  );
+});
+
+it('keeps keyboard coordinates across gaps in a second line', async () => {
+  await h.render(<TableChart selection={h.selection} />);
+  mode('Line');
+  choose(2, '4');
+  const [a1, b1, a2, b2, a3, b3] = h.host.querySelectorAll<HTMLButtonElement>(
+    '[data-web-shell-chart-point]',
+  );
+  const press = (key: string) =>
+    act(() => {
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true }),
+      );
+    });
+  expect(b2!.disabled).toBe(true);
+  act(() => a2!.focus());
+  press('ArrowRight');
+  expect(document.activeElement).toBe(a3);
+  press('ArrowLeft');
+  expect(document.activeElement).toBe(a2);
+  press('ArrowDown');
+  expect(document.activeElement).toBe(a2);
+  press('ArrowRight');
+  press('ArrowDown');
+  expect(document.activeElement).toBe(b3);
+  press('ArrowLeft');
+  expect(document.activeElement).toBe(b1);
+  press('ArrowRight');
+  expect(document.activeElement).toBe(b3);
+  press('Home');
+  expect(document.activeElement).toBe(a1);
+});
+
+it('keeps both lines tabbable when they have no shared valid row', async () => {
+  await h.render(
+    <TableChart
+      selection={{
+        ...h.selection,
+        columns: [0, 4],
+        rowCount: 3,
+        value: (i, c) => (i % 2 === (c === 0 ? 0 : 1) ? i : null),
+      }}
+    />,
+  );
+  mode('Line');
+  choose(2, '4');
+  const stops = h.host.querySelectorAll<HTMLButtonElement>(
+    '[data-web-shell-chart-point]:enabled[tabindex="0"]',
+  );
+  expect(Array.from(stops, (b) => b.dataset.webShellChartPoint)).toEqual([
+    '0',
+    '1',
+  ]);
 });
 
 it('includes all chart labels in each language', () => {

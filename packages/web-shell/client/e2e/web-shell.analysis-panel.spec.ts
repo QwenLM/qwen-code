@@ -225,6 +225,12 @@ test('@smoke loops through source details in a narrow Shadow DOM drawer', async 
   await expect(report).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(panel.locator('summary')).toBeFocused();
+  await report.click();
+  const note = panel.getByLabel('Conclusion');
+  await note.fill('Keep this draft');
+  await note.press('Escape');
+  await expect(note).toHaveValue('Keep this draft');
+  await report.focus();
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
 });
@@ -584,7 +590,10 @@ for (const mobile of [false, true]) {
       await report.getByLabel('Table sample').check();
       const note =
         '<script>alert(1)</script><img src="https://invalid.example">';
-      await report.getByLabel('Conclusion').fill(note);
+      const conclusion = report.getByLabel('Conclusion');
+      await conclusion.fill(note);
+      await conclusion.press('Escape');
+      await expect(conclusion).toHaveValue(note);
       if (mobile) await preview.tap();
       else await preview.click();
       const doc = report.frameLocator('iframe').frameLocator('iframe');
