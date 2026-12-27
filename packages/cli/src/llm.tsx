@@ -72,6 +72,7 @@ import {
   registerDisableAllHooksHotReload,
   registerMcpHotReload,
   registerModelProvidersHotReload,
+  registerPermissionsRestartNotice,
 } from './config/hot-reload.js';
 import { LspConfigWatcher } from './config/lsp-config-watcher.js';
 import { ExtensionFileWatcher } from './config/extension-file-watcher.js';
@@ -1156,8 +1157,9 @@ export async function main() {
     settingsWatcher?.startWatching();
 
     markAcpStartup('configConstructionStart');
+    const startupSettings = settings.merged;
     const config = await loadCliConfig(
-      settings.merged,
+      startupSettings,
       argv.acp || argv.experimentalAcp
         ? { ...argv, chatRecording: false }
         : argv,
@@ -1258,6 +1260,19 @@ export async function main() {
           registerDisableAllHooksHotReload(settingsWatcher, settings, config);
         registerCleanup(disposeDisableAllHooksHotReload);
       }
+    }
+
+    // Permission rules stay as they were at startup, so only tell the user. This
+    // changes nothing in the session, so it also runs with an execution sandbox.
+    if (settingsWatcher) {
+      registerCleanup(
+        registerPermissionsRestartNotice(
+          settings,
+          config,
+          startupSettings,
+          argv,
+        ),
+      );
     }
 
     registerLspHotReload(config, registerCleanup);

@@ -139,6 +139,7 @@ import {
   type HeldMessage,
   type SubagentManager,
 } from '@qwen-code/qwen-code-core';
+import { appEvents, AppEvent } from '../utils/events.js';
 import type {
   PeerMessaging,
   PeerQueuedDelivery,
@@ -1639,6 +1640,47 @@ describe('AppContainer State Management', () => {
       );
       unmount();
       expect(unsubscribe).toHaveBeenCalledOnce();
+    });
+
+    it('warns when permission rules on disk need a restart', async () => {
+      const addItem = vi.fn();
+      mockedUseHistory.mockReturnValue({
+        history: [],
+        addItem,
+        updateItem: vi.fn(),
+        clearItems: vi.fn(),
+        loadHistory: vi.fn(),
+        truncateToItem: vi.fn(),
+      });
+      vi.mocked(appEvents.on).mockClear();
+      const { unmount } = render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+      const listeners = () =>
+        vi
+          .mocked(appEvents.on)
+          .mock.calls.filter(
+            ([event]) => event === AppEvent.PermissionsRestartRequired,
+          );
+      await vi.waitFor(() => expect(listeners()).toHaveLength(1));
+      const listener = listeners()[0]![1];
+      await act(async () => {
+        listener();
+      });
+
+      expect(addItem).toHaveBeenCalledWith(
+        {
+          type: MessageType.WARNING,
+          text: 'Permission rules changed on disk. Restart Qwen Code to apply them.',
+        },
+        expect.any(Number),
+      );
+      unmount();
     });
 
     it('renders without crashing with minimal props', () => {
@@ -8317,6 +8359,55 @@ describe('AppContainer State Management', () => {
         }
       },
     );
+
+    it('shows an early permission notice after the resumed transcript is loaded', async () => {
+      const calls: string[] = [];
+      mockedUseHistory.mockReturnValue({
+        history: [],
+        addItem: vi.fn((item: HistoryItemWithoutId) => {
+          calls.push(`add:${item.text}`);
+        }),
+        updateItem: vi.fn(),
+        clearItems: vi.fn(),
+        loadHistory: vi.fn(() => calls.push('load')),
+        truncateToItem: vi.fn(),
+      });
+      vi.spyOn(mockConfig, 'initialize').mockResolvedValue(undefined);
+      vi.spyOn(mockConfig, 'getResumedSessionData').mockReturnValue({
+        conversation: {
+          sessionId: 'session-1',
+          projectHash: 'test-project-hash',
+          startTime: '2024-01-01T00:00:00Z',
+          lastUpdated: '2024-01-01T00:00:01Z',
+          messages: [],
+        },
+        filePath: '/tmp/session.jsonl',
+        lastCompletedUuid: null,
+      } as ReturnType<typeof mockConfig.getResumedSessionData>);
+      // A notice from before the UI started is sent as soon as the UI listens.
+      vi.mocked(appEvents.on).mockImplementation((event, listener) => {
+        if (event === AppEvent.PermissionsRestartRequired) listener();
+        return appEvents;
+      });
+      try {
+        const { unmount } = render(
+          <AppContainer
+            config={mockConfig}
+            settings={mockSettings}
+            version="1.0.0"
+            initializationResult={mockInitResult}
+          />,
+        );
+        const notice =
+          'add:Permission rules changed on disk. Restart Qwen Code to apply them.';
+        await vi.waitFor(() => expect(calls).toContain(notice));
+        expect(calls.indexOf('load')).toBeGreaterThanOrEqual(0);
+        expect(calls.indexOf(notice)).toBeGreaterThan(calls.indexOf('load'));
+        unmount();
+      } finally {
+        vi.mocked(appEvents.on).mockReset();
+      }
+    });
 
     it.each([false, true])(
       'keeps restored Mod diagnostics and input available when startup fails=%s',

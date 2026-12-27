@@ -213,6 +213,7 @@ import { useTerminalProgress } from './hooks/useTerminalProgress.js';
 import { useProgramStatus } from './hooks/use-program-status.js';
 import { useFolderTrust } from './hooks/useFolderTrust.js';
 import { useMcpApproval } from './hooks/useMcpApproval.js';
+import { usePermissionsRestartNotice } from './hooks/use-permissions-restart-notice.js';
 import { useProjectHooksApproval } from './hooks/use-project-hooks-approval.js';
 import { useIdeTrustListener } from './hooks/useIdeTrustListener.js';
 import { type IdeIntegrationNudgeResult } from './IdeIntegrationNudge.js';
@@ -998,6 +999,9 @@ export const AppContainer = (props: AppContainerProps) => {
   const [currentModel, setCurrentModel] = useState(() => config.getModel());
 
   const [isConfigInitialized, setConfigInitialized] = useState(false);
+  // Restoring a resumed session replaces the transcript, in the same step that
+  // sets isConfigInitialized. A notice shown before that would be lost.
+  usePermissionsRestartNotice(addHistoryItem, isConfigInitialized);
 
   const [pastUserMessages, setPastUserMessages] = useState<readonly string[]>(
     [],

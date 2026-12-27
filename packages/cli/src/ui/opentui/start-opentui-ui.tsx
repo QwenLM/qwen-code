@@ -88,6 +88,7 @@ import {
   type HistoryItem,
   type HistoryItemWithoutId,
 } from '../types.js';
+import { usePermissionsRestartNotice } from '../hooks/use-permissions-restart-notice.js';
 import { useUpdateNoticeFlush } from './use-update-notice-flush.js';
 import { applyOpenTuiTheme } from './theme.js';
 import {
@@ -371,6 +372,7 @@ function OpenTuiEntryApp({
     },
     [applyEvent],
   );
+  usePermissionsRestartNotice(addUpdateItem);
   const setUpdateInfo = useCallback((info: UpdateObject | null) => {
     setUpdateNotice(info?.message ?? null);
   }, []);

@@ -349,6 +349,12 @@ vi.mock('./ui/AppContainer.js', () => ({
 // in non-bare mode. The real implementation reads settings.user/.workspace
 // paths and arms chokidar file watchers, neither of which these main()-flow
 // tests supply or want as a side effect.
+// Has its own test; the partial Config stubs here hold no permission rules.
+vi.mock('./config/hot-reload.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./config/hot-reload.js')>()),
+  registerPermissionsRestartNotice: vi.fn(() => () => {}),
+}));
+
 vi.mock('./config/settingsWatcher.js', () => ({
   SettingsWatcher: class {
     startWatching() {}
@@ -1965,6 +1971,10 @@ describe('llm.tsx main function', () => {
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
     const nonInteractiveModule = await import('./nonInteractiveCli.js');
+    const { registerPermissionsRestartNotice } = await import(
+      './config/hot-reload.js'
+    );
+    vi.mocked(registerPermissionsRestartNotice).mockClear();
     const processExitSpy = vi
       .spyOn(process, 'exit')
       .mockImplementation((code) => {
@@ -2029,6 +2039,7 @@ describe('llm.tsx main function', () => {
 
     expect(createMinimalSettings).toHaveBeenCalledOnce();
     expect(loadSettings).not.toHaveBeenCalled();
+    expect(registerPermissionsRestartNotice).not.toHaveBeenCalled();
     expect(loadCliConfig).toHaveBeenCalledWith(
       {},
       expect.objectContaining({ bare: true }),
@@ -3586,6 +3597,59 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
 
     expect(mockStartPostRenderPrefetches).toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    'registers the permission notice with the settings from before startup (execution sandbox: %s)',
+    async (sandboxed) => {
+      await interactiveMainSetup();
+      selectOpentui(false);
+      mockStartOpenTuiUI.mockResolvedValue(true);
+      const { loadCliConfig } = await import('./config/config.js');
+      const { loadSettings } = await import('./config/settings.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
+      const { registerPermissionsRestartNotice } = await import(
+        './config/hot-reload.js'
+      );
+      const cleanupModule = await import('./utils/cleanup.js');
+      const settings = vi.mocked(loadSettings)('');
+      const beforeStartup = settings.merged;
+      const config = await vi.mocked(loadCliConfig)(
+        ...([] as unknown as Parameters<typeof loadCliConfig>),
+      );
+      if (sandboxed) {
+        config.getShellExecutionSandbox = () =>
+          ({}) as ReturnType<Config['getShellExecutionSandbox']>;
+      }
+      vi.mocked(loadCliConfig).mockImplementation(async () => {
+        // An edit that lands while the config is being built.
+        Object.assign(settings, { merged: { ...beforeStartup } });
+        return config;
+      });
+      const flags = {
+        ...(await vi.mocked(parseArguments)()),
+        allowedTools: ['Bash(ls *)'],
+        excludeTools: ['Bash(rm *)'],
+      };
+      vi.mocked(parseArguments).mockResolvedValue(flags);
+      const dispose = () => {};
+      vi.mocked(registerPermissionsRestartNotice)
+        .mockClear()
+        .mockReturnValueOnce(dispose);
+      vi.mocked(cleanupModule.registerCleanup).mockClear();
+
+      await main();
+
+      expect(registerPermissionsRestartNotice).toHaveBeenCalledOnce();
+      const args = vi.mocked(registerPermissionsRestartNotice).mock.calls[0]!;
+      expect(args[2]).toBe(beforeStartup);
+      expect(args[2]).not.toBe(settings.merged);
+      expect(args[3]).toMatchObject({
+        allowedTools: ['Bash(ls *)'],
+        excludeTools: ['Bash(rm *)'],
+      });
+      expect(cleanupModule.registerCleanup).toHaveBeenCalledWith(dispose);
+    },
+  );
 
   it('does not start ink when the OpenTUI entry starts', async () => {
     await interactiveMainSetup();

@@ -900,6 +900,7 @@ export class LoadedSettings {
   corruptionDialogDismissed: boolean = false;
 
   private _merged: Settings;
+  private readonly reloadListeners = new Set<(before: Settings) => void>();
 
   get merged(): Settings {
     return this._merged;
@@ -1087,7 +1088,26 @@ export class LoadedSettings {
     this._merged = this.computeMergedSettings();
   }
 
+  /**
+   * Calls `listener` after each reload from disk, whoever asked for it, with the
+   * merged settings from right before. Returns a function that unsubscribes.
+   */
+  onReload(listener: (before: Settings) => void): () => void {
+    this.reloadListeners.add(listener);
+    return () => {
+      this.reloadListeners.delete(listener);
+    };
+  }
+
   reloadScopeFromDisk(scope: SettingScope): boolean {
+    // A reload replaces this object, so it keeps the earlier values.
+    const before = this._merged;
+    const reloaded = this.readScopeFromDisk(scope);
+    for (const listener of this.reloadListeners) listener(before);
+    return reloaded;
+  }
+
+  private readScopeFromDisk(scope: SettingScope): boolean {
     const file = this.forScope(scope);
     if (scope === SettingScope.Workspace && !this.workspaceSettingsActive) {
       file.settings = {};

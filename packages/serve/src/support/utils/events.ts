@@ -26,6 +26,8 @@ export enum AppEvent {
   McpPendingApprovalChanged = 'mcp-pending-approval-changed',
   /** A `/hooks` reload left the workspace's project hooks awaiting approval. */
   ProjectHooksPendingApprovalChanged = 'project-hooks-pending-approval-changed',
+  /** Permission rules edited on disk differ from the ones this session uses. */
+  PermissionsRestartRequired = 'permissions-restart-required',
   LspStatusChanged = 'lsp-status-changed',
   ExtensionContentChanged = 'extension-content-changed',
   ExtensionRefreshNeeded = 'extension-refresh-needed',
