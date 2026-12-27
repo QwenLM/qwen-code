@@ -15,6 +15,7 @@ import type {
   SlashCommandRecordPayload,
 } from './chatRecordingService.js';
 import { isApiHistoryCompressionCandidate } from './session-api-history.js';
+import { isBareTextPart } from '../utils/typed-prompt.js';
 
 export const SESSION_PROMPT_RECONCILIATION_META_KEY =
   'qwen.session.promptReconciliation';
@@ -89,6 +90,10 @@ export function matchesSessionPromptReconciliationTarget(
  * after a pop), while this loop passes `lastVisibleNonSystem` (which skips
  * them and never clears). Wiring the wrong cursor across modules causes
  * notification-interleaved turns to pop in one module and not the other.
+ *
+ * The input-part SHAPE is shared, though: `isBareTextPart` is the
+ * accumulator's own test, which also accepts the typed-prompt mark. A copied
+ * key count would drift the first time core relaxes it.
  */
 function isLocalSlashCommandResult(
   record: ChatRecord,
@@ -110,8 +115,7 @@ function isLocalSlashCommandResult(
     previous.message?.role === 'user' &&
     parts?.length === 1 &&
     first !== undefined &&
-    typeof first.text === 'string' &&
-    Object.keys(first).length === 1 &&
+    isBareTextPart(first) &&
     first.text === payload.rawCommand
   );
 }

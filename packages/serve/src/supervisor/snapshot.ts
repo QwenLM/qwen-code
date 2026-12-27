@@ -20,6 +20,7 @@ import {
   openNoFollowWithParentIdentity,
   readRangeAsync,
 } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
+import { isBareTextPart } from '@qwen-code/qwen-code-core/utils/typed-prompt.js';
 import { isValidSessionId } from '../support/config/session-id.js';
 import {
   redactHandoffText,
@@ -170,7 +171,8 @@ function visibleText(record: ChatRecord, evidence: { analysisOnly: boolean }) {
       ? [{ text: display.displayText }]
       : (display?.parts ?? message.parts ?? []).filter(
           (part) =>
-            !part.partMetadata &&
+            // The typed-prompt mark is on the person's own words (#9455).
+            (!part.partMetadata || isBareTextPart(part)) &&
             !part.functionCall &&
             !part.functionResponse &&
             !part.inlineData &&

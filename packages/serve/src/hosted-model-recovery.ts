@@ -20,6 +20,7 @@ import {
   assertManagedSessionStableId,
   type ManagedSessionDurableRef,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import { isBareTextPart } from '@qwen-code/qwen-code-core/utils/typed-prompt.js';
 import { parseHostedInput, readHostedInputBlocks } from './hosted-input.js';
 import { parseHostedWorkflowLaunchBlock } from './hosted-workflow-turn.js';
 
@@ -93,8 +94,12 @@ function messageKey(parts: Part[]): string | undefined {
         parts.find((part) => part.text && !part.thought)?.text);
 }
 
-/** Parts of the running Turn carry marks that are never saved. */
-function savesTheSame(part: Part, other: Part | undefined): boolean {
+/**
+ * Parts of the running Turn carry marks that are never saved. The one on what
+ * the person typed (#9455) is an ordinary property, so it is set aside here.
+ */
+function savesTheSame(part: Part, live: Part | undefined): boolean {
+  const other = live && isBareTextPart(live) ? { text: live.text } : live;
   return (
     isDeepStrictEqual(part, other) ||
     JSON.stringify(part) === JSON.stringify(other)
