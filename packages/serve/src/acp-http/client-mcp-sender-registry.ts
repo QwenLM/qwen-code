@@ -176,7 +176,13 @@ export class ClientMcpSenderRegistry {
     outcome: 'accepted' | 'refused' | 'failed',
   ): 'accepted' | 'keep' | 'remove' {
     const route = this.sessionSenders.get(serverName)?.get(sessionId);
-    if (!route) return 'keep';
+    // A later failure may have dropped the route before this add succeeded.
+    // A workspace registration can now own the name in this session too.
+    if (!route) {
+      return outcome === 'accepted' && !this.senders.has(serverName)
+        ? 'remove'
+        : 'keep';
+    }
     const index = route.findIndex(
       (entry) => entry.registration === registration && entry.pending,
     );
@@ -225,15 +231,31 @@ export class ClientMcpSenderRegistry {
     owner: string,
     registration?: object,
   ): boolean {
+    return (
+      this.releaseSessionRegistration(
+        serverName,
+        sessionId,
+        owner,
+        registration,
+      ) === 'remove'
+    );
+  }
+
+  releaseSessionRegistration(
+    serverName: string,
+    sessionId: string,
+    owner: string,
+    registration?: object,
+  ): 'missing' | 'keep' | 'remove' {
     const route = this.sessionSenders.get(serverName)?.get(sessionId);
-    if (!route) return false;
+    if (!route) return 'missing';
     const index = route.findLastIndex(
       (entry) =>
         !entry.detached &&
         entry.owner === owner &&
         (registration === undefined || entry.registration === registration),
     );
-    if (index < 0) return false;
+    if (index < 0) return 'missing';
     const entry = route[index];
     entry.release?.();
     if (entry.pending) {
@@ -242,12 +264,12 @@ export class ClientMcpSenderRegistry {
       // or removing the still-live predecessor by name.
       entry.detached = true;
       delete entry.release;
-      return false;
+      return 'keep';
     }
     route.splice(index, 1);
-    if (route.length) return false;
+    if (route.length) return 'keep';
     this.dropRoute(serverName, sessionId);
-    return true;
+    return 'remove';
   }
 
   private dropRoute(serverName: string, sessionId: string): void {
@@ -413,6 +435,10 @@ async function registerSessionScopedClientMcpServer(
     },
     { pending: true },
   );
+  const remove = () =>
+    bridge
+      .removeSessionRuntimeMcpServer(sessionId, serverName, originatorClientId)
+      .catch(() => {});
   if (events) {
     void (async () => {
       let current = events;
@@ -449,32 +475,20 @@ async function registerSessionScopedClientMcpServer(
           current = replacement;
         }
       } finally {
-        if (
-          sessionClosed &&
-          !controller.signal.aborted &&
-          registry.deleteSession(
+        if (sessionClosed && !controller.signal.aborted) {
+          const action = registry.releaseSessionRegistration(
             serverName,
             sessionId,
             originatorClientId,
             registration,
-          )
-        ) {
-          onSessionClosed?.();
-          await bridge
-            .removeSessionRuntimeMcpServer(
-              sessionId,
-              serverName,
-              originatorClientId,
-            )
-            .catch(() => {});
+          );
+          // Each matching WS must forget the name, even with other adds in flight.
+          if (action !== 'missing') onSessionClosed?.();
+          if (action === 'remove') await remove();
         }
       }
     })().catch(() => {});
   }
-  const remove = () =>
-    bridge
-      .removeSessionRuntimeMcpServer(sessionId, serverName, originatorClientId)
-      .catch(() => {});
   let skipped = false;
   let toolCount: number;
   try {

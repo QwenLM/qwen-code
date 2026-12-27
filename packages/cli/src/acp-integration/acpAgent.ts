@@ -11,6 +11,7 @@ import {
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
+import { isSdkMcpServerConfig } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
@@ -3173,8 +3174,9 @@ async function addRuntimeMcpServer(
   } catch (err) {
     // SDK adds bypass the pool. Only their admission refusals guarantee
     // the previous transport has not been disconnected.
-    const admission =
-      request.config.type === 'sdk' ? { priorIntact: true } : {};
+    const admission = isSdkMcpServerConfig(request.config)
+      ? { priorIntact: true }
+      : {};
     if (err instanceof McpBudgetWouldExceedError) {
       throw new RequestError(-32099, err.message, {
         ...admission,
