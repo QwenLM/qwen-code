@@ -182,7 +182,11 @@ describe('standalone managed GitHub identity worker', () => {
           encoding: 'utf8',
         }).trim(),
       ).toBe('https://github.com/example/changed');
-      expect(response).toEqual(denied);
+      expect(response).toEqual({
+        protocolVersion: 1,
+        ok: false,
+        code: 'unstable',
+      });
     } finally {
       git('remote', 'set-url', 'origin', origin);
     }

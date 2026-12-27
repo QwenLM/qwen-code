@@ -283,6 +283,19 @@ class WorkspaceFileProcessTest {
                         assertThat(error.getStatusCode()).isEqualTo(409);
                     });
         }
+        Files.writeString(worker, "console.log('{\"protocolVersion\":1,\"ok\":false,\"code\":\"unstable\"}')");
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_github_unavailable");
+                    assertThat(error.getStatusCode()).isEqualTo(503);
+                    assertThat(error.isRetryable()).isTrue();
+                });
+        Files.writeString(worker, "console.log('{\"protocolVersion\":1,\"ok\":false,\"code\":\"unknown\"}')");
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_files_unsupported");
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                });
         Files.writeString(worker, "console.log('{\"protocolVersion\":1,\"ok\":false}')");
         assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
                 .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
@@ -332,6 +345,13 @@ class WorkspaceFileProcessTest {
         assertThat(live.exitCode()).isZero();
         assertThat(identity.exitCode()).isZero();
         assertThat(identity.stdout()).isEqualTo(live.stdout());
+            var keysRun = HostCommandRunner.runGitIdentity(
+                List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), input);
+        assertThat(keysRun.exitCode()).isZero();
+        var allowedKeys = java.util.Set.of("path", "home", "systemroot");
+        for (String key : new String(keysRun.stdout(), java.nio.charset.StandardCharsets.UTF_8).trim().split(",")) {
+            assertThat(allowedKeys.contains(key.toLowerCase(java.util.Locale.ROOT))).as("env key %s", key).isTrue();
+        }
     }
 
     @Test

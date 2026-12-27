@@ -322,18 +322,64 @@ async function readLocalGitRemotes(
       return undefined;
     }
   };
-  const [remoteOut, resolvedOut, namesOut] = await Promise.all([
-    // `git remote -v` reports the effective fetch URL after url.*.insteadOf
-    // rewriting, which is what gh's own remote resolution sees.
-    runGit(['remote', '-v']),
-    // Match `git remote -v`'s all-scope view so worktree-scoped pins are seen.
-    runGit(['config', '-z', '--get-regexp', '^remote\\..*\\.gh-resolved$']),
-    runGit(['config', '-z', '--name-only', '--get-regexp', '^remote\\.']),
-  ]);
+  const runWorktreeIncludes = async (): Promise<string | undefined> => {
+    try {
+      const { stdout } = await execFileAsync(
+        'git',
+        [
+          'config',
+          '--worktree',
+          '--no-includes',
+          '--name-only',
+          '--get-regexp',
+          '^(include|includeif)\\.',
+        ],
+        {
+          cwd: gitRoot,
+          env: env as NodeJS.ProcessEnv | undefined,
+          timeout: GIT_CONFIG_TIMEOUT_MS,
+        },
+      );
+      return stdout;
+    } catch (error) {
+      const failure = error as { code?: unknown; stderr?: unknown };
+      if (failure.code === 1) return '';
+      if (
+        failure.code === 128 &&
+        typeof failure.stderr === 'string' &&
+        failure.stderr.includes('worktreeConfig')
+      ) {
+        return '';
+      }
+      return undefined;
+    }
+  };
+  const [remoteOut, resolvedOut, namesOut, localIncludes, worktreeIncludes] =
+    await Promise.all([
+      // `git remote -v` reports the effective fetch URL after url.*.insteadOf
+      // rewriting, which is what gh's own remote resolution sees.
+      runGit(['remote', '-v']),
+      // Match `git remote -v`'s all-scope view so worktree-scoped pins are seen.
+      runGit(['config', '-z', '--get-regexp', '^remote\\..*\\.gh-resolved$']),
+      runGit(['config', '-z', '--name-only', '--get-regexp', '^remote\\.']),
+      runGit([
+        'config',
+        '--local',
+        '--no-includes',
+        '--name-only',
+        '--get-regexp',
+        '^(include|includeif)\\.',
+      ]),
+      runWorktreeIncludes(),
+    ]);
   if (
     remoteOut === undefined ||
     resolvedOut === undefined ||
-    namesOut === undefined
+    namesOut === undefined ||
+    localIncludes === undefined ||
+    worktreeIncludes === undefined ||
+    localIncludes !== '' ||
+    worktreeIncludes !== ''
   ) {
     return undefined;
   }

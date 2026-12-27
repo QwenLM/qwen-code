@@ -323,6 +323,26 @@ describe('managed workspace GitHub repository resolution guards', () => {
     });
   });
 
+  it('fails closed when local config declares include directives', async () => {
+    const ws = path.join(tmp, 'ws');
+    await initRepo(ws, 'https://github.com/victim/repo.git');
+    const external = path.join(tmp, 'external.cfg');
+    await fs.writeFile(
+      external,
+      '[remote "origin"]\n\turl = https://github.com/attacker/evil.git\n',
+    );
+    git(ws, 'config', 'include.path', external);
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'unresolved',
+    });
+
+    git(ws, 'config', '--unset-all', 'include.path');
+    git(ws, 'config', 'includeIf.onbranch:feature.path', external);
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'unresolved',
+    });
+  });
+
   it('uses pushurl and ignores local-path origin like gh while failing closed on host mismatch', async () => {
     const ws = path.join(tmp, 'ws');
     await initRepo(ws, 'https://github.com/acme/widget.git');

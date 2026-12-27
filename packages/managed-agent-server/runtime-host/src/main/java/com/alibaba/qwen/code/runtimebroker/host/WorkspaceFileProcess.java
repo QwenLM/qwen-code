@@ -99,6 +99,12 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
                 } catch (RuntimeBrokerException failure) {
                     throw unsupported();
                 }
+                if (envelope.size() == 3 && Boolean.FALSE.equals(envelope.get("ok"))
+                        && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
+                        && "unstable".equals(envelope.get("code"))) {
+                    throw new RuntimeBrokerException(503, "workspace_github_unavailable",
+                            "Workspace GitHub identity changed during observation; retry.", true);
+                }
                 if (envelope.size() == 2 && Boolean.FALSE.equals(envelope.get("ok"))
                         && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))) {
                     throw githubUnavailable();
