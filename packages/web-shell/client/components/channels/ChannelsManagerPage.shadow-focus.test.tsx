@@ -9,6 +9,8 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { DaemonAvailability } from '../../daemon/availability.js';
+import { DaemonAvailabilityContext } from '../../daemon/availability-context.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -107,6 +109,29 @@ const secondaryWorkspace = {
 };
 
 let host: HTMLDivElement | null = null;
+
+const unavailableDaemon = {
+  subscribe: () => () => undefined,
+  getSnapshot: () => 'unavailable',
+} as unknown as DaemonAvailability;
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    'value',
+  )?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function inputByLabel(label: string): HTMLInputElement | null {
+  const match = Array.from(document.querySelectorAll('label')).find((item) =>
+    item.textContent?.includes(label),
+  );
+  return match?.htmlFor
+    ? document.querySelector<HTMLInputElement>(`#${match.htmlFor}`)
+    : null;
+}
 
 beforeEach(() => {
   channelState.current.catalog = [
@@ -238,6 +263,405 @@ it('preserves host-page focus when the shadow-root replacement catalog settles',
   } finally {
     act(() => shadowRoot.unmount());
     external.remove();
+  }
+});
+
+it('keeps platform and configured heading fallbacks inside a closed shadow root', async () => {
+  channelState.current.catalog.push({
+    type: 'github',
+    displayName: 'GitHub',
+    manageable: true,
+    fields: [],
+  });
+  const shadowHost = document.createElement('div');
+  host = shadowHost;
+  document.body.appendChild(shadowHost);
+  const shadow = shadowHost.attachShadow({ mode: 'closed' });
+  const shadowContainer = document.createElement('div');
+  shadow.appendChild(shadowContainer);
+  const shadowRoot = createRoot(shadowContainer);
+  try {
+    const render = async () => {
+      await act(async () => {
+        shadowRoot.render(
+          <I18nProvider language="en">
+            <ChannelsManagerPage onClose={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+    };
+    await render();
+    const github = shadowContainer.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-github"]',
+    )!;
+    await act(async () => github.focus());
+    expect(shadow.activeElement).toBe(github);
+    channelState.current.catalog = channelState.current.catalog.filter(
+      (platform) => platform.type !== 'github',
+    );
+    await render();
+    await vi.waitFor(() => {
+      expect(shadow.activeElement).toBe(
+        shadowContainer.querySelector('#channel-platforms'),
+      );
+    });
+    const dingtalk = shadowContainer.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => dingtalk.focus());
+    channelState.current.catalog = [];
+    await render();
+    await vi.waitFor(() => {
+      expect(shadow.activeElement).toBe(
+        shadowContainer.querySelector('#configured-channels'),
+      );
+    });
+  } finally {
+    act(() => shadowRoot.unmount());
+  }
+});
+
+it('falls back to configured heading when management turns off during workspace removal', async () => {
+  const container = document.createElement('div');
+  host = container;
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelsManagerPage onClose={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current = {
+      workspaceCwd: '/workspace/secondary',
+      token: 'secret',
+      capabilities: {
+        features: [],
+        workspaces: [{ ...secondaryWorkspace, primary: true }],
+      },
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelsManagerPage onClose={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('keeps deferred focus when a removed workspace save finishes later', async () => {
+  let finishSave!: () => void;
+  channelState.current.createOrUpdate.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishSave = resolve;
+      }),
+  );
+  const container = document.createElement('div');
+  host = container;
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const originalCatalog = channelState.current.catalog;
+  const originalSnapshot = channelState.current.snapshot;
+  try {
+    const render = async () => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ChannelsManagerPage onClose={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+    };
+    await render();
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    await act(async () => {
+      setInputValue(inputByLabel('Instance name')!, 'release-bot');
+      setInputValue(inputByLabel('Client ID')!, 'client-id');
+      setInputValue(inputByLabel('Client Secret')!, 'client-secret');
+    });
+    const save = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Save',
+    );
+    await act(async () => save?.click());
+    expect(channelState.current.createOrUpdate).toHaveBeenCalledTimes(1);
+    workspaceState.current = {
+      workspaceCwd: '/workspace/secondary',
+      token: 'secret',
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [{ ...secondaryWorkspace, primary: true }],
+      },
+    };
+    channelState.current.catalog = [];
+    channelState.current.snapshot = undefined;
+    channelState.current.loading = true;
+    await render();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    });
+    await act(async () => finishSave());
+    channelState.current.catalog = originalCatalog;
+    channelState.current.snapshot = originalSnapshot;
+    channelState.current.loading = false;
+    await render();
+    await vi.waitFor(() => {
+      expect(document.querySelector('#channel-platforms')).not.toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('falls back to configured heading when the daemon is unavailable during workspace removal', async () => {
+  const container = document.createElement('div');
+  host = container;
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const render = async () => {
+    await act(async () => {
+      root.render(
+        <DaemonAvailabilityContext.Provider value={unavailableDaemon}>
+          <I18nProvider language="en">
+            <ChannelsManagerPage onClose={vi.fn()} />
+          </I18nProvider>
+        </DaemonAvailabilityContext.Provider>,
+      );
+    });
+  };
+  try {
+    await render();
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current = {
+      workspaceCwd: '/workspace/secondary',
+      token: 'secret',
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [{ ...secondaryWorkspace, primary: true }],
+      },
+    };
+    channelState.current.catalog = [];
+    channelState.current.snapshot = undefined;
+    channelState.current.loading = false;
+    await render();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('does not let a removed workspace save close a newer editor', async () => {
+  let finishSave!: () => void;
+  channelState.current.createOrUpdate.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishSave = resolve;
+      }),
+  );
+  const container = document.createElement('div');
+  host = container;
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const originalCatalog = channelState.current.catalog;
+  const originalSnapshot = channelState.current.snapshot;
+  try {
+    const render = async () => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ChannelsManagerPage onClose={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+    };
+    await render();
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    await act(async () => {
+      setInputValue(inputByLabel('Instance name')!, 'release-bot');
+      setInputValue(inputByLabel('Client ID')!, 'client-id');
+      setInputValue(inputByLabel('Client Secret')!, 'client-secret');
+    });
+    const save = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Save',
+    );
+    await act(async () => save?.click());
+    workspaceState.current = {
+      workspaceCwd: '/workspace/secondary',
+      token: 'secret',
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [{ ...secondaryWorkspace, primary: true }],
+      },
+    };
+    channelState.current.catalog = [];
+    channelState.current.snapshot = undefined;
+    channelState.current.loading = true;
+    await render();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    });
+    channelState.current.catalog = originalCatalog;
+    channelState.current.snapshot = originalSnapshot;
+    channelState.current.loading = false;
+    await render();
+    await vi.waitFor(() => {
+      expect(document.querySelector('#channel-platforms')).not.toBeNull();
+    });
+    const newerCard = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => newerCard.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    await act(async () => finishSave());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('keeps deferred focus when an editor reload finishes after workspace removal', async () => {
+  channelState.current.createOrUpdate.mockRejectedValueOnce(new Error('stale'));
+  let finishReload!: () => void;
+  channelState.current.reload.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishReload = resolve;
+      }),
+  );
+  const container = document.createElement('div');
+  host = container;
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const originalCatalog = channelState.current.catalog;
+  const originalSnapshot = channelState.current.snapshot;
+  try {
+    const render = async () => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ChannelsManagerPage onClose={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+    };
+    await render();
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    await act(async () => {
+      setInputValue(inputByLabel('Instance name')!, 'release-bot');
+      setInputValue(inputByLabel('Client ID')!, 'client-id');
+      setInputValue(inputByLabel('Client Secret')!, 'client-secret');
+    });
+    await act(async () => {
+      Array.from(document.querySelectorAll('button'))
+        .find((button) => button.textContent?.trim() === 'Save')
+        ?.click();
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Reload latest');
+    });
+    const reload = Array.from(
+      document.querySelectorAll('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Reload latest');
+    await act(async () => {
+      reload?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(channelState.current.reload).toHaveBeenCalledTimes(1);
+    workspaceState.current = {
+      workspaceCwd: '/workspace/secondary',
+      token: 'secret',
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [{ ...secondaryWorkspace, primary: true }],
+      },
+    };
+    channelState.current.catalog = [];
+    channelState.current.snapshot = undefined;
+    channelState.current.loading = true;
+    await render();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    });
+    await act(async () => finishReload());
+    channelState.current.catalog = originalCatalog;
+    channelState.current.snapshot = originalSnapshot;
+    channelState.current.loading = false;
+    await render();
+    await vi.waitFor(() => {
+      expect(document.querySelector('#channel-platforms')).not.toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+  } finally {
+    act(() => root.unmount());
   }
 });
 

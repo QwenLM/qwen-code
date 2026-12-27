@@ -40,6 +40,7 @@ import {
   useStatusReport,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { useDaemonAvailability } from '../../daemon/availability-context.js';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { extractErrorDetail } from '../../utils/errorDetail';
@@ -206,6 +207,16 @@ function badgeVariant(
   return 'outline';
 }
 
+function hasPlatformFocus(section: HTMLElement | null): boolean {
+  const active = getShadowAwareActiveElement(section);
+  return (
+    active !== null &&
+    active !== document.body &&
+    section?.contains(active) === true &&
+    !(active instanceof HTMLButtonElement && active.disabled)
+  );
+}
+
 export function ChannelsManagerPage({
   channelSetupTypes,
   onClose,
@@ -247,6 +258,7 @@ export function ChannelsManagerPage({
   }, [workspace.baseUrl, workspace.token, workspace.client]);
   const supportsManagement =
     workspace.capabilities?.features.includes('channel_management') === true;
+  const daemonAvailable = useDaemonAvailability() === 'available';
   const bearerConfigured = Boolean(workspace.token);
   const { report: statusReport, loading: statusLoading } = useStatusReport({
     autoLoad: supportsManagement && !bearerConfigured,
@@ -419,6 +431,7 @@ export function ChannelsManagerPage({
         registeredWorkspaces.some((entry) => entry.cwd !== editor.workspaceCwd);
       sawCatalogLoading.current = false;
       pendingEditorFocus.current = true;
+      editorRef.current = undefined;
       setEditor(undefined);
     }
   }, [editor, managementWorkspaceCwd, registeredWorkspaces]);
@@ -436,6 +449,7 @@ export function ChannelsManagerPage({
     methodChosenRef.current = false;
     methodTrigger.current = null;
     setMethodPlatformType(undefined);
+    editorRef.current = undefined;
     setEditor(undefined);
     setDeleteTarget(undefined);
     setDeleteError(undefined);
@@ -495,50 +509,39 @@ export function ChannelsManagerPage({
           : false;
     const source = editorReturnSource.current;
     if (source === 'platform' && deferredPlatformFocus.current) {
-      if (platformHeading.current) {
-        pendingEditorFocus.current = false;
-        deferredPlatformFocus.current = false;
-        sawCatalogLoading.current = false;
-        if (!userMovedFocus) platformHeading.current.focus();
-        return;
+      if (supportsManagement && daemonAvailable) {
+        if (loading) {
+          sawCatalogLoading.current = true;
+          return;
+        }
+        if (!sawCatalogLoading.current) return;
+        if (platformHeading.current) {
+          pendingEditorFocus.current = false;
+          deferredPlatformFocus.current = false;
+          sawCatalogLoading.current = false;
+          if (!userMovedFocus) platformHeading.current.focus();
+          return;
+        }
       }
-      if (loading) {
-        sawCatalogLoading.current = true;
-        return;
-      }
-      if (!sawCatalogLoading.current) return;
     }
     pendingEditorFocus.current = false;
     editorReturnTrigger.current = null;
     deferredPlatformFocus.current = false;
     sawCatalogLoading.current = false;
     const fallback =
-      source === 'configured'
+      source === 'configured' || !supportsManagement || !daemonAvailable
         ? (configuredHeading.current ?? platformHeading.current)
         : (platformHeading.current ?? configuredHeading.current);
     if (!userMovedFocus) fallback?.focus();
   });
   const platformHadFocus = useRef(false);
   useEffect(() => {
-    const resolveEventTarget = (event: Event) => {
-      const path =
-        typeof event.composedPath === 'function' ? event.composedPath() : [];
-      return path[0] ?? event.target;
-    };
-    const trackPlatformFocus = (event: Event) => {
-      const target = resolveEventTarget(event);
-      platformHadFocus.current =
-        target instanceof Node &&
-        Boolean(platformSection.current?.contains(target));
+    const trackPlatformFocus = () => {
+      platformHadFocus.current = hasPlatformFocus(platformSection.current);
     };
     const reconcilePlatformFocus = () => {
       queueMicrotask(() => {
-        const active = getShadowAwareActiveElement(platformSection.current);
-        platformHadFocus.current =
-          active !== null &&
-          active !== document.body &&
-          platformSection.current?.contains(active) === true &&
-          !(active instanceof HTMLButtonElement && active.disabled);
+        platformHadFocus.current = hasPlatformFocus(platformSection.current);
       });
     };
     document.addEventListener('focusin', trackPlatformFocus);
@@ -550,13 +553,7 @@ export function ChannelsManagerPage({
   }, []);
   useLayoutEffect(() => {
     if (!platformHadFocus.current) return;
-    const active = getShadowAwareActiveElement(platformSection.current);
-    const focusInsidePlatforms =
-      active !== null &&
-      active !== document.body &&
-      platformSection.current?.contains(active) === true &&
-      !(active instanceof HTMLButtonElement && active.disabled);
-    if (focusInsidePlatforms) return;
+    if (hasPlatformFocus(platformSection.current)) return;
     if (platformSection.current) {
       platformHeading.current?.focus();
       platformHadFocus.current = Boolean(platformHeading.current);
@@ -1428,8 +1425,9 @@ export function ChannelsManagerPage({
             )
           }
           onOpenChange={(open) => {
-            if (!open) {
+            if (!open && editorRef.current === editor) {
               pendingEditorFocus.current = Boolean(editorReturnTrigger.current);
+              editorRef.current = undefined;
               setEditor(undefined);
             }
           }}
