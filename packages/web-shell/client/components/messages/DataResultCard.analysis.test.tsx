@@ -155,20 +155,54 @@ it('focuses the SQL draft when reveal ignores the callback and clears blocked st
       .find((button) => button.textContent === 'SQL')!
       .click();
   });
+  act(() => draftButton()!.focus());
   await act(async () => draftButton()!.click());
   expect(h.host.textContent).toContain(
     'Switch to a message draft to draft a SQL request.',
   );
   expect(editor.insertText).not.toHaveBeenCalled();
   text = 'hello';
-  h.target = { ...h.target };
-  await render();
+  await act(async () => draftButton()!.blur());
   expect(h.host.textContent).not.toContain(
     'Switch to a message draft to draft a SQL request.',
   );
   await act(async () => draftButton()!.click());
   expect(reveal).toHaveBeenCalledOnce();
   expect(focus).toHaveBeenCalled();
+});
+
+it('escapes prompt-routing tokens when appending SQL', async () => {
+  let text = '';
+  const editor = h.target.editor.current!;
+  editor.getText = () => text;
+  editor.isShellMode = () => false;
+  editor.insertText = (s: string) => {
+    text += s;
+  };
+  const result: DataResult = {
+    columns: [{ name: 'n', type: 'int' }],
+    rows: [[1]],
+    truncated: false,
+    displaySql: 'SELECT @alice FROM t',
+  };
+  await h.render(
+    <SqlDraftSession.Provider value="live">
+      <McpAppSessionContext.Provider value="live">
+        <DataResultCard result={result} original="private original" />
+      </McpAppSessionContext.Provider>
+    </SqlDraftSession.Provider>,
+  );
+  act(() => {
+    [...h.host.querySelectorAll('button')]
+      .find((button) => button.textContent === 'SQL')!
+      .click();
+  });
+  const draft = [...h.host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Draft explanation request',
+  )!;
+  await act(async () => draft.click());
+  expect(text).toContain('SELECT \\u0040alice FROM t');
+  expect(text).not.toContain('@alice');
 });
 
 it('offers one chart action and profiles NULL separately from blank text', async () => {

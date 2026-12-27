@@ -4,6 +4,7 @@ import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { serializeRowsAsTsv } from '../artifacts/delimited-table-parser';
 import { resultSelection } from '../table-selection/result';
+import { escapePromptText } from '../table-selection/selection';
 import {
   TableSelectionAction,
   useTableComposer,
@@ -179,8 +180,14 @@ function CardSql({ result }: { result: DataResult }) {
               return;
             }
             setBlocked(false);
+            const separator = text.indexOf('\n\n');
+            const safeText =
+              separator < 0
+                ? escapePromptText(text)
+                : text.slice(0, separator + 2) +
+                  escapePromptText(text.slice(separator + 2));
             editor.insertText(
-              (original && !original.endsWith('\n') ? '\n' : '') + text,
+              (original && !original.endsWith('\n') ? '\n' : '') + safeText,
               { position: 'end', suppressSessionSuggestion: true },
             );
             const focus = () => {
@@ -213,12 +220,19 @@ function CardSql({ result }: { result: DataResult }) {
     }
   }, [blocked, draft, editor, scope, target]);
   return (
-    <>
+    <div
+      className="min-w-0 space-y-2"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setBlocked(false);
+        }
+      }}
+    >
       <SqlResultPreview result={result} onDraft={draft} />
       {blocked && draft && (
         <p role="status">{sqlResultMessages[language].blocked}</p>
       )}
-    </>
+    </div>
   );
 }
 

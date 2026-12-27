@@ -72,6 +72,25 @@ it('pairs only authorized SQL with its own occurrence and clears withdrawn data'
     [...host.querySelectorAll('code')].map((el) => el.textContent),
   ).toEqual(['select 1', 'select 2']);
   expect(host.textContent).not.toContain('secret');
+  expect(host.querySelector('summary')!.textContent).toContain(
+    'Analysis history',
+  );
+  click(
+    [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === 'Session results',
+    )!,
+  );
+  expect(host.querySelector('summary')!.textContent).toContain(
+    'Session results',
+  );
+  click(
+    [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === 'Analysis history',
+    )!,
+  );
+  expect(host.querySelector('summary')!.textContent).toContain(
+    'Analysis history',
+  );
   click(
     host.querySelectorAll<HTMLButtonElement>('button[aria-label^="Jump"]')[1],
   );
@@ -327,4 +346,50 @@ it('drops withdrawn state, switches sessions even with reused IDs and renders an
   expect(checks()[1].checked).toBe(false);
   render([]);
   expect(host.textContent).toContain('No results');
+});
+
+it('keeps comparison keys and mappings across history toggles', () => {
+  render();
+  click(checks()[0]);
+  click(checks()[1]);
+  select(0, '0');
+  select(1, '1');
+  select(2, '0');
+  expect(host.textContent).toContain('Changed: 1');
+  click(host.querySelector('button')!);
+  expect(host.querySelector('select')).toBeNull();
+  click(host.querySelector('button')!);
+  expect(
+    [...host.querySelectorAll<HTMLSelectElement>('select')].map(
+      (element) => element.value,
+    ),
+  ).toEqual(['0', '1', '0', '']);
+  expect(host.textContent).toContain('Changed: 1');
+});
+
+it('hides the comparison hint when it cannot be acted on', () => {
+  render([a]);
+  expect(host.textContent).not.toContain('Select two results');
+  render([a, b]);
+  expect(host.textContent).toContain('Select two results');
+  click(checks()[0]);
+  expect(host.textContent).toContain('Select two results');
+  click(checks()[1]);
+  expect(host.textContent).not.toContain('Select two results');
+});
+
+it('localizes wire tool names in analysis history', () => {
+  act(() =>
+    root.render(
+      <I18nProvider language="zh-CN">
+        <ResultShelf
+          initialHistory
+          sessionId="s"
+          entries={[{ ...a, toolName: 'run_shell_command' }]}
+          onJump={jump}
+        />
+      </I18nProvider>,
+    ),
+  );
+  expect(host.querySelector('li')?.textContent).toContain('运行命令');
 });

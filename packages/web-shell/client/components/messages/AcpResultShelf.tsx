@@ -29,6 +29,8 @@ export function AcpResultShelf({
     id: string;
     value: string;
   }>();
+  const [view, setView] = useState({ sessionId, history: true });
+  const history = view.sessionId === sessionId ? view.history : true;
   const loaded = useMemo(
     () =>
       import.meta.env.MODE !== 'transcript' &&
@@ -124,13 +126,14 @@ export function AcpResultShelf({
       className="max-h-[40dvh] min-h-0 scroll-pt-9 overflow-auto border-t border-border bg-background text-foreground"
     >
       <summary className="sticky top-0 z-10 cursor-pointer bg-background px-4 py-2 text-sm font-medium">
-        {m.history} · {entries.length}
+        {history ? m.history : m.title} · {entries.length}
       </summary>
       <div className="px-4 pb-2">
         <ResultShelf
           initialHistory
           sessionId={sessionId}
           entries={entries}
+          onHistoryChange={(next) => setView({ sessionId, history: next })}
           onJump={(id) => {
             const target = entries.find((entry) => entry.id === id);
             if (

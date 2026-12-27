@@ -1,4 +1,4 @@
-# A5：会话结果列表与按键比较
+# A5：会话结果列表与关联键比较
 
 [English](web-shell-a5-results.md) | [简体中文](web-shell-a5-results.zh-CN.md)
 

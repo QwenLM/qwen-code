@@ -7,7 +7,10 @@ import { dataResultMessages } from './data-result-messages';
 import { ResultComparison } from './ResultComparison';
 import { shelfMessages } from './result-shelf-messages';
 import { SqlResultPreview } from './SqlResultPreview';
-import { sanitizeControlChars } from './toolFormatting';
+import {
+  localizeToolDisplayName,
+  sanitizeControlChars,
+} from './toolFormatting';
 
 interface Props {
   sessionId: string;
@@ -19,6 +22,7 @@ interface Props {
     toolName?: string;
   }[];
   onJump: (id: string) => void;
+  onHistoryChange?: (history: boolean) => void;
 }
 
 export function ResultShelf(props: Props) {
@@ -30,14 +34,20 @@ function SessionResults({
   entries,
   onJump,
   initialHistory = false,
+  onHistoryChange,
 }: Props) {
   const [history, setHistory] = useState(initialHistory);
-  const { language } = useI18n();
+  const { language, t } = useI18n();
   const m = shelfMessages[language];
   const data = dataResultMessages[language];
   const [pinned, setPinned] = useState(new Set<string>());
   const [names, setNames] = useState(new Map<string, string>());
   const [selected, setSelected] = useState<string[]>([]);
+  const [comparison, setComparison] = useState<{
+    pair: string;
+    keys: [string, string];
+    fields: Map<number, number>;
+  }>({ pair: '', keys: ['', ''], fields: new Map() });
   const items = useMemo(() => {
     const active = entries.filter(
       (entry) => sessionId && entry.sessionId === sessionId,
@@ -61,11 +71,18 @@ function SessionResults({
   }, [entries, sessionId]);
   const labeled = useMemo(
     () =>
-      items.map((item) => ({
-        ...item,
-        label: `#${item.number} ${sanitizeControlChars((history ? item.toolName : names.get(item.stateKey)?.trim()) || item.result.source || item.result.resultId || '')}`,
-      })),
-    [history, items, names],
+      items.map((item) => {
+        const primary = history
+          ? item.toolName
+            ? localizeToolDisplayName(item.toolName, t)
+            : undefined
+          : names.get(item.stateKey)?.trim();
+        return {
+          ...item,
+          label: `#${item.number} ${sanitizeControlChars(primary || item.result.source || item.result.resultId || '')}`,
+        };
+      }),
+    [history, items, names, t],
   );
   const keys = new Set(items.map((item) => item.stateKey));
   if (selected.some((key) => !keys.has(key)))
@@ -83,6 +100,15 @@ function SessionResults({
   const [a, b] = selected.map((key) =>
     viewItems.find((item) => item.stateKey === key),
   );
+  const pair = a && b ? JSON.stringify([a.id, b.id]) : '';
+  const activeComparison =
+    comparison.pair === pair
+      ? comparison
+      : {
+          pair,
+          keys: ['', ''] as [string, string],
+          fields: new Map<number, number>(),
+        };
   return (
     <section
       aria-label={history ? m.history : m.title}
@@ -97,13 +123,23 @@ function SessionResults({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => setHistory(!history)}
+            onClick={() => {
+              const next = !history;
+              setHistory(next);
+              onHistoryChange?.(next);
+            }}
           >
             {history ? m.title : m.history}
           </Button>
         )}
       </div>
-      {!items.length ? <p>{m.empty}</p> : !history && <p>{m.compare}</p>}
+      {!items.length ? (
+        <p>{m.empty}</p>
+      ) : (
+        !history &&
+        items.length > 1 &&
+        selected.length < 2 && <p>{m.compare}</p>
+      )}
       <ul className="divide-y divide-border">
         {viewItems.map(({ id, stateKey, result, label }) => {
           const pin = pinned.has(stateKey);
@@ -195,9 +231,21 @@ function SessionResults({
       </ul>
       {!history && a && b && (
         <ResultComparison
-          key={JSON.stringify([a.id, b.id])}
+          key={pair}
           left={a}
           right={b}
+          keys={activeComparison.keys}
+          fields={activeComparison.fields}
+          onKeysChange={(nextKeys) =>
+            setComparison({
+              ...activeComparison,
+              keys: nextKeys,
+              fields: new Map(),
+            })
+          }
+          onFieldsChange={(nextFields) =>
+            setComparison({ ...activeComparison, fields: nextFields })
+          }
         />
       )}
     </section>

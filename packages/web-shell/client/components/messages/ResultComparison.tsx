@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { useI18n } from '../../i18n';
 import type { DataResult } from './data-result';
 import { compareResults } from './result-comparison';
@@ -14,10 +13,22 @@ function show(value: DataResult['rows'][number][number]) {
   return sanitizeControlChars(JSON.stringify(value));
 }
 
-export function ResultComparison({ left, right }: { left: Side; right: Side }) {
+export function ResultComparison({
+  left,
+  right,
+  keys,
+  fields,
+  onKeysChange,
+  onFieldsChange,
+}: {
+  left: Side;
+  right: Side;
+  keys: [string, string];
+  fields: Map<number, number>;
+  onKeysChange: (keys: [string, string]) => void;
+  onFieldsChange: (fields: Map<number, number>) => void;
+}) {
   const m = shelfMessages[useI18n().language];
-  const [keys, setKeys] = useState(['', '']);
-  const [fields, setFields] = useState(new Map<number, number>());
   const [a, b] = keys.map(Number);
   const used = new Set(fields.values());
   const diff = keys.every(Boolean)
@@ -34,12 +45,13 @@ export function ResultComparison({ left, right }: { left: Side; right: Side }) {
           <select
             className={style}
             value={keys[side]}
-            onChange={(event) => {
-              setKeys(
-                keys.map((key, i) => (i === side ? event.target.value : key)),
-              );
-              setFields(new Map());
-            }}
+            onChange={(event) =>
+              onKeysChange(
+                keys.map((key, i) =>
+                  i === side ? event.target.value : key,
+                ) as [string, string],
+              )
+            }
           >
             <option value="">—</option>
             {result.columns.map((_, i) => (
@@ -66,7 +78,7 @@ export function ResultComparison({ left, right }: { left: Side; right: Side }) {
                         const next = new Map(fields);
                         if (event.target.value === '') next.delete(i);
                         else next.set(i, Number(event.target.value));
-                        setFields(next);
+                        onFieldsChange(next);
                       }}
                     >
                       <option value="">{m.skip}</option>

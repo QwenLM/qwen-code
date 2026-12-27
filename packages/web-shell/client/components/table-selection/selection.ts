@@ -59,6 +59,17 @@ export function isChartEligible(
   );
 }
 
+// Prompt routing scans the full text for mentions, even inside annotations.
+export function escapePromptText(text: string): string {
+  return text.replace(/[@<>`!$\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => {
+    if (c === '\n' || c === '\t' || c === '\r') return c;
+    return c
+      .split('')
+      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
+      .join('');
+  });
+}
+
 export function selectionRevision(parts: readonly unknown[]): string {
   return JSON.stringify(
     parts.map((part) => {
@@ -184,15 +195,7 @@ export function selectionTag(
   ]
     .filter(Boolean)
     .join(' · ');
-  // Prompt routing scans the full text for mentions, even inside annotations.
-  const json = JSON.stringify(data).replace(
-    /[@<>`!$\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
-    (c) =>
-      c
-        .split('')
-        .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
-        .join(''),
-  );
+  const json = escapePromptText(JSON.stringify(data));
   return {
     id: `table-selection:${id}`,
     kind: 'table-selection',
