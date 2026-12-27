@@ -9,11 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { watch as watchFs, type FSWatcher } from 'chokidar';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import {
-  type LoadedSettings,
-  type Settings,
-  SettingScope,
-} from './settings.js';
+import { type LoadedSettings, SettingScope } from './settings.js';
 import { getFlattenedSchema } from './settingsUtils.js';
 
 const debugLogger = createDebugLogger('SETTINGS_WATCHER');
@@ -68,38 +64,10 @@ function isRestartRequiredKey(changedPath: string): boolean {
   return false;
 }
 
-/** The settings that hold permission rules; the ones in `tools` are legacy. */
-const PERMISSION_RULE_KEYS = [
-  ['permissions', 'allow'],
-  ['permissions', 'ask'],
-  ['permissions', 'deny'],
-  ['tools', 'allowed'],
-  ['tools', 'exclude'],
-] as const;
-
-/**
- * Reads the rules themselves, because a section that is added or removed as a
- * whole is one changed key, whatever it holds.
- */
-function permissionRulesChanged(
-  before: Record<string, unknown>,
-  after: Record<string, unknown>,
-): boolean {
-  return PERMISSION_RULE_KEYS.some(([section, key]) => {
-    const read = (settings: Record<string, unknown>) => {
-      const value = settings[section];
-      return JSON.stringify(isPlainObject(value) ? value[key] : undefined);
-    };
-    return read(before) !== read(after);
-  });
-}
-
 export interface SettingsChangeEvent {
   scope: SettingScope;
   path: string;
   changeType: 'modified' | 'created' | 'deleted';
-  /** The merged settings from right before the reload. */
-  mergedBefore: Settings;
 }
 
 export type SettingsChangeListener = (
@@ -120,8 +88,7 @@ export type SettingsChangeListener = (
  * Restart-required settings are filtered out before notifying: if every
  * changed key is `requiresRestart` in the schema (credentials, `env`,
  * providers, MCP servers, …), no event is emitted, since such values are read
- * once at startup and cannot take effect without a restart. Permission rules still
- * emit, so that the user can be told to restart.
+ * once at startup and cannot take effect without a restart.
  *
  * The watcher never creates `.qwen` itself. When the directory is missing at
  * startup it bootstrap-watches the parent (depth: 0, `.qwen`-only filter) and
@@ -404,8 +371,6 @@ export class SettingsWatcher {
 
   private async handleChange(changedScopes: Set<SettingScope>): Promise<void> {
     const events: SettingsChangeEvent[] = [];
-    // A reload replaces this object, so it keeps the earlier values.
-    const mergedBefore = this.settings.merged;
 
     for (const scope of changedScopes) {
       const file = this.settings.forScope(scope);
@@ -436,11 +401,10 @@ export class SettingsWatcher {
       // a value that cannot actually take effect without a restart. We reuse the
       // schema's `requiresRestart` flag as the single source of truth — notify
       // only when at least one changed key is genuinely hot-reloadable.
-      // Permission rules are the exception: a listener tells the user to restart.
       const hasHotReloadableChange = changedKeys.some(
         (key) => !isRestartRequiredKey(key),
       );
-      if (!hasHotReloadableChange && !permissionRulesChanged(before, after)) {
+      if (!hasHotReloadableChange) {
         continue;
       }
 
@@ -453,7 +417,6 @@ export class SettingsWatcher {
             : existedBefore && !existsNow
               ? 'deleted'
               : 'modified',
-        mergedBefore,
       });
     }
 

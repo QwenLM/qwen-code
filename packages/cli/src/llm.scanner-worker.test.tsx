@@ -273,6 +273,7 @@ async function setupMainEnv(options: {
     },
     setValue: vi.fn(),
     forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
+    onReload: () => () => {},
     migrationWarnings: [],
     getSystemHooks: () => undefined,
     getUserHooks: () => undefined,

@@ -1267,7 +1267,6 @@ export async function main() {
     if (settingsWatcher) {
       registerCleanup(
         registerPermissionsRestartNotice(
-          settingsWatcher,
           settings,
           config,
           startupSettings,

@@ -5533,6 +5533,29 @@ describe('Settings Loading and Merging', () => {
       expect(loaded.forScope(scope).rawJson).toBe(content);
     });
 
+    it('tells listeners the merged settings from before each reload', () => {
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      let content = JSON.stringify({ ui: { theme: 'dark' } });
+      (fs.readFileSync as Mock).mockImplementation(() => content);
+      const loaded = loadSettings(MOCK_WORKSPACE_DIR);
+      const before = loaded.merged;
+      const listener = vi.fn(() => {
+        expect(loaded.merged.ui?.theme).toBe('light');
+      });
+      const unsubscribe = loaded.onReload(listener);
+      content = JSON.stringify({ ui: { theme: 'light' } });
+      loaded.reloadScopeFromDisk(SettingScope.User);
+      loaded.reloadScopeFromDisk(SettingScope.Workspace);
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(listener).toHaveBeenNthCalledWith(1, before);
+      expect(before.ui?.theme).toBe('dark');
+      unsubscribe();
+      loaded.reloadScopeFromDisk(SettingScope.User);
+      expect(listener).toHaveBeenCalledTimes(2);
+    });
+
     it('reloads a scope from disk and resolves home env vars', () => {
       const homeQwenEnvPath = path.join(
         path.dirname(USER_SETTINGS_PATH),

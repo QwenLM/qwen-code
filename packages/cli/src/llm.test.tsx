@@ -3641,9 +3641,9 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
 
       expect(registerPermissionsRestartNotice).toHaveBeenCalledOnce();
       const args = vi.mocked(registerPermissionsRestartNotice).mock.calls[0]!;
-      expect(args[3]).toBe(beforeStartup);
-      expect(args[3]).not.toBe(settings.merged);
-      expect(args[4]).toMatchObject({
+      expect(args[2]).toBe(beforeStartup);
+      expect(args[2]).not.toBe(settings.merged);
+      expect(args[3]).toMatchObject({
         allowedTools: ['Bash(ls *)'],
         excludeTools: ['Bash(rm *)'],
       });

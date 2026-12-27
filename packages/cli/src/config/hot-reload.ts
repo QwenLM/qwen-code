@@ -525,13 +525,13 @@ function ruleKeys(
  * restart. Tell the user when that happens. An edit counts when it adds a
  * difference between the files and the rules the session uses: "Always allow"
  * and `/permissions` also write the files but take effect at once, and a
- * difference that was there before the edit is not news. `startupSettings` are
- * the settings `config` was built from; an edit made since then is reported at
- * registration. `flags` are the rules given on the command line, which a
+ * difference that was there before the edit is not news. This listens to the
+ * settings and not to the watcher, because the status line and `/hooks` can
+ * reload an edit before the watcher sees it. `startupSettings` are the settings
+ * `config` was built from; an edit made since then is reported at registration. `flags` are the rules given on the command line, which a
  * restart keeps. Returns a disposer that unsubscribes.
  */
 export function registerPermissionsRestartNotice(
-  watcher: SettingsWatcher,
   settings: LoadedSettings,
   config: Config,
   startupSettings: Settings,
@@ -603,11 +603,26 @@ export function registerPermissionsRestartNotice(
   };
   appEvents.on('newListener', onNewListener);
   check(startupSettings);
-  const unsubscribe = watcher.addChangeListener(([event]) => {
-    if (event) check(event.mergedBefore);
+  // One edit can take several reloads, one per file. Compare across all of them,
+  // so that a rule moved between files is not reported.
+  let firstBefore: Settings | undefined;
+  const unsubscribe = settings.onReload((before) => {
+    if (firstBefore) return;
+    firstBefore = before;
+    queueMicrotask(() => {
+      const from = firstBefore;
+      firstBefore = undefined;
+      if (!from) return;
+      try {
+        check(from);
+      } catch (error) {
+        debugLogger.warn('permission rules restart check failed:', error);
+      }
+    });
   });
   return () => {
     unsubscribe();
+    firstBefore = undefined;
     appEvents.off('newListener', onNewListener);
     undelivered = [];
   };

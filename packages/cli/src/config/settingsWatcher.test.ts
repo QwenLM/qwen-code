@@ -472,28 +472,6 @@ describe('SettingsWatcher', () => {
       expect(events[0].changeType).toBe('modified');
     });
 
-    it('should pass the merged settings from before the reload', async () => {
-      watcher.startWatching();
-      const listener = vi.fn();
-      watcher.addChangeListener(listener);
-      const mergedBefore = settings.merged;
-
-      vi.mocked(settings.reloadScopeFromDisk).mockImplementation(
-        (scope: SettingScope) => {
-          settings.forScope(scope).settings = s({ newKey: 'newValue' });
-          Object.assign(settings, { merged: s({ newKey: 'newValue' }) });
-          return true;
-        },
-      );
-
-      fireAllEvent(0, 'change', '/home/user/.qwen/settings.json');
-      await vi.advanceTimersByTimeAsync(SettingsWatcher.DEBOUNCE_MS + 10);
-
-      const events: SettingsChangeEvent[] = listener.mock.calls[0][0];
-      expect(events[0].mergedBefore).toBe(mergedBefore);
-      expect(events[0].mergedBefore).not.toBe(settings.merged);
-    });
-
     it('should suppress self-writes (setValue mutates memory before disk write)', async () => {
       watcher.startWatching();
       const listener = vi.fn();
@@ -667,61 +645,6 @@ describe('SettingsWatcher', () => {
 
       expect(listener).toHaveBeenCalledTimes(1);
     });
-
-    type RuleEdit = [
-      before: Record<string, unknown>,
-      after: Record<string, unknown>,
-      calls: number,
-    ];
-    it.each<RuleEdit>([
-      [{}, { permissions: { deny: ['Bash(rm *)'] } }, 1],
-      [{}, { tools: { allowed: ['Bash(ls)'] } }, 1],
-      [{}, { tools: { exclude: ['Bash(rm *)'] } }, 1],
-      ...['allow', 'ask', 'deny'].map(
-        (type): RuleEdit => [
-          { permissions: { [type]: ['Bash(ls)'] } },
-          { permissions: { [type]: ['Bash(rm *)'] } },
-          1,
-        ],
-      ),
-      ...['allowed', 'exclude'].map(
-        (key): RuleEdit => [
-          { tools: { [key]: ['Bash(ls)'] } },
-          { tools: { [key]: ['Bash(rm *)'] } },
-          1,
-        ],
-      ),
-      // Removing a whole section that holds rules.
-      [{ permissions: { deny: ['Bash(rm *)'] } }, {}, 1],
-      // Restart-required, but not a rule.
-      [{}, { tools: { core: ['Bash'] } }, 0],
-      [{}, { permissions: { autoMode: { hints: { softDeny: ['a'] } } } }, 0],
-      [
-        { permissions: { autoMode: { hints: { softDeny: ['a'] } } } },
-        { permissions: { autoMode: { hints: { softDeny: ['b'] } } } },
-        0,
-      ],
-    ])(
-      'should notify for permission rules: %j -> %j',
-      async (before, after, calls) => {
-        watcher.startWatching();
-        const listener = vi.fn();
-        watcher.addChangeListener(listener);
-
-        const userFile = settings.forScope(SettingScope.User);
-        userFile.settings = s(before);
-
-        vi.mocked(settings.reloadScopeFromDisk).mockImplementation(() => {
-          userFile.settings = s(after);
-          return true;
-        });
-
-        fireAllEvent(0, 'change', '/home/user/.qwen/settings.json');
-        await vi.advanceTimersByTimeAsync(SettingsWatcher.DEBOUNCE_MS + 10);
-
-        expect(listener).toHaveBeenCalledTimes(calls);
-      },
-    );
 
     it('should notify when only mcp.excluded changes (sub-task 3 gating hot-reload)', async () => {
       // mcp.excluded / mcp.allowed feed mcpGatingEqual; the leaf is now

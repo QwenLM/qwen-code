@@ -4,18 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { PermissionManager } from '@qwen-code/qwen-code-core/permissions/permission-manager.js';
-import {
-  SettingScope,
-  type LoadedSettings,
-  type Settings,
-} from './settings.js';
-import type {
-  SettingsChangeListener,
-  SettingsWatcher,
-} from './settingsWatcher.js';
+import { LoadedSettings, SettingScope, type Settings } from './settings.js';
 import { registerPermissionsRestartNotice } from './hot-reload.js';
 import { appEvents, AppEvent } from '../utils/events.js';
 
@@ -23,7 +18,7 @@ describe('registerPermissionsRestartNotice', () => {
   const onNotice = vi.fn();
   let merged: Settings;
   let manager: PermissionManager | null;
-  let listener: SettingsChangeListener;
+  let onReload: (before: Settings) => void;
 
   let dispose: () => void;
   let safeMode: boolean;
@@ -39,21 +34,19 @@ describe('registerPermissionsRestartNotice', () => {
 
   const register = (
     startup: Settings = merged,
-    flags: Parameters<typeof registerPermissionsRestartNotice>[4] = {
+    flags: Parameters<typeof registerPermissionsRestartNotice>[3] = {
       allowedTools: ['Bash(from-argv *)'],
     },
   ) => {
     dispose?.();
     dispose = registerPermissionsRestartNotice(
       {
-        addChangeListener: (l: SettingsChangeListener) => {
-          listener = l;
-          return unsubscribe;
-        },
-      } as unknown as SettingsWatcher,
-      {
         get merged() {
           return merged;
+        },
+        onReload: (listener: typeof onReload) => {
+          onReload = listener;
+          return unsubscribe;
         },
       } as unknown as LoadedSettings,
       config,
@@ -61,18 +54,14 @@ describe('registerPermissionsRestartNotice', () => {
       flags,
     );
   };
-  // The watcher passes the settings from right before the edit.
-  const editSettings = async (after: Settings) => {
-    const mergedBefore = merged;
+  const reload = (after: Settings) => {
+    const before = merged;
     merged = after;
-    await listener([
-      {
-        scope: SettingScope.User,
-        path: '/settings.json',
-        changeType: 'modified',
-        mergedBefore,
-      },
-    ]);
+    onReload(before);
+  };
+  const editSettings = async (after: Settings) => {
+    reload(after);
+    await Promise.resolve();
   };
   const edit = (permissions: Settings['permissions']) =>
     editSettings({ ...merged, permissions });
@@ -193,7 +182,7 @@ describe('registerPermissionsRestartNotice', () => {
   });
 
   it('notifies when a rule added with /permissions is removed on disk', async () => {
-    // The watcher does not report the write made by /permissions itself.
+    // The write made by /permissions itself does not reload the settings.
     manager!.addPersistentRule('Bash(npm test)', 'allow');
     merged = { permissions: { allow: ['Bash(git *)', 'Bash(npm test)'] } };
     await edit({ allow: ['Bash(git *)'] });
@@ -210,7 +199,7 @@ describe('registerPermissionsRestartNotice', () => {
   it('notifies again when a rule restored with /permissions is removed again', async () => {
     await edit({});
     expect(onNotice).toHaveBeenCalledOnce();
-    // The watcher does not report the write made by /permissions itself.
+    // The write made by /permissions itself does not reload the settings.
     merged = { permissions: { allow: ['Bash(git *)'] } };
     await edit({});
     expect(onNotice).toHaveBeenCalledTimes(2);
@@ -299,7 +288,7 @@ describe('registerPermissionsRestartNotice', () => {
 
   it('stays silent in safe mode, which ignores saved rules', async () => {
     safeMode = true;
-    listener = () => {};
+    onReload = () => {};
     register();
     await edit({ deny: ['Bash(rm *)'] });
     expect(onNotice).not.toHaveBeenCalled();
@@ -344,6 +333,81 @@ describe('registerPermissionsRestartNotice', () => {
     appEvents.on(AppEvent.PermissionsRestartRequired, onNotice);
     await Promise.resolve();
     expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when a rule moves between files in one round of reloads', async () => {
+    const start = merged;
+    reload({});
+    reload(start);
+    await Promise.resolve();
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it('survives a failing check and still reports the next edit', async () => {
+    const listRules = vi.spyOn(manager!, 'listRules').mockImplementation(() => {
+      throw new Error('broken');
+    });
+    await edit({});
+    listRules.mockRestore();
+    await edit({ deny: ['Bash(rm *)'] });
+    expect(onNotice).toHaveBeenCalledOnce();
+  });
+
+  it('notifies when only the first of several reloads adds a rule', async () => {
+    const permissions = { ...merged.permissions, deny: ['Bash(rm *)'] };
+    reload({ permissions });
+    reload({ permissions, ui: { theme: 'other' } });
+    await Promise.resolve();
+    expect(onNotice).toHaveBeenCalledOnce();
+  });
+
+  it('drops a pending check when disposed', async () => {
+    reload({});
+    dispose();
+    await Promise.resolve();
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it('notifies when something other than the watcher reloads the edit', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-notice-'));
+    const file = (name: string, settings: Settings = {}) => ({
+      path: path.join(dir, name),
+      settings,
+      originalSettings: settings,
+    });
+    const settings = new LoadedSettings(
+      file('system.json'),
+      file('defaults.json'),
+      file('user.json', { permissions: { allow: ['Bash(git *)'] } }),
+      file('workspace.json'),
+      true,
+      new Set(),
+    );
+    dispose();
+    dispose = registerPermissionsRestartNotice(
+      settings,
+      config,
+      settings.merged,
+      { allowedTools: ['Bash(from-argv *)'] },
+    );
+    try {
+      fs.writeFileSync(
+        settings.user.path,
+        JSON.stringify({
+          permissions: { allow: ['Bash(git *)'], deny: ['Bash(rm *)'] },
+        }),
+      );
+      // The status line does this at the end of each turn.
+      settings.reloadScopeFromDisk(SettingScope.User);
+      await Promise.resolve();
+      expect(onNotice).toHaveBeenCalledOnce();
+      // The watcher reloads the same edit a moment later.
+      settings.reloadScopeFromDisk(SettingScope.User);
+      await Promise.resolve();
+      expect(onNotice).toHaveBeenCalledOnce();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('stops when disposed', async () => {

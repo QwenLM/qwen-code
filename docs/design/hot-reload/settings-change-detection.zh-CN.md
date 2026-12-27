@@ -399,7 +399,7 @@ cd packages/core && npx vitest run src/config/
 > **状态：抑制守卫已实现；一项 schema 标记修改仍待调查。** 上述子任务 1 对任意语义变化为每个 scope 发出一个 `SettingsChangeEvent`。本后续任务增加过滤，使仅涉及无法在重启前生效的设置，或敏感设置（凭据）的变更不通知监听器。
 >
 > - **已完成**：`SettingsWatcher.handleChange()` 中基于 `requiresRestart` 的抑制守卫及单测，参见下述机制。
-> - **已完成**：权限规则保持 `requiresRestart: true`，因为会话只在启动时读取一次。watcher 仍会为其发出通知，以便提示用户重启（见下文“权限规则”）。
+> - **已完成**：权限规则保持 `requiresRestart: true`，因为会话只在启动时读取一次。改为提示用户重启（见下文“权限规则”）。
 > - **待完成**：`modelProviders` → `true` 的 schema 修正，须先验证运行时读取路径。
 
 ### 动机
@@ -422,9 +422,9 @@ cd packages/core && npx vitest run src/config/
 
 1. **`collectChangedKeys(before, after)`** 对重载前内存状态做快照（`structuredClone`），遍历前后状态，收集值发生变化的每个叶节点的点分路径。递归普通对象，整体比较数组和原始值（对应 `permissions.allow` 等 schema 数组键）。新增或删除键均表现为叶节点变化，因此不需要额外存在性检查即可覆盖文件创建和删除。
 2. **`isRestartRequiredKey(path)`** 采用**等于该路径或为其前缀的最长 schema 键**解析每个变化路径。自由对象设置（`env`、`modelProviders`）是 schema 叶键，故 `env.FOO` 对应 `env` 定义。未知键默认**不**要求重启，不静默抑制无法分类的变更。
-3. scope **仅当至少一个变化键可热重载**（`!isRestartRequiredKey`）**或承载权限规则**（`PERMISSION_RULE_KEYS`）时通知。否则不产生事件。
+3. scope **仅当至少一个变化键可热重载**（`!isRestartRequiredKey`）时通知。所有变化键均要求重启时，不产生事件。
 
-`SettingsChangeEvent` 还带有 `mergedBefore`，即重载前一刻的合并设置，监听器可据此判断本次编辑改变了什么；在事件中携带过滤后变化键可作为后续增强。自写入抑制（空差异 → 无事件）、防抖、串行化和监听器超时均不变。
+`SettingsChangeEvent` 形状不变，仍为 `{ scope, path, changeType }`；在事件中携带过滤后变化键可作为后续增强。自写入抑制（空差异 → 无事件）、防抖、串行化和监听器超时均不变。
 
 ### 两项需要验证的 schema 值
 
@@ -436,20 +436,20 @@ cd packages/core && npx vitest run src/config/
    - **调查项**：搜索 content-generator/client 构造，确认运行时不会重新读取 `modelProviders`。预期结果：`false` 为潜在 bug，改为 `true`。
 2. **权限规则：保持 `requiresRestart: true`**（`permissions.*`，以及旧式 `tools.allowed` 和 `tools.exclude`）
    - **结论**：会话不会重新读取它们。`loadCliConfig()` 把规则复制到 `Config`，`PermissionManager` 只在启动时解析一次，因此磁盘上的编辑需要重启才生效。“Always allow” 和 `/permissions` 直接修改运行中的 `PermissionManager`，因此立即生效。
-   - 如果抑制该事件，用户添加 deny 规则后将看不到任何迹象表明当前会话仍未使用它。因此 `settingsWatcher.ts` 中的 `PERMISSION_RULE_KEYS` 是明确的例外；当编辑使文件与正在使用的规则不同时，`registerPermissionsRestartNotice()` 会显示重启警告。只有两套终端界面会显示它：ACP 和无界面会话目前没有提示。
-   - 该子树中的其他键（如 `permissions.autoMode.*`）仍被抑制。
+   - watcher 会抑制该事件；仅此而已的话，用户添加 deny 规则后将看不到任何迹象表明当前会话仍未使用它。因此，当编辑使文件与正在使用的规则不同时，`registerPermissionsRestartNotice()` 会显示重启警告。只有两套终端界面会显示它：ACP 和无界面会话目前没有提示。
+   - 该警告监听的是 `LoadedSettings.onReload()`，而不是 watcher。状态栏和 `/hooks` 也会重载文件；如果它们先重载了某次编辑，watcher 就看不到差异。
 
 > 注意：`requiresRestart` 也用于设置 UI 和重启提示，所以修改标记也会改变这些行为。该改变可接受且更准确，但应在 PR 描述中说明。
 
 ### 验收标准
 
 - 只修改需要重启或敏感键（`security.auth.*`、`env`、`modelProviders`、`mcpServers`、`proxy` 等）时，**不**发出 `SettingsChangeEvent`。
-- 例外：修改权限规则（`permissions.allow`、`.ask`、`.deny`、`tools.allowed`、`tools.exclude`）会发出事件，尽管规则要重启后才生效。
+- 修改权限规则同样不发出事件，但会在终端界面显示重启警告。
 - 修改可热重载键（`ui.*`、`model.name` 等）仍发出事件。
 - 混合变更（一个要求重启键和一个可热重载键）仍发出事件，因为可热重载部分需要刷新。
 - 修改未知（非 schema）键仍发出事件，不静默抑制。
 
 测试状态：
 
-- **已完成**：`settingsWatcher.test.ts` 的 `restart-required suppression` 测试组覆盖全部抑制（`env`、`security.auth.apiKey`）、全部允许（`ui.theme`）、混合、未知键及权限规则情形。`permissions-restart-notice.test.ts` 覆盖重启警告的出现条件。
+- **已完成**：`settingsWatcher.test.ts` 的 `restart-required suppression` 测试组覆盖全部抑制（`env`、`security.auth.apiKey`）、全部允许（`ui.theme`）、混合及未知键情形。`permissions-restart-notice.test.ts` 覆盖重启警告的出现条件。
 - **待完成（与 schema 标记修改一起）**：`settingsSchema.test.ts` 固定修正后的 `modelProviders` 值。

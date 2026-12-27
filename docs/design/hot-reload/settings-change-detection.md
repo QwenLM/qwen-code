@@ -405,8 +405,8 @@ Edit `~/.qwen/settings.json` during a running session and observe debug log outp
 > - **Done:** the `requiresRestart`-based suppression gate in
 >   `SettingsWatcher.handleChange()` plus unit tests (see Mechanism below).
 > - **Done:** permission rules stay `requiresRestart: true`, because a session
->   reads them once at startup. The watcher still notifies for them, so that the
->   user can be told to restart (see "Permission rules" below).
+>   reads them once at startup. The user is told to restart
+>   instead (see "Permission rules" below).
 > - **Pending:** the `modelProviders` → `true` schema correction, gated on
 >   verifying the runtime read path first.
 
@@ -453,11 +453,11 @@ keys changed. It is replaced by a leaf-level diff + per-key classification:
    **not** restart-required, so a change we cannot classify is never silently
    suppressed.
 3. The scope notifies **only if at least one changed key is hot-reloadable**
-   (`!isRestartRequiredKey`) **or holds permission rules**
-   (`PERMISSION_RULE_KEYS`). Otherwise the scope produces no event.
+   (`!isRestartRequiredKey`). If every changed key is restart-required, the
+   scope produces no event.
 
-`SettingsChangeEvent` also carries `mergedBefore`, the merged settings from right
-before the reload, so that a listener can tell what the edit changed. Carrying the surviving changed keys on the event is left as a possible later
+`SettingsChangeEvent`'s shape is unchanged (still `{ scope, path, changeType }`);
+carrying the surviving changed keys on the event is left as a possible later
 enhancement. Self-write suppression (empty diff → no event), debounce,
 serialization, and listener-timeout behavior are all unchanged.
 
@@ -482,14 +482,14 @@ actual runtime read path before flipping a flag.**
      rules into `Config`, and `PermissionManager` parses them once at startup. An
      edit on disk therefore needs a restart. "Always allow" and `/permissions`
      change the running `PermissionManager` directly, so they apply at once.
-   - Suppressing the event would leave a user who adds a deny rule without any
-     sign that the session still runs without it. `PERMISSION_RULE_KEYS` in
-     `settingsWatcher.ts` is therefore an explicit exception, and
-     `registerPermissionsRestartNotice()` shows a restart warning when an edit
-     makes the files differ from the rules in use. Only the two terminal UIs
-     show it: ACP and headless sessions give no notice yet.
-   - Other keys in the subtree, such as `permissions.autoMode.*`, are still
-     suppressed.
+   - The watcher suppresses the event, which alone would leave a user who adds a
+     deny rule without any sign that the session still runs without it.
+     `registerPermissionsRestartNotice()` therefore shows a restart warning when
+     an edit makes the files differ from the rules in use. Only the two terminal
+     UIs show it: ACP and headless sessions give no notice yet.
+   - The warning listens to `LoadedSettings.onReload()`, not to the watcher. The
+     status line and `/hooks` also reload the files, and the watcher finds no
+     difference when they reload an edit first.
 
 > Note: because `requiresRestart` is also surfaced in the settings UI / restart
 > prompts, flipping these flags changes that behavior too. That is acceptable
@@ -500,9 +500,8 @@ actual runtime read path before flipping a flag.**
 - A change touching only restart-required/sensitive keys (`security.auth.*`,
   `env`, `modelProviders`, `mcpServers`, `proxy`, …) emits **no**
   `SettingsChangeEvent`.
-- Exception: a change to permission rules (`permissions.allow`, `.ask`, `.deny`,
-  `tools.allowed`, `tools.exclude`) emits an event, although the rules apply only
-  after a restart.
+- A change to permission rules emits no event either, but shows a restart warning
+  in the terminal UIs.
 - A change to a hot-reloadable key (`ui.*`, `model.name`, …) still emits an event.
 - A mixed change (one restart-required key + one hot-reloadable key) still emits
   an event (the hot-reloadable part legitimately needs to refresh).
@@ -513,7 +512,7 @@ Test status:
 
 - **Done** — `settingsWatcher.test.ts` `restart-required suppression` block
   covers all-suppressed (`env`, `security.auth.apiKey`), all-allowed
-  (`ui.theme`), mixed, unknown-key, and permission-rule cases.
+  (`ui.theme`), mixed, and unknown-key cases.
   `permissions-restart-notice.test.ts` covers when the restart warning appears.
 - **Pending (with the schema flip)** — a `settingsSchema.test.ts` assertion
   pinning the corrected `modelProviders` value.
