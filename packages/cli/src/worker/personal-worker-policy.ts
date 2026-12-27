@@ -217,6 +217,17 @@ export function resolvePhysicalConfigPath(rawPath: string): string {
   }
 }
 
+export function resolvePersonalWorkerConfigPath(
+  configPath?: string,
+  homedir?: string,
+  env?: NodeJS.ProcessEnv,
+): string {
+  return resolvePhysicalConfigPath(
+    resolveExplicitConfigPath(configPath) ??
+      defaultPersonalWorkerConfigPath(homedir, env),
+  );
+}
+
 export async function writeFileAtomic(
   filePath: string,
   content: string,
@@ -613,7 +624,7 @@ export async function savePersonalWorkerConfig(
 ): Promise<void> {
   const target = resolvePhysicalConfigPath(configPath);
   await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  await withPersonalWorkerConfigLock(target, (lockSignal) => {
+  await withPersonalWorkerLock(target, 'config', (lockSignal) => {
     signal?.throwIfAborted();
     return writeWorkerConfig(
       config,
@@ -637,11 +648,16 @@ function writeWorkerConfig(
 
 export async function deletePersonalWorkerConfig(
   configPath = defaultPersonalWorkerConfigPath(),
+  beforeDelete?: () => Promise<void>,
 ): Promise<boolean> {
   const target = resolvePhysicalConfigPath(configPath);
   try {
     await fs.access(path.dirname(target));
-    await withPersonalWorkerConfigLock(target, () => fs.unlink(target));
+    await withPersonalWorkerLock(target, 'config', async (signal) => {
+      await beforeDelete?.();
+      signal.throwIfAborted();
+      await fs.unlink(target);
+    });
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -695,7 +711,7 @@ export async function addPersonalWorkerRoots(
     resolveExplicitConfigPath(options?.configPath) ??
     defaultPersonalWorkerConfigPath();
   const configPath = resolvePhysicalConfigPath(rawConfigPath);
-  return withExistingConfig(configPath, async (loaded, signal) => {
+  return withExistingWorkerConfig(configPath, async (loaded, signal) => {
     const canonicalInputs = await canonicalizeAllowedRoots(rawDirs, {
       allowUnsafeRoot: options?.allowUnsafeRoot === true,
       requireAbsolute: true,
@@ -743,11 +759,8 @@ export async function removePersonalWorkerRoots(
     configPath?: string;
   },
 ): Promise<RemovePersonalWorkerRootsResult> {
-  const configPath = resolvePhysicalConfigPath(
-    resolveExplicitConfigPath(options?.configPath) ??
-      defaultPersonalWorkerConfigPath(),
-  );
-  return withExistingConfig(configPath, async (loaded, signal) => {
+  const configPath = resolvePersonalWorkerConfigPath(options?.configPath);
+  return withExistingWorkerConfig(configPath, async (loaded, signal) => {
     const parsedTargets: Array<{ display: string; keys: string[] }> = [];
     const seenTargets = new Set<string>();
     for (const raw of rawDirs) {
@@ -828,7 +841,7 @@ export async function removePersonalWorkerRoots(
   });
 }
 
-async function withExistingConfig<T>(
+export async function withExistingWorkerConfig<T>(
   configPath: string,
   fn: (config: PersonalWorkerConfig, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
@@ -843,24 +856,35 @@ async function withExistingConfig<T>(
       if (error.code === 'ENOENT') throw missing();
       throw error;
     });
-  return withPersonalWorkerConfigLock(configPath, async (signal) => {
+  return withPersonalWorkerLock(configPath, 'config', async (signal) => {
     const config = await loadPersonalWorkerConfig(configPath);
     if (!config) throw missing();
     return fn(config, signal);
   });
 }
 
-async function withPersonalWorkerConfigLock<T>(
-  configPath: string,
+export async function withPersonalWorkerLock<T>(
+  filePath: string,
+  kind: 'config' | 'service',
   fn: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
-  const release = await lockfile.lock(configPath, {
-    realpath: false,
-    stale: 10_000,
-    retries: { retries: 60, minTimeout: 40, maxTimeout: 200 },
-    onCompromised: (error) => controller.abort(error),
-  });
+  let release: Awaited<ReturnType<typeof lockfile.lock>>;
+  try {
+    release = await lockfile.lock(filePath, {
+      realpath: false,
+      stale: 10_000,
+      retries: { retries: 60, minTimeout: 40, maxTimeout: 200 },
+      onCompromised: (error) => controller.abort(error),
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ELOCKED') {
+      throw new Error(
+        `Personal worker ${kind} at ${filePath} is locked by another process. Wait for other qwen worker commands to finish and try again.`,
+      );
+    }
+    throw error;
+  }
   try {
     const result = await fn(controller.signal);
     controller.signal.throwIfAborted();
