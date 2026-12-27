@@ -105,13 +105,28 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             if (!Files.isRegularFile(worker, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 throw unsupported();
             }
-            var exchange = HostCommandRunner.runGitIdentity(List.of(node, worker.toString()), input);
+            HostCommandRunner.Result exchange;
+            try {
+                exchange = HostCommandRunner.runGitIdentity(List.of(node, worker.toString()), input);
+            } catch (RuntimeBrokerException failure) {
+                throw githubUnavailable();
+            }
             if (exchange.exitCode() == 0 && exchange.stdout().length <= 65536) {
                 Map<String, Object> envelope;
                 try {
                     envelope = JsonCodec.parseObject(exchange.stdout(), "Workspace GitHub identity");
                 } catch (RuntimeBrokerException failure) {
                     throw unsupported();
+                }
+                if (envelope.size() == 3 && Boolean.FALSE.equals(envelope.get("ok"))
+                        && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
+                        && "unstable".equals(envelope.get("code"))) {
+                    throw new RuntimeBrokerException(503, "workspace_github_unavailable",
+                            "Workspace GitHub identity changed during observation; retry.", true);
+                }
+                if (envelope.size() == 2 && Boolean.FALSE.equals(envelope.get("ok"))
+                        && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))) {
+                    throw githubUnavailable();
                 }
                 if (envelope.size() == 3 && Boolean.TRUE.equals(envelope.get("ok"))
                         && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
@@ -256,6 +271,10 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
 
     public static RuntimeBrokerException unsupported() {
         return new RuntimeBrokerException(409, "workspace_files_unsupported", "Workspace file access requires an updated CLI.", false);
+    }
+
+    private static RuntimeBrokerException githubUnavailable() {
+        return new RuntimeBrokerException(409, "workspace_github_unavailable", "Workspace GitHub operation is unavailable.", false);
     }
 
     private static RuntimeBrokerException uncertain() {
