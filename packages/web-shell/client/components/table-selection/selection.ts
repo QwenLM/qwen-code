@@ -59,6 +59,25 @@ export function isChartEligible(
   );
 }
 
+function escapePromptChar(char: string): string {
+  if (char === '\n' || char === '\t' || char === '\r') return char;
+  // Emit one escape per UTF-16 code unit, including both halves of a pair.
+  return char
+    .split('')
+    .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    .join('');
+}
+
+// Prompt routing scans the full text for mentions, even inside annotations.
+function escapePromptText(text: string): string {
+  return text.replace(/[@<>`!$\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, escapePromptChar);
+}
+
+// SQL drafts keep normal operators and parameters; only @ can divert an agent.
+export function escapeSqlPromptText(text: string): string {
+  return text.replace(/[@\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, escapePromptChar);
+}
+
 export function selectionRevision(parts: readonly unknown[]): string {
   return JSON.stringify(
     parts.map((part) => {
@@ -184,15 +203,7 @@ export function selectionTag(
   ]
     .filter(Boolean)
     .join(' · ');
-  // Prompt routing scans the full text for mentions, even inside annotations.
-  const json = JSON.stringify(data).replace(
-    /[@<>`!$\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
-    (c) =>
-      c
-        .split('')
-        .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
-        .join(''),
-  );
+  const json = escapePromptText(JSON.stringify(data));
   return {
     id: `table-selection:${id}`,
     kind: 'table-selection',
