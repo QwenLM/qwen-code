@@ -20,14 +20,11 @@ export function useMockAppTranscriptSummary(
   messages: readonly Message[],
   opts: UseAppTranscriptSummaryOptions,
 ): AppTranscriptSummaryResult {
+  // Mirrors the real hook's stable getter identity: "Ask for details" re-checks
+  // the transcript after an await, so the getter captured at click time must
+  // still see the newest blocks.
   const latestBlocksRef = useRef(blocks);
   latestBlocksRef.current = blocks;
-  const latestMessagesRef = useRef(messages);
-  latestMessagesRef.current = messages;
-  const getLatestMessages = useCallback(
-    () => latestMessagesRef.current as Message[],
-    [],
-  );
   const getLatestBlocks = useCallback(() => latestBlocksRef.current, []);
   const trackAttachmentActivity = useMemo(createAttachmentActivityTracker, []);
   const { attachmentDeps } = collectAttachmentAndToolDeps(blocks);
@@ -55,7 +52,10 @@ export function useMockAppTranscriptSummary(
       toolActivityMessages: messages,
       compressionReconcileBlocks: blocks,
     },
-    getLatestMessages,
+    // Not stabilized like the real hook: a stable identity stops App's deferred
+    // cancelled-retry drain from re-running on a transcript change, which fails
+    // four AppRetryAndScheduling expectations.
+    getLatestMessages: () => messages as Message[],
     getLatestBlocks,
   };
 }
