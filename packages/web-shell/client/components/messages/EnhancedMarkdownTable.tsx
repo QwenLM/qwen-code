@@ -562,6 +562,18 @@ function applyColumnWidth(
   };
 }
 
+function applySelectionFocus(
+  current: SelectionRange | null,
+  rowIndex: number,
+  columnIndex: number,
+): SelectionRange | null {
+  if (!current) return current;
+  if (current.focusRow === rowIndex && current.focusCol === columnIndex) {
+    return current;
+  }
+  return { ...current, focusRow: rowIndex, focusCol: columnIndex };
+}
+
 function getSelectionText(
   range: SelectionRange | null,
   rows: EnhancedTableRow[],
@@ -2243,7 +2255,6 @@ export function EnhancedTable({
   const extendSelection = useCallback(
     (rowIndex: number, columnIndex: number) => {
       if (!draggingRef.current) return;
-      setIsDragging(true);
       pendingSelectionRef.current = { rowIndex, columnIndex };
       if (selectionFrameRef.current) return;
       selectionFrameRef.current = requestAnimationFrame(() => {
@@ -2252,13 +2263,11 @@ export function EnhancedTable({
         pendingSelectionRef.current = null;
         if (!pendingSelection) return;
         setSelection((current) =>
-          current
-            ? {
-                ...current,
-                focusRow: pendingSelection.rowIndex,
-                focusCol: pendingSelection.columnIndex,
-              }
-            : current,
+          applySelectionFocus(
+            current,
+            pendingSelection.rowIndex,
+            pendingSelection.columnIndex,
+          ),
         );
       });
     },
@@ -2357,13 +2366,11 @@ export function EnhancedTable({
     pendingSelectionRef.current = null;
     if (!pendingSelection) return;
     setSelection((current) =>
-      current
-        ? {
-            ...current,
-            focusRow: pendingSelection.rowIndex,
-            focusCol: pendingSelection.columnIndex,
-          }
-        : current,
+      applySelectionFocus(
+        current,
+        pendingSelection.rowIndex,
+        pendingSelection.columnIndex,
+      ),
     );
   }, []);
 
@@ -2621,8 +2628,9 @@ export function EnhancedTable({
     };
   }, [activeColumn, cellDialog, columnContextMenu, openFilterMenu, shell]);
 
+  const hasSelection = selection !== null;
   useEffect(() => {
-    if (!selection) return;
+    if (!hasSelection) return;
     const clearSelectionOnOutsideMouseDown = (event: MouseEvent) => {
       const path = event.composedPath();
       const isCopyMenuClick = path.some(
@@ -2646,7 +2654,7 @@ export function EnhancedTable({
         clearSelectionOnOutsideMouseDown,
       );
     };
-  }, [selection, shell, stopDragging]);
+  }, [hasSelection, shell, stopDragging]);
 
   const orderedVisibleColumnIndexes = useMemo(
     () =>
@@ -2751,10 +2759,9 @@ export function EnhancedTable({
       orderedVisibleColumnIndexes,
     ],
   );
-  const flexibleColumnCount = orderedVisibleColumnIndexes.filter(
-    (index) => columnWidths[index] === undefined,
-  ).length;
-  const hasFillerColumn = flexibleColumnCount === 0;
+  const hasFillerColumn = orderedVisibleColumnIndexes.every(
+    (index) => columnWidths[index] !== undefined,
+  );
   const currentCellDialogCell = useMemo(() => {
     if (!cellDialog) return null;
     const row = visibleRows.find((item) => item.key === cellDialog.rowKey);
@@ -3127,6 +3134,34 @@ export function EnhancedTable({
     () =>
       new Set(getSelectedColumnIndexes(selection, orderedVisibleColumnIndexes)),
     [selection, orderedVisibleColumnIndexes],
+  );
+  const markdownSelectionForAction = useMemo(
+    () =>
+      scope
+        ? markdownSelection(
+            table,
+            visibleRows,
+            selection
+              ? [...selectedColumnIndexSet]
+              : orderedVisibleColumnIndexes,
+            selectionRowBounds,
+            searchQuery,
+            filters,
+            sort,
+          )
+        : undefined,
+    [
+      filters,
+      orderedVisibleColumnIndexes,
+      scope,
+      searchQuery,
+      selectedColumnIndexSet,
+      selection,
+      selectionRowBounds,
+      sort,
+      table,
+      visibleRows,
+    ],
   );
 
   const isCellSelected = (rowIndex: number, columnIndex: number): boolean => {
@@ -3622,6 +3657,59 @@ export function EnhancedTable({
     stopDragging();
   };
 
+  const handleCellMouseDown = (
+    event: ReactMouseEvent<HTMLTableCellElement>,
+  ) => {
+    const cell = event.currentTarget;
+    startSelection(
+      event,
+      Number(cell.dataset.rowIndex),
+      Number(cell.dataset.columnIndex),
+    );
+  };
+
+  const handleCellMouseEnter = (
+    event: ReactMouseEvent<HTMLTableCellElement>,
+  ) => {
+    if (!draggingRef.current) return;
+    const cell = event.currentTarget;
+    extendSelection(
+      Number(cell.dataset.rowIndex),
+      Number(cell.dataset.columnIndex),
+    );
+  };
+
+  const handleCellTouchStart = (
+    event: ReactTouchEvent<HTMLTableCellElement>,
+  ) => {
+    const cell = event.currentTarget;
+    startTouchSelection(
+      event,
+      Number(cell.dataset.rowIndex),
+      Number(cell.dataset.columnIndex),
+    );
+  };
+
+  const handleCellTouchCancel = () => {
+    lastTapRef.current = null;
+    stopDragging();
+  };
+
+  const handleCellDoubleClick = (
+    event: ReactMouseEvent<HTMLTableCellElement>,
+  ) => {
+    if (
+      isInteractiveSelectionTarget(event.target) ||
+      Date.now() < suppressSyntheticDoubleClickUntilRef.current
+    ) {
+      return;
+    }
+    const cell = event.currentTarget;
+    const row = visibleRows[Number(cell.dataset.rowIndex)];
+    if (!row) return;
+    openCellDialog(row.key, Number(cell.dataset.columnIndex));
+  };
+
   const copySelection = () => {
     const text = getSelectionText(
       selection,
@@ -3917,17 +4005,7 @@ export function EnhancedTable({
                   )
                   ?.scrollIntoView?.({ block: 'center', inline: 'center' });
               }}
-              selection={markdownSelection(
-                table,
-                visibleRows,
-                selection
-                  ? [...selectedColumnIndexSet]
-                  : orderedVisibleColumnIndexes,
-                selectionRowBounds,
-                searchQuery,
-                filters,
-                sort,
-              )}
+              selection={markdownSelectionForAction}
               onAdded={
                 fullscreen
                   ? (focus) => {
@@ -4491,31 +4569,13 @@ export function EnhancedTable({
                             style={cellAlignStyle}
                             data-row-index={rowIndex}
                             data-column-index={columnIndex}
-                            onMouseDown={(event) =>
-                              startSelection(event, rowIndex, columnIndex)
-                            }
-                            onMouseEnter={() =>
-                              extendSelection(rowIndex, columnIndex)
-                            }
-                            onTouchStart={(event) =>
-                              startTouchSelection(event, rowIndex, columnIndex)
-                            }
+                            onMouseDown={handleCellMouseDown}
+                            onMouseEnter={handleCellMouseEnter}
+                            onTouchStart={handleCellTouchStart}
                             onTouchMove={extendTouchSelection}
                             onTouchEnd={endTouchSelection}
-                            onTouchCancel={() => {
-                              lastTapRef.current = null;
-                              stopDragging();
-                            }}
-                            onDoubleClick={(event) => {
-                              if (
-                                isInteractiveSelectionTarget(event.target) ||
-                                Date.now() <
-                                  suppressSyntheticDoubleClickUntilRef.current
-                              ) {
-                                return;
-                              }
-                              openCellDialog(row.key, columnIndex);
-                            }}
+                            onTouchCancel={handleCellTouchCancel}
+                            onDoubleClick={handleCellDoubleClick}
                           >
                             {renderCellContent(cell, longTextExpanded)}
                           </td>
