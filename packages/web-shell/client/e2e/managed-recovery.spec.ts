@@ -366,6 +366,9 @@ test('recovery evidence controls sending even after Java failure @smoke', async 
   const scenario = await installRecovery(page);
   const send = page.getByRole('button', { name: 'Send message', exact: true });
   await expect(send).toBeHidden();
+  await expect(
+    page.locator('[data-web-shell-composer-submit]'),
+  ).toHaveAttribute('hidden', '');
   await expect(page.locator('[data-web-shell-composer-continue]')).toHaveCount(
     0,
   );

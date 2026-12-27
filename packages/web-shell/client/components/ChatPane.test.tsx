@@ -4891,9 +4891,8 @@ describe('ChatPane continuation errors', () => {
     rerender();
     expect(latestChatEditorProps.continueAction).toBeUndefined();
     sessionHasActivePromptValue = false;
-    latestChatEditorProps = undefined;
     rerender({ readOnly: true, onError: vi.fn() });
-    expect(latestChatEditorProps).toBeUndefined();
+    expect(container!.querySelector('[data-web-shell-composer]')).toBeNull();
   });
 });
 

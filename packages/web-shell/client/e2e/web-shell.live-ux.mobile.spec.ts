@@ -483,7 +483,9 @@ test('the trailing click of a double-click on Play does not cancel @smoke', asyn
   await page.waitForTimeout(100);
   expect(continuations).toEqual(['POST']);
   expect(cancelRequests(daemon)).toHaveLength(0);
-  await submit.click();
+  await page.mouse.move(x, y);
+  await page.mouse.down({ clickCount: 3 });
+  await page.mouse.up({ clickCount: 3 });
   await expect.poll(() => cancelRequests(daemon).length).toBe(1);
   expect(continuations).toEqual(['POST']);
 });
@@ -502,7 +504,14 @@ test('rapid double-tap on Play does not cancel the resumed turn @smoke', async (
   const y = box.y + box.height / 2;
   await play.tap();
   const submit = page.locator('[data-web-shell-composer-submit]');
-  await expect(submit).toHaveAccessibleName('Stop');
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-web-shell-composer-submit]')
+        ?.getAttribute('aria-label') === 'Stop',
+    undefined,
+    { polling: 10 },
+  );
   await page.touchscreen.tap(x, y);
   await page.waitForTimeout(100);
   expect(continuations).toEqual(['POST']);
