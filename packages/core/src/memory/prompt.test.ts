@@ -1176,6 +1176,17 @@ describe('managed auto-memory prompt helpers', () => {
     // every writer prompt renders must show the description quoted.
     expect(example).toMatch(/^description: "/m);
     expect(MEMORY_METADATA_ITEM_BOUNDS).toContain('and description value');
+    // Quoting alone is not a recipe: `"say "no""` and `"matches \d+"` are
+    // malformed frontmatter, so both rules must carry the escape forms.
+    const descriptionLine = example
+      .split('\n')
+      .find((line) => line.startsWith('description:'));
+    expect(MEMORY_METADATA_ITEM_BOUNDS).toContain(
+      'escaping any quote inside it as \\" and any backslash as \\\\',
+    );
+    expect(descriptionLine).toContain(
+      'escape any quote inside it as \\" and any backslash as \\\\',
+    );
   });
 
   it('carries the user and team tiers through the request-tail catalog', () => {
