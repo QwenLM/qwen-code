@@ -218,10 +218,26 @@ function evalActionsExpression(source, ctx) {
         return String(args[0] ?? '')
           .toLowerCase()
           .startsWith(String(args[1] ?? '').toLowerCase());
-      case 'contains':
+      case 'endsWith':
         return String(args[0] ?? '')
           .toLowerCase()
-          .includes(String(args[1] ?? '').toLowerCase());
+          .endsWith(String(args[1] ?? '').toLowerCase());
+      case 'contains':
+        return Array.isArray(args[0])
+          ? args[0].some((item) => actionsEqual(item, args[1]))
+          : String(args[0] ?? '')
+              .toLowerCase()
+              .includes(String(args[1] ?? '').toLowerCase());
+      case 'join': {
+        const sep = args.length > 1 ? String(args[1] ?? '') : ',';
+        return Array.isArray(args[0])
+          ? args[0].map((v) => String(v ?? '')).join(sep)
+          : String(args[0] ?? '');
+      }
+      case 'toJSON':
+        return JSON.stringify(args[0]);
+      case 'fromJSON':
+        return JSON.parse(String(args[0] ?? 'null'));
       case 'format': {
         const [template, ...rest] = args;
         return String(template ?? '').replace(/\{(\d+)\}/g, (_m, idx) =>
@@ -247,6 +263,17 @@ function evalTemplate(template, ctx) {
     const val = evalActionsExpression(expr.trim(), ctx);
     return val == null ? '' : String(val);
   });
+}
+
+function evalIfCondition(ifExpr, ctx) {
+  const trimmed = String(ifExpr).trim();
+  const unwrapped = trimmed.startsWith('${{')
+    ? trimmed
+        .replace(/^\$\{\{/, '')
+        .replace(/\}\}$/, '')
+        .trim()
+    : trimmed;
+  return Boolean(evalActionsExpression(unwrapped, ctx));
 }
 
 function releaseContext(
@@ -305,6 +332,14 @@ function dispatchContext(
     vars,
     needs,
   };
+}
+
+function evalRel(doc, opts, expr = doc.concurrency.group) {
+  return evalTemplate(expr, releaseContext(doc.name, opts));
+}
+
+function evalDisp(doc, opts, expr = doc.concurrency.group) {
+  return evalTemplate(expr, dispatchContext(doc.name, opts));
 }
 
 const listeners = listReleaseListenerWorkflows();
@@ -419,111 +454,74 @@ describe('release-listening workflow concurrency groups', () => {
     // finalize-release.yml (model)
     {
       const doc = byName['finalize-release.yml'];
-      const rel = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.0' }),
-      );
-      const disp = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, { inputs: { tag: 'v0.32.0' } }),
-      );
-      const other = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.1' }),
-      );
-      expect(disp).toBe(rel);
-      expect(other).not.toBe(rel);
+      const rel = evalRel(doc, { tagName: 'v0.32.0' });
+      expect(evalDisp(doc, { inputs: { tag: 'v0.32.0' } })).toBe(rel);
+      expect(evalRel(doc, { tagName: 'v0.32.1' })).not.toBe(rel);
     }
 
-    // desktop-release.yml: release, draft, and clobber for same version (with or without leading v) serialize; skipped releases stay isolated
+    // desktop-release.yml: release, draft, and clobber for same version serialize; skipped releases stay isolated
     {
       const doc = byName['desktop-release.yml'];
-      const rel = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, {
-          tagName: 'v0.32.0',
-          vars: { RELEASE_DESKTOP_SYNC_PUBLISH: 'true' },
-        }),
-      );
-      const pausedRel = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, {
-          tagName: 'v0.32.0',
-          vars: {},
-        }),
-      );
-      const draftNoV = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: {
-            version: '0.32.0',
-            dry_run: false,
-            draft: true,
-            clobber: false,
-            verify_only: false,
-          },
-        }),
-      );
-      const clobberWithV = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: {
-            version: 'v0.32.0',
-            dry_run: false,
-            draft: false,
-            clobber: true,
-            verify_only: false,
-          },
-        }),
-      );
-      const other = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, {
-          tagName: 'v0.32.1',
-          vars: { RELEASE_DESKTOP_SYNC_PUBLISH: 'true' },
-        }),
-      );
-      const verify = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: { version: '0.32.0-verify.1', verify_only: true },
-        }),
-      );
-      const dry = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: { version: '0.32.0', dry_run: true, verify_only: false },
-        }),
-      );
+      const syncVars = { RELEASE_DESKTOP_SYNC_PUBLISH: 'true' };
+      const rel = evalRel(doc, { tagName: 'v0.32.0', vars: syncVars });
+      const draftNoV = evalDisp(doc, {
+        inputs: {
+          version: '0.32.0',
+          dry_run: false,
+          draft: true,
+          clobber: false,
+          verify_only: false,
+        },
+      });
+      const clobberWithV = evalDisp(doc, {
+        inputs: {
+          version: 'v0.32.0',
+          dry_run: false,
+          draft: false,
+          clobber: true,
+          verify_only: false,
+        },
+      });
       expect(draftNoV).toBe(rel);
       expect(clobberWithV).toBe(rel);
-      expect(pausedRel).not.toBe(rel);
-      expect(other).not.toBe(rel);
-      expect(verify).not.toBe(rel);
-      expect(dry).not.toBe(rel);
+      expect(evalRel(doc, { tagName: 'v0.32.0', vars: {} })).not.toBe(rel);
+      expect(
+        evalRel(doc, {
+          tagName: 'v0.32.0',
+          repository: 'someone/fork',
+          vars: syncVars,
+        }),
+      ).not.toBe(rel);
+      expect(evalRel(doc, { tagName: 'v0.32.1', vars: syncVars })).not.toBe(
+        rel,
+      );
+      expect(
+        evalDisp(doc, {
+          inputs: { version: '0.32.0-verify.1', verify_only: true },
+        }),
+      ).not.toBe(rel);
+      expect(
+        evalDisp(doc, {
+          inputs: { version: '0.32.0', dry_run: true, verify_only: false },
+        }),
+      ).not.toBe(rel);
 
-      const publishGroup = doc.jobs.publish.concurrency?.group;
-      expect(publishGroup).toBeDefined();
+      const pubGroup = doc.jobs.publish.concurrency?.group;
+      expect(pubGroup).toBeDefined();
       const succeededNeeds = {
-        prepare: {
-          result: 'success',
-          outputs: { already_published: 'false' },
-        },
+        prepare: { result: 'success', outputs: { already_published: 'false' } },
         desktop_shell: { result: 'success', outputs: {} },
         build: { result: 'success', outputs: {} },
         verify_rpm_install: { result: 'success', outputs: {} },
       };
-      const stableFeedA = evalTemplate(
-        publishGroup,
-        releaseContext(doc.name, {
-          tagName: 'v0.32.0',
-          runId: '3001',
-          needs: succeededNeeds,
-        }),
+      const stableFeedA = evalRel(
+        doc,
+        { tagName: 'v0.32.0', runId: '3001', needs: succeededNeeds },
+        pubGroup,
       );
-      const stableFeedB = evalTemplate(
-        publishGroup,
-        dispatchContext(doc.name, {
+      const stableFeedB = evalDisp(
+        doc,
+        {
           runId: '3002',
           inputs: {
             version: '0.32.1',
@@ -533,11 +531,12 @@ describe('release-listening workflow concurrency groups', () => {
             verify_only: false,
           },
           needs: succeededNeeds,
-        }),
+        },
+        pubGroup,
       );
-      const draftPublish = evalTemplate(
-        publishGroup,
-        dispatchContext(doc.name, {
+      const draftPub = evalDisp(
+        doc,
+        {
           runId: '3003',
           inputs: {
             version: '0.32.1',
@@ -547,11 +546,27 @@ describe('release-listening workflow concurrency groups', () => {
             verify_only: false,
           },
           needs: succeededNeeds,
-        }),
+        },
+        pubGroup,
       );
-      const skippedPublish = evalTemplate(
-        publishGroup,
-        releaseContext(doc.name, {
+      const prereleasePub = evalDisp(
+        doc,
+        {
+          runId: '3005',
+          inputs: {
+            version: '0.32.1-rc.1',
+            dry_run: false,
+            draft: false,
+            prerelease: true,
+            verify_only: false,
+          },
+          needs: succeededNeeds,
+        },
+        pubGroup,
+      );
+      const skippedPub = evalRel(
+        doc,
+        {
           tagName: 'qwen-next-v1.0.0-beta.1',
           prerelease: true,
           runId: '3004',
@@ -561,102 +576,84 @@ describe('release-listening workflow concurrency groups', () => {
             build: { result: 'skipped', outputs: {} },
             verify_rpm_install: { result: 'skipped', outputs: {} },
           },
-        }),
+        },
+        pubGroup,
       );
       expect(stableFeedA).toBe(stableFeedB);
-      expect(draftPublish).not.toBe(stableFeedA);
-      expect(skippedPublish).not.toBe(stableFeedA);
-      expect(skippedPublish).not.toBe(draftPublish);
+      expect(draftPub).not.toBe(stableFeedA);
+      expect(prereleasePub).not.toBe(stableFeedA);
+      expect(skippedPub).not.toBe(stableFeedA);
+      expect(skippedPub).not.toBe(draftPub);
     }
 
-    // release-vscode-companion.yml: release and manual dispatch (with or without leading v, or via ref) serialize; paused releases stay isolated
+    // release-vscode-companion.yml: same-version dispatches serialize; paused/fork releases and dry runs stay isolated
     {
       const doc = byName['release-vscode-companion.yml'];
-      const rel = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.0' }),
-      );
-      const pausedRel = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, {
+      const rel = evalRel(doc, { tagName: 'v0.32.0' });
+      expect(
+        evalDisp(doc, {
+          inputs: { version: '0.32.0', ref: 'main', dry_run: false },
+        }),
+      ).toBe(rel);
+      expect(
+        evalDisp(doc, {
+          inputs: { version: 'v0.32.0', ref: 'main', dry_run: false },
+        }),
+      ).toBe(rel);
+      expect(
+        evalDisp(doc, {
+          inputs: { version: '', ref: 'v0.32.0', dry_run: false },
+        }),
+      ).toBe(rel);
+      expect(
+        evalRel(doc, {
           tagName: 'v0.32.0',
           vars: { RELEASE_VSCODE_SYNC_PUBLISH: 'false' },
         }),
-      );
-      const dispNoV = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: { version: '0.32.0', ref: 'main', dry_run: false },
-        }),
-      );
-      const dispWithV = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: { version: 'v0.32.0', ref: 'main', dry_run: false },
-        }),
-      );
-      const dispByRef = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: { version: '', ref: 'v0.32.0', dry_run: false },
-        }),
-      );
-      const other = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.1' }),
-      );
-      const dry = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
+      ).not.toBe(rel);
+      expect(
+        evalRel(doc, { tagName: 'v0.32.0', repository: 'someone/fork' }),
+      ).not.toBe(rel);
+      expect(evalRel(doc, { tagName: 'v0.32.1' })).not.toBe(rel);
+      expect(
+        evalDisp(doc, {
           inputs: { version: 'v0.32.0', ref: 'main', dry_run: true },
           runId: '9999',
         }),
-      );
-      expect(dispNoV).toBe(rel);
-      expect(dispWithV).toBe(rel);
-      expect(dispByRef).toBe(rel);
-      expect(pausedRel).not.toBe(rel);
-      expect(other).not.toBe(rel);
-      expect(dry).not.toBe(rel);
+      ).not.toBe(rel);
 
-      const publishGroup = doc.jobs.publish.concurrency?.group;
-      expect(publishGroup).toBeDefined();
-      const pubA = evalTemplate(
-        publishGroup,
-        releaseContext(doc.name, {
-          tagName: 'v0.32.0',
-          runId: '4001',
-          needs: {
-            prepare: { result: 'success', outputs: { is_dry_run: 'false' } },
-            build: { result: 'success', outputs: {} },
-          },
-        }),
+      const pubGroup = doc.jobs.publish.concurrency?.group;
+      expect(pubGroup).toBeDefined();
+      const pubNeeds = (isDryRun) => ({
+        prepare: { result: 'success', outputs: { is_dry_run: isDryRun } },
+        build: { result: 'success', outputs: {} },
+      });
+      const pubA = evalRel(
+        doc,
+        { tagName: 'v0.32.0', runId: '4001', needs: pubNeeds('false') },
+        pubGroup,
       );
-      const pubB = evalTemplate(
-        publishGroup,
-        dispatchContext(doc.name, {
+      const pubB = evalDisp(
+        doc,
+        {
           runId: '4002',
           inputs: { version: '0.32.1', ref: 'main', dry_run: false },
-          needs: {
-            prepare: { result: 'success', outputs: { is_dry_run: 'false' } },
-            build: { result: 'success', outputs: {} },
-          },
-        }),
+          needs: pubNeeds('false'),
+        },
+        pubGroup,
       );
-      const dryPub = evalTemplate(
-        publishGroup,
-        dispatchContext(doc.name, {
+      const dryPub = evalDisp(
+        doc,
+        {
           runId: '4003',
           inputs: { version: '0.32.1', ref: 'main', dry_run: true },
-          needs: {
-            prepare: { result: 'success', outputs: { is_dry_run: 'true' } },
-            build: { result: 'success', outputs: {} },
-          },
-        }),
+          needs: pubNeeds('true'),
+        },
+        pubGroup,
       );
-      const skippedPub = evalTemplate(
-        publishGroup,
-        releaseContext(doc.name, {
+      const skippedPub = evalRel(
+        doc,
+        {
           tagName: 'qwen-next-v1.0.0-beta.1',
           prerelease: true,
           runId: '4004',
@@ -664,7 +661,8 @@ describe('release-listening workflow concurrency groups', () => {
             prepare: { result: 'skipped', outputs: {} },
             build: { result: 'skipped', outputs: {} },
           },
-        }),
+        },
+        pubGroup,
       );
       expect(pubA).toBe(pubB);
       expect(dryPub).not.toBe(pubA);
@@ -672,61 +670,54 @@ describe('release-listening workflow concurrency groups', () => {
       expect(skippedPub).not.toBe(dryPub);
     }
 
-    // sync-release-to-oss.yml: tag-scoped at workflow level; only stable sync jobs serialize on shared OSS latest/installation paths
+    // sync-release-to-oss.yml: tag-scoped at workflow level; only stable sync jobs serialize on shared OSS paths
     {
       const doc = byName['sync-release-to-oss.yml'];
-      const rel = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.0' }),
-      );
-      const disp = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, { inputs: { tag: 'v0.32.0' } }),
-      );
-      const other = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.1' }),
-      );
-      expect(disp).toBe(rel);
-      expect(other).not.toBe(rel);
+      const rel = evalRel(doc, { tagName: 'v0.32.0' });
+      expect(evalDisp(doc, { inputs: { tag: 'v0.32.0' } })).toBe(rel);
+      expect(evalRel(doc, { tagName: 'v0.32.1' })).not.toBe(rel);
 
       const syncGroup = doc.jobs.sync.concurrency?.group;
       expect(syncGroup).toBeDefined();
-      const stableA = evalTemplate(
-        syncGroup,
-        releaseContext(doc.name, {
+      const stableA = evalRel(
+        doc,
+        {
           tagName: 'v0.32.0',
           needs: {
             prepare: { result: 'success', outputs: { is_stable: 'true' } },
           },
-        }),
-      );
-      const stableB = evalTemplate(
+        },
         syncGroup,
-        releaseContext(doc.name, {
+      );
+      const stableB = evalRel(
+        doc,
+        {
           tagName: 'v0.32.1',
           needs: {
             prepare: { result: 'success', outputs: { is_stable: 'true' } },
           },
-        }),
-      );
-      const preview = evalTemplate(
+        },
         syncGroup,
-        releaseContext(doc.name, {
+      );
+      const preview = evalRel(
+        doc,
+        {
           tagName: 'v0.32.0-preview.0',
           prerelease: true,
           needs: {
             prepare: { result: 'success', outputs: { is_stable: 'false' } },
           },
-        }),
-      );
-      const skipped = evalTemplate(
+        },
         syncGroup,
-        releaseContext(doc.name, {
+      );
+      const skipped = evalRel(
+        doc,
+        {
           tagName: 'qwen-next-v1.0.0-beta.1',
           prerelease: true,
           needs: { prepare: { result: 'skipped', outputs: {} } },
-        }),
+        },
+        syncGroup,
       );
       expect(stableA).toBe(stableB);
       expect(preview).not.toBe(stableA);
@@ -734,29 +725,18 @@ describe('release-listening workflow concurrency groups', () => {
       expect(skipped).not.toBe(preview);
     }
 
-    // dsw-swe-verified-release.yml: tag-scoped at workflow level; only runnable benchmark dispatches serialize on the DSW host
+    // dsw-swe-verified-release.yml: tag-scoped at workflow level; only runnable benchmark dispatches serialize
     {
       const doc = byName['dsw-swe-verified-release.yml'];
-      const rel = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.0' }),
-      );
-      const disp = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, { inputs: { release_tag: 'v0.32.0' } }),
-      );
-      const other = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.1' }),
-      );
-      expect(disp).toBe(rel);
-      expect(other).not.toBe(rel);
+      const rel = evalRel(doc, { tagName: 'v0.32.0' });
+      expect(evalDisp(doc, { inputs: { release_tag: 'v0.32.0' } })).toBe(rel);
+      expect(evalRel(doc, { tagName: 'v0.32.1' })).not.toBe(rel);
 
       const benchGroup = doc.jobs.benchmark.concurrency?.group;
       expect(benchGroup).toBeDefined();
-      const runnableA = evalTemplate(
-        benchGroup,
-        releaseContext(doc.name, {
+      const runnableA = evalRel(
+        doc,
+        {
           tagName: 'v0.32.0',
           needs: {
             release_gate: {
@@ -764,11 +744,12 @@ describe('release-listening workflow concurrency groups', () => {
               outputs: { should_run: 'true' },
             },
           },
-        }),
-      );
-      const runnableB = evalTemplate(
+        },
         benchGroup,
-        dispatchContext(doc.name, {
+      );
+      const runnableB = evalDisp(
+        doc,
+        {
           inputs: { release_tag: 'dsw-eas-tb-smoke-1' },
           needs: {
             release_gate: {
@@ -776,11 +757,12 @@ describe('release-listening workflow concurrency groups', () => {
               outputs: { should_run: 'true' },
             },
           },
-        }),
-      );
-      const gatedOut = evalTemplate(
+        },
         benchGroup,
-        releaseContext(doc.name, {
+      );
+      const gatedOut = evalRel(
+        doc,
+        {
           tagName: 'qwen-next-v1.0.0-beta.1',
           prerelease: true,
           needs: {
@@ -789,14 +771,16 @@ describe('release-listening workflow concurrency groups', () => {
               outputs: { should_run: 'false' },
             },
           },
-        }),
-      );
-      const skipped = evalTemplate(
+        },
         benchGroup,
-        releaseContext(doc.name, {
+      );
+      const skipped = evalRel(
+        doc,
+        {
           tagName: 'sdk-typescript-v0.1.61',
           needs: { release_gate: { result: 'skipped', outputs: {} } },
-        }),
+        },
+        benchGroup,
       );
       expect(runnableA).toBe(runnableB);
       expect(gatedOut).not.toBe(runnableA);
@@ -811,54 +795,35 @@ describe('release-listening workflow concurrency groups', () => {
     // release-sdk.yml
     {
       const doc = byName['release-sdk.yml'];
-      const stableRelA = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.0' }),
-      );
-      const stableRelB = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.1' }),
-      );
-      const stableDisp = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: {
-            dry_run: false,
-            create_nightly_release: false,
-            create_preview_release: false,
-          },
-        }),
-      );
-      const pausedRel = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, {
+      const stableRelA = evalRel(doc, { tagName: 'v0.32.0' });
+      const stableRelB = evalRel(doc, { tagName: 'v0.32.1' });
+      const stableDisp = evalDisp(doc, {
+        inputs: {
+          dry_run: false,
+          create_nightly_release: false,
+          create_preview_release: false,
+        },
+      });
+      const nightly = evalDisp(doc, {
+        inputs: { dry_run: false, create_nightly_release: true },
+      });
+      const preview = evalDisp(doc, {
+        inputs: { dry_run: false, create_preview_release: true },
+      });
+      expect(stableRelA).toBe(stableRelB);
+      expect(stableDisp).toBe(stableRelA);
+      expect(
+        evalRel(doc, {
           tagName: 'v0.32.0',
           vars: { RELEASE_SDK_SYNC_PUBLISH: 'false' },
         }),
-      );
-      const dryRun = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: { dry_run: true },
-          runId: '4444',
-        }),
-      );
-      const nightly = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: { dry_run: false, create_nightly_release: true },
-        }),
-      );
-      const preview = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: { dry_run: false, create_preview_release: true },
-        }),
-      );
-      expect(stableRelA).toBe(stableRelB);
-      expect(stableDisp).toBe(stableRelA);
-      expect(pausedRel).not.toBe(stableRelA);
-      expect(dryRun).not.toBe(stableRelA);
+      ).not.toBe(stableRelA);
+      expect(
+        evalRel(doc, { tagName: 'v0.32.0', repository: 'someone/fork' }),
+      ).not.toBe(stableRelA);
+      expect(
+        evalDisp(doc, { inputs: { dry_run: true }, runId: '4444' }),
+      ).not.toBe(stableRelA);
       expect(nightly).not.toBe(stableRelA);
       expect(preview).not.toBe(stableRelA);
       expect(nightly).not.toBe(preview);
@@ -867,38 +832,114 @@ describe('release-listening workflow concurrency groups', () => {
     // release-chrome-extension.yml
     {
       const doc = byName['release-chrome-extension.yml'];
-      const stableRelA = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.0' }),
-      );
-      const stableRelB = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, { tagName: 'v0.32.1' }),
-      );
-      const stableDisp = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
-          inputs: { ref: 'main', dry_run: false, publish: true },
-        }),
-      );
-      const pausedRel = evalTemplate(
-        doc.concurrency.group,
-        releaseContext(doc.name, {
+      const stableRelA = evalRel(doc, { tagName: 'v0.32.0' });
+      const stableRelB = evalRel(doc, { tagName: 'v0.32.1' });
+      const stableDisp = evalDisp(doc, {
+        inputs: { ref: 'main', dry_run: false, publish: true },
+      });
+      expect(stableRelA).toBe(stableRelB);
+      expect(stableDisp).toBe(stableRelA);
+      expect(
+        evalRel(doc, {
           tagName: 'v0.32.0',
           vars: { RELEASE_CHROME_SYNC_PUBLISH: 'false' },
         }),
-      );
-      const dryRun = evalTemplate(
-        doc.concurrency.group,
-        dispatchContext(doc.name, {
+      ).not.toBe(stableRelA);
+      expect(
+        evalRel(doc, { tagName: 'v0.32.0', repository: 'someone/fork' }),
+      ).not.toBe(stableRelA);
+      expect(
+        evalDisp(doc, {
           inputs: { ref: 'main', dry_run: true },
           runId: '5555',
         }),
-      );
-      expect(stableRelA).toBe(stableRelB);
-      expect(stableDisp).toBe(stableRelA);
-      expect(pausedRel).not.toBe(stableRelA);
-      expect(dryRun).not.toBe(stableRelA);
+      ).not.toBe(stableRelA);
+    }
+  });
+
+  it('declares every needs.<job>.outputs.<name> referenced in job-level concurrency groups', () => {
+    for (const { name, doc } of listeners) {
+      for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+        const group = job?.concurrency?.group;
+        if (!group) continue;
+        const declaredNeeds = new Set(
+          Array.isArray(job.needs) ? job.needs : job.needs ? [job.needs] : [],
+        );
+        for (const match of String(group).matchAll(
+          /\bneeds\.([A-Za-z_][A-Za-z0-9_-]*)\.(?:outputs\.([A-Za-z_][A-Za-z0-9_-]*)|result)\b/g,
+        )) {
+          const [, upstreamJob, outputName] = match;
+          expect(
+            declaredNeeds.has(upstreamJob),
+            `${name}:${jobName} references needs.${upstreamJob} without listing it in needs`,
+          ).toBe(true);
+          if (outputName) {
+            expect(
+              Object.prototype.hasOwnProperty.call(
+                doc.jobs?.[upstreamJob]?.outputs ?? {},
+                outputName,
+              ),
+              `${name}:${jobName} reads needs.${upstreamJob}.outputs.${outputName}, which is not declared in jobs.${upstreamJob}.outputs`,
+            ).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps workflow-level skip routing aligned with the entry job if gate across release contexts', () => {
+    const byName = Object.fromEntries(listeners.map((w) => [w.name, w.doc]));
+    const guardedWorkflows = [
+      {
+        file: 'release-sdk.yml',
+        entryJob: 'build',
+        syncVar: 'RELEASE_SDK_SYNC_PUBLISH',
+      },
+      {
+        file: 'release-chrome-extension.yml',
+        entryJob: 'build',
+        syncVar: 'RELEASE_CHROME_SYNC_PUBLISH',
+      },
+      {
+        file: 'release-vscode-companion.yml',
+        entryJob: 'prepare',
+        syncVar: 'RELEASE_VSCODE_SYNC_PUBLISH',
+      },
+      {
+        file: 'desktop-release.yml',
+        entryJob: 'prepare',
+        syncVar: 'RELEASE_DESKTOP_SYNC_PUBLISH',
+      },
+    ];
+
+    for (const { file, entryJob, syncVar } of guardedWorkflows) {
+      const doc = byName[file];
+      const gateIf = doc.jobs[entryJob].if;
+      for (const repository of ['QwenLM/qwen-code', 'someone/fork']) {
+        for (const varVal of ['', 'true', 'false', 'FALSE']) {
+          for (const tagName of [
+            'v0.32.0',
+            'sdk-typescript-v0.1.61',
+            'qwen-next-v1.0.0-beta.1',
+          ]) {
+            for (const prerelease of [false, true]) {
+              const ctx = releaseContext(doc.name, {
+                repository,
+                tagName,
+                prerelease,
+                vars: varVal ? { [syncVar]: varVal } : {},
+              });
+              const gateRuns = evalIfCondition(gateIf, ctx);
+              const group = evalTemplate(doc.concurrency.group, ctx);
+              const isSkipGroup = group.includes(`-skip-${tagName}`);
+              expect(
+                isSkipGroup,
+                `${file} repo=${repository} ${syncVar}=${varVal} tag=${tagName} pre=${prerelease} gate=${gateRuns} group=${group}`,
+              ).toBe(!gateRuns);
+            }
+          }
+        }
+      }
     }
   });
 });
