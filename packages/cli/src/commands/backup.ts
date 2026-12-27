@@ -16,6 +16,7 @@ import {
 import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
 import {
+  isGlobalContextBackupPath,
   isSessionBackupPath,
   streamBackupFiles,
 } from '@qwen-code/serve/backup/sources.js';
@@ -50,19 +51,23 @@ async function sourceRoots() {
         getMemoryBaseDir(runtimeDir, process.env, cwd),
       ),
     },
-    contextNames: contextFileNames(settings),
+    settings,
   };
 }
 
 function contextFileNames(settings: {
   merged?: { context?: { fileName?: string | string[] } };
-}): string[] {
+}): { names: string[]; dropped: string[] } {
   const raw = settings.merged?.context?.fileName;
-  const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
-  const names = list
+  const list = (Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [])
+    .filter((name) => typeof name === 'string')
     .map((name) => name.trim())
-    .filter((name) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name));
-  return names.length ? [...new Set(names)] : ['QWEN.md', 'AGENTS.md'];
+    .filter((name) => name !== '');
+  const names = list.filter(isGlobalContextBackupPath);
+  return {
+    names: names.length ? [...new Set(names)] : ['QWEN.md', 'AGENTS.md'],
+    dropped: list.filter((name) => !isGlobalContextBackupPath(name)),
+  };
 }
 
 async function outsideRoots(file: string, roots: string[]) {
@@ -191,7 +196,7 @@ async function run(options: Options) {
       throw new Error();
     if (!path.isAbsolute(target)) throw new Error();
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
-    const { roots: sources, contextNames } = await sourceRoots();
+    const { roots: sources, settings } = await sourceRoots();
     // Both destination checks resolve each root. The collector follows this
     // link even when its target is outside the configured memory base.
     const protectedRoots = [
@@ -243,10 +248,17 @@ async function run(options: Options) {
         break;
       case 'create': {
         step = 'collect backup sources and publish snapshot';
+        const context = contextFileNames(settings);
+        if (context.dropped.length) {
+          throw new Error(
+            `Unsupported context.fileName for backup: ${[...new Set(context.dropped)].join(', ')} ` +
+              '(only bare .md names directly in the Qwen home directory can be archived and restored)',
+          );
+        }
         const snapshot = await service.createStream(
           streamBackupFiles({
             ...sources,
-            contextFileNames: contextNames,
+            contextFileNames: context.names,
             includeSessions: options.includeSessions,
           }),
         );
@@ -274,8 +286,7 @@ async function run(options: Options) {
             const { source, path } = file;
             if (
               !(
-                (source === 'global' &&
-                  /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/.test(path)) ||
+                (source === 'global' && isGlobalContextBackupPath(path)) ||
                 (source === 'sessions' && isSessionBackupPath(path)) ||
                 (source === 'user-memory' && path.startsWith('memories/')) ||
                 (source === 'project-memory' &&

@@ -20,6 +20,10 @@ import { isSessionBackupPath, scanSession } from './session-snapshot.js';
 
 export { isSessionBackupPath };
 
+export function isGlobalContextBackupPath(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/i.test(name);
+}
+
 const statOptions = { bigint: true } as const;
 
 async function optionalStat(path: string) {
@@ -336,8 +340,8 @@ async function* scan(
     }
   }
 
-  for (const name of [...new Set(contextFileNames)].slice(0, 16)) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) continue;
+  for (const name of new Set(contextFileNames)) {
+    if (!isGlobalContextBackupPath(name)) continue;
     yield* add(name, 'global', join(qwenHome, name));
   }
   for (const { root, physical, path, kind } of sources) {

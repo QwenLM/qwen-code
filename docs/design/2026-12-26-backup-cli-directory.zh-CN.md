@@ -16,6 +16,8 @@
 
 `streamBackupFiles` 读取 `qwenHome` 下的全局上下文文件（设置中的 `context.fileName` 或默认的 `QWEN.md` 与 `AGENTS.md`；符号链接形式的上下文文件解析一层到目标文件）、记忆根（`memories/`、`projects/<key>/memory/` 以及 `runtimeRoot/imported-project-memory/<64位十六进制标识>/`）和仅显式请求时的会话及归档日志。记忆目录遵循核心 `listTrustedMemoryMarkdownFiles` 规则：采集所有子目录（包括点开头目录）和 `.md` 文件（包括 `MEMORY.md`、点开头的 `.md` 文件与嵌套 `imported/` 主题），按不区分大小写规则跳过顶层 `archive/`，并跳过记忆根内部的符号链接和非 Markdown 状态文件（硬链接的普通文件按索引路径逐一采集）。与核心用户作用域扫描一致，用户级 `memories` 根为符号链接（dotfiles 布局）时会解析到规范目标目录，但其内部链接仍被跳过。符号链接形式的数据根（`QWEN_HOME`、`runtimeRoot`、`memoryRoot`）在扫描前用 `realpath` 规范化。恢复的 `project-memory` 路径仅限 `projects/<key>/memory/...` 与 `imported-project-memory/<64位十六进制>/...`。记忆根和会话根分别默认使用运行时根。拒绝空数据、路径冲突和检测到的来源变化；对上报 inode 为 0 的卷拒绝身份校验。
 
+全局上下文名称在采集与恢复间共用同一规则（`isGlobalContextBackupPath`）：`qwenHome` 直属的裸 `.md` 文件名（扩展名不区分大小写，首字符为 ASCII 字母或数字），不设数量上限。若 `context.fileName` 配置了任何不符合该规则的非空条目（如 `CONTEXT.txt` 或 `docs/CTX.md`），`create` 会明确报错并列出不受支持的条目，而不是回退到默认文件或发布恢复端会拒绝的快照。恢复只检查该规则、不依赖当前设置，因此在快照创建后修改 `context.fileName` 不会导致无法恢复。该设置按 `workspaceTrusted: false` 读取，不可信工作区设置不能重定向数据根或全局上下文选择。
+
 会话因可能包含敏感数据而须显式启用。会话文件在交付给引擎前，第一遍扫描按核心 `isManagedFirstRecord` 规则检查完整记录并跳过 Managed 日志（不占用文件数、字节或清单预算），使新建快照的 `excluded: ["Managed"]` 成立；对应的运行时资源目录绝不采集。第一遍扫描校验 UTF-8 JSONL 记录和会话身份，与核心会话读取器一样跳过空行并允许省略 `version`。完整末行无论是否以换行符结尾都按相同规则处理。采集器会略去尚未写完的末行，遇到格式错误、会话 ID 不匹配或任何一行超过 8 MiB 时则拒绝创建快照。大小限制也适用于未写完的末行。第二遍扫描流式输出已通过校验的前缀，同时核对原始字节范围的摘要。没有任何完整记录的会话文件（如核心首次写入前创建的空文件）会被跳过且不占用预算，而格式错误、会话 ID 不匹配或超限的完整记录则会被拒绝。这不是跨文件事务快照。
 
 使用 `createStream` 和 `restoreStream`，不走 256 MiB 内存路径。完整消费两层迭代器并回读核对暂存文件后才发布。Linux 下用隔离的 `/usr/bin/python3` 调用 `renameat2` 禁止覆盖。不支持时降级为非原子的独占创建和复制：发出警告，复制中断时在暂存区保留 `INCOMPLETE` 标记，须换新目录重试。手工清理前检查残留。请使用可信父目录，身份检查不能消除文件系统竞态。

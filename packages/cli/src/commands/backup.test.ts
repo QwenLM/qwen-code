@@ -647,6 +647,117 @@ it('honours settings context.fileName string or array and restores custom contex
   );
 });
 
+it('restores an uppercase .md global context file name', async () => {
+  await fs.writeFile(
+    path.join(home, 'settings.json'),
+    JSON.stringify({ context: { fileName: 'QWEN.MD' } }),
+  );
+  await fs.writeFile(path.join(home, 'QWEN.MD'), 'uppercase context body');
+  await run('init', '--to', target);
+  const created = await run('create', '--to', target);
+  const to = path.join(root, 'restored-uppercase');
+  await run('restore', created.snapshotId, '--from', target, '--to', to);
+  expect(await fs.readFile(path.join(to, 'QWEN.MD'), 'utf8')).toBe(
+    'uppercase context body',
+  );
+});
+
+it('backs up and restores more than 16 configured context files without truncating', async () => {
+  const names = Array.from({ length: 17 }, (_, i) => `c${i + 1}.md`);
+  await fs.writeFile(
+    path.join(home, 'settings.json'),
+    JSON.stringify({ context: { fileName: names } }),
+  );
+  for (const name of names) {
+    await fs.writeFile(path.join(home, name), `body-${name}`);
+  }
+  await run('init', '--to', target);
+  const created = await run('create', '--to', target);
+  const to = path.join(root, 'restored-many');
+  await run('restore', created.snapshotId, '--from', target, '--to', to);
+  for (const name of names) {
+    expect(await fs.readFile(path.join(to, name), 'utf8')).toBe(`body-${name}`);
+  }
+});
+
+it('refuses create loudly on unsupported context.fileName entries and still restores earlier snapshots', async () => {
+  await run('init', '--to', target);
+  const healthy = await run('create', '--to', target);
+  for (const bad of [
+    'CONTEXT.txt',
+    'AGENTS',
+    'NOTES.markdown',
+    'docs/CTX.md',
+    './CTX.md',
+    '配置.md',
+    'my ctx.md',
+    '.ctx.md',
+  ]) {
+    await fs.writeFile(
+      path.join(home, 'settings.json'),
+      JSON.stringify({ context: { fileName: ['QWEN.md', bad] } }),
+    );
+    await expect(run('create', '--to', target)).rejects.toThrow(
+      `Unsupported context.fileName for backup: ${bad}`,
+    );
+  }
+  const listed = await run('list', '--from', target);
+  expect(listed.map((item: { snapshotId: string }) => item.snapshotId)).toEqual(
+    [healthy.snapshotId],
+  );
+  const to = path.join(root, 'restored-after-bad-config');
+  await run('restore', healthy.snapshotId, '--from', target, '--to', to);
+  expect(await fs.readFile(path.join(to, 'QWEN.md'), 'utf8')).toBe('original');
+});
+
+it('trims context names and ignores blank or non-string items without coupling restore to settings', async () => {
+  await fs.writeFile(
+    path.join(home, 'settings.json'),
+    JSON.stringify({ context: { fileName: ['  ', '  PADDED.md  '] } }),
+  );
+  await fs.writeFile(path.join(home, 'PADDED.md'), 'padded body');
+  await run('init', '--to', target);
+  const first = await run('create', '--to', target);
+  const to = path.join(root, 'restored-padded');
+  await run('restore', first.snapshotId, '--from', target, '--to', to);
+  expect(await fs.readFile(path.join(to, 'PADDED.md'), 'utf8')).toBe(
+    'padded body',
+  );
+  await expect(fs.stat(path.join(to, 'QWEN.md'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+
+  // Whitespace-only string behaves like core setMemoryFilename: keep defaults.
+  await fs.writeFile(
+    path.join(home, 'settings.json'),
+    JSON.stringify({ context: { fileName: '   ' } }),
+  );
+  const defaultsSnap = await run('create', '--to', target);
+  const defaultsOut = path.join(root, 'restored-defaults');
+  await run(
+    'restore',
+    defaultsSnap.snapshotId,
+    '--from',
+    target,
+    '--to',
+    defaultsOut,
+  );
+  expect(await fs.readFile(path.join(defaultsOut, 'QWEN.md'), 'utf8')).toBe(
+    'original',
+  );
+
+  // Malformed array entries never block restoring an existing snapshot.
+  await fs.writeFile(
+    path.join(home, 'settings.json'),
+    JSON.stringify({ context: { fileName: [null, 'QWEN.md'] } }),
+  );
+  const to2 = path.join(root, 'restored-null-item');
+  await run('restore', first.snapshotId, '--from', target, '--to', to2);
+  expect(await fs.readFile(path.join(to2, 'PADDED.md'), 'utf8')).toBe(
+    'padded body',
+  );
+});
+
 it('rejects non-context global paths on restore', async () => {
   await run('init', '--to', target);
   for (const badPath of ['settings.json', 'sub/ctx.md']) {

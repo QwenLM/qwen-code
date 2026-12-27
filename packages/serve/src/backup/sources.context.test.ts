@@ -42,11 +42,12 @@ async function put(root: string, path: string, data = '') {
   return target;
 }
 
-async function collect() {
+async function collect(contextFileNames?: string[]) {
   const files = [];
   for await (const { path, source, chunks } of streamBackupFiles({
     qwenHome,
     runtimeRoot,
+    contextFileNames,
   })) {
     const bufs: Buffer[] = [];
     for await (const chunk of chunks) bufs.push(Buffer.from(chunk));
@@ -114,4 +115,28 @@ it('rejects growth in a memory file during copy instead of allowing growth like 
     return file;
   });
   await expect(collect()).rejects.toThrow('Backup source changed');
+});
+
+it('collects only bare .md global context names, case-insensitively', async () => {
+  await put(qwenHome, 'QWEN.MD', 'upper');
+  await put(qwenHome, 'CONTEXT.txt', 'txt');
+  await put(qwenHome, 'AGENTS', 'noext');
+  await put(qwenHome, '.ctx.md', 'dot');
+  await put(runtimeRoot, 'memories/topic.md', 'memory');
+  const files = await collect(['QWEN.MD', 'CONTEXT.txt', 'AGENTS', '.ctx.md']);
+  expect(files.map((f) => [f.source, f.path])).toEqual([
+    ['global', 'QWEN.MD'],
+    ['user-memory', 'memories/topic.md'],
+  ]);
+  expect(files[0].data.toString()).toBe('upper');
+});
+
+it('collects all configured context names without a 16-name cap', async () => {
+  const names = Array.from({ length: 17 }, (_, i) => `c${i + 1}.md`);
+  for (const name of names) await put(qwenHome, name, `body-${name}`);
+  await put(runtimeRoot, 'memories/topic.md', 'memory');
+  const files = await collect(names);
+  expect(files.filter((f) => f.source === 'global').map((f) => f.path)).toEqual(
+    names,
+  );
 });
