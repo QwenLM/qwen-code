@@ -356,7 +356,7 @@ async function inspect(
           if (remaining < 0) unavailable();
           regular.push({
             path: rel,
-            mode: info.mode & 0o100 ? '100755' : '100644',
+            mode: info.mode & 0o111 ? '100755' : '100644',
           });
         }
       }
@@ -365,9 +365,17 @@ async function inspect(
     const netIndex = join(temp, `net-index-${captureSeq++}`);
     await git(['read-tree', '--empty'], { index: netIndex });
     if (regular.length) {
+      const stdinPaths =
+        regular
+          .map((entry) =>
+            entry.path.startsWith('"') || entry.path.includes('\\')
+              ? `"${entry.path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+              : entry.path,
+          )
+          .join('\n') + '\n';
       const blobIds = (
         await git(['hash-object', '-w', '--stdin-paths'], {
-          stdin: regular.map((entry) => entry.path).join('\n') + '\n',
+          stdin: stdinPaths,
         })
       )
         .toString('utf8')

@@ -453,6 +453,18 @@ it('marks deep NUL and non-UTF8 clean blobs as binary and blocks export', async 
   ).toBe(true);
 });
 
+it('supports filenames starting with a double quote in hash-object input', async () => {
+  write('"lead.txt', 'quoted lead\n');
+  write('mid"quote.txt', 'quoted middle\n');
+  const listed = await changes();
+  expect(listed.files.map((f) => f.path).sort()).toEqual([
+    '"lead.txt',
+    'mid"quote.txt',
+  ]);
+  const output = await patch(listed.snapshot);
+  expect(output.operation).toBe('patch');
+});
+
 it('accepts exactly 2 MiB of serialized UTF-8 and rejects one more byte without truncation', async () => {
   const size = 2 * 1024 * 1024;
   const sample = '中"';
