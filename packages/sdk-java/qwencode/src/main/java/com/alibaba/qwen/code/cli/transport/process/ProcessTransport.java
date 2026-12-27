@@ -23,6 +23,10 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.lang.ProcessBuilder.Redirect;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -46,6 +50,7 @@ public class ProcessTransport implements Transport {
     protected Timeout messageTimeout;
 
     protected Process process;
+    private CompletableFuture<Instant> launcherExit;
     protected BufferedWriter processInput;
     protected BufferedReader processOutput;
     protected BufferedReader processError;
@@ -125,7 +130,10 @@ public class ProcessTransport implements Transport {
             processEnv.putAll(env);
         }
 
+        // A launcher can exit between snapshots, reparenting its children before descendants() sees them.
+        boolean isolate = isolateLauncher(processBuilder);
         Process nextProcess = processBuilder.start();
+        launcherExit = isolate ? nextProcess.onExit().thenApply(ignored -> Instant.now()) : null;
         Output previousStdout = clearStdout();
         this.turnTimeout = nextTurnTimeout;
         this.messageTimeout = nextMessageTimeout;
@@ -175,6 +183,7 @@ public class ProcessTransport implements Transport {
                     }
                 } finally {
                     if (current != null) {
+                        stopOrphans(current);
                         // Close raw pipes without synchronizing on BufferedReader monitors held by blocked readers.
                         closeQuietly(current.getInputStream());
                         closeQuietly(current.getErrorStream());
@@ -184,6 +193,52 @@ public class ProcessTransport implements Transport {
                     }
                 }
             }
+        }
+    }
+
+    private static boolean isolateLauncher(ProcessBuilder builder) {
+        Path setsid = Path.of("/usr/bin/setsid");
+        if (!"Linux".equals(System.getProperty("os.name")) || !Files.isExecutable(setsid) || !Files.isDirectory(Path.of("/proc/self"))) {
+            return false;
+        }
+        // Keep ProcessBuilder's synchronous failure for missing executables.
+        String command = builder.command().get(0);
+        String[] dirs = command.contains("/") ? new String[] {""} : System.getenv().getOrDefault("PATH", "").split(":");
+        for (String dir : dirs) {
+            Path executable = builder.directory().toPath().resolve(dir).resolve(command);
+            if (Files.isRegularFile(executable) && Files.isExecutable(executable)) {
+                builder.command().set(0, executable.toAbsolutePath().toString());
+                builder.command().add(0, setsid.toString());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void stopOrphans(Process target) {
+        if (launcherExit == null || target.isAlive()) {
+            return;
+        }
+        Instant exited = launcherExit.getNow(Instant.now());
+        launcherExit = null;
+        String session = Long.toString(target.pid());
+        if (ProcessHandle.of(target.pid()).isPresent()) {
+            return;
+        }
+        try (java.util.stream.Stream<ProcessHandle> processes = ProcessHandle.allProcesses()) {
+            processes.forEach(handle -> {
+                try {
+                    // /proc stat fields after the final ')' are state, parent, group, session.
+                    String stat = Files.readString(Path.of("/proc", Long.toString(handle.pid()), "stat"));
+                    String[] fields = stat.substring(stat.lastIndexOf(')') + 2).split(" ", 5);
+                    if (fields.length >= 4 && session.equals(fields[3])) {
+                        // A later process may have reused the session ID before close().
+                        handle.info().startInstant().filter(start -> !start.isAfter(exited)).ifPresent(start -> handle.destroyForcibly());
+                    }
+                } catch (IOException ignored) {
+                    // Process exited or is not visible to this user.
+                }
+            });
         }
     }
 

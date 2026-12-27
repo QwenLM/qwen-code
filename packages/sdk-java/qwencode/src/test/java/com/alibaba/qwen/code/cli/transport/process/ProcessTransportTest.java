@@ -322,6 +322,34 @@ class ProcessTransportTest {
     }
 
     @Test
+    @EnabledOnOs(OS.LINUX)
+    @org.junit.jupiter.api.Timeout(10)
+    void closeReapsChildAfterLauncherExitsBetweenSnapshots() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.isExecutable(Path.of("/usr/bin/setsid")));
+        Path script = tempDir.resolve("fast-launcher.sh");
+        Files.writeString(script, "#!/bin/sh\nwhile [ ! -f \"$0.go\" ]; do sleep 0.02; done\n"
+                + "sleep 30 &\necho $! > \"$0.pid\"\nexit 0\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        ProcessHandle child = null;
+        try {
+            // No protocol traffic between the initial snapshot and launcher exit.
+            Files.createFile(Path.of(script + ".go"));
+            assertTrue(transport.process.waitFor(3, TimeUnit.SECONDS));
+            child = ProcessHandle.of(Long.parseLong(Files.readString(Path.of(script + ".pid")).trim())).orElseThrow();
+            assertTrue(child.isAlive());
+            transport.close();
+            child.onExit().get(2, TimeUnit.SECONDS);
+            assertFalse(child.isAlive());
+        } finally {
+            if (child != null && child.isAlive()) {
+                child.destroyForcibly();
+            }
+            transport.close();
+        }
+    }
+
+    @Test
     @DisabledOnOs(OS.WINDOWS)
     @org.junit.jupiter.api.Timeout(10)
     void failedRestartPreservesLiveTransport() throws Exception {
