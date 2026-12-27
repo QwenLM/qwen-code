@@ -482,13 +482,20 @@ export function ChannelsManagerPage({
       trigger.focus();
       return;
     }
+    const active = getShadowAwareActiveElement(
+      platformSection.current ?? configuredHeading.current,
+    );
+    const userMovedFocus =
+      active !== null &&
+      active !== document.body &&
+      !platformSection.current?.contains(active);
     const source = editorReturnSource.current;
     if (source === 'platform' && deferredPlatformFocus.current) {
       if (platformHeading.current) {
         pendingEditorFocus.current = false;
         deferredPlatformFocus.current = false;
         sawCatalogLoading.current = false;
-        platformHeading.current.focus();
+        if (!userMovedFocus) platformHeading.current.focus();
         return;
       }
       if (loading) {
@@ -505,7 +512,7 @@ export function ChannelsManagerPage({
       source === 'configured'
         ? (configuredHeading.current ?? platformHeading.current)
         : (platformHeading.current ?? configuredHeading.current);
-    fallback?.focus();
+    if (!userMovedFocus) fallback?.focus();
   });
   const platformHadFocus = useRef(false);
   useEffect(() => {

@@ -173,8 +173,117 @@ it('keeps IME preedit local until committed to the parent', () => {
     );
   });
   expect(onQueryChange).toHaveBeenLastCalledWith('钉钉');
+  expect(onQueryChange).toHaveBeenCalledTimes(1);
+  expect(input.value).toBe('钉钉');
   expect(categoryPlatforms()).toEqual([
     ['通信与邮件', ['channel-platform-dingtalk']],
+  ]);
+  act(() => {
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(onQueryChange).toHaveBeenCalledTimes(1);
+  act(() => {
+    setInputValue(input, 'git');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(onQueryChange).toHaveBeenLastCalledWith('git');
+  expect(onQueryChange).toHaveBeenCalledTimes(2);
+  expect(input.value).toBe('git');
+  expect(categoryPlatforms()).toEqual([
+    ['代码仓库', ['channel-platform-github', 'channel-platform-gitlab']],
+  ]);
+});
+
+it('commits the full input value rather than CompositionEvent.data', () => {
+  const onQueryChange = vi.fn();
+  act(() =>
+    root.render(
+      <I18nProvider language="zh-CN">
+        <ChannelPlatformPicker
+          platforms={[ding, ...others]}
+          disabled={false}
+          getPlatformName={(p) =>
+            p.type === 'dingtalk' ? '钉钉' : p.displayName
+          }
+          onSelect={vi.fn()}
+          query=""
+          onQueryChange={onQueryChange}
+        />
+      </I18nProvider>,
+    ),
+  );
+  const input = container.querySelector<HTMLInputElement>('input')!;
+  act(() => {
+    input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    setInputValue(input, 'x钉钉');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true, data: '钉钉' }),
+    );
+  });
+  expect(onQueryChange).toHaveBeenLastCalledWith('x钉钉');
+  expect(input.value).toBe('x钉钉');
+  expect(categoryPlatforms()).toEqual([]);
+});
+
+it('does not emit a query change for an unchanged cancelled composition', () => {
+  const onQueryChange = vi.fn();
+  act(() =>
+    root.render(
+      <I18nProvider language="zh-CN">
+        <ChannelPlatformPicker
+          platforms={[ding, ...others]}
+          disabled={false}
+          getPlatformName={(p) =>
+            p.type === 'dingtalk' ? '钉钉' : p.displayName
+          }
+          onSelect={vi.fn()}
+          query=""
+          onQueryChange={onQueryChange}
+        />
+      </I18nProvider>,
+    ),
+  );
+  const input = container.querySelector<HTMLInputElement>('input')!;
+  act(() => {
+    setInputValue(input, 'git');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(onQueryChange).toHaveBeenCalledTimes(1);
+  expect(categoryPlatforms()).toEqual([
+    ['代码仓库', ['channel-platform-github', 'channel-platform-gitlab']],
+  ]);
+  act(() => {
+    input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    setInputValue(input, 'gitpin');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(input.value).toBe('gitpin');
+  expect(onQueryChange).toHaveBeenCalledTimes(1);
+  act(() => {
+    setInputValue(input, 'git');
+    input.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true, data: 'git' }),
+    );
+  });
+  expect(input.value).toBe('git');
+  expect(onQueryChange).toHaveBeenCalledTimes(1);
+  act(() => {
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(onQueryChange).toHaveBeenCalledTimes(1);
+  expect(categoryPlatforms()).toEqual([
+    ['代码仓库', ['channel-platform-github', 'channel-platform-gitlab']],
+  ]);
+  act(() => {
+    setInputValue(input, 'email');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(onQueryChange).toHaveBeenLastCalledWith('email');
+  expect(onQueryChange).toHaveBeenCalledTimes(2);
+  expect(input.value).toBe('email');
+  expect(categoryPlatforms()).toEqual([
+    ['通信与邮件', ['channel-platform-email']],
   ]);
 });
 
@@ -245,6 +354,58 @@ it('clears active IME preedit and restores the full list', () => {
   expect(onQueryChange).toHaveBeenLastCalledWith('');
   expect(onQueryChange).not.toHaveBeenCalledWith('dingding');
   expect(categoryPlatforms()).toEqual(full);
+  act(() => {
+    setInputValue(input, 'git');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(onQueryChange).toHaveBeenLastCalledWith('git');
+  expect(input.value).toBe('git');
+  expect(categoryPlatforms()).toEqual([
+    ['代码仓库', ['channel-platform-github', 'channel-platform-gitlab']],
+  ]);
+});
+
+it('clears committed state so the same query can be submitted again', () => {
+  const onQueryChange = vi.fn();
+  act(() =>
+    root.render(
+      <I18nProvider language="zh-CN">
+        <ChannelPlatformPicker
+          platforms={[ding, ...others]}
+          disabled={false}
+          getPlatformName={(p) =>
+            p.type === 'dingtalk' ? '钉钉' : p.displayName
+          }
+          onSelect={vi.fn()}
+          query=""
+          onQueryChange={onQueryChange}
+        />
+      </I18nProvider>,
+    ),
+  );
+  const full = categoryPlatforms();
+  const input = container.querySelector<HTMLInputElement>('input')!;
+  act(() => {
+    setInputValue(input, 'git');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(onQueryChange).toHaveBeenCalledTimes(1);
+  const clear = container.querySelector<HTMLButtonElement>(
+    '[aria-label="清除搜索"]',
+  )!;
+  act(() => clear.click());
+  expect(onQueryChange).toHaveBeenLastCalledWith('');
+  expect(onQueryChange).toHaveBeenCalledTimes(2);
+  expect(categoryPlatforms()).toEqual(full);
+  act(() => {
+    setInputValue(input, 'git');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(onQueryChange).toHaveBeenLastCalledWith('git');
+  expect(onQueryChange).toHaveBeenCalledTimes(3);
+  expect(categoryPlatforms()).toEqual([
+    ['代码仓库', ['channel-platform-github', 'channel-platform-gitlab']],
+  ]);
 });
 
 it('shows only matching categories and restores all groups and focus on clear', () => {

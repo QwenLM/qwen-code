@@ -58,10 +58,12 @@ export function ChannelPlatformPicker({
   const input = useRef<HTMLInputElement>(null);
   const [displayQuery, setDisplayQuery] = useState(query);
   const [committedQuery, setCommittedQuery] = useState(query);
+  const committedRef = useRef(query);
   const composingRef = useRef(false);
   useEffect(() => {
     setDisplayQuery(query);
     setCommittedQuery(query);
+    committedRef.current = query;
   }, [query]);
   const term = committedQuery.trim().toLowerCase();
   const matches = platforms.filter((platform) =>
@@ -98,7 +100,8 @@ export function ChannelPlatformPicker({
           onChange={(event) => {
             const value = event.target.value;
             setDisplayQuery(value);
-            if (!composingRef.current) {
+            if (!composingRef.current && value !== committedRef.current) {
+              committedRef.current = value;
               setCommittedQuery(value);
               onQueryChange(value);
             }
@@ -110,6 +113,8 @@ export function ChannelPlatformPicker({
             composingRef.current = false;
             const value = event.currentTarget.value;
             setDisplayQuery(value);
+            if (value === committedRef.current) return;
+            committedRef.current = value;
             setCommittedQuery(value);
             onQueryChange(value);
           }}
@@ -123,6 +128,7 @@ export function ChannelPlatformPicker({
             aria-label={copy.clear}
             onClick={() => {
               composingRef.current = false;
+              committedRef.current = '';
               setDisplayQuery('');
               setCommittedQuery('');
               onQueryChange('');
