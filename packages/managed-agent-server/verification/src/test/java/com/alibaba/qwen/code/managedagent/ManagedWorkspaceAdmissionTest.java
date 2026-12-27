@@ -2655,6 +2655,40 @@ class ManagedWorkspaceAdmissionTest {
     }
 
     @Test
+    void freshWorkspaceTurnsUseTheSubmittersRoleInEachTenant() {
+        String tenantA = UUID.randomUUID().toString();
+        String tenantB = UUID.randomUUID().toString();
+        String sessionA = boundSession(tenantA);
+        String sessionB = boundSession(tenantB);
+        grant(tenantA, "ws-a", "actor-b", true);
+        grant(tenantB, "ws-a", "actor-b", false);
+        var enabled = boundServiceWithWorkingHarness();
+        var input = List.of(new InputBlock("text", "go"));
+        String turns = "SELECT turn_id FROM ma_turn WHERE tenant_id = ?";
+
+        assertRefused(() -> enabled.submitTurn(tenantA, "actor-b", "foreign", sessionB, input),
+                "session_not_found");
+        assertRefused(() -> enabled.submitTurn(tenantB, "actor-b", "reader", sessionB, input),
+                "session_operation_forbidden");
+        assertThat(jdbc.queryForList(turns, String.class, tenantA)).isEmpty();
+        assertThat(jdbc.queryForList(turns, String.class, tenantB)).isEmpty();
+        assertThat(store.findDispatchable(1000))
+                .noneMatch(target -> tenantA.equals(target.tenantId()) || tenantB.equals(target.tenantId()));
+
+        var first = enabled.submitTurn(tenantA, "actor-b", "submit", sessionA, input);
+        var second = enabled.submitTurn(tenantB, "actor-a", "submit", sessionB, input);
+        assertThat(first.replayed()).isFalse();
+        assertThat(second.replayed()).isFalse();
+        assertThat(jdbc.queryForList(turns, String.class, tenantA)).containsExactly(first.turnId());
+        assertThat(jdbc.queryForList(turns, String.class, tenantB)).containsExactly(second.turnId());
+        var targets = store.findDispatchable(1000);
+        assertThat(targets).anyMatch(target -> tenantA.equals(target.tenantId())
+                && sessionA.equals(target.sessionId()) && first.turnId().equals(target.turnId()));
+        assertThat(targets).anyMatch(target -> tenantB.equals(target.tenantId())
+                && sessionB.equals(target.sessionId()) && second.turnId().equals(target.turnId()));
+    }
+
+    @Test
     void sameKeySubmitReplayRequiresWorkspaceReadAccess() {
         String tenant = UUID.randomUUID().toString();
         String sessionId = boundSession(tenant);

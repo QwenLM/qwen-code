@@ -624,7 +624,7 @@ describe('serve execution-sandbox guards', () => {
           nativeDirectoryPickerAvailable: true,
         },
         true,
-        true,
+        { executionSandboxEnabled: true },
       );
       for (const forbidden of [
         'session_shell_command',
