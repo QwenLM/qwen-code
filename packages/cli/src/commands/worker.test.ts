@@ -56,7 +56,10 @@ describe('worker connect --token-stdin', () => {
 
   async function setup(chunks: string[]) {
     const root = await makeTempDir('qwen-worker-stdin-');
-    const config = path.join(root, 'worker.json');
+    const config = path.join(
+      await makeTempDir('qwen-worker-stdin-cfg-'),
+      'worker.json',
+    );
     const stdin = Readable.from(chunks.map((chunk) => Buffer.from(chunk)));
     vi.spyOn(process, 'stdin', 'get').mockReturnValue(
       stdin as typeof process.stdin,
@@ -321,7 +324,10 @@ describe('worker CLI command lifecycle and cancellation', () => {
       connectPersonalWorker({
         serverUrl: 'http://127.0.0.1:18080',
         roots: [root],
-        configPath: path.join(root, 'config.json'),
+        configPath: path.join(
+          await makeTempDir('qwen-worker-device-cfg-'),
+          'config.json',
+        ),
         allowShell: false,
         onLog,
         fetchImpl: async () =>
