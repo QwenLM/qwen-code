@@ -893,6 +893,7 @@ export function ChatPane({
       isGoalGateBlocked({
         sessionId: connectionRef.current.sessionId,
         goalState: connectionRef.current.goalState,
+        goalReadOnly: connectionRef.current.goalReadOnly,
       }),
     onBlocked: () => {
       onImageIngestionNotice?.('warning', t('queue.commandBlocked'));
@@ -1621,6 +1622,7 @@ export function ChatPane({
         isGoalGateBlocked({
           sessionId: connection.sessionId,
           goalState: connection.goalState,
+          goalReadOnly: connection.goalReadOnly,
         });
       if (commandBlockedByGoal) return false;
       if (
@@ -1792,6 +1794,7 @@ export function ChatPane({
                 isGoalGateBlocked({
                   sessionId: current.sessionId,
                   goalState: current.goalState,
+                  goalReadOnly: current.goalReadOnly,
                 })
               )
                 return;
@@ -1841,6 +1844,7 @@ export function ChatPane({
       sessionOwnerGuard,
       catalogOwnerCwd,
       clearFollowup,
+      connection.goalReadOnly,
       connection.goalState,
       connection.loadingTranscript,
       connection.sessionId,

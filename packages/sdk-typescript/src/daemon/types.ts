@@ -4380,6 +4380,7 @@ export interface DaemonSessionStatsStatus {
   v: 1;
   sessionId: string;
   workspaceCwd: string;
+  unavailable?: boolean;
   sessionStartTimeMs: number;
   durationMs: number;
   promptCount: number;

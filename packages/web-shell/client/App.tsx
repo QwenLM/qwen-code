@@ -11066,6 +11066,9 @@ export function App({
               return;
             if (status.sessionId !== sessionId)
               throw new Error('Skills belong to another session');
+            if (status.unavailable) {
+              return false as const;
+            }
             const sessionSkills = availableSessionSkillInfos(
               status.availableSkills,
               mapSupportedCommands(status).commands,

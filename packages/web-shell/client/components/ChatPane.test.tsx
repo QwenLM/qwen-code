@@ -1778,6 +1778,8 @@ describe('ChatPane', () => {
     expect(
       container?.querySelector('button[aria-label="Pause goal"]'),
     ).toBeNull();
+    await act(async () => latestOnSubmit?.('/review staged'));
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
     connectionState = { ...connectionState, goalReadOnly: false };
     getGoal.mockResolvedValueOnce({
       snapshot: activeGoalSnapshot,
