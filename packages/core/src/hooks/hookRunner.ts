@@ -907,20 +907,12 @@ export class HookRunner {
 
     // Check if already aborted before starting
     if (signal?.aborted) {
-      const hookId = this.getHookId(hookConfig);
-      return {
-        hookConfig,
-        eventName,
-        success: false,
-        outcome: 'cancelled',
-        error: new Error(`Hook execution cancelled (aborted): ${hookId}`),
-        duration: 0,
-      };
+      return this.cancelledResult(hookConfig, eventName);
     }
 
     try {
       const checkoutExempt =
-        hookConfig.type === HookType.Command &&
+        hookConfig.type !== HookType.Command ||
         hookConfig.requiresCheckout === false;
       if (!checkoutExempt) {
         const pending = lazyWorktreePendingPath(input.cwd);
@@ -929,7 +921,9 @@ export class HookRunner {
             '../services/lazy-worktree.js'
           );
           await materializeLazyWorktree(input.cwd);
-          signal?.throwIfAborted();
+          if (signal?.aborted) {
+            return this.cancelledResult(hookConfig, eventName);
+          }
         }
       }
       // Check if this is an async command hook
@@ -1016,6 +1010,22 @@ export class HookRunner {
   /**
    * Check if a hook should be executed asynchronously
    */
+  private cancelledResult(
+    hookConfig: HookConfig,
+    eventName: HookEventName,
+  ): HookExecutionResult {
+    return {
+      hookConfig,
+      eventName,
+      success: false,
+      outcome: 'cancelled',
+      error: new Error(
+        `Hook execution cancelled (aborted): ${this.getHookId(hookConfig)}`,
+      ),
+      duration: 0,
+    };
+  }
+
   private isAsyncHook(hookConfig: HookConfig): boolean {
     return hookConfig.type === HookType.Command && hookConfig.async === true;
   }

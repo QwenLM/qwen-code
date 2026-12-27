@@ -128,6 +128,27 @@ export async function readGitHubPullRequestTemplate(
   if (await isLazyWorktree(realRoot)) {
     for (const candidate of GITHUB_PR_TEMPLATE_CANDIDATES) {
       try {
+        const inIndex = await runGit(realRoot, [
+          ...NO_EXEC_CONFIG,
+          'ls-files',
+          '--error-unmatch',
+          '--',
+          candidate,
+        ])
+          .then(() => true)
+          .catch(() => false);
+        if (!inIndex) continue;
+        const worktreeDeleted = await runGit(realRoot, [
+          ...NO_EXEC_CONFIG,
+          'ls-files',
+          '--deleted',
+          '--error-unmatch',
+          '--',
+          candidate,
+        ])
+          .then(() => true)
+          .catch(() => false);
+        if (worktreeDeleted) continue;
         const listing = await runGit(realRoot, [
           ...NO_EXEC_CONFIG,
           'ls-tree',
@@ -152,7 +173,13 @@ export async function readGitHubPullRequestTemplate(
           );
         } catch (error) {
           const partial = (error as { stdout?: unknown }).stdout;
-          if (typeof partial !== 'string') throw error;
+          if (
+            (error as { code?: unknown }).code !==
+              'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+            typeof partial !== 'string'
+          ) {
+            throw error;
+          }
           blob = partial;
         }
         const raw = Buffer.from(blob, 'utf8');

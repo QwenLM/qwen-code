@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,6 +10,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { isLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import { computeHookKey } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
 import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
@@ -21,14 +21,12 @@ import {
   needsStartupMcpCheckout,
 } from './lazy-startup.js';
 import { loadCliConfig, type CliArgs } from './config.js';
-
 const command = {
   type: HookType.Command as const,
   command: 'fixture',
   name: 'example',
 };
 const SessionStart = [{ hooks: [command] }];
-
 describe('extension checkout dependencies', () => {
   it('ignores control files and detects installed or versioned extensions', async () => {
     const root = await mkdtemp(join(tmpdir(), 'qwen-lazy-ext-'));
@@ -46,7 +44,6 @@ describe('extension checkout dependencies', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
-
   it('retries a transient unknown store read before requiring checkout', async () => {
     const spy = vi
       .spyOn(ExtensionStore.prototype, 'inspectEmptiness')
@@ -72,7 +69,6 @@ describe('extension checkout dependencies', () => {
       spy.mockRestore();
     }
   });
-
   it.each([
     'an extension store transaction is in progress or awaits recovery',
     'an extension install or removal is in progress or was interrupted',
@@ -97,7 +93,6 @@ describe('extension checkout dependencies', () => {
       spy.mockRestore();
     }
   });
-
   it.each([
     {
       name: 'non-transient',
@@ -125,7 +120,6 @@ describe('extension checkout dependencies', () => {
     },
   );
 });
-
 describe('startup dependencies', () => {
   it.each([
     ['', false],
@@ -224,7 +218,7 @@ describe('startup dependencies', () => {
       ).toBe(true);
     },
   );
-  it('ignores the declaration on HTTP hooks', () => {
+  it('does not require checkout for HTTP hooks', () => {
     const http = {
       type: HookType.Http as const,
       url: 'https://example.invalid',
@@ -232,7 +226,7 @@ describe('startup dependencies', () => {
     };
     expect(
       needsStartupHooks({ userHooks: { SessionStart: [{ hooks: [http] }] } }),
-    ).toBe(true);
+    ).toBe(false);
   });
   it('accepts only pure HTTP or SSE', () => {
     const httpUrl = 'https://example.invalid/mcp';
@@ -275,7 +269,6 @@ describe('startup dependencies', () => {
     expect(needsStartupMcpCheckout({ servers: undefined })).toBe(false);
   });
 });
-
 describe.runIf(process.platform === 'linux')('lazy startup MCP config', () => {
   it('materializes before reading --mcp-config from a lazy worktree', async () => {
     const originalCwd = process.cwd();
@@ -321,6 +314,31 @@ describe.runIf(process.platform === 'linux')('lazy startup MCP config', () => {
         worktree,
       );
       expect(config.getMcpServers()?.['from-file']).toBeDefined();
+      const readOnly = await new GitWorktreeService(root).createUserWorktree(
+        'readonly',
+        base,
+        { detached: true, lazy: true },
+      );
+      expect(readOnly.checkoutDecision).toBe('deferred:eligible');
+      const readOnlyDir = readOnly.worktree!.path;
+      process.chdir(readOnlyDir);
+      await loadCliConfig(
+        {},
+        {
+          acp: true,
+          sessionId: 'lazy-readonly',
+          sessionIdGenerated: true,
+        } as CliArgs,
+        readOnlyDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        { agentHostReadOnly: true },
+      );
+      expect(await isLazyWorktree(readOnlyDir)).toBe(true);
     } finally {
       process.chdir(originalCwd);
       vi.unstubAllEnvs();

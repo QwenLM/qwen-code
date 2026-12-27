@@ -94,7 +94,7 @@ export function needsStartupHooks({
         if (!Array.isArray(definition?.hooks)) return true;
         for (const hook of definition.hooks) {
           if (!hook || typeof hook !== 'object') return true;
-          if (hook.type === HookType.Command && hook.requiresCheckout === false)
+          if (hook.type !== HookType.Command || hook.requiresCheckout === false)
             continue;
           if ('enabled' in hook && hook.enabled === false) continue;
           if (isHookDisabledByList(hook, event, definition.matcher, operator))

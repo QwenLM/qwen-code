@@ -861,7 +861,7 @@ export class SessionResetPendingError extends Error {
   readonly sessionId: string;
   constructor(sessionId: string) {
     super(
-      `Session ${sessionId} is mid worktree reset; prompt admission is closed until the reset completes`,
+      `Session ${sessionId} is mid worktree operation; prompt admission is closed until the operation completes`,
     );
     this.name = 'SessionResetPendingError';
     this.sessionId = sessionId;

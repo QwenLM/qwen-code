@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,11 +18,9 @@ import {
   type WorkspaceFileSystemFactory,
 } from './index.js';
 import { canonicalizeWorkspace } from './paths.js';
-
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 }
-
 async function createLazyHarness(): Promise<{
   scratch: string;
   workspace: string;
@@ -74,7 +71,6 @@ async function createLazyHarness(): Promise<{
     factory,
   };
 }
-
 async function initRepo(cwd: string, readme: string): Promise<void> {
   git(cwd, 'init', '-q', '-b', 'main');
   git(cwd, 'config', 'core.hooksPath', path.join(cwd, '.git/hooks'));
@@ -84,7 +80,6 @@ async function initRepo(cwd: string, readme: string): Promise<void> {
   git(cwd, 'add', '.');
   git(cwd, 'commit', '-qm', 'initial');
 }
-
 async function createNestedLazyHarness(): Promise<{
   scratch: string;
   workspace: string;
@@ -123,7 +118,6 @@ async function createNestedLazyHarness(): Promise<{
   });
   return { scratch, workspace, worktree, factory };
 }
-
 function request(h: { factory: WorkspaceFileSystemFactory }) {
   return h.factory.forRequest({
     originatorClientId: 'client',
@@ -131,7 +125,6 @@ function request(h: { factory: WorkspaceFileSystemFactory }) {
     route: 'TEST',
   });
 }
-
 async function linkNestedAlias(
   h: {
     scratch: string;
@@ -148,7 +141,6 @@ async function linkNestedAlias(
   await fsp.symlink(path.relative(h.scratch, h.workspace), wsLink);
   return path.join(wsLink, 'alias', 'README.md');
 }
-
 describe.runIf(process.platform === 'linux')(
   'WorkspaceFileSystem lazy materialization',
   () => {
@@ -159,7 +151,6 @@ describe.runIf(process.platform === 'linux')(
         scratch = undefined;
       }
     });
-
     it.each(['createDirectory', 'deleteFile', 'sameHostWrite'] as const)(
       'materializes before %s touches a deferred path',
       async (operation) => {
@@ -197,7 +188,6 @@ describe.runIf(process.platform === 'linux')(
         }
       },
     );
-
     it.each(['resolve', 'glob'] as const)(
       'materializes when fileScope uses the worktree itself as root for %s',
       async (mode) => {
@@ -225,7 +215,6 @@ describe.runIf(process.platform === 'linux')(
         ).toBe('readme');
       },
     );
-
     it.each(['./', ''])(
       'materializes for a lazy worktree glob with prefix %j',
       async (prefix) => {
@@ -243,7 +232,6 @@ describe.runIf(process.platform === 'linux')(
         expect(await isLazyWorktree(h.worktree)).toBe(false);
       },
     );
-
     it('materializes before resolving a path with internal .. segments', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;
@@ -256,7 +244,6 @@ describe.runIf(process.platform === 'linux')(
         await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
       ).toBe('readme');
     });
-
     it('rejects an invalid path without materializing', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;
@@ -266,7 +253,6 @@ describe.runIf(process.platform === 'linux')(
       ).rejects.toThrow();
       expect(await isLazyWorktree(h.worktree)).toBe(true);
     });
-
     it.each(['workspace', 'outside', 'symlinked-parent'] as const)(
       'materializes a nested lazy worktree through a %s symlink alias on read',
       async (kind) => {
@@ -287,7 +273,6 @@ describe.runIf(process.platform === 'linux')(
         ).toBe('nested readme');
       },
     );
-
     it.each(['workspace', 'outside', 'symlinked-parent'] as const)(
       'materializes before same-host write through a %s symlink alias',
       async (kind) => {
@@ -307,7 +292,6 @@ describe.runIf(process.platform === 'linux')(
         ).toBe('updated');
       },
     );
-
     it('materializes a deferred file reached through a dangling symlink alias', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;
@@ -321,7 +305,6 @@ describe.runIf(process.platform === 'linux')(
       );
       expect(await isLazyWorktree(h.worktree)).toBe(false);
     });
-
     it.each(['read', 'write', 'stat'] as const)(
       'materializes through a missing deferred directory alias for %s intent',
       async (intent) => {
@@ -350,7 +333,6 @@ describe.runIf(process.platform === 'linux')(
         }
       },
     );
-
     it('does not materialize an ENOTDIR path under a lazy worktree', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;
@@ -360,7 +342,6 @@ describe.runIf(process.platform === 'linux')(
       ).rejects.toThrow();
       expect(await isLazyWorktree(h.worktree)).toBe(true);
     });
-
     it.each(['read', 'write'] as const)(
       'materializes a lazy worktree of a nested repository on %s',
       async (intent) => {
@@ -390,7 +371,6 @@ describe.runIf(process.platform === 'linux')(
         }
       },
     );
-
     it.each(['alias', 'explicit'] as const)(
       'materializes a nested lazy worktree for %s glob target',
       async (mode) => {
@@ -416,7 +396,6 @@ describe.runIf(process.platform === 'linux')(
         expect(await isLazyWorktree(h.worktree)).toBe(false);
       },
     );
-
     it('materializes a nested lazy worktree and its lazy parent workspace', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;
@@ -433,7 +412,6 @@ describe.runIf(process.platform === 'linux')(
       const childWorktree = result.worktree!.path;
       expect(await isLazyWorktree(h.worktree)).toBe(true);
       expect(await isLazyWorktree(childWorktree)).toBe(true);
-
       const scoped = h.factory.forFileScope?.(h.worktree);
       expect(scoped).toBeDefined();
       const fs = scoped!.forRequest({
@@ -457,7 +435,6 @@ describe.runIf(process.platform === 'linux')(
         await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
       ).toBe('readme');
     });
-
     it('does not canonicalize an ordinary write outside the workspace', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;

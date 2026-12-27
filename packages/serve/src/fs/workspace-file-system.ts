@@ -1015,7 +1015,13 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
       const workspaces = this.deps.workspaces.map(
         (workspace) => workspace.path,
       );
-      if (intent === 'write' || intent === 'stat') {
+      const scopedInputValid =
+        !this.deps.scoped ||
+        (typeof input === 'string' &&
+          !path.isAbsolute(input) &&
+          !input.split(/[\\/]/).includes('..') &&
+          !hasSuspiciousPathPattern(input));
+      if ((intent === 'write' || intent === 'stat') && scopedInputValid) {
         await this.materializeLazyInput(input);
       }
       let resolved: ResolvedPath;
@@ -1026,15 +1032,13 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
           !(
             err instanceof FsError &&
             err.kind === 'path_not_found' &&
+            scopedInputValid &&
             (await this.materializeLazyInput(input))
           )
         ) {
           throw err;
         }
         resolved = await resolveWithinWorkspace(input, workspaces, intent);
-      }
-      if (this.workspaceForPath(resolved)) {
-        await this.materializeLazyCanonical(resolved);
       }
       if (
         this.deps.scoped &&
@@ -1050,6 +1054,9 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
           'path_outside_workspace',
           'Expected a relative path without symlinks or checkout metadata',
         );
+      }
+      if (scopedInputValid && this.workspaceForPath(resolved)) {
+        await this.materializeLazyCanonical(resolved);
       }
       this.deps.generationGuard?.assertOpen();
       return resolved;
@@ -2155,7 +2162,10 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
           'path contains a suspicious pattern',
         );
       }
-      await this.materializeLazyInput(input);
+      const lexicalTarget = path.resolve(this.deps.primaryWorkspace, input);
+      if (findLazyWorktreeRoot(lexicalTarget) !== lexicalTarget) {
+        await this.materializeLazyInput(input);
+      }
       const parent = await resolveWithinWorkspace(
         path.dirname(input),
         this.deps.workspaces.map((workspace) => workspace.path),

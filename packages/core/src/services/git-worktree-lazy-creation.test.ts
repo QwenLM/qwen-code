@@ -3,13 +3,11 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-
 const mocks = vi.hoisted(() => ({ failInitialize: true }));
 vi.mock('./lazy-worktree.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./lazy-worktree.js')>();
@@ -26,13 +24,10 @@ vi.mock('./lazy-worktree.js', async (importOriginal) => {
     ),
   };
 });
-
 import { GitWorktreeService } from './gitWorktreeService.js';
 import { isLazyWorktree } from './lazy-worktree.js';
-
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
-
 describe.runIf(process.platform === 'linux')(
   'lazy worktree creation cleanup',
   () => {
@@ -66,7 +61,6 @@ describe.runIf(process.platform === 'linux')(
             .readdir(path.join(root, '.git', 'worktrees'))
             .catch(() => []),
         ).not.toContain('retry');
-
         const retry = await service.createUserWorktree('retry', base, {
           detached: true,
           lazy: true,

@@ -3508,7 +3508,11 @@ export class McpClientManager {
       (transport !== 'sdk' && mcpConfigNeedsCheckout(config));
     if (needsCheckout) {
       const workingDir = this.cliConfig.getWorkingDir?.();
-      if (workingDir && isLazyWorktreeSync(workingDir)) {
+      if (
+        workingDir &&
+        isLazyWorktreeSync(workingDir) &&
+        isLazyMaterializationPathTrusted(this.cliConfig, workingDir)
+      ) {
         try {
           const { materializeLazyWorktree } = await import(
             '../services/lazy-worktree.js'

@@ -85,7 +85,7 @@ function ordinaryAttributes(text: string) {
       !pattern.startsWith('[attr]') &&
       attrs.length > 0 &&
       attrs.every((attr) =>
-        /^(?:-?text|text=auto|eol=(?:lf|crlf)|binary|(?:linguist-[\w-]+|whitespace)=\S+)$/.test(
+        /^(?:-?text|text=auto|eol=(?:lf|crlf)|binary|-filter|(?:linguist-[\w-]+|whitespace)=\S+)$/.test(
           attr,
         ),
       )
@@ -177,17 +177,33 @@ export async function planLazyCheckout(
       (await exists(path.join(gitDir, 'info/attributes')))
     )
       return 'worktree-config-or-attributes';
-    const config = await rawRunGit(root, ['config', '--list', '--name-only']);
+    const localConfig = await rawRunGit(root, [
+      'config',
+      '--local',
+      '--list',
+      '--name-only',
+    ]);
     if (
-      /^(?:core\.(?:sparsecheckout|worktree|fsmonitor|attributesfile)$|index\.sparse$|includeif\.)/m.test(
-        config,
+      /^(?:core\.(?:sparsecheckout|worktree|fsmonitor|attributesfile)$|index\.sparse$)/m.test(
+        localConfig,
       )
     )
       return 'git-config';
     // verifyCheckout requires absolute pointers in both directions.
     const relativePaths = 'worktree.userelativepaths';
+    const relativePathsSet = await rawRunGit(root, [
+      'config',
+      '--get',
+      relativePaths,
+    ])
+      .then((value) => value.trim().length > 0)
+      .catch((error) => {
+        const code = (error as { code?: unknown })?.code;
+        if (code === 1 || code === '1') return false;
+        throw error;
+      });
     if (
-      config.split('\n').includes(relativePaths) &&
+      relativePathsSet &&
       (
         await runGit(root, ['config', '--bool', '--get', relativePaths])
       ).trim() !== 'false'
@@ -227,7 +243,7 @@ export async function planLazyCheckout(
     }
     if (
       (await exists(path.join(root, '.husky'))) &&
-      !/^core\.hookspath$/m.test(config)
+      !/^core\.hookspath$/im.test(localConfig)
     )
       return 'hook-path';
     const trackedListing = await runGit(root, [
@@ -250,7 +266,12 @@ export async function planLazyCheckout(
     )
       return 'dirty';
     await runGit(root, ['diff-index', '--quiet', '--cached', base, '--']);
-    const listing = await runGit(root, ['ls-files', '-v', '--stage', '-z']);
+    const listing = await runGit(
+      root,
+      ['ls-files', '-v', '--stage', '-z'],
+      undefined,
+      64 * 1024 * 1024,
+    );
     const deferred: string[] = [];
     for (const record of listing.split('\0')) {
       if (!record) continue;
@@ -527,6 +548,7 @@ async function checkStartupFiles(
   }
   // Descend only through real directories that can contain expected files.
   const present = new Set<string>();
+  const presentDirs = new Set<string>();
   const pending = ['.'];
   while (pending.length) {
     const dir = pending.pop()!;
@@ -542,16 +564,25 @@ async function checkStartupFiles(
         (entry.name === '.gitattributes' && !initial.has(name))
       )
         throw new Error('Lazy checkout startup directory changed');
-      else present.add(name);
+      else {
+        present.add(name);
+        if (entry.isDirectory()) presentDirs.add(name);
+      }
     }
   }
   const rejectDeferredCollisions = () => {
+    const reject = (entry: string) => {
+      const kind = presentDirs.has(entry) ? 'directory' : 'file';
+      throw new Error(
+        `Lazy checkout conflicts with existing worktree ${kind} ${JSON.stringify(entry)}`,
+      );
+    };
     for (const file of files) {
+      if (present.has(file)) reject(file);
       let candidate = file;
       while (!dirs.has(path.dirname(candidate)))
         candidate = path.dirname(candidate);
-      if (present.has(candidate))
-        throw new Error('Lazy checkout conflicts with existing worktree files');
+      if (present.has(candidate)) reject(candidate);
     }
   };
   if (mode === 'initialize') {
@@ -642,12 +673,12 @@ async function verifyExistingFiles(cwd: string, names: string[]) {
         if (
           !a.isFile() ||
           a.nlink !== 1 ||
-          (a.mode & 0o111) !== (b.mode & 0o111) ||
+          Boolean(a.mode & 0o111) !== Boolean(b.mode & 0o111) ||
           a.size !== b.size ||
           (await fileDigest(current)) !== (await fileDigest(expected))
         ) {
           throw new Error(
-            'Lazy checkout conflicts with existing worktree files',
+            `Lazy checkout conflicts with existing worktree file ${JSON.stringify(name)}`,
           );
         }
       }
@@ -817,7 +848,12 @@ export async function materializeLazyWorktree(cwd: string) {
       verifyLazyIndex(
         root,
         pending,
-        await runGit(root, ['ls-files', '-v', '-z']),
+        await runGit(
+          root,
+          ['ls-files', '-v', '-z'],
+          undefined,
+          64 * 1024 * 1024,
+        ),
       );
     const { base, files, initial, phase, cleared, identity } = await inspect();
     if (await hasFilterAttributes(root, [...initial, ...files]))

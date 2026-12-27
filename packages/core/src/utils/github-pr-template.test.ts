@@ -368,8 +368,19 @@ describe('readGitHubPullRequestTemplate', () => {
       path.join(repo, '.git', 'worktrees', 'lazy', 'qwen-lazy'),
       'pending',
     );
+    childProcess.execFileSync(
+      'git',
+      ['update-index', '--skip-worktree', '.github/pull_request_template.md'],
+      { cwd: worktree },
+    );
     fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
     expect(await readGitHubPullRequestTemplate(worktree)).toBe('## Committed');
+    childProcess.execFileSync(
+      'git',
+      ['update-index', '--force-remove', '.github/pull_request_template.md'],
+      { cwd: worktree },
+    );
+    expect(await readGitHubPullRequestTemplate(worktree)).toBeNull();
   });
 
   it('truncates an oversized deferred template in a lazy worktree HEAD fallback', async () => {
@@ -407,6 +418,11 @@ describe('readGitHubPullRequestTemplate', () => {
     fs.writeFileSync(
       path.join(repo, '.git', 'worktrees', 'lazy', 'qwen-lazy'),
       'pending',
+    );
+    childProcess.execFileSync(
+      'git',
+      ['update-index', '--skip-worktree', '.github/pull_request_template.md'],
+      { cwd: worktree },
     );
     fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
 
@@ -449,6 +465,11 @@ describe('readGitHubPullRequestTemplate', () => {
     fs.writeFileSync(
       path.join(repo, '.git', 'worktrees', 'lazy', 'qwen-lazy'),
       'pending',
+    );
+    childProcess.execFileSync(
+      'git',
+      ['update-index', '--skip-worktree', '.github/pull_request_template.md'],
+      { cwd: worktree },
     );
     fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
     expect(await readGitHubPullRequestTemplate(worktree)).toBeNull();

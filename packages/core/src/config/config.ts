@@ -310,8 +310,11 @@ import { FileExclusions } from '../utils/ignorePatterns.js';
 import { shouldDefaultToNodePty } from '../utils/shell-utils.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { isSubpath } from '../utils/paths.js';
-import { findLazyWorktreeRoot } from '../services/lazy-worktree-paths.js';
-import { materializeLazyWorktreeForMcpIfNeeded } from './lazy-mcp-materialization.js';
+import {
+  materializeLazyWorktreeBeforeRelocation,
+  materializeLazyWorktreeForMcpIfNeeded,
+} from './lazy-mcp-materialization.js';
+import { isLazyMaterializationPathTrusted } from './lazy-materialization-trust.js';
 import { mergeMcpServerLayers } from './config-mcp-merge.js';
 import { type ToolName } from '../tools/tool-utils.js';
 import { FatalConfigError, getErrorMessage } from '../utils/errors.js';
@@ -358,6 +361,7 @@ import {
   getMcpServerUnavailableReason,
   isFirstPartyRuntimeMcpServer,
   isMcpServerDisabledForDiscovery,
+  isMcpServerPendingApprovalWith,
   syncFirstPartyRuntimeMcpServer,
 } from './config-first-party-mcp.js';
 import {
@@ -4498,6 +4502,7 @@ export class Config {
         ),
         this.bundledGeneratedUiActive,
         Boolean(this.getMcpServerCommand()),
+        (candidate) => isLazyMaterializationPathTrusted(this, candidate),
       );
     }
     recordStartupEvent('config_initialize_tool_registry_start');
@@ -8411,13 +8416,7 @@ export class Config {
       expected,
       this.explicitIncludeDirectories,
     );
-    const lazyRoot = findLazyWorktreeRoot(oldDir);
-    if (lazyRoot && !isSubpath(lazyRoot, expected)) {
-      const { materializeLazyWorktree } = await import(
-        '../services/lazy-worktree.js'
-      );
-      await materializeLazyWorktree(lazyRoot);
-    }
+    await materializeLazyWorktreeBeforeRelocation(this, oldDir, expected);
 
     if (!opts?.skipProcessChdir) {
       process.chdir(targetPath);
@@ -9525,8 +9524,11 @@ export class Config {
    * `.mcp.json` has no side effects. See issue #4615.
    */
   isMcpServerPendingApproval(serverName: string): boolean {
-    if (this.isFirstPartyRuntimeMcpServer(serverName)) return false;
-    return this.pendingMcpServers?.includes(serverName) ?? false;
+    return isMcpServerPendingApprovalWith(
+      this,
+      serverName,
+      this.pendingMcpServers,
+    );
   }
 
   /**
@@ -9724,12 +9726,7 @@ export class Config {
     return getMcpServerUnavailableReason(this, serverName);
   }
 
-  /**
-   * Materialize a pending lazy worktree when the prospective settings-layer MCP
-   * map (combined with extension/runtime/bundled layers) would spawn a local
-   * server. Callers that update MCP admission lists before reconciling should
-   * call this first so a materialization failure leaves those lists untouched.
-   */
+  /** Materialize before MCP reload so failures leave admission lists untouched. */
   async prepareMcpServersReload(
     servers: Record<string, MCPServerConfig> | undefined,
     allowedMcpServers: string[] | undefined,
@@ -9747,6 +9744,7 @@ export class Config {
       ),
       this.bundledGeneratedUiActive,
       Boolean(this.getMcpServerCommand()),
+      (candidate) => isLazyMaterializationPathTrusted(this, candidate),
     );
   }
 

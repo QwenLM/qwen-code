@@ -2245,7 +2245,10 @@ export async function loadCliConfig(
       ? undefined
       : getPendingGatedMcpServers(mcpServers, cwd);
   let checkoutDecision: string | undefined;
-  if (lazyWorktreeMaterializedForMcp || (await isLazyWorktree(workingDir))) {
+  if (
+    !agentHostReadOnly &&
+    (lazyWorktreeMaterializedForMcp || (await isLazyWorktree(workingDir)))
+  ) {
     const reasons: string[] = [];
     if (workingDir === cwd) reasons.push('standalone-workspace');
     if (lspEnabled) reasons.push('lsp');

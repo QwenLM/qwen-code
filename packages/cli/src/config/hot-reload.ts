@@ -229,6 +229,21 @@ export function registerMcpHotReload(
         excluded: nextGating.excluded,
         pending: nextGating.pending,
       });
+    } catch (err) {
+      debugLogger.error(
+        `prepareMcpServersReload threw: ${
+          err instanceof Error ? (err.stack ?? err.message) : String(err)
+        }`,
+      );
+      appEvents.emit(
+        AppEvent.LogError,
+        `Failed to materialize lazy worktree before reloading MCP settings: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return;
+    }
+    try {
       // Push the admission lists BEFORE reconcile — the discovery pass inside
       // reinitializeMcpServers reads them to skip excluded / non-allowed /
       // pending servers.

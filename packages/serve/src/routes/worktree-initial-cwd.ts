@@ -102,7 +102,7 @@ export function readWorktreeCheckoutDecision(
   result: { checkoutDecision?: string },
 ): string | undefined {
   if (wtReq['lazy'] !== true) return undefined;
-  return result.checkoutDecision ?? 'eager:ineligible-request';
+  return result.checkoutDecision ?? 'unknown';
 }
 
 export function logLazyCheckout(

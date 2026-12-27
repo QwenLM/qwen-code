@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -23,11 +22,9 @@ import {
   planLazyCheckout,
   type LazyPlan,
 } from './lazy-worktree.js';
-
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 }
-
 describe.runIf(process.platform === 'linux')('lazy worktree', () => {
   let root: string;
   let base: string;
@@ -79,7 +76,6 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
       expect(git(cwd, 'status', '--porcelain')).toBe('');
     },
   );
-
   it('reports deferred and eager creation decisions', async () => {
     const service = new GitWorktreeService(root);
     const deferred = await service.createUserWorktree('deferred', base, {
@@ -100,7 +96,6 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect(named.checkoutDecision).toBe('eager:unsupported-options');
     expect((await fs.readdir(named.worktree!.path)).includes('src')).toBe(true);
   });
-
   it.each(['evil', '', 'a=b', 'a\u2028b', 'unspecified', 'unset'])(
     'does not run repository filter %j during lazy materialization',
     async (driver) => {
@@ -142,7 +137,6 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
         path.join(infoDir, 'attributes'),
         `* filter=${driver}\n`,
       );
-
       expect(await hasDeferredLazyPath(cwd, path.join(cwd, 'src'))).toBe(true);
       await expect(materializeLazyWorktree(cwd)).rejects.toThrow(
         'repository filter attributes are not allowed',
@@ -161,7 +155,6 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
       }
     },
   );
-
   it('does not run repository hooks during lazy initialization or materialization', async () => {
     const hookMarker = path.join(root, 'hook-ran');
     const hook = path.join(root, '.git', 'hooks', 'post-index-change');
@@ -194,7 +187,6 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     await expect(fs.stat(hookMarker)).rejects.toMatchObject({
       code: 'ENOENT',
     });
-
     await fs.unlink(hook);
     const cwd = await create();
     await installHook();
@@ -204,7 +196,6 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
       code: 'ENOENT',
     });
   });
-
   it('falls back to eager when the default worktree root is a symlink', async () => {
     const target = path.join(root, 'real-worktrees');
     await fs.mkdir(path.join(root, '.qwen'), { recursive: true });
@@ -222,7 +213,6 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
       await fs.readFile(path.join(result.worktree!.path, 'src/a'), 'utf8'),
     ).toBe('original');
   });
-
   it('materializes from a subdirectory and recognizes its lazy root', async () => {
     await fs.writeFile(path.join(root, 'src/AGENTS.md'), 'nested');
     git(root, 'add', '.');
@@ -236,7 +226,6 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect(await isLazyWorktree(subdir)).toBe(false);
     expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('original');
   });
-
   it('blocks initial materialization when a startup file was modified', async () => {
     const cwd = await create();
     await fs.writeFile(path.join(cwd, 'AGENTS.md'), 'changed');
@@ -244,7 +233,6 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect(await fs.readdir(cwd)).not.toContain('src');
     expect(await isLazyWorktree(cwd)).toBe(true);
   });
-
   it('blocks initial materialization when a startup file is missing', async () => {
     const cwd = await create();
     await fs.unlink(path.join(cwd, 'AGENTS.md'));
@@ -254,7 +242,6 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect(await fs.readdir(cwd)).not.toContain('src');
     expect(await isLazyWorktree(cwd)).toBe(true);
   });
-
   it.each(['update-index', 'checkout-index'] as const)(
     'resumes an interrupted initialization before the index %s step',
     async (stage) => {
@@ -310,7 +297,6 @@ exec "${real}" "$@"\n`,
       );
     },
   );
-
   it('serializes materialization behind initialization while the init marker exists', async () => {
     const worktree = path.join(root, '.qwen/worktrees/blocked-init');
     await fs.mkdir(path.dirname(worktree), { recursive: true });
@@ -376,7 +362,6 @@ exec "${real}" "$@"\n`,
       vi.stubEnv('PATH', originalPath);
     }
   });
-
   async function interrupt(
     stage: 'partial' | 'checkout' | 'index' | 'committed',
   ) {
@@ -427,7 +412,6 @@ exec "${real}" "$@"\n`,
     );
     return cwd;
   }
-
   it.each(['partial', 'checkout', 'index', 'committed'] as const)(
     'resumes %s without rewriting existing files',
     async (stage) => {
@@ -462,7 +446,6 @@ exec "${real}" "$@"\n`,
       ).toEqual([]);
     },
   );
-
   it.each([
     'edit',
     'mode',
@@ -515,7 +498,6 @@ exec "${real}" "$@"\n`,
       expect(await fs.readFile(missing, 'utf8')).toBe('user file');
     else expect(await fs.readdir(cwd)).not.toContain('space\nand newline');
   });
-
   it.each(['staged', 'deleted'])(
     'does not finalize when a file is %s during recovery',
     async (kind) => {
@@ -540,14 +522,12 @@ exec "${real}" "$@"\n`,
       else expect(await fs.readdir(path.join(cwd, 'src'))).toEqual([]);
     },
   );
-
   it('does not repair a user deletion after the index committed', async () => {
     const cwd = await interrupt('committed');
     await fs.unlink(path.join(cwd, 'src/a'));
     await expect(materializeLazyWorktree(cwd)).rejects.toThrow();
     expect(await fs.readdir(path.join(cwd, 'src'))).toEqual([]);
   });
-
   it('still refuses an identical file before the first successful preflight', async () => {
     const cwd = await create();
     await fs.mkdir(path.join(cwd, 'src'));
@@ -555,7 +535,6 @@ exec "${real}" "$@"\n`,
     for (let i = 0; i < 2; i++)
       await expect(materializeLazyWorktree(cwd)).rejects.toThrow(/conflicts/);
   });
-
   it('checks out before running a newly registered command that needs files', async () => {
     const cwd = await create();
     const runner = new HookRunner();
@@ -579,7 +558,6 @@ exec "${real}" "$@"\n`,
       expect(await isLazyWorktree(cwd)).toBe(!requiresCheckout);
     }
   });
-
   it.each([
     [{ type: HookType.Command, command: 'test -f src/a' }, true],
     [{ type: HookType.Prompt, prompt: 'review' }, false],
@@ -600,11 +578,17 @@ exec "${real}" "$@"\n`,
         },
       );
       expect(result.success).toBe(success);
-      expect(await isLazyWorktree(cwd)).toBe(false);
+      expect(await isLazyWorktree(cwd)).toBe(hook.type !== HookType.Command);
     },
   );
-
   it('accepts startup files created under a different umask', async () => {
+    await fs.mkdir(path.join(root, '.qwen'));
+    await fs.writeFile(path.join(root, '.qwen/run.sh'), '#!/bin/sh\nexit 0\n', {
+      mode: 0o755,
+    });
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'executable startup file');
+    base = git(root, 'rev-parse', 'HEAD');
     const original = process.umask(0o077);
     let cwd: string;
     try {
@@ -620,8 +604,47 @@ exec "${real}" "$@"\n`,
     }
     expect(await isLazyWorktree(cwd)).toBe(false);
     expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('original');
+    expect(
+      (await fs.stat(path.join(cwd, '.qwen/run.sh'))).mode & 0o111,
+    ).not.toBe(0);
   });
-
+  it('classifies an abort during lazy materialization as cancelled', async () => {
+    const cwd = await create();
+    const controller = new AbortController();
+    const promise = new HookRunner().executeHook(
+      { type: HookType.Command, command: 'true' },
+      HookEventName.SessionStart,
+      {
+        cwd,
+        session_id: 'test',
+        transcript_path: '',
+        hook_event_name: HookEventName.SessionStart,
+        timestamp: new Date().toISOString(),
+      },
+      controller.signal,
+    );
+    controller.abort();
+    const result = await promise;
+    expect(result.outcome).toBe('cancelled');
+    expect(await isLazyWorktree(cwd)).toBe(false);
+  });
+  it('ignores global includeIf and fsmonitor but rejects local checkout config', async () => {
+    const globalConfig = path.join(root, '.git/test-global.gitconfig');
+    await fs.writeFile(
+      globalConfig,
+      '[includeIf "gitdir:/nonexistent/"]\n\tpath = missing\n[core]\n\tfsmonitor = false\n',
+    );
+    vi.stubEnv('GIT_CONFIG_GLOBAL', globalConfig);
+    const cwd = await create();
+    expect(await isLazyWorktree(cwd)).toBe(true);
+    git(root, 'config', 'core.fsmonitor', 'false');
+    const blocked = await new GitWorktreeService(root).createUserWorktree(
+      'blocked',
+      base,
+      { detached: true, lazy: true },
+    );
+    expect(blocked.checkoutDecision).toBe('eager:git-config');
+  });
   it('keeps instructions, clean status and a pinned checkout across concurrent readers', async () => {
     const cwd = await create();
     expect((await fs.readdir(cwd)).sort()).toEqual(['.git', 'AGENTS.md']);
@@ -785,7 +808,6 @@ exec "${real}" "$@"\n`,
     expect(git(root, 'config', 'core.hooksPath')).toBe('.husky/_');
     return path.join(root, '.husky');
   }
-
   it('invokes the exact idle Husky wrapper once like native worktree add', async () => {
     const dir = await installHusky();
     const log = path.join(root, '.git/probe');
@@ -817,7 +839,6 @@ exec /bin/sh "$@"\n`,
     );
     expect(records[1]).toBe(records[0].replace(native.worktree!.path, cwd));
   });
-
   it('does not repeat an idle Husky hook when recovery resumes after the hook stage', async () => {
     await installHusky();
     const log = path.join(root, '.git/probe');
@@ -859,7 +880,6 @@ exec /bin/sh "$@"\n`,
       vi.stubEnv('PATH', originalPath);
     }
   });
-
   it('does not treat a linked Husky helper as an idle local wrapper', async () => {
     const dir = await installHusky();
     const helper = path.join(dir, '_/h');
@@ -923,7 +943,6 @@ exec /bin/sh "$@"\n`,
     expect(result.checkoutDecision).not.toBe('deferred:eligible');
     expect(await isLazyWorktree(result.worktree!.path)).toBe(false);
   });
-
   it.each([
     ['.mcp.json', '{}'],
     ['src/AGENTS.md', '@./a'],

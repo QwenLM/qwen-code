@@ -922,6 +922,7 @@ interface SessionEntry {
    * workflow actions and goal control. A quarantine drain waits for them.
    */
   sideRequestCount: number;
+  checkoutSideRequestCount: number;
   branchSourceCapacityHoldCount: number;
   /**
    * Optional prompt terminal ledger sink (injected via BridgeOptions).
@@ -4127,14 +4128,16 @@ export function createSessionControlPlane(
    * the child, the way a prompt is admitted, and count it until it answers so
    * idle cleanup and quarantine drains do not close the Session under it.
    */
-  function beginSideRequest(entry: SessionEntry): () => void {
+  function beginSideRequest(entry: SessionEntry, checkout = true): () => void {
     assertSessionAdmitsSideRequest(entry);
     entry.sideRequestCount += 1;
+    if (checkout) entry.checkoutSideRequestCount += 1;
     let ended = false;
     return () => {
       if (ended) return;
       ended = true;
       entry.sideRequestCount = Math.max(0, entry.sideRequestCount - 1);
+      if (checkout) entry.checkoutSideRequestCount -= 1;
       statusCache.invalidateContextAndStats(entry.events);
       drainQuarantinedChannelFor(entry);
       void maybeCloseIdleSession(entry, 'side_request_settled');
@@ -4700,7 +4703,9 @@ export function createSessionControlPlane(
       clientCount: entry.clientIds.size,
       hasActivePrompt: hasInFlightPromptActivity(entry),
       pendingPromptCount: entry.pendingPromptCount,
-      ...(entry.sideRequestCount > 0 ? { hasActiveSideRequest: true } : {}),
+      ...(entry.checkoutSideRequestCount > 0
+        ? { hasActiveSideRequest: true }
+        : {}),
       activeWorkState: entryActiveWorkState(entry),
       hasRunningBackgroundTasks: entry.hasRunningBackgroundTasks,
       ...(entry.backgroundTurn ? { backgroundTurn: entry.backgroundTurn } : {}),
@@ -7749,6 +7754,7 @@ export function createSessionControlPlane(
       cancelGeneration: 0,
       pendingAgentNotificationCount: 0,
       sideRequestCount: 0,
+      checkoutSideRequestCount: 0,
       branchSourceCapacityHoldCount: 0,
       ...(opts.promptLedger ? { promptLedger: opts.promptLedger } : {}),
       pendingPromptList: [],
@@ -11073,7 +11079,7 @@ export function createSessionControlPlane(
   > = {
     getLiveEntry: (id) => byId.get(id),
     channelInfoForEntry,
-    beginSideRequest,
+    beginSideRequest: (entry) => beginSideRequest(entry, false),
     resolveTrustedClientId,
     getTransportClosedReject,
     getChannelClosedReject,
@@ -13361,7 +13367,7 @@ export function createSessionControlPlane(
         (entry.pendingPromptCount > 0 ||
           entry.promptActive ||
           !!entry.backgroundTurn ||
-          entry.sideRequestCount > 0)
+          entry.checkoutSideRequestCount > 0)
       ) {
         throw new BranchWhilePromptActiveError(sessionId);
       }
@@ -13383,7 +13389,7 @@ export function createSessionControlPlane(
             if (
               (entry.promptActive ||
                 entry.backgroundTurn ||
-                entry.sideRequestCount > 0) &&
+                entry.checkoutSideRequestCount > 0) &&
               !isSideTask
             ) {
               throw new BranchWhilePromptActiveError(sessionId);
@@ -15576,7 +15582,7 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
       assertSessionResetNotPending(sessionId);
-      const release = beginSideRequest(entry);
+      const release = beginSideRequest(entry, false);
       try {
         return await requestSessionStatus<{ retried: boolean }>(
           sessionId,
@@ -16112,7 +16118,7 @@ export function createSessionControlPlane(
         }
       };
       const work = modelSwitch.queueModelChange(entry, normalized, apply, {
-        beginSideRequest,
+        beginSideRequest: (sideEntry) => beginSideRequest(sideEntry, false),
         transportClosed,
         readContext: () =>
           requestSessionStatus<ServeSessionContextStatus>(
@@ -16388,7 +16394,7 @@ export function createSessionControlPlane(
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       assertAttachableSessionEntry(sessionId, entry);
-      const endSideRequest = beginSideRequest(entry);
+      const endSideRequest = beginSideRequest(entry, false);
       try {
         return (await raceLongLived(
           withTimeout(
@@ -16410,7 +16416,7 @@ export function createSessionControlPlane(
       sessions: byId,
       resolveTrustedClientId,
       assertSessionResetNotPending,
-      beginSideRequest,
+      beginSideRequest: (entry) => beginSideRequest(entry, false),
       requestSessionStatus,
     }),
 

@@ -16,13 +16,13 @@ import {
 } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import { loadTrustedFolders } from '@qwen-code/settings/config/trustedFolders.js';
 
-async function canonicalizeAllowedRoot(root: string): Promise<string> {
+export async function canonicalizeAllowedRoot(root: string): Promise<string> {
   const resolved = path.resolve(root);
   return (await canonicalizeLazyWorktreePath(resolved)) ?? resolved;
 }
 
 export async function materializeLazyCdTarget(
-  currentDir: string,
+  _currentDir: string,
   targetPath: string,
   allowedRoots?: unknown,
 ): Promise<boolean> {
@@ -41,10 +41,8 @@ export async function materializeLazyCdTarget(
       return false;
     }
   }
-  let lazyRoot = findLazyWorktreeRoot(canonicalTarget);
-  if (!lazyRoot || !isSubpath(lazyRoot, canonicalTarget))
-    lazyRoot = findLazyWorktreeRoot(currentDir);
-  if (!lazyRoot || !isSubpath(lazyRoot, canonicalTarget)) return false;
+  const lazyRoot = findLazyWorktreeRoot(canonicalTarget);
+  if (!lazyRoot) return false;
   if (!(await isLazyWorktree(lazyRoot))) return false;
   const { hasDeferredLazyPath, materializeLazyWorktree } = await import(
     '@qwen-code/qwen-code-core/services/lazy-worktree.js'
@@ -54,18 +52,13 @@ export async function materializeLazyCdTarget(
   return true;
 }
 
-async function canonicalLazyCdTarget(targetPath: string): Promise<string> {
-  const resolved = path.resolve(targetPath);
-  return (await canonicalizeLazyWorktreePath(resolved)) ?? resolved;
-}
-
 export async function isTrustedLazyCdTarget(
   targetPath: string,
   isTrusted: (candidate: string) => boolean,
 ): Promise<boolean> {
   const resolved = path.resolve(targetPath);
   if (!isTrusted(resolved)) return false;
-  const canonical = await canonicalLazyCdTarget(resolved);
+  const canonical = await canonicalizeAllowedRoot(resolved);
   return canonical === resolved || isTrusted(canonical);
 }
 
@@ -74,7 +67,7 @@ export async function untrustedDeferredLazyCdTarget(
   isTrusted: (candidate: string) => boolean,
 ): Promise<string | undefined> {
   if (await isTrustedLazyCdTarget(targetPath, isTrusted)) return undefined;
-  const canonical = await canonicalLazyCdTarget(targetPath);
+  const canonical = await canonicalizeAllowedRoot(targetPath);
   return (await isLazyWorktree(canonical)) ? canonical : undefined;
 }
 

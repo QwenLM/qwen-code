@@ -18,10 +18,10 @@ export function noHooksConfig(cwd: string): string[] {
   return ['-c', `core.hooksPath=${path.join(cwd, '.git', 'HEAD')}`];
 }
 
-export async function getFilterNeutralizationEnv(
+async function configuredFilterDrivers(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
-): Promise<Record<string, string>> {
+): Promise<Set<string>> {
   let listing = '';
   try {
     const result = await execFileAsync(
@@ -44,7 +44,7 @@ export async function getFilterNeutralizationEnv(
     );
     listing = result.stdout;
   } catch (error) {
-    if ((error as { code?: unknown }).code === 1) return {};
+    if ((error as { code?: unknown }).code === 1) return new Set();
     throw error;
   }
   const drivers = new Set<string>();
@@ -53,6 +53,14 @@ export async function getFilterNeutralizationEnv(
       /^filter\.([\s\S]*)\.(?:smudge|clean|process|required)$/i.exec(key);
     if (match) drivers.add(match[1]!);
   }
+  return drivers;
+}
+
+export async function getFilterNeutralizationEnv(
+  cwd: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<Record<string, string>> {
+  const drivers = await configuredFilterDrivers(cwd, env);
   const configEnv: Record<string, string> = {};
   let index = 0;
   for (const driver of drivers) {
@@ -124,7 +132,8 @@ export async function hasFilterAttributes(
       throw new Error('Unexpected git check-attr output');
     }
     if (attrField.toString('latin1').toLowerCase() === 'filter') {
-      return true;
+      if (valueField.toString('latin1') !== 'unset') return true;
+      if ((await configuredFilterDrivers(cwd)).has('unset')) return true;
     }
   }
   return false;
@@ -136,7 +145,6 @@ export async function runGitWithFilterNeutralization(
   options: {
     env?: Readonly<Record<string, string | undefined>>;
     maxBuffer?: number;
-    timeoutMs?: number;
   } = {},
 ): Promise<{ stdout: string; stderr: string }> {
   const filterEnv = await getFilterNeutralizationEnv(cwd, options.env);
@@ -146,7 +154,7 @@ export async function runGitWithFilterNeutralization(
     {
       cwd,
       env: { ...gitEnv(options.env), ...filterEnv },
-      timeout: options.timeoutMs ?? GIT_TIMEOUT_MS,
+      timeout: GIT_TIMEOUT_MS,
       maxBuffer: options.maxBuffer ?? GIT_MAX_BUFFER,
     },
   );

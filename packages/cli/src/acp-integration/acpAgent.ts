@@ -308,6 +308,7 @@ import {
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
+  canonicalizeAllowedRoot,
   resolveAddedDirectoryTarget,
   statTrustedSessionCdTarget,
 } from './acp-agent-lazy-cd.js';
@@ -14149,8 +14150,15 @@ class QwenAgent implements Agent {
         // Must run BEFORE the no-op check: a no-op cd to a directory
         // outside the allowed roots must still be rejected.
         if (Array.isArray(containmentRoots) && containmentRoots.length > 0) {
-          const contained = containmentRoots.some((root: unknown) => {
-            if (typeof root !== 'string') return false;
+          const canonicalRoots = await Promise.all(
+            containmentRoots.map(async (root: unknown) =>
+              typeof root === 'string'
+                ? await canonicalizeAllowedRoot(root)
+                : undefined,
+            ),
+          );
+          const contained = canonicalRoots.some((root) => {
+            if (root === undefined) return false;
             const rel = path.relative(root, canonicalPath);
             return isContainedRelative(rel);
           });
