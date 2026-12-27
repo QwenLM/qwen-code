@@ -297,6 +297,18 @@ describe('managed workspace GitHub repository resolution guards', () => {
       repo: 'github.com/pushonly/pushonly',
     });
 
+    git(
+      ws,
+      'config',
+      '--add',
+      'remote.onlypush.pushurl',
+      'https://github.com/secondpush/secondpush.git',
+    );
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/secondpush/secondpush',
+    });
+
     git(ws, 'config', 'remote.onlypush.gh-resolved', '');
     git(
       ws,

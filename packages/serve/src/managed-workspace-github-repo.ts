@@ -392,7 +392,7 @@ async function readLocalGitRemotes(
     if (!url) return undefined;
     const entry = remotes.get(name) ?? {};
     if (match[2] !== 'fetch') {
-      if (!entry.pushUrl) entry.pushUrl = url;
+      entry.pushUrl = url;
       remotes.set(name, entry);
       continue;
     }
