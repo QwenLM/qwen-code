@@ -17,11 +17,12 @@ export function latestActivity(task: {
   lastFiredAt: number | null;
   createdAt: number;
 }): LatestTaskActivity | null {
-  if (Array.isArray(task.runs)) {
+  if (task.runs !== undefined) {
+    const runs = Array.isArray(task.runs) ? task.runs : [];
     let latestRun:
       | { at: number; gate?: string; withheld?: boolean }
       | undefined;
-    for (const run of task.runs) {
+    for (const run of runs) {
       if (!latestRun || run.at >= latestRun.at) latestRun = run;
     }
     const gateAt = task.gate ? task.gateStatus?.lastAt : undefined;
@@ -30,10 +31,9 @@ export function latestActivity(task: {
     }
     if (latestRun) {
       const checkOnly =
-        Boolean(task.gate) &&
-        (latestRun.withheld === true ||
-          latestRun.gate === 'failed' ||
-          latestRun.gate === 'blocked');
+        latestRun.withheld === true ||
+        latestRun.gate === 'failed' ||
+        latestRun.gate === 'blocked';
       return {
         at: latestRun.at,
         kind: 'run',

@@ -358,4 +358,29 @@ describe('describeLastRun', () => {
       ),
     ).toBe(`scheduledTasks.lastChecked(when=${checkNewest})`);
   });
+  it('labels gate-failed and legacy withheld runs as checks even without a current gate', () => {
+    const when = new Date(createdMinute + 240_000).toLocaleString();
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: null,
+          gate: null,
+          runs: [{ at: createdMinute + 240_000, gate: 'failed' }],
+        },
+        t,
+      ),
+    ).toBe(`scheduledTasks.lastChecked(when=${when})`);
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: null,
+          gate: null,
+          runs: [{ at: createdMinute + 240_000, withheld: true }],
+        },
+        t,
+      ),
+    ).toBe(`scheduledTasks.lastChecked(when=${when})`);
+  });
 });

@@ -767,23 +767,6 @@ describe('ScheduledTasksDialog editing', () => {
       expect(action?.querySelector('svg')).not.toBeNull();
       expect(action?.textContent?.trim()).toBe('');
     }
-    const moreTrigger = document.querySelector(
-      '[aria-label="More task actions"]',
-    );
-    act(() => {
-      moreTrigger!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-      );
-    });
-    for (const label of ['Edit', 'Webhook', 'Delete']) {
-      const item = document.querySelector(
-        `[role="menuitem"][aria-label="${label}"]`,
-      );
-      if (label === 'Edit' || label === 'Delete') {
-        expect(item).not.toBeNull();
-        expect(item?.querySelector('svg')).not.toBeNull();
-      }
-    }
     const sessionMode = document.querySelector(
       '[title="Each run gets a clean context and its own conversation."]',
     );

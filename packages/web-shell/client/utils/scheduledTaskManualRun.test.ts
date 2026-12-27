@@ -790,6 +790,32 @@ describe('runScheduledTaskManually owner matching', () => {
     expect(actions.runScheduledTask).not.toHaveBeenCalled();
   });
 
+  it('does not report when the caller unmounts while reloading a disabled task', async () => {
+    const task = makeTask({ enabled: false });
+    let directCurrent = true;
+    const reload = vi.fn(async () => {
+      directCurrent = false;
+    });
+    const onError = vi.fn();
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn(),
+      assertScheduledTaskOwnerSelection: vi.fn(),
+    };
+
+    await runScheduledTaskManually(task, actions, vi.fn(), (key) => key, {
+      reload,
+      onError,
+      isCurrent: () => true,
+      isDirectDispatchCurrent: () => directCurrent,
+      isStale: () => false,
+    });
+
+    expect(reload).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+    expect(actions.runScheduledTask).not.toHaveBeenCalled();
+  });
+
   it('returns without recording or prompting when a one-shot confirmation is cancelled', async () => {
     const task = makeTask({ recurring: false });
     const confirm = vi.fn(() => false);

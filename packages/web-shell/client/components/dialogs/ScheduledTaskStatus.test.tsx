@@ -89,11 +89,21 @@ it('reports only the latest trigger, not completion or a stale failure', () => {
   expect(status([], 'delivered').textContent).toBe('Gate delivered');
 });
 
-it('shows a newer run independently of an older gate status', () => {
+it('shows a newer manual run instead of an older informational gate status', () => {
   const card = status([{ at: 5 }], 'quiet');
-  expect(card.textContent).toContain('Gate quiet');
   expect(card.textContent).toContain('Triggered');
+  expect(card.textContent).not.toContain('Gate quiet');
   expect(card.querySelector(`.${styles.warning}`)).toBeNull();
+});
+
+it('never labels a gate-failed or blocked run as Triggered', () => {
+  const gated = status([{ at: 5, gate: 'failed' }], 'failed');
+  expect(gated.textContent).toBe('Gate failed');
+  expect(gated.querySelectorAll(`.${styles.warning}`)).toHaveLength(1);
+
+  const cleared = status([{ at: 5, gate: 'blocked' }], 'blocked', null);
+  expect(cleared.textContent).toBe('Gate blocked');
+  expect(cleared.querySelector(`.${styles.warning}`)).not.toBeNull();
 });
 
 it('ignores leftover gateStatus when no gate is configured', () => {
@@ -133,4 +143,13 @@ it('falls back to legacy lastFiredAt when runs is absent but keeps [] as no trig
     </I18nProvider>,
   );
   expect(normalized.container.textContent).toBe('No trigger recorded');
+  normalized.unmount();
+  const nullRuns = render(
+    <I18nProvider language="en">
+      <ScheduledTaskStatus
+        task={{ ...baseTask, runs: null } as unknown as DaemonScheduledTask}
+      />
+    </I18nProvider>,
+  );
+  expect(nullRuns.container.textContent).toBe('No trigger recorded');
 });

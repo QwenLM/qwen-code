@@ -188,7 +188,12 @@ it('restores focus to the card More button after closing Edit opened from the me
   await screen.findByText('Focus task');
   const more = screen.getByRole('button', { name: 'More task actions' });
   fireEvent.keyDown(more, { key: 'Enter' });
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+  const editItem = screen.getByRole('menuitem', { name: 'Edit' });
+  expect(editItem.querySelector('svg')).not.toBeNull();
+  expect(
+    screen.getByRole('menuitem', { name: 'Delete' }).querySelector('svg'),
+  ).not.toBeNull();
+  fireEvent.click(editItem);
   fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(document.activeElement).toBe(more));
 });
@@ -283,6 +288,7 @@ it('does not resume a persistent one-shot prompt after unmounting during dispatc
   await act(async () => dispatch.resolve(oneShot));
 
   expect(onRunPrompt).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledTimes(1);
   expect(onError).toHaveBeenCalledWith(
     expect.any(Error),
     expect.stringContaining('could not be delivered'),

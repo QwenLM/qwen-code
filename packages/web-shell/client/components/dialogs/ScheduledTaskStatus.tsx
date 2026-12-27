@@ -6,7 +6,7 @@
 
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
-import { latestActivityAt } from './scheduled-task-activity';
+import { latestActivity } from './scheduled-task-activity';
 import { latestTaskRun } from './scheduled-task-attention';
 import styles from './ScheduledTasksDialog.module.css';
 
@@ -21,10 +21,35 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
   const { t } = useI18n();
   const run = latestTaskRun(task.runs);
   const gate = task.gate ? task.gateStatus?.lastOutcome : undefined;
-  const hasActivity = latestActivityAt(task) !== null;
+  const activity = latestActivity(task);
+  const hasActivity = activity !== null;
+  const showGate =
+    gate !== undefined &&
+    (gate === 'failed' ||
+      gate === 'blocked' ||
+      !run ||
+      run.sessionDispatchFailed ||
+      activity?.kind !== 'run');
+  const runGate =
+    run?.gate === 'failed'
+      ? 'failed'
+      : run?.gate === 'blocked'
+        ? 'blocked'
+        : undefined;
+  const showRun =
+    run !== undefined &&
+    (run.sessionDispatchFailed
+      ? true
+      : run.withheld
+        ? true
+        : runGate
+          ? !(showGate && gate === runGate)
+          : showGate
+            ? activity?.kind === 'run'
+            : true);
   return (
     <div className={styles.cardStatus}>
-      {gate && (
+      {showGate && gate && (
         <span
           className={
             gate === 'failed' || gate === 'blocked' ? styles.warning : undefined
@@ -33,7 +58,7 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
           {t(outcomes[gate])}
         </span>
       )}
-      {run ? (
+      {run && showRun ? (
         run.sessionDispatchFailed ? (
           <span className={!run.sessionId ? styles.warning : undefined}>
             {t(
@@ -42,17 +67,15 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
                 : 'scheduledTasks.dispatchFailed',
             )}
           </span>
+        ) : run.withheld ? (
+          <span>{t('scheduledTasks.runKind.withheld')}</span>
+        ) : runGate ? (
+          <span className={styles.warning}>{t(outcomes[runGate])}</span>
         ) : (
-          <span>
-            {t(
-              run.withheld
-                ? 'scheduledTasks.runKind.withheld'
-                : 'scheduledTasks.triggered',
-            )}
-          </span>
+          <span>{t('scheduledTasks.triggered')}</span>
         )
       ) : (
-        !gate && (
+        !showGate && (
           <span>
             {t(
               hasActivity

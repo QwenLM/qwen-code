@@ -1791,6 +1791,7 @@ describe('useSessionScheduledTasks', () => {
       await run;
     });
     expect(onRunPrompt).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(
       expect.any(Error),
       expect.stringContaining('could not be delivered'),
