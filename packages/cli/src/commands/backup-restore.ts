@@ -163,7 +163,7 @@ export async function restoreBackup(
   try {
     await mkdir(staged, { mode: 0o700 });
     checkData = await directoryGuard(staged);
-    let fallback;
+    let fallback: () => Promise<unknown>;
     if ('managed' in files) {
       await importManagedBackupStream(staged, files.managed());
       fallback = () => importManagedBackupStream(target, files.managed());

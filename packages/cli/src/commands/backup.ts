@@ -27,12 +27,12 @@ import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
 import { commandMetadata } from './command-metadata.js';
 
-async function sourceRoots(action: Options['action']) {
+async function sourceRoots(needsContext: boolean) {
   const cwd = process.cwd();
-  // Only creation needs context.fileName. An explicit runtime directory
-  // lets users recover even if their original settings file is damaged.
+  // Only ordinary creation needs context.fileName. An explicit runtime directory
+  // lets other actions recover even if their original settings file is damaged.
   const settings =
-    action === 'create' || !process.env['QWEN_RUNTIME_DIR']
+    needsContext || !process.env['QWEN_RUNTIME_DIR']
       ? readSettingsSnapshot(cwd, {
           environment: process.env,
           workspaceTrusted: false,
@@ -241,7 +241,9 @@ async function run(options: Options) {
         `Repository directory must be an absolute path: ${target}`,
       );
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
-    const { roots: sources, settings } = await sourceRoots(action);
+    const { roots: sources, settings } = await sourceRoots(
+      action === 'create' && options.managedDataDir === undefined,
+    );
     // Both destination checks resolve each root. The collector follows this
     // link even when its target is outside the configured memory base.
     const protectedRoots = [
@@ -311,26 +313,30 @@ async function run(options: Options) {
         step = managed
           ? 'export offline Managed H2 and publish snapshot'
           : 'collect backup sources and publish snapshot';
-        const context = contextFileNames(settings?.merged.context?.fileName);
-        if (context.dropped.length) {
-          throw new Error(
-            `Unsupported context.fileName for backup: ${[...new Set(context.dropped)].join(', ')} ` +
-              '(only bare .md names directly in the Qwen home directory can be archived and restored)',
-          );
+        let contextNames = ['QWEN.md', 'AGENTS.md'];
+        if (!managed) {
+          const context = contextFileNames(settings?.merged.context?.fileName);
+          if (context.dropped.length) {
+            throw new Error(
+              `Unsupported context.fileName for backup: ${[...new Set(context.dropped)].join(', ')} ` +
+                '(only bare .md names directly in the Qwen home directory can be archived and restored)',
+            );
+          }
+          contextNames = context.names;
         }
         const snapshot = await service.createStream(
           managed
             ? exportManagedBackupStream(managed)
             : streamBackupFiles({
                 ...sources,
-                contextFileNames: context.names,
+                contextFileNames: contextNames,
                 includeSessions: options.includeSessions,
               }),
         );
         result = {
           ...snapshot,
           excluded: managed
-            ? [...context.names, 'memories', 'sessions']
+            ? ['context', 'memories', 'sessions']
             : snapshot.sources.includes('sessions')
               ? ['Managed']
               : ['Managed', 'sessions'],
@@ -349,6 +355,7 @@ async function run(options: Options) {
         step = `verify snapshot sources and restore to a new directory. ${restoreAdvice}`;
         const { id } = options;
         async function* files() {
+          // Non-atomic restore re-invokes { managed: files } for the second pass.
           fileCount = 0;
           restoredSources.clear();
           for await (const file of service.restoreStream(id)) {

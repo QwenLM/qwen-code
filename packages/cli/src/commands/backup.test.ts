@@ -136,15 +136,19 @@ it('round trips only offline Managed H2 and separates restore modes', async () =
     path.join(home, 'settings.json'),
     JSON.stringify({ context: { fileName: 'nested/context.md' } }),
   );
-  await expect(run(...create)).rejects.toThrow('Unsupported context.fileName');
-  expect(await run('list', '--from', target)).toEqual([]);
-  await fs.unlink(path.join(home, 'settings.json'));
+  await run(...create);
+  await fs.writeFile(path.join(home, 'settings.json'), '{"context":');
+  await expect(run('create', '--to', target)).rejects.toThrow('settings.json');
+  vi.stubEnv('QWEN_RUNTIME_DIR', '');
+  await expect(run(...create)).rejects.toThrow('settings.json');
+  vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
   const snapshot = await run(...create);
   expect(snapshot).toMatchObject({
     sources: ['managed'],
     fileCount: 4,
-    excluded: ['QWEN.md', 'AGENTS.md', 'memories', 'sessions'],
+    excluded: ['context', 'memories', 'sessions'],
   });
+  await fs.unlink(path.join(home, 'settings.json'));
   const restore = ['restore', snapshot.snapshotId, '--from', target];
   const dest = path.join(root, 'restored');
   const into = ['--managed-data-dir', dest];

@@ -8,8 +8,8 @@
 
 ## 决策
 
-- 两条命令都需传入 `--repository-id ID --key-file KEY`，与[目录 CLI](2026-12-26-backup-cli-directory.zh-CN.md) 一致。创建 Managed 快照时，`excluded` 列出配置的上下文文件名（默认 `QWEN.md` 和 `AGENTS.md`）、`memories` 和 `sessions`。
-- 两种创建模式共用目录 CLI 的上下文校验：去除首尾空白后对 `.md` 裸文件名去重（扩展名不区分大小写，不限数量），忽略空白和非字符串项，发布前拒绝不支持的名称。恢复不依赖当前上下文文件名。
+- 两条命令都需传入 `--repository-id ID --key-file KEY`，与[目录 CLI](2026-12-26-backup-cli-directory.zh-CN.md) 一致。创建 Managed 快照时，`excluded` 列出 `context`、`memories` 和 `sessions`。
+- Managed 快照绝不包含上下文文件，因此 `context.fileName` 校验仅限普通模式，绝不阻止 Managed 备份。普通 `create` 仍会在发布前拒绝不支持的 `context.fileName` 配置项。Managed `create` 仅在未设置 `QWEN_RUNTIME_DIR` 时读取设置；设置了 `QWEN_RUNTIME_DIR` 时不读设置即可解析数据根，因此设置文件损坏也不会阻碍恢复。恢复从不依赖当前上下文文件名。
 - 导出、导入均校验 Managed 状态，包括运行时凭据密钥。该密钥随状态加密备份，不是单独保存的私有 32 字节恢复密钥。POSIX 下恢复目录权限为 `0700`，状态文件为 `0600`。
 - 先停止 Managed。随后 `backup create --to REPO --managed-data-dir SOURCE` 在启动锁下仅流式导出 Managed 数据。使用绝对路径，仓库和恢复密钥须在 SOURCE 外。拒绝 `--include-sessions`。
 - `backup restore ID --from REPO` 必须二选一：普通数据用 `--to NEW`，H2 用 `--managed-data-dir NEW`。仅后者将完整流交给带锁导入器校验和回滚。NEW 必须为 Git、Qwen 数据根和仓库外的新绝对目录，最终目录名在内的完整路径不能含 `;`。
@@ -17,4 +17,4 @@
 
 ## 验收
 
-用打包 CLI 往返比对数据库字节和状态。拒绝忙碌源、跨模式恢复和已有目标。两种发布路径均只统计一次，返回 `snapshotId`、`publication`、`sources` 和 `fileCount`，不含 `excluded`。服务重启和业务记录检查另行跟进。
+用打包 CLI 往返比对数据库字节和状态，并在断网 Linux 容器中备份恢复真实 `managed-local` Spring Boot H2 存储，将恢复后的存储启动至 `db=UP`。拒绝忙碌源、跨模式恢复和已有目标。确认不支持的 `context.fileName` 或（设置 `QWEN_RUNTIME_DIR` 时的）损坏设置不阻碍 Managed 创建。两种发布路径均只统计一次，返回 `snapshotId`、`publication`、`sources` 和 `fileCount`，不含 `excluded`。已鉴权业务记录接口检查仍为独立的后续工作。
