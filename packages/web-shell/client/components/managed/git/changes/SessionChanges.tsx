@@ -19,6 +19,9 @@ type Props = {
   call: (request: Request, signal: AbortSignal) => Promise<Result>;
 };
 
+const hexOid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const hexSnapshot = /^[a-f0-9]{64}$/;
+
 export function SessionChanges({ locator: { sessionId }, call }: Props) {
   const [data, setData] = useState<Changes>();
   const [error, setError] = useState(false);
@@ -46,6 +49,7 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
         if (signal.aborted) return;
         if (
           result.operation === 'changes' &&
+          result.data.v === 1 &&
           Array.isArray(result.data.files) &&
           result.data.files.every(
             (file) =>
@@ -54,7 +58,11 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
               (file.oldPath === undefined || typeof file.oldPath === 'string'),
           ) &&
           typeof result.data.baseCommit === 'string' &&
-          typeof result.data.snapshot === 'string'
+          hexOid.test(result.data.baseCommit) &&
+          typeof result.data.head === 'string' &&
+          hexOid.test(result.data.head) &&
+          typeof result.data.snapshot === 'string' &&
+          hexSnapshot.test(result.data.snapshot)
         )
           setData(result.data);
         else setError(true);
@@ -92,6 +100,7 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
       if (signal.aborted) return;
       if (
         result.operation !== 'patch' ||
+        result.data.v !== 1 ||
         typeof result.data.patch !== 'string' ||
         !result.data.patch
       ) {

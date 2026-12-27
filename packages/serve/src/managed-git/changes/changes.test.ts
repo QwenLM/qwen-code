@@ -28,7 +28,7 @@ function git(...args: string[]) {
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
 }
-function write(name: string, content: string) {
+function write(name: string, content: string | Buffer) {
   writeFileSync(join(ctx.root, name), content);
 }
 async function changes() {
@@ -253,6 +253,79 @@ it.skipIf(process.platform === 'win32')(
     }
   },
 );
+
+it('keeps clean eol and encoding attributes out of diffs and applies real edits cleanly', async () => {
+  write(
+    '.gitattributes',
+    '*.txt text eol=crlf\n*.u16 working-tree-encoding=UTF-16LE\n',
+  );
+  write('clean.txt', 'a\r\nb\r\n');
+  write('clean.u16', Buffer.from('hello', 'utf16le'));
+  git('add', '.');
+  git('commit', '-qm', 'attributes base');
+  ctx.baseCommit = git('rev-parse', 'HEAD');
+  expect(git('status', '--porcelain')).toBe('');
+  expect((await changes()).files).toEqual([]);
+
+  write('edited', 'real text edit\n');
+  write('clean.txt', 'a\r\nchanged\r\n');
+  write('clean.u16', Buffer.from('hello changed', 'utf16le'));
+  const listed = await changes();
+  expect(listed.files.map((file) => file.path).sort()).toEqual([
+    'clean.txt',
+    'clean.u16',
+    'edited',
+  ]);
+  const output = await patch(listed.snapshot);
+  if (output.operation !== 'patch') throw new Error();
+  const clean = mkdtempSync(join(tmpdir(), 'g6-eol-clean-'));
+  git('worktree', 'add', '--quiet', '--detach', clean, ctx.baseCommit);
+  try {
+    const patchFile = join(clean, 'session.patch');
+    writeFileSync(patchFile, output.data.patch);
+    git('-C', clean, 'apply', '--check', patchFile);
+    git('-C', clean, 'apply', patchFile);
+    rmSync(patchFile);
+    expect(readFileSync(join(clean, 'clean.txt'))).toEqual(
+      readFileSync(join(dir, 'clean.txt')),
+    );
+    expect(readFileSync(join(clean, 'clean.u16'))).toEqual(
+      readFileSync(join(dir, 'clean.u16')),
+    );
+  } finally {
+    rmSync(clean, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === 'win32')(
+  'rejects nonignored FIFOs in ordinary directories on list and old snapshot export',
+  async () => {
+    mkdirSync(join(dir, 'new'));
+    write('new/ok', 'ok\n');
+    const before = (await changes()).snapshot;
+    execFileSync('mkfifo', [join(dir, 'new/pipe')]);
+    await expect(changes()).rejects.toMatchObject({ status: 409 });
+    await expect(patch(before)).rejects.toMatchObject({ status: 409 });
+
+    write('.gitignore', 'ignored\nnew/pipe\n');
+    git('add', '.gitignore');
+    git('commit', '-qm', 'ignore fifo');
+    const after = await changes();
+    expect(after.files.map((file) => file.path)).not.toContain('new/pipe');
+  },
+);
+
+it('binds intent-to-add state in the snapshot so staging invalidates old snapshots', async () => {
+  write('extra', '');
+  git('add', '-N', 'extra');
+  const intent = await changes();
+  expect(intent.files).toEqual([{ path: 'extra', status: 'A' }]);
+  git('add', 'extra');
+  const staged = await changes();
+  expect(staged.snapshot).not.toBe(intent.snapshot);
+  await expect(patch(intent.snapshot)).rejects.toMatchObject({ status: 409 });
+  expect((await patch(staged.snapshot)).operation).toBe('patch');
+});
 
 it('accepts exactly 2 MiB of serialized UTF-8 and rejects one more byte without truncation', async () => {
   const size = 2 * 1024 * 1024;

@@ -1,21 +1,12 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  open,
-  readdir,
-  realpath,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { isUtf8 } from 'node:buffer';
+import type { Stats } from 'node:fs';
 import { workspaceFilePath } from '../../managed-workspace-files.js';
 import { checkedGitDirectory, copyIndex } from '../../workspace-git-read.js';
-import { isUtf8 } from 'node:buffer';
 
 export type Context = {
   root: string;
@@ -90,19 +81,59 @@ function safe(path: string) {
   return workspaceFilePath(path);
 }
 
+function debugFlags(raw: Buffer) {
+  if (!isUtf8(raw)) unavailable();
+  const flags: string[] = [];
+  let pos = 0;
+  while (pos < raw.length) {
+    const nul = raw.indexOf(0, pos);
+    if (nul < 0) unavailable();
+    pos = nul + 1;
+    for (const prefix of ['  ctime: ', '  mtime: ', '  dev: ', '  uid: ']) {
+      const end = raw.indexOf(10, pos);
+      if (end < 0 || !raw.toString('utf8', pos, end).startsWith(prefix))
+        unavailable();
+      pos = end + 1;
+    }
+    const end = raw.indexOf(10, pos);
+    if (end < 0) unavailable();
+    const match = /^  size: \d+\tflags: ([0-9a-f]+)$/.exec(
+      raw.toString('utf8', pos, end),
+    );
+    if (!match) unavailable();
+    flags.push(match[1]);
+    pos = end + 1;
+  }
+  return flags;
+}
+
+function envQuote(path: string) {
+  return /[:"\\]/.test(path)
+    ? `"${path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+    : path;
+}
+
 async function inspect(
   { root, baseCommit, scopeVersion, signal }: Context,
   temp: string,
   input: Input,
 ): Promise<Output> {
-  let indexFile: string;
-  function git(args: string[], cwd = root, stdin = ''): Promise<Buffer> {
+  const objectDir = join(temp, 'objects');
+  await mkdir(objectDir, { recursive: true });
+  let objectsAlt = '';
+  function git(
+    args: string[],
+    opts: { stdin?: string; index?: string; allowOne?: boolean } = {},
+  ): Promise<Buffer> {
+    const { stdin = '', index, allowOne = false } = opts;
     signal.throwIfAborted();
+    const isPatchDiff = args.includes('-p');
     return new Promise((resolve, reject) => {
       const child = execFile(
         'git',
         [
-          ...(cwd === root ? ['--git-dir=.git', '--work-tree=.'] : []),
+          '--git-dir=.git',
+          '--work-tree=.',
           '--no-pager',
           '-c',
           'core.splitIndex=false',
@@ -118,13 +149,19 @@ async function inspect(
           ...args,
         ],
         {
-          cwd,
+          cwd: root,
           signal,
           timeout: 10000,
-          maxBuffer: cwd === temp && args.includes('-p') ? replyLimit : limit,
+          maxBuffer: isPatchDiff ? replyLimit : limit,
           encoding: 'buffer',
           env: {
-            ...(cwd === root ? { GIT_INDEX_FILE: indexFile } : {}),
+            ...(index ? { GIT_INDEX_FILE: index } : {}),
+            ...(objectsAlt
+              ? {
+                  GIT_OBJECT_DIRECTORY: objectDir,
+                  GIT_ALTERNATE_OBJECT_DIRECTORIES: envQuote(objectsAlt),
+                }
+              : {}),
             PATH: process.env['PATH'],
             LC_ALL: 'C',
             GIT_CONFIG_GLOBAL: '/dev/null',
@@ -134,19 +171,16 @@ async function inspect(
             GIT_TERMINAL_PROMPT: '0',
             GIT_ALLOW_PROTOCOL: '',
             GIT_NO_LAZY_FETCH: '1',
-            GIT_CEILING_DIRECTORIES: dirname(cwd),
+            GIT_CEILING_DIRECTORIES: dirname(root),
           },
         },
         (error, stdout, stderr) => {
           if (
-            cwd === temp &&
+            isPatchDiff &&
             error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
           )
             reject(new PatchTooLarge());
-          else if (
-            stderr.length ||
-            (error && !(cwd === temp && error.code === 1))
-          )
+          else if (stderr.length || (error && !(allowOne && error.code === 1)))
             reject(new Error());
           else resolve(stdout);
         },
@@ -156,23 +190,51 @@ async function inspect(
     });
   }
 
-  async function capture(materialize: boolean) {
+  const commonRaw = (await git(['rev-parse', '--git-common-dir']))
+    .toString()
+    .trimEnd();
+  const commonDir = await realpath(resolve(root, commonRaw));
+  objectsAlt = await realpath(join(commonDir, 'objects'));
+  if (!(await lstat(objectsAlt)).isDirectory()) unavailable();
+
+  async function stripReserved(index: string) {
+    const entries = names(await git(['ls-files', '-z'], { index }));
+    const reserved = entries.filter((entry) => !visible(entry));
+    if (reserved.length)
+      await git(['update-index', '--force-remove', '-z', '--stdin'], {
+        index,
+        stdin: reserved.join('\0') + '\0',
+      });
+  }
+
+  const baseIndex = join(temp, 'base-index');
+  await git(['read-tree', baseCommit], { index: baseIndex });
+  await stripReserved(baseIndex);
+  const baseTree = (await git(['write-tree'], { index: baseIndex }))
+    .toString('utf8')
+    .trim();
+  if (!oid.test(baseTree)) unavailable();
+
+  let captureSeq = 0;
+  async function capture() {
     signal.throwIfAborted();
     const checkedDir = await checkedGitDirectory(root, Date.now() + 10000);
     signal.throwIfAborted();
-    indexFile = join(temp, materialize ? 'index' : 'recheck');
-    await copyIndex(checkedDir, indexFile);
+    const sourceIndex = join(temp, `source-index-${captureSeq}`);
+    await copyIndex(checkedDir, sourceIndex);
     signal.throwIfAborted();
-    await lstat(indexFile);
     const identity = (
-      await git([
-        'rev-parse',
-        '--show-toplevel',
-        '--absolute-git-dir',
-        'HEAD',
-        '--symbolic-full-name',
-        'HEAD',
-      ])
+      await git(
+        [
+          'rev-parse',
+          '--show-toplevel',
+          '--absolute-git-dir',
+          'HEAD',
+          '--symbolic-full-name',
+          'HEAD',
+        ],
+        { index: sourceIndex },
+      )
     ).toString();
     const [top, dir, head] = identity.split('\n');
     if (
@@ -197,162 +259,142 @@ async function inspect(
     ]) {
       if (await statIfPresent(join(dir, name))) unavailable();
     }
-    if ((await git(['cat-file', '-t', baseCommit])).toString() !== 'commit\n')
+    if (
+      (
+        await git(['cat-file', '-t', baseCommit], { index: sourceIndex })
+      ).toString() !== 'commit\n'
+    )
       unavailable();
-    await git(['merge-base', '--is-ancestor', baseCommit, head]);
-    const index = names(await git(['ls-files', '-v', '--stage', '-z']));
-    const others = names(
-      await git(['ls-files', '--others', '--exclude-standard', '-z']),
-    ).filter(visible);
-    const paths = new Set(others.map(safe));
+    await git(['merge-base', '--is-ancestor', baseCommit, head], {
+      index: sourceIndex,
+    });
+    const index = names(
+      await git(['ls-files', '-v', '--stage', '-z'], { index: sourceIndex }),
+    );
     for (const entry of index) {
       if (entry.startsWith('M ')) unavailable();
       if (!visibleEntry(entry)) continue;
+      if (!/^H 100(?:644|755) [a-f0-9]+ 0\t([\s\S]+)$/.test(entry))
+        unavailable();
+    }
+    const flags = debugFlags(
+      await git(['ls-files', '-v', '--stage', '--debug', '-z'], {
+        index: sourceIndex,
+      }),
+    );
+    if (flags.length !== index.length) unavailable();
+    const others = names(
+      await git(['ls-files', '--others', '--exclude-standard', '-z'], {
+        index: sourceIndex,
+      }),
+    ).filter(visible);
+    const paths = new Set(others.map(safe));
+    for (const entry of index) {
+      if (!visibleEntry(entry)) continue;
       const match = /^H 100(?:644|755) [a-f0-9]+ 0\t([\s\S]+)$/.exec(entry);
-      if (!match) unavailable();
-      paths.add(safe(match[1]));
+      paths.add(safe(match![1]));
     }
     const tree = names(await git(['ls-tree', '-rz', baseCommit])).filter(
       visibleEntry,
     );
     if (!withinPathLimit(tree.length, paths.size)) unavailable();
-    const digest = createHash('sha256').update(
-      JSON.stringify([scopeVersion, baseCommit, identity, index, others]),
-    );
-    const binary = new Set<string>();
+
+    let walked = 0;
     let remaining = limit;
-    async function save(
-      side: string,
-      path: string,
-      mode: string,
-      bytes: Buffer,
-    ) {
-      if (!isUtf8(bytes) || bytes.includes(0)) binary.add(path);
-      if (materialize) {
-        const file = join(temp, side, path);
-        await mkdir(dirname(file), { recursive: true });
-        await writeFile(file, bytes, {
-          flag: 'wx',
-          mode: mode === '100755' ? 0o755 : 0o644,
-        });
+    async function walkFiles(absDir: string, relDir: string): Promise<void> {
+      signal.throwIfAborted();
+      const entries: Array<{ name: string; rel: string; info: Stats }> = [];
+      for (const name of await readdir(absDir)) {
+        const rel = relDir ? `${relDir}/${name}` : name;
+        if (name.toLowerCase() === '.git') {
+          if (absDir === root) continue;
+          unavailable();
+        }
+        if (!visible(rel)) continue;
+        entries.push({ name, rel, info: await lstat(join(absDir, name)) });
       }
-    }
-    if (materialize) {
-      const entries = tree.map((line) => {
-        const match = /^(100644|100755) blob ([a-f0-9]+)\t([\s\S]+)$/.exec(
-          line,
-        );
-        if (!match) unavailable();
-        return { mode: match[1], id: match[2], path: safe(match[3]) };
-      });
-      const blobs = await git(
-        ['cat-file', '--batch'],
-        root,
-        entries.map((e) => e.id + '\n').join(''),
+      walked += entries.length;
+      if (walked > 100000) unavailable();
+      if (!entries.length) return;
+      const ignored = new Set(
+        names(
+          await git(['check-ignore', '-z', '--stdin'], {
+            stdin: entries.map((entry) => entry.rel).join('\0') + '\0',
+            allowOne: true,
+          }),
+        ),
       );
-      let pos = 0;
-      for (const { mode, id, path } of entries) {
-        const end = blobs.indexOf(10, pos);
-        const [actual, type, size] = blobs
-          .toString('ascii', pos, end)
-          .split(' ');
-        if (actual !== id || type !== 'blob' || end < 0) unavailable();
-        pos = end + 1 + Number(size);
-        if (blobs[pos] !== 10) unavailable();
-        await save('a', path, mode, blobs.subarray(end + 1, pos++));
-      }
-      if (pos !== blobs.length) unavailable();
-    }
-    let skippedDirEntries = 0;
-    async function checkSkippedDirectory(path: string) {
-      signal.throwIfAborted();
-      for (const name of await readdir(path)) {
-        skippedDirEntries += 1;
-        if (name.toLowerCase() === '.git' || skippedDirEntries > 10000)
-          unavailable();
-        const entry = join(path, name);
-        const info = await lstat(entry);
-        if (info.isDirectory()) await checkSkippedDirectory(entry);
-        else if (!info.isFile()) unavailable();
+      for (const { name, rel, info } of entries) {
+        if (ignored.has(rel)) continue;
+        if (info.isDirectory()) await walkFiles(join(absDir, name), rel);
+        else {
+          if (!info.isFile() || info.nlink !== 1) unavailable();
+          remaining -= info.size;
+          if (remaining < 0) unavailable();
+        }
       }
     }
-    currentPaths: for (const path of paths) {
-      signal.throwIfAborted();
-      const file = join(root, path);
-      let parent = root;
-      for (const part of path.split('/').slice(0, -1)) {
-        parent = join(parent, part);
-        const directory = await statIfPresent(parent);
-        if (!directory || directory.isFile()) continue currentPaths;
-        if (
-          !directory.isDirectory() ||
-          (await statIfPresent(join(parent, '.git')))
-        )
-          unavailable();
-      }
-      const stat = await statIfPresent(file);
-      if (!stat) continue;
-      if (stat.isDirectory()) {
-        await checkSkippedDirectory(file);
-        continue;
-      }
-      remaining -= stat.size;
-      if (
-        !stat.isFile() ||
-        stat.nlink !== 1 ||
-        remaining < 0 ||
-        (await realpath(file)) !== join(top, path)
+    await walkFiles(root, '');
+
+    const netIndex = join(temp, `net-index-${captureSeq++}`);
+    await git(['read-tree', baseCommit], { index: netIndex });
+    await git(['add', '-A', '--', '.'], { index: netIndex });
+    await stripReserved(netIndex);
+    for (const entry of names(
+      await git(['ls-files', '--stage', '-z'], { index: netIndex }),
+    )) {
+      const match = /^100(?:644|755) [a-f0-9]+ 0\t([\s\S]+)$/.exec(entry);
+      if (!match || !visible(match[1])) unavailable();
+    }
+    const netTree = (await git(['write-tree'], { index: netIndex }))
+      .toString('utf8')
+      .trim();
+    if (!oid.test(netTree)) unavailable();
+    const snapshot = createHash('sha256')
+      .update(
+        JSON.stringify([
+          scopeVersion,
+          baseCommit,
+          identity,
+          index,
+          flags,
+          netTree,
+        ]),
       )
-        unavailable();
-      const handle = await open(
-        file,
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
-      try {
-        const current = await handle.stat();
-        if (
-          current.ino !== stat.ino ||
-          current.dev !== stat.dev ||
-          current.size !== stat.size
-        )
-          unavailable();
-        const bytes = Buffer.alloc(stat.size + 1);
-        if ((await handle.read(bytes)).bytesRead !== stat.size) unavailable();
-        const mode = stat.mode & 0o100 ? '100755' : '100644';
-        const content = bytes.subarray(0, stat.size);
-        digest.update(JSON.stringify([path, mode, stat.size])).update(content);
-        await save('b', path, mode, content);
-      } finally {
-        await handle.close();
-      }
-    }
-    return { snapshot: digest.digest('hex'), head, binary };
+      .digest('hex');
+    return { snapshot, head, netTree };
   }
-  await mkdir(join(temp, 'a'));
-  await mkdir(join(temp, 'b'));
-  const { head, snapshot, binary } = await capture(true);
+
+  const { head, snapshot, netTree } = await capture();
   if (input.operation === 'patch' && snapshot !== input.snapshot) unavailable();
-  const diff = [
-    'diff',
-    '--no-index',
-    '--no-prefix',
-    '--no-ext-diff',
-    '--no-textconv',
-  ];
+  const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--color=never'];
+  const binaryPaths = new Set<string>();
+  for (const record of names(
+    await git([
+      ...diffArgs,
+      '--numstat',
+      '--no-renames',
+      '-z',
+      baseTree,
+      netTree,
+    ]),
+  )) {
+    const [added, deleted, ...rest] = record.split('\t');
+    if (added === '-' && deleted === '-') binaryPaths.add(rest.join('\t'));
+  }
   const records = names(
-    await git([...diff, '-M', '--name-status', '-z', 'a', 'b'], temp),
+    await git([...diffArgs, '-M', '--name-status', '-z', baseTree, netTree]),
   );
   const files: Row[] = [];
   for (let i = 0; i < records.length; ) {
     const status = records[i++][0];
-    const oldPath = status === 'R' ? safe(records[i++].slice(2)) : undefined;
-    const path = safe(records[i++].slice(2));
+    const oldPath = status === 'R' ? safe(records[i++]) : undefined;
+    const path = safe(records[i++]);
     if (!['A', 'M', 'D', 'R'].includes(status)) unavailable();
-    const blocked = binary.has(path) || (oldPath && binary.has(oldPath));
     files.push({
       path,
       ...(oldPath ? { oldPath } : {}),
-      status: blocked ? 'binary' : status,
+      status: binaryPaths.has(path) ? 'binary' : status,
     });
   }
   let output: Output = {
@@ -362,17 +404,23 @@ async function inspect(
   if (input.operation === 'patch') {
     if (!files.length || files.some((f) => f.status === 'binary'))
       unavailable();
-    // --no-index rename headers retain the temporary directory prefix even with --no-prefix.
-    const patch = await git([...diff, '--no-renames', '-p', 'a', 'b'], temp);
+    const patch = await git([
+      ...diffArgs,
+      '--no-renames',
+      '-p',
+      baseTree,
+      netTree,
+    ]);
     if (!patch.length || !isUtf8(patch)) unavailable();
-    await git(
-      ['apply', '--no-index', '--check', '--whitespace=nowarn', '-'],
-      join(temp, 'a'),
-      patch.toString(),
-    );
+    const checkIndex = join(temp, 'apply-check-index');
+    await git(['read-tree', baseTree], { index: checkIndex });
+    await git(['apply', '--check', '--cached', '--whitespace=nowarn', '-'], {
+      index: checkIndex,
+      stdin: patch.toString(),
+    });
     output = { operation: 'patch', data: { v: 1, patch: patch.toString() } };
   }
-  if ((await capture(false)).snapshot !== snapshot) unavailable();
+  if ((await capture()).snapshot !== snapshot) unavailable();
   return output;
 }
 

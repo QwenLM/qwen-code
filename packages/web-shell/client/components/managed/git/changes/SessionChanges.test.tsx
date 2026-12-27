@@ -177,6 +177,10 @@ it('shows a generic error for malformed changes replies', async () => {
   const badPayloads = [
     {},
     { ...changes.data, baseCommit: undefined },
+    { ...changes.data, baseCommit: 'bad' },
+    { ...changes.data, head: null },
+    { ...changes.data, v: 2 },
+    { ...changes.data, snapshot: 'bad' },
     { ...changes.data, files: [{ path: 1, status: 'A' }] },
     { ...changes.data, files: [null] },
   ];
@@ -217,6 +221,27 @@ it('drops late list and patch rejections after Session changes', async () => {
   expect(host.querySelector('[role=alert]')).toBeNull();
   expect(host.textContent).toContain('No net changes');
   expect(host.textContent).not.toContain('secret');
+});
+
+it('refuses a patch reply with an unexpected protocol version', async () => {
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => {});
+  vi.stubGlobal('URL', {
+    createObjectURL: vi.fn(() => 'blob:patch'),
+    revokeObjectURL: vi.fn(),
+  });
+  call.mockResolvedValueOnce(result).mockResolvedValueOnce({
+    operation: 'patch',
+    data: { v: 2, patch: 'unverified' },
+  } as unknown as Result);
+  await render();
+  await act(async () => button(1).click());
+  expect(click).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('before → after');
+  expect(host.querySelector('[role=alert]')?.textContent).toContain(
+    'Patch unavailable',
+  );
 });
 
 it('deduplicates downloads triggered within the same tick', async () => {
