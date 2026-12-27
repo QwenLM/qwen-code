@@ -6533,6 +6533,8 @@ describe('CoreToolScheduler', () => {
       autoModeFallback: {
         reason: 'classifier_unavailable',
         message: expect.stringContaining('Switching to Default Mode'),
+        detail:
+          'Stage 1 flagged this as risky; stage 2 review was unavailable.',
       },
     });
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
@@ -10319,7 +10321,10 @@ describe('CoreToolScheduler request queueing', () => {
     expect(internals.toolCalls[0]).toMatchObject({
       status: 'awaiting_approval',
       confirmationDetails: {
-        autoModeFallback: { reason: 'consecutive_block' },
+        autoModeFallback: {
+          reason: 'consecutive_block',
+          detail: 'protected write',
+        },
       },
     });
     expect(hookSystem.firePermissionDeniedEvent).toHaveBeenCalledOnce();
