@@ -635,9 +635,10 @@ jobs:
           MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
         run: 'mvn --batch-mode --no-transfer-progress -DskipTests -Dgpg.skip=true package'
 
-  # The Flyway duplicate-version guard is the fast filename scan. Server
-  # resources and Java migrations share one version sequence, including any
-  # migrations supplied by its compile-scope SDK dependency.
+  # The Flyway duplicate-version guard is the fast filename scan. Managed
+  # schema SQL migrations under classpath:db/managed-schema share one version
+  # sequence across the server and any migrations supplied by its compile-scope
+  # SDK dependency.
   #
   # Trusted triggers run on the ECS pool (#13245): a five-second scan sat 26
   # minutes in the hosted queue. Untrusted fork PRs stay hosted, and the
