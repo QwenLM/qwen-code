@@ -12,10 +12,11 @@ In Managed Agent, `RuntimeRequestKeys` intentionally keys each Runtime binding b
 
 ## Goals
 
-- Host multiple isolated Managed Context Workspace bindings inside one shared physical `managed-runtime-worker` Node.js process under `LocalProcessRuntimeProvisioner`.
+- Host multiple isolated Managed Context Workspace bindings inside shared physical `managed-runtime-worker` Node.js processes under `LocalProcessRuntimeProvisioner`, capping each physical pool process at `MAX_SLOTS_PER_WORKER = 16` slots to bound the shared failure radius.
 - Preserve existing per-Workspace Runtime binding identity, per-binding lease tokens, mount boundaries, `ManagedToolExecutor` instances, `WorkspaceActivations`, and Session/execution ownership.
 - Keep pool control credentials strictly inside Java Broker memory (never persisted in `LocalRuntimeStore`, never sent to Hosted Harness or HTTP clients).
 - Allow draining or releasing one Workspace binding to immediately fence and clean up only that Workspace slot without terminating sibling Workspaces sharing the same physical PID.
+- Refuse at wiring time (`IllegalArgumentException` from `LocalProcessRuntimeProvisioner.withPhysicalWorkerPool`) any combination with `provider-options.cgroup-root`, `private-rootfs` confinement, or Managed Extension execution, and exclude confined request digests per-request.
 - Preserve zero SQL schema changes and full compatibility with single-worker mode when `physical-worker-pool-enabled=false`.
 
 ## Non-goals
@@ -31,7 +32,7 @@ In Managed Agent, `RuntimeRequestKeys` intentionally keys each Runtime binding b
 ### Ownership and identity layers
 
 1. **Physical Worker (`LocalPhysicalWorkerPool`)** — one OS `node <workerEntry> managed-runtime-worker` process, loopback HTTP listener (`http://127.0.0.1:<port>`), `physicalWorkerId`, `physicalWorkerIncarnation`, and in-memory `poolToken`.
-2. **Workspace Slot (`ManagedContextBoot` v2)** — each Workspace binding registers its complete immutable Boot v2 payload (`managedContext: "managed-context/1"`, `token`, `runtimeInstanceId`, `runtimeIncarnation`, `leaseId`, `epoch`, `provisionRequestId`, `tenantId`, `workspaceId`, `workspaceGeneration`, `storageId`, `mountRoot`, `capabilityDigest`, `isolationClass`, optional `managedExtensions`).
+2. **Workspace Slot (`ManagedContextBoot` v2)** — each Workspace binding registers its complete immutable Boot v2 payload (`managedContext: "managed-context/1"`, `token`, `runtimeInstanceId`, `runtimeIncarnation`, `leaseId`, `epoch`, `provisionRequestId`, `tenantId`, `workspaceId`, `workspaceGeneration`, `storageId`, `mountRoot`, `capabilityDigest`, `isolationClass`). Slots with `managedExtensions` are explicitly rejected (`400 managed_runtime_pool_profile_unsupported`).
 3. **Runtime Session & Tool Execution** — unchanged; each slot mounts its own Express `subApp` initialized by `registerManagedContextRoutes` and wrapped in `ownedManagedRuntimeRouteGate`, isolating every file, shell, terminal, and session state inside its slot.
 
 ### Pool control protocol
@@ -42,8 +43,8 @@ In Managed Agent, `RuntimeRequestKeys` intentionally keys each Runtime binding b
   - Durable mode redirects `stdout` to an owner-private (`0600`) temporary file inside `stateDirectory` and unlinks it after reading, preventing `EPIPE` on Broker exit.
 - **Pool control routes** (authenticated exclusively by `Authorization: Bearer <poolToken>` with `Cache-Control: no-store`, constant-time SHA-256 verification; rejected for slot tokens):
   - `POST /internal/managed-runtime-pool/v1/attest`: verifies `physicalWorkerId` and `physicalWorkerIncarnation`, returning live `contextCount`.
-  - `POST /internal/managed-runtime-pool/v1/contexts/register`: validates `{ protocolVersion: 1, boot }` via `parseManagedContextBoot`, rejects token/identity collisions (409), supports idempotent replay (200), and mounts an isolated `subApp` for the slot.
-  - `POST /internal/managed-runtime-pool/v1/contexts/unregister`: immediately deletes the slot from the live bearer-token dispatch table (fencing subsequent slot requests with 401), awaits `slot.executor.close()` and terminal teardown, and removes the slot identity only after cleanup succeeds (fail-closed on retry).
+  - `POST /internal/managed-runtime-pool/v1/contexts/register`: validates `{ protocolVersion: 1, boot }` via `parseManagedContextBoot`, rejects token/identity collisions (409), enforces a hard cap of `MAX_MANAGED_RUNTIME_POOL_SLOTS = 16` live slots per physical process (`503 managed_runtime_pool_full` beyond the cap), supports idempotent replay only for live slots, and mounts an isolated `subApp` for the slot.
+  - `POST /internal/managed-runtime-pool/v1/contexts/unregister`: atomically removes the slot from both live dispatch (`slotsByTokenHash`) and identity replay (`slotsByIdentity`) maps before starting teardown, tracks the in-flight/failed teardown in `closingSlots` (deduplicated by an in-flight Promise), and deletes `closingSlots` only after `slot.executor.close()` succeeds. A `register` replay for an identity still in `closingSlots` returns `503 managed_runtime_pool_identity_closing` rather than a false `200` receipt.
 
 ### Request dispatch and isolation
 
@@ -53,10 +54,29 @@ In Managed Agent, `RuntimeRequestKeys` intentionally keys each Runtime binding b
 
 ### Durable lifecycle, drain, and failure recovery
 
-- `LocalRuntimeStore` records persist only `(handle, state, pid, started, endpoint)` — never `poolToken` or slot tokens. Multiple bindings in `LocalRuntimeStore` safely reference the same shared `(pid, started, endpoint)` with distinct `resourceId`s and `ownershipKey`s.
-- **Drain (`stopDrained`)**: when a binding's `(pid, started, endpoint)` matches the active `LocalPhysicalWorkerPool` worker, `stopDrained` unregisters only that slot via `/contexts/unregister`, verifies `stopped: true`, removes the lease from `owned`, and marks only that binding `RETIRED` without destroying the shared physical process.
-- **Non-durable release (`stop`)**: unregisters only the released slot via best-effort `/contexts/unregister` without killing the shared physical process; `close()` / JVM shutdown hook (`terminateAll`) terminates the shared physical worker cleanly.
-- **Crash recovery**: if the shared physical worker exits unexpectedly, existing bindings fail closed on reconcile (`NOT_FOUND` with `JOURNAL_LOST`), and subsequent provisions transparently spawn a replacement physical worker.
+- `LocalRuntimeStore` records persist only `(handle, state, pid, started, endpoint, pooled)` — never `poolToken` or slot tokens. Non-pool records keep their exact original 6-key JSON format (`pooled` omitted); pooled records persist `"pooled": true` so that even after a Broker restart a binding is permanently known to be a pool slot.
+- Pool workers use `--max-old-space-size=2048` by default (respecting explicit operator overrides) instead of the 512 MiB single-Workspace worker default, so up to 16 concurrent slots do not artificially share a single Workspace's heap cap.
+- **Drain (`stopDrained`)**: when a binding's slot is hosted on a pool worker currently tracked by `LocalPhysicalWorkerPool`, `stopDrained` unregisters only that slot via `/contexts/unregister`, verifies `stopped: true`, removes the lease from `owned`, and marks only that binding `RETIRED` without destroying the shared physical process.
+- **Drain after graceful vs crash restart**: on graceful durable `close()`, `LocalProcessRuntimeProvisioner` calls `closeSharedWorkersGracefully()` so all shared pool workers receive SIGTERM and exit cleanly (escalating to forceful kill after 10 s) — no orphan pool workers or unreleasable slots remain across normal restarts. On Broker restart, those bindings' records are reconciled through the standard `processAbsent()` → `RETIRED` / `LOST` recovery path (identical to a non-pool durable worker that exited while the Broker was down), and `stopDrained` completes cleanly once `processAbsent()` is true. On an ungraceful JVM crash (where `close()` never runs), surviving pool workers are adopted via their stored per-binding slot tokens (`v3/attest`); `LocalRuntimeStore`'s `pooled` marker ensures `stopDrained` never falls into the single-worker `worker.destroy()` branch and fails closed with retryable `503 workspace_close_stop_unconfirmed` rather than killing sibling Workspaces on a worker whose `poolToken` is no longer in memory. `attestOperatorStop` supports pooled records via `processAbsent()` or a proven slot-token fence (HTTP 401 `managed_runtime_unauthorized` from `/v3/attest`).
+- **Non-durable release (`stop`)**: calls `/contexts/unregister` and removes the lease from `owned` only after unregister succeeds (or the worker process is already dead); transient unregister failures propagate a failed `CompletionStage` (`retryable` error) while keeping the lease owned so a retry can re-attempt cleanup. Same-seed `startPooled` retries converge on the already-owned live lease without re-registering conflicts or unregistering the issued slot.
+- **Crash recovery**: if a shared physical worker exits unexpectedly, existing bindings fail closed on reconcile (`NOT_FOUND` with `JOURNAL_LOST`), and subsequent provisions transparently spawn a replacement physical worker.
+
+### Slot cap and multi-worker scaling
+
+- Java `LocalPhysicalWorkerPool` tracks each live pool worker's authoritative `activeSlots` count from register/unregister receipts (`contextCount` / `remainingContexts`) and assigns new bindings to a live pool worker with fewer than `MAX_SLOTS_PER_WORKER = 16` slots. Once existing pool workers reach 16 slots, Java spawns an additional physical pool worker and reuses freed pool workers when capacity becomes available again.
+- Node also enforces `MAX_MANAGED_RUNTIME_POOL_SLOTS = 16` independently as defense-in-depth, returning `503 managed_runtime_pool_full` if a registration would exceed the cap.
+- Pool slots are never created for `provider-options.cgroup-root` or `private-rootfs` configurations (`withPhysicalWorkerPool(true)` throws `IllegalArgumentException` at wiring time), never for Managed Extension execution (`managedExtensionCacheDirectory` set), never for Linux cgroup-scoped durable units, and never for confined capability digests.
+
+### Measured benefit (macOS arm64, Node.js 24.18.1, warm `read_file` on each slot)
+
+| Workspaces | Before: N processes (total RSS / median cold start per process) | After: pooled (processes / total RSS / all slots warm) | RSS saved           |
+| ---------: | --------------------------------------------------------------- | ------------------------------------------------------ | ------------------- |
+|          1 | 1 proc / 136.7 MiB / 233 ms                                     | 1 proc / 136.8 MiB / 295 ms                            | 0%                  |
+|          4 | 4 procs / 546.5 MiB / 228 ms                                    | 1 proc / 137.2 MiB / 319 ms                            | 409.2 MiB (74.9%)   |
+|          8 | 8 procs / 1,093.2 MiB / 219 ms                                  | 1 proc / 137.0 MiB / 357 ms                            | 956.2 MiB (87.5%)   |
+|         16 | 16 procs / 2,185.5 MiB / 215 ms                                 | 1 proc / 137.1 MiB / 444 ms                            | 2,048.4 MiB (93.7%) |
+
+Per-slot HTTP registration on an already-listening pool worker took a median of ~2 ms. The 16-slot per-process cap covers a common local developer multi-Workspace workload within a single ~137 MiB process.
 
 ### Configuration
 
@@ -66,7 +86,7 @@ In Managed Agent, `RuntimeRequestKeys` intentionally keys each Runtime binding b
 
 ## Risks and trade-offs
 
-- **Failure radius**: an unhandled crash or OOM in the shared Node.js process affects all Workspaces hosted on that physical worker (each recovers independently through standard Broker reconciliation).
+- **Failure radius**: an unhandled crash or OOM in a shared physical pool process affects up to `MAX_SLOTS_PER_WORKER` (16) Workspaces hosted on that process (each recovers independently through standard Broker reconciliation).
 - **Broker restart in durable mode**: because `poolToken` is memory-only, slots hosted on a pre-restart physical worker are still adopted via their DB-encrypted slot tokens (`v3/attest`), while newly provisioned Workspaces after restart spawn a new pool worker.
 
 ## Verification

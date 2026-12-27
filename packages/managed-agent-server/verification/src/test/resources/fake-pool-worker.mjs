@@ -1,5 +1,34 @@
 import { createServer } from 'node:http';
+import { existsSync, unlinkSync } from 'node:fs';
 import process from 'node:process';
+
+const MAX_SLOTS = 16;
+let forceFullOnce = false;
+let alwaysFull = false;
+let foreignReadyHost = false;
+let exitOnRegisterMarker = null;
+for (const arg of process.argv.slice(2)) {
+  if (arg === '--always-full') {
+    alwaysFull = true;
+  }
+  if (arg === '--foreign-ready-host') {
+    foreignReadyHost = true;
+  }
+  if (arg.startsWith('--exit-on-register-marker=')) {
+    const markerPath = arg.slice('--exit-on-register-marker='.length);
+    if (existsSync(markerPath)) {
+      unlinkSync(markerPath);
+      exitOnRegisterMarker = markerPath;
+    }
+  }
+  if (arg.startsWith('--force-full-marker=')) {
+    const markerPath = arg.slice('--force-full-marker='.length);
+    if (existsSync(markerPath)) {
+      unlinkSync(markerPath);
+      forceFullOnce = true;
+    }
+  }
+}
 
 const input = await new Promise((resolve, reject) => {
   const chunks = [];
@@ -88,8 +117,20 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (url === '/internal/managed-runtime-pool/v1/contexts/register') {
+      if (exitOnRegisterMarker !== null) {
+        process.exit(1);
+      }
       const slot = body.boot;
       const key = identityKey(slot);
+      const isExisting = slotsById.has(key);
+      if (
+        !isExisting &&
+        (alwaysFull || forceFullOnce || slotsById.size >= MAX_SLOTS)
+      ) {
+        forceFullOnce = false;
+        send(res, 503, { code: 'managed_runtime_pool_full' });
+        return;
+      }
       slotsById.set(key, slot);
       slotsByToken.set(slot.token, slot);
       send(res, 200, {
@@ -102,6 +143,7 @@ const server = createServer(async (req, res) => {
         epoch: slot.epoch,
         workspaceId: slot.workspaceId,
         mountRoot: slot.mountRoot,
+        contextCount: slotsById.size,
       });
       return;
     }
@@ -169,7 +211,9 @@ const ready = {
   version: 1,
   physicalWorkerId: boot.physicalWorkerId,
   physicalWorkerIncarnation: boot.physicalWorkerIncarnation,
-  url: `http://127.0.0.1:${port}`,
+  url: foreignReadyHost
+    ? `http://192.0.2.1:${port}`
+    : `http://127.0.0.1:${port}`,
 };
 
 let closing = false;

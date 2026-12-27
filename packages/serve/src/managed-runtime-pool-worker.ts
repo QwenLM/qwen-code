@@ -14,6 +14,7 @@ import {
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { Request, RequestHandler, Response } from 'express';
+import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import { createManagedRuntimeHttpApp } from './managed-runtime-http.js';
 import {
   handleManagedRuntimeJsonError,
@@ -44,6 +45,7 @@ export const MANAGED_RUNTIME_POOL_REGISTER_PATH =
   '/internal/managed-runtime-pool/v1/contexts/register';
 export const MANAGED_RUNTIME_POOL_UNREGISTER_PATH =
   '/internal/managed-runtime-pool/v1/contexts/unregister';
+export const MAX_MANAGED_RUNTIME_POOL_SLOTS = 16;
 
 const POOL_CONTROL_BODY_LIMIT_BYTES = 32 * 1024;
 const POOL_BOOT_KEYS = Object.freeze([
@@ -105,6 +107,7 @@ interface PoolSlot {
   readonly handler: RequestListener;
   readonly executor: ManagedToolExecutor;
   readonly terminals?: ManagedRuntimeTerminals;
+  closed?: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -227,6 +230,7 @@ export function parseManagedRuntimePoolBoot(
 function registrationReceipt(
   pool: ManagedRuntimePoolBoot,
   boot: ManagedContextBoot,
+  liveContextCount: number,
 ): Record<string, unknown> {
   return {
     protocolVersion: 1,
@@ -242,6 +246,7 @@ function registrationReceipt(
     mountRoot: boot.mountRoot,
     capabilityDigest: boot.capabilityDigest,
     isolationClass: boot.isolationClass,
+    contextCount: liveContextCount,
   };
 }
 
@@ -259,7 +264,56 @@ export async function startManagedRuntimePoolWorker(
   const poolTokenHash = hashSecret(poolBoot.token);
   const slotsByTokenHash = new Map<string, PoolSlot>();
   const slotsByIdentity = new Map<string, PoolSlot>();
+  // Slots removed from the live maps whose close() has not yet succeeded stay
+  // here so a register replay can never receive a receipt for a fenced slot.
+  const closingSlots = new Map<string, PoolSlot>();
+  const closingPromises = new Map<string, Promise<void>>();
+  const registering = new Map<string, Promise<void>>();
   let isClosing = false;
+
+  const discardUncommitted = async (
+    executor: ManagedToolExecutor,
+    terminals: ManagedRuntimeTerminals | undefined,
+  ): Promise<void> => {
+    terminals?.dispose();
+    try {
+      await executor.close();
+    } catch {
+      // Uncommitted executors never became routable; ignore close failures.
+    }
+  };
+
+  const rejectPoolClosing = (res: Response): void => {
+    res.status(503).json({
+      code: 'managed_runtime_pool_closing',
+      error: 'Managed Runtime pool worker is closing.',
+    });
+  };
+
+  const closeSlot = async (slot: PoolSlot): Promise<void> => {
+    if (slot.closed) {
+      return;
+    }
+    slot.terminals?.dispose();
+    await slot.executor.close();
+    slot.closed = true;
+  };
+
+  const rejectPoolFull = (res: Response): void => {
+    res.status(503).json({
+      code: 'managed_runtime_pool_full',
+      error:
+        'Managed Runtime pool worker has reached its maximum slot capacity.',
+    });
+  };
+
+  const rejectIdentityClosing = (res: Response): void => {
+    res.status(503).json({
+      code: 'managed_runtime_pool_identity_closing',
+      error:
+        'Managed Runtime pool slot identity is closing and cannot be replayed.',
+    });
+  };
 
   const requirePoolAuth: RequestHandler = (req, res, next) => {
     const token = extractBearerToken(req);
@@ -331,10 +385,7 @@ export async function startManagedRuntimePoolWorker(
     bodyParser,
     async (req: Request, res: Response) => {
       if (isClosing) {
-        res.status(503).json({
-          code: 'managed_runtime_pool_closing',
-          error: 'Managed Runtime pool worker is closing.',
-        });
+        rejectPoolClosing(res);
         return;
       }
       if (
@@ -355,6 +406,14 @@ export async function startManagedRuntimePoolWorker(
         res.status(400).json({
           code: 'managed_runtime_attestation_invalid',
           error: INVALID_POOL_REQUEST,
+        });
+        return;
+      }
+      if (slotBoot.managedExtensions !== undefined) {
+        res.status(400).json({
+          code: 'managed_runtime_pool_profile_unsupported',
+          error:
+            'Managed extension workers are not supported in a shared local pool.',
         });
         return;
       }
@@ -381,7 +440,11 @@ export async function startManagedRuntimePoolWorker(
           existingByIdentity === existingByToken &&
           existingByIdentity.canonicalBoot === canonicalBoot
         ) {
-          res.status(200).json(registrationReceipt(poolBoot, slotBoot));
+          res
+            .status(200)
+            .json(
+              registrationReceipt(poolBoot, slotBoot, slotsByIdentity.size),
+            );
           return;
         }
         res.status(409).json({
@@ -390,123 +453,159 @@ export async function startManagedRuntimePoolWorker(
         });
         return;
       }
+      if (closingSlots.has(identityKey)) {
+        rejectIdentityClosing(res);
+        return;
+      }
+      if (slotsByIdentity.size >= MAX_MANAGED_RUNTIME_POOL_SLOTS) {
+        rejectPoolFull(res);
+        return;
+      }
 
-      let executor: ManagedToolExecutor | undefined;
-      let terminals: ManagedRuntimeTerminals | undefined;
-      let handler: RequestListener;
+      let finishRegistration!: () => void;
+      const registrationDone = new Promise<void>((resolve) => {
+        finishRegistration = resolve;
+      });
+      // Chain on any prior in-flight registration for this identity so unregister
+      // cannot observe stopped: true while an earlier register is still suspended.
+      const trackedRegistration = (
+        registering.get(identityKey) ?? Promise.resolve()
+      ).then(() => registrationDone);
+      registering.set(identityKey, trackedRegistration);
       try {
-        const subApp = createManagedRuntimeHttpApp();
-        subApp.disable('x-powered-by');
-        const capturePublisher =
-          isWorkspaceToolCapability(slotBoot.capabilityDigest) ||
-          slotBoot.managedExtensions !== undefined
+        let executor: ManagedToolExecutor | undefined;
+        let terminals: ManagedRuntimeTerminals | undefined;
+        let handler: RequestListener;
+        try {
+          const subApp = createManagedRuntimeHttpApp();
+          subApp.disable('x-powered-by');
+          const capturePublisher = isWorkspaceToolCapability(
+            slotBoot.capabilityDigest,
+          )
             ? new ManagedShellPublisherRegistry({
                 enabled: observationEnabled,
                 workspaceId: slotBoot.workspaceId,
               })
             : undefined;
-        executor = registerManagedContextRoutes(
-          subApp,
-          slotBoot,
-          capturePublisher,
-        );
-        const routePlan = resolveManagedRuntimeWorkerRoutePlan({
-          bootVersion: 2,
-          capabilityDigest: slotBoot.capabilityDigest,
-          managedExtensions: slotBoot.managedExtensions !== undefined,
-          csi: false,
-          capturePublisher: capturePublisher !== undefined,
-          remotePublishers: false,
-          publication: false,
-        });
-        const interactiveTerminal =
-          slotBoot.capabilityDigest ===
-            MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST ||
-          slotBoot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST ||
-          slotBoot.capabilityDigest ===
-            MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
-        if (
-          interactiveTerminal ||
-          routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)
-        ) {
-          const [
-            { ManagedRuntimeTerminals },
-            { registerManagedTerminalRoutes },
-            { registerManagedUserShellRoutes },
-          ] = await Promise.all([
-            import('./managed-runtime-terminal.js'),
-            import('./managed-terminal-routes.js'),
-            import('./managed-user-shell-routes.js'),
-          ]);
-          terminals = new ManagedRuntimeTerminals(
+          executor = registerManagedContextRoutes(
+            subApp,
             slotBoot,
-            slotBoot.mountRoot,
-            workerEnv,
+            capturePublisher,
           );
-          registerManagedTerminalRoutes(subApp, slotBoot, terminals);
-          if (routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)) {
-            registerManagedUserShellRoutes(subApp, slotBoot, terminals);
+          const routePlan = resolveManagedRuntimeWorkerRoutePlan({
+            bootVersion: 2,
+            capabilityDigest: slotBoot.capabilityDigest,
+            managedExtensions: false,
+            csi: false,
+            capturePublisher: capturePublisher !== undefined,
+            remotePublishers: false,
+            publication: false,
+          });
+          const interactiveTerminal =
+            slotBoot.capabilityDigest ===
+              MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST ||
+            slotBoot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST ||
+            slotBoot.capabilityDigest ===
+              MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+          if (
+            interactiveTerminal ||
+            routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)
+          ) {
+            const [
+              { ManagedRuntimeTerminals },
+              { registerManagedTerminalRoutes },
+              { registerManagedUserShellRoutes },
+            ] = await Promise.all([
+              import('./managed-runtime-terminal.js'),
+              import('./managed-terminal-routes.js'),
+              import('./managed-user-shell-routes.js'),
+            ]);
+            terminals = new ManagedRuntimeTerminals(
+              slotBoot,
+              slotBoot.mountRoot,
+              workerEnv,
+            );
+            registerManagedTerminalRoutes(subApp, slotBoot, terminals);
+            if (routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)) {
+              registerManagedUserShellRoutes(subApp, slotBoot, terminals);
+            }
           }
+          handler = ownedManagedRuntimeRouteGate(subApp, routePlan.routes);
+        } catch {
+          if (executor) {
+            await discardUncommitted(executor, terminals);
+          } else {
+            terminals?.dispose();
+          }
+          res.status(400).json({
+            code: 'managed_runtime_attestation_invalid',
+            error: INVALID_POOL_REQUEST,
+          });
+          return;
         }
-        handler = ownedManagedRuntimeRouteGate(subApp, routePlan.routes);
-      } catch {
-        terminals?.dispose();
-        if (executor) {
-          void executor.close().catch(() => {});
+        if (isClosing) {
+          await discardUncommitted(executor, terminals);
+          rejectPoolClosing(res);
+          return;
         }
-        res.status(400).json({
-          code: 'managed_runtime_attestation_invalid',
-          error: INVALID_POOL_REQUEST,
-        });
-        return;
-      }
-      if (isClosing) {
-        terminals?.dispose();
-        void executor.close().catch(() => {});
-        res.status(503).json({
-          code: 'managed_runtime_pool_closing',
-          error: 'Managed Runtime pool worker is closing.',
-        });
-        return;
-      }
-      const racedByIdentity = slotsByIdentity.get(identityKey);
-      if (racedByIdentity) {
-        terminals?.dispose();
-        void executor.close().catch(() => {});
-        if (racedByIdentity.canonicalBoot === canonicalBoot) {
-          res.status(200).json(registrationReceipt(poolBoot, slotBoot));
-        } else {
+        if (closingSlots.has(identityKey)) {
+          await discardUncommitted(executor, terminals);
+          rejectIdentityClosing(res);
+          return;
+        }
+        const racedByIdentity = slotsByIdentity.get(identityKey);
+        if (racedByIdentity) {
+          await discardUncommitted(executor, terminals);
+          if (racedByIdentity.canonicalBoot === canonicalBoot) {
+            res
+              .status(200)
+              .json(
+                registrationReceipt(poolBoot, slotBoot, slotsByIdentity.size),
+              );
+          } else {
+            res.status(409).json({
+              code: 'managed_runtime_identity_conflict',
+              error:
+                'A different managed context is already registered under this lease identity.',
+            });
+          }
+          return;
+        }
+        if (slotsByTokenHash.has(tokenHash)) {
+          await discardUncommitted(executor, terminals);
           res.status(409).json({
             code: 'managed_runtime_identity_conflict',
             error:
-              'A different managed context is already registered under this lease identity.',
+              'A different managed context is already registered with this bearer token.',
           });
+          return;
         }
-        return;
+        if (slotsByIdentity.size >= MAX_MANAGED_RUNTIME_POOL_SLOTS) {
+          await discardUncommitted(executor, terminals);
+          rejectPoolFull(res);
+          return;
+        }
+        const slot: PoolSlot = {
+          boot: slotBoot,
+          canonicalBoot,
+          identityKey,
+          tokenHash,
+          tokenBytes: Buffer.from(slotBoot.token, 'utf8'),
+          handler,
+          executor,
+          terminals,
+        };
+        slotsByIdentity.set(identityKey, slot);
+        slotsByTokenHash.set(tokenHash, slot);
+        res
+          .status(200)
+          .json(registrationReceipt(poolBoot, slotBoot, slotsByIdentity.size));
+      } finally {
+        if (registering.get(identityKey) === trackedRegistration) {
+          registering.delete(identityKey);
+        }
+        finishRegistration();
       }
-      if (slotsByTokenHash.has(tokenHash)) {
-        terminals?.dispose();
-        void executor.close().catch(() => {});
-        res.status(409).json({
-          code: 'managed_runtime_identity_conflict',
-          error:
-            'A different managed context is already registered with this bearer token.',
-        });
-        return;
-      }
-      const slot: PoolSlot = {
-        boot: slotBoot,
-        canonicalBoot,
-        identityKey,
-        tokenHash,
-        tokenBytes: Buffer.from(slotBoot.token, 'utf8'),
-        handler,
-        executor,
-        terminals,
-      };
-      slotsByIdentity.set(identityKey, slot);
-      slotsByTokenHash.set(tokenHash, slot);
-      res.status(200).json(registrationReceipt(poolBoot, slotBoot));
     },
     handleManagedRuntimeJsonError,
   );
@@ -542,12 +641,34 @@ export async function startManagedRuntimePoolWorker(
         leaseId,
         epoch,
       );
-      const slot = slotsByIdentity.get(identityKey);
+      while (registering.has(identityKey)) {
+        await registering.get(identityKey);
+      }
+      const slotInLive = slotsByIdentity.get(identityKey);
+      let slot: PoolSlot | undefined;
+      if (slotInLive) {
+        slotsByIdentity.delete(identityKey);
+        if (slotsByTokenHash.get(slotInLive.tokenHash) === slotInLive) {
+          slotsByTokenHash.delete(slotInLive.tokenHash);
+        }
+        closingSlots.set(identityKey, slotInLive);
+        slot = slotInLive;
+      } else {
+        slot = closingSlots.get(identityKey);
+      }
       if (slot) {
-        slotsByTokenHash.delete(slot.tokenHash);
-        slot.terminals?.dispose();
+        let closePromise = closingPromises.get(identityKey);
+        if (!closePromise) {
+          const activeClose: Promise<void> = closeSlot(slot).finally(() => {
+            if (closingPromises.get(identityKey) === activeClose) {
+              closingPromises.delete(identityKey);
+            }
+          });
+          closePromise = activeClose;
+          closingPromises.set(identityKey, activeClose);
+        }
         try {
-          await slot.executor.close();
+          await closePromise;
         } catch {
           res.status(503).json({
             code: 'managed_runtime_pool_unregister_failed',
@@ -555,7 +676,9 @@ export async function startManagedRuntimePoolWorker(
           });
           return;
         }
-        slotsByIdentity.delete(identityKey);
+        if (closingSlots.get(identityKey) === slot) {
+          closingSlots.delete(identityKey);
+        }
       }
       res.status(200).json({
         protocolVersion: 1,
@@ -626,23 +749,30 @@ export async function startManagedRuntimePoolWorker(
     slot.terminals.handleUpgrade(req, socket, head);
   });
 
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: Error) => {
-      server.off('listening', onListening);
-      reject(error);
-    };
-    const onListening = () => {
-      server.off('error', onError);
-      resolve();
-    };
-    server.once('error', onError);
-    server.once('listening', onListening);
-    server.listen(0, '127.0.0.1');
-  });
+  const releaseScannerWorkerMode = acquireSessionScannerWorkerLifecycle();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => {
+        server.off('listening', onListening);
+        reject(error);
+      };
+      const onListening = () => {
+        server.off('error', onError);
+        resolve();
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(0, '127.0.0.1');
+    });
+  } catch (error) {
+    await releaseScannerWorkerMode().catch(() => {});
+    throw error;
+  }
 
   const address = server.address() as AddressInfo | null;
   if (!address) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await releaseScannerWorkerMode().catch(() => {});
     throw new Error('Managed Runtime pool worker listener is unavailable.');
   }
 
@@ -660,19 +790,29 @@ export async function startManagedRuntimePoolWorker(
     close: () => {
       closing ??= (async () => {
         isClosing = true;
-        const slots = [...slotsByIdentity.values()];
+        const slots = [
+          ...new Set([...slotsByIdentity.values(), ...closingSlots.values()]),
+        ];
         slotsByTokenHash.clear();
         slotsByIdentity.clear();
+        closingSlots.clear();
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
+        await Promise.allSettled([
+          ...closingPromises.values(),
+          releaseScannerWorkerMode(),
+        ]);
         const errors: unknown[] = [];
         await Promise.all(
           slots.map(async (slot) => {
-            slot.terminals?.dispose();
-            try {
-              await slot.executor.close();
-            } catch (error) {
-              errors.push(error);
+            if (!slot.closed) {
+              slot.terminals?.dispose();
+              try {
+                await slot.executor.close();
+                slot.closed = true;
+              } catch (error) {
+                errors.push(error);
+              }
             }
           }),
         );

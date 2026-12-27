@@ -13,6 +13,7 @@ import {
   MANAGED_RUNTIME_POOL_ATTEST_PATH,
   MANAGED_RUNTIME_POOL_REGISTER_PATH,
   MANAGED_RUNTIME_POOL_UNREGISTER_PATH,
+  MAX_MANAGED_RUNTIME_POOL_SLOTS,
   parseManagedRuntimePoolBoot,
   startManagedRuntimePoolWorker,
   type ManagedRuntimePoolBoot,
@@ -22,6 +23,7 @@ import {
   MANAGED_CONTEXT_PROTOCOL,
   type ManagedContextBoot,
 } from './managed-context-envelope.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { computeManagedContextDigest } from './managed-workspace-binding.js';
 import {
   WORKSPACE_ACTIVATION_ROUTE,
@@ -152,6 +154,39 @@ describe('managed-runtime-pool-worker', () => {
     await expect(poolAttest.json()).resolves.toMatchObject({
       physicalWorkerId: POOL_BOOT.physicalWorkerId,
       contextCount: 0,
+    });
+
+    // A slot whose bearer token collides with poolToken must be refused (409) —
+    // otherwise the slot token would also authenticate to pool control routes.
+    const tokenCollisionBoot = {
+      ...makeSlotBoot('token-collision', dirA),
+      token: POOL_BOOT.token,
+    };
+    const tokenCollisionRes = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: tokenCollisionBoot },
+    );
+    expect(tokenCollisionRes.status).toBe(409);
+    await expect(tokenCollisionRes.json()).resolves.toMatchObject({
+      code: 'managed_runtime_pool_conflict',
+    });
+
+    // Two distinct slots must never share the same slot bearer token (409).
+    const duplicateSlotTokenBoot = {
+      ...makeSlotBoot('duplicate-slot-token', dirB),
+      token: bootA.token,
+    };
+    const dupTokenRes = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: duplicateSlotTokenBoot },
+    );
+    expect(dupTokenRes.status).toBe(409);
+    await expect(dupTokenRes.json()).resolves.toMatchObject({
+      code: 'managed_runtime_pool_conflict',
     });
 
     // Pool token cannot hit normal slot routes
@@ -425,6 +460,27 @@ describe('managed-runtime-pool-worker', () => {
       'BETA_CONTENT',
     );
 
+    // Pool rejects managedExtensions slots explicitly with profile_unsupported
+    const extBoot = {
+      ...makeSlotBoot('ext-unsupported', dirA),
+      capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+      managedExtensions: {
+        enabled: true as const,
+        mode: 'developer-process-group' as const,
+        cacheDirectory: '/private/extension-cache',
+      },
+    };
+    const extReg = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: extBoot },
+    );
+    expect(extReg.status).toBe(400);
+    await expect(extReg.json()).resolves.toMatchObject({
+      code: 'managed_runtime_pool_profile_unsupported',
+    });
+
     // Unregister Workspace A; A is immediately fenced (401), B stays live
     const unregA = await postJson(
       url,
@@ -490,5 +546,138 @@ describe('managed-runtime-pool-worker', () => {
     expect(JSON.stringify(bodyB2.result.responseParts)).toContain(
       'BETA_CONTENT',
     );
+  });
+
+  it('enforces the per-worker slot cap, recycles capacity after unregister, and never replays a fenced identity', async () => {
+    const pool = await startManagedRuntimePoolWorker({
+      ...POOL_BOOT,
+      physicalWorkerId: 'phys-cap-1',
+      physicalWorkerIncarnation: 'phys-cap-inc-1',
+    });
+    openPools.add(pool);
+    const url = pool.ready.url;
+
+    const slots: ManagedContextBoot[] = [];
+    for (let index = 0; index < MAX_MANAGED_RUNTIME_POOL_SLOTS; index += 1) {
+      const dir = await makeWorkspaceDir(`cap-${index}`, `CAP_${index}`);
+      const boot = makeSlotBoot(`cap-${index}`, dir);
+      slots.push(boot);
+      const reg = await postJson(
+        url,
+        MANAGED_RUNTIME_POOL_REGISTER_PATH,
+        POOL_BOOT.token,
+        { protocolVersion: 1, boot },
+      );
+      expect(reg.status).toBe(200);
+      await expect(reg.json()).resolves.toMatchObject({
+        contextCount: index + 1,
+      });
+    }
+
+    const overflowDir = await makeWorkspaceDir('cap-overflow', 'OVERFLOW');
+    const overflowBoot = makeSlotBoot('cap-overflow', overflowDir);
+    const overflow = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: overflowBoot },
+    );
+    expect(overflow.status).toBe(503);
+    await expect(overflow.json()).resolves.toMatchObject({
+      code: 'managed_runtime_pool_full',
+    });
+
+    const unregKey = (boot: ManagedContextBoot) => ({
+      protocolVersion: 1,
+      runtimeInstanceId: boot.runtimeInstanceId,
+      runtimeIncarnation: boot.runtimeIncarnation,
+      leaseId: boot.leaseId,
+      epoch: boot.epoch,
+    });
+
+    // Concurrent duplicate unregister calls are idempotent and both report the fenced count.
+    const [unreg0A, unreg0B] = await Promise.all([
+      postJson(
+        url,
+        MANAGED_RUNTIME_POOL_UNREGISTER_PATH,
+        POOL_BOOT.token,
+        unregKey(slots[0]!),
+      ),
+      postJson(
+        url,
+        MANAGED_RUNTIME_POOL_UNREGISTER_PATH,
+        POOL_BOOT.token,
+        unregKey(slots[0]!),
+      ),
+    ]);
+    expect(unreg0A.status).toBe(200);
+    expect(unreg0B.status).toBe(200);
+    await expect(unreg0A.json()).resolves.toMatchObject({
+      stopped: true,
+      remainingContexts: MAX_MANAGED_RUNTIME_POOL_SLOTS - 1,
+    });
+
+    // Fenced identity is never re-issued via 200 until its close completes; once closed,
+    // re-registering the same boot identity creates a fresh live slot.
+    const reregister0 = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: slots[0] },
+    );
+    expect(reregister0.status).toBe(200);
+    await expect(reregister0.json()).resolves.toMatchObject({
+      contextCount: MAX_MANAGED_RUNTIME_POOL_SLOTS,
+    });
+
+    const unregOverflowCheck = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_UNREGISTER_PATH,
+      POOL_BOOT.token,
+      unregKey(slots[0]!),
+    );
+    expect(unregOverflowCheck.status).toBe(200);
+
+    const afterFree = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: overflowBoot },
+    );
+    expect(afterFree.status).toBe(200);
+    await expect(afterFree.json()).resolves.toMatchObject({
+      contextCount: MAX_MANAGED_RUNTIME_POOL_SLOTS,
+    });
+
+    const attestOverflow = await postSlotJson(
+      url,
+      '/internal/managed-runtime/v3/attest',
+      overflowBoot,
+      {
+        protocolVersion: 3,
+        managedContext: MANAGED_CONTEXT_PROTOCOL,
+        provisionRequestId: overflowBoot.provisionRequestId,
+        tenantId: overflowBoot.tenantId,
+        workspaceId: overflowBoot.workspaceId,
+        workspaceGeneration: overflowBoot.workspaceGeneration,
+        storageId: overflowBoot.storageId,
+        mountRoot: overflowBoot.mountRoot,
+        capabilityDigest: overflowBoot.capabilityDigest,
+        isolationClass: overflowBoot.isolationClass,
+      },
+    );
+    expect(attestOverflow.status).toBe(200);
+
+    // Slot 0 remains fenced with 401 after the final unregister.
+    expect(
+      (
+        await postSlotJson(
+          url,
+          '/internal/managed-runtime/v3/attest',
+          slots[0]!,
+          {},
+        )
+      ).status,
+    ).toBe(401);
   });
 });

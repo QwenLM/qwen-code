@@ -92,12 +92,12 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
                 : new LocalProcessRuntimeProvisioner(command, stateDirectory, http(transport));
         try {
             provider.withDefaultNodeHeapLimit(true);
-            if (broker.isPhysicalWorkerPoolEnabled()) {
-                provider.withPhysicalWorkerPool(true);
-            }
             if (settings.getManagedExtensions().isEnabled()) {
                 provider.withManagedExtensionCacheDirectory(settings.getManagedExtensions().getCacheDirectory(),
                         settings.getManagedExtensions().getCgroupRoot());
+            }
+            if (broker.isPhysicalWorkerPoolEnabled()) {
+                provider.withPhysicalWorkerPool(true);
             }
             if (!broker.isDurableLocalProcess() && broker.getLocalWarmPoolSize() > 0) {
                 provider.withWarmPoolSize(broker.getLocalWarmPoolSize());
