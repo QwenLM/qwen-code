@@ -41,7 +41,7 @@ import {
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
-import { getShadowAwareActiveElement } from '../../utils/dom';
+import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import {
@@ -414,7 +414,9 @@ export function ChannelsManagerPage({
       !registeredWorkspaces.some((entry) => entry.cwd === editor.workspaceCwd)
     ) {
       editorReturnTrigger.current = null;
-      deferredPlatformFocus.current = editorReturnSource.current === 'platform';
+      deferredPlatformFocus.current =
+        editorReturnSource.current === 'platform' &&
+        registeredWorkspaces.some((entry) => entry.cwd !== editor.workspaceCwd);
       sawCatalogLoading.current = false;
       pendingEditorFocus.current = true;
       setEditor(undefined);
@@ -482,13 +484,15 @@ export function ChannelsManagerPage({
       trigger.focus();
       return;
     }
-    const active = getShadowAwareActiveElement(
-      platformSection.current ?? configuredHeading.current,
-    );
+    const focusAnchor = platformSection.current ?? configuredHeading.current;
+    const active = getShadowAwareActiveElement(focusAnchor);
+    const focusRoot = focusAnchor?.getRootNode();
     const userMovedFocus =
-      active !== null &&
-      active !== document.body &&
-      !platformSection.current?.contains(active);
+      active !== null
+        ? active !== document.body && !platformSection.current?.contains(active)
+        : focusRoot
+          ? !isFocusUnclaimed(focusRoot)
+          : false;
     const source = editorReturnSource.current;
     if (source === 'platform' && deferredPlatformFocus.current) {
       if (platformHeading.current) {
