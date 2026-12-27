@@ -4159,15 +4159,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   modeCurrent && currentMode !== undefined
                     ? getPlanExecutionMode(context)
                     : current.planExecutionMode,
-                ...(configSnapshotCurrent &&
-                context !== undefined &&
-                !context.unavailable
-                  ? isFreshEmptySession
-                    ? mapWorkflowMode(context.state.configOptions ?? [])
-                    : {
-                        ...mapWorkflowMode(context.state.configOptions ?? []),
-                        workflowModeStatus: 'syncing' as const,
-                      }
+                ...(configSnapshotCurrent && context !== undefined
+                  ? context.unavailable
+                    ? current.workflowModeStatus === 'syncing'
+                      ? { workflowModeStatus: 'unknown' as const }
+                      : {}
+                    : isFreshEmptySession
+                      ? mapWorkflowMode(context.state.configOptions ?? [])
+                      : {
+                          ...mapWorkflowMode(context.state.configOptions ?? []),
+                          workflowModeStatus: 'syncing' as const,
+                        }
                   : {}),
                 reasoning:
                   modelCurrent && context !== undefined && !context.unavailable

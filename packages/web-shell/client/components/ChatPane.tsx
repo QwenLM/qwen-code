@@ -1176,7 +1176,11 @@ export function ChatPane({
       goalControlOwnerRef.current = { opId, sessionId: busySessionId };
       setGoalControlBusy(true);
       try {
-        const snapshot = (await actions.getGoal()).snapshot;
+        const goalResponse = await actions.getGoal();
+        if (goalResponse.readOnly) {
+          throw new Error(t('goals.error.goalUnavailable'));
+        }
+        const snapshot = goalResponse.snapshot;
         const goal = snapshot.goal;
         if (
           (action === 'replace' || action === 'edit') &&
@@ -3159,6 +3163,7 @@ export function ChatPane({
                                   ? {
                                       snapshot: liveGoalSnapshot,
                                       busy: goalControlBusy,
+                                      readOnly: connection.goalReadOnly,
                                       onEdit: () => {
                                         setGoalEditError(null);
                                         setGoalEditOpen(true);

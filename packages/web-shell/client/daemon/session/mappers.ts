@@ -454,11 +454,27 @@ export function mergeModelMetadata(
   });
 }
 
+export function applyUnavailableSessionContext(
+  current: DaemonConnectionState,
+  context: DaemonSessionContextStatus,
+): DaemonConnectionState {
+  return {
+    ...current,
+    context: current.context ?? context,
+    ...(current.workflowModeStatus === 'syncing'
+      ? { workflowModeStatus: 'unknown' as const }
+      : {}),
+  };
+}
+
 export function applySessionConfigContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus,
   modelsAtReadStart: DaemonConnectionState['models'],
 ): DaemonConnectionState {
+  if (context.unavailable) {
+    return applyUnavailableSessionContext(current, context);
+  }
   const models =
     current.models === modelsAtReadStart
       ? mapSessionContextModels(context)

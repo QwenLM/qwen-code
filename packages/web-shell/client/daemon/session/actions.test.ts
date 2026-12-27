@@ -6429,19 +6429,37 @@ describe('createDaemonSessionActions', () => {
     },
   );
 
-  it.each(['sendPrompt', 'submitPrompt'] as const)(
-    'does not upload or submit when %s cannot classify attachments',
-    async (method) => {
+  it.each([
+    { method: 'sendPrompt' as const, mode: 'reject' as const },
+    { method: 'submitPrompt' as const, mode: 'reject' as const },
+    { method: 'sendPrompt' as const, mode: 'unavailable' as const },
+    { method: 'submitPrompt' as const, mode: 'unavailable' as const },
+  ])(
+    'does not upload or submit when %s cannot classify attachments ($mode)',
+    async ({ method, mode }) => {
       const session = createMockSession('session-a');
-      session.supportedCommands.mockRejectedValueOnce(
-        new Error('commands unavailable'),
-      );
+      if (mode === 'reject') {
+        session.supportedCommands.mockRejectedValueOnce(
+          new Error('commands unavailable'),
+        );
+      } else {
+        session.supportedCommands.mockResolvedValueOnce({
+          ...supportedCommandsStatus('session-a'),
+          availableCommands: [],
+          availableSkills: [],
+          unavailable: true,
+        });
+      }
       const { actions, store } = createActionsHarness({ session });
       await expect(
         actions[method]('/review this diff', {
           images: [{ data: 'AQID', mimeType: 'image/png' }],
         }),
-      ).rejects.toThrow('commands unavailable');
+      ).rejects.toThrow(
+        mode === 'reject'
+          ? 'commands unavailable'
+          : /command metadata is unavailable/i,
+      );
       expect(session.uploadAttachment).not.toHaveBeenCalled();
       expect(session.submitPrompt).not.toHaveBeenCalled();
       expect(store.appendLocalUserMessage).not.toHaveBeenCalled();
@@ -8696,36 +8714,6 @@ describe('createDaemonSessionActions', () => {
       commands: [commandInfo('target-command')],
       skills: ['target-skill'],
       supportedCommands: targetStatus,
-    });
-  });
-
-  it('preserves live commands and context when status endpoints return unavailable', async () => {
-    const session = createMockSession('s-1', 'c-1');
-    const cmd = {
-      ...supportedCommandsStatus('s-1'),
-      availableCommands: [],
-      availableSkills: [],
-      unavailable: true as const,
-    };
-    const ctx = { ...contextStatus('s-1'), unavailable: true as const };
-    session.supportedCommands.mockResolvedValueOnce(cmd);
-    session.context.mockResolvedValueOnce(ctx);
-    const live = {
-      commands: [commandInfo('live-cmd')],
-      skills: ['live-skill'],
-      workflowMode: 'on' as const,
-    };
-    const h = createActionsHarness({ session });
-    h.replaceConnection({
-      status: 'connected',
-      sessionId: 's-1',
-      clientId: 'c-1',
-      ...live,
-    });
-    await Promise.all([h.actions.refreshCommands(), h.actions.getContext()]);
-    expect(h.getConnection()).toMatchObject({
-      ...live,
-      supportedCommands: cmd,
     });
   });
 

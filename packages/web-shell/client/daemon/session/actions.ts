@@ -92,6 +92,7 @@ import {
   resolveSwitchDisplayNameHint,
   selectGoalState,
   selectGoalStateFromRead,
+  applyUnavailableSessionContext,
 } from './mappers.js';
 import {
   formatPermissionResponseOutcome,
@@ -840,6 +841,16 @@ export function createDaemonSessionActions({
       ).then((status) => {
         if (!isCurrent())
           throw new Error('Session changed before prompt submission');
+        if (status.unavailable) {
+          setConnection((current) =>
+            sessionRef.current === session
+              ? { ...current, supportedCommands: status }
+              : current,
+          );
+          throw new Error(
+            'Cannot classify slash command attachments because command metadata is unavailable.',
+          );
+        }
         const mapped = mapSupportedCommands(status);
         commands = mapped.commands;
         setConnection((current) =>
@@ -2903,6 +2914,9 @@ export function createDaemonSessionActions({
             ) {
               return current;
             }
+            if (context?.unavailable) {
+              return applyUnavailableSessionContext(current, context);
+            }
             return {
               ...current,
               ...(context
@@ -3707,20 +3721,14 @@ export function createDaemonSessionActions({
           'Refresh commands timed out',
         );
         if (sessionRef.current === session) {
-          if (status.unavailable) {
-            setConnection((current) => ({
-              ...current,
-              supportedCommands: status,
-            }));
-          } else {
-            const { commands, skills } = mapSupportedCommands(status);
-            setConnection((current) => ({
-              ...current,
-              commands,
-              skills,
-              supportedCommands: status,
-            }));
-          }
+          const mapped = status.unavailable
+            ? undefined
+            : mapSupportedCommands(status);
+          setConnection((current) => ({
+            ...current,
+            ...mapped,
+            supportedCommands: status,
+          }));
         }
       } catch (error) {
         throw dispatchActionError(
@@ -3761,10 +3769,7 @@ export function createDaemonSessionActions({
           if (context.sessionId !== session.sessionId)
             return { ...current, workflowModeStatus: 'unknown' };
           if (context.unavailable) {
-            return {
-              ...current,
-              context: current.context ?? context,
-            };
+            return applyUnavailableSessionContext(current, context);
           }
           const currentMode = getModeFromSessionContext(context);
           return {
@@ -4691,8 +4696,13 @@ export function createDaemonSessionActions({
             response.snapshot,
             observedGoalId,
           );
-          if (goalState === current.goalState) return current;
-          return { ...current, goalState };
+          const goalReadOnly = response.readOnly === true ? true : undefined;
+          if (
+            goalState === current.goalState &&
+            goalReadOnly === current.goalReadOnly
+          )
+            return current;
+          return { ...current, goalState, goalReadOnly };
         });
         return response;
       } catch (error) {
