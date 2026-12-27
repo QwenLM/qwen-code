@@ -4,6 +4,10 @@ import type {
   DaemonWorkspaceGitDiffHunks,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
+import type {
+  Request as InspectRequest,
+  Result as InspectResult,
+} from './git/changes/SessionChanges';
 
 export type Locator =
   | { sessionId: string }
@@ -45,6 +49,10 @@ export interface WorkspaceGitHubCredentialStatus {
 }
 
 export interface WorkspaceGitReadClient {
+  inspectWorkspaceGit?(
+    request: InspectRequest,
+    signal?: AbortSignal,
+  ): Promise<InspectResult>;
   readWorkspaceGit(
     request: Locator & Query,
     signal?: AbortSignal,

@@ -20,14 +20,22 @@ import {
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
-import {
-  JavaManagedAgentHttpError,
-  type JavaManagedAgentClient,
-} from './java-managed-agent-client';
-import type { Locator, Query, Result } from './managed-workspace-git';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
+import { SessionChanges } from './git/changes/SessionChanges';
+import type { ManagedSessionWorktree } from './managed-agent-provider';
+import type {
+  Locator,
+  Query,
+  Result,
+  WorkspaceGitReadClient,
+} from './managed-workspace-git';
 
 interface Props {
-  client: Pick<JavaManagedAgentClient, 'readWorkspaceGit'>;
+  client: Pick<
+    WorkspaceGitReadClient,
+    'readWorkspaceGit' | 'inspectWorkspaceGit'
+  >;
+  inspectTree?: ManagedSessionWorktree;
   locator: Locator;
   modalRestoreFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -38,6 +46,7 @@ type ReadGit = (query: Query, signal: AbortSignal) => Promise<Result>;
 export function ManagedWorkspaceGitDialog({
   client,
   locator,
+  inspectTree,
   modalRestoreFocusRef,
   onClose,
 }: Props) {
@@ -105,7 +114,8 @@ export function ManagedWorkspaceGitDialog({
         <DialogTitle className="pe-8">{t('branchPicker.label')}</DialogTitle>
         {open && (
           <Repository
-            key={JSON.stringify(target)}
+            key={JSON.stringify([target, inspectTree])}
+            inspectTree={inspectTree}
             client={client}
             locator={target}
           />
@@ -115,7 +125,7 @@ export function ManagedWorkspaceGitDialog({
   );
 }
 
-function Repository({ client, locator }: Omit<Props, 'onClose'>) {
+function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
   const { t } = useI18n();
   const [target] = useState(locator);
   const clientRef = useRef(client);
@@ -125,7 +135,13 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
       clientRef.current.readWorkspaceGit({ ...target, ...query }, signal),
     [target],
   );
-  const [history, setHistory] = useState(false);
+  const [panel, setPanel] = useState<'diff' | 'log' | 'changes'>('diff');
+  const inspect =
+    inspectTree &&
+    'sessionId' in target &&
+    inspectTree.sessionId === target.sessionId
+      ? client.inspectWorkspaceGit?.bind(client)
+      : undefined;
   const [snapshot, setSnapshot] = useState<{
     read: ReadGit;
     status?: Extract<Result, { operation: 'status' }>['data'];
@@ -184,22 +200,33 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
       ) : (
         <>
           <div className="flex flex-wrap gap-1">
-            <Button
-              variant={history ? 'ghost' : 'secondary'}
-              aria-pressed={!history}
-              onClick={() => setHistory(false)}
-            >
-              {t('gitDiff.title')}
-            </Button>
-            <Button
-              variant={history ? 'secondary' : 'ghost'}
-              aria-pressed={history}
-              onClick={() => setHistory(true)}
-            >
-              {t('gitLog.title')}
-            </Button>
+            {(
+              [
+                ['diff', 'gitDiff.title'],
+                ['log', 'gitLog.title'],
+                ['changes', 'managed.gitChanges.title'],
+              ] as const
+            ).map(([name, label]) =>
+              name === 'changes' && !inspect ? null : (
+                <Button
+                  key={name}
+                  variant={panel === name ? 'secondary' : 'ghost'}
+                  aria-pressed={panel === name}
+                  onClick={() => setPanel(name)}
+                >
+                  {t(label)}
+                </Button>
+              ),
+            )}
           </div>
-          <GitPanel key={String(history)} read={read} history={history} />
+          {panel === 'changes' ? (
+            inspect &&
+            inspectTree && (
+              <SessionChanges locator={inspectTree} call={inspect} />
+            )
+          ) : (
+            <GitPanel key={panel} read={read} history={panel === 'log'} />
+          )}
         </>
       )}
     </div>

@@ -3,6 +3,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '@/i18n';
 import { SessionChanges, type Request, type Result } from './SessionChanges';
 
 const changes = {
@@ -26,7 +27,11 @@ const call =
 const button = (i: number) => host.querySelectorAll('button')[i];
 const render = (sessionId = 'one') =>
   act(async () =>
-    root.render(<SessionChanges locator={{ sessionId }} call={call} />),
+    root.render(
+      <I18nProvider language="en">
+        <SessionChanges locator={{ sessionId }} call={call} />
+      </I18nProvider>,
+    ),
   );
 beforeEach(() => {
   call.mockReset();
@@ -223,7 +228,12 @@ it('drops late list and patch rejections after Session changes', async () => {
   expect(host.textContent).not.toContain('secret');
 });
 
-it('refuses a patch reply with an unexpected protocol version', async () => {
+it.each([
+  { v: 2, patch: 'unverified' },
+  { v: 1, patch: 'partial', truncated: true },
+  { v: 1, patch: ' ' },
+  { v: 1, patch: 'a\0b' },
+])('refuses an invalid patch %j', async (data) => {
   const click = vi
     .spyOn(HTMLAnchorElement.prototype, 'click')
     .mockImplementation(() => {});
@@ -233,7 +243,7 @@ it('refuses a patch reply with an unexpected protocol version', async () => {
   });
   call.mockResolvedValueOnce(result).mockResolvedValueOnce({
     operation: 'patch',
-    data: { v: 2, patch: 'unverified' },
+    data,
   } as unknown as Result);
   await render();
   await act(async () => button(1).click());

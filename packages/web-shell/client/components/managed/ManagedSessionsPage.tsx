@@ -795,6 +795,21 @@ function ManagedSessionsContent({
   const [unfilteredSessions, setUnfilteredSessions] = useState<
     ManagedAgentSessionSummary[]
   >([]);
+  // Sidebar reconciliation can replace a newer worktree revision with cached detail.
+  const [gitCatalog, setGitCatalog] = useState(
+    new Map<string, ManagedAgentSessionSummary>(),
+  );
+  const recordGitPage = useCallback(
+    (rows: ManagedAgentSessionSummary[]) => {
+      if (!provider.workspaceGit?.inspectWorkspaceGit) return;
+      setGitCatalog((previous) => {
+        const next = new Map(previous);
+        for (const row of rows) next.set(row.sessionId, row);
+        return next;
+      });
+    },
+    [provider],
+  );
   const [archivedSummaries, setArchivedSummaries] = useState<
     ManagedAgentSessionSummary[]
   >([]);
@@ -807,12 +822,6 @@ function ManagedSessionsContent({
     session: ManagedAgentSessionSummary;
     action: ManagedLifecycleAction;
   }>();
-  const { openGit, gitDialog } = useManagedGitDialog({
-    provider,
-    workspaceId,
-    sessionId,
-    interactive,
-  });
   const [hooksOwner, setHooksOwner] = useState<{
     provider: ManagedAgentProvider;
     session: ManagedAgentSessionSummary;
@@ -1240,6 +1249,38 @@ function ManagedSessionsContent({
     ],
     [archivedSummaries, navigationSummaries],
   );
+  const { openGit, gitDialog } = useManagedGitDialog({
+    provider,
+    workspaceId,
+    sessionId,
+    interactive,
+    findSession: (id) => {
+      const target =
+        lifecycleSummaries.find((s) => s.sessionId === id) ??
+        unfilteredSessions.find((s) => s.sessionId === id);
+      const listed = gitCatalog.get(id);
+      if (!listed) return target;
+      const tree = listed.worktree;
+      const detail = target?.worktree;
+      if (
+        !tree ||
+        !detail ||
+        tree.id !== detail.id ||
+        tree.sessionId !== detail.sessionId ||
+        tree.workspaceId !== detail.workspaceId ||
+        tree.cwdRelative !== detail.cwdRelative ||
+        tree.baseCommit !== detail.baseCommit ||
+        tree.revision !== detail.revision ||
+        detail.gitInspect !== true ||
+        detail.state !== 'ready' ||
+        target.workspace?.workspaceId !== tree.workspaceId ||
+        target.workspace.cwdRelative !== tree.cwdRelative ||
+        (target.workspace.state && target.workspace.state !== 'ready')
+      )
+        return undefined;
+      return listed;
+    },
+  });
   const lifecycle = useManagedSessionLifecycle(
     provider,
     clientId,
@@ -2031,7 +2072,10 @@ function ManagedSessionsContent({
     listBusy.current = false;
     if (!preserveSessions) {
       setSessions([]);
-      if (catalogChanged) setUnfilteredSessions([]);
+      if (catalogChanged) {
+        setUnfilteredSessions([]);
+        setGitCatalog(new Map());
+      }
       setSettledListQuery('');
       setSearchState(EMPTY_MANAGED_SEARCH_STATE);
       setListLoaded(false);
@@ -2059,6 +2103,7 @@ function ManagedSessionsContent({
               ? replaceManagedSessionCatalog(current, page.sessions)
               : mergeManagedSessionCatalog(current, page.sessions),
           );
+          recordGitPage(page.sessions);
           if (!listTitleQuery) setUnfilteredSessions(page.sessions);
           setSearchState({
             matches: page.searchMatches,
@@ -2095,6 +2140,7 @@ function ManagedSessionsContent({
   }, [
     gateway,
     provider,
+    recordGitPage,
     clientId,
     listRevision,
     archiveState,
@@ -2252,6 +2298,7 @@ function ManagedSessionsContent({
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
+      recordGitPage(page.sessions);
       setSessions((current) => [
         ...new Map(
           [

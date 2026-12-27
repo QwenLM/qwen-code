@@ -7,7 +7,10 @@
 import { useEffect, useState, type RefObject } from 'react';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
-import type { ManagedAgentProvider } from './managed-agent-provider';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+} from './managed-agent-provider';
 import type { ManagedGitTarget } from './ManagedWorkspaceNavigation';
 
 export function useManagedGitDialog({
@@ -15,7 +18,9 @@ export function useManagedGitDialog({
   workspaceId,
   sessionId,
   interactive,
+  findSession,
 }: {
+  findSession?: (id: string) => ManagedAgentSessionSummary | undefined;
   provider: ManagedAgentProvider;
   workspaceId?: string;
   sessionId?: string;
@@ -42,6 +47,26 @@ export function useManagedGitDialog({
     [provider, workspaceId, sessionId, interactive],
   );
 
+  const target = gitDialog?.target;
+  const session =
+    target && 'sessionId' in target
+      ? findSession?.(target.sessionId)
+      : undefined;
+  const tree = session?.worktree;
+  const workspace = session?.workspace;
+  const inspectTree =
+    client?.inspectWorkspaceGit &&
+    tree?.gitInspect === true &&
+    tree.state === 'ready' &&
+    typeof tree.baseCommit === 'string' &&
+    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree.baseCommit) &&
+    tree.sessionId === session?.sessionId &&
+    workspace &&
+    (!workspace.state || workspace.state === 'ready') &&
+    tree.workspaceId === workspace.workspaceId &&
+    tree.cwdRelative === workspace.cwdRelative
+      ? tree
+      : undefined;
   const dialog =
     interactive && gitDialog?.provider === provider && client ? (
       'credentialsFor' in gitDialog.target ? (
@@ -55,6 +80,7 @@ export function useManagedGitDialog({
         <ManagedWorkspaceGitDialog
           client={client}
           locator={gitDialog.target}
+          inspectTree={inspectTree}
           modalRestoreFocusRef={gitDialog.triggerRef}
           onClose={closeGit}
         />

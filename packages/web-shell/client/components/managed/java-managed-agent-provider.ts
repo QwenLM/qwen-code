@@ -1511,6 +1511,7 @@ export function createJavaManagedAgentProvider(
       ? {
           workspaceGit: {
             readWorkspaceGit: client.readWorkspaceGit.bind(client),
+            inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
             getWorkspaceGitHubCredentialStatus:
               client.getWorkspaceGitHubCredentialStatus.bind(client),
             setWorkspaceGitHubCredential:
