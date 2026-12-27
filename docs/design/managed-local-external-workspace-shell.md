@@ -36,7 +36,7 @@ When a Personal Worker node connects to `qwen serve --managed` with `files/1`, `
 
 - **Local `ToolPublicationObjectStore` (`ManagedLocalConfiguration` + `ManagedLocalToolPublicationObjectStore`)**:
   - Registered only under profile `managed-local` with `@ConditionalOnProperty(prefix = "qwen.managed-agent.tool-publication", name = "enabled", havingValue = "true")` and `@ConditionalOnMissingBean(ToolPublicationObjectStore.class)`.
-  - Stores immutable publication objects under `<QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY>/tool-publications` (owner-only `0700` on POSIX), using atomic `CREATE_NEW` writes without overwrite, SHA-256 key hashing (`DigestUtils.sha256Hex`), symlink rejection (`NOFOLLOW_LINKS`), guarded reads, and idempotent physical deletion.
+  - Publication objects live in `<QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY>/tool-publications` (POSIX mode `0700`). A private staging file is flushed with `FileChannel.force(true)` before creating a hard link named by the SHA-256 digest of the key. An existing target keeps its original bytes. Filesystems without hard links return a storage error without writing to the final path. Startup removes only regular `.tmp-<UUID>` staging files older than the configured deletion grace. Reads remain guarded, symlinks are rejected and deletion is idempotent.
   - `ManagedLocalConfiguration` continues to reject `objectStorage.isEnabled()` (OSS), `eventTransport.isEnabled()`, and `sessionResourceGc.isEnabled()`, and additionally enforces `requireLoopbackUrl(properties.getToolPublication().getServiceBaseUrl())` whenever `toolPublication.isEnabled()` is true.
 - **Per-Workspace Shell Capability Sync & Built-in `qwen-code` Profile Selection (`ExternalStorageRegistration`, `ExternalStorageRegistry`, `ExternalStorageRegistrationStore`, `ExternalStorageRegistrationController`, `ExternalWorkspaceEligibility`, `ExternalWorkspaceSessionPolicies`, `ManagedAgentService`)**:
   - Initial registration omits the optional boolean `foregroundShellSupported` to keep retry digests stable. Java recognizes Personal Worker bindings by the physical key and workspace ID formats (`pwk_` plus 48 lowercase hex digits and `pw_` plus 16). They stay files-only until explicitly confirmed as `true`. Other providers retain their legacy default.
@@ -68,18 +68,18 @@ When a Personal Worker node connects to `qwen serve --managed` with `files/1`, `
 ### 3. Web Shell Effective Capabilities UI (`packages/web-shell`)
 
 - **Compute Nodes & Bind Workspace (`worker-gateway-client.ts`, `RemoteComputeNodesCard.tsx`, `WorkerWorkspaceBindDialog.tsx`, `compute-nodes-messages.ts`)**:
-  - Reads `workerGateway.externalShellEnabled` from `/managed/local/ops/status` (gracefully treating missing fields or 404 as unknown without failing node listing).
+  - Reads `workerGateway.externalShellEnabled` from `/managed/local/ops/status` (gracefully treating missing fields or 404 as unknown without failing node listing). Loading the workspace list does not wait for diagnostics.
   - Clearly distinguishes raw node capabilities (`fg-shell/1`) from the **effective bound-workspace execution mode** (accounting for server opt-in, node `fg-shell/1` capability, and workspace `isolationClass`):
     - `isolationClass === 'workspace'` → **Files only** (with explicit session-isolation hint, matching Java eligibility).
     - `externalShellEnabled === true` and node supports `fg-shell/1` (session isolation) → **Files + Shell (approval required)**.
     - `externalShellEnabled === false` → **Files only** (with both tooltip and concise inline non-hover reason hint on `RemoteComputeNodesCard` when a `fg-shell/1` node is capped by server opt-in).
     - Node lacks `fg-shell/1` → **Files only** (worker `--no-shell` policy).
-  - Displays this effective mode in `RemoteComputeNodesCard` (node rows and bound external workspaces list, which is also embedded in the Managed Local ops card) and inside `WorkerWorkspaceBindDialog`. A successful rebind uses the isolation class returned by the gateway.
+  - Displays this effective mode in `RemoteComputeNodesCard` (node rows and bound external workspaces list, which is also embedded in the Managed Local ops card) and inside `WorkerWorkspaceBindDialog`. A successful rebind uses the isolation class returned by the gateway. Node and workspace isolation restrictions have visible explanations.
 - **Session Capabilities (`managed-agent-provider.ts`, `java-managed-agent-provider.ts`, `ExternalWorkspaceExecutionBadge.tsx`, `ManagedSessionsPage.tsx`)**:
   - Preserves `capabilities.foregroundShell` on `ManagedAgentSessionSummary` in `toSessionSummary`.
   - Surfaces an explicit, localized capability badge on external-workspace sessions (`workspace.filesSupported === false`) in both home (`ChatContextHeader`) and standalone session headers:
     - `foregroundShell === true` → **Files + Shell** (tooltip: external workspace, approval required).
-    - `foregroundShell === false` → **Shell unavailable** (new turns blocked, check worker capability and server policy).
+    - `foregroundShell === false` → **Shell unavailable** (new turns blocked, check worker capability and server policy). The explanation is visible without hovering.
     - `foregroundShell === undefined` → **Files only** (tooltip: external workspace running in files-only mode).
 
 ## Security & Failure Semantics
@@ -99,3 +99,4 @@ When a Personal Worker node connects to `qwen serve --managed` with `files/1`, `
 5. Built-in `qwen-code` session creation on a durable external workspace selects `hosted-workspace-external-shell/1` when external Shell is allowed and `requestedToolProfile == null`, and stays on `hosted-workspace-external-files/1` when disabled, ephemeral, explicitly requested as files, or pinned by a stored definition.
 6. Web Shell clearly displays effective **Files only** vs **Files + Shell (approval required)** in `RemoteComputeNodesCard`, `WorkerWorkspaceBindDialog`, and active external-workspace sessions in `ManagedSessionsPage`. It indicates when Shell is unavailable.
 7. Direct and delegated registration reflect changes to `--no-shell` on reconnect. A binding backfilled after a 404 recovers on an unchanged heartbeat.
+8. An interrupted write or missing hard-link support leaves no new final object. Publishing again preserves existing bytes. Startup cleanup preserves published objects and staging files within the grace period.

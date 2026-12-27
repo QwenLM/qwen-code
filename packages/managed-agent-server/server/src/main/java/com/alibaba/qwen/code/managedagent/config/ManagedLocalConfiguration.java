@@ -193,7 +193,7 @@ public class ManagedLocalConfiguration {
             name = "enabled", havingValue = "true")
     @ConditionalOnMissingBean(ToolPublicationObjectStore.class)
     public ToolPublicationObjectStore managedLocalToolPublicationObjectStore(
-            Environment environment) throws IOException {
+            Environment environment, ManagedAgentProperties properties) throws IOException {
         Path root = Path.of(environment.getRequiredProperty(
                 "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY"));
         if (!root.isAbsolute()) {
@@ -201,7 +201,9 @@ public class ManagedLocalConfiguration {
         }
         requirePrivateDirectory(root);
         Path storeRoot = ensurePrivateChildDirectory(root, "tool-publications");
-        return new ManagedLocalToolPublicationObjectStore(storeRoot);
+        var store = new ManagedLocalToolPublicationObjectStore(storeRoot);
+        store.removeStaleStagingFiles(properties.getToolPublication().getDeletionGrace());
+        return store;
     }
 
     private static Path ensurePrivateChildDirectory(Path parent, String name) throws IOException {

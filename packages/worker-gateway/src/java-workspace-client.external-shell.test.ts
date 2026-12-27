@@ -260,7 +260,6 @@ describe('worker-gateway foregroundShellSupported storage registration', () => {
     ).alias;
     expect('foregroundShellSupported' in firstAlias).toBe(false);
     expect('foregroundShellSupported' in secondAlias).toBe(false);
-    expect('foregroundShellSupported' in secondAlias).toBe(false);
     const capabilityUpdates = javaServer.requests
       .filter((r) => r.path.includes('storage:update-capabilities'))
       .map((r) => r.body as Record<string, unknown>);

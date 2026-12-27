@@ -225,6 +225,52 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
     });
   });
 
+  it('shows workspaces and the node restriction while diagnostics are pending', async () => {
+    const node = makeNode({ capabilities: ['files/1'] });
+    let finish!: (response: Response) => void;
+    const policy = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const request: WorkerGatewayRequester = async (path) => {
+      if (path === '/managed/local/ops/status') return policy;
+      if (path === '/v1/personal-workers/nodes')
+        return jsonResponse({ nodes: [node] });
+      return jsonResponse({
+        workspaces: [
+          {
+            workspaceId: 'pw_existing',
+            nodeId: node.nodeId,
+            displayName: 'Repo',
+            canonicalRoot: '/demo',
+            isolationClass: 'session',
+          },
+        ],
+      });
+    };
+    await renderInShell(<RemoteComputeNodesCard request={request} />);
+    expect(
+      container.querySelector('[data-testid="bound-external-workspaces"]')
+        ?.textContent,
+    ).toContain('/demo');
+    expect(
+      container.querySelector(
+        `[data-testid="compute-node-shell-cap-note-${node.nodeId}"]`,
+      )?.textContent,
+    ).toContain('does not advertise Shell');
+    await act(async () =>
+      finish(
+        jsonResponse({
+          workerGateway: { enabled: true, externalShellEnabled: true },
+        }),
+      ),
+    );
+    expect(
+      container.querySelector(
+        '[data-node-execution-mode="files-only-node-disabled"]',
+      ),
+    ).not.toBeNull();
+  });
+
   it('shows Files only in WorkerWorkspaceBindDialog when node lacks fg-shell/1 even if server enables External Shell', async () => {
     const noShellNode = makeNode({ capabilities: ['files/1'] });
     const client = createWorkerGatewayClient({
@@ -341,6 +387,10 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
     );
     expect(boundBadge?.textContent).toBe('Files only');
     expect(boundBadge?.getAttribute('title')).toContain('session isolation');
+    expect(
+      container.querySelector('[data-testid="bound-external-workspaces"]')
+        ?.textContent,
+    ).toContain('session isolation');
 
     const bindBtn = Array.from(container.querySelectorAll('button')).find(
       (btn) => btn.textContent?.includes('Bind workspace'),

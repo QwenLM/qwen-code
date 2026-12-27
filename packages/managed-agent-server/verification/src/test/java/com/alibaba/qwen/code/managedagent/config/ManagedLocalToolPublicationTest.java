@@ -30,9 +30,15 @@ import javax.sql.DataSource;
 
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,6 +46,64 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 class ManagedLocalToolPublicationTest {
+    @Test
+    void unsupportedHardLinksFailWithoutPublishingOrLeavingStagingFiles(@TempDir Path temp) throws Exception {
+        try (var zip = FileSystems.newFileSystem(temp.resolve("objects.zip"), Map.of("create", "true"))) {
+            Path root = Files.createDirectory(zip.getPath("/objects"));
+            var store = new ManagedLocalToolPublicationObjectStore(root);
+            assertThatThrownBy(() -> store.putIfAbsent("key", new byte[]{1, 2, 3}))
+                    .isInstanceOf(ToolPublicationStorageException.class)
+                    .hasCauseInstanceOf(UnsupportedOperationException.class);
+            try (var files = Files.list(root)) {
+                assertThat(files).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void interruptedWriteNeverExposesTheFinalKey(@TempDir Path root) throws Exception {
+        var store = new ManagedLocalToolPublicationObjectStore(root);
+        try {
+            Thread.currentThread().interrupt();
+            assertThatThrownBy(() -> store.putIfAbsent("interrupted", new byte[4096]))
+                    .isInstanceOf(ToolPublicationStorageException.class);
+        } finally {
+            Thread.interrupted();
+        }
+        try (var files = Files.list(root)) {
+            assertThat(files).isEmpty();
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void startupOnlyRemovesExpiredRegularStagingFiles(@TempDir Path temp) throws Exception {
+        Path directory = temp.toRealPath().resolve("managed-local");
+        Files.createDirectory(directory, PosixFilePermissions.asFileAttribute(
+                PosixFilePermissions.fromString("rwx------")));
+        Path root = Files.createDirectory(directory.resolve("tool-publications"),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Path stale = Files.writeString(root.resolve(".tmp-" + UUID.randomUUID()), "committed");
+        Path published = Files.createLink(root.resolve(DigestUtils.sha256Hex("key") + ".bin"), stale);
+        Path fresh = Files.createFile(root.resolve(".tmp-" + UUID.randomUUID()));
+        Path unrelated = Files.createFile(root.resolve(".tmp-other"));
+        Path link = Files.createSymbolicLink(root.resolve(".tmp-" + UUID.randomUUID()), published);
+        var old = FileTime.from(Instant.now().minus(Duration.ofHours(2)));
+        Files.setLastModifiedTime(stale, old);
+        Files.setLastModifiedTime(unrelated, old);
+        var properties = managed(directory);
+        properties.getToolPublication().setDeletionGrace(Duration.ofHours(1));
+        new ManagedLocalConfiguration().managedLocalToolPublicationObjectStore(
+                new MockEnvironment().withProperty("QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY", directory.toString()),
+                properties);
+        assertThat(stale).doesNotExist();
+        assertThat(published).hasContent("committed");
+        assertThat(fresh).exists();
+        assertThat(unrelated).exists();
+        assertThat(link).isSymbolicLink();
+    }
+
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
     void localObjectStoreSupportsImmutableCreateRangeReadGuardSymlinkRejectAndDelete(@TempDir Path temp)

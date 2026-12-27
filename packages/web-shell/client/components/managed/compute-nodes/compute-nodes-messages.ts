@@ -208,7 +208,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   effectiveModeNodeDisabledHint:
     'This node does not advertise Shell (fg-shell/1). Bound external workspaces run in Files only mode.',
   effectiveModeWorkspaceIsolationHint:
-    'Workspace-isolated external workspaces always run in Files only mode. Switch to session isolation to use foreground Shell.',
+    'Workspace isolation allows file operations only. Foreground Shell requires session isolation.',
   sessionModeExternalFiles: 'External · Files only',
   sessionModeExternalFilesTooltip:
     'This external workspace session runs in Files only mode (remote Shell is not enabled).',
@@ -388,7 +388,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   effectiveModeNodeDisabledHint:
     '该节点未上报 Shell（fg-shell/1）能力，绑定后的外部工作区将以「仅文件」模式运行。',
   effectiveModeWorkspaceIsolationHint:
-    '工作区隔离（workspace）的外部工作区始终以「仅文件」模式运行。切换为会话隔离（session）后方可使用前台 Shell。',
+    '工作区隔离（workspace）仅支持文件操作。使用前台 Shell 需要会话隔离（session）。',
   sessionModeExternalFiles: '外部工作区 · 仅文件',
   sessionModeExternalFilesTooltip:
     '此外部工作区会话运行于仅文件模式（未启用远程 Shell）。',

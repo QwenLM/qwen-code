@@ -36,7 +36,7 @@
 
 - **本地 `ToolPublicationObjectStore`（`ManagedLocalConfiguration` + `ManagedLocalToolPublicationObjectStore`）**：
   - 仅在 `managed-local` profile 下通过 `@ConditionalOnProperty(prefix = "qwen.managed-agent.tool-publication", name = "enabled", havingValue = "true")` 与 `@ConditionalOnMissingBean(ToolPublicationObjectStore.class)` 注册。
-  - 将不可变发布对象存储在 `<QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY>/tool-publications`（POSIX 下为 `0700` 属主独占目录），实现原子 `CREATE_NEW` 防覆盖写入、SHA-256 键哈希（`DigestUtils.sha256Hex`）、符号链接拒绝（`NOFOLLOW_LINKS`）、受保护读取及幂等物理删除。
+  - 发布对象位于 `<QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY>/tool-publications`（POSIX 权限 `0700`）。先写入私有暂存文件并执行 `FileChannel.force(true)`，再创建以键的 SHA-256 摘要命名的硬链接。目标已存在时保留原始内容。不支持硬链接时返回存储错误，不向最终路径直接写入。启动时仅清理超过配置删除宽限期的普通 `.tmp-<UUID>` 暂存文件。读取保留权限检查并拒绝符号链接，删除操作保持幂等。
   - `ManagedLocalConfiguration` 仍拒绝 `objectStorage.isEnabled()`（OSS）、`eventTransport.isEnabled()` 与 `sessionResourceGc.isEnabled()`，并在 `toolPublication.isEnabled()` 为 true 时追加 `requireLoopbackUrl(properties.getToolPublication().getServiceBaseUrl())` 校验。
 - **按工作区 Shell 能力动态同步与内置 `qwen-code` Profile 协商（`ExternalStorageRegistration`、`ExternalStorageRegistry`、`ExternalStorageRegistrationStore`、`ExternalStorageRegistrationController`、`ExternalWorkspaceEligibility`、`ExternalWorkspaceSessionPolicies`、`ManagedAgentService`）**：
   - 初次注册时省略可选布尔字段 `foregroundShellSupported`，保持重试的请求摘要不变。Java 按 Personal Worker 的物理键和工作区 ID 格式（`pwk_` 后接 48 位小写十六进制数，`pw_` 后接 16 位）识别这类绑定，收到明确的 `true` 前仅允许文件工具。其他提供方保留缺省行为。
@@ -68,18 +68,18 @@
 ### 3. Web Shell 有效能力展示（`packages/web-shell`）
 
 - **远程计算节点与绑定工作区弹窗（`worker-gateway-client.ts`、`RemoteComputeNodesCard.tsx`、`WorkerWorkspaceBindDialog.tsx`、`compute-nodes-messages.ts`）**：
-  - 从 `/managed/local/ops/status` 读取 `workerGateway.externalShellEnabled`（旧版服务端缺省或 404 时按未知处理，不影响节点列表）。
+  - 从 `/managed/local/ops/status` 读取 `workerGateway.externalShellEnabled`（旧版服务端缺省或 404 时按未知处理，不影响节点列表）。工作区列表加载不等待诊断请求完成。
   - 清晰区分节点原始能力（`fg-shell/1`）与**绑定工作区的有效执行模式**（综合服务端开关、节点 `fg-shell/1` 能力与工作区隔离级别 `isolationClass`）：
     - `isolationClass === 'workspace'` → **仅文件**（附会话隔离提示，与 Java 准入规则一致）。
     - `externalShellEnabled === true` 且节点支持 `fg-shell/1`（会话隔离） → **文件 + Shell（需审批）**。
     - `externalShellEnabled === false` → **仅文件**（在 `RemoteComputeNodesCard` 节点行中同时提供悬浮提示与内联非悬浮说明，明确提示需开启 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true`）。
     - 节点未上报 `fg-shell/1` → **仅文件**（节点以 `--no-shell` 策略运行）。
-  - 在 `RemoteComputeNodesCard`（节点行及已绑定外部工作区列表，同时也嵌入在 Managed Local 运维卡片中）以及 `WorkerWorkspaceBindDialog` 中同步呈现。重绑成功后按网关返回的隔离级别显示。
+  - 在 `RemoteComputeNodesCard`（节点行及已绑定外部工作区列表，同时也嵌入在 Managed Local 运维卡片中）以及 `WorkerWorkspaceBindDialog` 中同步呈现。重绑成功后按网关返回的隔离级别显示。节点未上报 Shell 能力和工作区隔离限制均提供可直接阅读的说明。
 - **会话能力展示（`managed-agent-provider.ts`、`java-managed-agent-provider.ts`、`ExternalWorkspaceExecutionBadge.tsx`、`ManagedSessionsPage.tsx`）**：
   - 在 `toSessionSummary` 中保留 `capabilities.foregroundShell`。
   - 在外部工作区会话（`workspace.filesSupported === false`）的嵌入态页头（`ChatContextHeader`）与独立态页头中显示清晰的双语能力标签：
     - `foregroundShell === true` → **文件 + Shell**（提示：外部工作区，执行远程 Shell 需审批）。
-    - `foregroundShell === false` → **Shell 不可用**（无法提交新回合，请检查节点能力和服务端策略）。
+    - `foregroundShell === false` → **Shell 不可用**（无法提交新回合，请检查节点能力和服务端策略）。无需悬停即可看到原因提示。
     - `foregroundShell === undefined` → **仅文件**（提示：外部工作区当前处于仅文件模式）。
 
 ## 安全与失败语义
@@ -99,3 +99,4 @@
 5. 在持久化外部工作区上以内置 `qwen-code` 创建会话且 `requestedToolProfile == null` 时，开启外部 Shell 后自动选用 `hosted-workspace-external-shell/1`；关闭、临时工作区、显式请求文件模式或固定定义均保持 `hosted-workspace-external-files/1`。
 6. Web Shell 在 `RemoteComputeNodesCard`、`WorkerWorkspaceBindDialog` 与 `ManagedSessionsPage` 中清晰区分并展示 **仅文件** 与 **文件 + Shell（需审批）**（及 Shell 不可用）状态。
 7. 直连和代注册路径均能在节点切换 `--no-shell` 后更新能力。首次 404 后补建的绑定在相同心跳下恢复同步。
+8. 写入中断或文件系统不支持硬链接时，最终对象路径保持不存在。重复发布保留原始字节，启动清理不删除已发布对象或宽限期内的暂存文件。

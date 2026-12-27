@@ -107,6 +107,7 @@ import {
   ExternalWorkspaceExecutionBadge,
 } from './ExternalWorkspaceExecutionBadge';
 import { ManagedPendingInbox } from './ManagedPendingInbox';
+import { getComputeNodesMessages } from './compute-nodes/compute-nodes-messages';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
@@ -3841,6 +3842,18 @@ function ManagedSessionsContent({
               </div>
             </div>
           )}
+          {summary?.workspace?.filesSupported === false &&
+            summary.capabilities.foregroundShell === false && (
+              <p
+                role="status"
+                className="px-3 py-1 text-xs text-muted-foreground"
+              >
+                {
+                  getComputeNodesMessages(language)
+                    .sessionModeExternalShellDisabledTooltip
+                }
+              </p>
+            )}
           {home &&
             Object.entries(taskCancel.states).map(([taskId, state]) => (
               <span key={taskId} role="status">

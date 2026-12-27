@@ -123,6 +123,10 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
         expect(badge?.textContent).toBe(expectedText);
       });
 
+      const blockedMessage = 'cannot start a new turn';
+      expect(container.textContent?.includes(blockedMessage)).toBe(
+        foregroundShell === false,
+      );
       await renderSession(summary, false);
       await vi.waitFor(() => {
         const badge = container.querySelector(
@@ -130,6 +134,9 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
         );
         expect(badge).not.toBeNull();
         expect(badge?.textContent).toBe(expectedText);
+        expect(container.textContent?.includes(blockedMessage)).toBe(
+          foregroundShell === false,
+        );
       });
     },
   );

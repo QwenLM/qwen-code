@@ -11,13 +11,14 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.FileAlreadyExistsException;
-import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -46,27 +47,36 @@ final class ManagedLocalToolPublicationObjectStore implements ToolPublicationObj
         Path target = resolve(key);
         Path temp = root.resolve(".tmp-" + UUID.randomUUID());
         try {
-            writePrivateFile(temp, bytes);
+            FileChannel staging = createStagingFile(temp);
             try {
-                Files.createLink(target, temp);
-            } catch (FileAlreadyExistsException existing) {
-                throw existing;
-            } catch (UnsupportedOperationException | FileSystemException unsupported) {
-                writeTargetDirectly(target, bytes);
+                try (staging) {
+                    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                    while (buffer.hasRemaining()) {
+                        staging.write(buffer);
+                    }
+                    staging.force(true);
+                }
+                // ATOMIC_MOVE can replace an existing object even without REPLACE_EXISTING.
+                try {
+                    Files.createLink(target, temp);
+                } catch (FileAlreadyExistsException ignored) {
+                    // Keep the original immutable object.
+                    return;
+                }
+                if (root.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                    try (FileChannel directory = FileChannel.open(root, StandardOpenOption.READ)) {
+                        directory.force(true);
+                    }
+                }
+            } finally {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException ignored) {
+                    // Reclaimed after the deletion grace on a later startup.
+                }
             }
-            try (FileChannel directory = FileChannel.open(root, StandardOpenOption.READ)) {
-                directory.force(true);
-            }
-        } catch (FileAlreadyExistsException ignored) {
-            // Immutable create: preserve the original committed bytes on retry.
-        } catch (IOException error) {
+        } catch (IOException | UnsupportedOperationException error) {
             throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.FAILURE, error);
-        } finally {
-            try {
-                Files.deleteIfExists(temp);
-            } catch (IOException ignored) {
-                // Best-effort cleanup of unlinked staging file.
-            }
         }
     }
 
@@ -159,41 +169,33 @@ final class ManagedLocalToolPublicationObjectStore implements ToolPublicationObj
         }
     }
 
-    private void writeTargetDirectly(Path target, byte[] bytes) throws IOException {
-        try {
-            writePrivateFile(target, bytes);
-        } catch (FileAlreadyExistsException existing) {
-            throw existing;
-        } catch (IOException error) {
-            try {
-                Files.deleteIfExists(target);
-            } catch (IOException cleanup) {
-                error.addSuppressed(cleanup);
-            }
-            throw error;
+    private static FileChannel createStagingFile(Path temp) throws IOException {
+        if (temp.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            return FileChannel.open(temp, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         }
+        return FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
     }
 
-    private void writePrivateFile(Path file, byte[] bytes) throws IOException {
-        try (FileChannel channel = FileChannel.open(
-                file,
-                Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
-            writeAll(channel, bytes);
-            channel.force(true);
-        } catch (UnsupportedOperationException unsupported) {
-            try (FileChannel channel = FileChannel.open(
-                    file, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))) {
-                writeAll(channel, bytes);
-                channel.force(true);
-            }
+    void removeStaleStagingFiles(Duration grace) throws IOException {
+        if (grace == null || grace.isNegative()) {
+            throw new IllegalStateException("Tool output deletion grace must be nonnegative");
         }
-    }
-
-    private static void writeAll(SeekableByteChannel channel, byte[] bytes) throws IOException {
-        ByteBuffer buffer = ByteBuffer.wrap(bytes);
-        while (buffer.hasRemaining()) {
-            channel.write(buffer);
+        Instant cutoff = Instant.now().minus(grace);
+        try (var entries = Files.newDirectoryStream(root, ".tmp-*")) {
+            for (Path path : entries) {
+                if (!path.getFileName().toString().matches("\\.tmp-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")) {
+                    continue;
+                }
+                try {
+                    var attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (attrs.isRegularFile() && attrs.lastModifiedTime().toInstant().isBefore(cutoff)) {
+                        Files.deleteIfExists(path);
+                    }
+                } catch (IOException ignored) {
+                    // Best effort, including a concurrent writer removing its own staging file.
+                }
+            }
         }
     }
 

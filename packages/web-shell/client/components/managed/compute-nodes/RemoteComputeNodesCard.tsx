@@ -334,21 +334,21 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       setSupported(true);
       setNodes(nodeResult.nodes);
 
-      const [wsOutcome, policyOutcome] = await Promise.allSettled([
-        client.listWorkspaces(controller.signal),
-        client.getOpsPolicy
-          ? client.getOpsPolicy(controller.signal)
-          : Promise.resolve(null),
-      ]);
-      if (!controller.signal.aborted) {
-        if (wsOutcome.status === 'fulfilled' && wsOutcome.value.supported) {
-          setWorkspaces(wsOutcome.value.workspaces);
-        }
-        if (policyOutcome.status === 'fulfilled') {
-          setExternalShellEnabled(
-            policyOutcome.value?.externalShellEnabled ?? null,
-          );
-        }
+      // Optional diagnostics can take longer than workspace discovery.
+      setExternalShellEnabled(null);
+      void client.getOpsPolicy?.(controller.signal).then(
+        (policy) => {
+          if (!controller.signal.aborted) {
+            setExternalShellEnabled(policy?.externalShellEnabled ?? null);
+          }
+        },
+        () => {},
+      );
+      const result = await client
+        .listWorkspaces(controller.signal)
+        .catch(() => null);
+      if (!controller.signal.aborted && result?.supported) {
+        setWorkspaces(result.workspaces);
       }
     } catch (failure) {
       if (controller.signal.aborted) return;
@@ -632,12 +632,15 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                           </p>
                         )}
 
-                      {effectiveMode === 'files-only-server-disabled' && (
+                      {(effectiveMode === 'files-only-server-disabled' ||
+                        effectiveMode === 'files-only-node-disabled') && (
                         <p
                           data-testid={`compute-node-shell-cap-note-${node.nodeId}`}
                           className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
                         >
-                          {copy.effectiveModeServerDisabledInline}
+                          {effectiveMode === 'files-only-server-disabled'
+                            ? copy.effectiveModeServerDisabledInline
+                            : copy.effectiveModeNodeDisabledHint}
                         </p>
                       )}
                     </div>
@@ -763,6 +766,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                       <span className="min-w-0 break-all font-mono text-muted-foreground">
                         {ws.canonicalRoot}
                       </span>
+                      {wsMode === 'files-only-workspace-isolation' && (
+                        <p className="basis-full text-muted-foreground">
+                          {copy.effectiveModeWorkspaceIsolationHint}
+                        </p>
+                      )}
                     </div>
                   );
                 })}

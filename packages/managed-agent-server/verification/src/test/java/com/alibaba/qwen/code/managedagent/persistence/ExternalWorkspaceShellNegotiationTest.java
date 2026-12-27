@@ -244,7 +244,8 @@ class ExternalWorkspaceShellNegotiationTest {
         Files.createDirectory(dataDir, PosixFilePermissions.asFileAttribute(
                 PosixFilePermissions.fromString("rwx------")));
         var objects = new ManagedLocalConfiguration().managedLocalToolPublicationObjectStore(
-                new MockEnvironment().withProperty("QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY", dataDir.toString()));
+                new MockEnvironment().withProperty("QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY", dataDir.toString()),
+                new ManagedAgentProperties());
 
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:local-pub-gc-" + UUID.randomUUID()
