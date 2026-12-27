@@ -41,6 +41,7 @@ export const LOCAL_COMMAND_CAVEAT = `<${LOCAL_COMMAND_CAVEAT_TAG}>Caveat: The me
 
 export const TASK_NOTIFICATION_TAG = 'task-notification';
 export const TASK_ID_TAG = 'task-id';
+export const AGENT_ID_TAG = 'agent-id';
 export const TOOL_USE_ID_TAG = 'tool-use-id';
 export const OUTPUT_FILE_TAG = 'output-file';
 export const STATUS_TAG = 'status';

@@ -526,9 +526,18 @@ export function getResultErrorCode(
 ): ResultErrorCode | undefined {
   if (isAbortErrorDeep(error)) return undefined;
 
-  // Provider owns model error identity, including the absence of a code.
   const inferenceError = findModelInferenceError(error);
-  if (inferenceError) return inferenceError.code;
+  if (inferenceError) {
+    const { code, qoderApiError, status } = inferenceError;
+    if (qoderApiError && status !== undefined && status >= 400) {
+      // 使用正文业务码，解析不到时回退外层 HTTP 或 SSE 状态。
+      const bodyCode = qoderApiError.code;
+      return bodyCode && !isGenericErrorCode(bodyCode)
+        ? bodyCode
+        : String(status);
+    }
+    return code;
+  }
 
   return getErrorDisplayCode(error);
 }
@@ -564,4 +573,49 @@ export function getResultErrorCodeFromMessages(
     if (code !== undefined) return code;
   }
   return undefined;
+}
+
+/**
+ * 判定终态错误结果是否属于配额耗尽、403 拒绝或鉴权失效等不可自动恢复错误。
+ * 发生这类错误后，后台 `<task-notification>` 自动唤醒只会反复触发失败请求，
+ * 必须等待用户新输入恢复会话。
+ */
+export function isUnrecoverableBackgroundWakeError(params: {
+  errorCode?: ResultErrorCode;
+  errors?: readonly string[];
+}): boolean {
+  const { errorCode, errors } = params;
+  const isUnrecoverableCode = (code: ResultErrorCode | undefined): boolean => {
+    if (code === undefined) return false;
+    if (isTerminalQuotaResultErrorCode(code)) return true;
+    if (code === RESULT_ERROR_CODES.jobTokenInvalid) return true;
+    const numeric = Number(code);
+    return (
+      numeric === RESULT_ERROR_CODES.loginExpired ||
+      numeric === RESULT_ERROR_CODES.customModelAuth ||
+      numeric === RESULT_ERROR_CODES.customModelNotAvailable ||
+      numeric === 401 ||
+      numeric === 403
+    );
+  };
+
+  if (isUnrecoverableCode(errorCode)) {
+    return true;
+  }
+  if (errors?.length) {
+    if (isUnrecoverableCode(getResultErrorCodeFromMessages(errors))) {
+      return true;
+    }
+    if (
+      errors.some(
+        (msg) =>
+          /\bfailed\s*\(403\)/i.test(msg) ||
+          /\bHTTP\s+403\b/i.test(msg) ||
+          msg.includes('pricingUrl'),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

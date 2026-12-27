@@ -4,7 +4,11 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setConfigHomeDirOverride } from '../utils/paths.js';
 import type { ConfigKey, ConfigService, ConfigReadiness } from './config-service.js';
 
 const mocks = vi.hoisted(() => ({
@@ -126,6 +130,17 @@ describe('config-service reads before a source is installed', () => {
 });
 
 describe('request configuration readiness', () => {
+  let home: string;
+  beforeEach(async () => {
+    home = await fs.mkdtemp(path.join(os.tmpdir(), 'config-ready-'));
+    setConfigHomeDirOverride(home);
+  });
+  afterEach(async () => {
+    setConfigHomeDirOverride(undefined);
+    vi.unstubAllEnvs();
+    await fs.rm(home, { recursive: true, force: true });
+  });
+
   async function createSource() {
     vi.resetModules();
     const service = await import('./index.js');
@@ -179,6 +194,65 @@ describe('request configuration readiness', () => {
     await expect(active).resolves.toMatchObject({
       status: 'ready',
       revision: '2',
+    });
+  });
+
+  it.each([
+    [{ status: 'ready', source: 'remote', revision: '1' }, true],
+    [
+      { status: 'degraded', source: 'cache', reason: 'offline', revision: '1' },
+      false,
+    ],
+  ] as const)(
+    'keeps the resume fast read gate for the next launch only from a confirmed snapshot: %j',
+    async (readiness, kept) => {
+      const { service, source, finish } = await createSource();
+      source.getValue = (() => false) as ConfigService['getValue'];
+      const request = service.ensureConfigReadyForRequest();
+      finish(readiness);
+      await request;
+      const stored = () =>
+        fs
+          .readFile(path.join(home, 'transcript-resume-fast-read.json'), 'utf8')
+          .catch(() => undefined);
+      if (kept) {
+        await vi.waitFor(async () =>
+          expect(await stored()).toBe('false'),
+        );
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(await stored()).toBeUndefined();
+      }
+    },
+  );
+
+  it('keeps fast read disabled across launches when the source stops after reporting ready', async () => {
+    const { service, source, finish } = await createSource();
+    const gate = await import('./features/transcriptResumeFastRead.js');
+    vi.stubEnv(gate.ENV_TRANSCRIPT_RESUME_FAST_READ, undefined);
+    await gate.rememberTranscriptResumeFastRead(false);
+    source.getValue = (() => false) as ConfigService['getValue'];
+    source.stop = async () => {
+      source.getValue = () => undefined;
+    };
+
+    const request = service.ensureConfigReadyForRequest();
+    finish({ status: 'ready', source: 'remote', revision: '1' });
+    await service.stopConfigService();
+    await expect(request).resolves.toMatchObject({
+      status: 'ready',
+      source: 'remote',
+    });
+    expect(await gate.resolveTranscriptResumeFastRead()).toEqual({
+      enabled: false,
+      source: 'remembered',
+    });
+
+    vi.resetModules();
+    const next = await import('./features/transcriptResumeFastRead.js');
+    expect(await next.resolveTranscriptResumeFastRead()).toEqual({
+      enabled: false,
+      source: 'remembered',
     });
   });
 

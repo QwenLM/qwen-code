@@ -97,7 +97,9 @@ const { mockTrustedHooksManager, mockCoreEvents } = vi.hoisted(() => ({
 }));
 
 vi.mock('./trustedHooks.js', () => ({
-  TrustedHooksManager: vi.fn(() => mockTrustedHooksManager),
+  TrustedHooksManager: vi.fn(function Mock () {
+    return mockTrustedHooksManager;
+  }),
 }));
 
 vi.mock('../utils/events.js', () => ({

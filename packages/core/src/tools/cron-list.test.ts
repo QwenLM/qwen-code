@@ -1,3 +1,4 @@
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -176,6 +177,7 @@ describe('CronListTool', () => {
           quietSinceDelivery: 41,
           lastDeliveredAt: Date.UTC(2026, 9, 21, 5, 5),
           consecutiveFailures: 0,
+          lastError: 'not shown after recovery',
         },
       },
     ]);
@@ -187,7 +189,28 @@ describe('CronListTool', () => {
     );
 
     const invocation = tool.build({});
-    const result = await invocation.execute(new AbortController().signal);
+    const result = await runWithCodeModeFields(() =>
+      invocation.execute(new AbortController().signal),
+    );
+    expect(result.codeModeData).toMatchObject({
+      fields: {
+        jobs: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'gated001',
+            gate_status: {
+              lastAt: Date.UTC(2026, 9, 21, 5, 7),
+              lastOutcome: 'quiet',
+              quietSinceDelivery: 41,
+              lastDeliveredAt: Date.UTC(2026, 9, 21, 5, 5),
+              consecutiveFailures: 0,
+            },
+          }),
+        ]),
+      },
+    });
+    expect(JSON.stringify(result.codeModeData)).not.toContain(
+      'not shown after recovery',
+    );
     expect(result.error).toBeUndefined();
     expect(result.llmContent).toContain(
       'gated001 — 0 */2 * * * (recurring) [durable]: watch the PR\n' +

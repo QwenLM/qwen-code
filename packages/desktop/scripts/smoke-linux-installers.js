@@ -301,17 +301,43 @@ export function verifyRpmDependencies(
   if (architecturals.length === 0 || architecturals.includes('noarch')) {
     throw new Error('The Desktop rpm must declare a native architecture');
   }
-  const requires = run('rpm', ['-qp', '--requires', installer])
+  // `rpm -qp --requires` renders a literal requirement name and a parsed
+  // versioned dependency identically (`glibc >= 2.43`), so the dependency
+  // fields have to be read apart to tell the broken form from the real one.
+  // Tauri hands every `bundle.linux.rpm.depends` string to rpm's
+  // `Dependency::any`, which stores it verbatim as REQUIRENAME and leaves
+  // REQUIREFLAGS and REQUIREVERSION empty; such a name provides nothing, so
+  // the glibc floor has to be written as a symbol version instead.
+  const dependencies = run('rpm', [
+    '-qp',
+    '--qf',
+    '[%{REQUIRENAME}\t%{REQUIREFLAGS:depflags}\t%{REQUIREVERSION}\n]',
+    installer,
+  ])
     .split('\n')
     .map((entry) => entry.trim())
-    .filter(Boolean);
-  if (
-    !requires.some((entry) =>
-      /^libwebkit2gtk-4\.1\.so\.0(?:\([^)]*\))*$/.test(entry),
-    )
-  ) {
+    .filter(Boolean)
+    .map((entry) => entry.split('\t')[0])
+    .filter((name) => !name.startsWith('rpmlib('));
+  // A name carrying a comparison operator is never provided, an unqualified
+  // soname is the verbatim `depends` form rpm's normal `()(64bit)`
+  // qualification never applies to, and a bare `GLIBC_` symbol version is only
+  // provided inside a `libc.so.6(...)` name; all three are the broken metadata
+  // rejected here.
+  const unprovidable = dependencies.filter(
+    (name) =>
+      /[\s<>=]/.test(name) ||
+      /^GLIBC_/.test(name) ||
+      /\.so(?:\.\d+)*$/.test(name),
+  );
+  if (unprovidable.length > 0) {
     throw new Error(
-      'The Desktop rpm must require libwebkit2gtk-4.1.so.0 from the distribution',
+      `The Desktop rpm requires names no package provides: ${unprovidable.join(', ')}`,
+    );
+  }
+  if (!dependencies.includes('libwebkit2gtk-4.1.so.0()(64bit)')) {
+    throw new Error(
+      'The Desktop rpm must require libwebkit2gtk-4.1.so.0()(64bit) from the distribution',
     );
   }
   const files = run('rpm', ['-qpl', installer])
@@ -321,12 +347,11 @@ export function verifyRpmDependencies(
   if (files.some((file) => /(^|\/)libwebkit2gtk-4\.1\.so(?:\.|$)/.test(file))) {
     throw new Error('The Desktop rpm must not carry its own WebKitGTK library');
   }
-  const glibcVersions = requires.flatMap((entry) => {
-    const direct = entry.match(/^glibc\s*>=\s*(\d+\.\d+(?:\.\d+)?)/)?.[1];
+  const glibcVersions = dependencies.flatMap((entry) => {
     const symbol = entry.match(
-      /^GLIBC_(\d+\.\d+(?:\.\d+)?)(?:\([^)]*\))*$/,
+      /^libc\.so\.6\(GLIBC_(\d+\.\d+(?:\.\d+)?)\)\(64bit\)$/,
     )?.[1];
-    return [direct, symbol].filter(Boolean);
+    return symbol ? [symbol] : [];
   });
   const requiredFloor = glibcVersions.sort(compareVersions).at(-1);
   if (!requiredFloor) {

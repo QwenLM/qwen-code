@@ -45,7 +45,7 @@ afterEach(async () => {
 });
 
 describe('model refresh controls', () => {
-  it('skips host sync for local refresh but keeps it on explicit refresh', async () => {
+  it('passes the configured host sync into the workspace reload', async () => {
     const beforeRefresh = vi.fn().mockResolvedValue(undefined);
     await act(async () => root.render(<Host beforeRefresh={beforeRefresh} />));
     mock.actions.refreshModels.mockImplementation(
@@ -53,12 +53,6 @@ describe('model refresh controls', () => {
         await callback?.({ workspaceCwd: '/a', sessionId: 'a' });
       },
     );
-
-    await act(async () => {
-      await state.refreshLocal!();
-    });
-    expect(beforeRefresh).not.toHaveBeenCalled();
-    expect(mock.actions.refreshModels).toHaveBeenLastCalledWith(undefined);
 
     await act(async () => {
       await state.refresh!();

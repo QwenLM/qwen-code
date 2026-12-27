@@ -9,17 +9,12 @@ import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { computeDiffColumnWidths, diffCommand } from './diffCommand.js';
 import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
-import { fetchGitDiff, type GitDiffResult } from '@qwen-code/qwen-code-core';
+import type { GitDiffResult } from '@qwen-code/qwen-code-core';
+import { fetchGitDiff } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual<
-    typeof import('@qwen-code/qwen-code-core')
-  >('@qwen-code/qwen-code-core');
-  return {
-    ...actual,
-    fetchGitDiff: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/gitDiff.js', () => ({
+  fetchGitDiff: vi.fn(),
+}));
 
 function makeContextWithCwd(cwd = '/tmp/repo'): CommandContext {
   // Non-interactive by default here because these tests assert on the

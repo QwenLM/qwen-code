@@ -22,6 +22,7 @@
  */
 
 import { escapePath, unescapePath } from '../utils/paths.js';
+
 import { sanitizeForDisplay } from './peer-message-preview.js';
 import {
   addressLabel,
@@ -242,8 +243,10 @@ export function resolvePeerMentions(
     if (match !== undefined && 'peer' in match) {
       const label = mentionableLabelFor(peers, match.peer);
       if (label === undefined) {
+
         continue;
       }
+
       results.push({
         mention,
         status: 'resolved',
@@ -252,6 +255,7 @@ export function resolvePeerMentions(
         candidates: [{ label, detail: '' }],
         total: 1,
       });
+
       continue;
     }
 
@@ -268,6 +272,7 @@ export function resolvePeerMentions(
 
       if (vetted.length === 0) {
         // An ask with nothing to ask about is worse than silence.
+
         continue;
       }
       results.push({
@@ -279,11 +284,13 @@ export function resolvePeerMentions(
         // be named.
         total: match.count,
       });
+
       continue;
     }
 
     // Not found, or a well-formed address nobody answers at. Either way there
     // is nothing to tell the model that it could act on.
+
   }
 
   return results;

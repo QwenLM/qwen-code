@@ -17,6 +17,7 @@ interface RenderCodeBlockProps {
   content: string;
   lang: string | null;
   terminalWidth: number;
+  availableHeight?: number;
   shrinkToContent?: boolean;
 }
 
@@ -24,6 +25,7 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
   content,
   lang,
   terminalWidth,
+  availableHeight,
   shrinkToContent = false,
 }) => {
   useThemeRevision();
@@ -32,10 +34,12 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
   const codeOptions = {
     code: content,
     language: lang,
+    availableHeight,
     maxWidth: terminalWidth - CODE_BLOCK_PREFIX_PADDING,
     settings,
     hideLineNumbers: true,
     linkUrls: true,
+    memoizeLines: true,
   };
   const colorizedCode = shrinkToContent
     ? colorizeCode({ ...codeOptions, returnLines: true })

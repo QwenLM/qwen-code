@@ -8,6 +8,7 @@
 import { renderWithProviders } from '../../../test-utils/render.js';
 import { waitFor } from '../../../test-utils/async.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { act, type ReactNode } from 'react';
 import { Text } from 'ink';
 import chalk from 'chalk';
@@ -89,10 +90,10 @@ const DialogContextHarness = ({ children }: { children: ReactNode }) => {
 };
 
 describe('SettingsListPanel', () => {
-  let mockOnItemToggle: ReturnType<typeof vi.fn>;
-  let mockOnEditCommit: ReturnType<typeof vi.fn>;
-  let mockOnItemClear: ReturnType<typeof vi.fn>;
-  let mockOnClose: ReturnType<typeof vi.fn>;
+  let mockOnItemToggle: ReturnType<typeof vi.fn<Procedure>>;
+  let mockOnEditCommit: ReturnType<typeof vi.fn<Procedure>>;
+  let mockOnItemClear: ReturnType<typeof vi.fn<Procedure>>;
+  let mockOnClose: ReturnType<typeof vi.fn<Procedure>>;
 
   beforeEach(() => {
     vi.clearAllMocks();

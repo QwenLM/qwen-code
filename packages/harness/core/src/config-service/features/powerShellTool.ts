@@ -42,7 +42,12 @@ export function hasPowerShellToolQcsValue(): boolean {
 
 export function registerPowerShellToolFeature(): void {
   subscribeConfigValue(POWERSHELL_TOOL_FEATURE_GATE, (value) => {
-    if (value === undefined) return;
+    if (value === undefined) {
+      // QCS publishes a missing key when changing identities or removing the rollout.
+      currentEnabled = false;
+      hasResolvedValue = false;
+      return;
+    }
     const parsed = parseEnabled(value);
     if (parsed === undefined) {
       runLogger.warn(

@@ -5,9 +5,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Model } from './model.js';
-import { mergeModelConfig, resolveSelectedModelConfig } from './modelConfig.js';
+import {
+  mergeModelConfig,
+  resolveSelectedModelConfig,
+  setModelOutputTokenFallback,
+} from './modelConfig.js';
 
 const model: Model = {
   key: 'auto',
@@ -29,7 +33,7 @@ describe('resolveSelectedModelConfig', () => {
   it('uses model defaults when there are no preferences', () => {
     expect(resolveSelectedModelConfig(model)).toEqual({
       reasoning: { effort: 'medium' },
-      context: { contextWindow: 256000 },
+      context: { contextWindow: 256000, maxOutputTokens: 32000 },
     });
   });
 
@@ -39,7 +43,10 @@ describe('resolveSelectedModelConfig', () => {
         reasoning: { effort: 'none' },
         context: { contextWindow: 128000 },
       }),
-    ).toEqual({ reasoning: { effort: 'none' }, context: { contextWindow: 128000 } });
+    ).toEqual({
+      reasoning: { effort: 'none' },
+      context: { contextWindow: 128000, maxOutputTokens: 32000 },
+    });
   });
 
   it.each([0, -1, 192000, NaN, Infinity])(
@@ -51,7 +58,22 @@ describe('resolveSelectedModelConfig', () => {
     },
   );
 
-  it('does not invent a medium effort when the model only supports low/high', () => {
+  it.each([
+    { supported: true, supportedEfforts: ['low', 'high'] },
+    { supported: true, supportedEfforts: [] },
+    { supported: false, supportedEfforts: [] },
+  ] satisfies Array<Model['capabilities']['reasoning']>)(
+    'preserves an explicit effort independently of local reasoning capabilities: %j',
+    (reasoning) => {
+      expect(resolveSelectedModelConfig({
+        ...model,
+        capabilities: { ...model.capabilities, reasoning },
+        defaultModelConfig: { reasoning: { effort: 'low' } },
+      }, { reasoning: { effort: 'max' } }).reasoning?.effort).toBe('max');
+    },
+  );
+
+  it('does not invent a medium effort when no effort is supplied and the model only supports low/high', () => {
     const limited: Model = {
       ...model,
       capabilities: {
@@ -60,7 +82,7 @@ describe('resolveSelectedModelConfig', () => {
       },
     };
     expect(
-      resolveSelectedModelConfig(limited, { reasoning: { effort: 'max' } }),
+      resolveSelectedModelConfig(limited),
     ).toMatchObject({ reasoning: {} });
   });
 
@@ -70,7 +92,10 @@ describe('resolveSelectedModelConfig', () => {
         ...model,
         defaultModelConfig: { reasoning: { effort: 'high' }, context: { contextWindow: 128000 } },
       }),
-    ).toEqual({ reasoning: { effort: 'high' }, context: { contextWindow: 128000 } });
+    ).toEqual({
+      reasoning: { effort: 'high' },
+      context: { contextWindow: 128000, maxOutputTokens: 32000 },
+    });
   });
 
   it('leaves fixed reasoning effort unspecified instead of sending an unsupported level', () => {
@@ -106,13 +131,13 @@ describe('resolveSelectedModelConfig', () => {
       reasoning: { effort: 'high', thinking: { type: 'enabled', budgetTokens: 8192 }, preserve: false },
       sampling: { temperature: 0.2, stop: ['END'] },
     })).toEqual({
-      reasoning: { effort: 'none', preserve: false },
+      reasoning: { effort: 'high', preserve: false },
       context: { contextWindow: 256000, maxOutputTokens: 1024 },
       sampling: { temperature: 0.2, stop: ['END'] },
     });
   });
 
-  it('disables thinking for models without reasoning and accepts a bounded untiered window', () => {
+  it('defaults to disabled thinking for models without reasoning and accepts a bounded untiered window', () => {
     expect(
       resolveSelectedModelConfig(
         {
@@ -123,8 +148,41 @@ describe('resolveSelectedModelConfig', () => {
             contextWindows: [],
           },
         },
-        { reasoning: { effort: 'high' }, context: { contextWindow: 64000 } },
+        { context: { contextWindow: 64000 } },
       ),
-    ).toEqual({ reasoning: { effort: 'none' }, context: { contextWindow: 64000 } });
+    ).toEqual({
+      reasoning: { effort: 'none' },
+      context: { contextWindow: 64000, maxOutputTokens: 32000 },
+    });
   });
+});
+
+describe('shared output token priority', () => {
+  afterEach(() => setModelOutputTokenFallback(undefined));
+  it.each([
+    { requested: 1000, local: 2000, catalog: 8000, expected: 1000 },
+    { requested: undefined, local: 2000, catalog: 8000, expected: 2000 },
+    { requested: undefined, local: undefined, catalog: 8000, expected: 8000 },
+    {
+      requested: undefined,
+      local: undefined,
+      catalog: undefined,
+      expected: 48000,
+    },
+    { requested: 64000, local: undefined, catalog: 8000, expected: 8000 },
+  ])(
+    'resolves and caps $expected tokens',
+    ({ requested, local, catalog, expected }) => {
+      setModelOutputTokenFallback(() => 48000);
+      const selected = resolveSelectedModelConfig(
+        {
+          ...model,
+          limits: { ...model.limits, maxOutputTokens: catalog },
+          defaultModelConfig: { context: { maxOutputTokens: local } },
+        },
+        { context: { maxOutputTokens: requested } },
+      );
+      expect(selected.context?.maxOutputTokens).toBe(expected);
+    },
+  );
 });

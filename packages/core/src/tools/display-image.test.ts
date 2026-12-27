@@ -88,6 +88,24 @@ describe('DisplayImageTool', () => {
     ).toThrow(/outside the current workspace/);
   });
 
+  it.each(['mp4', 'MOV'])(
+    'rejects a missing %s as a video before looking for an image',
+    async (ext) => {
+      const result = await tool
+        .build({
+          file_path: path.join(
+            workspace,
+            'video-generated-videos',
+            'clip.' + ext,
+          ),
+        })
+        .execute(new AbortController().signal);
+      expect(result.error?.type).toBe(ToolErrorType.INVALID_TOOL_PARAMS);
+      expect(result.returnDisplay).toContain('only supports PNG');
+      expect(result.llmContent).toContain('exact file path');
+    },
+  );
+
   it('reports a renderer failure to the model and TUI', async () => {
     const imagePath = path.join(workspace, 'pixel.png');
     await fs.writeFile(imagePath, PNG_1X1);

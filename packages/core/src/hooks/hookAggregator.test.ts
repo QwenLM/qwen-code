@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { HookAggregator } from './hookAggregator.js';
+import { blockOnFailure } from './hook-on-failure.js';
 import { HookRunner } from './hookRunner.js';
 import {
   HookEventName,
@@ -19,6 +20,7 @@ import type {
   HookOutput,
   PermissionRequestHookOutput,
   PostToolBatchHookOutput,
+  PostToolUseHookOutput,
   PreToolUseHookOutput,
   StopHookOutput,
 } from './types.js';
@@ -112,6 +114,31 @@ describe('HookAggregator', () => {
       },
     );
 
+    it('drops the updatedToolOutput of a failed PostToolUse command', () => {
+      const output = aggregateAll(
+        HookEventName.PostToolUse,
+        {
+          output: {
+            hookSpecificOutput: { updatedToolOutput: { llmContent: 'a' } },
+          },
+        },
+        {
+          success: false,
+          exitCode: 1,
+          output: {
+            hookSpecificOutput: {
+              additionalContext: 'kept',
+              updatedToolOutput: { llmContent: 'b' },
+            },
+          },
+        },
+      ).finalOutput;
+      expect(output?.hookSpecificOutput).toEqual({
+        additionalContext: 'kept',
+        updatedToolOutput: { llmContent: 'a' },
+      });
+    });
+
     it.each([
       HookEventName.PreToolUse,
       HookEventName.PostToolUse,
@@ -135,6 +162,91 @@ describe('HookAggregator', () => {
         ).not.toMatchObject({ decision: 'deny' });
       },
     );
+
+    it.each([
+      HookEventName.PreToolUse,
+      HookEventName.PostToolUse,
+      HookEventName.PostToolBatch,
+      HookEventName.PreCompact,
+    ])(
+      'keeps the block of a failed onFailure "block" command over an allow on %s',
+      (event) => {
+        const blocked = blockOnFailure({
+          hookConfig: {
+            type: HookType.Command,
+            command: 'guard',
+            onFailure: 'block',
+          },
+          eventName: event,
+          success: false,
+          outcome: 'non_blocking_error',
+          stderr: 'guard crashed',
+          exitCode: 1,
+          duration: 100,
+        });
+        const allowed: HookExecutionResult = {
+          hookConfig: { type: HookType.Command, command: 'echo ok' },
+          eventName: event,
+          success: true,
+          exitCode: 0,
+          duration: 100,
+          output: {
+            decision: 'allow',
+            hookSpecificOutput: {
+              hookEventName: event,
+              permissionDecision: 'allow',
+            },
+          },
+        };
+
+        for (const results of [[blocked], [allowed, blocked]]) {
+          const { finalOutput } = aggregator.aggregateResults(results, event);
+          expect(isBlockingHookOutput(event, finalOutput ?? {})).toBe(true);
+        }
+      },
+    );
+
+    it('denies a PermissionRequest when a failed onFailure "block" hook sits beside an allow', () => {
+      const event = HookEventName.PermissionRequest;
+      const blocked = blockOnFailure({
+        hookConfig: {
+          type: HookType.Command,
+          command: 'guard',
+          onFailure: 'block',
+        },
+        eventName: event,
+        success: false,
+        outcome: 'timeout',
+        duration: 100,
+      });
+      const allowed: HookExecutionResult = {
+        hookConfig: { type: HookType.Command, command: 'echo ok' },
+        eventName: event,
+        success: true,
+        exitCode: 0,
+        duration: 100,
+        output: {
+          hookSpecificOutput: {
+            hookEventName: event,
+            decision: { behavior: 'allow' },
+          },
+        },
+      };
+
+      const { finalOutput } = aggregator.aggregateResults(
+        [allowed, blocked],
+        event,
+      );
+      const output = createHookOutput(
+        event,
+        finalOutput ?? {},
+      ) as PermissionRequestHookOutput;
+
+      expect(output.isPermissionDenied()).toBe(true);
+      expect(output.getDenyMessage()).toBe(
+        'Command hook timed out; blocking because onFailure is "block"',
+      );
+    });
 
     it('keeps the successful PreToolUse input when a failed command also rewrites it', () => {
       const result = aggregateAll(
@@ -170,13 +282,16 @@ describe('HookAggregator', () => {
     });
 
     it.each([HookEventName.SessionStart, HookEventName.FileChanged])(
-      'ignores watchPaths from a failed %s hook without mutating its other fields',
+      'ignores the session effects of a failed %s hook without mutating its other fields',
       (eventName) => {
         const failed: HookOutput = {
           reason: 'failed',
           hookSpecificOutput: {
             hookEventName: eventName,
             watchPaths: ['/failed'],
+            sessionTitle: 'failed',
+            reloadSkills: true,
+            initialUserMessage: 'failed',
             additionalContext: 'kept',
           },
         };
@@ -295,6 +410,20 @@ describe('HookAggregator', () => {
       expect(
         (result.finalOutput as PreToolUseHookOutput).getUpdatedInput(),
       ).toBeNull();
+    });
+
+    it('keeps the last valid updatedToolOutput, and an invalid one over it', () => {
+      const replaced = (outputs: unknown[]) =>
+        accessorsFor<PostToolUseHookOutput>(
+          HookEventName.PostToolUse,
+          outputs.map((updatedToolOutput) => ({
+            hookSpecificOutput: { updatedToolOutput },
+          })),
+        ).getUpdatedToolOutput();
+      expect(replaced([{ llmContent: 'a' }, undefined])).toBe('a');
+      expect(replaced([{ llmContent: 'a' }, { llmContent: 'b' }])).toBe('b');
+      expect(replaced([{ llmContent: 'a' }, 'b'])).toBeNull();
+      expect(replaced(['a', { llmContent: 'b' }])).toBeNull();
     });
 
     it('should concatenate additionalContext', () => {

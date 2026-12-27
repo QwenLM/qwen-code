@@ -44,6 +44,7 @@ import { emitSessionPhaseFinished } from '../../utils/diagnosticInterceptors.js'
 import { CODE_MODE_RESULT_TYPE } from '../../codemode/types.js';
 import { isRecord } from '../../utils/markdownUtils.js';
 import { countResumeEntryItems } from './resume-read-budget.js';
+import type { TitleNeutralAppend } from './snapshot.js';
 import type { AppendChannelLease } from './append-coordinator.js';
 
 export interface SessionTranscriptWriterOptions {
@@ -415,10 +416,12 @@ export class SessionTranscriptWriter {
   }
 
   /** 调用方须先取得读取名额；回调不可重新排入此 Writer/Channel。 */
-  withTranscriptRead<T>(read: (filePath: string) => Promise<T>): Promise<T> {
+  withTranscriptRead<T>(
+    read: (filePath: string, titleNeutralAppend?: TitleNeutralAppend) => Promise<T>,
+  ): Promise<T> {
     this.assertOpen();
     return this.enqueueOperation(() =>
-      this.channel.withExclusiveRead(() => read(this.channel.filePath)),
+      this.channel.withExclusiveRead((append) => read(this.channel.filePath, append)),
     );
   }
 
@@ -799,15 +802,25 @@ export class SessionTranscriptWriter {
 
   recordFileHistorySnapshot(
     entry: Omit<FileHistorySnapshotEntry, 'type'>,
+    durable = false,
   ): Promise<void> {
     this.assertOpen();
     return this.enqueueOperation(async () => {
-      await this.appendNonCachedEntry({
+      const snapshotEntry: FileHistorySnapshotEntry = {
         type: 'file-history-snapshot',
-        messageId: entry.messageId,
-        snapshot: entry.snapshot,
-        isSnapshotUpdate: entry.isSnapshotUpdate,
-      });
+        ...entry,
+      };
+      if (durable) {
+        if (
+          !this.hasMaterializedTranscript ||
+          !this.messageSet.has(entry.messageId)
+        ) {
+          throw new Error('The checkpoint user message is not persisted.');
+        }
+        await this.appendEntriesImmediately([snapshotEntry]);
+      } else {
+        await this.appendNonCachedEntry(snapshotEntry);
+      }
     });
   }
 
@@ -1302,12 +1315,16 @@ function boundCodeModeHistoryDetails(
       .length > 1;
   const results = grouped ? entry.toolUseResult : [entry.toolUseResult];
   if (!Array.isArray(results)) return entry;
-  const isCodeMode = (result: unknown): result is { calls: unknown[] } =>
-    isRecord(result) &&
-    result['type'] === CODE_MODE_RESULT_TYPE &&
-    result['callsMode'] === 'delta' &&
-    typeof result['rootToolUseId'] === 'string' &&
-    Array.isArray(result['calls']);
+  const isCodeMode = (result: unknown): result is { calls: unknown[] } => {
+    if (!isRecord(result)) return false;
+    const { type, callsMode, rootToolUseId, calls } = result;
+    return (
+      type === CODE_MODE_RESULT_TYPE &&
+      callsMode === 'delta' &&
+      typeof rootToolUseId === 'string' &&
+      Array.isArray(calls)
+    );
+  };
   if (!results.some(isCodeMode)) return entry;
   const fits = (record: TranscriptMessage) =>
     Number.isFinite(

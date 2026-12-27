@@ -149,6 +149,34 @@ public final class ManagedToolMeasurements {
         }
     }
 
+    static void contributeTiming(ObjectNode summary, ObjectNode metrics, JsonNode fact, int sign) {
+        JsonNode measured = fact.path("measurements");
+        if (!measured.path("executionDurationMs").isTextual()) {
+            return;
+        }
+        // Older projections counted these facts globally but not in any tool bucket.
+        long sequence = measured.path("sourceSequence").asLong();
+        if (sequence < summary.path("toolTimingStart").asLong(Long.MAX_VALUE)) {
+            return;
+        }
+        ObjectNode timing;
+        if (metrics.path("timing").isObject()) {
+            timing = (ObjectNode) metrics.path("timing");
+        } else {
+            if (sign < 0) {
+                return;
+            }
+            timing = metrics.putObject("timing")
+                    .put("executionDurationMs", "0")
+                    .put("executionDurationSamples", "0");
+        }
+        add(timing, "executionDurationMs", measured.path("executionDurationMs").asText(), sign);
+        add(timing, "executionDurationSamples", "1", sign);
+        if ("0".equals(timing.path("executionDurationSamples").asText("0"))) {
+            metrics.remove("timing");
+        }
+    }
+
     private static void add(ObjectNode totals, String field, String value, int sign) {
         BigInteger next = new BigInteger(totals.path(field).asText()).add(new BigInteger(value).multiply(BigInteger.valueOf(sign)));
         require(next.signum() >= 0, "Negative measurement contribution.");

@@ -79,7 +79,20 @@ describe('StructuredIOReader wire framing', () => {
     const chunks: Buffer[] = [];
     for (let offset = 0; offset < wire.length; offset += 65536)
       chunks.push(wire.subarray(offset, offset + 65536));
-    expect(await read(chunks)).toEqual([withImage]);
+    // The reader normalizes the wire `media_type` field to `mediaType`.
+    const { media_type: mediaType, ...source } = image.source;
+    expect(await read(chunks)).toEqual([
+      {
+        ...withImage,
+        message: {
+          ...withImage.message,
+          content: [
+            { ...image, source: { ...source, mediaType } },
+            ...message.message.content,
+          ],
+        },
+      },
+    ]);
   });
 
   it('accepts CRLF, blank lines, BOM and a valid EOF tail', async () => {

@@ -127,8 +127,14 @@
 
 @media (prefers-reduced-motion: reduce) {
   .trigger::after,
-  .establishing .liveStateOrb {
+  .establishing .liveStateOrb,
+  .collapsedLiveOrb {
     animation: none !important;
+  }
+
+  .collapsedTrigger,
+  .collapsedMuteBtn {
+    transition: none;
   }
 }
 
@@ -232,4 +238,97 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.collapsedLiveGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.collapsedTrigger,
+.collapsedMuteBtn {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease,
+    opacity 120ms ease;
+}
+
+.collapsedTrigger:hover,
+.collapsedMuteBtn:hover:not(:disabled) {
+  background: var(--secondary);
+}
+
+.collapsedTrigger:focus-visible,
+.collapsedMuteBtn:focus-visible {
+  outline: 2px solid var(--ring, var(--agent-blue-500));
+  outline-offset: -2px;
+}
+
+.collapsedTrigger[data-active='true'] {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+.collapsedTrigger[data-dropping='true'] {
+  color: var(--destructive, #d9534f);
+  background: color-mix(in srgb, var(--destructive, #d9534f) 14%, transparent);
+}
+
+.collapsedMuteBtn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.collapsedMuteBtn[aria-pressed='true'] {
+  color: var(--destructive, #d9534f);
+  background: color-mix(in srgb, var(--destructive, #d9534f) 14%, transparent);
+}
+
+.collapsedLiveOrb {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 2px var(--background);
+  pointer-events: none;
+}
+
+.collapsedLiveOrb[data-state='starting'],
+.collapsedLiveOrb[data-state='thinking'],
+.collapsedLiveOrb[data-state='speaking'] {
+  animation: livePulse 1.2s ease-in-out infinite;
+}
+
+.collapsedLiveOrb[data-dropping='true'] {
+  background: var(--destructive, #d9534f);
+}
+
+.collapsedClosedDot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--destructive, #d9534f);
+  box-shadow: 0 0 0 2px var(--background);
+  pointer-events: none;
 }

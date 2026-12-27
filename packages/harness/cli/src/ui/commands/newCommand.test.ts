@@ -6,6 +6,7 @@
  */
 
 import { vi, describe, it, expect, beforeEach, type Mock } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { newCommand } from './newCommand.js';
 import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
@@ -13,8 +14,9 @@ import { createPermissionModuleStub } from '../../test-utils/permissionPrompt.js
 import {
   SessionEndReason,
   SessionStartSource,
+  SkillManager,
   refreshSessionRegistryEntry,
-  sessionStatsService,
+  uiTelemetryService,
 } from '@qwen-code/core';
 
 // Shared shell cwd mocks — /new must reset the Bash tool's persistent cwd
@@ -31,7 +33,7 @@ vi.mock('@qwen-code/core', async () => {
     setCwdAndNotify: (newPath: string, relativeTo?: string) =>
       shellCwdMocks.setCwdAndNotify(newPath, relativeTo),
     getOriginalCwd: () => shellCwdMocks.getOriginalCwd(),
-    sessionStatsService: {
+    uiTelemetryService: {
       setLastPromptTokenCount: vi.fn(),
       clear: vi.fn(),
     },
@@ -44,9 +46,9 @@ vi.mock('@qwen-code/core', async () => {
 
 describe('newCommand', () => {
   let mockContext: CommandContext;
-  let mockSetMessages: ReturnType<typeof vi.fn>;
-  let mockHintClear: ReturnType<typeof vi.fn>;
-  let mockTopicReset: ReturnType<typeof vi.fn>;
+  let mockSetMessages: ReturnType<typeof vi.fn<Procedure>>;
+  let mockHintClear: ReturnType<typeof vi.fn<Procedure>>;
+  let mockTopicReset: ReturnType<typeof vi.fn<Procedure>>;
   let permission: ReturnType<typeof createPermissionModuleStub>;
 
   beforeEach(() => {
@@ -75,8 +77,10 @@ describe('newCommand', () => {
             setSessionId: vi.fn(),
             resetOutputStyleForNewSession: vi.fn().mockResolvedValue(undefined),
             getGoalManager: vi.fn().mockReturnValue({ clearGoal: vi.fn() }),
+            getSkillManager: vi.fn().mockReturnValue(new SkillManager()),
             getModel: vi.fn().mockReturnValue('test-model'),
             permission,
+            resetPlanSession: vi.fn(),
             resetPermissionSession: vi.fn(() =>
               permission.resetSessionScopedRules(),
             ),
@@ -101,6 +105,31 @@ describe('newCommand', () => {
     expect(newCommand.name).toBe('new');
     expect(newCommand.altNames).toBeUndefined();
     expect(newCommand.omitInputFromTranscript).toBe(true);
+  });
+
+  it('clears invoked and conditional skills without dropping a child agent body', async () => {
+    const skills = mockContext.services.agentContext!.config.getSkillManager();
+    skills.addSkills([
+      {
+        name: 'review',
+        description: 'Review',
+        location: '/skills/review/SKILL.md',
+        skillRoot: '/skills/review',
+        body: 'Review',
+        paths: ['src/**'],
+      },
+    ]);
+    expect(skills.activateConditionalSkillsForPaths(['src/a.ts'])).toEqual([
+      'review',
+    ]);
+    skills.activateSkill('review', 'previous');
+    skills.activateSkill('review', 'child body', 'child');
+
+    await newCommand.action!(mockContext, '');
+
+    expect(skills.getRenderedBody('review')).toBeUndefined();
+    expect(skills.getModelVisibleSkills()).toEqual([]);
+    expect(skills.getRenderedBody('review', 'child')).toBe('child body');
   });
 
   it('should reset the session and fire new-specific hook triggers', async () => {
@@ -139,7 +168,7 @@ describe('newCommand', () => {
       '/tmp/session',
       '/tmp/shared',
     ]);
-    expect(sessionStatsService.clear).toHaveBeenCalledTimes(1);
+    expect(uiTelemetryService.clear).toHaveBeenCalledTimes(1);
     expect(mockContext.ui.clear).toHaveBeenCalledTimes(1);
     expect(
       mockContext.services.agentContext?.config?.getHookSystem()
@@ -153,14 +182,14 @@ describe('newCommand', () => {
     const setDebugMessageOrder = (mockContext.ui.setDebugMessage as Mock).mock
       .invocationCallOrder[0];
     const setMessagesOrder = mockSetMessages.mock.invocationCallOrder[0];
-    const resetUsageOrder = (sessionStatsService.clear as Mock).mock
+    const resetTelemetryOrder = (uiTelemetryService.clear as Mock).mock
       .invocationCallOrder[0];
     const clearOrder = (mockContext.ui.clear as Mock).mock
       .invocationCallOrder[0];
 
     expect(setDebugMessageOrder).toBeLessThan(setMessagesOrder);
-    expect(setMessagesOrder).toBeLessThan(resetUsageOrder);
-    expect(resetUsageOrder).toBeLessThan(clearOrder);
+    expect(setMessagesOrder).toBeLessThan(resetTelemetryOrder);
+    expect(resetTelemetryOrder).toBeLessThan(clearOrder);
   });
 
   // Regression: the topic title/intent is session-scoped state. A /new

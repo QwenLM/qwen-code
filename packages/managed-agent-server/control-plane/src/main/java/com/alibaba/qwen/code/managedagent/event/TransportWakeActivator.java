@@ -2,7 +2,9 @@ package com.alibaba.qwen.code.managedagent.event;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.TransportConsumerStore;
 import com.alibaba.qwen.code.managedagent.repository.TransportConsumerStore.WakeFence;
 import org.slf4j.Logger;
@@ -84,6 +86,7 @@ public class TransportWakeActivator implements Closeable {
     private final HarnessConnector harness;
     private final Consumer<String> activated;
     private final Executor loads;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     /**
      * @param activated told the session id of every Session this node
@@ -106,6 +109,10 @@ public class TransportWakeActivator implements Closeable {
         this.harness = harness;
         this.activated = activated;
         this.loads = loads;
+    }
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     /** Stops the load pool; a load in flight finishes or times out. */
@@ -151,7 +158,9 @@ public class TransportWakeActivator implements Closeable {
             return Outcome.DUPLICATE;
         }
         try {
-            loads.execute(() -> load(envelope));
+            loads.execute(tracer.wrap(() -> {
+                load(envelope);
+            }));
             return Outcome.SCHEDULED;
         } catch (RejectedExecutionException full) {
             LOG.warn("transport wake load pool is full; the wake is left to"
@@ -169,7 +178,10 @@ public class TransportWakeActivator implements Closeable {
             // Passive, as the backstop scan loads: a wake never drives a
             // crashed Session's Runtime recovery or its foreground Turn
             // (docs/design/2026-11-19-managed-control-plane-wake.md §4.2).
-            harness.recoverForWake(tenantId, sessionId);
+            HarnessClaimWait.awaiting(() -> {
+                harness.recoverForWake(tenantId, sessionId);
+                return null;
+            });
             activated.accept(sessionId);
             return LoadOutcome.ACTIVATED;
         } catch (RuntimeException failure) {

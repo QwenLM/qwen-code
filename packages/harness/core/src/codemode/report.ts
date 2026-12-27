@@ -22,6 +22,7 @@ import {
   limitTextToTokenBudget as limitOutput,
 } from '../utils/tokenCalculation.js';
 import { truncateString } from '../utils/textUtils.js';
+import type { ToolPermissionDenialKind } from '../protocol/schemas/common.js';
 
 export { limitOutput };
 
@@ -87,6 +88,8 @@ export interface CodeModeReport {
   pendingCalls?: ScriptPendingCall[];
   /** Nonce of the markers around script output, so tool data cannot pass for host text. */
   fence?: string;
+  /** This wait returned early because the user sent input. */
+  newInput?: boolean;
 }
 
 export const isFailedCall = (call: ScriptCallSummary) =>
@@ -94,12 +97,45 @@ export const isFailedCall = (call: ScriptCallSummary) =>
 
 /** Keys named per store line; the rest are counted so a key-heavy script cannot flood the notes. */
 const STORE_KEYS_SHOWN = 12;
+const namedKeys = (keys: string[]) =>
+  keys.slice(0, STORE_KEYS_SHOWN).join(', ') +
+  (keys.length > STORE_KEYS_SHOWN ? ` +${keys.length - STORE_KEYS_SHOWN} more` : '');
+/** Write calls listed individually; the rest are counted by status and tool. */
+const WRITE_CALLS_SHOWN = 30;
 
-function hasSideEffect(call: ScriptCallSummary): boolean {
-  return (
-    !call.readOnly &&
-    (call.settlement === 'completed' || call.settlement === 'unknown')
-  );
+const PERMISSION_DENIALS: ReadonlySet<string> =
+  new Set<ToolPermissionDenialKind>([
+    'user-rejected',
+    'permission-rule',
+    'automode-blocked',
+    'automode-unavailable',
+    'automode-parsing-error',
+  ]);
+
+/** What a retry needs to know about one call that may change files or external state. */
+type WriteCallState =
+  | 'running'
+  | 'done'
+  | 'failed'
+  | 'denied'
+  | 'not started'
+  | 'outcome unknown';
+
+function writeCallState(call: ScriptCallSummary): WriteCallState {
+  if (call.status === 'pending') return 'running';
+  // An undelivered result still means the tool ran to completion.
+  if (
+    call.status === 'completed' ||
+    call.kind === 'result_unavailable' ||
+    call.kind === 'result_too_large'
+  )
+    return 'done';
+  if (call.settlement === 'unknown') return 'outcome unknown';
+  if (call.kind && PERMISSION_DENIALS.has(call.kind)) return 'denied';
+  if (call.status === 'cancelled' && call.settlement === 'not_started')
+    return 'not started';
+  // A failed call may still have taken partial effect; the report does not decide that.
+  return 'failed';
 }
 
 /** Compact control data is kept outside the truncatable report body. */
@@ -111,7 +147,7 @@ function reportControl(report: CodeModeReport): string {
   for (const call of report.calls) {
     if (isFailedCall(call)) failed++;
     if (call.notice) notices++;
-    if (hasSideEffect(call)) changes++;
+    if (!call.readOnly && writeCallState(call) === 'done') changes++;
   }
   const lines = [
     `[${report.status}] ${report.calls.length} tool call${report.calls.length === 1 ? '' : 's'}${count(failed, 'failed')}${count(notices, 'notices')}${count(changes, 'changes')}${count(report.pendingCalls?.length ?? 0, 'pending')}, ${(report.durationMs / 1000).toFixed(1)}s`,
@@ -120,6 +156,11 @@ function reportControl(report: CodeModeReport): string {
     lines.push(
       `cell_id: ${report.cellId}`,
       'Execution continues. Call CodeModeWait with this cell_id for more output, or with cancel: true to stop it. Do not rerun the code; finish the cell before other tools or ending your turn.',
+      ...(report.newInput
+        ? [
+            'New user input is waiting. The script is still running: keep waiting with CodeModeWait, or stop it with cancel: true. Ending your turn cancels it.',
+          ]
+        : []),
     );
   return lines.join('\n');
 }
@@ -154,7 +195,34 @@ function reportNotes(
       call.args?.['path'] ??
       call.args?.['command'] ??
       call.args?.['pattern'];
-    return `#${ordinals.get(call.callId)} ${call.name}${typeof target === 'string' ? ` ${JSON.stringify(truncateString(target, 160, '…'))}` : ''}`;
+    // Calls without a path, command or pattern are told apart by their arguments.
+    const label =
+      typeof target === 'string'
+        ? JSON.stringify(truncateString(target, 160, '…'))
+        : call.args && Object.keys(call.args).length
+          ? truncateString(JSON.stringify(call.args), 120, '…')
+          : '';
+    return `#${ordinals.get(call.callId)} ${call.name}${label ? ` ${label}` : ''}`;
+  };
+  const detail = (text: string | undefined) =>
+    text ? `: ${verbose ? text : truncateString(text, 800, '…')}` : '';
+  const writeLine = ({
+    call,
+    state,
+  }: {
+    call: ScriptCallSummary;
+    state: WriteCallState;
+  }) => {
+    const kind = call.kind ? ` [${call.kind}]` : '';
+    const status =
+      state === 'failed'
+        ? `failed${kind}${detail(call.error)}`
+        : state === 'denied'
+          ? `denied${kind}, not executed${detail(call.error)}`
+          : state === 'done' && call.status !== 'completed'
+            ? 'done, result not delivered to the script'
+            : state;
+    return `${identity(call)}: ${status}`;
   };
   const lines: string[] = [];
   const bullets = <T>(items: readonly T[], render: (item: T) => string) =>
@@ -176,17 +244,58 @@ function reportNotes(
       ...bullets(notices, (call) => `${identity(call)}: ${call.notice}`),
     );
   }
-  const failed = calls.filter(isFailedCall);
+  // Write calls carry their failure in their own status line below.
+  const failed = calls.filter(
+    (call) => isFailedCall(call) && (verbose || call.readOnly),
+  );
   if (failed.length) {
     quoted.push(
-      'failed calls:',
+      verbose ? 'failed calls:' : 'failed read-only calls:',
       ...bullets(
         failed,
         (call) =>
-          `${identity(call)}${call.kind ? ` [${call.kind}]` : ''} ${call.status}${call.error ? `: ${verbose ? call.error : truncateString(call.error, 800, '…')}` : ''}`,
+          `${identity(call)}${call.kind ? ` [${call.kind}]` : ''} ${call.status}${detail(call.error)}`,
       ),
     );
   }
+  const writes = verbose
+    ? []
+    : calls
+        .filter((call) => !call.readOnly)
+        .map((call) => ({ call, state: writeCallState(call) }));
+  const writeLines: string[] = [];
+  if (writes.length) {
+    // Calls a retry must look at are listed before completed ones are folded into counts.
+    const shown = new Set(
+      [
+        ...writes.filter(({ state }) => state !== 'done'),
+        ...writes.filter(({ state }) => state === 'done'),
+      ].slice(0, WRITE_CALLS_SHOWN),
+    );
+    writeLines.push(
+      'write calls:',
+      ...bullets(
+        writes.filter((write) => shown.has(write)),
+        writeLine,
+      ),
+    );
+    const folded = new Map<string, number>();
+    for (const write of writes) {
+      if (shown.has(write)) continue;
+      const key = `${write.state} ${write.call.name}`;
+      folded.set(key, (folded.get(key) ?? 0) + 1);
+    }
+    if (folded.size)
+      writeLines.push(
+        `- ${writes.length - shown.size} more: ${[...folded].map(([key, count]) => `${count} ${key}`).join(', ')}`,
+      );
+  }
+  // Error text is tool output; a list without any stays outside the quote markers.
+  const writesQuoted = writes.some(
+    ({ call, state }) =>
+      call.error && (state === 'failed' || state === 'denied'),
+  );
+  if (writesQuoted) quoted.push(...writeLines);
   if (quoted.length)
     lines.push(
       ...(fence ? [fence.quotedOpen, ...quoted, fence.quotedClose] : quoted),
@@ -214,35 +323,15 @@ function reportNotes(
           `${identity(call)}: ${call.status} (${call.settlement})${call.error || call.notice ? ` ${call.error ?? call.notice}` : ''}`,
       ),
     );
-  } else {
-    const effects = calls.filter(hasSideEffect);
-    if (effects.length) {
-      lines.push(
-        (report.status === 'completed' || report.status === 'running') &&
-          !report.calls.some(isFailedCall)
-          ? 'changes:'
-          : 'side effects already applied (not rolled back):',
-      );
-      lines.push(
-        ...bullets(
-          effects,
-          (call) =>
-            `${identity(call)}${call.settlement === 'unknown' ? ' (outcome unknown)' : call.status !== 'completed' ? ' (executed, result not delivered)' : ''}`,
-        ),
-      );
-    }
-  }
+  } else if (!writesQuoted) lines.push(...writeLines);
   if (report.storeWrites?.length) {
     const set: string[] = [];
     const deleted: string[] = [];
     for (const write of report.storeWrites)
       (write.value === undefined ? deleted : set).push(JSON.stringify(write.key));
-    const named = (keys: string[]) =>
-      keys.slice(0, STORE_KEYS_SHOWN).join(', ') +
-      (keys.length > STORE_KEYS_SHOWN ? ` +${keys.length - STORE_KEYS_SHOWN} more` : '');
     const parts: string[] = [];
-    if (set.length) parts.push(`set ${named(set)}`);
-    if (deleted.length) parts.push(`deleted ${named(deleted)}`);
+    if (set.length) parts.push(`set ${namedKeys(set)}`);
+    if (deleted.length) parts.push(`deleted ${namedKeys(deleted)}`);
     lines.push(`store: ${parts.join('; ')}`);
   }
   if (report.unshownImages)
@@ -374,20 +463,69 @@ export function fitRenderedCodeModeReport(
   };
 }
 
+export interface UndeliveredReceipt {
+  cellId: string;
+  status: ScriptStatus;
+  /** What kept the result from the model. */
+  reason: 'turn_end' | 'interrupt';
+  error?: string;
+  calls: ScriptCallSummary[];
+  pendingCalls?: ScriptPendingCall[];
+  durationMs: number;
+  /** Writes that did reach the conversation's store. */
+  storeWrites?: readonly StoreWrite[];
+  /** Writes dropped because the result carrying them was never recorded. */
+  discardedStoreWrites?: readonly StoreWrite[];
+  fence?: string;
+}
+
+/** What a later turn needs to know about a script whose result never reached the model. */
+export function renderUndeliveredReceipt(receipt: UndeliveredReceipt): string {
+  const why =
+    receipt.reason === 'interrupt' ? 'the user interrupted' : 'the turn ended';
+  const keys = (receipt.discardedStoreWrites ?? []).map(({ key }) =>
+    JSON.stringify(key),
+  );
+  return [
+    receipt.status === 'cancelled'
+      ? `CodeMode cell ${receipt.cellId} was cancelled when ${why}; its result did not reach you.`
+      : `CodeMode cell ${receipt.cellId} finished (${receipt.status}) but ${why} before its result reached you.`,
+    renderCodeModeReport({
+      status: receipt.status,
+      error: receipt.error,
+      calls: receipt.calls,
+      pendingCalls: receipt.pendingCalls,
+      storeWrites: receipt.storeWrites,
+      output: '',
+      durationMs: receipt.durationMs,
+      fence: receipt.fence,
+    }),
+    ...(keys.length
+      ? [
+          `store writes discarded (load() will not find them): ${namedKeys(keys)}`,
+        ]
+      : []),
+    'The cell is closed; do not call CodeModeWait for it.',
+  ].join('\n');
+}
+
 /** Coarse failure taxonomy for evaluation; never contains script source or tool data. */
 export function classifyCodeModeError(
-  report: CodeModeReport,
+  report: Pick<CodeModeReport, 'status' | 'calls'> & Partial<CodeModeReport>,
 ): string | undefined {
   if (report.status === 'running') return undefined;
-  if (report.status === 'completed') {
-    const failed = report.calls.find(isFailedCall);
+  const failed = report.calls.find(isFailedCall);
+  if (report.status === 'completed')
     return failed ? `call:${failed.kind ?? 'execution'}` : undefined;
-  }
   if (report.status === 'error') {
     if (report.errorKind && report.errorKind !== 'tool_call')
       return report.errorKind;
-    const invalid = report.calls.some((call) => call.kind === 'invalid_args');
-    return invalid ? 'invalid_args' : (report.errorKind ?? 'script_exception');
+    if (report.calls.some((call) => call.kind === 'invalid_args'))
+      return 'invalid_args';
+    // The script died on an uncaught child failure; name the first one.
+    if (report.errorKind === 'tool_call' && failed)
+      return `tool_call:${failed.kind ?? 'execution'}`;
+    return report.errorKind ?? 'script_exception';
   }
   return report.status;
 }

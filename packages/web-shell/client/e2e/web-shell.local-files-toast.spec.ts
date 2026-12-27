@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -17,7 +17,7 @@ import {
 // FileSystemDirectoryHandle cannot be created without the native picker), but
 // the whole requestToast -> ToastHost path is unmocked. This is the gap a
 // stubbed-status unit test cannot see: the toast never reaching a real host.
-test('local files needs-gesture grant raises a one-time toast on restore @smoke', async ({
+test('local files needs-gesture grant raises a one-time toast on restore', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

@@ -61,6 +61,12 @@ export type PromptCacheSharingParameters = GenerateContentParameters & {
    */
   promptCacheSharing?: boolean;
   /**
+   * Local control signal, never sent on the wire: mark only the system prompt
+   * for prompt caching. For a request whose conversation no later request
+   * resends, where a conversation marker would only pay for a cache write.
+   */
+  promptCacheSystemOnly?: boolean;
+  /**
    * Local control signal, never sent on the wire: true when a streaming send
    * is a transport-continuation attempt resuming an answer whose prefix was
    * already delivered (LlmChat's transportContinuationPrefix). The OpenAI

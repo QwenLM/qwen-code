@@ -20,6 +20,16 @@ import {
 const LONG_TITLE = LONG_SESSION_TITLE;
 const THEMES: readonly VisualTheme[] = ['dark', 'light'];
 const IS_BASE_CAPTURE = process.env.WEB_SHELL_VISUALS_ARM === 'before';
+const BASE_LAYOUT = process.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT;
+const LEGACY_BASE_LAYOUT = IS_BASE_CAPTURE && BASE_LAYOUT === '0';
+const LEGACY_BASE_MENU =
+  IS_BASE_CAPTURE && process.env.WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS !== '1';
+const UNKNOWN_BASE_LAYOUT =
+  IS_BASE_CAPTURE && BASE_LAYOUT !== '0' && BASE_LAYOUT !== '1';
+test.skip(
+  UNKNOWN_BASE_LAYOUT,
+  'The historical base layout cannot be identified safely; keep the after-only preview.',
+);
 
 function createSessionListScenario() {
   return createSessionListDensityScenario();
@@ -111,14 +121,16 @@ for (const theme of THEMES) {
       });
 
       expect(sidebarBox.width).toBeCloseTo(
-        IS_BASE_CAPTURE ? Math.min(Math.max(390 * 0.7, 276), 420) : 390 * 0.85,
+        LEGACY_BASE_LAYOUT
+          ? Math.min(Math.max(390 * 0.7, 276), 420)
+          : 390 * 0.85,
         1,
       );
       if (!IS_BASE_CAPTURE) {
         // Leave room for DejaVu's wider PR-number metrics on the visual runner.
         expect(titleBox.width).toBeGreaterThan(110);
       }
-      if (IS_BASE_CAPTURE) {
+      if (LEGACY_BASE_LAYOUT) {
         await expect(
           row.getByRole('button', { name: 'Pin', exact: true }),
         ).toBeVisible();
@@ -139,22 +151,34 @@ for (const theme of THEMES) {
       await row
         .getByRole('button', { name: 'More actions', exact: true })
         .tap();
-      const menu = page.getByRole('menu');
-      const pin = menu.getByRole('menuitem', { name: 'Pin', exact: true });
-      if (IS_BASE_CAPTURE) await expect(pin).toHaveCount(0);
-      else await expect(pin).toBeVisible();
-      await captureScreenshot(page, `iphone-session-list-menu-${theme}`);
-      if (!IS_BASE_CAPTURE) {
-        await pin.tap();
-        await expect.poll(() => organizationWrites.length).toBe(1);
-        expect(organizationWrites[0]).toEqual({ isPinned: true });
-        await expect(menu).toHaveCount(0);
-        await row
-          .getByRole('button', { name: 'More actions', exact: true })
-          .tap();
-        await expect(
-          menu.getByRole('menuitem', { name: 'Unpin', exact: true }),
-        ).toBeVisible();
+      if (LEGACY_BASE_MENU) {
+        const menu = page.getByRole('menu');
+        const pin = menu.getByRole('menuitem', { name: 'Pin', exact: true });
+        if (LEGACY_BASE_LAYOUT) await expect(pin).toHaveCount(0);
+        else await expect(pin).toBeVisible();
+        await captureScreenshot(page, `iphone-session-list-menu-${theme}`);
+      } else {
+        const actionSheet = page.locator(
+          '[data-web-shell-session-action-sheet]',
+        );
+        const pin = actionSheet.getByRole('button', {
+          name: 'Pin',
+          exact: true,
+        });
+        await expect(pin).toBeVisible();
+        await captureScreenshot(page, `iphone-session-list-menu-${theme}`);
+        if (!IS_BASE_CAPTURE) {
+          await pin.tap();
+          await expect.poll(() => organizationWrites.length).toBe(1);
+          expect(organizationWrites[0]).toEqual({ isPinned: true });
+          await expect(actionSheet).toHaveCount(0);
+          await row
+            .getByRole('button', { name: 'More actions', exact: true })
+            .tap();
+          await expect(
+            actionSheet.getByRole('button', { name: 'Unpin', exact: true }),
+          ).toBeVisible();
+        }
       }
     } finally {
       await context.close();
@@ -189,7 +213,7 @@ for (const theme of THEMES) {
     await expect(prBadge).toContainText('#52484');
     await expect(more).toBeVisible();
     await expect(more).toHaveCSS('opacity', '1');
-    if (IS_BASE_CAPTURE) {
+    if (LEGACY_BASE_LAYOUT) {
       await expect(
         row.getByRole('button', { name: 'Pin', exact: true }),
       ).toBeVisible();
@@ -201,18 +225,18 @@ for (const theme of THEMES) {
       await expect(prBadge).toHaveCSS('padding-left', '2px');
       await expect(prBadge).toHaveCSS('padding-right', '2px');
       await expect(prBadge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-      const titleBox = await title.boundingBox();
-      if (!titleBox)
-        throw new Error('The desktop session title is not laid out.');
-      expect(titleBox.width).toBeGreaterThan(120);
     }
+    const titleBox = await title.boundingBox();
+    if (!titleBox)
+      throw new Error('The desktop session title is not laid out.');
+    expect(titleBox.width).toBeGreaterThan(LEGACY_BASE_LAYOUT ? 100 : 120);
     await captureScreenshot(page, `desktop-session-list-${theme}`);
     await expect(prBadge.locator('svg.lucide-git-pull-request')).toBeVisible();
 
     await more.click();
     const menu = page.getByRole('menu');
     const pin = menu.getByRole('menuitem', { name: 'Pin', exact: true });
-    if (IS_BASE_CAPTURE) await expect(pin).toHaveCount(0);
+    if (LEGACY_BASE_LAYOUT) await expect(pin).toHaveCount(0);
     else await expect(pin).toBeVisible();
     await captureScreenshot(page, `desktop-session-list-menu-${theme}`);
   });

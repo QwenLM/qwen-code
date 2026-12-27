@@ -27,7 +27,7 @@ import { ANSI } from './ansi.js';
 import { ANSILight } from './ansi-light.js';
 import { NoColorTheme } from './no-color.js';
 import process from 'node:process';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   type DetectedTheme,
   detectTerminalTheme,
@@ -44,6 +44,14 @@ export interface ThemeDisplay {
 
 export const DEFAULT_THEME: Theme = QwenDark;
 export const AUTO_THEME_NAME = 'auto';
+
+const themePairs = [
+  [QwenDark, QwenLight],
+  [DefaultDark, DefaultLight],
+  [GitHubDark, GitHubLight],
+  [AyuDark, AyuLight],
+  [ANSI, ANSILight],
+];
 
 function isPathWithinDirectory(parent: string, child: string): boolean {
   const relativePath = path.relative(parent, child);
@@ -156,53 +164,56 @@ class ThemeManager {
    */
   private cachedAutoDetection: 'dark' | 'light' | undefined;
 
-  /**
-   * Memoised synchronous detection of the terminal's background brightness,
-   * used when no async OSC 11 result is available (e.g. an explicitly
-   * configured theme, for which the startup probe never runs). Detected at
-   * most once per process.
-   */
-  private terminalBackground: DetectedTheme | undefined;
+  // Created only for interactive sessions. Markdown caches use Theme identity.
+  private terminalThemes?: Map<Theme, Theme>;
 
-  /**
-   * Detects the terminal's dark/light preference (synchronous) and returns
-   * the corresponding Qwen theme.
-   * Used by the theme dialog for instant preview. Prefers the cached
-   * async-detected value when available so we stay consistent with the
-   * OSC 11 probe performed at startup.
-   */
+  private fallbackTheme: DetectedTheme | undefined;
+
   private resolveAutoTheme(): Theme {
     const detected = this.cachedAutoDetection ?? detectTerminalTheme();
     return detected === 'light' ? QwenLight : QwenDark;
   }
 
-  /**
-   * Asynchronous auto-detection that includes an OSC 11 probe.
-   * Intended for startup where a short async delay (~200 ms) is acceptable.
-   * The resolved value is cached so later sync resolutions (e.g. the /theme
-   * dialog reselecting Auto) stay in sync with what the probe detected.
-   */
-  async resolveAutoThemeAsync(): Promise<void> {
-    const detected = await detectTerminalThemeAsync();
-    this.cachedAutoDetection = detected;
-    this.activeTheme = detected === 'light' ? QwenLight : QwenDark;
-    debugLogger.info(`Auto-detected theme (async): ${this.activeTheme.name}`);
+  async initializeTerminalTheme(configuredTheme?: string): Promise<void> {
+    this.cachedAutoDetection = await detectTerminalThemeAsync();
+    this.terminalThemes = new Map();
+    if (!configuredTheme || configuredTheme === AUTO_THEME_NAME) {
+      this.activeTheme = this.resolveAutoTheme();
+    }
   }
 
-  /**
-   * Returns the terminal's detected background brightness ('dark' | 'light').
-   *
-   * Prefers the accurate async OSC 11 result captured at startup (for 'auto'
-   * themes); otherwise falls back to a memoised synchronous heuristic
-   * (COLORFGBG → macOS appearance → default dark). Lets UI code decide whether
-   * the active theme's background matches the terminal without re-probing.
-   */
+  // The desktop appearance is a useful palette fallback, but does not tell
+  // us whether the terminal's native text will contrast with a painted box.
   getTerminalBackgroundType(): DetectedTheme {
-    if (this.cachedAutoDetection) {
-      return this.cachedAutoDetection;
+    return (
+      this.cachedAutoDetection ?? (this.fallbackTheme ??= detectTerminalTheme())
+    );
+  }
+
+  getDetectedTerminalBackground(): DetectedTheme | undefined {
+    return this.cachedAutoDetection;
+  }
+
+  private terminalTheme(selected: Theme): Theme {
+    const background = this.getDetectedTerminalBackground();
+    if (
+      !this.terminalThemes ||
+      selected.type === 'custom' ||
+      selected.type === background
+    ) {
+      return selected;
     }
-    this.terminalBackground ??= detectTerminalTheme();
-    return this.terminalBackground;
+    const cached = this.terminalThemes.get(selected);
+    if (cached) return cached;
+
+    const pair =
+      themePairs.find((variants) => variants.includes(selected)) ??
+      themePairs[0];
+    const palette =
+      pair.find((variant) => variant.type === background) ?? selected;
+    const resolved = palette.onNativeBackground(selected.name, !!background);
+    this.terminalThemes.set(selected, resolved);
+    return resolved;
   }
 
   /**
@@ -223,13 +234,13 @@ class ThemeManager {
       );
 
       if (isBuiltIn || isCustom) {
-        return this.activeTheme;
+        return this.terminalTheme(this.activeTheme);
       }
     }
 
     // Fallback to default if no active theme or if it's no longer valid.
     this.activeTheme = DEFAULT_THEME;
-    return this.activeTheme;
+    return this.terminalTheme(this.activeTheme);
   }
 
   /**

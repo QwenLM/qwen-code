@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -301,6 +302,194 @@ describe('LspTool', () => {
   });
 
   describe('execute', () => {
+    it('feeds public locations and preserved call hierarchy items into the next operation', async () => {
+      const client = createMockClient();
+      const item = {
+        ...testItem(),
+        data: { symbol: 17 },
+        documentRevision: 'r1',
+        serverName: 'ts',
+      };
+      client.documentSymbols.mockResolvedValue([
+        symbol('example', 'Function', 7),
+      ]);
+      client.definitions.mockResolvedValue([
+        { ...createLocation(appPath, 11, 5), serverName: 'ts' },
+      ]);
+      client.prepareCallHierarchy.mockResolvedValue([item]);
+      client.incomingCalls.mockResolvedValue([{ from: item, fromRanges: [] }]);
+      const tool = createTool(client);
+      const dispatch = (p: LspToolParams) =>
+        runWithToolCallSource({ kind: 'code_mode' }, () =>
+          tool.build(p).execute(abortSignal),
+        );
+      const fields = async (p: LspToolParams) => {
+        const { codeModeData } = await dispatch(p);
+        if (!codeModeData || !('fields' in codeModeData))
+          throw new Error('missing LSP result');
+        return codeModeData.fields;
+      };
+      const symbols = (
+        await fields({ operation: 'documentSymbol', filePath: appPath })
+      )['symbols'] as LspToolParams[];
+      const { filePath, line, character } = symbols[0];
+      expect({ filePath, line, character }).toEqual({
+        filePath: appPath,
+        line: 8,
+        character: 1,
+      });
+      const locations = (
+        await fields({ operation: 'goToDefinition', filePath, line, character })
+      )['locations'] as LspToolParams[];
+      expect(locations[0]).toEqual({
+        filePath: appPath,
+        line: 12,
+        character: 6,
+        serverName: 'ts',
+      });
+      const items = (
+        await fields({ ...locations[0], operation: 'prepareCallHierarchy' })
+      )['callHierarchyItems'] as LspCallHierarchyItem[];
+      const incoming = await fields({
+        operation: 'incomingCalls',
+        callHierarchyItem: items[0],
+      });
+      expect(incoming['incomingCalls']).toEqual([
+        { from: item, fromRanges: [] },
+      ]);
+      expect(client.incomingCalls).toHaveBeenCalledWith(item, 'ts', 20);
+    });
+    it('projects only the displayed rows and preserves action data across LSP operations', async () => {
+      const location = { ...createLocation(appPath, 2, 4), serverName: 'ts' };
+      const position = {
+        filePath: appPath,
+        line: 3,
+        character: 5,
+        serverName: 'ts',
+      };
+      const item = testItem();
+      const diagnostic = {
+        range: location.range,
+        message: 'missing import',
+        code: 42,
+        severity: 'warning',
+        source: 'compiler',
+      };
+      const action = {
+        title: 'Add import',
+        kind: 'quickfix',
+        data: { key: 7 },
+      };
+      const client = {
+        ...createMockClient(),
+        diagnostics: vi.fn().mockResolvedValue([diagnostic]),
+        workspaceDiagnostics: vi
+          .fn()
+          .mockResolvedValue([
+            { uri: location.uri, serverName: 'ts', diagnostics: [diagnostic] },
+          ]),
+        codeActions: vi.fn().mockResolvedValue([action]),
+      };
+      client.references.mockResolvedValue([location]);
+      client.implementations.mockResolvedValue([
+        location,
+        { ...location, uri: 'untitled://hidden' },
+      ]);
+      client.hover.mockResolvedValue({ contents: '  public hover  ' });
+      client.outgoingCalls.mockResolvedValue([{ to: item, fromRanges: [] }]);
+      client.workspaceSymbols.mockResolvedValue([
+        symbol('entry', 'Function', 2, { serverName: 'ts' }),
+      ]);
+      const cases: Array<[LspToolParams, Record<string, unknown>]> = [
+        [
+          at('goToImplementation', { limit: 1 }),
+          { locations: [position], truncated: true },
+        ],
+        [
+          at('findReferences', { limit: 1 }),
+          { locations: [position], truncated: true },
+        ],
+        [at('hover'), { hover: 'public hover' }],
+        [
+          { operation: 'workspaceSymbol', query: 'entry' },
+          {
+            symbols: [
+              { ...position, character: 1, name: 'entry', kind: 'Function' },
+            ],
+            locations: [position],
+          },
+        ],
+        [
+          { operation: 'outgoingCalls', callHierarchyItem: item },
+          { outgoingCalls: [{ to: item, fromRanges: [] }] },
+        ],
+        [
+          at('diagnostics', { serverName: 'ts' }),
+          {
+            diagnostics: [
+              {
+                ...position,
+                message: 'missing import',
+                severity: 'warning',
+                code: 42,
+                source: 'compiler',
+              },
+            ],
+          },
+        ],
+        [
+          { operation: 'workspaceDiagnostics' },
+          {
+            diagnostics: [
+              {
+                ...position,
+                message: 'missing import',
+                severity: 'warning',
+                code: 42,
+              },
+            ],
+          },
+        ],
+        [
+          at('codeActions', { endLine: 5, endCharacter: 11 }),
+          { codeActions: [action] },
+        ],
+      ];
+      const tool = createTool(client);
+      for (const [params, expected] of cases) {
+        const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+          tool.build(params).execute(abortSignal),
+        );
+        expect(result.codeModeData).toEqual({
+          fields: expected,
+        });
+        expect(
+          (await tool.build(params).execute(abortSignal)).codeModeData,
+        ).toBeUndefined();
+      }
+    });
+
+    it('marks a capped workspace top-match reference list even when the symbol list fits', async () => {
+      const client = createMockClient();
+      client.workspaceSymbols.mockResolvedValue([symbol('x', 'Function', 0)]);
+      client.references.mockResolvedValue(
+        Array.from({ length: 5 }, () => createLocation(appPath, 0, 0)),
+      );
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        createTool(client)
+          .build({ operation: 'workspaceSymbol', query: 'x', limit: 2 })
+          .execute(abortSignal),
+      );
+      expect(result.codeModeData).toMatchObject({
+        fields: { truncated: true },
+      });
+      expect(client.references).toHaveBeenCalledWith(
+        expect.anything(),
+        undefined,
+        false,
+        5,
+      );
+    });
     describe('LSP disabled or unavailable', () => {
       it('returns unavailable message when LSP is disabled', async () => {
         const result = await createTool(undefined, false)

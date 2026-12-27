@@ -8,10 +8,14 @@
 
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { RELEASE_WORKSPACES } from './release-packages.mjs';
+import {
+  NATIVE_PLATFORM_PACKAGES,
+  RELEASE_WORKSPACES,
+} from './release-packages.mjs';
 
 export const PUBLISHED_PACKAGES = [
   '@qwen-code/qwen-code',
+  ...NATIVE_PLATFORM_PACKAGES,
   ...RELEASE_WORKSPACES,
 ];
 

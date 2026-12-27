@@ -391,5 +391,49 @@ describe('AskUserQuestionTool', () => {
       expect(result.llmContent).not.toContain(rejected);
       expect(result.llmContent).toContain('No valid answers were provided.');
     });
+
+    it('accepts optional boolean recommended on options and rejects non-booleans', () => {
+      expect(
+        tool.validateToolParams({
+          questions: [
+            {
+              question: 'Pick a database?',
+              header: 'Database',
+              options: [
+                {
+                  label: 'PostgreSQL',
+                  description: 'Relational database',
+                  recommended: true,
+                },
+                {
+                  label: 'SQLite',
+                  description: 'Embedded database',
+                  recommended: false,
+                },
+              ],
+            },
+          ],
+        }),
+      ).toBeNull();
+
+      expect(
+        tool.validateToolParams({
+          questions: [
+            {
+              question: 'Pick a database?',
+              header: 'Database',
+              options: [
+                {
+                  label: 'PostgreSQL',
+                  description: 'Relational database',
+                  recommended: 'yes' as unknown as boolean,
+                },
+                { label: 'SQLite', description: 'Embedded database' },
+              ],
+            },
+          ],
+        }),
+      ).toContain('"recommended" must be a boolean');
+    });
   });
 });

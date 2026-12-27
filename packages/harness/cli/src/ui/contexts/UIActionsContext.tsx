@@ -22,6 +22,7 @@ import type { SessionInfo } from '../../utils/sessionUtils.js';
 import type { SessionBrowserOpenOptions } from '../hooks/useSessionBrowser.js';
 import type { SkillDisplayInfo } from '../components/SkillBrowser.js';
 import type { SourceTabKey } from '../components/AgentBrowser.js';
+import type { PopQueuedMessagesImageTarget } from '../hooks/useUserMessageQueue.js';
 import type { SessionGateState } from '../sessionGate.js';
 
 export interface UIActions {
@@ -71,7 +72,7 @@ export interface UIActions {
     value: string,
     imagePastedContents?: Record<number, PastedContent>,
     preExpansionText?: string,
-    slashCommandSource?: import('../commands/types.js').SlashCommandSource,
+    slashCommandSource?: import('@qwen-code/core').SlashCommandSource,
     suppressWorkflowKeyword?: boolean,
   ) => Promise<void>;
   handleClearScreen: () => void;
@@ -89,7 +90,9 @@ export interface UIActions {
       suppressWorkflowKeyword?: boolean;
     },
   ) => void;
-  popAllMessages: () => string | undefined;
+  popAllMessages: (
+    imagePasteTarget?: PopQueuedMessagesImageTarget,
+  ) => string | undefined;
   /**
    * Interrupt the running model turn so the queued user prompts are sent as
    * the next turn. No-op when the queue holds no user prompt.

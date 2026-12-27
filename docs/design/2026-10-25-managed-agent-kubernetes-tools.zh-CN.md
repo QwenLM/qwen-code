@@ -33,8 +33,9 @@ Shell、Monitor、command Hooks 或 cgroup 委派。
 `apiUrl`、`tenantId`、`actorId`、`signingKeyFile`。上游必须是 loopback HTTP
 origin，签名密钥按精确 UTF-8 字节读取，并要求独立的浏览器 bearer token。复用
 当前签名代理、静态资源与 Host/Origin/认证中间件，仅暴露 Managed 代理、artifact
-内容、boot 数据、认证探针及静态 UI；普通 daemon 路由、ACP 和 WebSocket 入口
-全部不可用。网关不初始化 daemon Runtime，也不放宽现有本地 runner。
+内容、boot 数据、认证探针、静态 UI 和只读的
+`GET /v1/agents/sessions/{sessionId}/hook-catalog` 接口。普通 daemon 路由、
+ACP 和 WebSocket 入口全部不可用。网关不初始化 daemon Runtime，也不放宽现有本地 runner。
 
 网关使用已有的 Managed-only `ManagedAgentWebShell` UI，不创建 daemon
 Workspace/Session context。同 Pod 的 web 容器仅获得浏览器 token 和签名密钥。

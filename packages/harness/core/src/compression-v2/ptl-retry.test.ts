@@ -240,18 +240,25 @@ describe('isPromptTooLongError', () => {
   it('uses the Provider kind even without a matching display message', () => {
     expect(isPromptTooLongError(structuredInputLengthError())).toBe(true);
   });
-  it('does not reclassify text, HTTP status or Qoder diagnostics', () => {
+  it('recognizes a numeric HTTP 413 without a PTL kind', () => {
+    expect(isPromptTooLongError({ status: 413 })).toBe(true);
+  });
+  it('does not reclassify text or Qoder diagnostics', () => {
     expect(isPromptTooLongError(new Error('Too many tokens'))).toBe(false);
-    expect(isPromptTooLongError({ status: 413 })).toBe(false);
     expect(isPromptTooLongError({ kind: 'invalid_request', message: 'Prompt is too long',
       qoderApiError: { body: JSON.stringify({ error: { message: 'Too many tokens' } }) },
     })).toBe(false);
   });
-  it.each([null, undefined, 'prompt_too_long', { kind: 'quota_exhausted' }])(
-    'rejects errors without the normalized PTL kind: %s', (error) => {
-      expect(isPromptTooLongError(error)).toBe(false);
-    },
-  );
+  it.each([
+    null,
+    undefined,
+    'prompt_too_long',
+    { kind: 'quota_exhausted' },
+    { status: 503 },
+    { status: '413' },
+  ])('rejects errors without the PTL kind or numeric status 413: %s', (error) => {
+    expect(isPromptTooLongError(error)).toBe(false);
+  });
 });
 
 describe('truncateHeadForPtlRetry', () => {
@@ -330,7 +337,18 @@ describe('truncateHeadForPtlRetry', () => {
 });
 
 describe('withPtlRetry', () => {
-  it('truncates history and resends compaction after a structured input length failure', async () => {
+  it.each<[string, Error]>([
+    ['a structured input length failure', structuredInputLengthError()],
+    [
+      'HTTP 413 classified as a server error',
+      new ModelInferenceError('Request rejected', {
+        kind: 'server',
+        status: 413,
+        code: '100400',
+        phase: 'before_output',
+      }),
+    ],
+  ])('trims history and retries after %s', async (_scenario, error) => {
     const messages = [
       userMsg('old question'),
       modelMsg('old answer'),
@@ -338,7 +356,7 @@ describe('withPtlRetry', () => {
     ];
     const generate = vi
       .fn()
-      .mockRejectedValueOnce(structuredInputLengthError())
+      .mockRejectedValueOnce(error)
       .mockResolvedValue('summary');
     const onRecovery = vi.fn();
 

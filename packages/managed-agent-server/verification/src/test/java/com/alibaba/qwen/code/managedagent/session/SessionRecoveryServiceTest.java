@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.RecoveryStatus;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
@@ -11,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -96,6 +98,36 @@ class SessionRecoveryServiceTest {
         assertThat(recovery.nextTurnAllowed()).isTrue();
         assertThat(recovery.turnId()).isNull();
         verifyNoInteractions(harness, coordinator);
+    }
+
+    @Test
+    void aFirstTurnNoHarnessClaimedLeavesTheSessionReady() {
+        failBeforeAnyClaim();
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("ready");
+        assertThat(recovery.turnId()).isEqualTo("turn");
+        assertThat(recovery.nextTurnAllowed()).isTrue();
+        assertThat(service.recheck("tenant", "actor", "session", "turn")).isEqualTo(recovery);
+        verifyNoInteractions(harness, coordinator);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"'FAILED', TRUE, NULL", "'FAILED', FALSE, 'epoch'", "'COMPLETED', TRUE, 'epoch'"})
+    void aFirstClaimTimeoutCannotHideAnEarlierPossibleSubmission(String earlier) {
+        failBeforeAnyClaim();
+        jdbc.update("INSERT INTO ma_turn VALUES ('tenant', 'session', " + earlier + ")");
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("operator_required");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+    }
+
+    // A failed worktree ends the first Turn in the same row shape and refuses every later Turn.
+    @Test
+    void aFirstTurnThatFailedWithItsWorktreeDoesNotReadAsReady() {
+        failBeforeAnyClaim();
+        when(store.findSessionWorktree("tenant", "session")).thenReturn(new SessionWorktreeStore.Descriptor(
+                "worktree", "session", "workspace", "failed", "branch", "commit", ".", null, 1, "worktree_prepare_failed"));
+        assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
     }
 
     @ParameterizedTest
@@ -454,6 +486,21 @@ class SessionRecoveryServiceTest {
     }
 
     @Test
+    void aColdRecheckAwaitsClaimAndMapsUnclaimedWaitToUnavailable() {
+        turn("FAILED", "failure");
+        when(harness.recheckRecoveryCleanup("tenant", "session", "private-prompt"))
+                .thenAnswer(call -> {
+                    assertThat(HarnessClaimWait.isAwaiting()).isTrue();
+                    throw new HarnessClaimWait(2_000);
+                });
+        assertThatThrownBy(() -> service.recheck("tenant", "actor", "session", "turn"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(503);
+                    assertThat(error.getCode()).isEqualTo("recovery_runtime_unavailable");
+                });
+    }
+
+    @Test
     void aTerminalCleanupDeclineIsNotARetriableUnavailable() {
         turn("FAILED", "failure");
         when(harness.recheckRecoveryCleanup("tenant", "session", "private-prompt"))
@@ -552,7 +599,7 @@ class SessionRecoveryServiceTest {
         assertThat(recovery.state()).isEqualTo("awaiting_evidence");
         assertThat(recovery.reasonCode()).isEqualTo("recovery_evidence_unavailable");
         assertThat(recovery.nextTurnAllowed()).isFalse();
-        assertThat(recovery.actions().recheck()).isFalse();
+        assertThat(recovery.actions().recheck()).isTrue();
         assertThat(recovery.actions().cancel()).isTrue();
         verifyNoInteractions(harness, coordinator);
     }
@@ -1116,6 +1163,22 @@ class SessionRecoveryServiceTest {
                 new TurnSummary("session", "turn", state, 1, turn.completedAt(), code)));
         when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(turn));
         return turn;
+    }
+
+    // #22639: the first Turn failed on its claim deadline, so no Harness ever saw the Session.
+    private void failBeforeAnyClaim() {
+        jdbc.update("DELETE FROM ma_session_head");
+        jdbc.update("INSERT INTO ma_turn VALUES ('tenant', 'session', 'FAILED', FALSE, NULL)");
+        when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(
+                new SessionRecord("tenant", "session", "qwen-code", "title", "ACTIVE",
+                        null, null, 0, 0, 1, 1, null, 1));
+        String code = "hosted_harness_capacity_unavailable";
+        var failed = new TurnRecord("tenant", "session", "turn", "private-prompt", List.of(),
+                "digest", "FAILED", false, null, null, null, null, 0, 0, 0, null,
+                code, null, 1, 2, 2L, 1);
+        when(store.findLatestTurns("tenant", List.of("session"))).thenReturn(Map.of("session",
+                new TurnSummary("session", "turn", "FAILED", 1, 2L, code)));
+        when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(failed));
     }
 
     private void cancelBeforeAdmission() {

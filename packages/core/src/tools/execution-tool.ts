@@ -15,7 +15,10 @@ import {
 } from '../services/execution-environment.js';
 import { SchemaValidator } from '../utils/schemaValidator.js';
 import { ToolNames } from './tool-names.js';
-import { WRITE_FILE_ARTIFACT_DESCRIPTION } from './write-file.js';
+import {
+  ARTIFACT_REGISTRATION_UNAVAILABLE,
+  WRITE_FILE_ARTIFACT_DESCRIPTION,
+} from './artifact/workspace-auto-record.js';
 import {
   isModifiableDeclarativeTool,
   type ModifyContext,
@@ -77,6 +80,7 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
   private readonly preparationAbort = new AbortController();
   private modification?: PendingModification;
   private readonly abortListeners = new Map<AbortSignal, () => void>();
+  private originalShellCommand?: string | null;
 
   constructor(
     private readonly owner: ExecutionTool,
@@ -88,6 +92,11 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
   setCallId(callId: string): void {
     this.callId = callId;
     this.modification = this.owner.replaceInvocation(callId, this);
+  }
+
+  setOriginalShellCommand(command: string | null): void {
+    if (this.owner.name === ToolNames.SHELL)
+      this.originalShellCommand = command;
   }
 
   release(): Promise<void> {
@@ -236,10 +245,16 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
   ): Promise<ToolResult> {
     try {
       await this.prepare(signal);
+      const effectiveCommand = (this.params as Record<string, unknown>)[
+        'command'
+      ];
       const result = await this.owner.environment.execute(
         this.id,
         signal,
         updateOutput,
+        effectiveCommand === this.originalShellCommand
+          ? undefined
+          : this.originalShellCommand,
       );
       // Worker paths belong to its filesystem, never to host artifact storage.
       return {
@@ -268,6 +283,7 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
 }
 
 class ExecutionTool extends DeclarativeTool<object, ToolResult> {
+  override readonly alwaysListsWhenToUse?: boolean;
   private readonly modifications = new Map<string, PendingModification>();
   private readonly invocations = new Map<string, ExecutionToolInvocation>();
 
@@ -276,15 +292,21 @@ class ExecutionTool extends DeclarativeTool<object, ToolResult> {
     readonly environment: ExecutionEnvironment,
     readonly config: Config,
   ) {
+    const properties = (
+      original.parameterSchema as { properties?: object } | undefined
+    )?.properties;
+    let description = original.description;
+    if (properties && Object.hasOwn(properties, 'record_as_artifact')) {
+      description = description.replace(
+        `\n\n${WRITE_FILE_ARTIFACT_DESCRIPTION}`,
+        '',
+      );
+      description += `\n\n${ARTIFACT_REGISTRATION_UNAVAILABLE}`;
+    }
     super(
       original.name,
       original.displayName,
-      original.name === ToolNames.WRITE_FILE
-        ? original.description.replace(
-            WRITE_FILE_ARTIFACT_DESCRIPTION,
-            'Automatic session artifact registration is unavailable in this session, including when record_as_artifact is true. Written files remain in the workspace.',
-          )
-        : original.description,
+      description,
       original.kind,
       original.parameterSchema,
       original.isOutputMarkdown,
@@ -293,6 +315,7 @@ class ExecutionTool extends DeclarativeTool<object, ToolResult> {
       original.alwaysLoad,
       original.searchHint,
     );
+    this.alwaysListsWhenToUse = original.alwaysListsWhenToUse;
     if (isModifiableDeclarativeTool(original)) {
       Object.defineProperty(this, 'getModifyContext', {
         value: (
@@ -354,7 +377,7 @@ class ExecutionTool extends DeclarativeTool<object, ToolResult> {
   }
 
   override get schema() {
-    return this.name === ToolNames.WRITE_FILE
+    return this.description !== this.original.description
       ? { ...this.original.schema, description: this.description }
       : this.original.schema;
   }

@@ -71,10 +71,12 @@ export {
   VerifyPlanReminderAttachment,
   // System & State
   EnvironmentAttachment,
+  ModelAttachment,
   SessionContextAttachment,
   DateChangeAttachment,
   CriticalSystemReminderAttachment,
   StreamInterruptionAttachment,
+  CodeModeReceiptAttachment,
   WorkflowKeywordRequestAttachment,
   UltraEffortEnterAttachment,
   UltraEffortExitAttachment,
@@ -83,6 +85,7 @@ export {
   // Queue & Commands
   QueuedCommandAttachment,
   // Task & Agent
+  BackgroundTaskStatusAttachment,
   TaskReminderAttachment,
   TodoReminderAttachment,
   AgentMentionAttachment,
@@ -102,7 +105,9 @@ export {
   HookStoppedContinuationAttachment,
   HookSystemMessageAttachment,
   HookPermissionDecisionAttachment,
+  AsyncHookResponseAttachment,
   TeamContextAttachment,
+  TeammateMailboxAttachment,
   // Post-compact restore
   PostCompactRestoredFilesAttachment,
 } from './types.js';
@@ -149,6 +154,8 @@ export {
 
 export {
   getSkillListingConfig,
+  getSkillListingConfigFor,
+  formatSkillListing,
   getSkillListingAttachments,
   resetSkillListingState,
   buildInvokedSkillsAttachment,
@@ -160,8 +167,10 @@ export {
   getCriticalSystemReminderAttachment,
   getTokenUsageAttachment,
   getCompactionReminderAttachment,
+  getCodeModeReceiptAttachments,
 } from './generators/system-generators.js';
 export { getEnvironmentAttachments } from './generators/environment-generators.js';
+export { getModelAttachments } from './generators/model-generators.js';
 export { getSessionContextAttachments } from './generators/session-context-generators.js';
 
 export {
@@ -188,7 +197,6 @@ export {
   getPlanModeAttachments,
   getPlanModeReentryAttachment,
   getPlanModeExitAttachment,
-  getPlanModeInterTurnAttachment,
   getVerifyPlanReminderAttachment,
   PLAN_MODE_ATTACHMENT_CONFIG,
 } from './generators/plan-generators.js';
@@ -227,9 +235,12 @@ export {
   resetAgentListingDeltaState,
 } from './generators/agent-generators.js';
 
-// Compact recovery generators
+// Task generators
 export {
-  createPlanAttachmentIfNeeded,
-  createSkillAttachmentIfNeeded,
-} from './generators/compact-generators.js';
+  createStoppedBackgroundTaskAttachment,
+  drainPendingBackgroundTaskStatusAttachments,
+} from './generators/task-generators.js';
+
+// Compact recovery generators
+export { createSkillAttachmentIfNeeded } from './generators/compact-generators.js';
 export type { InvokedSkillRecord } from './generators/compact-generators.js';

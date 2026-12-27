@@ -12,9 +12,8 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import {
   hasTurnResourceWork,
-  runWithTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-} from '../skills/turn-skill-snapshot.js';
+  runWithTurnExtensionLease,
+} from '../extension/turn-resource-work.js';
 import { HookRunner } from './hookRunner.js';
 import { HookCommandCgroup } from './hook-command-cgroup.js';
 import {
@@ -441,6 +440,7 @@ describe('HookRunner', () => {
       HookEventName.Stop,
       HookEventName.SubagentStop,
       HookEventName.PreCompact,
+      HookEventName.UserPromptSubmit,
     ])('%s command hook exits', (eventName) => {
       it('preserves the exit code 2 block and structured stderr feedback', async () => {
         const feedback = { continue: false, stopReason: 'Run checks again' };
@@ -458,6 +458,20 @@ describe('HookRunner', () => {
       it('blocks on exit code 2 with empty stderr', async () => {
         const result = await runHook('exit 2', 2, '', '', eventName);
 
+        expect(result.outcome).toBe('blocking');
+        expect(result.output).toEqual({ decision: 'deny' });
+      });
+
+      it('blocks on exit code 2 with empty stderr while ignoring stdout JSON', async () => {
+        const result = await runHook(
+          'exit 2',
+          2,
+          JSON.stringify({ decision: 'block', reason: 'stop' }),
+          '',
+          eventName,
+        );
+
+        expect(result.outcome).toBe('blocking');
         expect(result.output).toEqual({ decision: 'deny' });
       });
 
@@ -798,6 +812,39 @@ describe('HookRunner', () => {
       ).toEqual({ path: 'a', keep: true });
     });
 
+    it('passes a PostToolUse updatedToolOutput to the next hook as its llmContent', async () => {
+      const next = async (updatedToolOutput: unknown) => {
+        const secondProcess = createMockProcess(0, '{}');
+        mockSpawn
+          .mockImplementationOnce(() =>
+            createMockProcess(
+              0,
+              JSON.stringify({ hookSpecificOutput: { updatedToolOutput } }),
+            ),
+          )
+          .mockImplementationOnce(() => secondProcess);
+        await hookRunner.executeHooksSequential(
+          [cmd('echo first'), cmd('echo second')],
+          HookEventName.PostToolUse,
+          createMockInput({
+            hook_event_name: HookEventName.PostToolUse,
+            tool_response: { llmContent: 'secret', returnDisplay: 'shown' },
+          } as Partial<HookInput>),
+        );
+        return JSON.parse(
+          secondProcess.stdin.write.mock.calls[0]?.[0] as string,
+        ).tool_response;
+      };
+      expect(await next({ llmContent: '' })).toEqual({
+        llmContent: '',
+        returnDisplay: 'shown',
+      });
+      expect(await next({ llmContent: 1 })).toEqual({
+        llmContent: 'secret',
+        returnDisplay: 'shown',
+      });
+    });
+
     it('gives each PreToolUse function hook its own input copy', async () => {
       const seen: unknown[] = [];
       const input = createMockInput({
@@ -1083,6 +1130,80 @@ describe('HookRunner', () => {
       expect(String(result.error)).toContain(
         '"eslint.CMD" is a .cmd or .bat file, which cannot run without a shell.',
       );
+    });
+  });
+
+  describe('onFailure', () => {
+    const allowJson = JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+      },
+    });
+
+    it('denies a PreToolUse call when a block hook exits 1, even after printing allow', async () => {
+      scriptSpawn(1, allowJson, 'guard crashed');
+
+      const result = await execute(cmd('guard', { onFailure: 'block' }));
+
+      expect(result.outcome).toBe('blocking');
+      expect(result.exitCode).toBe(1);
+      expect(result.output).toEqual({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason:
+            'Command hook failed; blocking because onFailure is "block"\nguard crashed',
+        },
+      });
+    });
+
+    it('keeps the failure non-blocking without onFailure set to block', async () => {
+      for (const onFailure of [undefined, 'continue'] as const) {
+        scriptSpawn(1, allowJson, 'guard crashed');
+
+        const result = await execute(cmd('guard', { onFailure }));
+
+        expect(result.outcome).toBe('non_blocking_error');
+      }
+    });
+
+    it('blocks when an HTTP hook gets a non-2xx response', async () => {
+      const hook: HookConfig = {
+        type: HookType.Http,
+        url: 'https://hooks.example.com/check',
+        onFailure: 'block',
+      };
+      vi.spyOn(hookRunner['httpRunner'], 'execute').mockResolvedValue({
+        hookConfig: hook,
+        eventName: HookEventName.UserPromptSubmit,
+        success: true,
+        outcome: 'non_blocking_error',
+        error: new Error('HTTP hook returned 503'),
+        output: { continue: true },
+        duration: 5,
+      });
+
+      const result = await execute(hook, HookEventName.UserPromptSubmit);
+
+      expect(result.outcome).toBe('blocking');
+      expect(result.success).toBe(false);
+      expect(result.output).toEqual({
+        decision: 'deny',
+        reason: 'HTTP hook failed; blocking because onFailure is "block"',
+      });
+    });
+
+    it('does not block from an async hook refused by the concurrency limit', async () => {
+      vi.spyOn(hookRunner['asyncRegistry'], 'canAcceptMore').mockReturnValue(
+        false,
+      );
+
+      const result = await execute(
+        cmd('background-job', { async: true, onFailure: 'block' }),
+      );
+
+      expect(result.outcome).toBe('non_blocking_error');
     });
   });
 
@@ -2238,14 +2359,9 @@ describe('HookRunner', () => {
     it('retains only the originating turn until the async hook child closes', async () => {
       const child = createControllableMockProcess();
       mockSpawn.mockReturnValue(child);
-      const source: TurnSkillSnapshot = {
-        version: 1,
-        id: 'old',
-        digest: 'old',
-        skills: [],
-      };
+      const source = {};
       const next = { ...source, id: 'new' };
-      const result = await runWithTurnSkillSnapshot(source, runAsyncHook);
+      const result = await runWithTurnExtensionLease(source, runAsyncHook);
       expect(result.isAsync).toBe(true);
       expect(hasTurnResourceWork(source)).toBe(true);
       expect(hasTurnResourceWork(next)).toBe(false);
@@ -2263,12 +2379,7 @@ describe('HookRunner', () => {
         );
       mockSpawn.mockImplementation(childProcess.spawn);
       const dir = await mkdtemp(join(tmpdir(), 'qwen-hook-turn-'));
-      const source: TurnSkillSnapshot = {
-        version: 1,
-        id: 'old',
-        digest: 'old',
-        skills: [],
-      };
+      const source = {};
       const controller = new AbortController();
       try {
         await writeFile(join(dir, 'artifact'), 'version-one');
@@ -2289,7 +2400,7 @@ describe('HookRunner', () => {
             '})();',
           ].join('\n'),
         );
-        const result = await runWithTurnSkillSnapshot(source, () =>
+        const result = await runWithTurnExtensionLease(source, () =>
           hookRunner.executeHook(
             cmd('node read-later.cjs', { async: true }),
             HookEventName.PostToolUse,

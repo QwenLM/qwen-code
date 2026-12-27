@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.OccurrenceRow;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.ScheduleRow;
 import org.junit.jupiter.api.AfterEach;
@@ -366,6 +368,23 @@ class AutomationLedgerStoreTest {
             status.setRollbackOnly();
         });
         assertThat(store.findOccurrence(TENANT, SCHEDULE, "rolled-back")).isEmpty();
+    }
+
+    @Test
+    void aReplayedDecisionKeepsTheFirstTraceContext() {
+        JdbcAutomationLedgerStore store = new JdbcAutomationLedgerStore(jdbc);
+        ManagedTracer tracer = new SpanRecorder().tracer;
+        store.configureTracer(tracer);
+        ScheduleRow schedule = heldSchedule(store);
+        OccurrenceRow row = OccurrenceRow.decision(schedule, "traced", null,
+                "manual", "firing", null, schedule.fence(), 100);
+        OccurrenceRow first = tracer.spanBuilder("first").call(span -> {
+            OccurrenceRow stored = store.recordOccurrence(row, "owner").orElseThrow();
+            assertThat(stored.traceContext()).isEqualTo(span.traceContext().orElseThrow());
+            return stored;
+        });
+        var replayed = tracer.spanBuilder("second").call(span -> store.recordOccurrence(row, "owner"));
+        assertThat(replayed).contains(first);
     }
 
     @Test

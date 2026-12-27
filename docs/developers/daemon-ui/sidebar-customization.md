@@ -22,7 +22,7 @@ import { WebShellWithProviders } from '@qwen-code/web-shell';
 
 ## Layout overview
 
-Home-only hosts show branding, New session, workspaces, archived sessions and the collapse control in one column. Configuring another available primary entry or footer action adds a 56px icon rail beside the default 300px secondary column. Primary entries live in the rail; footer actions and version live in More. Custom renderers remain in the wide Home column. There is no public layout option.
+Home-only hosts show branding, New session, workspaces, archived sessions and the collapse control in one column. Configuring another available primary entry (built-in or `primaryNav.customItems`) or footer action adds a 56px icon rail beside the default 300px secondary column. Primary entries live in the rail and automatically fold into More when vertical space is insufficient; Settings sits directly at the rail bottom above More and the collapse control; remaining footer actions and version live in More. Custom renderers remain in the wide Home column. There is no public layout option.
 
 **Breaking change:** previously an omitted `sidebar` hid the sidebar, and omitted navigation/footer item lists exposed all built-ins when the sidebar was enabled. Hosts must now pass `sidebar={false}` to retain the former hidden default, or explicitly list the entries they need. Standalone Web Shell explicitly configures its full menu. `branding.hideWhenCompact` now defaults to `false`; set it to `true` to preserve a hidden brand in the compact drawer.
 
@@ -77,8 +77,25 @@ type WebShellSidebarPrimaryNavItem =
   | 'scheduledTasks' // 📅 Scheduled Tasks button
   | 'goals'; // 🎯 Goals button
 
+interface WebShellSidebarCustomPageContext {
+  close: () => void; // close the custom panel and return to chat
+  compact: boolean; // whether the shell is currently in compact layout
+}
+
+interface WebShellSidebarCustomItem {
+  id: string; // stable unique host-defined id
+  label: string; // accessible name & rail tooltip / overflow label
+  icon: ReactNode; // 16-17px icon rendered in the rail and More menu
+  renderContent?: (context: WebShellSidebarCustomPageContext) => ReactNode; // renders full-pane custom content in the main area
+  panelKey?: string; // optional shared mount key to preserve subtree/iframe state across custom entries
+  onClick?: () => void; // optional click handler
+  active?: boolean; // controlled active state for items without renderContent
+  disabled?: boolean; // disables the item in both rail and More menu
+}
+
 interface WebShellSidebarPrimaryNavOptions {
   items?: readonly WebShellSidebarPrimaryNavItem[]; // which built-in buttons to show (default: ['newTask'])
+  customItems?: readonly WebShellSidebarCustomItem[]; // host-registered primary rail entries
   render?: () => ReactNode; // additional custom content after built-in buttons
 }
 ```
@@ -127,6 +144,8 @@ type WebShellSidebarFooterItem =
 
 interface WebShellSidebarFooterOptions {
   items?: readonly WebShellSidebarFooterItem[]; // which built-in items to show (default: ['collapse'])
+  customItems?: readonly WebShellSidebarCustomItem[]; // custom items shown in More (rail) or footer (single-column)
+  onOpenSettings?: () => void; // optional click override for the Settings button
   render?: () => ReactNode; // custom content in the Home footer
 }
 ```
@@ -137,7 +156,7 @@ interface WebShellSidebarFooterOptions {
 | `false`                                        | Footer hidden; the mobile drawer keeps only its close control             |
 | `{ items: ['settings', 'theme', 'collapse'] }` | Only listed items shown; the mobile drawer always keeps its close control |
 
-In rail layout, footer actions and version appear in More; only the collapse/expand control stays at the rail bottom. Home-only mode retains the existing compact footer behavior.
+In rail layout, Settings is promoted directly onto the rail bottom above More and the collapse/expand control (and supports `footer.onOpenSettings`); remaining footer actions, version, and any overflowed primary rail entries appear in More. Home-only mode retains the existing compact footer behavior.
 
 ```tsx
 sidebar={{
@@ -320,14 +339,15 @@ When the session list is visible, the following sub-areas are rendered but
 
 These `WebShellProps` affect sidebar behavior indirectly:
 
-| Prop                            | Effect                                 |
-| ------------------------------- | -------------------------------------- |
-| `onNewSession`                  | Override the new-session handler       |
-| `onLoadSession`                 | Override session loading logic         |
-| `onSessionIdChange`             | React to session switches              |
-| `splitSessionIds`               | Control split-view sessions externally |
-| `theme` / `onThemeChange`       | Control / observe theme                |
-| `language` / `onLanguageChange` | Control / observe UI language          |
+| Prop                                                            | Effect                                                                              |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `onNewSession`                                                  | Override the new-session handler                                                    |
+| `onLoadSession`                                                 | Override session loading logic                                                      |
+| `onSessionIdChange`                                             | React to session switches                                                           |
+| `splitSessionIds`                                               | Control split-view sessions externally                                              |
+| `theme` / `onThemeChange`                                       | Control / observe theme                                                             |
+| `language` / `onLanguageChange`                                 | Control / observe UI language                                                       |
+| `activeCustomSidebarItemId` / `onActiveCustomSidebarItemChange` | Control or observe the active `renderContent` custom sidebar panel programmatically |
 
 ## Collapsed and mobile states
 

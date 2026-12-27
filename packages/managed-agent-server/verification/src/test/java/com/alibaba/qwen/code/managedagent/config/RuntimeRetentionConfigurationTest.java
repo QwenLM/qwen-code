@@ -41,16 +41,13 @@ class RuntimeRetentionConfigurationTest {
     }
 
     @Test
-    void requiresBothBrokerAndRetentionEnablement() {
+    void activatesWithRuntimeBrokerEnablement() {
         context().run(context -> assertThat(context).doesNotHaveBean(RuntimeRetentionJob.class)
                 .doesNotHaveBean("runtimeRetentionScheduler"));
-        for (String enabled : new String[] {"enabled", "retention.enabled"}) {
-            context().withPropertyValues("qwen.managed-agent.runtime-broker." + enabled + "=true")
-                    .run(context -> assertThat(context).doesNotHaveBean(RuntimeRetentionJob.class)
-                            .doesNotHaveBean("runtimeRetentionScheduler"));
-        }
-        context().withPropertyValues("qwen.managed-agent.runtime-broker.enabled=true",
-                        "qwen.managed-agent.runtime-broker.retention.enabled=true")
+        context().withPropertyValues("qwen.managed-agent.runtime-broker.enabled=false")
+                .run(context -> assertThat(context).doesNotHaveBean(RuntimeRetentionJob.class)
+                        .doesNotHaveBean("runtimeRetentionScheduler"));
+        context().withPropertyValues("qwen.managed-agent.runtime-broker.enabled=true")
                 .run(context -> assertThat(context).hasSingleBean(RuntimeRetentionJob.class)
                         .hasBean("runtimeRetentionScheduler"));
     }
@@ -68,7 +65,8 @@ class RuntimeRetentionConfigurationTest {
                 }
             }
         });
-        assertThat(properties).hasSize(4).containsValue("${QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED:false}")
+        assertThat(properties).hasSize(3)
+                .doesNotContainKey("qwen.managed-agent.runtime-broker.retention.enabled")
                 .containsValue("${QWEN_MANAGED_AGENT_RUNTIME_RETENTION_MAX_AGE:30d}")
                 .containsValue("${QWEN_MANAGED_AGENT_RUNTIME_RETENTION_BATCH_SIZE:100}")
                 .containsValue("${QWEN_MANAGED_AGENT_RUNTIME_RETENTION_SCAN_DELAY:1m}");
@@ -82,7 +80,6 @@ class RuntimeRetentionConfigurationTest {
         });
         configured.run(ctx -> {
             var settings = ctx.getBean(ManagedAgentProperties.class).getRuntimeBroker().getRetention();
-            assertThat(settings.isEnabled()).isFalse();
             assertThat(settings.getMaxAge()).isEqualTo(Duration.ofDays(30));
             assertThat(settings.getBatchSize()).isEqualTo(100);
             assertThat(settings.getScanDelay()).isEqualTo(Duration.ofMinutes(1));

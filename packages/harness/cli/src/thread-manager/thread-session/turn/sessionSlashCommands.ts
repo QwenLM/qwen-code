@@ -19,6 +19,7 @@ import {
   createUserMessage,
   partListUnionToString,
   pickQueryOverrides,
+  resolveInvokedSkillFromActivation,
 } from '@qwen-code/core';
 import type { CommandService } from '../../../services/CommandService.js';
 import {
@@ -103,7 +104,7 @@ export function createSessionSlashHandler(
     input,
     _precedingInputBlocks,
     _imageContentBlocks,
-    _attachments,
+    attachments,
     context,
   ) => {
     if (parseCompactInvocation(input)) {
@@ -149,17 +150,26 @@ export function createSessionSlashHandler(
               buildUnknownCommandFallbackPrompt(slashCommandResult),
               { isMeta: true, permissionMode },
             ),
+            // 前导空白可能已触发附件收集；重收集会把未交付的 PDF 正文变成已读提示。
+            ...attachments,
           ],
           shouldQuery: true,
           attachmentInput: input,
         };
       }
       const permissionMode = config.getPermissionMode();
-      const commandMetadata = buildSlashCommandMetadataFromRawInvocation(input);
+      const commandMetadata = buildSlashCommandMetadataFromRawInvocation(
+        input,
+        (name) => name === slashCommandResult.skillActivation?.skillName,
+      );
       if (commandMetadata === null) {
         throw new Error('Expected a slash-command invocation.');
       }
       const expandedPrompt = partListUnionToString(slashCommandResult.content);
+      const invokedSkill = resolveInvokedSkillFromActivation(
+        config,
+        slashCommandResult.skillActivation,
+      );
       return {
         messages: [
           createUserMessage(commandMetadata, {
@@ -171,10 +181,14 @@ export function createSessionSlashHandler(
             isMeta: slashCommandResult.isMeta,
             origin: { kind: 'human' },
             permissionMode,
+            ...(invokedSkill ? { invokedSkill } : {}),
           }),
         ],
         shouldQuery: true,
         commandInvocationId: slashCommandResult.commandInvocationId,
+        skillActivations: slashCommandResult.skillActivation
+          ? [slashCommandResult.skillActivation]
+          : undefined,
         attachmentInput: expandedPrompt,
         ...pickQueryOverrides(slashCommandResult),
       };

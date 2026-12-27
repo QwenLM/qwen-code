@@ -2,7 +2,7 @@
 
 [English](2026-11-14-usage-dashboard-replay-cache.md) | [简体中文](2026-11-14-usage-dashboard-replay-cache.zh-CN.md)
 
-状态：已实现（PR #17239）。
+状态：已实现（PR #17239）；其中「绝不写入 `~/.qwen`」的决策已被[用量回放持久化](rust-usage-persisted-incremental-cache.zh-CN.md)取代。
 
 ## 问题
 
@@ -18,7 +18,7 @@ transcript 来重建它们。原回放读取尾随 35 天窗口内的每个 tran
 
 - 让常驻 daemon 上的重复 / 刷新 / 切换周期加载降到亚秒。
 - 降低 daemon 重启后的一次性冷加载。
-- 保持面板只读：打开它绝不写入 `~/.qwen`。
+- 面板不追加权威记录：绝不写 `usage_record.jsonl`。（原「绝不写入 `~/.qwen`」已被[用量回放持久化](rust-usage-persisted-incremental-cache.zh-CN.md)取代：现在可能在 `<runtime>/cache/usage-summary/` 下写可丢弃摘要。）
 - 保持聚合数字（总量、按模型占比、热力图、每日图表）与既有去重顺序完全一致。
 
 ## 范围边界
@@ -50,7 +50,8 @@ transcript 来重建它们。原回放读取尾随 35 天窗口内的每个 tran
 
 ## 设计决策与理由
 
-- **进程内缓存，不落盘。** 保持「打开面板绝不写 `~/.qwen`」不变量。daemon 常驻，缓存在
+- **进程内缓存，不落盘。** 保持「打开面板绝不追加权威记录」不变量（`usage_record.jsonl`
+  绝不追加；已被部分取代：可能在 `<runtime>/cache/usage-summary/` 下写可丢弃摘要）。daemon 常驻，缓存在
   进程生命周期内是热的；仅在重启后是冷的。
 - **仅缓存只读 live merge。** `useCache = !persist`；一次性持久化迁移与删除前抢救始终
   从磁盘重建。
@@ -62,7 +63,7 @@ transcript 来重建它们。原回放读取尾随 35 天窗口内的每个 tran
 
 ## 约束
 
-- 只读：面板路径不写 `~/.qwen`。
+- 面板路径不写 `usage_record.jsonl`；可能在 `<runtime>/cache/usage-summary/` 下写可丢弃摘要（见上方取代说明）。
 - 绝不 `JSON.parse` 大于 64 KiB 的尾行（由用例钉住：最大 `JSON.parse` 入参 < 10 000 字符）。
 - 保持去重顺序（目录顺序首现者胜）与持久化优先的冲突解决。
 
@@ -83,7 +84,7 @@ transcript 来重建它们。原回放读取尾随 35 天窗口内的每个 tran
 
 - 热 daemon 上重复 / 刷新 / 切换周期加载为亚秒。
 - 在冻结历史上聚合数字与旧全量解析回放逐字节一致。
-- 面板路径不写 `~/.qwen`；瞬时读错在下次加载恢复。
+- 面板路径不追加 `usage_record.jsonl`（允许在 `<runtime>/cache/usage-summary/` 下写可丢弃摘要）；瞬时读错在下次加载恢复。
 
 ## 开放问题
 

@@ -361,6 +361,9 @@ describe('useChangeOverview', () => {
       workspaceGitDiff: vi
         .fn()
         .mockResolvedValue({ ...gitDiff, available: false, files: [] }),
+      workspaceGit: vi
+        .fn()
+        .mockResolvedValue({ v: 2, workspaceCwd: '/work/wt', branch: null }),
       workspaceGitHubPullRequestFiles: vi.fn(),
       workspaceGitLog: vi.fn(),
       workspaceGitCommitDetail: vi.fn(),
@@ -369,7 +372,54 @@ describe('useChangeOverview', () => {
     await renderAndSettle();
     expect(output.gitAvailable).toBe(false);
     expect(output.units).toEqual([]);
+    expect(ws.workspaceGit).toHaveBeenCalledWith({
+      cwd: '/work/wt',
+      sessionId: 's1',
+    });
     expect(ws.workspaceGitHubPullRequestFiles).not.toHaveBeenCalled();
+  });
+
+  it('keeps available:false retryable during a transient git operation', async () => {
+    mock.features = [];
+    mock.sessionStatus.mockResolvedValue({});
+    const ws = {
+      workspaceGitDiff: vi
+        .fn()
+        .mockResolvedValueOnce({ ...gitDiff, available: false, files: [] })
+        .mockResolvedValue(gitDiff),
+      workspaceGit: vi
+        .fn()
+        .mockResolvedValueOnce({
+          v: 2,
+          workspaceCwd: '/work',
+          branch: 'main',
+          operation: 'merge',
+        })
+        .mockResolvedValue({
+          v: 2,
+          workspaceCwd: '/work',
+          branch: 'main',
+        }),
+      workspaceGitHubPullRequestFiles: vi.fn(),
+      workspaceGitLog: vi.fn(),
+      workspaceGitCommitDetail: vi.fn(),
+    };
+    mock.workspaceByCwd.mockReturnValue(ws);
+    await renderAndSettle();
+    expect(output.gitAvailable).toBe(true);
+    expect(output.loadFailed).toBe(true);
+    expect(output.gitCwd).toBeUndefined();
+    expect(ws.workspaceGit).toHaveBeenCalledWith({
+      cwd: '/work',
+      sessionId: 's1',
+    });
+
+    await act(async () => {
+      output.refresh();
+    });
+    await vi.waitFor(() => expect(output.loadFailed).toBe(false));
+    expect(output.gitAvailable).toBe(true);
+    expect(output.units.map((unit) => unit.id)).toContain('uncommitted');
   });
 
   it('skips PR fetching when the capability is absent', async () => {
@@ -471,6 +521,7 @@ describe('useChangeOverview', () => {
     expect(output.loadFailed).toBe(true);
     expect(output.gitAvailable).toBe(true);
     expect(output.units).toEqual([]);
+    expect(output.gitCwd).toBeUndefined();
   });
 
   it('carries the daemon failure cause into an unavailable PR unit', async () => {
@@ -676,28 +727,6 @@ describe('useChangeOverview', () => {
     expect(ws.workspaceGitLog).not.toHaveBeenCalled();
     expect(output.units.map((unit) => unit.kind)).toEqual(['uncommitted']);
     expect(output.loadFailed).toBe(false);
-  });
-
-  it('surfaces a retryable failure when the commit log is unavailable', async () => {
-    const ws = {
-      workspaceGitDiff: vi.fn().mockResolvedValue(gitDiff),
-      workspaceGitHubPullRequestFiles: vi
-        .fn()
-        .mockImplementation((number: number) =>
-          Promise.resolve(prFiles(number)),
-        ),
-      workspaceGitLog: vi.fn().mockResolvedValue({
-        v: 1,
-        available: false,
-        entries: [],
-        hasMore: false,
-      }),
-      workspaceGitCommitDetail: vi.fn(),
-    };
-    mock.workspaceByCwd.mockReturnValue(ws);
-    await renderAndSettle();
-    expect(output.loadFailed).toBe(true);
-    expect(output.units).toEqual([]);
   });
 
   it('surfaces a retryable failure when a commit detail fetch fails', async () => {

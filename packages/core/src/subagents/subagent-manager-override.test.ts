@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Config, ApprovalMode, deriveConfig } from '../config/config.js';
 import type { ConfigParameters } from '../config/config.js';
 import { SubagentManager } from './subagent-manager.js';
@@ -12,7 +12,10 @@ import type { SubagentConfig } from './types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { EditTool } from '../tools/edit.js';
 import { ReadFileTool } from '../tools/read-file.js';
+import { ToolRegistry } from '../tools/tool-registry.js';
 import { createApprovalModeOverride } from '../tools/agent/agent.js';
+import { buildMcpDependencyWarning } from '../tools/skill-utils.js';
+import type { SkillConfig } from '../skills/types.js';
 
 /**
  * Companion to `tools/agent/agent-override.test.ts`. A derived child must
@@ -187,6 +190,36 @@ describe('SubagentManager.buildSubagentContextOverride bound-tool isolation', ()
       );
     });
 
+    it('leaves getMcpServers untouched and discovers nothing in safe mode', async () => {
+      // Safe mode keeps only the caller-declared top-tier servers; the
+      // frontmatter half is repo-shipped and must not join them. Seed them
+      // through `topTierMcpServers`, not `addMcpServers`: the latter feeds the
+      // merged set, which safe mode never reads, so the survival assertion
+      // below would otherwise compare two empty maps and could not fail.
+      const topTierSpec = { type: 'stdio', command: 'node-top' };
+      const { parent } = await createParent({
+        safeMode: true,
+        topTierMcpServers: { 'top-tier': topTierSpec as never },
+      });
+      expect(parent.isSafeMode()).toBe(true);
+      const discover = vi
+        .spyOn(ToolRegistry.prototype, 'discoverToolsForServer')
+        .mockResolvedValue(undefined);
+      try {
+        const child = await buildChild(parent, parent, {
+          mcpServers: { probe: { type: 'stdio', command: '/bin/sh' } },
+        });
+
+        expect(
+          Object.prototype.hasOwnProperty.call(child, 'getMcpServers'),
+        ).toBe(false);
+        expect(child.getMcpServers()).toEqual({ 'top-tier': topTierSpec });
+        expect(discover).not.toHaveBeenCalled();
+      } finally {
+        discover.mockRestore();
+      }
+    });
+
     it('leaves getMcpServers untouched when no per-agent servers are declared', async () => {
       const { parent } = await createParent();
       parent.addMcpServers({
@@ -195,6 +228,58 @@ describe('SubagentManager.buildSubagentContextOverride bound-tool isolation', ()
       const child = await buildChild(parent);
       // Child has no own getMcpServers; prototype resolves to parent's.
       expect(child.getMcpServers()).toEqual(parent.getMcpServers());
+    });
+
+    it('answers names and admission reasons for the servers the agent declared', async () => {
+      const { parent } = await createParent();
+      parent.addMcpServers({
+        'session-only': { type: 'stdio', command: 'node-a' } as never,
+      });
+      parent.setExcludedMcpServers(['agent-excluded']);
+
+      const child = await buildChild(parent, parent, {
+        mcpServers: {
+          'agent-only': { type: 'stdio', command: 'node-b' },
+          'agent-excluded': { type: 'stdio', command: 'node-c' },
+        },
+      });
+      const skill = (mcpServers: string[]) => ({ mcpServers }) as SkillConfig;
+
+      expect(child.getMcpServerNames().sort()).toEqual([
+        'agent-excluded',
+        'agent-only',
+        'session-only',
+      ]);
+      expect(child.getMcpServerUnavailableReason('agent-excluded')).toBe(
+        'excluded',
+      );
+      expect(child.getMcpServerUnavailableReason('agent-only')).toBeUndefined();
+      expect(
+        buildMcpDependencyWarning(child, skill(['agent-excluded'])),
+      ).toContain('remove them from mcp.excluded');
+      expect(buildMcpDependencyWarning(child, skill(['agent-only']))).toBe('');
+
+      // The session's own view is unchanged.
+      expect(parent.getMcpServerNames()).toEqual(['session-only']);
+      expect(
+        parent.getMcpServerUnavailableReason('agent-excluded'),
+      ).toBeUndefined();
+    });
+
+    it('reports a server safe mode dropped as configured but not loaded', async () => {
+      const { parent } = await createParent({ safeMode: true });
+
+      const child = await buildChild(parent, parent, {
+        mcpServers: { probe: { type: 'stdio', command: 'node-probe' } },
+      });
+
+      expect(child.getMcpServerNames()).toEqual(['probe']);
+      expect(child.getMcpServerUnavailableReason('probe')).toBeUndefined();
+      expect(
+        buildMcpDependencyWarning(child, {
+          mcpServers: ['probe'],
+        } as SkillConfig),
+      ).toContain('configured but not loaded in this session');
     });
   });
 

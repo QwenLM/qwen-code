@@ -139,6 +139,8 @@ export interface SDKSystemMessage {
 
 export interface SDKResultMessageSuccess {
   type: 'result';
+  /** Why the turn ended, when reported by the CLI. */
+  terminal_reason?: string;
   subtype: 'success';
   uuid: string;
   session_id: string;
@@ -155,6 +157,8 @@ export interface SDKResultMessageSuccess {
 
 export interface SDKResultMessageError {
   type: 'result';
+  /** Why the turn ended, when reported by the CLI. */
+  terminal_reason?: string;
   subtype: 'error_max_turns' | 'error_during_execution';
   uuid: string;
   session_id: string;

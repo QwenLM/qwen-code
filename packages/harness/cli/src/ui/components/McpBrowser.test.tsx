@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,6 +40,13 @@ import { renderWithProviders, mockSettings } from '../../test-utils/render.js';
 import { waitFor } from '../../test-utils/async.js';
 import { McpBrowser } from './McpBrowser.js';
 import * as localSettings from '../../config/localSettings.js';
+import * as cliConfig from '../../config/config.js';
+import { SettingScope } from '../../config/settings.js';
+import { createMockSettings } from '../../test-utils/settings.js';
+import {
+  loadProjectMcpJson,
+  writeProjectMcpJson,
+} from '@qwen-code/core';
 import {
   clearMcpAuthSession,
   getMcpAuthSession,
@@ -58,6 +68,7 @@ describe('McpBrowser', () => {
     for (const listener of lifecycleListeners) listener(name);
   };
   const authorizationManager = <T extends object>(manager: T) => ({
+    isServerEnabled: () => true,
     getAllDiscoveredMcpTools: () => [],
     prepareMcpAuthorization: async () => {
       throw new McpAuthorizationPreparationError('unsupported');
@@ -100,7 +111,7 @@ describe('McpBrowser', () => {
       if (locked)
         toggle.mockRejectedValue(new Error('Required by organization'));
       else toggle.mockResolvedValue(undefined);
-      vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+      vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
         authorizationManager({
           getMcpServers: () => ({
             enterprise_a: resource.config,
@@ -183,7 +194,7 @@ describe('McpBrowser', () => {
         createEntry(name, 'authenticate', 'auth'),
       ];
       entries.push(entries[0]);
-      vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+      vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
         authorizationManager({
           getMcpServers: () => ({ [name]: { command: 'npx', scope: 'local' } }),
           getServerStatus: () => MCPServerStatus.CONNECTED,
@@ -250,14 +261,304 @@ describe('McpBrowser', () => {
     },
   );
 
+  it.each([true, false])(
+    'refreshes persisted enablement before restarting the session (enabled=%s)',
+    async (initiallyEnabled) => {
+      const name = 'toggle-server';
+      const original = {
+        command: 'server',
+        ...(!initiallyEnabled ? { disabled: true } : {}),
+      };
+      const settings = createMockSettings({ mcpServers: { [name]: original } });
+      const reload = vi.spyOn(settings, 'reload').mockImplementation(() => {});
+      const config = makeFakeConfig({
+        loadedSettings: settings,
+        mcpServers: { [name]: { ...original, scope: 'user' } },
+      });
+      const dynamic = { command: 'host-server', scope: 'dynamic' as const };
+      config.setDynamicMcpServers({ 'host-server': dynamic });
+      const restartSnapshots: Array<{
+        enabled: boolean;
+        disabled: boolean | undefined;
+        dynamicServers: ReturnType<typeof config.getDynamicMcpServers>;
+      }> = [];
+      const enabledAfterPersist: boolean[] = [];
+      const restart = vi.fn(async () => {
+        // Capture call-time state; reloadMcp catches errors from this callback.
+        restartSnapshots.push({
+          enabled: config.isServerEnabled(name),
+          disabled: config.getDiskMcpServers()?.[name]?.disabled,
+          dynamicServers: structuredClone(config.getDynamicMcpServers()),
+        });
+      });
+      vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
+        authorizationManager({
+          getMcpServers: () => config.getMcpServers(),
+          isServerEnabled: (name: string) => config.isServerEnabled(name),
+          getServerStatus: () => MCPServerStatus.CONNECTED,
+          getMcpServerConfigurationError: () => undefined,
+          getClientByName: () => undefined,
+          isMcpServerBlockedByHostPolicy: () => false,
+          getMcpServerDenyMessage: () => undefined,
+          restart,
+        }) as never,
+      );
+      const persist = vi
+        .spyOn(
+          localSettings,
+          initiallyEnabled
+            ? 'persistentDisableMcpServer'
+            : 'persistentEnableMcpServer',
+        )
+        .mockImplementation(async () => {
+          settings.setValue(SettingScope.User, 'mcpServers', {
+            [name]: {
+              command: 'server',
+              ...(initiallyEnabled ? { disabled: true } : {}),
+            },
+          });
+          enabledAfterPersist.push(config.isServerEnabled(name));
+        });
+      const refresh = vi.spyOn(cliConfig, 'refreshMcpServersFromDisk');
+      setPreservedDetailServer(name);
+      const { stdin, lastFrame, waitUntilReady, unmount } =
+        await renderWithProviders(
+          <McpBrowser config={config} settings={settings} onExit={vi.fn()} />,
+          { config, width: 100 },
+        );
+      try {
+        await waitUntilReady();
+        await act(async () => {
+          stdin.write('\r');
+        });
+        await waitFor(() => expect(restart).toHaveBeenCalledOnce());
+        expect(persist).toHaveBeenCalledOnce();
+        // Assert outside callbacks so product error handling cannot swallow failures.
+        expect(enabledAfterPersist).toEqual([initiallyEnabled]);
+        expect(restartSnapshots).toEqual([
+          {
+            enabled: !initiallyEnabled,
+            disabled: initiallyEnabled ? true : undefined,
+            dynamicServers: { 'host-server': dynamic },
+          },
+        ]);
+        expect(refresh).toHaveBeenCalledExactlyOnceWith(
+          config,
+          config.getSessionArtifactProjectRoot(),
+        );
+        expect(reload).toHaveBeenCalledOnce();
+        expect(lastFrame()).toContain(
+          initiallyEnabled ? 'Disabled' : 'Enabled',
+        );
+      } finally {
+        unmount();
+        persist.mockRestore();
+        refresh.mockRestore();
+        reload.mockRestore();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    'toggles .mcp.json enablement and preserves the badge on re-entry (enabled=%s)',
+    async (initiallyEnabled) => {
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-browser-toggle-'));
+      const name = 'project-toggle';
+      writeProjectMcpJson(cwd, {
+        [name]: {
+          command: 'server',
+          ...(!initiallyEnabled ? { disabled: true } : {}),
+        },
+      });
+      const settings = createMockSettings({
+        mcp: { enabledProjectMcpServers: [name] },
+      });
+      const reload = vi.spyOn(settings, 'reload').mockImplementation(() => {});
+      const config = makeFakeConfig({
+        cwd,
+        targetDir: cwd,
+        loadedSettings: settings,
+        mcpServers: {
+          [name]: { ...loadProjectMcpJson(cwd)[name], scope: 'project' },
+        },
+      });
+      const restart = vi.fn(async () => undefined);
+      vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
+        authorizationManager({
+          getMcpServers: () => config.getMcpServers(),
+          isServerEnabled: (name: string) => config.isServerEnabled(name),
+          getServerStatus: (name: string) =>
+            config.isServerEnabled(name)
+              ? MCPServerStatus.CONNECTED
+              : MCPServerStatus.DISCONNECTED,
+          getMcpServerConfigurationError: () => undefined,
+          getClientByName: () => undefined,
+          isMcpServerBlockedByHostPolicy: () => false,
+          getMcpServerDenyMessage: () => undefined,
+          restart,
+        }) as never,
+      );
+      const renderBrowser = async () => {
+        setPreservedDetailServer(name);
+        const rendered = await renderWithProviders(
+          <McpBrowser config={config} settings={settings} onExit={vi.fn()} />,
+          { config, width: 120 },
+        );
+        await rendered.waitUntilReady();
+        return rendered;
+      };
+      let rendered: Awaited<ReturnType<typeof renderBrowser>> | undefined;
+      try {
+        expect(settings.merged.mcpServers?.[name]).toBeUndefined();
+        rendered = await renderBrowser();
+        expect(rendered.lastFrame()).toContain(
+          initiallyEnabled ? '✓ Yes' : '✗ No',
+        );
+        await act(async () => rendered!.stdin.write('\r'));
+        await waitFor(() => {
+          expect(restart).toHaveBeenCalledOnce();
+          expect(rendered!.lastFrame()).toContain(
+            initiallyEnabled ? '✗ No' : '✓ Yes',
+          );
+        });
+        expect(config.isServerEnabled(name)).toBe(!initiallyEnabled);
+        expect(
+          JSON.parse(fs.readFileSync(path.join(cwd, '.mcp.json'), 'utf8'))
+            .mcpServers[name].disabled,
+        ).toBe(initiallyEnabled ? true : undefined);
+        await act(async () => rendered!.stdin.write('\u001b'));
+        await rendered.waitUntilReady();
+        // Returning from a preserved detail starts the list on the Local tab.
+        await act(async () => rendered!.stdin.write('\t'));
+        await rendered.waitUntilReady();
+        expect(rendered.lastFrame()).toContain(name);
+        expect(rendered.lastFrame()).toContain(
+          initiallyEnabled ? 'disabled' : 'ready',
+        );
+        rendered.unmount();
+        rendered = await renderBrowser();
+        expect(rendered.lastFrame()).toContain(
+          initiallyEnabled ? '✗ No' : '✓ Yes',
+        );
+        await act(async () => rendered!.stdin.write('\r'));
+        await waitFor(() => {
+          expect(restart).toHaveBeenCalledTimes(2);
+          expect(rendered!.lastFrame()).toContain(
+            initiallyEnabled ? '✓ Yes' : '✗ No',
+          );
+        });
+        expect(config.isServerEnabled(name)).toBe(initiallyEnabled);
+      } finally {
+        rendered?.unmount();
+        reload.mockRestore();
+        fs.rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
+  ])(
+    'uses runtime enablement over the settings projection (disk=%s settings=%s session=%s)',
+    async (diskDisabled, settingsDisabled, sessionDisabled) => {
+      const name = 'runtime-state';
+      const settings = createMockSettings({
+        mcpServers: { [name]: { command: 'settings-server', disabled: settingsDisabled } },
+      });
+      const config = makeFakeConfig({
+        loadedSettings: settings,
+        mcpServers: { [name]: { command: 'runtime-server', disabled: diskDisabled } },
+      });
+      vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
+        authorizationManager({
+          getMcpServers: () => config.getMcpServers(),
+          // The session manager composes the runtime/disk config with its own
+          // session-disable set; the settings projection is not consulted.
+          isServerEnabled: () => !(diskDisabled || sessionDisabled),
+          getServerStatus: () => MCPServerStatus.DISCONNECTED,
+          getMcpServerConfigurationError: () => undefined,
+          getClientByName: () => undefined,
+          isMcpServerBlockedByHostPolicy: () => false,
+          getMcpServerDenyMessage: () => undefined,
+        }) as never,
+      );
+      setPreservedDetailServer(name);
+      const rendered = await renderWithProviders(
+        <McpBrowser config={config} settings={settings} onExit={vi.fn()} />,
+        { config, width: 100 },
+      );
+      try {
+        await rendered.waitUntilReady();
+        expect(rendered.lastFrame()).toContain(
+          diskDisabled || sessionDisabled ? '✗ No' : '✓ Yes',
+        );
+      } finally {
+        rendered.unmount();
+      }
+    },
+  );
+
+  it('does not restart with a stale snapshot when disk refresh fails', async () => {
+    const name = 'refresh-failure';
+    const settings = createMockSettings({
+      mcpServers: { [name]: { command: 'server' } },
+    });
+    const config = makeFakeConfig({
+      loadedSettings: settings,
+      mcpServers: { [name]: { command: 'server', scope: 'user' } },
+    });
+    const restart = vi.fn(async () => undefined);
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
+      authorizationManager({
+        getMcpServers: () => config.getMcpServers(),
+        getServerStatus: () => MCPServerStatus.CONNECTED,
+        getMcpServerConfigurationError: () => undefined,
+        getClientByName: () => undefined,
+        isMcpServerBlockedByHostPolicy: () => false,
+        getMcpServerDenyMessage: () => undefined,
+        restart,
+      }) as never,
+    );
+    const persist = vi
+      .spyOn(localSettings, 'persistentDisableMcpServer')
+      .mockResolvedValue(undefined);
+    const refresh = vi
+      .spyOn(cliConfig, 'refreshMcpServersFromDisk')
+      .mockImplementation(() => {
+        throw new Error('disk unavailable');
+      });
+    setPreservedDetailServer(name);
+    const { stdin, lastFrame, waitUntilReady, unmount } =
+      await renderWithProviders(
+        <McpBrowser config={config} settings={settings} onExit={vi.fn()} />,
+        { config, width: 120 },
+      );
+    try {
+      await waitUntilReady();
+      await act(async () => {
+        stdin.write('\r');
+      });
+      await waitFor(() => expect(lastFrame()).toContain('disk unavailable'));
+      expect(lastFrame()).toContain('Failed to re-read MCP server config');
+      expect(restart).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      persist.mockRestore();
+      refresh.mockRestore();
+    }
+  });
+
   it('shows and toggles the original project MCP source from a worktree', async () => {
     const config = makeFakeConfig();
     vi.spyOn(config, 'getSessionArtifactProjectRoot').mockReturnValue(
       '/original',
     );
     vi.spyOn(config, 'getWorkingDir').mockReturnValue('/worktree');
-    vi.spyOn(config, 'getMcpClientManager').mockReturnValue({
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue({
       getMcpServers: () => ({ 'project-server': { command: 'server' } }),
+      isServerEnabled: () => true,
       getAllDiscoveredMcpTools: () => [],
       getServerStatus: (name: string) =>
         mcpStatusByName.get(name) ?? MCPServerStatus.DISCONNECTED,
@@ -318,6 +619,80 @@ describe('McpBrowser', () => {
     }
   });
 
+  it('allows authentication again after a successful login is rejected at runtime', async () => {
+    const name = 'reauth-after-rejection';
+    const config = makeFakeConfig();
+    const serverConfig = {
+      type: 'http' as const,
+      scope: 'local' as const,
+      url: 'https://example.com/mcp',
+      oauth: { enabled: true },
+    };
+    let clientStatus = MCPServerStatus.CONNECTED;
+    const manager = authorizationManager({
+      onServerAuthorizationInvalidated,
+      getMcpServers: () => ({ [name]: serverConfig }),
+      getServerStatus: () => clientStatus,
+      getMcpServerConfigurationError: () => undefined,
+      getClientByName: () => ({
+        getStatus: () => clientStatus,
+        getServerConfig: () => serverConfig,
+      }),
+      isMcpServerBlockedByHostPolicy: () => false,
+      getMcpServerDenyMessage: () => undefined,
+      restartServer: vi.fn(async () => {}),
+    });
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(manager as never);
+    vi.spyOn(config, 'refreshMcpContext').mockResolvedValue(undefined);
+    const authenticate = vi
+      .spyOn(MCPOAuthProvider.prototype, 'authenticate')
+      .mockResolvedValue({ accessToken: 'fake', tokenType: 'Bearer' });
+    vi.spyOn(MCPOAuthTokenStorage, 'forServer').mockReturnValue({
+      getCredentials: async () => ({
+        token: { accessToken: 'fake', expiresAt: Date.now() + 3_600_000 },
+      }),
+    } as never);
+    await startMcpAuth(name, serverConfig, config);
+    expect(getMcpAuthSession(name).state).toBe('success');
+    setPreservedDetailServer(name);
+    const { stdin, lastFrame, unmount, waitUntilReady } =
+      await renderWithProviders(
+        <McpBrowser config={config} settings={mockSettings} onExit={vi.fn()} />,
+        { config, width: 100 },
+      );
+    try {
+      await waitUntilReady();
+      await waitFor(() => expect(lastFrame()).toContain('Just authenticated'));
+      clientStatus = MCPServerStatus.AUTH_REQUIRED;
+      mcpServerRequiresOAuth.set(name, true);
+      await act(async () => {
+        coreEvents.emit(CoreEvent.McpClientUpdate, {
+          sessionId: 'test-session',
+          clients: new Map(),
+        });
+      });
+      await waitFor(() => expect(lastFrame()).toContain('needs authentication'));
+      expect(lastFrame()).not.toContain('Just authenticated');
+      expect(lastFrame()).not.toContain('Successfully authenticated');
+      await act(async () => {
+        stdin.write('\u001b[B');
+      });
+      await waitFor(() =>
+        expect(lastFrame().replace(/\s/g, '')).toContain('❯Authenticate'),
+      );
+      await act(async () => {
+        stdin.write('\r');
+      });
+      await waitUntilReady();
+      await waitFor(() => expect(authenticate).toHaveBeenCalledTimes(2));
+    } finally {
+      unmount();
+      clearMcpAuthSession(name);
+      mcpServerRequiresOAuth.delete(name);
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each([80, 40])(
     'clears a cancelled auth session after runtime recovery at width %i',
     async (width) => {
@@ -344,7 +719,7 @@ describe('McpBrowser', () => {
         prepareMcpAuthorization: vi.fn(async () => ({ kind: 'action' })),
         authorizeMcpServer: vi.fn(async () => ({ state: 'cancelled' })),
       };
-      vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+      vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
         authorizationManager(manager) as never,
       );
       mcpStatusByName.set(name, MCPServerStatus.DISCONNECTED);
@@ -446,7 +821,7 @@ describe('McpBrowser', () => {
       prepareMcpAuthorization: vi.fn(async () => ({ kind: 'action' })),
       authorizeMcpServer: vi.fn(async () => ({ state: 'cancelled' })),
     };
-    vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
       authorizationManager(manager) as never,
     );
     mcpStatusByName.set(name, MCPServerStatus.CONNECTED);
@@ -509,7 +884,7 @@ describe('McpBrowser', () => {
       prepareMcpAuthorization: vi.fn(async () => ({ kind: 'action' })),
       authorizeMcpServer: vi.fn(() => outcome),
     };
-    vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
       authorizationManager(manager) as never,
     );
     mcpStatusByName.set(name, MCPServerStatus.CONNECTED);
@@ -587,7 +962,7 @@ describe('McpBrowser', () => {
     const authenticate = vi
       .spyOn(MCPOAuthProvider.prototype, 'authenticate')
       .mockRejectedValue(new Error('Authentication stopped by test'));
-    vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
       authorizationManager(manager) as never,
     );
     mcpStatusByName.set(name, MCPServerStatus.CONNECTED);
@@ -661,7 +1036,7 @@ describe('McpBrowser', () => {
         getMcpServerDenyMessage: () => undefined,
       };
       mcpStatusByName.set('connection-demo', 'connected');
-      vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+      vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
         authorizationManager(manager) as never,
       );
       const { stdin, lastFrame, waitUntilReady, unmount } =
@@ -763,7 +1138,7 @@ describe('McpBrowser', () => {
       isMcpServerBlockedByHostPolicy: () => false,
       getMcpServerDenyMessage: () => undefined,
     };
-    vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
       authorizationManager(manager) as never,
     );
     mcpStatusByName.set('needs-login', 'disconnected');
@@ -803,7 +1178,7 @@ describe('McpBrowser', () => {
       isMcpServerBlockedByHostPolicy: () => false,
       getMcpServerDenyMessage: () => undefined,
     };
-    vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
       authorizationManager(manager) as never,
     );
     mcpStatusByName.set('needs-login', MCPServerStatus.AUTH_REQUIRED);
@@ -845,7 +1220,7 @@ describe('McpBrowser', () => {
       isMcpServerBlockedByHostPolicy: () => false,
       getMcpServerDenyMessage: () => undefined,
     };
-    vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
       authorizationManager(manager) as never,
     );
     const scopesSpy = vi
@@ -927,7 +1302,7 @@ describe('McpBrowser', () => {
         isMcpServerBlockedByHostPolicy: (name: string) => name === 'qca',
         getMcpServerDenyMessage: () => undefined,
       };
-      vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+      vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
         authorizationManager(manager) as never,
       );
       const rendered = await renderWithProviders(
@@ -1006,7 +1381,7 @@ describe('McpBrowser', () => {
           ? 'This MCP server has been disabled by enterprise policy. Contact your administrator.'
           : undefined,
     };
-    vi.spyOn(config, 'getMcpClientManager').mockReturnValue(
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(
       authorizationManager(manager) as never,
     );
     mcpStatusByName.set('enterprise-blocked', 'disconnected');

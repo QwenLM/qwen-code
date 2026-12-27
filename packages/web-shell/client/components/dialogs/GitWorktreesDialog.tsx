@@ -24,22 +24,53 @@ import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonGitWorktree,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeStatusBatchItem,
   DaemonGitWorktreesResult,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { Checkbox } from '../ui/checkbox';
+import {
+  classifyWorktreeGovernance,
+  computeGovernanceCounts,
+  isWorktreeStale7d,
+  matchesGovernanceFilter,
+  type WorktreeGovernanceEntry,
+  type WorktreeGovernanceFilter,
+  type WorktreeStatusEntry,
+} from './worktree-cleanup/worktree-cleanup-model';
+import {
+  DEFAULT_CLEANUP_CONCURRENCY,
+  runBatchWorktreeCleanup,
+} from './worktree-cleanup/worktree-cleanup-runner';
+import { WorktreeCleanupBar } from './worktree-cleanup/WorktreeCleanupBar';
+import {
+  WorktreeCleanupWizard,
+  type WorktreeWizardState,
+} from './worktree-cleanup/WorktreeCleanupWizard';
+import { WorktreeScopeToggle } from './worktree-cleanup/WorktreeScopeToggle';
+import {
+  belongsToWorkspaceScope,
+  buildWorktreeSessionDisplay,
+  getWorkspaceShortName,
+  sameWorkspacePath,
+  type WorktreeScope,
+} from './worktree-cleanup/worktree-ownership-scope';
+import cleanupStyles from './worktree-cleanup/WorktreeCleanup.module.css';
 import styles from './GitWorktreesDialog.module.css';
 
 const STATUS_CONCURRENCY = 3;
+const STATUS_BATCH_SIZE = 64;
 /** One identity for "no sessions", so a row's props stay equal. */
 const NO_SESSIONS: DaemonSessionSummary[] = [];
 const SESSION_PAGE_SIZE = 100;
 // Refusals a second, explicit click can override. `worktree_remove_refused`
 // is git's own refusal of a removal that changed nothing, which is forceable
-// far more often than not — see the route.
+// far more often than not — see the route. Hard blocks are deliberately not
+// here: they are named once in HARD_BLOCK_CODES below, which every site
+// consults, so the two sets cannot drift apart.
 const BLOCKING_CODES = new Set([
   'worktree_dirty',
-  'worktree_in_use',
   'worktree_locked',
   'worktree_nested_repository',
   'worktree_operation_in_progress',
@@ -47,6 +78,13 @@ const BLOCKING_CODES = new Set([
   'worktree_unmerged_commits',
   'worktree_status_unknown',
 ]);
+// Refusals force cannot clear: the route refuses them at every force level,
+// so they are explained in place with their counts and warnings but never
+// offered an override. Named once and consulted by the refusal classifier,
+// the confirm-button gate, and the force derivation alike, so a code added
+// here is honored at every site instead of re-creating a dead-end override
+// or dropping structured fields at whichever site was missed.
+export const HARD_BLOCK_CODES = new Set(['worktree_in_use']);
 
 interface RemoveState {
   path: string;
@@ -78,6 +116,15 @@ interface RemoveState {
   busy: boolean;
 }
 
+/** The inputs a cached classification was computed from, compared by identity. */
+interface GovernanceCacheRecord {
+  worktree: DaemonGitWorktree;
+  rawStatus: DaemonGitWorktreeStatus | null | undefined;
+  sessions: readonly DaemonSessionSummary[];
+  workspaceCwd: string;
+  entry: WorktreeGovernanceEntry;
+}
+
 function errorBody(error: unknown): Record<string, unknown> | null {
   const body =
     error && typeof error === 'object'
@@ -90,6 +137,51 @@ function errorBody(error: unknown): Record<string, unknown> | null {
 
 function baseName(target: string): string {
   return target.split(/[/\\]/).filter(Boolean).at(-1) ?? target;
+}
+
+function isBatchStatusUnsupported(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const status = (error as { status?: unknown }).status;
+  if (status === 404 || status === 405 || status === 501) return true;
+  const body = errorBody(error);
+  const code = typeof body?.['code'] === 'string' ? body['code'] : '';
+  return (
+    code === 'unsupported' ||
+    code === 'not_implemented' ||
+    code === 'route_not_found' ||
+    code.endsWith('_unsupported')
+  );
+}
+
+function batchStatusUpdates(
+  paths: readonly string[],
+  items: readonly DaemonGitWorktreeStatusBatchItem[],
+): Record<string, DaemonGitWorktreeStatus | null> {
+  const byPath = new Map<string, DaemonGitWorktreeStatusBatchItem>();
+  for (const item of items) byPath.set(item.path, item);
+  const update: Record<string, DaemonGitWorktreeStatus | null> = {};
+  for (const path of paths) {
+    const item = byPath.get(path);
+    if (item && 'available' in item && item.available) {
+      update[path] = {
+        v: 1,
+        path,
+        available: true,
+        branch: item.branch,
+        detached: item.detached,
+        hasHead: item.hasHead,
+        staged: item.staged,
+        unstaged: item.unstaged,
+        untracked: item.untracked,
+        conflicted: item.conflicted,
+        ahead: item.ahead,
+        behind: item.behind,
+      };
+    } else {
+      update[path] = null;
+    }
+  }
+  return update;
 }
 
 function changeCount(status: DaemonGitWorktreeStatus): number {
@@ -165,21 +257,31 @@ function refusalSentence(
 
 const WorktreeRow = memo(function WorktreeRow({
   worktree,
+  workspaceCwd,
   status,
   sessions,
+  governance,
+  selected,
+  batchBusy,
   removal,
   busy,
+  onToggleSelect,
   onOpenSession,
   onRemove,
   onCancelRemove,
 }: {
   worktree: DaemonGitWorktree;
+  workspaceCwd: string;
   status: DaemonGitWorktreeStatus | null | undefined;
   sessions: DaemonSessionSummary[];
+  governance: WorktreeGovernanceEntry;
+  selected: boolean;
+  batchBusy: boolean;
   removal: RemoveState | null;
   /** A removal of THIS worktree is in flight, whichever row is confirming. */
   busy: boolean;
-  onOpenSession?: (sessionId: string) => void;
+  onToggleSelect: (path: string) => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onRemove: (path: string, force: boolean) => void;
   onCancelRemove: () => void;
 }) {
@@ -261,10 +363,11 @@ const WorktreeRow = memo(function WorktreeRow({
     } else {
       text = t('gitWorktrees.confirm');
     }
-    // Whatever the daemon refused on, the second click overrides all of it at
-    // once, so everything else it would take is named here too. Each stays its
-    // own sentence: a lock reason is free-form text that need not end in
-    // punctuation.
+    // Everything else the removal would take is named here too, each its own
+    // sentence (a lock reason is free-form text that need not end in
+    // punctuation). For an overridable refusal the second click takes all of
+    // it at once; a hard block (a live session) only explains what is at
+    // stake, with no override offered.
     const blocked = removal.blocked;
     const also: string[] = [];
     if (blocked) {
@@ -326,44 +429,109 @@ const WorktreeRow = memo(function WorktreeRow({
           >
             {t('gitWorktrees.cancel')}
           </button>
-          {removal.error === undefined && (
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.btnDanger}`}
-              disabled={removal.busy || busy}
-              onClick={() =>
-                onRemove(worktree.path, removal.blocked !== undefined)
-              }
-            >
-              {(removal.busy || busy) && (
-                <Loader2Icon size={12} className={styles.spin} />
-              )}
-              {removal.busy || busy
-                ? t('gitWorktrees.removing')
-                : removal.blocked
-                  ? t('gitWorktrees.removeAnyway')
-                  : t('gitWorktrees.remove')}
-            </button>
-          )}
+          {/* A hard-block refusal (HARD_BLOCK_CODES), like a workspace living
+              here: the route refuses it at every force level, so a second
+              click could only re-read the same refusal. Explain it, but offer
+              no dead-end "Remove anyway". */}
+          {removal.error === undefined &&
+            !(
+              removal.blocked && HARD_BLOCK_CODES.has(removal.blocked.code)
+            ) && (
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnDanger}`}
+                disabled={removal.busy || busy}
+                onClick={() =>
+                  onRemove(
+                    worktree.path,
+                    // A hard-block code never forces, even if the gate above
+                    // were ever bypassed: force cannot clear it.
+                    removal.blocked !== undefined &&
+                      !HARD_BLOCK_CODES.has(removal.blocked.code),
+                  )
+                }
+              >
+                {(removal.busy || busy) && (
+                  <Loader2Icon size={12} className={styles.spin} />
+                )}
+                {removal.busy || busy
+                  ? t('gitWorktrees.removing')
+                  : removal.blocked
+                    ? t('gitWorktrees.removeAnyway')
+                    : t('gitWorktrees.remove')}
+              </button>
+            )}
         </div>
       </div>
     );
   }
 
+  const rowDisplayName = worktree.slug ?? baseName(worktree.path);
+  const blockTooltip = governance.blockReason
+    ? t(`worktreeOps.block.${governance.blockReason}`)
+    : undefined;
+  const sessionDisplay = buildWorktreeSessionDisplay(worktree, sessions);
+  const hasSessionRow =
+    sessionDisplay.chips.length > 0 ||
+    sessionDisplay.overflowCount > 0 ||
+    sessionDisplay.archivedCount > 0;
+  const foreignOwnerCwd =
+    !worktree.isWorkspace &&
+    worktree.ownerWorkspaceCwd &&
+    !sameWorkspacePath(worktree.ownerWorkspaceCwd, workspaceCwd)
+      ? worktree.ownerWorkspaceCwd
+      : undefined;
+
   return (
     <div className={styles.row} data-testid="git-worktree-row" ref={rowRef}>
       <div className={styles.rowMain}>
+        <span className={cleanupStyles.rowSelectCell} title={blockTooltip}>
+          <Checkbox
+            checked={governance.isSafeToClean && selected}
+            disabled={!governance.isSafeToClean || batchBusy}
+            aria-label={t('worktreeOps.select.rowLabel', {
+              name: rowDisplayName,
+            })}
+            onCheckedChange={() => {
+              if (governance.isSafeToClean) onToggleSelect(worktree.path);
+            }}
+          />
+        </span>
         <span className={styles.name} title={worktree.path}>
-          {worktree.slug ?? baseName(worktree.path)}
+          {rowDisplayName}
         </span>
         {worktree.isMain && (
           <span className={`${styles.badge} ${styles.badgeMain}`}>
             {t('gitWorktrees.main')}
           </span>
         )}
-        {worktree.isWorkspace && (
+        {governance.isCurrentWorkspaceCheckout && (
           <span className={`${styles.badge} ${styles.badgeMain}`}>
             {t('gitWorktrees.current')}
+          </span>
+        )}
+        {governance.isOtherWorkspace && (
+          <span
+            className={`${styles.badge} ${styles.badgeWarn}`}
+            title={worktree.ownerWorkspaceCwd ?? worktree.path}
+            data-testid="worktree-other-workspace-badge"
+          >
+            {t('worktreeOps.badge.otherWorkspace', {
+              name: getWorkspaceShortName(
+                worktree.ownerWorkspaceCwd ?? worktree.path,
+              ),
+            })}
+          </span>
+        )}
+        {foreignOwnerCwd && (
+          <span
+            className={styles.badge}
+            title={foreignOwnerCwd}
+            data-testid="worktree-owner-badge"
+          >
+            {t('worktreeOps.badge.ownerWorkspace', {
+              name: getWorkspaceShortName(foreignOwnerCwd),
+            })}
           </span>
         )}
         {worktree.locked !== undefined && (
@@ -380,6 +548,48 @@ const WorktreeRow = memo(function WorktreeRow({
             title={worktree.prunable || undefined}
           >
             {t('gitWorktrees.prunable')}
+          </span>
+        )}
+        {governance.terminalPrState === 'merged' && (
+          <span className={cleanupStyles.tagMerged}>
+            {t('worktreeOps.badge.mergedPr')}
+          </span>
+        )}
+        {governance.terminalPrState === 'closed' && (
+          <span className={cleanupStyles.tagClosed}>
+            {t('worktreeOps.badge.closedPr')}
+          </span>
+        )}
+        {governance.hasRunningSession && (
+          <span className={cleanupStyles.tagRunning}>
+            {t('worktreeOps.badge.runningSession')}
+          </span>
+        )}
+        {governance.hasOtherWorkspaceActiveSession &&
+          !governance.hasRunningSession && (
+            <span className={cleanupStyles.tagRunning}>
+              {t('worktreeOps.badge.otherWorkspaceSession')}
+            </span>
+          )}
+        {governance.isStale7d && (
+          <span className={cleanupStyles.tagStale}>
+            {t('worktreeOps.badge.stale7d')}
+          </span>
+        )}
+        {worktree.hasNodeModules && (
+          <span
+            className={cleanupStyles.tagArtifact}
+            data-testid="worktree-artifact-node-modules"
+          >
+            node_modules
+          </span>
+        )}
+        {worktree.hasDist && (
+          <span
+            className={cleanupStyles.tagArtifact}
+            data-testid="worktree-artifact-dist"
+          >
+            dist
           </span>
         )}
         <span className={styles.branch}>
@@ -417,26 +627,50 @@ const WorktreeRow = memo(function WorktreeRow({
         )}
       </div>
       <div className={styles.path}>{worktree.path}</div>
-      {sessions.length > 0 && (
+      {hasSessionRow && (
         <div className={styles.sessions}>
-          {sessions.map((session) => {
-            const live =
-              (session.clientCount ?? 0) > 0 ||
-              session.hasActivePrompt === true;
-            const label = session.displayName || session.sessionId.slice(0, 8);
-            return (
-              <button
-                key={session.sessionId}
-                type="button"
-                className={`${styles.sessionChip}${live ? ` ${styles.sessionLive}` : ''}`}
-                title={label}
-                disabled={!onOpenSession}
-                onClick={() => onOpenSession?.(session.sessionId)}
-              >
-                {label}
-              </button>
-            );
-          })}
+          {sessionDisplay.chips.map((chip) => (
+            <button
+              key={chip.sessionId}
+              type="button"
+              className={`${styles.sessionChip}${chip.isLive ? ` ${styles.sessionLive}` : ''}`}
+              title={chip.title}
+              disabled={!onOpenSession}
+              onClick={() => {
+                if (!onOpenSession) return;
+                if (
+                  chip.workspaceCwd &&
+                  !sameWorkspacePath(chip.workspaceCwd, workspaceCwd)
+                ) {
+                  onOpenSession(chip.sessionId, chip.workspaceCwd);
+                } else {
+                  onOpenSession(chip.sessionId);
+                }
+              }}
+            >
+              {chip.title}
+            </button>
+          ))}
+          {sessionDisplay.overflowCount > 0 && (
+            <span
+              className={styles.sessionMeta}
+              data-testid="worktree-sessions-more"
+            >
+              {t('worktreeOps.sessions.more', {
+                count: sessionDisplay.overflowCount,
+              })}
+            </span>
+          )}
+          {sessionDisplay.archivedCount > 0 && (
+            <span
+              className={styles.sessionMeta}
+              data-testid="worktree-sessions-archived"
+            >
+              {t('worktreeOps.sessions.archivedCount', {
+                count: sessionDisplay.archivedCount,
+              })}
+            </span>
+          )}
         </div>
       )}
       {confirmNode}
@@ -451,7 +685,7 @@ export function GitWorktreesContent({
   onSubtitleChange,
 }: {
   workspaceCwd: string;
-  onOpenSession?: (sessionId: string) => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onNewWorktreeSession?: () => void;
   onSubtitleChange?: (subtitle: string | undefined) => void;
 }) {
@@ -472,6 +706,14 @@ export function GitWorktreesContent({
     Record<string, DaemonGitWorktreeStatus | null>
   >({});
   const [filter, setFilter] = useState('');
+  const [scope, setScope] = useState<WorktreeScope>('this_workspace');
+  const [governanceFilter, setGovernanceFilter] =
+    useState<WorktreeGovernanceFilter>('all');
+  const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [wizard, setWizard] = useState<WorktreeWizardState>({ stage: 'idle' });
+  const batchAbortRef = useRef<AbortController | null>(null);
   const [removal, setRemoval] = useState<RemoveState | null>(null);
   // Outlives the row it is about: the removal succeeded, so the refresh that
   // follows drops that row, and a message rendered inside it would go with it.
@@ -500,14 +742,86 @@ export function GitWorktreesContent({
   // newer one owns those — but a success it reports is still a fact about
   // this repository: the registration is gone, and the directory may not be.
   const shownWorkspaceRef = useRef(workspaceCwd);
+  const listWorkspaceRef = useRef(workspaceCwd);
   const [generation, setGeneration] = useState(0);
+  const statusesRef = useRef<Record<string, DaemonGitWorktreeStatus | null>>(
+    {},
+  );
+  const governanceCacheRef = useRef(new Map<string, GovernanceCacheRecord>());
+  const batchUnsupportedRef = useRef(false);
+
+  const updateStatuses = useCallback(
+    (update: Record<string, DaemonGitWorktreeStatus | null>) => {
+      statusesRef.current = { ...statusesRef.current, ...update };
+      setStatuses(statusesRef.current);
+    },
+    [],
+  );
+
+  const resetStatuses = useCallback(() => {
+    statusesRef.current = {};
+    setStatuses({});
+  }, []);
+
+  const pruneStatuses = useCallback((keep: ReadonlySet<string>) => {
+    const prev = statusesRef.current;
+    const next: Record<string, DaemonGitWorktreeStatus | null> = {};
+    let changed = false;
+    for (const [key, value] of Object.entries(prev)) {
+      if (keep.has(key)) next[key] = value;
+      else changed = true;
+    }
+    if (!changed) return;
+    statusesRef.current = next;
+    setStatuses(next);
+  }, []);
+
+  const removePathsLocally = useCallback((paths: ReadonlySet<string>) => {
+    if (paths.size === 0) return;
+    setList((prev) =>
+      prev
+        ? {
+            ...prev,
+            worktrees: prev.worktrees.filter((w) => !paths.has(w.path)),
+          }
+        : prev,
+    );
+    const prevStatuses = statusesRef.current;
+    const nextStatuses: Record<string, DaemonGitWorktreeStatus | null> = {};
+    let statusesChanged = false;
+    for (const [key, value] of Object.entries(prevStatuses)) {
+      if (paths.has(key)) statusesChanged = true;
+      else nextStatuses[key] = value;
+    }
+    if (statusesChanged) {
+      statusesRef.current = nextStatuses;
+      setStatuses(nextStatuses);
+    }
+    setSelectedPaths((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const path of paths) {
+        if (next.delete(path)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const canBatchProbeStatuses = useCallback((): boolean => {
+    const ws = client.workspaceByCwd(workspaceCwd);
+    return (
+      !batchUnsupportedRef.current &&
+      typeof ws.workspaceGitWorktreeStatuses === 'function'
+    );
+  }, [client, workspaceCwd]);
 
   useEffect(() => {
     // Another workspace is another repository: its worktrees and their state
     // have nothing to do with what is on screen, so drop both rather than
     // render the previous repository's rows until the new list lands.
     setList(null);
-    setStatuses({});
+    resetStatuses();
+    governanceCacheRef.current = new Map();
     setNotice(null);
     setRemoving([]);
     confirmPathRef.current = null;
@@ -517,7 +831,21 @@ export function GitWorktreesContent({
     // A confirmation is about a row of the previous repository, and it is
     // matched to rows by path — which another repository can spell the same.
     setRemoval(null);
-  }, [client, workspaceCwd]);
+    batchAbortRef.current?.abort();
+    batchAbortRef.current = null;
+    setScope('this_workspace');
+    setGovernanceFilter('all');
+    setSelectedPaths(new Set());
+    setWizard({ stage: 'idle' });
+  }, [client, workspaceCwd, resetStatuses]);
+
+  useEffect(
+    () => () => {
+      batchAbortRef.current?.abort();
+      batchAbortRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -532,11 +860,21 @@ export function GitWorktreesContent({
     ])
       .then(([result, sessionList]) => {
         if (cancelled) return;
+        listWorkspaceRef.current = workspaceCwd;
         setList(result);
         // Read after every removal that has succeeded — each one restarts
         // this read — so it already leaves out what they took.
         setGone(new Set());
         setSessions(sessionList);
+        pruneStatuses(
+          new Set(
+            result.available
+              ? result.worktrees
+                  .filter((w) => w.prunable === undefined && !w.bare)
+                  .map((w) => w.path)
+              : [],
+          ),
+        );
       })
       .catch(() => {
         if (!cancelled) setError(true);
@@ -547,45 +885,93 @@ export function GitWorktreesContent({
     return () => {
       cancelled = true;
     };
-  }, [client, workspaceCwd, generation]);
+  }, [client, workspaceCwd, generation, pruneStatuses]);
 
-  // Working-tree state is one git process per worktree; fetch it after the
-  // list renders, a few at a time, so a repository with hundreds of
-  // worktrees still lists instantly.
-  //
-  // Every list this effect sees is read again rather than reused: another
-  // session can dirty a worktree while this tab sits open, and a badge that
-  // says "clean" because it was cached is worse than one that takes a moment
-  // to arrive. Values already on screen stay until their replacement lands,
-  // so no row flashes empty during a refresh.
+  // Working-tree state is one git process per worktree when probed singly;
+  // fetch it after the list renders so a repository with hundreds of
+  // worktrees still lists instantly. Newer daemons answer a whole chunk in
+  // one request that lists the repository once, and only missing paths are
+  // probed across refreshes. Older daemons (or one without the batch route)
+  // fall back to the original concurrency-3 single-path probing.
   useEffect(() => {
-    if (!list?.available) return;
+    if (!list?.available || listWorkspaceRef.current !== workspaceCwd) return;
     let cancelled = false;
     const ws = client.workspaceByCwd(workspaceCwd);
-    const queue = list.worktrees
-      .filter((w) => w.prunable === undefined && !w.bare)
-      .map((w) => w.path);
-    const worker = async () => {
-      while (!cancelled) {
-        const next = queue.shift();
-        if (next === undefined) return;
-        let status: DaemonGitWorktreeStatus | null;
+    const liveWorktrees = list.worktrees.filter(
+      (w) => w.prunable === undefined && !w.bare,
+    );
+    const orderedPaths = [
+      ...liveWorktrees.filter((w) => belongsToWorkspaceScope(w, workspaceCwd)),
+      ...liveWorktrees.filter((w) => !belongsToWorkspaceScope(w, workspaceCwd)),
+    ].map((w) => w.path);
+
+    const probeSinglePaths = async (paths: readonly string[]) => {
+      const queue = [...paths];
+      const worker = async () => {
+        while (!cancelled) {
+          const next = queue.shift();
+          if (next === undefined) return;
+          let status: DaemonGitWorktreeStatus | null;
+          try {
+            status = await ws.workspaceGitWorktreeStatus(next);
+          } catch {
+            status = null;
+          }
+          if (cancelled) return;
+          updateStatuses({ [next]: status });
+        }
+      };
+      await Promise.all(
+        Array.from({ length: STATUS_CONCURRENCY }, () => worker()),
+      );
+    };
+
+    if (
+      batchUnsupportedRef.current ||
+      typeof ws.workspaceGitWorktreeStatuses !== 'function'
+    ) {
+      void probeSinglePaths(orderedPaths);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const missingPaths = orderedPaths.filter(
+      (path) =>
+        statusesRef.current[path] === undefined ||
+        statusesRef.current[path] === null,
+    );
+    const runBatches = async () => {
+      for (
+        let index = 0;
+        index < missingPaths.length;
+        index += STATUS_BATCH_SIZE
+      ) {
+        if (cancelled) return;
+        const chunk = missingPaths.slice(index, index + STATUS_BATCH_SIZE);
+        let update: Record<string, DaemonGitWorktreeStatus | null>;
         try {
-          status = await ws.workspaceGitWorktreeStatus(next);
-        } catch {
-          status = null;
+          const result = await ws.workspaceGitWorktreeStatuses(chunk);
+          if (cancelled) return;
+          update = batchStatusUpdates(chunk, result.items);
+        } catch (err) {
+          if (cancelled) return;
+          if (isBatchStatusUnsupported(err)) {
+            batchUnsupportedRef.current = true;
+            await probeSinglePaths(missingPaths.slice(index));
+            return;
+          }
+          update = Object.fromEntries(chunk.map((path) => [path, null]));
         }
         if (cancelled) return;
-        setStatuses((prev) => ({ ...prev, [next]: status }));
+        updateStatuses(update);
       }
     };
-    void Promise.all(
-      Array.from({ length: STATUS_CONCURRENCY }, () => worker()),
-    );
+    void runBatches();
     return () => {
       cancelled = true;
     };
-  }, [client, workspaceCwd, list]);
+  }, [client, workspaceCwd, list, updateStatuses]);
 
   const subtitle = list?.available
     ? t('gitWorktrees.subtitle', {
@@ -660,17 +1046,15 @@ export function GitWorktreesContent({
               t('gitWorktrees.keptDirectory', { name: baseName(path) }),
             );
           }
-          setGeneration((g) => g + 1);
+          if (canBatchProbeStatuses()) {
+            removePathsLocally(new Set([path]));
+          } else {
+            setGeneration((g) => g + 1);
+          }
         })
         .catch((err: unknown) => {
           if (!isCurrent()) return;
           finish();
-          // Even a refusal can leave the repository changed — the daemon's
-          // last resort for a stale entry takes and releases git's own locks
-          // across the repository, and can prune an entry and then report the
-          // refusal it found afterwards — so re-read the list rather than
-          // leaving rows on screen that git no longer has.
-          setGeneration((g) => g + 1);
           const body = errorBody(err);
           const code = typeof body?.['code'] === 'string' ? body['code'] : '';
           // Not listed any more is what the user asked for: something else —
@@ -679,9 +1063,25 @@ export function GitWorktreesContent({
           if (code === 'worktree_not_found') {
             settle(null);
             dropRow();
+            if (canBatchProbeStatuses()) {
+              removePathsLocally(new Set([path]));
+            } else {
+              setGeneration((g) => g + 1);
+            }
             return;
           }
-          if (BLOCKING_CODES.has(code)) {
+          // Even a refusal can leave the repository changed — the daemon's
+          // last resort for a stale entry takes and releases git's own locks
+          // across the repository, and can prune an entry and then report the
+          // refusal it found afterwards — so re-read the list rather than
+          // leaving rows on screen that git no longer has.
+          setGeneration((g) => g + 1);
+          // A hard-block code (HARD_BLOCK_CODES) is explained here with the
+          // same counts and warnings as an overridable refusal, but the row
+          // offers no override for it: the route refuses it at every force
+          // level (see the confirm actions). BLOCKING_CODES names only the
+          // refusals a second click can actually override.
+          if (BLOCKING_CODES.has(code) || HARD_BLOCK_CODES.has(code)) {
             // Chosen by code, not by which field happens to be present:
             // an in-use refusal carries both, and reading `changes` there
             // would report uncommitted work as a number of sessions.
@@ -761,22 +1161,17 @@ export function GitWorktreesContent({
           settle({ path, error: message, busy: false });
         });
     },
-    [client, workspaceCwd, removal, removing, t],
+    [
+      client,
+      workspaceCwd,
+      removal,
+      removing,
+      t,
+      canBatchProbeStatuses,
+      removePathsLocally,
+    ],
   );
 
-  const q = filter.trim().toLowerCase();
-  const visible = useMemo(
-    () =>
-      list?.worktrees.filter(
-        (w) =>
-          !gone.has(w.path) &&
-          (!q ||
-            w.path.toLowerCase().includes(q) ||
-            (w.branch ?? '').toLowerCase().includes(q) ||
-            (w.slug ?? '').toLowerCase().includes(q)),
-      ) ?? [],
-    [list, q, gone],
-  );
   // Joined once per session list rather than re-scanned inside every row on
   // every one of the N status arrivals.
   const sessionsByPath = useMemo(() => {
@@ -790,6 +1185,344 @@ export function GitWorktreesContent({
     }
     return byPath;
   }, [sessions]);
+
+  // A batch chunk replaces the whole status record, but only the paths it
+  // carried changed. Classifying per path against the previous inputs keeps
+  // every other row's entry object identical, so `memo(WorktreeRow)` is not
+  // handed a fresh `governance` prop on each of the N arrivals. Rebuilt per
+  // pass so paths that left the list drop out; a refresh brings new worktree
+  // objects, which miss the cache anyway.
+  const allGovernanceEntries = useMemo(() => {
+    if (!list?.available) return [] as WorktreeGovernanceEntry[];
+    const nowMs = Date.now();
+    const prevCache = governanceCacheRef.current;
+    const nextCache = new Map<string, GovernanceCacheRecord>();
+    const entries: WorktreeGovernanceEntry[] = [];
+    for (const worktree of list.worktrees) {
+      if (gone.has(worktree.path)) continue;
+      const raw = statuses[worktree.path];
+      const bucket = sessionsByPath.get(worktree.path) ?? NO_SESSIONS;
+      const cached = prevCache.get(worktree.path);
+      // Staleness is the one output that moves with the clock rather than
+      // with the inputs, so it is re-checked instead of trusted.
+      if (
+        cached !== undefined &&
+        cached.worktree === worktree &&
+        cached.rawStatus === raw &&
+        cached.sessions === bucket &&
+        cached.workspaceCwd === workspaceCwd &&
+        isWorktreeStale7d(
+          worktree,
+          cached.entry.lastActivityMs,
+          cached.entry.hasRunningSession,
+          nowMs,
+        ) === cached.entry.isStale7d
+      ) {
+        nextCache.set(worktree.path, cached);
+        entries.push(cached.entry);
+        continue;
+      }
+      const statusEntry: WorktreeStatusEntry =
+        raw === undefined
+          ? { kind: 'loading' }
+          : raw === null
+            ? { kind: 'error' }
+            : { kind: 'ready', data: raw };
+      const entry = classifyWorktreeGovernance(
+        worktree,
+        statusEntry,
+        bucket,
+        nowMs,
+        workspaceCwd,
+      );
+      nextCache.set(worktree.path, {
+        worktree,
+        rawStatus: raw,
+        sessions: bucket,
+        workspaceCwd,
+        entry,
+      });
+      entries.push(entry);
+    }
+    governanceCacheRef.current = nextCache;
+    return entries;
+  }, [list, gone, statuses, sessionsByPath, workspaceCwd]);
+
+  const thisWorkspaceEntries = useMemo(
+    () =>
+      allGovernanceEntries.filter((entry) =>
+        belongsToWorkspaceScope(entry.worktree, workspaceCwd),
+      ),
+    [allGovernanceEntries, workspaceCwd],
+  );
+  const hasMultiWorkspace =
+    thisWorkspaceEntries.length < allGovernanceEntries.length;
+  const effectiveScope: WorktreeScope = hasMultiWorkspace
+    ? scope
+    : 'all_in_repo';
+  const governanceEntries =
+    effectiveScope === 'this_workspace'
+      ? thisWorkspaceEntries
+      : allGovernanceEntries;
+
+  const entryByPath = useMemo(() => {
+    const map = new Map<string, WorktreeGovernanceEntry>();
+    for (const entry of governanceEntries) {
+      map.set(entry.worktree.path, entry);
+    }
+    return map;
+  }, [governanceEntries]);
+
+  const governanceCounts = useMemo(
+    () => computeGovernanceCounts(governanceEntries),
+    [governanceEntries],
+  );
+
+  const q = filter.trim().toLowerCase();
+  const visibleEntries = useMemo(
+    () =>
+      governanceEntries.filter(
+        (entry) =>
+          matchesGovernanceFilter(entry, governanceFilter) &&
+          (!q ||
+            entry.worktree.path.toLowerCase().includes(q) ||
+            (entry.worktree.branch ?? '').toLowerCase().includes(q) ||
+            (entry.worktree.slug ?? '').toLowerCase().includes(q) ||
+            (entry.worktree.ownerWorkspaceCwd ?? '')
+              .toLowerCase()
+              .includes(q) ||
+            (entry.worktree.sessionSummary?.primarySessionTitle ?? '')
+              .toLowerCase()
+              .includes(q)),
+      ),
+    [governanceEntries, governanceFilter, q],
+  );
+  const visible = useMemo(
+    () => visibleEntries.map((entry) => entry.worktree),
+    [visibleEntries],
+  );
+
+  const effectiveSelectedSafePaths = useMemo(() => {
+    const valid = new Set<string>();
+    for (const path of selectedPaths) {
+      const entry = entryByPath.get(path);
+      if (entry?.isSafeToClean) valid.add(path);
+    }
+    return valid;
+  }, [selectedPaths, entryByPath]);
+
+  const visibleSafeEntries = useMemo(
+    () => visibleEntries.filter((entry) => entry.isSafeToClean),
+    [visibleEntries],
+  );
+  const visibleForceEntries = useMemo(
+    () =>
+      visibleEntries.filter(
+        (entry) => entry.isForceCleanEligible && !entry.isSafeToClean,
+      ),
+    [visibleEntries],
+  );
+  const allVisibleSafeSelected =
+    visibleSafeEntries.length > 0 &&
+    visibleSafeEntries.every((entry) =>
+      effectiveSelectedSafePaths.has(entry.worktree.path),
+    );
+  const batchBusy = wizard.stage === 'running' || wizard.stage === 'preview';
+
+  const toggleSelectPath = useCallback((path: string) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
+
+  const selectAllVisibleSafe = useCallback(() => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      for (const entry of visibleSafeEntries) {
+        next.add(entry.worktree.path);
+      }
+      return next;
+    });
+  }, [visibleSafeEntries]);
+
+  const clearSelection = useCallback(() => {
+    setSelectedPaths(new Set());
+  }, []);
+
+  const openCleanupWizard = useCallback(() => {
+    if (batchBusy || removing.length > 0) return;
+    const targetPaths =
+      effectiveSelectedSafePaths.size > 0
+        ? [...effectiveSelectedSafePaths]
+        : visibleSafeEntries.map((entry) => entry.worktree.path);
+    if (targetPaths.length === 0) return;
+    confirmPathRef.current = null;
+    setRemoval(null);
+    setWizard({ stage: 'preview', targetPaths });
+  }, [
+    batchBusy,
+    removing.length,
+    effectiveSelectedSafePaths,
+    visibleSafeEntries,
+  ]);
+
+  const openForceCleanupWizard = useCallback(() => {
+    if (batchBusy || removing.length > 0) return;
+    const forceTargetPaths = visibleForceEntries.map(
+      (entry) => entry.worktree.path,
+    );
+    if (forceTargetPaths.length === 0) return;
+    const targetPaths =
+      effectiveSelectedSafePaths.size > 0
+        ? [...effectiveSelectedSafePaths]
+        : visibleSafeEntries.map((entry) => entry.worktree.path);
+    confirmPathRef.current = null;
+    setRemoval(null);
+    setWizard({
+      stage: 'preview',
+      targetPaths,
+      forceTargetPaths,
+      forceConfirmed: false,
+    });
+  }, [
+    batchBusy,
+    removing.length,
+    visibleForceEntries,
+    effectiveSelectedSafePaths,
+    visibleSafeEntries,
+  ]);
+
+  const togglePreviewPath = useCallback((path: string) => {
+    setWizard((prev) => {
+      if (prev.stage !== 'preview') return prev;
+      const nextPaths = prev.targetPaths.filter((item) => item !== path);
+      return { ...prev, targetPaths: nextPaths };
+    });
+    setSelectedPaths((prev) => {
+      if (!prev.has(path)) return prev;
+      const next = new Set(prev);
+      next.delete(path);
+      return next;
+    });
+  }, []);
+
+  const toggleForceOptIn = useCallback(() => {
+    setWizard((prev) =>
+      prev.stage === 'preview'
+        ? { ...prev, forceConfirmed: !prev.forceConfirmed }
+        : prev,
+    );
+  }, []);
+
+  const cancelPreview = useCallback(() => {
+    setWizard({ stage: 'idle' });
+  }, []);
+
+  const confirmBatchCleanup = useCallback(() => {
+    // An in-flight controller means a batch already owns these paths: a second
+    // activation in the same tick would delete every target twice.
+    if (wizard.stage !== 'preview' || batchAbortRef.current) return;
+    const safeTargets = wizard.targetPaths
+      .map((path) => entryByPath.get(path))
+      .filter(
+        (entry): entry is WorktreeGovernanceEntry =>
+          entry !== undefined && entry.isSafeToClean,
+      );
+    const forceTargets = wizard.forceConfirmed
+      ? (wizard.forceTargetPaths ?? [])
+          .map((path) => entryByPath.get(path))
+          .filter(
+            (entry): entry is WorktreeGovernanceEntry =>
+              entry !== undefined &&
+              !entry.isSafeToClean &&
+              entry.isForceCleanEligible,
+          )
+      : [];
+    const targets = [...safeTargets, ...forceTargets];
+    if (targets.length === 0) {
+      setWizard({ stage: 'idle' });
+      return;
+    }
+    const forcePaths = new Set(
+      forceTargets.map((entry) => entry.worktree.path),
+    );
+    const targetWorkspace = workspaceCwd;
+    const controller = new AbortController();
+    batchAbortRef.current = controller;
+    setWizard({
+      stage: 'running',
+      progress: {
+        total: targets.length,
+        completed: 0,
+        removed: 0,
+        skipped: 0,
+        refused: 0,
+      },
+      stopping: false,
+    });
+    const ws = client.workspaceByCwd(targetWorkspace);
+    void runBatchWorktreeCleanup(
+      targets,
+      (path, opts) => ws.workspaceGitRemoveWorktree(path, opts),
+      {
+        concurrency: DEFAULT_CLEANUP_CONCURRENCY,
+        signal: controller.signal,
+        forcePaths,
+        onProgress: (progress) => {
+          if (shownWorkspaceRef.current !== targetWorkspace) return;
+          setWizard((prev) =>
+            prev.stage === 'running'
+              ? { stage: 'running', progress, stopping: prev.stopping }
+              : prev,
+          );
+        },
+      },
+    ).then((summary) => {
+      if (batchAbortRef.current === controller) {
+        batchAbortRef.current = null;
+      }
+      if (shownWorkspaceRef.current !== targetWorkspace) return;
+      const localUpdate = canBatchProbeStatuses();
+      if (summary.removed.length > 0) {
+        const removedSet = new Set(summary.removed.map((item) => item.path));
+        setGone((prev) => {
+          const next = new Set(prev);
+          for (const path of removedSet) next.add(path);
+          return next;
+        });
+        setSelectedPaths((prev) => {
+          const next = new Set(prev);
+          for (const path of removedSet) next.delete(path);
+          return next;
+        });
+        if (localUpdate) removePathsLocally(removedSet);
+      }
+      setWizard({ stage: 'summary', summary });
+      if (!localUpdate) setGeneration((g) => g + 1);
+    });
+  }, [
+    client,
+    entryByPath,
+    wizard,
+    workspaceCwd,
+    canBatchProbeStatuses,
+    removePathsLocally,
+  ]);
+
+  const stopBatchCleanup = useCallback(() => {
+    batchAbortRef.current?.abort();
+    setWizard((prev) =>
+      prev.stage === 'running' ? { ...prev, stopping: true } : prev,
+    );
+  }, []);
+
+  const dismissSummary = useCallback(() => {
+    setWizard({ stage: 'idle' });
+  }, []);
+
   const cancelRemove = useCallback(() => {
     confirmPathRef.current = null;
     setRemoval(null);
@@ -809,6 +1542,8 @@ export function GitWorktreesContent({
       ? removal
       : null;
 
+  const previewTargetPaths =
+    wizard.stage === 'preview' ? new Set(wizard.targetPaths) : null;
   // A refusal or failure being shown keeps the list on screen for it to be
   // read in, even when the refresh behind it failed.
   const answerOnScreen = Boolean(
@@ -826,28 +1561,46 @@ export function GitWorktreesContent({
     body = (
       <div className={styles.placeholder}>{t('gitWorktrees.unavailable')}</div>
     );
-  } else if (visible.length === 0) {
+  } else if (visibleEntries.length === 0) {
     body = (
       <div className={styles.placeholder}>
-        {t(q ? 'gitWorktrees.noMatches' : 'gitWorktrees.empty')}
+        {t(
+          q
+            ? 'gitWorktrees.noMatches'
+            : governanceFilter !== 'all'
+              ? 'worktreeOps.filter.empty'
+              : 'gitWorktrees.empty',
+        )}
       </div>
     );
   } else {
     body = (
       <div className={styles.list}>
-        {visible.map((worktree) => (
-          <WorktreeRow
-            key={worktree.path}
-            worktree={worktree}
-            status={statuses[worktree.path]}
-            sessions={sessionsByPath.get(worktree.path) ?? NO_SESSIONS}
-            removal={removal?.path === worktree.path ? removal : null}
-            busy={removing.includes(worktree.path)}
-            onOpenSession={onOpenSession}
-            onRemove={remove}
-            onCancelRemove={cancelRemove}
-          />
-        ))}
+        {visibleEntries.map((entry) => {
+          const { worktree } = entry;
+          return (
+            <WorktreeRow
+              key={worktree.path}
+              worktree={worktree}
+              workspaceCwd={workspaceCwd}
+              status={statuses[worktree.path]}
+              sessions={sessionsByPath.get(worktree.path) ?? NO_SESSIONS}
+              governance={entry}
+              selected={
+                previewTargetPaths
+                  ? previewTargetPaths.has(worktree.path)
+                  : effectiveSelectedSafePaths.has(worktree.path)
+              }
+              batchBusy={batchBusy}
+              removal={removal?.path === worktree.path ? removal : null}
+              busy={removing.includes(worktree.path) || batchBusy}
+              onToggleSelect={toggleSelectPath}
+              onOpenSession={onOpenSession}
+              onRemove={remove}
+              onCancelRemove={cancelRemove}
+            />
+          );
+        })}
       </div>
     );
   }
@@ -866,6 +1619,14 @@ export function GitWorktreesContent({
             onChange={(e) => setFilter(e.target.value)}
           />
         </label>
+        {list?.available && hasMultiWorkspace && (
+          <WorktreeScopeToggle
+            scope={scope}
+            thisWorkspaceCount={thisWorkspaceEntries.length}
+            allInRepoCount={allGovernanceEntries.length}
+            onChange={setScope}
+          />
+        )}
         {onNewWorktreeSession && list?.available && (
           <button
             type="button"
@@ -877,6 +1638,33 @@ export function GitWorktreesContent({
           </button>
         )}
       </div>
+      {list?.available && governanceEntries.length > 0 && (
+        <WorktreeCleanupBar
+          activeFilter={governanceFilter}
+          counts={governanceCounts}
+          selectedSafeCount={effectiveSelectedSafePaths.size}
+          visibleSafeCount={visibleSafeEntries.length}
+          forceEligibleCount={visibleForceEntries.length}
+          allVisibleSafeSelected={allVisibleSafeSelected}
+          busy={batchBusy || removing.length > 0}
+          onFilterChange={setGovernanceFilter}
+          onSelectAllSafe={selectAllVisibleSafe}
+          onClearSelection={clearSelection}
+          onOpenWizard={openCleanupWizard}
+          onOpenForceWizard={openForceCleanupWizard}
+        />
+      )}
+      <WorktreeCleanupWizard
+        state={wizard}
+        entryByPath={entryByPath}
+        protectedCount={governanceCounts.all - governanceCounts.safe}
+        onTogglePreviewPath={togglePreviewPath}
+        onToggleForceOptIn={toggleForceOptIn}
+        onCancelPreview={cancelPreview}
+        onConfirmRun={confirmBatchCleanup}
+        onStopRun={stopBatchCleanup}
+        onDismissSummary={dismissSummary}
+      />
       {strandedRemoval !== null && (
         <div className={styles.notice} role="status">
           {t('gitWorktrees.refusedElsewhere', {

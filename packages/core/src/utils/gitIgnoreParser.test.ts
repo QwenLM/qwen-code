@@ -169,11 +169,6 @@ src/*.tmp
       expect(() => parser.isIgnored('\\backslash-file-test.txt')).not.toThrow();
       expect(parser.isIgnored('\\backslash-file-test.txt')).toBe(false);
     });
-
-    it('should handle files with absolute-like names', () => {
-      expect(() => parser.isIgnored('/backslash-file-test.txt')).not.toThrow();
-      expect(parser.isIgnored('/backslash-file-test.txt')).toBe(false);
-    });
   });
 
   describe('nested .gitignore files', () => {

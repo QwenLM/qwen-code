@@ -15,8 +15,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:module', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:module')>();
-  return {
-    ...original,
+  return Object.assign({}, original, {
     createRequire: (url: string | URL) => {
       const realRequire = original.createRequire(url);
       const wrappedRequire = ((request: string) => {
@@ -28,7 +27,7 @@ vi.mock('node:module', async (importOriginal) => {
       Object.assign(wrappedRequire, realRequire);
       return wrappedRequire;
     },
-  };
+  });
 });
 
 vi.mock('sharp', () => {
@@ -75,6 +74,20 @@ const validImages = [
 ] as const;
 
 describe('imageReader when no Sharp backend can be loaded', () => {
+  it('normalizes trailing data before bounded raw passthrough', async () => {
+    const input = Buffer.concat([validPng, Buffer.from('clipboard footer')]);
+
+    const result = await maybeResizeAndDownsampleImageBuffer(
+      input,
+      input.length,
+      'png',
+    );
+
+    expect(result.buffer).toEqual(validPng);
+    expect(result.mediaType).toBe('png');
+    expect(result.dimensions?.originalWidth).toBe(11);
+  });
+
   it('forwards a verified original image byte-for-byte', async () => {
     const result = await maybeResizeAndDownsampleImageBuffer(
       validPng,

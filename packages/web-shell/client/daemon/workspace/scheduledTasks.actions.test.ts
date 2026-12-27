@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { isSystemOverloadedError } from '../session/httpErrors.js';
 import { createDaemonWorkspaceActions } from './actions.js';
+import type { DaemonScheduledTask } from './types.js';
 
 // Assert the native REST request sent by the SDK, including auth and bodies.
 function makeActions(
@@ -197,6 +198,41 @@ describe('scheduled-tasks workspace actions', () => {
       expect(fetchMock.mock.calls[0][0]).toBe('/scheduled-tasks');
       expect(fetchMock.mock.calls[1][0]).toBe('/scheduled-tasks');
     });
+  });
+
+  it('posts a lifecycle action with its revision and keeps the 409 status on the error', async () => {
+    const task = {
+      id: 'watch',
+      sessionId: 's1',
+      lifecycle: { role: 'verify', repo: 'o/r', pr: 7, revision: 'r1' },
+    } as unknown as DaemonScheduledTask;
+    fetchMock.mockResolvedValue(ok({}));
+    await makeActions('tok').changePrLifecycle!(task, 'pause', 'ws-2');
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      '/workspaces/ws-2/scheduled-tasks/watch/pr-lifecycle',
+    );
+    const init = initOf(fetchMock.mock.calls[0]);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({
+      sessionId: 's1',
+      revision: 'r1',
+      action: 'pause',
+    });
+
+    const staleBody = {
+      error: 'Watch ownership or schedule changed. Refresh the watch.',
+      code: 'pr_lifecycle_stale_revision',
+    };
+    fetchMock.mockResolvedValue(fail(409, staleBody));
+    const error = await makeActions().changePrLifecycle!(task, 'pause').catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(DaemonHttpError);
+    expect((error as DaemonHttpError).status).toBe(409);
+    expect((error as DaemonHttpError).message).toContain('Watch ownership');
+    // The route overloads 409, so the body's code is the caller's only
+    // discriminator and must survive the throw.
+    expect((error as DaemonHttpError).body).toEqual(staleBody);
   });
 });
 

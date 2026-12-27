@@ -17,8 +17,7 @@ import type {
   TurnStepResult,
 } from './turn-hooks.js';
 import { QueryTurn } from './query-turn.js';
-import { TaskRunStatsAccumulator } from './task-run-stats.js';
-
+import { TaskTelemetryAccumulator } from './task-telemetry-accumulator.js';
 
 const event: ModelRequestRunnerEvent = {
   type: 'stream_event',
@@ -46,7 +45,7 @@ function createTurn(
   modules: readonly TurnHookModule[] = [],
   isSubagent = false,
 ) {
-  const stats = new TaskRunStatsAccumulator();
+  const telemetry = new TaskTelemetryAccumulator(undefined, 'session');
   const controller = new AbortController();
   const turn = new QueryTurn({
     turnId: 'turn',
@@ -54,9 +53,9 @@ function createTurn(
     signal: controller.signal,
     isSubagent,
     agentId: isSubagent ? 'agent' : undefined,
-    modules: [...modules, stats.turnHookModule],
+    modules: [...modules, telemetry.turnHookModule],
   });
-  return Object.assign(turn, { controller, stats });
+  return Object.assign(turn, { controller, telemetry });
 }
 async function execute(turn: QueryTurn, usage: Partial<NonNullableUsage> = {}) {
   const stream = turn.step(stepInput, async function* (input) {
@@ -105,14 +104,14 @@ describe('QueryTurn', () => {
         signal: turn.controller.signal,
       },
     ]);
-    expect(turn.stats.statisticsSnapshot().totalCredits).toBe(2);
+    expect(turn.telemetry.taskFields().total_credits).toBe(2);
   });
 
   it('keeps parent and child steps and credits isolated while streams interleave', async () => {
     const steps: Array<{ turnId: string; index: number; agentId?: string }> =
       [];
     function runtime(turnId: string, agentId?: string) {
-      const stats = new TaskRunStatsAccumulator();
+      const telemetry = new TaskTelemetryAccumulator(undefined, 'session');
       const turn = new QueryTurn({
         turnId,
         agentId,
@@ -134,10 +133,10 @@ describe('QueryTurn', () => {
               });
             },
           },
-          stats.turnHookModule,
+          telemetry.turnHookModule,
         ],
       });
-      return { turn, stats };
+      return { turn, telemetry };
     }
     const parent = runtime('parent-turn');
     const child = runtime('child-turn', 'child');
@@ -159,8 +158,8 @@ describe('QueryTurn', () => {
       { turnId: 'child-turn', index: 0, agentId: 'child' },
       { turnId: 'parent-turn', index: 1, agentId: undefined },
     ]);
-    expect(parent.stats.statisticsSnapshot().totalCredits).toBe(2);
-    expect(child.stats.statisticsSnapshot().totalCredits).toBe(4);
+    expect(parent.telemetry.taskFields().total_credits).toBe(2);
+    expect(child.telemetry.taskFields().total_credits).toBe(4);
   });
 
   it('accumulates finite credits per query and preserves zero and missing fields', async () => {
@@ -171,15 +170,15 @@ describe('QueryTurn', () => {
     await execute(first, {});
     await execute(first, { credits: 0, original_credits: 2 });
     await execute(first, { credits: Number.NaN, original_credits: Infinity });
-    expect(first.stats.statisticsSnapshot()).toMatchObject({
-      totalCredits: 2,
-      totalOriginalCredits: 5.5,
+    expect(first.telemetry.taskFields()).toMatchObject({
+      total_credits: 2,
+      total_original_credits: 5.5,
     });
-    expect(second.stats.statisticsSnapshot()).toMatchObject({
-      totalCredits: 0,
-      totalOriginalCredits: 0,
+    expect(second.telemetry.taskFields()).toMatchObject({
+      total_credits: 0,
+      total_original_credits: 0,
     });
-    expect(first.stats.statisticsSnapshot()).not.toBe(first.stats.statisticsSnapshot());
+    expect(first.telemetry.taskFields()).not.toBe(first.telemetry.taskFields());
   });
 
   it('retains completed credits when an outer observer fails without replaying the step', async () => {
@@ -202,7 +201,7 @@ describe('QueryTurn', () => {
     await stream.next();
     expect((await stream.next()).done).toBe(true);
     expect(core).toHaveBeenCalledOnce();
-    expect(turn.stats.statisticsSnapshot().totalCredits).toBe(1.25);
+    expect(turn.telemetry.taskFields().total_credits).toBe(1.25);
   });
 
   it.each([
@@ -214,8 +213,8 @@ describe('QueryTurn', () => {
     'retains interrupted usage across cancellation with observer failure=%s',
     async (failure) => {
       const controller = new AbortController();
-      const stats = new TaskRunStatsAccumulator();
-      const modules: TurnHookModule[] = [stats.turnHookModule];
+      const telemetry = new TaskTelemetryAccumulator(undefined, 'session');
+      const modules: TurnHookModule[] = [telemetry.turnHookModule];
       if (failure !== 'none') {
         modules.push({
           id: 'observer',
@@ -251,9 +250,9 @@ describe('QueryTurn', () => {
       expect(result.value).toMatchObject({
         usage: { credits: 3, original_credits: 4 },
       });
-      expect(stats.statisticsSnapshot()).toMatchObject({
-        totalCredits: 3,
-        totalOriginalCredits: 4,
+      expect(telemetry.taskFields()).toMatchObject({
+        total_credits: 3,
+        total_original_credits: 4,
       });
       expect(core).toHaveBeenCalledOnce();
     },
@@ -312,7 +311,7 @@ describe('QueryTurn', () => {
         usage: { model: 'model' },
         ...(isSubagent ? { agentId: 'agent' } : {}),
       });
-      expect(turn.stats.statisticsSnapshot().totalCredits).toBe(1);
+      expect(turn.telemetry.taskFields().total_credits).toBe(1);
     },
   );
 
@@ -474,7 +473,7 @@ describe('QueryTurn', () => {
     await stream.return(undefined as never);
     await turn.complete('abort');
     expect(closed).toHaveBeenCalledOnce();
-    expect(turn.stats.statisticsSnapshot().totalCredits).toBe(0);
+    expect(turn.telemetry.taskFields().total_credits).toBe(0);
     expect(completions[0]).toMatchObject({
       reason: 'aborted',
       isAborted: true,

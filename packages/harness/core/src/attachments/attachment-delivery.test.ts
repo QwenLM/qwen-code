@@ -12,12 +12,15 @@ import {
   getAttachmentMessages,
 } from './get-attachments.js';
 import { createAttachmentMessage } from './factory.js';
-import { snapshotAttachmentDeltaState } from './transcript-state.js';
+import {
+  restoreAttachmentTranscriptState,
+  snapshotAttachmentDeltaState,
+} from './transcript-state.js';
+import type { Message } from '../protocol/transcript/message.js';
 import { getSkillListingAttachments } from './generators/skill-generators.js';
 import { getLazyMcpReminderAttachments } from './generators/mcp-lazy-generator.js';
 import { getAgentListingDeltaAttachments } from './generators/agent-generators.js';
 import { McpLazyToolsDeltaAttachment } from './models/mcp-attachments.js';
-import { sha1 } from '../utils/paths.js';
 
 const skill = (name: string): SkillDefinition => ({
   name,
@@ -47,10 +50,10 @@ describe('partial attachment delivery rollback', () => {
       );
       getLazyMcpReminderAttachments(ctx, external(['mcp__files__read']));
       restore([createAttachmentMessage(listing)]);
-      expect([...ctx.sentSkillNames.get('main')!]).toEqual(['alpha']);
-      expect(ctx.sentSkillListingFingerprints?.get('main')).toBe(
-        sha1(`full\u0000${listing.content}`),
-      );
+      const { digest, displayDigest } = listing.fingerprints![0];
+      expect([...ctx.sentSkillFingerprints.get('main')!]).toEqual([
+        ['alpha', { digest, displayDigest }],
+      ]);
       expect(ctx.announcedLazyMcpTools.size).toBe(0);
       expect(
         await getSkillListingAttachments(ctx, [skill('alpha')], true, {
@@ -88,7 +91,10 @@ describe('partial attachment delivery rollback', () => {
       expect(delta.names).toEqual(['beta']);
       restore([createAttachmentMessage(full)]);
       expect(ctx.pendingPostCompactDeltaAttachments).toBeNull();
-      expect([...ctx.sentSkillNames.get('main')!]).toEqual(['alpha']);
+      const { digest, displayDigest } = full.fingerprints![0];
+      expect([...ctx.sentSkillFingerprints.get('main')!]).toEqual([
+        ['alpha', { digest, displayDigest }],
+      ]);
       const retried = await getSkillListingAttachments(
         ctx,
         [skill('alpha'), skill('beta')],
@@ -106,6 +112,57 @@ describe('partial attachment delivery rollback', () => {
       ).toEqual([]);
     },
   );
+
+  it('retries an undelivered description change after committing a queued older listing', async () => {
+    const ctx = createAttachmentContext('/workspace');
+    const [full] = await getSkillListingAttachments(ctx, [skill('alpha')]);
+    const { digest, displayDigest } = full.fingerprints![0];
+    ctx.pendingPostCompactDeltaAttachments = [full];
+    const restore = snapshotAttachmentDeltaState(ctx);
+    ctx.pendingPostCompactDeltaAttachments = null;
+    const updated = { ...skill('alpha'), description: 'Updated description' };
+    const [delta] = await getSkillListingAttachments(ctx, [updated]);
+    expect(delta.fingerprints![0].digest).not.toBe(digest);
+
+    restore([createAttachmentMessage(full)]);
+
+    expect(ctx.sentSkillFingerprints.get('main')?.get('alpha')).toEqual({
+      digest,
+      displayDigest,
+    });
+    const [retried] = await getSkillListingAttachments(ctx, [updated]);
+    expect(retried.fingerprints).toEqual(delta.fingerprints);
+    expect(retried.names).toEqual(['alpha']);
+    expect(await getSkillListingAttachments(ctx, [updated])).toEqual([]);
+  });
+
+  it('retries an interrupted removal and restores a delivered removal on resume', async () => {
+    const ctx = createAttachmentContext('/workspace');
+    const alpha = skill('alpha');
+    const beta = skill('beta');
+    const [initial] = await getSkillListingAttachments(ctx, [alpha, beta]);
+    const restore = snapshotAttachmentDeltaState(ctx);
+    const [removal] = await getSkillListingAttachments(ctx, [beta]);
+    expect(removal.removedNames).toEqual(['alpha']);
+
+    restore();
+    const [retry] = await getSkillListingAttachments(ctx, [beta]);
+    expect(retry.toTranscript()).toEqual(removal.toTranscript());
+
+    const delivered = createAttachmentMessage(retry);
+    restore([delivered]);
+    expect(await getSkillListingAttachments(ctx, [beta])).toEqual([]);
+
+    const resumed = createAttachmentContext('/workspace');
+    const messages = JSON.parse(
+      JSON.stringify([createAttachmentMessage(initial), delivered]),
+    ) as Message[];
+    restoreAttachmentTranscriptState(resumed, messages);
+    expect(await getSkillListingAttachments(resumed, [beta])).toEqual([]);
+    expect(
+      await getSkillListingAttachments(resumed, [alpha, beta]),
+    ).toMatchObject([{ names: ['alpha'], isInitial: false }]);
+  });
 
   it('removes only delivered deferred occurrences and keeps the remaining queue ordered', () => {
     const ctx = createAttachmentContext('/workspace');

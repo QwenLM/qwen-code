@@ -56,8 +56,12 @@ function createTerminal(overrides?: Partial<Terminal>): Terminal {
 
 describe('QueryLifecycleRunner', () => {
   let logger: {
-    debug: ReturnType<typeof vi.fn>;
-    warn: ReturnType<typeof vi.fn>;
+    debug: ReturnType<
+      typeof vi.fn<(message: string, ...args: unknown[]) => void>
+    >;
+    warn: ReturnType<
+      typeof vi.fn<(message: string, ...args: unknown[]) => void>
+    >;
   };
 
   beforeEach(() => {

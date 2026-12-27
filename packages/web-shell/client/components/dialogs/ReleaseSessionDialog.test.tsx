@@ -275,13 +275,22 @@ describe('ReleaseSessionDialog selection', () => {
         clientCount: 1,
         updatedAt: '2026-01-01T00:00:00Z',
       },
+      {
+        sessionId: 'sub-session-1',
+        workspaceCwd: '/work/repo',
+        displayName: 'Sub-session',
+        sourceType: 'sub_session',
+        clientCount: 1,
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
     );
     releaseSessionMock.mockClear();
     mount();
 
-    expect(rows()).toHaveLength(2);
+    expect(rows()).toHaveLength(3);
     expect(rows()[0].textContent).toContain('Channel session');
     expect(rows()[1].textContent).toContain('Live session');
+    expect(rows()[2].textContent).toContain('Sub-session');
     act(() => {
       rows()[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });

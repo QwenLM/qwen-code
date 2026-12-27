@@ -22,11 +22,16 @@ import { buildWorkflowTaskNotificationXml } from './workflow-notification.js';
 import { createWorkflowRegistryFromConfig } from './workflow-registry.js';
 import { normalizeWorkflowToolArgs } from './workflow-args.js';
 import { parseWorkflowScript } from './workflow-parser.js';
-import { WORKFLOW_INPUT_DESCRIPTIONS, WORKFLOW_TOOL_DESCRIPTION } from './workflow-prompts.js';
+import {
+  WORKFLOW_INPUT_DESCRIPTIONS,
+  WORKFLOW_TOOL_DESCRIPTION,
+} from './workflow-prompts.js';
 import { isWorkflowAuthoringAvailable } from './workflow-authoring.js';
+import { resolveWorkflowsEnabled } from '../config/feature-flags.js';
 import { summarizeWorkflowInputSchema } from './workflow-schema-summary.js';
 import {
   runWorkflowScript,
+  buildWorkflowErrorTelemetry,
   WorkflowAgentUserRetryError,
   type WorkflowRuntimeResult,
 } from './workflow-runtime.js';
@@ -109,11 +114,18 @@ const WORKFLOW_INPUT_SCHEMA = {
 
 const WORKFLOW_AUTHORING_INPUT_SCHEMA = {
   ...WORKFLOW_INPUT_SCHEMA,
-  properties: Object.fromEntries(Object.entries(WORKFLOW_INPUT_SCHEMA.properties)
-    .map(([name, property]) => [name, {
-      ...property,
-      description: WORKFLOW_INPUT_DESCRIPTIONS[name as keyof typeof WORKFLOW_INPUT_DESCRIPTIONS],
-    }])),
+  properties: Object.fromEntries(
+    Object.entries(WORKFLOW_INPUT_SCHEMA.properties).map(([name, property]) => [
+      name,
+      {
+        ...property,
+        description:
+          WORKFLOW_INPUT_DESCRIPTIONS[
+            name as keyof typeof WORKFLOW_INPUT_DESCRIPTIONS
+          ],
+      },
+    ]),
+  ),
 };
 
 export const WorkflowTool = defineDeclarativeTool<
@@ -130,6 +142,9 @@ export const WorkflowTool = defineDeclarativeTool<
   isOutputMarkdown: true,
   maxResultSizeChars: 100_000,
   validateParams: (params, config, ctx) => {
+    if (!resolveWorkflowsEnabled()) {
+      return 'Workflows are disabled by environment configuration.';
+    }
     if (
       !params.script &&
       !params.scriptPath &&
@@ -182,7 +197,11 @@ export const WorkflowTool = defineDeclarativeTool<
       params.resumeFromRunId ??
       `${WORKFLOW_RUN_ID_PREFIX}${randomUUID().slice(0, 12)}`;
     const taskId = `wf-${randomUUID().slice(0, 12)}`;
-    const transcriptDir = getWorkflowTranscriptDir(projectRoot, sessionId, runId);
+    const transcriptDir = getWorkflowTranscriptDir(
+      projectRoot,
+      sessionId,
+      runId,
+    );
     const outputPath = getWorkflowOutputPath(projectRoot, sessionId, runId);
     const scriptPath =
       resolved.scriptPath ??
@@ -275,8 +294,6 @@ export const WorkflowTool = defineDeclarativeTool<
       }
     }
     config.taskRegistry?.register(task);
-
-
 
     void runWorkflowInBackground({
       config,
@@ -418,11 +435,14 @@ async function runWorkflowInBackground(params: {
     ? getWorkflowJournalPath(projectRoot, sessionId, params.resumedFromRunId)
     : currentJournalPath;
   let result: WorkflowRuntimeResult;
+  let failureOrigin: 'workflow_storage' | 'workflow_runtime' =
+    'workflow_storage';
   try {
     const journal = await WorkflowJournal.load(
       sourceJournalPath,
       currentJournalPath,
     );
+    failureOrigin = 'workflow_runtime';
     result = await runWorkflowScript({
       config: params.config,
       scriptBody: params.scriptBody,
@@ -432,12 +452,7 @@ async function runWorkflowInBackground(params: {
       journal,
       onProgress: (item) =>
         taskRegistry?.updateWorkflowProgress(params.taskId, [item]),
-      invokeAgent: async ({
-        invocation,
-        signal,
-        onProgress,
-        onQueryEvent,
-      }) => {
+      invokeAgent: async ({ invocation, signal, onProgress, onQueryEvent }) => {
         const childAbortController = new AbortController();
         const agentKey = String(invocation.index);
         const onWorkflowAbort = () =>
@@ -445,7 +460,9 @@ async function runWorkflowInBackground(params: {
             params.abortController.signal.reason ?? 'unknown',
           );
         const onAttemptAbort = () =>
-          childAbortController.abort(signal?.reason ?? 'workflow-attempt-abort');
+          childAbortController.abort(
+            signal?.reason ?? 'workflow-attempt-abort',
+          );
         params.abortController.signal.addEventListener(
           'abort',
           onWorkflowAbort,
@@ -508,14 +525,14 @@ async function runWorkflowInBackground(params: {
       totalToolCalls: 0,
       durationMs: 0,
       error: formatWorkflowError(error),
+      errorTelemetry: buildWorkflowErrorTelemetry(error, failureOrigin),
     };
   }
 
   const currentTask = taskRegistry?.get?.(params.taskId);
   const wasPaused =
     params.abortController.signal.reason === 'workflow-pause' ||
-    (currentTask?.type === 'local_workflow' &&
-      currentTask.status === 'paused');
+    (currentTask?.type === 'local_workflow' && currentTask.status === 'paused');
   const wasKilled =
     !wasPaused &&
     (params.abortController.signal.aborted ||
@@ -537,8 +554,7 @@ async function runWorkflowInBackground(params: {
     }
   } else if (
     currentTask === undefined ||
-    (currentTask.type === 'local_workflow' &&
-      currentTask.status === 'running')
+    (currentTask.type === 'local_workflow' && currentTask.status === 'running')
   ) {
     status = workflowStatus(params.abortController.signal, result);
     taskRegistry?.update(params.taskId, {
@@ -595,17 +611,13 @@ async function runWorkflowInBackground(params: {
       sessionId,
       params.runId,
     );
-    await writeWorkflowRunManifest(
-      projectRoot,
-      sessionId,
-      {
-        ...previousManifest,
-        updatedAt: new Date().toISOString(),
-        status,
-        ...(outputPath ? { outputPath } : {}),
-        agents: agentIndex,
-      },
-    );
+    await writeWorkflowRunManifest(projectRoot, sessionId, {
+      ...previousManifest,
+      updatedAt: new Date().toISOString(),
+      status,
+      ...(outputPath ? { outputPath } : {}),
+      agents: agentIndex,
+    });
   } catch (error) {
     runLogger.warn(
       `[Workflow] Failed to update manifest for ${params.taskId}: ${formatWorkflowError(error)}`,
@@ -691,7 +703,9 @@ function buildWorkflowRunAgentIndex(
   const updatedAt = new Date().toISOString();
   return progress
     .filter(
-      (item): item is Extract<WorkflowProgressItem, { type: 'workflow_agent' }> =>
+      (
+        item,
+      ): item is Extract<WorkflowProgressItem, { type: 'workflow_agent' }> =>
         item.type === 'workflow_agent',
     )
     .sort((a, b) => a.index - b.index)
@@ -770,7 +784,9 @@ async function resolveChildWorkflowScript(
 ): Promise<ResolvedWorkflowRuntimeScript> {
   const resolved = request.scriptPath
     ? await readWorkflowScriptFile(request.scriptPath, config.getProjectRoot())
-    : await createWorkflowRegistryFromConfig(config).resolve(request.name ?? '');
+    : await createWorkflowRegistryFromConfig(config).resolve(
+        request.name ?? '',
+      );
   const parsed = parseWorkflowScript(resolved.script);
   return {
     meta: parsed.meta,
@@ -789,18 +805,13 @@ function parseWorkflowScriptForTool(
   try {
     return parseWorkflowScript(script, { includeSourceContext: true });
   } catch (error) {
-    if (
-      params.name !== undefined ||
-      (!params.script && !params.scriptPath)
-    ) {
+    if (params.name !== undefined || (!params.script && !params.scriptPath)) {
       throw error;
     }
-    const toolNames = ctx?.agentLoopContext?.getParentToolSchemas?.()
+    const toolNames = ctx?.agentLoopContext
+      ?.getParentToolSchemas?.()
       ?.map((tool) => tool.name);
-    if (
-      !toolNames ||
-      !isWorkflowAuthoringAvailable(config, toolNames)
-    ) {
+    if (!toolNames || !isWorkflowAuthoringAvailable(config, toolNames)) {
       throw error;
     }
     throw new Error(

@@ -189,6 +189,7 @@ export function toManagedQuestionPermissionRequest(
           id: option.id,
           label: option.label,
           description: option.description ?? '',
+          ...(option.recommended === true ? { recommended: true } : {}),
         })),
         multiSelect: question.multiple,
         required: question.required,

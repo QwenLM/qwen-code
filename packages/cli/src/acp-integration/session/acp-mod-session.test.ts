@@ -6,12 +6,6 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import {
-  StreamEventType,
-  type StreamEvent,
-} from '@qwen-code/qwen-code-core/core/llm-chat.js';
-import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
-import type { GenerateContentResponse } from '@google/genai';
 import type { LoadedSettings } from '../../config/settings.js';
 import type { ModAcpHost, ModTurn } from '../../services/mod-session.js';
 import { AcpDisplayTranslationRows } from './acp-display-translation-rows.js';
@@ -366,7 +360,7 @@ describe('AcpModSession', () => {
     },
   );
 
-  it('reads a legacy stream as the model events a turn hears', async () => {
+  it('starts a turn with the prompt, its signal, abort check and prompt id', async () => {
     mocks.initialize.mockResolvedValue();
     const turn = {
       id: 'turn-1',
@@ -377,43 +371,13 @@ describe('AcpModSession', () => {
     const { mods } = create();
     const abort = () => true;
     const signal = new AbortController().signal;
-    const running = mods.startTurn('Fix it', signal, abort, 'p-1')!;
+    mods.startTurn('Fix it', signal, abort, 'p-1');
     expect(mocks.startTurn).toHaveBeenCalledWith(
       'Fix it',
       signal,
       abort,
       'p-1',
     );
-    const chunk = (parts: Array<{ text: string; thought?: boolean }>) =>
-      ({
-        type: StreamEventType.CHUNK,
-        value: {
-          candidates: [{ content: { parts } }],
-        } as unknown as GenerateContentResponse,
-      }) satisfies StreamEvent;
-    running.sawStream(
-      chunk([{ text: 'Thinking', thought: true }, { text: 'Hel' }]),
-    );
-    running.sawStream({ type: StreamEventType.RETRY, isContinuation: true });
-    running.sawStream(chunk([{ text: 'lo' }]));
-    running.sawStream({ type: StreamEventType.RETRY });
-    running.sawStream({
-      type: StreamEventType.MODEL_FALLBACK,
-      info: {} as never,
-    });
-    const usage = { promptTokenCount: 3 };
-    running.finishStream(usage);
-    expect(turn.saw.mock.calls.map(([event]) => event)).toEqual([
-      { type: LlmEventType.Content, value: 'Hel' },
-      { type: LlmEventType.Retry, isContinuation: true },
-      { type: LlmEventType.Content, value: 'lo' },
-      { type: LlmEventType.Retry },
-      { type: LlmEventType.Retry },
-      {
-        type: LlmEventType.Finished,
-        value: { reason: undefined, usageMetadata: usage },
-      },
-    ]);
   });
 
   it.each([

@@ -16,12 +16,12 @@ import {
 } from 'react';
 
 import type {
-  SessionStats,
-  ModelStats,
-  RoleStats,
+  SessionMetrics,
+  ModelMetrics,
+  RoleMetrics,
   ToolCallStats,
 } from '@qwen-code/core';
-import { sessionStatsService, sessionId } from '@qwen-code/core';
+import { uiTelemetryService, sessionId } from '@qwen-code/core';
 
 export enum ToolCallDecision {
   ACCEPT = 'accept',
@@ -30,7 +30,7 @@ export enum ToolCallDecision {
   AUTO_ACCEPT = 'auto_accept',
 }
 
-function areModelStatsEqual(a: ModelStats, b: ModelStats): boolean {
+function areModelMetricsEqual(a: ModelMetrics, b: ModelMetrics): boolean {
   if (
     a.api.totalRequests !== b.api.totalRequests ||
     a.api.totalErrors !== b.api.totalErrors ||
@@ -76,7 +76,7 @@ function areToolCallStatsEqual(a: ToolCallStats, b: ToolCallStats): boolean {
   return true;
 }
 
-function areStatsEqual(a: SessionStats, b: SessionStats): boolean {
+function areMetricsEqual(a: SessionMetrics, b: SessionMetrics): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
 
@@ -133,7 +133,7 @@ function areStatsEqual(a: SessionStats, b: SessionStats): boolean {
   if (modelsAKeys.length !== modelsBKeys.length) return false;
 
   for (const key of modelsAKeys) {
-    if (!b.models[key] || !areModelStatsEqual(a.models[key], b.models[key])) {
+    if (!b.models[key] || !areModelMetricsEqual(a.models[key], b.models[key])) {
       return false;
     }
   }
@@ -141,12 +141,12 @@ function areStatsEqual(a: SessionStats, b: SessionStats): boolean {
   return true;
 }
 
-export type { SessionStats, ModelStats, RoleStats };
+export type { SessionMetrics, ModelMetrics, RoleMetrics };
 
 export interface SessionStatsState {
   sessionId: string;
   sessionStartTime: Date;
-  stats: SessionStats;
+  metrics: SessionMetrics;
   lastPromptTokenCount: number;
   promptCount: number;
 }
@@ -196,29 +196,29 @@ export const SessionStatsProvider: React.FC<{
   const [stats, setStats] = useState<SessionStatsState>({
     sessionId: initialSessionId,
     sessionStartTime: new Date(),
-    stats: sessionStatsService.getStats(),
+    metrics: uiTelemetryService.getMetrics(),
     lastPromptTokenCount: 0,
     promptCount: 0,
   });
 
   useEffect(() => {
     const handleUpdate = ({
-      stats,
+      metrics,
       lastPromptTokenCount,
     }: {
-      stats: SessionStats;
+      metrics: SessionMetrics;
       lastPromptTokenCount: number;
     }) => {
       setStats((prevState) => {
         if (
           prevState.lastPromptTokenCount === lastPromptTokenCount &&
-          areStatsEqual(prevState.stats, stats)
+          areMetricsEqual(prevState.metrics, metrics)
         ) {
           return prevState;
         }
         return {
           ...prevState,
-          stats,
+          metrics,
           lastPromptTokenCount,
         };
       });
@@ -233,16 +233,16 @@ export const SessionStatsProvider: React.FC<{
       }));
     };
 
-    sessionStatsService.on('update', handleUpdate);
-    sessionStatsService.on('clear', handleClear);
+    uiTelemetryService.on('update', handleUpdate);
+    uiTelemetryService.on('clear', handleClear);
     handleUpdate({
-      stats: sessionStatsService.getStats(),
-      lastPromptTokenCount: sessionStatsService.getLastPromptTokenCount(),
+      metrics: uiTelemetryService.getMetrics(),
+      lastPromptTokenCount: uiTelemetryService.getLastPromptTokenCount(),
     });
 
     return () => {
-      sessionStatsService.off('update', handleUpdate);
-      sessionStatsService.off('clear', handleClear);
+      uiTelemetryService.off('update', handleUpdate);
+      uiTelemetryService.off('clear', handleClear);
     };
   }, [resolveSessionId]);
 

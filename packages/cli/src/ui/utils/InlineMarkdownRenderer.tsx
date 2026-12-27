@@ -8,7 +8,7 @@ import React from 'react';
 import { Text } from 'ink';
 import { theme } from '../semantic-colors.js';
 import stringWidth from 'string-width';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { renderInlineLatex } from './latexRenderer.js';
 import {
   INK_INLINE_MARKDOWN_PATTERN,
@@ -26,6 +26,7 @@ import {
   mergeInlineMathMatches,
   unescapeMarkdownBeforeMath,
   unescapeMarkdownDollars,
+  unescapeMarkdownLinkLabel,
 } from './inline-math.js';
 
 // Constants for Markdown parsing
@@ -192,7 +193,7 @@ const RenderInlineInternal: React.FC<RenderInlineProps> = ({
           // `(url)` suffix) when OSC 8 is active. The legacy `label (url)`
           // branch leaves both intact so today's unsupported-terminal
           // output stays byte-identical.
-          const renderedLinkText = unescapeMarkdownDollars(linkText);
+          const renderedLinkText = unescapeMarkdownLinkLabel(linkText);
           const safeLabel = wrapOsc8
             ? sanitizeForOsc(renderedLinkText)
             : renderedLinkText;

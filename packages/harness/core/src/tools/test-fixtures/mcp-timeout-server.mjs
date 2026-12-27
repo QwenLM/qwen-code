@@ -25,6 +25,13 @@ const lines = readline.createInterface({ input: process.stdin });
 lines.on('line', (line) => {
   const message = JSON.parse(line);
 
+  if (
+    message.method === 'server/discover' &&
+    process.env['MCP_TIMEOUT_FIXTURE_IGNORE_DISCOVER'] === '1'
+  ) {
+    return;
+  }
+
   if (message.method === 'initialize') {
     setTimeout(() => {
       send({
@@ -77,6 +84,17 @@ lines.on('line', (line) => {
       clearTimeout(timer);
       pendingCalls.delete(message.params.requestId);
     }
+    return;
+  }
+
+  // Answer other requests (e.g. the client's server/discover probe) like a
+  // server that does not implement them, so the client falls back promptly.
+  if (message.id !== undefined) {
+    send({
+      jsonrpc: '2.0',
+      id: message.id,
+      error: { code: -32601, message: 'Method not found' },
+    });
   }
 });
 

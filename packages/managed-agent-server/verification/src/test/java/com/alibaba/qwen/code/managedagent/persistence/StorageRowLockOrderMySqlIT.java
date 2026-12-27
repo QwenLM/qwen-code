@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties.RuntimeBroker.WorkspaceMount;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
@@ -88,10 +89,13 @@ class StorageRowLockOrderMySqlIT {
     @ParameterizedTest(name = "shared admission = {0}")
     @ValueSource(booleans = {false, true})
     void storageAdmissionAndAnAliasLockerQueueInsteadOfDeadlocking(boolean shared) throws Exception {
+        registerLocal();
         // The alias locker starts once admission has read the row for its
         // fence, and admission goes on only after the locker is waiting.
         var admissionJdbc = new PausingJdbc(database.source(), " FROM ma_storage ",
-                () -> transactions.executeWithoutResult(status -> JdbcSshWorkspaceStore.physicalKey(jdbc, TENANT, STORAGE)));
+                () -> transactions.executeWithoutResult(status ->
+                        assertThat(JdbcWorkspaceExecutionStore.storageKey(jdbc, TENANT, STORAGE, LockMode.UPDATE))
+                                .isEqualTo(PHYSICAL)));
         Future<?> admission = threads.submit(() -> transactions.executeWithoutResult(status -> admit(admissionJdbc, shared)));
 
         admission.get(30, TimeUnit.SECONDS);
@@ -200,7 +204,9 @@ class StorageRowLockOrderMySqlIT {
         String later = "lock-order-later-tenant";
         var committed = new ManagedSchemaJdbcTemplate(new DriverManagerDataSource(database.url(),
                 System.getProperty("mysql.user"), System.getProperty("mysql.password", "")));
-        transactions.executeWithoutResult(status -> {
+        var repeatableRead = new TransactionTemplate(new DataSourceTransactionManager(database.source()));
+        repeatableRead.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        repeatableRead.executeWithoutResult(status -> {
             // The recovery's REPEATABLE READ snapshot starts here; the alias
             // is committed after it, from another connection.
             jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage", Integer.class);

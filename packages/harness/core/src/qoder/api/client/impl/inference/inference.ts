@@ -31,6 +31,7 @@ const RESPONSES_PATH = '/api/v1/responses';
 
 export interface QoderInferenceApiOptions {
   readonly gatewayBaseUrl: string;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly generateId?: () => string;
 }
 
@@ -80,6 +81,7 @@ export class QoderInferenceApiImpl implements QoderInferenceApi {
       .path(RESPONSES_PATH)
       .query({ AgentId: QODER_AGENT_ID })
       .origin(this.options.gatewayBaseUrl)
+      .headers(this.options.headers ?? {})
       .requireLogin()
       .session(sessionId)
       .requestSet(requestSetId)

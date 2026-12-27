@@ -5,7 +5,8 @@ import java.util.regex.Pattern;
 
 /**
  * The Harness 409 codes that heal on their own: a fenced predecessor's
- * writer lease lapses, a busy or briefly unavailable Workspace frees up,
+ * writer lease lapses, a writer whose boot lease lapsed re-acquires once its
+ * boot polls again, a busy or briefly unavailable Workspace frees up,
  * a closing Session finishes, a full cold-open admission slot frees up.
  * A public route crosses them as the retryable 503, never as a conflict
  * a client reads as final.
@@ -21,7 +22,7 @@ import java.util.regex.Pattern;
  */
 public final class HarnessConflictCodes {
     private static final Set<String> TRANSIENT = Set.of(
-            "managed_session_writer_conflict", "workspace_busy",
+            "managed_session_writer_conflict", "managed_session_writer_boot_lapsed", "workspace_busy",
             "workspace_unavailable", "hosted_session_closing",
             "hosted_session_open_busy");
 

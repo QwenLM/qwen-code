@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.extensions;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
@@ -32,6 +33,7 @@ import java.util.function.Supplier;
 
 @Service
 public class ManagedExtensionManagementService {
+    private static final List<String> DEGRADED_COMPONENTS = List.of("agents", "mcp", "hooks", "workflows");
     private final SessionPolicyStore store;
     private final ManagedAgentService sessions;
     private final ManagedExtensionRecordStore records;
@@ -145,6 +147,21 @@ public class ManagedExtensionManagementService {
         List<ManagedExtensionPackages.Pin> pins = json.convertValue(command.get("extensions"), json.getTypeFactory().constructCollectionType(
                 List.class, ManagedExtensionPackages.Pin.class));
         packages.authorizeSelection(tenant, actor, session.workspace().getWorkspaceId(), pins);
+        if (!harness.supportsSkillAllowedTools()
+                && packages.requiresSkillAllowedToolsCapability(
+                        tenant, session.workspace().getWorkspaceId(), pins)) {
+            throw unsupported();
+        }
+        if (!harness.supportsMcpTrust()
+                && packages.requiresMcpTrustCapability(
+                        tenant, session.workspace().getWorkspaceId(), pins)) {
+            throw unsupported();
+        }
+        if (!harness.supportsSubagentApprovalMode()
+                && packages.requiresSubagentApprovalModeCapability(
+                        tenant, session.workspace().getWorkspaceId(), pins)) {
+            throw unsupported();
+        }
         return invoke(() -> harness.applyExtensions(tenant, sessionId, request), sessionId, operationId);
     }
 
@@ -239,7 +256,7 @@ public class ManagedExtensionManagementService {
             if (components == null) {
                 continue;
             }
-            if (!components.isArray() || components.size() > 3) {
+            if (!components.isArray() || components.size() > DEGRADED_COMPONENTS.size()) {
                 throw corrupt();
             }
             if (components.isEmpty()) {
@@ -247,13 +264,13 @@ public class ManagedExtensionManagementService {
             }
             Set<String> seen = new HashSet<>();
             for (JsonNode component : components) {
-                if (!component.isTextual() || !Set.of("agents", "mcp", "hooks").contains(component.asText())
+                if (!component.isTextual() || !DEGRADED_COMPONENTS.contains(component.asText())
                         || !seen.add(component.asText())) {
                     throw corrupt();
                 }
             }
             ArrayNode list = degraded.putArray(entry.path("pin").path("extensionId").asText());
-            for (String component : List.of("agents", "mcp", "hooks")) {
+            for (String component : DEGRADED_COMPONENTS) {
                 if (seen.contains(component)) {
                     list.add(component);
                 }
@@ -280,7 +297,7 @@ public class ManagedExtensionManagementService {
 
     private JsonNode invoke(Supplier<Map<String, Object>> request, String sessionId, String operationId) {
         try {
-            JsonNode result = json.valueToTree(request.get());
+            JsonNode result = json.valueToTree(HarnessClaimWait.awaiting(request));
             if (!sessionId.equals(result.path("sessionId").asText()) || !operationId.equals(result.path("operation").path("operationId").asText())) {
                 throw corrupt();
             }
@@ -292,7 +309,7 @@ public class ManagedExtensionManagementService {
                 throw new ManagedAgentException(status.value(), error.getErrorCode(), "Extension configuration was refused.");
             }
             throw unavailable();
-        } catch (HarnessFailure error) {
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw unavailable();
         }
     }

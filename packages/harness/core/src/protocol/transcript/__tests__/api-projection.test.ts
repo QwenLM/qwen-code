@@ -174,7 +174,7 @@ describe('normalizeMessagesForAPI', () => {
         {
           role: 'tool',
           toolCallId: 'tu_1',
-          content: [{ type: 'text', text: 'result' }],
+          content: 'result',
         },
         { role: 'user', content: [{ type: 'text', text: 'Hi' }] },
       ]);
@@ -332,7 +332,7 @@ describe('normalizeMessagesForAPI', () => {
         {
           role: 'tool',
           toolCallId: 'tu_123',
-          content: [{ type: 'text', text: 'result' }],
+          content: 'result',
         },
         { role: 'user', content: [{ type: 'text', text: 'Hello' }] },
       ]);
@@ -620,7 +620,7 @@ describe('normalizeMessagesForAPI', () => {
         role: 'tool',
         toolCallId: 'tu_str',
         isError: true,
-        content: [{ type: 'text', text: 'string error content' }],
+        content: 'string error content',
       });
     });
 
@@ -764,12 +764,12 @@ describe('normalizeMessagesForAPI', () => {
         {
           role: 'tool',
           toolCallId: 'tu_1',
-          content: [{ type: 'text', text: 'result 1' }],
+          content: 'result 1',
         },
         {
           role: 'tool',
           toolCallId: 'tu_2',
-          content: [{ type: 'text', text: 'result 2' }],
+          content: 'result 2',
         },
         {
           role: 'user',

@@ -22,7 +22,7 @@ import {
   createAskHandler,
   withPermissionRequestHook,
   REPEATED_TOOL_CALL_PERMISSION_KIND,
-  type AskFactsStore,
+  type AskMetricsStore,
   type AskPresenter,
   type AskPrompt,
   type AskSettlement,
@@ -133,6 +133,15 @@ export interface QueuedPermissionPrompt extends AskPrompt {
 
   /** Nobody answered — escape, or the turn was interrupted. Not a refusal. */
   abort(): void;
+
+  /**
+   * One-way note that the user first touched this prompt. Idempotent: only the
+   * first call counts, and a prompt the user pokes then abandons still had an
+   * interaction. This is the "idle until first keypress" half of the prompt's
+   * wall-clock wait — separate from the settlement because it is about *when the
+   * user started*, not *what they decided*.
+   */
+  noteFirstInteraction(): void;
 }
 
 export interface PermissionQueueStore {
@@ -160,6 +169,14 @@ export interface PermissionQueueStore {
 
   /** One prompt, by tool-use id. */
   getById(toolUseId: string): QueuedPermissionPrompt | undefined;
+
+  /**
+   * Milliseconds from when the prompt was enqueued to the user's first
+   * interaction, or undefined when nobody touched it. Undefined is not zero: a
+   * prompt settled by an SDK callback, ACP, a named-tool service or a remote
+   * worker had no human at all, and its idle span is meaningless rather than 0.
+   */
+  getIdleLatencyMs(toolUseId: string): number | undefined;
 
   /** Subscribe to queue changes. Returns an unsubscribe function. */
   subscribe(listener: QueueChangeListener): () => void;
@@ -205,11 +222,11 @@ export interface PermissionQueueStoreOptions {
   getCurrentMode?: () => PermissionMode | undefined;
 
   /**
-   * The session's ask-facts store, where a settlement's winner is recorded for
-   * the execution gate to read. Absent (tests, hosts with no config) nothing is
-   * recorded and the prompt still works.
+   * The session's ask-facts store, where a settlement's attribution and timing
+   * are recorded for telemetry to consume. Absent (tests, hosts with no config)
+   * nothing is recorded and the prompt still works.
    */
-  askFacts?: AskFactsStore;
+  askMetrics?: AskMetricsStore;
 }
 
 export function createPermissionQueueStore(
@@ -219,15 +236,51 @@ export function createPermissionQueueStore(
   let snapshot: readonly QueuedPermissionPrompt[] = [];
   const listeners = new Set<QueueChangeListener>();
 
+  // Wall-clock timing per prompt, keyed by tool-use id. Kept off the item handed
+  // to React because it is a measurement, not something to display. `enqueuedAt`
+  // is set when the prompt appears; `firstInteractionAt` the first time the user
+  // touches it. Their difference is the "nobody touched it" span of the wait.
+  const enqueuedAt = new Map<string, number>();
+  const firstInteractionAt = new Map<string, number>();
+  // How many times a live prompt was replaced in place by a recheck refresh,
+  // per tool-use id. Part of the ask-authorization telemetry: a prompt the model
+  // rewrote under the user counts its updates here.
+  const updateCount = new Map<string, number>();
+
+  function noteFirstInteraction(toolUseId: string): void {
+    if (!firstInteractionAt.has(toolUseId)) {
+      firstInteractionAt.set(toolUseId, Date.now());
+    }
+  }
+
   /**
-   * Fold the settlement into the ask side channel side channel, keyed by tool-use id,
-   * the instant the human answers — before `settle` resolves the check, so the
-   * value is present when the gate reads it. Recheck-won prompts never reach
-   * here (their teardown runs instead), which is correct: that decision is
-   * `toolCheck`, not `ask`, and consumes nothing.
+   * Fold the timing this store measured into the ask-metrics side channel, keyed
+   * by tool-use id, the instant the human answers — before `settle` resolves the
+   * check, so the value is present when the gate consumes it. Recheck-won prompts
+   * never reach here (their teardown runs instead), which is correct: that
+   * decision is `toolCheck`, not `ask`, and consumes nothing.
    */
-  function recordSettlement(toolUseId: string): void {
-    options.askFacts?.record(toolUseId, { winnerParty: 'prompt' });
+  function recordSettlement(
+    toolUseId: string,
+    decisionOption: 'allow' | 'deny' | 'abort',
+    outcome: string,
+    hasFeedback: boolean,
+  ): void {
+    const started = enqueuedAt.get(toolUseId);
+    const touched = firstInteractionAt.get(toolUseId);
+    options.askMetrics?.record(toolUseId, {
+      handlerKind: 'interactive',
+      promptChannel: 'tui_dialog',
+      winnerParty: 'prompt',
+      decisionOption,
+      outcome,
+      hasFeedback,
+      updateCount: updateCount.get(toolUseId) ?? 0,
+      ...(started !== undefined ? { waitLatencyMs: Date.now() - started } : {}),
+      ...(started !== undefined && touched !== undefined
+        ? { idleLatencyMs: touched - started }
+        : {}),
+    });
   }
 
   function notify(): void {
@@ -244,12 +297,16 @@ export function createPermissionQueueStore(
       items.splice(index, 1);
       notify();
     }
+    enqueuedAt.delete(toolUseId);
+    firstInteractionAt.delete(toolUseId);
+    updateCount.delete(toolUseId);
   }
 
   function enqueue(
     prompt: AskPrompt,
     settle: (result: AskSettlement) => void,
   ): void {
+    enqueuedAt.set(prompt.toolUseId, Date.now());
     items.push({
       ...prompt,
       approve(options_) {
@@ -261,19 +318,23 @@ export function createPermissionQueueStore(
             suggestionsToRemember(prompt),
           );
         }
-        recordSettlement(prompt.toolUseId);
+        const hasFeedback = !!options_?.input;
+        recordSettlement(prompt.toolUseId, 'allow', 'approved', hasFeedback);
         settle({
           kind: 'approved',
           ...(options_?.input ? { input: options_.input } : {}),
         });
       },
       reject(reason_) {
-        recordSettlement(prompt.toolUseId);
+        recordSettlement(prompt.toolUseId, 'deny', 'rejected', !!reason_);
         settle({ kind: 'rejected', ...(reason_ ? { reason: reason_ } : {}) });
       },
       abort() {
-        recordSettlement(prompt.toolUseId);
+        recordSettlement(prompt.toolUseId, 'abort', 'aborted', false);
         settle({ kind: 'aborted' });
+      },
+      noteFirstInteraction() {
+        noteFirstInteraction(prompt.toolUseId);
       },
     });
     notify();
@@ -295,6 +356,10 @@ export function createPermissionQueueStore(
       if (index === -1) {
         return;
       }
+      updateCount.set(
+        prompt.toolUseId,
+        (updateCount.get(prompt.toolUseId) ?? 0) + 1,
+      );
       // Replaced in place, keeping the callbacks: they close over this
       // judgement's one settle function, and the queue position must not jump
       // while the user is looking at it. Suggestions follow the fresh check
@@ -314,15 +379,18 @@ export function createPermissionQueueStore(
 
   // A PermissionRequest hook, when wired, races the dialog: the prompt shows
   // immediately and whichever settles first wins. With no bridge the presenter
-  // is used as-is.
+  // is used as-is. The channel rides into a hook settlement's ask metrics so
+  // the win stays attributable to its surface.
   const askHandler = createAskHandler(
     options.hookBridge
-      ? withPermissionRequestHook(presenter, options.hookBridge)
+      ? withPermissionRequestHook(presenter, options.hookBridge, {
+          promptChannel: 'tui_dialog',
+        })
       : presenter,
     {
       onPromptShown: options.onPromptShown,
       getCurrentMode: options.getCurrentMode,
-      getAskFacts: () => options.askFacts,
+      getAskMetrics: () => options.askMetrics,
     },
   );
 
@@ -330,6 +398,7 @@ export function createPermissionQueueStore(
     askHandler,
 
     presentProxied(prompt, settlements, confirmationDetails) {
+      enqueuedAt.set(prompt.toolUseId, Date.now());
       items.push({
         ...prompt,
         ...(confirmationDetails ? { confirmationDetails } : {}),
@@ -340,6 +409,9 @@ export function createPermissionQueueStore(
         },
         reject: settlements.reject,
         abort: settlements.abort,
+        noteFirstInteraction() {
+          noteFirstInteraction(prompt.toolUseId);
+        },
       });
       notify();
       return () => removeById(prompt.toolUseId);
@@ -351,6 +423,16 @@ export function createPermissionQueueStore(
 
     getById(toolUseId: string): QueuedPermissionPrompt | undefined {
       return items.find((item) => item.toolUseId === toolUseId);
+    },
+
+    getIdleLatencyMs(toolUseId: string): number | undefined {
+      const started = enqueuedAt.get(toolUseId);
+      const touched = firstInteractionAt.get(toolUseId);
+      // Undefined when nobody touched it — not zero. removeById clears both, so a
+      // prompt already taken off screen also yields undefined.
+      return started !== undefined && touched !== undefined
+        ? touched - started
+        : undefined;
     },
 
     subscribe(listener: QueueChangeListener): () => void {

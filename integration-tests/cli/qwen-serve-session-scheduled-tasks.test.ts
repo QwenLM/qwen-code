@@ -4,11 +4,20 @@ import { appendFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+  type TestContext,
+} from 'vitest';
 import { DaemonClient } from '@qwen-code/sdk';
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   fakeToolCall,
+  isIncrementalMemoryRequest,
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
@@ -170,6 +179,7 @@ const english: TranslateFn = ((key: string) => {
 
 beforeAll(async () => {
   fake = await startFakeOpenAIServer(({ body }) => {
+    if (isIncrementalMemoryRequest(body)) return { content: '{"changes":[]}' };
     const last = latestUserText(JSON.stringify(body));
     if (last.includes('CREATE_SESSION_CRON_')) {
       return {
@@ -209,8 +219,33 @@ afterAll(async () => {
 });
 
 const CREATE_MANUAL_PROMPT = 'RUN_BOUND_SESSION_MANUALLY';
-let sessionId: string;
-let boundPersistentTaskId: string;
+async function createBoundTask(onTestFinished: TestContext['onTestFinished']) {
+  const { sessionId, clientId } = await client.createOrAttachSession({
+    workspaceCwd: HOME,
+    approvalMode: 'yolo',
+    sessionScope: 'thread',
+  });
+  onTestFinished(async () => {
+    await client.closeSession(sessionId, clientId);
+  });
+  const task = (await scheduledTaskRequest('/scheduled-tasks', {
+    method: 'POST',
+    body: {
+      cron: '0 0 * * *',
+      prompt: CREATE_MANUAL_PROMPT,
+      recurring: true,
+      sessionId,
+      sessionMode: 'persistent',
+    },
+  })) as DaemonScheduledTask;
+  onTestFinished(async () => {
+    await scheduledTaskRequest(
+      `/scheduled-tasks/${task.id}?expectedSessionId=${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    );
+  });
+  return { sessionId, task };
+}
 
 describe('real daemon session scheduled tasks', () => {
   it('enumerates and cancels session cron/jobs and preserves durable tasks', async () => {
@@ -218,7 +253,7 @@ describe('real daemon session scheduled tasks', () => {
       workspaceCwd: HOME,
       approvalMode: 'yolo',
     });
-    sessionId = session.sessionId;
+    const { sessionId } = session;
     await client.prompt(sessionId, {
       prompt: [{ type: 'text', text: 'CREATE_SESSION_CRON_1' }],
     });
@@ -254,23 +289,19 @@ describe('real daemon session scheduled tasks', () => {
     expect(route).toMatchObject({ tasks: [] });
   }, 60_000);
 
-  it('requires a genuine bound-session prompt for manual runs, not a record-only /run call', async () => {
-    const manualSession = await client.createOrAttachSession({
-      workspaceCwd: HOME,
-      approvalMode: 'yolo',
-    });
-    sessionId = manualSession.sessionId;
-    const created = (await scheduledTaskRequest('/scheduled-tasks', {
-      method: 'POST',
-      body: {
-        cron: '0 0 * * *',
-        prompt: CREATE_MANUAL_PROMPT,
-        recurring: true,
-        sessionId,
-        sessionMode: 'persistent',
-      },
-    })) as DaemonScheduledTask;
-    boundPersistentTaskId = created.id;
+  it('requires a genuine bound-session prompt for manual runs, not a record-only /run call', async ({
+    onTestFinished,
+  }) => {
+    const requestsAtStart = fake.requests.length;
+    const { sessionId, task: created } = await createBoundTask(onTestFinished);
+    const deliveredManualPrompts = () =>
+      fake.requests
+        .slice(requestsAtStart)
+        .filter(
+          ({ body }) =>
+            !isIncrementalMemoryRequest(body) &&
+            latestUserText(JSON.stringify(body)).includes(CREATE_MANUAL_PROMPT),
+        );
 
     // Negative control: previous environment-panel behavior, a bare /run
     // POST, records but cannot ever send this bound-session prompt. Freeze
@@ -284,7 +315,9 @@ describe('real daemon session scheduled tasks', () => {
     await client.prompt(sessionId, {
       prompt: [{ type: 'text', text: 'POST_BARE_RUN_QUIESCENCE' }],
     });
-    expect(JSON.stringify(fake.requests)).not.toContain(CREATE_MANUAL_PROMPT);
+    expect(JSON.stringify(fake.requests.slice(requestsAtStart))).not.toContain(
+      CREATE_MANUAL_PROMPT,
+    );
     expect(bareRun.runs.filter((run) => run.kind === 'manual')).toHaveLength(
       (created.runs ?? []).filter((run) => run.kind === 'manual').length + 1,
     );
@@ -336,6 +369,7 @@ describe('real daemon session scheduled tasks', () => {
       },
     );
     expect(order).toEqual(['fresh', 'assert-owner', 'enqueue', 'record']);
+    expect(deliveredManualPrompts()).toHaveLength(1);
 
     const transcript = await client.getSessionTranscriptPage(sessionId);
     expect(JSON.stringify(transcript)).toContain(
@@ -364,17 +398,24 @@ describe('real daemon session scheduled tasks', () => {
     expect(snapshots.sessionId).toBe(sessionId);
   }, 60_000);
 
-  it('does not let the cron task cancel route cancel a durable task', async () => {
-    const tasks = await scheduledTaskRequest('/scheduled-tasks');
-    const durable = (tasks as { tasks: DaemonScheduledTask[] }).tasks.find(
-      (task) => task.id === boundPersistentTaskId,
-    )!;
-    expect(durable).toBeDefined();
+  it('does not let the cron task cancel route cancel a durable task', async ({
+    onTestFinished,
+  }) => {
+    const { sessionId, task: durable } = await createBoundTask(onTestFinished);
     expect(durable.sessionId).toBe(sessionId);
-    const result = (await scheduledTaskRequest(
-      `/session/${sessionId}/tasks/${durable.id}/cancel`,
-      { method: 'POST', body: { kind: 'cron' } },
-    )) as { cancelled: boolean; reason?: string };
+    // Until the scheduler sees the new task, cancellation returns not_found.
+    const result = await vi.waitUntil(
+      async () => {
+        const response = (await scheduledTaskRequest(
+          `/session/${sessionId}/tasks/${durable.id}/cancel`,
+          { method: 'POST', body: { kind: 'cron' } },
+        )) as { cancelled: boolean; reason?: string };
+        return response.cancelled === false && response.reason === 'not_found'
+          ? false
+          : response;
+      },
+      { timeout: 5_000 },
+    );
     expect(result).toMatchObject({
       cancelled: false,
       reason: 'not_session_scoped',

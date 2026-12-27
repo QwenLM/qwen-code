@@ -3,79 +3,26 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.h2.jdbcx.JdbcDataSource;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-public class ToolPublicationRetentionStoreTest {
-    protected JdbcTemplate jdbc;
-    protected DataSourceTransactionManager manager;
-    protected TransactionTemplate tx;
-    protected ToolPublicationRetentionStore retention;
-    protected ObjectNode key;
-    protected String tenant;
-    protected String session;
-    protected String scope;
-
-    protected javax.sql.DataSource dataSource() {
-        var source = new JdbcDataSource();
-        source.setURL("jdbc:h2:mem:retention-" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000");
-        return source;
-    }
-
-    @BeforeEach
-    void setup() {
-        var source = dataSource();
-        ManagedSchema.initialize(source);
-        jdbc = new ManagedSchemaJdbcTemplate(source);
-        manager = new DataSourceTransactionManager(source);
-        tx = new TransactionTemplate(manager);
-        retention = new ToolPublicationRetentionStore(jdbc, manager);
-        tenant = UUID.randomUUID().toString();
-        session = "session-1";
-        scope = com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.publicationScopeRef(tenant, "workspace-1", session);
-        key = new ObjectMapper().createObjectNode().put("tenantId", tenant)
-                .put("workspaceId", "workspace-1").put("sessionId", session);
-        jdbc.update("INSERT INTO ma_output_capture (scope_ref, tenant_id, workspace_id, session_id,"
-                + " publication_id, execution_call_id, capture_id, binding_json, binding_digest, token_hash, state,"
-                + " capture_bytes, producer_bytes, admission_bytes, producer_phase, is_write_evidence, is_accepted_complete,"
-                + " capture_held_bytes, producer_held_bytes, admission_held_bytes, capture_used_bytes)"
-                + " VALUES (?, ?, 'workspace-1', ?, 'pub-1', 'execution', 'capture-1', '{}', ?, ?, 'FENCED',"
-                + " 1000, 1000, 1000, 'REFERENCED', TRUE, TRUE, 1000, 1000, 1000, 123)",
-                scope, tenant, session, ManagedSchemaKeys.key("binding"), ManagedSchemaKeys.key("token"));
-    }
-
-    protected void retire() {
-        tx.executeWithoutResult(status -> {
-            ToolPublicationRetentionStore.lockDeletion(jdbc, tenant, session);
-            ToolPublicationRetentionStore.retire(jdbc, tenant, session, "delete-1");
-        });
-    }
-
+// ToolPublicationCollectorTest runs these cases on H2, MySQL and the O4 gates.
+public abstract class ToolPublicationRetentionStoreTest extends ToolPublicationRetentionFixture {
     protected String blocker() {
         return retention.observe(Duration.ZERO).stream().filter(candidate -> candidate.scope().equals(scope))
                 .findFirst().orElseThrow().blocker();
@@ -490,6 +437,92 @@ public class ToolPublicationRetentionStoreTest {
         assertThat(admissions).hasValue(0);
     }
 
+    private void addMessage(JdbcManagedSessionStore sessions, String storageKind, byte[] inline, String objectKey) {
+        tx.executeWithoutResult(status -> sessions.acquireWriter(tenant, session, "a".repeat(32),
+                new ManagedSessionStoreModels.AcquireWriterRequest("workspace-1", "writer", 60000L)));
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version,"
+                + " byte_length, sha256, storage_kind, inline_bytes, object_key, state, gmt_create)"
+                + " VALUES (?, 'workspace-1', ?, 'message-1', 'managed-message', 1, 2, ?, ?, ?, ?, 'REFERENCED', 1)",
+                tenant, session, ToolPublicationContract.sha256(new byte[] {'{', '}'}), storageKind, inline, objectKey);
+    }
+
+    @Test
+    void ownerReadsOfInlineResourcesNeitherWriteNorWaitForSessionLocks() throws Exception {
+        var updates = new java.util.ArrayList<String>();
+        var observed = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override public int update(String sql, Object... arguments) {
+                updates.add(sql);
+                return super.update(sql, arguments);
+            }
+        };
+        var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(observed);
+        byte[] body = {'{', '}'};
+        addMessage(sessions, "MYSQL_INLINE", body, null);
+        updates.clear();
+        try (var hold = jdbc.getDataSource().getConnection()) {
+            hold.setAutoCommit(false);
+            for (String table : java.util.List.of("ma_session", "ma_session_head")) {
+                try (var lock = hold.prepareStatement("SELECT session_id FROM " + table
+                        + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE")) {
+                    lock.setString(1, tenant);
+                    lock.setString(2, session);
+                    assertThat(lock.executeQuery().next()).isTrue();
+                }
+            }
+            assertThat(sessions.readOwnerResource(tenant, "workspace-1", session, "message-1", "a".repeat(32)).bytes())
+                    .isEqualTo(body);
+            assertThat(sessions.readOwnerMessageBatch(tenant, "workspace-1", session, java.util.List.of("message-1"),
+                    "a".repeat(32))).singleElement().satisfies(read -> assertThat(read.bytes()).isEqualTo(body));
+            hold.rollback();
+        }
+        assertThat(updates).isEmpty();
+    }
+
+    @Test
+    void ownerReadsRefuseASessionRetiredDuringTheRead() {
+        var observed = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override public <T> java.util.List<T> query(String sql, org.springframework.jdbc.core.RowMapper<T> mapper,
+                    Object... arguments) {
+                var rows = super.query(sql, mapper, arguments);
+                if (sql.contains(" FROM ma_resource ")) {
+                    super.update("UPDATE ma_session SET retired_at = 1 WHERE tenant_id = ?", tenant);
+                }
+                return rows;
+            }
+        };
+        var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(observed);
+        addMessage(sessions, "MYSQL_INLINE", new byte[] {'{', '}'}, null);
+        java.util.List<org.assertj.core.api.ThrowableAssert.ThrowingCallable> reads = java.util.List.of(
+                () -> sessions.readOwnerResource(tenant, "workspace-1", session, "message-1", "a".repeat(32)),
+                () -> sessions.readOwnerMessageBatch(tenant, "workspace-1", session, java.util.List.of("message-1"),
+                        "a".repeat(32)));
+        for (var read : reads) {
+            jdbc.update("UPDATE ma_session SET retired_at = NULL WHERE tenant_id = ?", tenant);
+            assertThatThrownBy(read).isInstanceOfSatisfying(ManagedAgentException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("tool_output_session_retired"));
+        }
+    }
+
+    @Test
+    void ownerReadsOfExternalObjectsHoldALease() {
+        var leases = new java.util.concurrent.atomic.AtomicLong();
+        var objects = new MemoryObjects() {
+            @Override public InputStream open(String objectKey) {
+                leases.set(jdbc.queryForObject("SELECT COUNT(*) FROM ma_read_lease WHERE tenant_id = ?", Long.class, tenant));
+                return super.open(objectKey);
+            }
+        };
+        byte[] body = {'{', '}'};
+        objects.putIfAbsent("object-1", body);
+        var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc,
+                new JdbcManagedExtensionRecordStore(jdbc), null, null, null, objects, null, null,
+                com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy.unbound());
+        addMessage(sessions, "OSS_OBJECT", null, "object-1");
+        assertThat(sessions.readOwnerResource(tenant, "workspace-1", session, "message-1", "a".repeat(32)).bytes())
+                .isEqualTo(body);
+        assertThat(leases).hasValue(1);
+    }
+
     @Test
     void failedLeaseCleanupPreservesGuardAndStreamCloseFailures() throws Exception {
         var failing = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
@@ -515,15 +548,6 @@ public class ToolPublicationRetentionStoreTest {
         var input = store.open(scope, "pub-1", "object", objects);
         assertThatThrownBy(input::close).isInstanceOf(java.io.IOException.class).hasMessage("original close")
                 .satisfies(error -> assertThat(error.getSuppressed()).singleElement().extracting(Throwable::getMessage).isEqualTo("cleanup failed"));
-    }
-
-    protected void addCaptureObject(String captureScope, String publication, String captureSession,
-            String slot, String resourceId, String objectKey, byte[] inline, String captureState) {
-        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version, byte_length, sha256, storage_kind, state, scope_ref, publication_id, slot_key, capture_state, capture_object_key, inline_bytes, operation_id, gmt_create) VALUES (?, 'workspace-1', ?, ?, 'managed-tool-result-content', 1, ?, ?, ?, 'PUBLISHED', ?, ?, ?, ?, ?, ?, 'op', " + ManagedSchemaTime.SQL_NOW + ")",
-                tenant, captureSession, resourceId,
-                inline == null ? 1 : inline.length, ToolPublicationRetentionStore.hash(slot),
-                inline == null ? "TOOL_PUBLICATION" : "MYSQL_INLINE", captureScope, publication, slot,
-                captureState, objectKey, inline);
     }
 
     protected String addOperation(OperationKind kind, String opScope, String publication, String targetSession,

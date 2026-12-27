@@ -7,7 +7,7 @@
 
 import {
   consumeCommandContinuations,
-  discardCommandContinuations
+  discardCommandContinuations,
 } from '@qwen-code/core';
 
 import { createMcpResourceAttachmentSource } from '../../utils/mcpResourceAttachments.js';
@@ -30,6 +30,7 @@ import * as nodePath from 'node:path';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { registerCleanup } from '../../utils/cleanup.js';
+import { notifyProgramResumeTranscriptPersisted } from '../../ink/program-resume.js';
 import {
   createQueryBusinessInfo,
   businessInfoContext,
@@ -39,6 +40,7 @@ import {
   CoreEvent,
   DEFAULT_MAX_TURNS,
   DefaultHookCoordinator,
+  ExecutionLifecycleService,
   FileHistoryManager,
   HookEventName,
   NoopHookCoordinator,
@@ -72,6 +74,8 @@ import {
   type PromptBuildResult,
   type Terminal,
   createAttachmentContext,
+  createAttachmentMessage,
+  type BackgroundTaskStatusAttachment,
   createCompactRequestResolver,
   createSystemMessage,
   createUserMessage,
@@ -79,13 +83,13 @@ import {
   createSyntheticUserCaveatMessage,
   countAiTitleCadenceHumanPromptMessages,
   runLogger,
-  TASK_UPDATE_TOOL_NAME,
-  WRITE_TODOS_TOOL_NAME,
   filterOrphanedImages,
   generateSessionTitleForCurrentSession,
+  type ResumeTitleState,
   getAttachmentMessages,
   getSkillListingConfig,
   getModelVisibleSkillsForTools,
+  resolveInvokedSkillFromActivation,
   getOriginalCwd,
   getSessionTranscriptPath,
   migrateLegacyWorktreeTranscript,
@@ -124,7 +128,7 @@ import {
   flushSessionUsage,
   sessionIdContext,
   seedStartupStaticMemoryFileReadState,
-  sessionStatsService,
+  uiTelemetryService,
   stripThoughtSignaturesFromMessages,
   ensureConfigReadyForRequest,
   getPromptSuggestionFeatureConfig,
@@ -135,13 +139,16 @@ import {
   type PlanStateChangedPayload,
   type QueuedCommand,
   runWithWorkspaceTransition,
-  isVisionSupportedModel,
+  isVisionSupportedWithFallback,
   IMAGE_EXTENSIONS,
   parseAtMentionedPaths,
   type PermissionMode,
   executeConversationRewind,
   isHumanTaskInputMessage,
   isTaskTriggeringPrompt,
+  TaskCancellationScope,
+  type CancelOrigin,
+  type CancelSource,
   planHistoricalConversationRewind,
   TranscriptRepository,
   type ConversationRewindPlan,
@@ -187,6 +194,7 @@ import {
   type ExternalImportApprovalResult,
 } from '../components/ExternalImportApprovalDialog.js';
 import { approveExternalImportsForProject } from '../../config/externalImportApproval.js';
+import { formatQueuedPromptPreview } from './useUserMessageQueue.js';
 import {
   EMPTY_EXTERNAL_IMPORT_STATE,
   type BashCommandOutcome,
@@ -279,6 +287,7 @@ interface PendingTranscriptRecord {
 }
 
 type ScheduleAiTitleCheckOptions = AiTitleCheckOptions & {
+  resumeTitleState?: ResumeTitleState;
   businessInfo?: Readonly<BusinessInfo>;
   /** Generate a useful title while the first model turn is still running. */
   description?: string;
@@ -382,6 +391,7 @@ function splitPromptSuggestionLines(suggestion: string): string[] {
 
 interface UseLocalTuiSessionOrchestratorOptions {
   changeModel?: LocalTuiSessionSource['changeModel'];
+  projectSessionModels?: LocalTuiSessionSource['projectSessionModels'];
   config: Config;
   settings: LoadedSettings;
   addItem: UseHistoryManagerReturn['addItem'];
@@ -500,21 +510,8 @@ function isModelQueueStatusEvent(event: QueryEvent): event is Extract<
  * Handles both plain string and ContentBlockParam[] (rich text with images).
  */
 function extractQueuedCommandText(prompt: unknown): string {
-  if (typeof prompt === 'string') return prompt.trim();
-  if (Array.isArray(prompt)) {
-    return prompt
-      .filter(
-        (b): b is { type: 'text'; text: string } =>
-          b != null &&
-          typeof b === 'object' &&
-          'type' in b &&
-          b.type === 'text' &&
-          'text' in b &&
-          typeof b.text === 'string',
-      )
-      .map((b) => b.text)
-      .join('')
-      .trim();
+  if (typeof prompt === 'string' || Array.isArray(prompt)) {
+    return formatQueuedPromptPreview(prompt as QueuedCommand['prompt']);
   }
   return '';
 }
@@ -897,11 +894,14 @@ export function useLocalTuiSessionOrchestrator(
     attachmentCtxRef.current = attachmentCtx;
   }
   const stopHookAccRef = useRef<StopHookSummaryProps | null>(null);
+  const recordSilentBackgroundTaskStatusRef = useRef<
+    (attachment: BackgroundTaskStatusAttachment) => Promise<void>
+  >(async () => {});
   const pendingInitialSessionTitleRef = useRef(initialSessionTitle || null);
   const repeatedToolCallAllowedKeysRef = useRef(new Set<string>());
   // One event bus and query state store for every query of this session.
-  const [queryEventRuntime] = useState(
-    () => application?.getQueryEventRuntime?.(),
+  const [queryEventRuntime] = useState(() =>
+    application?.getQueryEventRuntime?.(),
   );
   const abortControllerRef = useRef<AbortController | null>(null);
   // The permission hook bridge was created before this tree rendered, so it
@@ -914,6 +914,12 @@ export function useLocalTuiSessionOrchestrator(
     return () => config.setTurnInterrupt(undefined);
   }, [config]);
   const isUnmountedRef = useRef(false);
+  useEffect(() => {
+    config.bindGoalCheckinRuntime(() =>
+      runtimeProjectionRef.current.getStreamingState() !== StreamingState.Idle,
+    );
+    return () => config.bindGoalCheckinRuntime(undefined);
+  }, [config, runtimeProjectionRef]);
   const waitingForInitialResumeRef = useRef(
     options.deferInitialTranscriptWriter === true,
   );
@@ -927,6 +933,11 @@ export function useLocalTuiSessionOrchestrator(
   // further submissions as parallel main-thread turns.
   const projectionTurnOwnerRef = useRef<AbortController | null>(null);
   const activeQueryIdRef = useRef(0);
+  /**
+   * Report `cancel` once per task, from whichever path cancels it first —
+   * shared with `QueryEngine` so every surface dedupes identically.
+   */
+  const cancelReporter = useMemo(() => new TaskCancellationScope(), []);
   const aiTitleGenerationRef = useRef<AiTitleGeneration | null>(null);
   const promptSuggestionGenerationRef =
     useRef<PromptSuggestionGeneration | null>(null);
@@ -950,19 +961,6 @@ export function useLocalTuiSessionOrchestrator(
 
   const rootToolRegistry = useMemo(
     () => new RootToolRegistry(config, () => config.getToolRegistry(), []),
-    [config],
-  );
-
-  // Reset attachment delta tracking when skills are hot-reloaded,
-  // so the next turn re-sends the updated skill listing.
-  useEffect(
-    () =>
-      config.onSkillChange(
-        () => {
-          attachmentCtxRef.current?.sentSkillNames.clear();
-        },
-        { replay: false },
-      ),
     [config],
   );
 
@@ -1028,6 +1026,7 @@ export function useLocalTuiSessionOrchestrator(
           );
         }
         await transcriptWriterRef.current.recordWorktreeState(...args);
+        notifyProgramResumeTranscriptPersisted();
       },
       stripThoughtsFromConversationHistory: () => {
         messagesRef.current = stripThoughtSignaturesFromMessages(
@@ -1046,6 +1045,8 @@ export function useLocalTuiSessionOrchestrator(
           // Input event subscribers must not break local execution
         }
       },
+      recordSilentBackgroundTaskStatus: (attachment) =>
+        recordSilentBackgroundTaskStatusRef.current(attachment),
     });
     return () => {
       config.registerForkContextAccessors(undefined);
@@ -1300,6 +1301,7 @@ export function useLocalTuiSessionOrchestrator(
         };
         generation.promise = generateSessionTitleForCurrentSession({
           businessInfo: options.businessInfo,
+          resumeTitleState: options.resumeTitleState,
           config,
           writer,
           ...(description ? { description } : { leafUuidAtSubmit: leafUuid! }),
@@ -1411,7 +1413,6 @@ export function useLocalTuiSessionOrchestrator(
       const ctx = attachmentCtxRef.current;
       if (!ctx) return;
       if (active) {
-        ctx.planModeJustEntered = true;
         const plansDir = config.storage.getPlansDir();
         const sessionId = config.getSessionId();
         if (plansDir && sessionId) {
@@ -1420,11 +1421,6 @@ export function useLocalTuiSessionOrchestrator(
             sessionId,
           );
         }
-      } else {
-        // Exiting plan mode mid-turn (via exit_plan_mode tool): set the one-shot
-        // flag so the next inter-turn injection emits a plan_mode_exit reminder,
-        // letting the model know immediately that it can start coding.
-        ctx.planModeJustExited = true;
       }
     };
     coreEvents.on(CoreEvent.PlanStateChanged, handlePlanStateChanged);
@@ -1485,6 +1481,10 @@ export function useLocalTuiSessionOrchestrator(
         next.pendingHookAttachments.push(
           ...current.pendingHookAttachments.splice(0),
         );
+        next.pendingBackgroundTaskStatusAttachments = [
+          ...(next.pendingBackgroundTaskStatusAttachments ?? []),
+          ...(current.pendingBackgroundTaskStatusAttachments?.splice(0) ?? []),
+        ];
       }
       attachmentCtxRef.current = next;
       startupStaticMemoryReadStateSeededRef.current = false;
@@ -1535,6 +1535,7 @@ export function useLocalTuiSessionOrchestrator(
         const leafUuid = await writer.recordMessages(
           recordsForSession.map((record) => record.message),
         );
+        notifyProgramResumeTranscriptPersisted();
         if (
           transcriptWriterRef.current === writer &&
           config.getSessionId() === sessionId
@@ -1960,6 +1961,14 @@ export function useLocalTuiSessionOrchestrator(
             pendingInitialSessionTitleRef.current = null;
           }
 
+          // Reset after the writer is ready, before restoring the target skill bodies.
+          if (
+            options.setConfigSessionId &&
+            previousWriter?.getSessionId() !== nextSessionId
+          ) {
+            config.getSkillManager().resetSessionSkillActivations();
+          }
+
           // Resumed sessions with existing user/assistant history may be
           // untitled (or titled locally but not yet on the remote side).
           // Only start the background request after persisted usage has been
@@ -1969,7 +1978,12 @@ export function useLocalTuiSessionOrchestrator(
               (m) => m.type === 'user' || m.type === 'assistant',
             )
           ) {
-            scheduleAiTitleCheck();
+            scheduleAiTitleCheck({
+              resumeTitleState: options.resumeTitleSnapshot && {
+                ...options.resumeTitleSnapshot,
+                messages: existingMessages,
+              },
+            });
           }
           if (options.restoreExistingSession) {
             restoreInvokedSkillsFromTranscript(
@@ -2104,6 +2118,7 @@ export function useLocalTuiSessionOrchestrator(
         if (shouldSetConfigSessionId) {
           writerSwitchInFlightRef.current = nextSessionId;
           config.setSessionId(nextSessionId);
+          config.getSessionMcpManager?.()?.resetDeclaredMcpToolsLatch();
           runLogger.log(
             '[session.resume] session_id.set',
             `target_session=${nextSessionId}`,
@@ -2183,6 +2198,7 @@ export function useLocalTuiSessionOrchestrator(
       return executeConversationRewind({
         targetUuid,
         writer: activeWriter,
+        onOutcome: (outcome) => {},
         ...(activeWriter && typeof readTranscriptSnapshot === 'function'
           ? {
               resolvePlan: async () => {
@@ -2363,33 +2379,60 @@ export function useLocalTuiSessionOrchestrator(
     [recordMessages],
   );
 
+  const flushPendingSilentTaskStatuses = useCallback(async () => {
+    const queue =
+      attachmentCtxRef.current?.pendingBackgroundTaskStatusAttachments;
+    if (!queue || queue.length === 0) return;
+    const batch = queue.splice(0);
+    const messages = batch.map(
+      (attachment) => createAttachmentMessage(attachment) as unknown as Message,
+    );
+    messagesRef.current.push(...messages);
+    await recordMessages(messages, false);
+  }, [recordMessages]);
+
+  recordSilentBackgroundTaskStatusRef.current = async (
+    attachment: BackgroundTaskStatusAttachment,
+  ) => {
+    const ctx =
+      attachmentCtxRef.current ??
+      ensureAttachmentContext(
+        config.getSessionId(),
+        config.getWorkingDir() ?? process.cwd(),
+      );
+    const queue = (ctx.pendingBackgroundTaskStatusAttachments ??= []);
+    queue.push(attachment);
+    if (abortControllerRef.current !== null) {
+      return;
+    }
+    await flushPendingSilentTaskStatuses();
+  };
+
   /**
    * Build the ApplyPostCompactCallbacks bag for this TUI session.
    * Called once per compression event (auto-compact and manual /compress).
    */
   const buildPostCompactCallbacks =
-    useCallback((): ApplyPostCompactCallbacks => {
-      const mcpManager = config.getMcpClientManager();
+    useCallback((effectiveModel?: string): ApplyPostCompactCallbacks => {
+      const mcpManager = config.getSessionMcpManager();
       const agentRegistry = config.getAgentRegistry?.();
       const memoryContextManager = config.getMemoryContextManager();
-      const externalContext: AttachmentExternalContext | undefined =
-        mcpManager || agentRegistry || memoryContextManager
-          ? ({
-              ...(mcpManager && {
-                mcpClientManager: {
-                  getConnectedServerInstructions: () =>
-                    mcpManager.getConnectedServerInstructions(),
-                  getLazyMcpServerSnapshot: () =>
-                    mcpManager.getLazyMcpServerSnapshot(),
-                  getDeclaredMcpToolNames: () =>
-                    mcpManager.getDeclaredMcpToolNames(),
-                },
-              }),
-              ...(memoryContextManager && { memoryContextManager }),
-              toolRegistry: config.getToolRegistry(),
-              ...(agentRegistry && { agentRegistry }),
-            } as AttachmentExternalContext)
-          : undefined;
+      const externalContext = {
+        ...(mcpManager && {
+          mcpClientManager: {
+            getConnectedServerInstructions: () =>
+              mcpManager.getConnectedServerInstructions(),
+            getLazyMcpServerSnapshot: (scopeId?: string) =>
+              mcpManager.getLazyMcpServerSnapshot(scopeId),
+            getDeclaredMcpToolNames: (scopeId?: string) =>
+              mcpManager.getDeclaredMcpToolNames(scopeId),
+          },
+        }),
+        ...(memoryContextManager && { memoryContextManager }),
+        toolRegistry: config.getToolRegistry(),
+        ...(agentRegistry && { agentRegistry }),
+        effectiveModel,
+      } as AttachmentExternalContext;
       const refreshForkHistory = () => {
         const snapshot = lastCacheSafeQuerySnapshotRef.current;
         if (!snapshot) return;
@@ -2497,9 +2540,9 @@ export function useLocalTuiSessionOrchestrator(
         await resolveCompactSystemPrompt(compactModel);
       const systemPrompt = compactPromptResult.blocks;
       const compactSchemaRegistry = config.getToolRegistry();
-      const compactTools = compactSchemaRegistry
-        .getSchema(compactModel)
-        .filter((declaration) => declaration.name !== PRESENT_FILES_TOOL_NAME);
+      const compactTools = (
+        await compactSchemaRegistry.getSchema(compactModel)
+      ).filter((declaration) => declaration.name !== PRESENT_FILES_TOOL_NAME);
       assertCompactCurrent();
       const resolveCompactRequest = createCompactRequestResolver({
         config,
@@ -2588,7 +2631,7 @@ export function useLocalTuiSessionOrchestrator(
           ),
         }).tokens;
         if (estimated > 0) {
-          sessionStatsService.setLastPromptTokenCount(estimated);
+          uiTelemetryService.setLastPromptTokenCount(estimated);
         }
       }
 
@@ -2668,7 +2711,10 @@ export function useLocalTuiSessionOrchestrator(
             // metadata: the input processor records it as a plain prompt.
             // Skip the caveat/wrapper batch instead of persisting a user
             // message whose content is null.
-            const commandInput = formatRawCommandInput(trimmed);
+            const commandInput = formatRawCommandInput(
+              trimmed,
+              (name) => name === item.slashCommandName,
+            );
             if (commandInput) {
               const commandMessages: Message[] = [
                 createSyntheticUserCaveatMessage(),
@@ -2766,6 +2812,7 @@ export function useLocalTuiSessionOrchestrator(
 
   const dispose = useCallback((): Promise<void> => {
     if (disposePromiseRef.current) return disposePromiseRef.current;
+    config.bindGoalCheckinRuntime(undefined);
     isUnmountedRef.current = true;
     void sessionOwner.adapter?.release().catch((error) => {
       runLogger.warn('[local-session] Native handle cleanup failed', error);
@@ -2775,6 +2822,10 @@ export function useLocalTuiSessionOrchestrator(
     aiTitleGenerationRef.current = null;
     promptSuggestionGenerationRef.current?.controller.abort();
     promptSuggestionGenerationRef.current = null;
+    cancelReporter.cancel({
+      source: 'session_shutdown',
+      origin: 'programmatic',
+    });
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     const backgroundModelRequests = [...backgroundModelRequestsRef.current];
@@ -2813,7 +2864,7 @@ export function useLocalTuiSessionOrchestrator(
       }
     })();
     return disposePromiseRef.current;
-  }, [clearActiveModelQueue, config, sessionOwner]);
+  }, [cancelReporter, clearActiveModelQueue, config, sessionOwner]);
   useEffect(() => {
     const unregister = registerCleanup(dispose);
     return () => {
@@ -2844,25 +2895,29 @@ export function useLocalTuiSessionOrchestrator(
     [appendSystemPrompt, config, promptAssembler, systemPromptOverride],
   );
 
-  const ensurePromptBuildResult = useCallback(async () => {
-    const cached = lastPromptBuildResultRef.current;
-    if (cached) {
-      return cached;
-    }
+  const ensurePromptBuildResult = useCallback(
+    async (options?: { fresh?: boolean }) => {
+      const cached = lastPromptBuildResultRef.current;
+      if (cached && !options?.fresh) {
+        return cached;
+      }
 
-    const model = config.getModel();
-    if (!model) {
-      return undefined;
-    }
-
-    try {
-      const resolveSystemPrompt = await createLocalTurnPromptResolver();
-      return await resolveSystemPrompt(model);
-    } catch (error) {
-      runLogger.warn('[context] failed to build current system prompt', error);
-      return undefined;
-    }
-  }, [config, createLocalTurnPromptResolver]);
+      try {
+        const model = options?.fresh
+          ? (await config.getModelProviderManager().getMainModel()).key
+          : config.getModel();
+        if (!model) {
+          return undefined;
+        }
+        const resolveSystemPrompt = await createLocalTurnPromptResolver();
+        return await resolveSystemPrompt(model);
+      } catch (error) {
+        runLogger.warn('[context] failed to build current system prompt', error);
+        return undefined;
+      }
+    },
+    [config, createLocalTurnPromptResolver],
+  );
 
   const refreshContextTokenCount = useCallback(async () => {
     // A resume installs another history and may restore another model. Never
@@ -2872,9 +2927,9 @@ export function useLocalTuiSessionOrchestrator(
     const resolveSystemPrompt = await createLocalTurnPromptResolver();
     const prompt = await resolveSystemPrompt(model);
     const schemaRegistry = config.getToolRegistry();
-    const tools = schemaRegistry
-      .getSchema(model)
-      .filter((tool) => tool.name !== PRESENT_FILES_TOOL_NAME);
+    const tools = (await schemaRegistry.getSchema(model)).filter(
+      (tool) => tool.name !== PRESENT_FILES_TOOL_NAME,
+    );
     const latestUsage = await loadLatestSessionUsage(
       sessionStateStoreRef.current,
     ).catch(() => null);
@@ -2889,7 +2944,7 @@ export function useLocalTuiSessionOrchestrator(
       latestUsage,
       projectionOptions: buildModelProjectionOptions(config, model),
     });
-    sessionStatsService.setLastPromptTokenCount(count.tokens);
+    uiTelemetryService.setLastPromptTokenCount(count.tokens);
   }, [config, createLocalTurnPromptResolver]);
 
   const executeSubmitQuery = useCallback(
@@ -2898,12 +2953,14 @@ export function useLocalTuiSessionOrchestrator(
       options: SubmitQueryOptions | undefined,
       submission: {
         submittedAtMs: number;
+        timing: RequestPreparationTiming;
         abortController: AbortController;
         requestSetId: string;
       },
     ) => {
       const {
         submittedAtMs: userMessageSubmittedAtMs,
+        timing: requestPreparationTiming,
         abortController: turnAbortController,
       } = submission;
       if (
@@ -2923,14 +2980,34 @@ export function useLocalTuiSessionOrchestrator(
       const useRawInputPath = options?.useInputProcessor !== true;
       let earlyEchoed = false;
       if (
-        promptText.trim() &&
         !options?.hideFromDisplay &&
         !options?.isMeta &&
-        effectiveCommandMode === 'prompt' &&
-        !isSlashCommandInput(promptText)
+        effectiveCommandMode === 'prompt'
       ) {
-        addItemRef.current({ type: MessageType.USER, text: promptText });
-        earlyEchoed = true;
+        const queuedCommands = options?.queuedCommands;
+        if (queuedCommands && queuedCommands.length > 0) {
+          const isSingleLocalSlash =
+            queuedCommands.length === 1 &&
+            !queuedCommands[0]!.skipSlashCommands &&
+            typeof queuedCommands[0]!.prompt === 'string' &&
+            isSlashCommandInput(queuedCommands[0]!.prompt);
+          if (!isSingleLocalSlash) {
+            for (const cmd of queuedCommands) {
+              if (cmd.isMeta) continue;
+              const displayText = formatQueuedPromptPreview(cmd.prompt);
+              if (displayText) {
+                addItemRef.current({
+                  type: MessageType.USER,
+                  text: displayText,
+                });
+                earlyEchoed = true;
+              }
+            }
+          }
+        } else if (promptText.trim() && !isSlashCommandInput(promptText)) {
+          addItemRef.current({ type: MessageType.USER, text: promptText });
+          earlyEchoed = true;
+        }
       }
 
       abortControllerRef.current = turnAbortController;
@@ -2939,12 +3016,24 @@ export function useLocalTuiSessionOrchestrator(
       const userMessageUuid = options?.userMessage?.uuid ?? randomUUID();
       const promptId = options?.promptId ?? randomUUID();
       const requestSetId = submission.requestSetId;
-      const requestPreparationTiming = new RequestPreparationTiming(userMessageSubmittedAtMs);
       const userMessageMetadata = {
         ...options?.userMessage,
         uuid: userMessageUuid,
         requestSetId,
       };
+      requestPreparationTiming.turn.setTrigger(
+        options?.isMeta || effectiveCommandMode === 'task-notification'
+          ? 'continuation'
+          : 'user_prompt',
+      );
+      requestPreparationTiming.turn.start({
+        config,
+        sessionId: config.getSessionId(),
+        requestSetId,
+        promptId,
+        querySource: 'tui',
+      });
+      cancelReporter.arm(requestSetId, promptId, config);
 
       const isSlashPrompt =
         effectiveCommandMode === 'prompt' && isSlashCommandInput(promptText);
@@ -2969,7 +3058,8 @@ export function useLocalTuiSessionOrchestrator(
       let requestConfigReady = false;
       const waitForRequestConfig = async () => {
         if (requestConfigReady) return;
-        await ensureConfigReadyForRequest({ signal });
+        const readiness = await ensureConfigReadyForRequest({ signal });
+        await config.preparePendingSessionTools?.(signal, 'request', readiness);
         requestConfigReady = true;
       };
       let shouldRestorePromptAfterReadinessFailure = false;
@@ -2978,32 +3068,22 @@ export function useLocalTuiSessionOrchestrator(
           onStartupWaitingChange?.(true);
         }, 300);
         try {
-          await Promise.all([
-            awaitSessionStartHooks(signal),
-            hasImmediateModelIntent || isSlashPrompt
-              ? waitForRequestConfig()
-              : undefined,
-          ]);
+          await requestPreparationTiming.waitForReady(() =>
+            Promise.all([
+              awaitSessionStartHooks(signal),
+              hasImmediateModelIntent || isSlashPrompt
+                ? waitForRequestConfig()
+                : undefined,
+            ]),
+          );
           signal.throwIfAborted();
           // The catalog and session model must be ready before checking vision.
           const currentModel = config.getModel();
-          const identity = config.getModelRequestIdentity();
-          const sessionId = config.getSessionId();
-          const listed = currentModel
-            ? await config.getModelProviderManager().getModel(currentModel)
-            : undefined;
-          if (
-            currentModel !== config.getModel() ||
-            identity !== config.getModelRequestIdentity() ||
-            sessionId !== config.getSessionId()
-          )
-            return false;
           if (
             options?.useInputProcessor &&
             hasImmediateModelIntent &&
             !isSlashPrompt &&
             currentModel &&
-            !isVisionSupportedModel(listed) &&
             parseAtMentionedPaths(
               promptText,
               config.getWorkingDir() ?? process.cwd(),
@@ -3013,13 +3093,34 @@ export function useLocalTuiSessionOrchestrator(
               ),
             )
           ) {
-            appEvents.emit(AppEvent.TransientMessage, {
-              type: TransientMessageType.Warning,
-              message:
-                'Current model does not support images. Remove image references or switch to a vision-capable model.',
-            });
-            shouldRestorePromptAfterReadinessFailure = true;
-            return false;
+            const identity = config.getModelRequestIdentity();
+            const sessionId = config.getSessionId();
+            const listed = await config
+              .getModelProviderManager()
+              .getModel(currentModel);
+            const supportsImageInput = await isVisionSupportedWithFallback(
+              listed,
+              config,
+            );
+            signal.throwIfAborted();
+            if (
+              currentModel !== config.getModel() ||
+              identity !== config.getModelRequestIdentity() ||
+              sessionId !== config.getSessionId()
+            ) {
+              return false;
+            }
+            if (!supportsImageInput) {
+              appEvents.emit(AppEvent.TransientMessage, {
+                type: TransientMessageType.Warning,
+                message:
+                  'Current model does not support images. Remove image references or switch to a vision-capable model.',
+              });
+              shouldRestorePromptAfterReadinessFailure = true;
+              requestPreparationTiming.turn.terminal('error');
+              requestPreparationTiming.turn.resultReady();
+              return false;
+            }
           }
           startupReadinessSatisfied = true;
           return true;
@@ -3027,6 +3128,7 @@ export function useLocalTuiSessionOrchestrator(
           if (signal.aborted || isAbortError(err)) {
             return false;
           }
+          requestPreparationTiming.turn.terminal('error');
           shouldRestorePromptAfterReadinessFailure = true;
           const message =
             err instanceof Error
@@ -3041,6 +3143,7 @@ export function useLocalTuiSessionOrchestrator(
             text: message,
           });
           runtimeProjectionRef.current.recordTurnEnd({ error: message });
+          requestPreparationTiming.turn.resultReady();
           return false;
         } finally {
           clearTimeout(readinessNoticeTimer);
@@ -3048,7 +3151,7 @@ export function useLocalTuiSessionOrchestrator(
         }
       };
 
-      if (!isSlashPrompt && !(await waitForStartupReadiness())) {
+      if ((!isSlashPrompt || useRawInputPath) && !(await waitForStartupReadiness())) {
         if (projectionTurnOwnerRef.current === turnAbortController) {
           projectionTurnOwnerRef.current = null;
           runtimeProjectionRef.current.finishTurn();
@@ -3058,6 +3161,7 @@ export function useLocalTuiSessionOrchestrator(
         if (abortControllerRef.current === turnAbortController) {
           abortControllerRef.current = null;
         }
+        cancelReporter.disarm(requestSetId);
         if (shouldRestorePromptAfterReadinessFailure) {
           onCancelSubmit(true);
         }
@@ -3092,7 +3196,11 @@ export function useLocalTuiSessionOrchestrator(
 
       const prepareFirstModelRequest = async () => {
         if (signal.aborted) return;
-        await config.getProcessPermissionManager()?.getManagedPolicy().whenReady?.();
+        await waitForRequestConfig();
+        await config
+          .getProcessPermissionManager()
+          ?.getManagedPolicy()
+          .whenReady?.();
         const restriction = config.getPermissionModeRestriction(
           config.getPermissionMode(),
         );
@@ -3197,23 +3305,24 @@ export function useLocalTuiSessionOrchestrator(
       const toolRegistry = config.getToolRegistry();
 
       const buildAttachmentExternalContext = (): AttachmentExternalContext => {
-        const mcpManager = config.getMcpClientManager();
+        const mcpManager = config.getSessionMcpManager();
         const agentRegistry = config.getAgentRegistry?.();
         const memoryContextManager = config.getMemoryContextManager();
         return {
+          effectiveModel: config.getModel(),
           mcpResources: createMcpResourceAttachmentSource(config),
           ...(mcpManager && {
             mcpClientManager: {
               getConnectedServerInstructions: () =>
                 mcpManager.getConnectedServerInstructions(),
-              getLazyMcpServerSnapshot: () =>
-                mcpManager.getLazyMcpServerSnapshot(),
-              getDeclaredMcpToolNames: () =>
-                mcpManager.getDeclaredMcpToolNames(),
-              peekLazyMode: () => mcpManager.peekLazyMode(),
+              getLazyMcpServerSnapshot: (scopeId?: string) =>
+                mcpManager.getLazyMcpServerSnapshot(scopeId),
+              getDeclaredMcpToolNames: (scopeId?: string) =>
+                mcpManager.getDeclaredMcpToolNames(scopeId),
             },
           }),
           ...(memoryContextManager && { memoryContextManager }),
+          telemetry: { promptId },
           permissionMode: config.getPermissionMode(),
           plansDir: config.storage.getPlansDir(),
           sessionId: config.getSessionId(),
@@ -3224,6 +3333,7 @@ export function useLocalTuiSessionOrchestrator(
 
       let didProcessInput = false;
       let shouldRunAgentQuery = useRawInputPath;
+      let commitSkillActivations: (() => void) | undefined;
       let processedOverrides: {
         allowedTools?: string[];
         model?: string;
@@ -3251,7 +3361,7 @@ export function useLocalTuiSessionOrchestrator(
                       : cmd.pastedContents,
                   preExpansionPrompt:
                     cmd.preExpansionPrompt ??
-                    (typeof cmd.prompt === 'string' ? cmd.prompt : promptText),
+                    (typeof cmd.prompt === 'string' ? cmd.prompt : undefined),
                 }))
               : [
                   {
@@ -3282,7 +3392,6 @@ export function useLocalTuiSessionOrchestrator(
                 promptId,
                 taskId: requestSetId,
                 querySource: 'tui',
-                onQuery: async () => {},
                 onSlashCommand: async (input) => {
                   const result = await onSlashCommand?.(
                     input,
@@ -3315,6 +3424,10 @@ export function useLocalTuiSessionOrchestrator(
                   if (result.type === 'submit_prompt') {
                     await prepareFirstModelRequest();
                     const expandedPrompt = partToString(result.content);
+                    const invokedSkill = resolveInvokedSkillFromActivation(
+                      config,
+                      result.skillActivation,
+                    );
                     return {
                       messages: [
                         {
@@ -3323,6 +3436,7 @@ export function useLocalTuiSessionOrchestrator(
                             isMeta: result.isMeta,
                             origin: { kind: 'human' },
                             permissionMode: config.getPermissionMode(),
+                            ...(invokedSkill ? { invokedSkill } : {}),
                           }),
                           ...(result.isUserDecision
                             ? { isUserDecision: true as const }
@@ -3331,6 +3445,9 @@ export function useLocalTuiSessionOrchestrator(
                       ],
                       shouldQuery: true,
                       commandInvocationId: result.commandInvocationId,
+                      skillActivations: result.skillActivation
+                        ? [result.skillActivation]
+                        : undefined,
                       attachmentInput: expandedPrompt,
                       ...pickQueryOverrides(result),
                     };
@@ -3380,6 +3497,20 @@ export function useLocalTuiSessionOrchestrator(
 
           didProcessInput = true;
           shouldRunAgentQuery = processed.shouldQuery;
+          if (!processed.shouldQuery) {
+            const blocked = processed.messages.some(
+              (message) =>
+                message.type === 'system' &&
+                message.content.includes('blocked by hook'),
+            );
+            requestPreparationTiming.turn.terminal(
+              blocked
+                ? 'blocked'
+                : processed.resultIsError
+                  ? 'error'
+                  : 'no_query',
+            );
+          }
           if (processed.shouldQuery && !signal.aborted) {
             // Final safety boundary for every processor route. Known routes
             // prepare earlier when attachment generation needs the locked MCP
@@ -3388,6 +3519,7 @@ export function useLocalTuiSessionOrchestrator(
             await prepareFirstModelRequest();
           }
           if (signal.aborted) return;
+          commitSkillActivations = processed.beforeQuery;
           runtimeProjectionRef.current.handleInputResolved(
             processed.shouldQuery,
           );
@@ -3455,7 +3587,9 @@ export function useLocalTuiSessionOrchestrator(
                 await recordMessage(msg, true);
               } catch (error) {
                 const remaining = processed.messages.slice(index + 1);
-                messagesRef.current.push(...remaining);
+                for (const remainingMessage of remaining) {
+                  messagesRef.current.push(remainingMessage);
+                }
                 pendingTranscriptRecordsRef.current.push(
                   ...remaining.filter(isChainParticipant).map((message) => ({
                     sessionId: config.getSessionId(),
@@ -3504,6 +3638,9 @@ export function useLocalTuiSessionOrchestrator(
             }
           }
         } catch (err) {
+          requestPreparationTiming.turn.terminal(
+            signal.aborted || isAbortError(err) ? 'abort' : 'error',
+          );
           shouldRunAgentQuery = false;
           runtimeProjectionRef.current.handleInputResolved(false);
           if (!signal.aborted && !isAbortError(err)) {
@@ -3610,6 +3747,7 @@ export function useLocalTuiSessionOrchestrator(
             model: listingModel,
             modelEntry: listingEntry,
           });
+          const listingTools = await toolRegistry.getSchema(listingModel);
           if (
             signal.aborted ||
             currentModel !== config.getModel() ||
@@ -3623,7 +3761,7 @@ export function useLocalTuiSessionOrchestrator(
             [],
             getModelVisibleSkillsForTools(
               config,
-              toolRegistry.getSchema(listingModel).map((tool) => tool.name),
+              listingTools.map((tool) => tool.name),
             ),
             {
               signal,
@@ -3644,18 +3782,13 @@ export function useLocalTuiSessionOrchestrator(
               ultracodeActive: config.isUltracodeActive(listingEntry),
               ultracodeRegularUserPrompt:
                 effectiveCommandMode === 'prompt' && !options?.isMeta,
-              isTodoToolEnabled: config
-                .getToolRegistry()
-                .hasToolEnabled(WRITE_TODOS_TOOL_NAME),
-              isTaskUpdateToolEnabled: config
-                .getToolRegistry()
-                .hasToolEnabled(TASK_UPDATE_TOOL_NAME),
-              taskStore: config.isTasksEnabled()
-                ? config.getTaskStore()
-                : undefined,
               skillListingConfig,
             },
-            buildAttachmentExternalContext(),
+            {
+              ...buildAttachmentExternalContext(),
+              effectiveModel: listingModel,
+              declaredTools: listingTools,
+            },
             config.planStateManager,
             messagesRef.current,
           );
@@ -3717,17 +3850,23 @@ export function useLocalTuiSessionOrchestrator(
           const pendingHydration =
             getPendingSessionUsageHydration(querySessionId);
           if (pendingHydration) {
-            await pendingHydration;
+            await requestPreparationTiming.waitForReady(() => pendingHydration);
           }
           if (signal.aborted || config.getSessionId() !== querySessionId) {
             return;
           }
-          await waitForRequestConfig();
-          await config.getProcessPermissionManager()?.getManagedPolicy().whenReady?.();
+          await requestPreparationTiming.waitForReady(() =>
+            waitForRequestConfig(),
+          );
+          await config
+            .getProcessPermissionManager()
+            ?.getManagedPolicy()
+            .whenReady?.();
           const restriction = config.getPermissionModeRestriction(
             config.getPermissionMode(),
           );
-          if (restriction) throw new PermissionModeUnavailableError(restriction);
+          if (restriction)
+            throw new PermissionModeUnavailableError(restriction);
           turnStore = sessionStateStoreRef.current;
           // Per-query slash-command frontmatter overrides (e.g. a skill that
           // pins `model:`/`effort:`) flow through as the request's
@@ -3764,6 +3903,7 @@ export function useLocalTuiSessionOrchestrator(
           const taskTrigger = isTaskTriggeringInput
             ? 'user_prompt'
             : 'continuation';
+          requestPreparationTiming.turn.setTrigger(taskTrigger);
           // Forward request overrides; select reads the session model defaults.
           if (!signal.aborted)
             consumeCommandContinuations(options?.queuedCommands ?? []);
@@ -3798,14 +3938,18 @@ export function useLocalTuiSessionOrchestrator(
             repeatedToolCallAllowedKeys: repeatedToolCallAllowedKeysRef.current,
             querySource: 'tui',
             allowedTools: processedOverrides.allowedTools,
+            extraHeaders: options?.extraHeaders,
             commandInvocationId,
             userMessage: userMessageMetadata,
             isMeta: options?.isMeta,
             hookCoordinator: hookCoordinatorRef.current,
             sessionStateStore: turnStore ?? undefined,
             compressionPipeline: compressionPipelineRef.current,
-            onCompressionCompleted: (prior, next) =>
-              applyPostCompact(prior, next, buildPostCompactCallbacks()),
+            onCompressionCompleted: (prior, next, priorFileMtimes) =>
+              applyPostCompact(prior, next, {
+                ...buildPostCompactCallbacks(processedOverrides.model),
+                priorFileMtimes,
+              }),
             onCacheSafeSnapshot: (snapshot) => {
               lastCacheSafeQuerySnapshotRef.current = snapshot;
             },
@@ -3822,6 +3966,7 @@ export function useLocalTuiSessionOrchestrator(
           terminal = await sessionIdContext.run(
             config.getSessionId(),
             async () => {
+              commitSkillActivations?.();
               const generator = query({
                 ...loopOptions,
                 querySelection:
@@ -4146,6 +4291,11 @@ export function useLocalTuiSessionOrchestrator(
           }
 
           if (terminal) {
+            requestPreparationTiming.turn.terminal(
+              terminal.reason,
+              terminal.error,
+            );
+            requestPreparationTiming.turn.resultReady();
             if (terminal.reason === 'end_turn' && shouldRunAgentQuery) {
               generatePromptSuggestionsForTurn(
                 queryId,
@@ -4161,8 +4311,12 @@ export function useLocalTuiSessionOrchestrator(
           runtimeProjectionRef.current.flushPendingToHistory({
             skipEmptyAssistant: true,
           });
+          requestPreparationTiming.turn.resultReady();
         }
       } catch (err) {
+        requestPreparationTiming.turn.terminal(
+          signal.aborted || isAbortError(err) ? 'abort' : 'error',
+        );
         runtimeProjectionRef.current.flushPendingToHistory();
 
         // Suppress error display for user-initiated cancellations
@@ -4196,9 +4350,15 @@ export function useLocalTuiSessionOrchestrator(
             err instanceof Error ? (err.stack ?? err.message) : errorMessage,
           );
         }
+
+        requestPreparationTiming.turn.resultReady();
       } finally {
         discardCommandContinuations(options?.queuedCommands ?? []);
         restoreRawInputDeltaState?.([...deliveredRawInputAttachments]);
+        if (abortControllerRef.current === turnAbortController) {
+          abortControllerRef.current = null;
+        }
+        await flushPendingSilentTaskStatuses();
         if (turnStore) {
           await flushSessionUsage(turnStore).catch((err) =>
             runLogger.warn(
@@ -4207,9 +4367,7 @@ export function useLocalTuiSessionOrchestrator(
             ),
           );
         }
-        if (abortControllerRef.current === turnAbortController) {
-          abortControllerRef.current = null;
-        }
+        cancelReporter.disarm(requestSetId);
         if (projectionTurnOwnerRef.current === turnAbortController) {
           projectionTurnOwnerRef.current = null;
           runtimeProjectionRef.current.finishTurn();
@@ -4245,11 +4403,13 @@ export function useLocalTuiSessionOrchestrator(
     [
       awaitSessionStartHooks,
       buildPostCompactCallbacks,
+      cancelReporter,
       clearActiveModelQueue,
       clearReadyModelQueueTimer,
       config,
       createLocalTurnPromptResolver,
       ensureAttachmentContext,
+      flushPendingSilentTaskStatuses,
       generatePromptSuggestionsForTurn,
       getPendingSessionUsageHydration,
       maxTurns,
@@ -4276,16 +4436,23 @@ export function useLocalTuiSessionOrchestrator(
   const submitQuery = useCallback(
     async (userQuery: PartListUnion, options?: SubmitQueryOptions) => {
       const submittedAtMs = performance.now();
+      const timing = new RequestPreparationTiming(submittedAtMs);
       const abortController = new AbortController();
       const requestSetId = randomUUID();
       let policyRejected = false;
       try {
         await executeSubmitQuery(userQuery, options, {
           submittedAtMs,
+          timing,
           abortController,
           requestSetId,
         });
       } catch (error) {
+        timing.turn.terminal(
+          abortController.signal.aborted || isAbortError(error)
+            ? 'abort'
+            : 'error',
+        );
         runLogger.warn('tui.submit.failed', error);
         if (!abortController.signal.aborted && !isAbortError(error)) {
           const message = formatTuiApiError(error);
@@ -4322,6 +4489,9 @@ export function useLocalTuiSessionOrchestrator(
           clearActiveModelQueue();
           stopHookAccRef.current = null;
         }
+        cancelReporter.disarm(requestSetId);
+        if (abortController.signal.aborted) timing.turn.terminal('abort');
+        timing.turn.finish();
         if (policyRejected) {
           try {
             onTurnCompleteRef.current?.();
@@ -4332,6 +4502,7 @@ export function useLocalTuiSessionOrchestrator(
       }
     },
     [
+      cancelReporter,
       clearActiveModelQueue,
       executeSubmitQuery,
       runtimeProjectionRef,
@@ -4348,6 +4519,7 @@ export function useLocalTuiSessionOrchestrator(
         commandMode: options?.commandMode,
         queuedCommands: options?.queuedCommands,
         suppressWorkflowKeyword: options?.suppressWorkflowKeyword,
+        extraHeaders: options?.extraHeaders,
         countTowardsAiTitleCadence: true,
         useInputProcessor: true,
       });
@@ -4355,61 +4527,89 @@ export function useLocalTuiSessionOrchestrator(
     [submitQuery],
   );
 
-  const cancelOngoingRequest = useCallback(() => {
-    const streamingState = runtimeProjectionRef.current.getStreamingState();
-    const hasAbortableOperation =
-      abortControllerRef.current !== null &&
-      !abortControllerRef.current.signal.aborted;
-    const shouldCancelProjection =
-      streamingState === StreamingState.Responding ||
-      streamingState === StreamingState.WaitingForConfirmation;
-    if (!shouldCancelProjection && !hasAbortableOperation) {
-      return;
-    }
-    if (turnCancelledRef.current) return;
-    turnCancelledRef.current = true;
-
-    if (!abortControllerRef.current) {
-      abortControllerRef.current = new AbortController();
-    }
-    abortControllerRef.current.abort();
-    if (shouldCancelProjection) {
-      runtimeProjectionRef.current.cancelAllToolCalls(
-        abortControllerRef.current.signal,
-      );
-      runtimeProjectionRef.current.cancelTurn();
-    }
-    onCancelSubmit(false);
-    focusMachine?.focusChat();
-
-    // A user interrupt has to stop the goal loop too, not just the in-flight
-    // request. Leaving the goal Active means the Stop hook keeps denying
-    // stops, so the very next message silently restarts the loop and burns
-    // the turns the user thought they had just stopped.
-    const goalManager = config.getGoalManager();
-    if (goalManager.isGoalActive) {
-      void goalManager
-        .pauseForInterrupt({
-          triggerSource: 'user_interrupt',
-          reason: 'user_interrupt',
-        })
-        .then(({ value: paused }) => {
-          if (!paused) return;
-          // Same teardown as `/goal pause`: refresh the tool schema cache
-          // after the state change.
-          config.getToolRegistry().invalidateSchemaCache();
-          addItem(
-            {
-              type: MessageType.INFO,
-              text: `Goal paused: ${
-                goalManager.getGoal()?.objective ?? 'unknown'
-              }. Use /goal resume to continue.`,
-            },
-            Date.now(),
+  const cancelOngoingRequest = useCallback(
+    (
+      source: CancelSource = 'unknown',
+      origin: CancelOrigin = 'programmatic',
+    ) => {
+      if (origin === 'user' && (source === 'esc' || source === 'ctrl_c')) {
+        const shellIds = ExecutionLifecycleService.backgroundShellIdsForSession(
+          config.getSessionId(),
+        );
+        for (const id of shellIds) {
+          void ExecutionLifecycleService.stopShellForUser(id).catch(
+            (error: unknown) => addItemRef.current({
+              type: MessageType.ERROR,
+              text: `Could not stop background shell ${id}: ${String(error)}`,
+            }),
           );
-        });
-    }
-  }, [onCancelSubmit, runtimeProjectionRef, focusMachine, config, addItem]);
+        }
+      }
+      const streamingState = runtimeProjectionRef.current.getStreamingState();
+      const hasAbortableOperation =
+        abortControllerRef.current !== null &&
+        !abortControllerRef.current.signal.aborted;
+      const shouldCancelProjection =
+        streamingState === StreamingState.Responding ||
+        streamingState === StreamingState.WaitingForConfirmation;
+      if (!shouldCancelProjection && !hasAbortableOperation) {
+        return;
+      }
+      if (turnCancelledRef.current) return;
+      turnCancelledRef.current = true;
+
+      cancelReporter.cancel({ source, origin });
+
+      if (!abortControllerRef.current) {
+        abortControllerRef.current = new AbortController();
+      }
+      abortControllerRef.current.abort();
+      if (shouldCancelProjection) {
+        runtimeProjectionRef.current.cancelAllToolCalls(
+          abortControllerRef.current.signal,
+        );
+        runtimeProjectionRef.current.cancelTurn();
+      }
+      onCancelSubmit(false);
+      focusMachine?.focusChat();
+
+      // A user interrupt has to stop the goal loop too, not just the in-flight
+      // request. Leaving the goal Active means the Stop hook keeps denying
+      // stops, so the very next message silently restarts the loop and burns
+      // the turns the user thought they had just stopped.
+      const goalManager = config.getGoalManager();
+      if (goalManager.isGoalActive) {
+        void goalManager
+          .pauseForInterrupt({
+            triggerSource: 'user_interrupt',
+            reason: 'user_interrupt',
+          })
+          .then(({ value: paused }) => {
+            if (!paused) return;
+            // Same teardown as `/goal pause`: refresh the tool schema cache
+            // after the state change.
+            config.getToolRegistry().invalidateSchemaCache();
+            addItem(
+              {
+                type: MessageType.INFO,
+                text: `Goal paused: ${
+                  goalManager.getGoal()?.objective ?? 'unknown'
+                }. Use /goal resume to continue.`,
+              },
+              Date.now(),
+            );
+          });
+      }
+    },
+    [
+      onCancelSubmit,
+      runtimeProjectionRef,
+      focusMachine,
+      config,
+      addItem,
+      cancelReporter,
+    ],
+  );
 
   const handlePermissionModeChange = useCallback(
     async (_newPermissionMode: PermissionMode) => {
@@ -4506,6 +4706,7 @@ export function useLocalTuiSessionOrchestrator(
     sessionSourceRef.current = {
       config,
       changeModel: options.changeModel,
+      projectSessionModels: options.projectSessionModels,
       runtime,
       model,
       get projection() {

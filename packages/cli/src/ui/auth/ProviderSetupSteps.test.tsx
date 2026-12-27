@@ -7,12 +7,10 @@
 import { renderWithProviders } from '../../test-utils/render.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import {
-  AuthType,
-  customProvider,
-  qwencloudStandardProvider,
-  qwencloudTokenPlanProvider,
-} from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { customProvider } from '@qwen-code/qwen-code-core/providers/presets/custom-provider.js';
+import { qwencloudStandardProvider } from '@qwen-code/qwen-code-core/providers/presets/qwencloud-standard.js';
+import { qwencloudTokenPlanProvider } from '@qwen-code/qwen-code-core/providers/presets/qwencloud-token-plan.js';
 import type { ModelSpec } from '@qwen-code/qwen-code-core';
 import { setLanguageAsync } from '../../i18n/index.js';
 import type { KeypressHandler, Key } from '../contexts/KeypressContext.js';
@@ -27,8 +25,7 @@ type UseKeypressMockOptions = { isActive: boolean };
 
 const discoverProviderModelsMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
+vi.mock('@qwen-code/qwen-code-core/providers/model-discovery.js', () => ({
   discoverProviderModels: discoverProviderModelsMock,
 }));
 vi.mock('../hooks/useKeypress.js');

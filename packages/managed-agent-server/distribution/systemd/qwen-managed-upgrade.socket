@@ -1,0 +1,12 @@
+[Unit]
+Description=Managed Agent deployment administrator socket
+
+[Socket]
+ListenStream=/run/qwen-managed-upgrade.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=root
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

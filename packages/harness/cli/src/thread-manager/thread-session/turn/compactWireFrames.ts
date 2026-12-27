@@ -36,6 +36,8 @@ import {
  */
 export interface CompactTurnResult {
   newHistory: readonly Message[] | null;
+  /** Newly created records only; retained history has already been delivered. */
+  messagesToEmit: readonly Message[];
   info: ChatCompressionInfo;
 }
 
@@ -66,11 +68,19 @@ export function projectPostCompactMessages(
   }
 
   if (message.type === 'user') {
-    return splitUserForSdk(message, sessionId);
+    return splitUserForSdk(message, sessionId).map((frame) => ({
+      ...frame,
+      session_id: sessionId,
+    }));
   }
 
   if (message.type === 'assistant') {
-    return splitAssistantForSdk(message, sessionId);
+    // Replay is delivered on the current session, even when inherited history
+    // still carries a fork parent's persisted identity.
+    return splitAssistantForSdk(message, sessionId).map((frame) => ({
+      ...frame,
+      session_id: sessionId,
+    }));
   }
 
   return [];

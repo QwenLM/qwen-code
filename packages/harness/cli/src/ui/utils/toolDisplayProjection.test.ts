@@ -790,6 +790,30 @@ describe('projectToolCallDisplay', () => {
     expect(display.resultDisplay).toBe('Read 3 lines');
   });
 
+  it('projects an empty EOF read without forming a reversed range', () => {
+    const display = projectToolCallDisplay({
+      toolUse: {
+        id: 'read-eof',
+        name: READ_FILE_TOOL_NAME,
+        input: { file_path: '/tmp/one', offset: 2 },
+      },
+      toolResult: {
+        isError: false,
+        toolUseResult: {
+          type: 'text',
+          file: {
+            filePath: '/tmp/one',
+            content: '',
+            startLine: 2,
+            numLines: 0,
+            totalLines: 1,
+          },
+        },
+      },
+    });
+    expect(display.resultDisplay).toBe('Read 0 lines');
+  });
+
   it('projects partial text Read results with line range', () => {
     const display = projectToolCallDisplay({
       toolUse: {
@@ -870,5 +894,27 @@ describe('projectToolCallDisplay', () => {
     expect(display.resultDisplay).toContain('output: /tmp/12345.output');
     expect(display.resultDisplay).toContain('line 1\nline 2');
     expect(display.renderOutputAsMarkdown).toBe(false);
+  });
+
+  it('projects maxTurns notice when a resumed Agent completion has empty content', () => {
+    const display = projectToolCallDisplay({
+      toolUse: { id: 'tool-agent-1', name: 'Agent', input: {} },
+      toolResult: {
+        isError: false,
+        toolUseResult: {
+          kind: 'agent-result',
+          agentId: 'a1',
+          agentType: 'Explore',
+          content: '',
+          state: 'completed',
+          terminateReason: 'MAX_TURNS',
+          terminationDetails: { maxTurns: 25 },
+        },
+      },
+    });
+
+    expect(display.resultDisplay).toBe(
+      'Reached the maximum turn limit (25); partial progress returned.',
+    );
   });
 });

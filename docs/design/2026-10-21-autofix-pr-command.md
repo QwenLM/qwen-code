@@ -1188,8 +1188,11 @@ the PR.
   refusal, returned with its coded line first (Section 6.16).
 - `snapshot --gate` and `cleanup --force` are not offered: the gate runs
   outside the model, and only the user discards a worktree's work.
-- Only the main session has it: subagents, forks, teammates and workspace
-  agents do not, and code mode's `exec` cannot call it.
+- Only the main session has it, and it is registered on demand when the
+  bundled `/autofix-pr` skill activates (and unregistered at session
+  transitions) so ordinary sessions do not carry it in their tool list:
+  subagents, forks, teammates and workspace agents do not have it, and code
+  mode's `exec` cannot call it.
 - Before any git command in the worktree, `push`, `sync`, `status` and
   `cleanup` check its `.git` from the files: it must name this clone's own
   admin entry for a worktree, which must point back at it. The file is read
@@ -1542,7 +1545,16 @@ watch of the workspaces it reaches.
 **What the daemon serves.** `GET /autofix-pr/watches` (the primary
 workspace) and `GET /workspaces/:workspace/autofix-pr/watches` (a registered,
 trusted one), advertised as `autofix_pr_watches`, answer what `status`
-lists for the workspace's clone. One `git worktree list` finds every
+lists for the workspace's clone. `POST /autofix-pr/watches` (advertised as
+`autofix_pr_watches_batch` and charged to the read rate-limit tier) accepts an
+explicit list of workspace selectors, validates registration, runtime
+currency, and trust independently per workspace, groups trusted workspaces
+sharing the same git clone via async spawn-free `.git`/`commondir` resolution,
+runs `git worktree list` and the clone scan once per group (verifying each
+member lies inside the clone's reported worktrees and falling back
+individually otherwise), and returns a deduplicated `{ clones, workspaces }`
+payload so linked checkouts neither spawn duplicate `git` processes nor
+repeat the same watch list on the wire. One `git worktree list` finds every
 worktree of the clone, so a workspace that is a linked worktree or a
 subdirectory reads the clone's watches; the answer still names the main
 worktree as `root` (for display). `runStatus` takes that set of worktrees
@@ -1606,9 +1618,17 @@ there; the page says so. Any other — ended, with no task, or checked by
 nothing lately — is cleaned up or started again with `/autofix-pr stop <n>`
 or `resume <n>` in a session of its workspace, which the page names.
 
-**Refresh.** The page and the cards read the watches again every 15
-seconds while shown. The cards read them only while a watch's task is
-listed, and only from a daemon advertising the tag.
+**Refresh.** While the PR watches or scheduled-tasks page is shown, the
+watches refresh every 15 seconds; while chatting in other views, background
+badge polling slows to 60 seconds, and polling pauses whenever the browser
+tab is hidden (`document.hidden`), catching up when the tab becomes visible
+again. When polling multiple workspaces against a daemon advertising
+`autofix_pr_watches_batch`, the Web Shell sends one
+`POST /autofix-pr/watches` request per up-to-100 workspaces (one request for
+the common multi-workspace daemon) and falls back to per-workspace `GET`
+calls on older daemons. The cards read them only while a watch's task
+is listed, and only from a daemon advertising the tag. Unreadable state-file
+notices on the page are deduplicated per clone alongside the watch rows.
 
 ### 6.16 Refusals
 

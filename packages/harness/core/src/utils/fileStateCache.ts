@@ -30,12 +30,18 @@ export interface FileState {
   changeNoticeMtime?: number;
   /** Recorded by a CodeMode script the model never saw; direct Edit/Write treat the file as unread. */
   readByScriptOnly?: boolean;
+  /** Baseline seeded by a discovered memory attachment before request projection. */
+  autoInjectedMemory?: boolean;
+  /** Automatic plugin-rule baseline; explicit reads replace this ownership. */
+  autoInjectedPluginRule?: true;
   /**
    * Disk mtime in whole milliseconds, recorded by a model Read.
    * Unlike timestamp, this is not populated from transcript message timestamps.
    */
   readMtimeMs?: number;
   timestamp: number;
+  /** A replayed result's message time, when its original disk mtime is unavailable. */
+  timestampFromTranscript?: boolean;
   offset: number | undefined;
   limit: number | undefined;
   /**
@@ -204,6 +210,20 @@ export function createToolFileStateCache(): FileStateCache {
   );
 }
 
+export function snapshotFileModificationTimes(
+  cache: FileStateCache,
+): ReadonlyMap<string, number | undefined> {
+  const times = new Map<string, number | undefined>();
+  for (const [filePath, state] of cache.entries()) {
+    if (state.readByScriptOnly || state.retainIfMissing) continue;
+    times.set(
+      filePath,
+      state.timestampFromTranscript ? undefined : state.timestamp,
+    );
+  }
+  return times;
+}
+
 /** Clone a FileStateCache, preserving size limit configuration. */
 export function cloneFileStateCache(cache: FileStateCache): FileStateCache {
   const cloned = createFileStateCacheWithSizeLimit(
@@ -236,29 +256,35 @@ export function mergeFileStateCaches(
 /** Execution-only metadata. Kept outside ToolResult so it never enters SDK output. */
 const resultBaselines = new WeakMap<
   object,
-  { cache: FileStateCache; path: string; state: FileState }
+  Array<{ cache: FileStateCache; path: string; state: FileState }>
 >();
 export function trackFileStateResult<T extends object>(
   result: T,
   cache: FileStateCache,
-  path: string,
+  paths: string | readonly string[],
 ): T {
-  const state = cache.get(path);
-  if (state) resultBaselines.set(result, { cache, path, state });
+  const baselines = [];
+  for (const path of typeof paths === 'string' ? [paths] : paths) {
+    const state = cache.get(path);
+    if (state) baselines.push({ cache, path, state });
+  }
+  if (baselines.length) resultBaselines.set(result, baselines);
   return result;
 }
+/** Read, Edit and Write each record one path. */
 export function getFileStateResult(result: object) {
-  return resultBaselines.get(result);
+  return resultBaselines.get(result)?.[0];
 }
 /** Patches the baseline a result recorded, unless a later operation replaced it. */
 function patchFileStateResult(
   result: object,
   patch: (state: FileState) => Partial<FileState>,
 ): void {
-  const effect = resultBaselines.get(result);
-  if (!effect || effect.cache.get(effect.path) !== effect.state) return;
-  effect.cache.set(effect.path, { ...effect.state, ...patch(effect.state) });
-  effect.state = effect.cache.get(effect.path)!;
+  for (const effect of resultBaselines.get(result) ?? []) {
+    if (effect.cache.get(effect.path) !== effect.state) continue;
+    effect.cache.set(effect.path, { ...effect.state, ...patch(effect.state) });
+    effect.state = effect.cache.get(effect.path)!;
+  }
 }
 export function markFileStateResultPartial(result: object, partialView = true): void {
   patchFileStateResult(result, (state) => ({

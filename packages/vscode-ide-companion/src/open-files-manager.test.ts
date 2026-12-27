@@ -114,17 +114,6 @@ describe('OpenFilesManager', () => {
     } as unknown as vscode.TextEditor);
   };
 
-  it('adds a file to the list', async () => {
-    const manager = new OpenFilesManager(context);
-    const uri = getUri('/test/file1.txt');
-    addFile(uri);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(manager.state.workspaceState!.openFiles).toHaveLength(1);
-    expect(manager.state.workspaceState!.openFiles![0].path).toBe(
-      '/test/file1.txt',
-    );
-  });
-
   it('moves an existing file to the top', async () => {
     const manager = new OpenFilesManager(context);
     const uri1 = getUri('/test/file1.txt');

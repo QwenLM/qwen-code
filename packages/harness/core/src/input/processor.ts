@@ -22,8 +22,7 @@
  *   6. Image metadata annotation message
  */
 
-import path from 'node:path';
-import { getSkillListingConfig } from '../attachments/generators/skill-generators.js';
+import { getSkillListingConfigFor } from '../attachments/generators/skill-generators.js';
 import { getModelVisibleSkillsForTools } from '../workflows/workflow-skills.js';
 import { randomUUID } from 'node:crypto';
 import { getBusinessInfoFromContext } from '../utils/sessionIdContext.js';
@@ -43,13 +42,12 @@ import {
 } from '../protocol/transcript/conversions.js';
 import { getAttachmentMessages } from '../attachments/get-attachments.js';
 import { createAttachmentMessage } from '../attachments/factory.js';
-import type { AttachmentMessage } from '../attachments/types.js';
-import { snapshotAttachmentDeltaState } from '../attachments/transcript-state.js';
 import {
-  SKILL_TOOL_NAME,
-  TASK_UPDATE_TOOL_NAME,
-  WRITE_TODOS_TOOL_NAME,
-} from '../tools/tool-names.js';
+  isToolDeclaredForAttachment,
+  type AttachmentMessage,
+} from '../attachments/types.js';
+import { snapshotAttachmentDeltaState } from '../attachments/transcript-state.js';
+import { SKILL_TOOL_NAME } from '../tools/tool-names.js';
 import { HookEventName, truncateHookOutput } from '../hooks/types.js';
 
 import {
@@ -58,7 +56,7 @@ import {
   maybeResizeAndDownsampleImageBuffer,
   createImageMetadataText,
 } from '../utils/imageReader.js';
-import { extractUserVisiblePromptText } from '../utils/promptTextUtils.js';
+import { extractHookPromptText } from '../utils/promptTextUtils.js';
 
 import {
   filterOrphanedImages,
@@ -295,11 +293,17 @@ export async function processUserInput(
     context.attachmentCtx,
   );
   try {
-    return await processUserInputWithBaseline(
+    const result = await processUserInputWithBaseline(
       request,
       context,
       restoreAttachmentDeltaState,
     );
+    context.signal?.throwIfAborted();
+    // 本地命令也可能正常返回但丢弃附件；仅保留最终消息对应的已读状态。
+    restoreAttachmentDeltaState(
+      result.messages.filter((message) => message.type === 'attachment'),
+    );
+    return result;
   } catch (error) {
     restoreAttachmentDeltaState();
     throw error;
@@ -420,9 +424,7 @@ async function processUserInputWithBaseline(
     );
 
     if (hasImages) {
-      // Session images directory: <projectTempDir>/images/<sessionId>/
-      const projectTempDir = config.storage.getProjectTempDir();
-      const sessionImagesDir = path.join(projectTempDir, 'images', sessionId);
+      const sessionImagesDir = config.storage.getSessionImagesDir(sessionId);
 
       // Ordered by [Image #N] appearance in the input string
       const orderedIds =
@@ -467,7 +469,7 @@ async function processUserInputWithBaseline(
     }
   }
 
-  const userVisibleInputString = extractUserVisiblePromptText(normalizedInput);
+  const hookInputString = extractHookPromptText(normalizedInput);
 
   // Combined metadata for Stage 6
   const allImageMetadataTexts = [
@@ -540,23 +542,29 @@ async function processUserInputWithBaseline(
   // attachment generation until the handler confirms otherwise so it can
   // first lock any model-facing process policy (such as MCP lazy mode).
   const isBashInput = commandMode === 'bash' && inputString !== null;
-  const collectCurrentAttachmentMessages = () =>
+  const collectCurrentAttachmentMessages = (
+    model?: string,
+    forceTextPrompt = false,
+  ) =>
     collectAttachmentMessages({
       inputString,
       preExpansionInput: _preExpansionInput ?? inputString,
       skipAttachments,
       commandMode,
       effectiveSkipSlash,
-      context,
+      context: withEffectiveModel(context, model),
       querySource,
       promptId,
       isTuiPrompt,
       isRegularUserPrompt,
       suppressWorkflowKeyword,
+      forceTextPrompt,
     });
-  let attachmentMessages = isBashInput
-    ? []
-    : await collectCurrentAttachmentMessages();
+  // 预选 Skill 可能覆盖模型，附件需等激活后再决定 PDF 的图文模式。
+  let attachmentMessages =
+    isBashInput || selectedSkills?.length
+      ? []
+      : await collectCurrentAttachmentMessages();
 
   // ──────────────────────────────────────────────────────────────────────────
   // Stage 5: Branch routing
@@ -584,7 +592,7 @@ async function processUserInputWithBaseline(
     return finalizeInputResult(
       result,
       allImageMetadataTexts,
-      userVisibleInputString,
+      hookInputString,
       promptId,
       hookImageUrls,
       hasImageInput,
@@ -600,79 +608,23 @@ async function processUserInputWithBaseline(
     inputString.trim().startsWith('/') &&
     !effectiveSkipSlash
   ) {
-    if (context.onSlashCommand) {
-      const slashResult = await context.onSlashCommand(
-        inputString,
-        precedingInputBlocks,
-        imageContentBlocks,
-        attachmentMessages,
-      );
-      if (slashResult === false) {
-        attachmentMessages = await collectAttachmentMessages({
+    // No slash handler (SDK path) falls through to a text prompt like an unhandled command.
+    const slashResult = context.onSlashCommand
+      ? await context.onSlashCommand(
           inputString,
-          preExpansionInput: _preExpansionInput ?? inputString,
-          skipAttachments,
-          commandMode,
-          effectiveSkipSlash,
-          context,
-          querySource,
-          promptId,
-          isTuiPrompt,
-          isRegularUserPrompt,
-          suppressWorkflowKeyword,
-          forceTextPrompt: true,
-        });
-        result = processTextPrompt(
-          normalizedInput,
+          precedingInputBlocks,
           imageContentBlocks,
-          imagePasteIds,
           attachmentMessages,
-          uuid,
-          config.getPermissionMode(),
-          isMeta,
-          isVisibleInTranscriptOnly,
+        )
+      : false;
+    if (slashResult === false) {
+      // 带前导空白的输入可能已收集附件，重复收集会把 PDF 正文变为已读提示。
+      if (!selectedSkills?.length && attachmentMessages.length === 0) {
+        attachmentMessages = await collectCurrentAttachmentMessages(
+          undefined,
+          true,
         );
-        result = await activateSelectedSkillsForPrompt(
-          result,
-          selectedSkills,
-          context,
-        );
-      } else {
-        if (selectedSkills?.length) {
-          throw new SelectedSkillActivationError(
-            'selected_skills cannot be combined with a handled slash command. Send the slash-prefixed text as literal prompt input instead.',
-          );
-        }
-        result = await addPostSlashAttachmentsIfNeeded({
-          slashResult,
-          fallbackInputString: inputString,
-          preExpansionInput: _preExpansionInput ?? inputString,
-          skipAttachments,
-          commandMode,
-          effectiveSkipSlash,
-          context,
-          querySource,
-          promptId,
-          isRegularUserPrompt,
-        });
       }
-    } else {
-      // No slash handler — fall through to text prompt (SDK path).
-      // Re-collect attachments with forceTextPrompt so slash-like input
-      // does not cause collectAttachmentMessages to skip collection.
-      attachmentMessages = await collectAttachmentMessages({
-        inputString,
-        preExpansionInput: _preExpansionInput ?? inputString,
-        skipAttachments,
-        commandMode,
-        effectiveSkipSlash,
-        context,
-        querySource,
-        promptId,
-        isTuiPrompt,
-        isRegularUserPrompt,
-        forceTextPrompt: true,
-      });
       result = processTextPrompt(
         normalizedInput,
         imageContentBlocks,
@@ -687,7 +639,39 @@ async function processUserInputWithBaseline(
         result,
         selectedSkills,
         context,
+        (model) => collectCurrentAttachmentMessages(model, true),
       );
+    } else {
+      if (selectedSkills?.length) {
+        throw new SelectedSkillActivationError(
+          'selected_skills cannot be combined with a handled slash command. Send the slash-prefixed text as literal prompt input instead.',
+        );
+      }
+      // Keep the directory note separate from the cached skill body and
+      // from attachmentInput, which is scanned for user mentions.
+      const notes = slashResult.skillActivations?.flatMap((activation) =>
+        activation.scopedVariantReminder
+          ? [createUserMessage(activation.scopedVariantReminder, { isMeta: true })]
+          : [],
+      );
+      result = await addPostSlashAttachmentsIfNeeded({
+        slashResult: {
+          ...slashResult,
+          handledSlashCommand: true,
+          messages: slashResult.shouldQuery && notes?.length
+            ? [...slashResult.messages, ...notes]
+            : slashResult.messages,
+        },
+        fallbackInputString: inputString,
+        preExpansionInput: _preExpansionInput ?? inputString,
+        skipAttachments,
+        commandMode,
+        effectiveSkipSlash,
+        context,
+        querySource,
+        promptId,
+        isRegularUserPrompt,
+      });
     }
     return finalizeInputResult(
       result,
@@ -717,6 +701,7 @@ async function processUserInputWithBaseline(
     result,
     selectedSkills,
     context,
+    (model) => collectCurrentAttachmentMessages(model, true),
   );
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -726,7 +711,7 @@ async function processUserInputWithBaseline(
   return finalizeInputResult(
     result,
     allImageMetadataTexts,
-    userVisibleInputString,
+    hookInputString,
     promptId,
     hookImageUrls,
     hasImageInput,
@@ -740,6 +725,7 @@ async function activateSelectedSkillsForPrompt(
   result: ProcessInputResult,
   selectedSkills: ProcessInputRequest['selectedSkills'],
   context: ProcessInputFullContext,
+  collectAttachments: (model?: string) => Promise<AttachmentMessage[]>,
 ): Promise<ProcessInputResult> {
   if (!selectedSkills?.length) return result;
   if (!result.shouldQuery) {
@@ -758,9 +744,10 @@ async function activateSelectedSkillsForPrompt(
       ...(result.allowedTools ?? []),
     ]),
   );
+  const attachments = await collectAttachments(activation.model ?? result.model);
   return {
     ...result,
-    messages: [...activation.messages, ...result.messages],
+    messages: [...activation.messages, ...result.messages, ...attachments],
     skillActivations: activation.skillActivations,
     ...(allowedTools.length > 0 ? { allowedTools } : {}),
     model: activation.model ?? result.model,
@@ -803,7 +790,7 @@ async function addPostSlashAttachmentsIfNeeded({
     skipAttachments,
     commandMode,
     effectiveSkipSlash,
-    context,
+    context: withEffectiveModel(context, slashResult.model),
     querySource,
     promptId,
     // The text here is what a slash command *expanded to*, not what the user
@@ -828,6 +815,20 @@ async function addPostSlashAttachmentsIfNeeded({
 
 function hasAttachmentMessage(messages: readonly Message[]): boolean {
   return messages.some((message) => message.type === 'attachment');
+}
+
+function withEffectiveModel(
+  context: ProcessInputFullContext,
+  model: string | undefined,
+): ProcessInputFullContext {
+  if (!model) return context;
+  return {
+    ...context,
+    externalContext: {
+      ...context.externalContext,
+      effectiveModel: context.externalContext?.modelOverride ?? model,
+    },
+  };
 }
 
 async function collectAttachmentMessages({
@@ -866,34 +867,36 @@ async function collectAttachmentMessages({
     (forceTextPrompt ||
       commandMode !== 'prompt' ||
       effectiveSkipSlash ||
-      !inputString.startsWith('/'));
+      !inputString.trimStart().startsWith('/'));
 
   if (!shouldExtractAttachments) {
     return [];
   }
 
+  await config.preparePendingSessionTools?.(context.signal, 'request');
+  const model = externalContext?.effectiveModel ?? config.getModel();
+  const attachmentSources = {
+    ...externalContext,
+    effectiveModel: model,
+    toolRegistry: externalContext?.toolRegistry ?? config.getToolRegistry(),
+  };
+  const skills = getModelVisibleSkillsForTools(
+    config,
+    isToolDeclaredForAttachment(attachmentSources, SKILL_TOOL_NAME)
+      ? [SKILL_TOOL_NAME]
+      : [],
+  );
+
   return getAttachmentMessages(
     inputString,
     attachmentCtx,
     [], // queuedCommands are handled at the query() layer, not here.
-    getModelVisibleSkillsForTools(
-      config,
-      config.getToolRegistry().hasToolEnabled(SKILL_TOOL_NAME)
-        ? [SKILL_TOOL_NAME]
-        : [],
-    ),
+    skills,
     {
       signal: context.signal,
       isMainThread: querySource === 'tui',
       isTuiPrompt,
       isInitialTurn: context.isInitialTurn ?? false,
-      isTodoToolEnabled: config
-        .getToolRegistry()
-        .hasToolEnabled(WRITE_TODOS_TOOL_NAME),
-      isTaskUpdateToolEnabled: config
-        .getToolRegistry()
-        .hasToolEnabled(TASK_UPDATE_TOOL_NAME),
-      taskStore: config.isTasksEnabled() ? config.getTaskStore() : undefined,
       preExpansionInput: preExpansionInput ?? inputString,
       suppressWorkflowKeyword,
       workflowKeywordTriggerEnabled: config.getWorkflowKeywordTriggerEnabled(),
@@ -902,14 +905,16 @@ async function collectAttachmentMessages({
       ),
       // ACP does not inherit new interactive/session policies implicitly.
       ultracodeRegularUserPrompt: querySource !== 'acp' && isRegularUserPrompt,
-      skillListingConfig: await getSkillListingConfig(config),
+      skillListingConfig: await getSkillListingConfigFor(skills, config, {
+        model,
+      }),
       diagnostics: {
         sessionId: context.sessionId,
         turnId: promptId,
         phase: forceTextPrompt ? 'input.slash_fallthrough' : 'input.pre_route',
       },
     },
-    externalContext,
+    attachmentSources,
     config.planStateManager,
     context.messages,
   );
@@ -993,6 +998,7 @@ async function applyBeforeHook(
     hookArgs.push(context.signal);
   }
   const hookResult = await context.hookCoordinator.fireBefore(...hookArgs);
+  context.signal?.throwIfAborted();
   if (!hookResult) {
     return result;
   }

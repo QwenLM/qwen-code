@@ -58,7 +58,7 @@ function fixture() {
 
 describe('SessionStart 恢复失败契约', () => {
   it('类型化恢复失败原样传播，不触发 SessionStart；普通 hook 执行失败仍非致命', async () => {
-    const failure = new ResumeReadError('budget');
+    const failure = new ResumeReadError('snapshot');
     const fire = vi.fn(async () => {
       throw new Error('ordinary hook failure');
     });

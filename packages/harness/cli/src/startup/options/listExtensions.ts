@@ -13,7 +13,7 @@ import type { ConfiguredStartupContext } from '../startupContext.js';
 
 export async function runListExtensionsOption(
   context: ConfiguredStartupContext,
-  _startupCoordinator: StartupCoordinator,
+  startupCoordinator: StartupCoordinator,
 ): Promise<never> {
   logRouteEntered(context, 'listExtensions');
   const { config } = context;
@@ -22,6 +22,8 @@ export async function runListExtensionsOption(
     runLogger.log(`- ${plugin.name}`);
   }
   return exitSuccessfully(
+    config,
+    startupCoordinator,
     'Listed extensions successfully',
     'gemini.listExtensions',
   );

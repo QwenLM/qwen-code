@@ -39,7 +39,7 @@ const controllers = vi.hoisted(() => ({
   removeThrows: null as string | null,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/ipc/uds-inbox.js', () => ({
   getLastPeerInboxFailure: () => inboxFailure.current,
   // Mirrors the real renderer's `foreign_owner` branch (uds-inbox.ts).
   // The previous stub interpolated `failure.cause`, a machine token the
@@ -48,12 +48,16 @@ vi.mock('@qwen-code/qwen-code-core', () => ({
   describePeerInboxFailure: (failure: { socketPath: string; hint: string }) =>
     // The real branch renders the socket's *directory*, not the socket.
     `"${failure.socketPath.replace(/\/[^/]*$/, '')}" belongs to another user. ${failure.hint}`,
+}));
+vi.mock('@qwen-code/qwen-code-core/ipc/inbound-gate.js', () => ({
   describeHoldCause: (cause: string, scope?: string) =>
     scope === 'workspace'
       ? "this repository's settings hold incoming peer messages"
       : cause === 'mode-mismatch'
         ? 'this session can apply some actions without per-action review and the sender does not'
         : `held (${cause})`,
+}));
+vi.mock('@qwen-code/qwen-code-core/ipc/peer-envelope.js', () => ({
   flattenPeerLabel: (value: string) => {
     const oneLine = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim();
     const points = Array.from(oneLine);
@@ -61,7 +65,11 @@ vi.mock('@qwen-code/qwen-code-core', () => ({
       ? `${points.slice(0, 199).join('')}\u2026`
       : oneLine;
   },
+}));
+vi.mock('@qwen-code/qwen-code-core/ipc/peer-frames.js', () => ({
   canonicalizeMsgId: (msgId: string) => msgId.replace(/-/g, '').toLowerCase(),
+}));
+vi.mock('@qwen-code/qwen-code-core/ipc/peer-controllers.js', () => ({
   listPeerControllers: async () => {
     if (controllers.listThrows) throw new Error(controllers.listThrows);
     return controllers.records;

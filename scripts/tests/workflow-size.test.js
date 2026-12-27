@@ -272,11 +272,12 @@ const hermeticGateEnv = (dir) => {
   });
 };
 
-it.skipIf(
-  process.platform === 'win32' ||
-    bashProbe.status === null ||
-    bashSupportsAssocArrays,
-)(
+// BASH_VERSINFO[0] is read-only, so a real 3.2 interpreter cannot be faked on
+// a newer bash. The guard is a pure predicate on that value, so the gate is
+// run from a copy reporting bash 3. Every lane can then prove the fail-closed
+// branch; skipping it on bash-4 hosts left that branch unwitnessed once the
+// macOS scripts lane gained a bash 4.
+it.skipIf(process.platform === 'win32' || !bashSupportsAssocArrays)(
   'rejects unsupported Bash instead of passing a workflow growth violation',
   () => {
     const dir = mkdtempSync(join(tmpdir(), 'workflow-size-old-bash-'));
@@ -285,8 +286,15 @@ it.skipIf(
       mkdirSync(fixtureDir, { recursive: true });
       writeFileSync(join(fixtureDir, 'example.yml'), 'a'.repeat(5000));
       writeFileSync(join(fixtureDir, '.size-baseline'), '10 example.yml\n');
+      const oldBashGate = join(dir, 'check-workflow-size-bash3.sh');
+      const gateSource = readFileSync(gatePath, 'utf8');
+      expect(gateSource).toContain('BASH_VERSINFO[0] < 4');
+      writeFileSync(
+        oldBashGate,
+        gateSource.replace('BASH_VERSINFO[0] < 4', '3 < 4'),
+      );
 
-      const result = spawnSync('bash', [gatePath], {
+      const result = spawnSync('bash', [oldBashGate], {
         cwd: dir,
         encoding: 'utf8',
         env: hermeticGateEnv(dir),

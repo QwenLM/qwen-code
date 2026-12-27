@@ -38,6 +38,7 @@ export type McpClientEvent = (
       readonly prompts: readonly DiscoveredMCPPrompt[];
     }
   | { readonly type: 'resources'; readonly resources: readonly Resource[] }
+  | { readonly type: 'resource_updated'; readonly uri: string }
 ) & {
   /** Attempt that produced this event; owners drop events from replaced attempts. */
   readonly generation?: number;
@@ -71,6 +72,8 @@ export interface McpClientConnectRequest {
 
 /** Everything a pooled, session-agnostic connection needs at construction. */
 export interface McpClientInit {
+  /** Ends new and in-flight connection attempts when the shared pool shuts down. */
+  readonly poolShutdownSignal?: AbortSignal;
   readonly serverKey: McpServerKey;
   readonly serverName: string;
   readonly serverConfig: MCPServerConfig;

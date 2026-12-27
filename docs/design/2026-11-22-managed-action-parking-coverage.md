@@ -2,9 +2,9 @@
 
 [English](2026-11-22-managed-action-parking-coverage.md) | [简体中文](2026-11-22-managed-action-parking-coverage.zh-CN.md)
 
-Status: Stages 0–5 implemented on `main` at `6aadde9b6e` (2026-11-26). Per-slice CI evidence and rollout measurements remain open (§§6–8).
+Status: Stages 0–5 implemented and required-tier Linux/MySQL 8.4 CI acceptance passing on `main` at `ea0d575675` (2026-12-12); [#18149](https://github.com/QwenLM/qwen-code/issues/18149) closed. Hosted rollout measurements and enablement gate remain open in [#20037](https://github.com/QwenLM/qwen-code/issues/20037) (§§6–8).
 
-This design, dated 2026-11-22, follows the [Action parking design](2026-11-21-managed-action-parking.md) (Phase 4, merged in #18115). It addresses each wait shape the first increment excluded and answers that design's open question 4 and, except for team plan approvals, its open question 3. [#18149](https://github.com/QwenLM/qwen-code/issues/18149) tracks the slices in §6. Baseline code references and pre-start questions refer to `5714ee4c53` unless stated otherwise.
+This design, dated 2026-11-22, follows the [Action parking design](2026-11-21-managed-action-parking.md) (Phase 4, merged in #18115). It addresses each wait shape the first increment excluded and answers that design's open question 4 and, except for team plan approvals, its open question 3. [#18149](https://github.com/QwenLM/qwen-code/issues/18149) tracked the slices in §6 (closed 2026-12-12); [#20037](https://github.com/QwenLM/qwen-code/issues/20037) tracks the remaining §7 rollout gate. Baseline code references and pre-start questions refer to `5714ee4c53` unless stated otherwise.
 
 ## 1. Problem and current state
 
@@ -173,7 +173,7 @@ This is the largest slice, delivered in two steps: monitor, loop, automation and
    - Committing the rewritten first Prompt, as queued messages already are, would change every later Turn's history. It is follow-up work outside this design.
 8. **Public-children Shell waits keep parking without a temporary refusal (S8a).** They could already park when S8a began. The [G3 extension design](2026-11-24-managed-shell-action-parking.md) completed the review of that path.
    - Parking adds no recovery path. The same cold recovery already serves a Harness that dies in the wait, so decision 1 holds.
-   - Parking makes that path run for every idle Shell approval. Its S8a cases still gate enabling `action-parking.enabled` (§8). See §7 for the passing focused run and the remaining CI evidence.
+   - Parking makes that path run for every idle Shell approval. Its S8a cases still gate enabling `action-parking.enabled` (§8). See §7 for the passing required-tier CI evidence.
 9. **S5 and S6b land together (#18236).** The waits S5 alone opens are rare (§4.5), and the target, an MCP-profile Session with both Hooks and MCP, needs S6 anyway. S6 also has to widen S5's owner term, because there the Hook owner is the MCP owner. S6a, the reclamation guard, lands first on its own.
 
 ## 6. Recommended order and measurement
@@ -187,7 +187,7 @@ This is the largest slice, delivered in two steps: monitor, loop, automation and
 | 4            | S6a MCP reclamation guard, then S5 Hooks and S6b MCP together           | #18234, #18236         |
 | 5            | S8a pre-start checks, G3 extension design and Shell implementation      | #18231, #18279, #18303 |
 
-The [CLI/daemon telemetry analysis](https://github.com/QwenLM/qwen-code/issues/18149#issuecomment-7121083917) provided prioritization evidence. Hosted rollout still requires the parent design's [§7 measurements](2026-11-21-managed-action-parking.md#7-measurement-enablement-gate), including park rates and latency in the target workload.
+The [CLI/daemon telemetry analysis](https://github.com/QwenLM/qwen-code/issues/18149#issuecomment-7121083917) provided prioritization evidence. Hosted rollout still requires the parent design's [§7 measurements](2026-11-21-managed-action-parking.md#7-measurement-enablement-gate), including park rates and latency in the target workload, tracked in [#20037](https://github.com/QwenLM/qwen-code/issues/20037).
 
 ## 7. Verification plan
 
@@ -205,7 +205,7 @@ Each slice inherits every case of parent §11 and adds:
 - **S8a** (public-children Shell, which already parks; decision 8): a Shell approval completes through Allow, Deny, expiry and a mode change that allows on the user's behalf, each both after a park and after its Harness dies in the wait. Allow and the mode change re-prepare the saved reservation and execute once; Deny and expiry execute zero times. A background Shell (`is_background`) approval either parks and resumes without starting a second process, or refuses with a typed reason at capture and at eligibility.
 - **Real process and MySQL 8.4**: each slice puts at least one "park → new Harness generation → decide" case into the required CI tier; H2 results cannot replace it.
 
-As of 2026-11-26, [the focused Linux/MySQL 8.4 run](https://github.com/QwenLM/qwen-code/actions/runs/45668596047/job/139397399975) passed 10 cases for public-children Shell, version-0 Shell on both lanes, and Hooks with MCP. Required-tier real-process evidence remains open for S1, S7, S2, S3, S4 and S4b. [#18410](https://github.com/QwenLM/qwen-code/pull/18410) adds separate healthy-pool handover coverage for an already parked Shell Action and was still in review on that date.
+As of 2026-12-12, required-tier Linux/MySQL 8.4 real-process coverage is complete across all slices: [#18276](https://github.com/QwenLM/qwen-code/pull/18276) and [#18353](https://github.com/QwenLM/qwen-code/pull/18353) cover public-children Shell, version-0 Shell on both lanes, and Hooks with MCP; [#18410](https://github.com/QwenLM/qwen-code/pull/18410) covers healthy-pool handover for parked Shell Actions; and [#18419](https://github.com/QwenLM/qwen-code/pull/18419) and [#18453](https://github.com/QwenLM/qwen-code/pull/18453) add and stabilize the S1, S7, S2, S3, S4 and S4b cases in `hosted-harness-mysql`. All per-slice cases passed in [`SDK Java` run 48632455044](https://github.com/QwenLM/qwen-code/actions/runs/48632455044) on `main` (`fa1267553c`, 2026-12-10). A controlled local macOS MySQL 8.4 baseline is recorded in [#18149](https://github.com/QwenLM/qwen-code/issues/18149#issuecomment-7438443880); the remaining parent §7 enablement measurements, latency-split counters, and pull-mode `suspensionStats` exposure are tracked in [#20037](https://github.com/QwenLM/qwen-code/issues/20037).
 
 ## 8. Acceptance criteria
 

@@ -27,6 +27,7 @@ vi.mock('../ui/commands/aboutCommand.js', async () => {
   };
 });
 
+import { WORKFLOWS_DISABLE_ENV } from '@qwen-code/core';
 import {
   afterEach,
   beforeEach,
@@ -215,6 +216,17 @@ describe('BuiltinCommandLoader', () => {
     expect(commands.find((c) => c.name === 'workflows')).toBeDefined();
   });
 
+  it('hides the workflows command when disabled by environment', async () => {
+    vi.stubEnv(WORKFLOWS_DISABLE_ENV, 'true');
+    const commands = await new BuiltinCommandLoader(mockConfig).loadCommands(
+      new AbortController().signal,
+    );
+    expect(commands.some((command) => command.name === 'workflows')).toBe(
+      false,
+    );
+    expect(commands.some((command) => command.name === 'skills')).toBe(true);
+  });
+
   it('should filter out null command definitions returned by factories', async () => {
     const loader = new BuiltinCommandLoader(mockConfig);
     const commands = await loader.loadCommands(new AbortController().signal);
@@ -391,7 +403,7 @@ describe('BuiltinCommandLoader', () => {
   });
 });
 
-describe('BuiltinCommandLoader command set', () => {
+describe('BuiltinCommandLoader profile', () => {
   let mockConfig: Config;
 
   beforeEach(() => {

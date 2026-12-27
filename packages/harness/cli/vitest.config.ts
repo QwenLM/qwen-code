@@ -32,6 +32,7 @@ const pluginManagementAlias = {
 const runSlowTests =
   process.env['QWEN_RUN_SLOW_TESTS'] === '1' || process.env['CI'] === 'true';
 const slowTests = [
+  'src/thread-manager/thread-session/turn/goalBackground.integration.test.ts',
   'src/ui/components/InputPrompt.fileCompletion.integration.test.tsx',
   'src/utils/exitOrKill.integration.test.ts',
   'src/ui/utils/gitDiff.integration.test.ts',
@@ -166,7 +167,6 @@ export default defineConfig({
     coverage: {
       // Off by default for fast local runs. Opt in with COVERAGE=1 or in CI.
       enabled: process.env['COVERAGE'] === '1' || process.env['CI'] === 'true',
-      all: false,
       provider: 'v8',
       reportsDirectory: './coverage',
       include: ['src/**/*'],
@@ -179,13 +179,7 @@ export default defineConfig({
         ['json-summary', { outputFile: 'coverage-summary.json' }],
       ],
     },
-    poolOptions: {
-      forks: {
-        singleFork: false,
-        minForks: 1,
-        maxForks: 4,
-      },
-    },
+    maxWorkers: 4,
     server: {
       deps: {
         inline: [/@qwen-code\/core/],

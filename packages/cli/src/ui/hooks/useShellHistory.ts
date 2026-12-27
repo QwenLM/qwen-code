@@ -6,11 +6,9 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import * as fs from 'node:fs/promises';
-import {
-  createDebugLogger,
-  isNodeError,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isNodeError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   appendShellHistoryFile,
   parseShellHistoryText,

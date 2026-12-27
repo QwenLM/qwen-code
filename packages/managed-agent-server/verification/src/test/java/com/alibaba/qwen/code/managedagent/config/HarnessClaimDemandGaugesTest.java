@@ -87,12 +87,12 @@ class HarnessClaimDemandGaugesTest {
     }
 
     @Test
-    void gaugesAreRegisteredOnlyWithWorkPull() {
+    void gaugesAreRegisteredOnlyWhenHarnessIsEnabled() {
         var runner = new ApplicationContextRunner()
                 .withUserConfiguration(HarnessConfiguration.ClaimDemandGauges.class)
                 .withBean(HarnessPlacementStore.class, () -> mock(HarnessPlacementStore.class));
         runner.run(context -> assertThat(context).doesNotHaveBean(MeterBinder.class));
-        runner.withPropertyValues("qwen.managed-agent.harness-pull.enabled=true")
+        runner.withPropertyValues("qwen.managed-agent.harness.enabled=true")
                 .run(context -> assertThat(context).hasSingleBean(MeterBinder.class));
     }
 }

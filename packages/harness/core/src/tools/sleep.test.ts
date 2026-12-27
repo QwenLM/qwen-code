@@ -17,7 +17,7 @@ const command = (overrides: Partial<queue.QueuedCommand> = {}): queue.QueuedComm
 });
 
 describe('Sleep', () => {
-  let unsubscribe: ReturnType<typeof vi.fn>;
+  let unsubscribe: ReturnType<typeof vi.fn<() => void>>;
   beforeEach(() => {
     vi.useFakeTimers();
     queue._resetQueueForTest();

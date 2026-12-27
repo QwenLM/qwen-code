@@ -31,6 +31,7 @@ import { coreEvents } from '../utils/events.js';
 import { runLogger } from '../utils/runLogger.js';
 import type { PeerModeClass } from './cross-session-envelope.js';
 import { isPeerModeEmitEnabled } from './cross-session-feature.js';
+
 import { discardPeerFiles } from './peer-files.js';
 import {
   formatPeerAttribution,
@@ -194,6 +195,23 @@ export interface HeldApprovalRequest {
   signal: AbortSignal;
 }
 
+/** Terminal states a held message can reach, for telemetry. */
+export type HoldOutcome =
+  | 'approved'
+  | 'denied'
+  | 'expired'
+  | 'released'
+  | 'evicted';
+
+/**
+ * Everything reported about an inbound message.
+ *
+ * The first four are what the gate decided; `dropped` is a message the transport
+ * discarded before the gate ever saw it. The five {@link HoldOutcome} values are
+ * what later became of one it held, so a single message can be reported twice —
+ * `held` and then `approved`. Only the gate values partition the traffic.
+ */
+
 type ReceiptSink = (
   message: { from: string; msgId?: string; knownPeer?: boolean },
   status: PeerMessageStatus,
@@ -212,6 +230,7 @@ let inboundResolver:
 let permissionModeGetter: (() => PermissionMode | undefined) | undefined;
 let receiptSink: ReceiptSink | undefined;
 let heldListener: ((request: HeldApprovalRequest) => boolean) | undefined;
+
 let reviewSurfaceAvailable = true;
 const heldMessages: HeldEntry[] = [];
 /** Notice suppression for `unregistered-sender` holds; see the window constant. */
@@ -272,6 +291,8 @@ export function setHeldMessageListener(
 ): void {
   heldListener = listener;
 }
+
+/** Registers the outcome reporter. Core has no `Config`, so the CLI supplies it. */
 
 /**
  * Classifies a permission mode for parity comparison.
@@ -483,7 +504,8 @@ function detach(index: number): HeldEntry | undefined {
  * Hands a peer message to the model's queue.
  *
  * The one place a cross-session message reaches the model — accepted on
- * arrival, approved from a hold, or released by re-evaluation.
+ * arrival, approved from a hold, or released by re-evaluation — so it is also
+ * where this session learns which peer wrote to it.
  */
 function deliver(command: QueuedCommand): void {
   enqueue(command);
@@ -596,6 +618,7 @@ function hold(message: PendingPeerMessage, cause: HoldCause): 'held' {
   if (heldMessages.length >= MAX_HELD_MESSAGES) {
     const evicted = detach(pickEvictionIndex());
     if (evicted) {
+
       discardAttachments(evicted);
       void sendReceipt(receiptFor(evicted), 'expired');
       // Same reasoning as the other two closures: this one was announced when it
@@ -682,9 +705,14 @@ export function applyInboundPolicy(
   switch (decision.policy) {
     case 'accept':
       deliver(message.command);
+      // Reported alongside the hold outcomes rather than left implicit: a hold
+      // rate needs a denominator, and until this existed the only messages the
+      // telemetry knew about were the ones that had already been held.
+
       void sendReceipt(receiptFor(message), 'delivered');
       return 'accept';
     case 'refuse':
+
       void sendReceipt(receiptFor(message), 'denied');
       return 'refused';
     case 'hold':
@@ -744,11 +772,13 @@ export function resolveHeldMessage(
 
   if (action === 'approve') {
     deliver(releaseCommand(entry.command));
+
     void sendReceipt(receiptFor(entry), 'delivered');
     return 'delivered';
   }
 
   const expired = action === 'expire';
+
   discardAttachments(entry);
   void sendReceipt(receiptFor(entry), expired ? 'expired' : 'denied');
   announceHoldResolved(entry, expired ? 'expired' : 'denied');
@@ -787,11 +817,13 @@ export function reevaluateHeldMessages(): void {
     if (decision.policy === 'accept') {
       entry.controller.abort();
       deliver(releaseCommand(entry.command));
+
       void sendReceipt(receiptFor(entry), 'delivered');
       continue;
     }
     if (decision.policy === 'refuse') {
       entry.controller.abort();
+
       discardAttachments(entry);
       void sendReceipt(receiptFor(entry), 'denied');
       announceHoldResolved(entry, 'denied');
@@ -841,6 +873,7 @@ export async function settleHeldMessagesOnShutdown(
   const sends = pending.map((entry) => {
     entry.outstanding = false;
     entry.controller.abort();
+
     discardAttachments(entry);
     return Promise.resolve(sendReceipt(receiptFor(entry), 'expired')).catch(
       () => undefined,
@@ -867,6 +900,7 @@ export function _resetInboundPolicyForTest(): void {
   permissionModeGetter = undefined;
   receiptSink = undefined;
   heldListener = undefined;
+
   reviewSurfaceAvailable = true;
   unregisteredNotice = undefined;
   for (const entry of heldMessages) entry.controller.abort();

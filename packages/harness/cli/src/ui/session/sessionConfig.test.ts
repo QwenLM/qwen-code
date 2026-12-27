@@ -197,6 +197,29 @@ describe('session config compatibility', () => {
     expect(h.view.getModel()).toBe('local-model');
   });
 
+  it('forwards session scope through local bindings', async () => {
+    const h = fixture(undefined, 'local');
+    h.session.setModel.mockResolvedValueOnce(true);
+    await h.view.setModel('next', false);
+    expect(h.session.setModel).toHaveBeenCalledExactlyOnceWith(
+      'next',
+      undefined,
+      undefined,
+      { sessionOnly: false },
+    );
+  });
+
+  it('forwards the model to the bound external session', async () => {
+    const h = fixture();
+    await h.view.setModel('next', false);
+    expect(h.session.setModel).toHaveBeenCalledExactlyOnceWith(
+      'next',
+      undefined,
+      undefined,
+    );
+    expect(h.view.getModel()).toBe('next');
+  });
+
   it('keeps synchronous permission rejection available to native shortcut fallback', () => {
     const h = fixture(undefined, 'local');
     h.session.setPermissionMode.mockImplementationOnce(() => {

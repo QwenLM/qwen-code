@@ -20,7 +20,7 @@ import javax.sql.DataSource;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
-        name = {"enabled", "retention.enabled"}, havingValue = "true")
+        name = "enabled", havingValue = "true")
 public class RuntimeRetentionConfiguration {
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler runtimeRetentionScheduler(ThreadPoolTaskSchedulerBuilder builder) {

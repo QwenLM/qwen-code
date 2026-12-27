@@ -10,16 +10,16 @@ import {
   parseSlashCommand,
   parseStackedSlashCommands,
 } from './ui/commands/commands.js';
-import {
-  Logger,
-  uiTelemetryService,
-  type Config,
-  type GoalStateCause,
-  type GoalStateResponse,
-  type ToolArtifact,
-  createDebugLogger,
-  recordSkillInvocation,
+import type {
+  Config,
+  GoalStateCause,
+  GoalStateResponse,
+  ToolArtifact,
 } from '@qwen-code/qwen-code-core';
+import { Logger } from '@qwen-code/qwen-code-core/core/logger.js';
+import { recordSkillInvocation } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { CommandService } from './services/CommandService.js';
 import type { ICommandLoader } from './services/types.js';
 import { commandRestrictionNames } from './services/commandUtils.js';
@@ -721,7 +721,7 @@ export const handleSlashCommand = async (
     abortSignal:
       commandToExecute.name === 'advisor' ||
       (commandToExecute.kind === CommandKind.BUILT_IN &&
-        commandToExecute.name === 'memory')
+        ['memory', 'compress', 'summarize'].includes(commandToExecute.name))
         ? abortController.signal
         : undefined,
     ...(sessionHooks?.confirmAction
@@ -780,6 +780,11 @@ export const handleSlashCommand = async (
   }
 
   if (!result) {
+    if (abortController.signal.aborted) {
+      const cancellation = new Error('Operation cancelled.');
+      cancellation.name = 'AbortError';
+      throw cancellation;
+    }
     // Command executed but returned no result (e.g., void return)
     return {
       type: 'message',

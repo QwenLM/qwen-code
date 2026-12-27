@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Content } from '@google/genai';
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
 import type { ResponsesApiRequest, ResponsesApiInputItem } from './types.js';
@@ -203,7 +203,7 @@ describe('Responses stable prefix caching', () => {
     expect(JSON.stringify(result)).not.toContain(REATTACH_BOUNDARY_METADATA);
   });
 
-  it('keeps tool-returned images and reasoning in their original order', () => {
+  it('anchors after all parallel tool outputs without marking promoted media', () => {
     const imageResult = fnResponse(
       'read_file',
       { output: 'image result' },
@@ -212,27 +212,55 @@ describe('Responses stable prefix caching', () => {
     imageResult.functionResponse!.parts = [
       { inlineData: { mimeType: 'image/png', data: 'AA==' } },
     ];
-    const { request, result } = prepare([
+    const turn = [
       userText('Inspect image'),
       content(
         'model',
         { thought: true, text: 'reasoning summary' },
         fnCall('read_file', {}, 'img'),
+        fnCall('read_file', {}, 'text'),
       ),
-      content('user', imageResult),
-    ]);
-    expect(result.input.map((item) => item.type)).toEqual(
-      request.input.map((item) => item.type),
+      content(
+        'user',
+        imageResult,
+        fnResponse('read_file', { output: 'text' }, 'text'),
+      ),
+    ];
+    const converted = convertGeminiContentsToResponsesInput({
+      model: config.model,
+      contents: appendAutoMemoryContext(turn, 'memory catalog'),
+    });
+    const result = applyResponsesPromptCaching(
+      { model: config.model, input: converted.input },
+      config,
+      converted.cacheBoundary,
     );
-    expect(result.input.at(-1)).toEqual({
+    const mediaItem = result.input.at(-3);
+    expect(mediaItem).toEqual({
       type: 'message',
       role: 'user',
-      content: [{ type: 'input_text', text: 'memory catalog' }],
+      content: [
+        {
+          type: 'input_text',
+          text: '(attached media from previous tool call)',
+        },
+        {
+          type: 'input_image',
+          image_url: 'data:image/png;base64,AA==',
+        },
+      ],
     });
-    expect(result.input[1]).toEqual(request.input[1]);
-    expect(breakpoints(result).at(-1)?.itemIndex).toBe(3);
+    expect(result.input.at(-4)).toMatchObject({
+      type: 'function_call_output',
+      call_id: 'img',
+    });
+    expect(JSON.stringify(result.input.at(-1))).toContain('memory catalog');
+    expect(result.input[1]).toEqual(converted.input[1]);
+    expect(breakpoints(result)).toEqual([
+      { itemIndex: 0, contentIndex: 0 },
+      { itemIndex: 6, contentIndex: 0 },
+    ]);
   });
-
   it.each([
     { model: 'gpt-5.5' },
     { model: 'qwen3-coder-plus', enableCacheControl: true },
@@ -261,6 +289,17 @@ describe('Responses stable prefix caching', () => {
     );
     expect(breakpoints(result)).toHaveLength(2);
     expect(result.prompt_cache_options).toEqual({ mode: 'implicit' });
+  });
+
+  it('does not treat an unset baseUrl as official OpenAI when a DashScope proxy is configured', () => {
+    // The streaming wire dials the proxy env for an unset baseUrl, so the
+    // prompt-cache opt-in gate must judge that endpoint, not api.openai.com.
+    vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', 'https://proxy.example/v1');
+    const { request, result } = prepare([userText('hello'), ...toolTurn('a')], {
+      baseUrl: undefined,
+    });
+    expect(result).toBe(request);
+    vi.unstubAllEnvs();
   });
 
   it('honors proxy opt-in through existing request options without changing the TTL', () => {

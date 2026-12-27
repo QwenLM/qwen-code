@@ -42,17 +42,25 @@ function setup() {
     { promptId: 'p3' },
   ];
   const getSnapshots = vi.fn(() => snapshots);
+  const retainSnapshots = vi.fn();
   const getRewindTurnIndex = vi.fn((promptId: string) =>
     snapshots.findIndex((snapshot) => snapshot.promptId === promptId),
   );
   const client = { getHistoryShallow: () => api, truncateHistory };
+  const getRejectedPromptSuccessor =
+    vi.fn<(id: string) => string | null | undefined>();
   const config = {
     getShellExecutionSandbox: () => undefined,
     getLlmClient: vi.fn(() => client),
-    getFileHistoryService: () => ({ rewind, getSnapshots }),
+    getFileHistoryService: () => ({
+      rewind,
+      getSnapshots,
+      retainSnapshots,
+    }),
     getChatRecordingService: vi.fn(() => ({
       rewindRecording,
       getRewindTurnIndex,
+      getRejectedPromptSuccessor,
     })),
   } as unknown as Config;
   const commit = vi.fn(() => {
@@ -66,7 +74,9 @@ function setup() {
     truncateHistory,
     rewindRecording,
     getSnapshots,
+    retainSnapshots,
     getRewindTurnIndex,
+    getRejectedPromptSuccessor,
     snapshots,
     api,
     commit,
@@ -74,6 +84,38 @@ function setup() {
 }
 
 describe('shared rewind transaction', () => {
+  it.each([null, 'p3'])(
+    'removes the rejected prompt and its successors (next %s)',
+    async (next) => {
+      const h = setup();
+      h.api.pop();
+      h.getRejectedPromptSuccessor.mockReturnValue(next);
+      if (next) {
+        h.history.push({ type: 'user', id: 5, text: 'later', promptId: next });
+        h.api.push({ role: 'user', parts: [{ text: 'later' }] });
+        markApiHistoryPrompt(h.api[2], next);
+      }
+      const result = await rewindSession(
+        h.config,
+        h.history,
+        h.history[3],
+        'conversation',
+        h.commit,
+        () => true,
+      );
+      expect(result.messages).toEqual([]);
+      expect(h.getRejectedPromptSuccessor).toHaveBeenCalledWith('p2');
+      expect(h.truncateHistory).toHaveBeenCalledWith(2);
+      expect(h.commit).toHaveBeenCalledWith(h.history.slice(0, 3), 'same');
+      expect(h.rewindRecording).toHaveBeenCalledWith(
+        1,
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(h.rewind).not.toHaveBeenCalled();
+    },
+  );
+
   it('uses identified duplicate text and the recorded boundary, committing UI before the recording branch', async () => {
     const h = setup();
     const result = await rewindSession(
@@ -95,6 +137,7 @@ describe('shared rewind transaction', () => {
       { truncatedCount: 1 },
       h.snapshots.slice(0, 2),
     );
+    expect(h.retainSnapshots).not.toHaveBeenCalled();
     expect(h.order).toEqual(['files', 'core', 'ui', 'record']);
     expect(result).toEqual({
       stale: false,
@@ -219,7 +262,7 @@ describe('shared rewind transaction', () => {
     expect(h.rewindRecording).not.toHaveBeenCalled();
   });
 
-  it('records actual removed live rows supplied by the snapshot consumer', async () => {
+  it('keeps the same checkpoints in memory and on resume after conversation-only rewind', async () => {
     const h = setup();
     await rewindSession(
       h.config,
@@ -234,6 +277,10 @@ describe('shared rewind transaction', () => {
       { truncatedCount: 7 },
       h.snapshots.slice(0, 2),
     );
+    expect(h.retainSnapshots).toHaveBeenCalledExactlyOnceWith(
+      h.snapshots.slice(0, 2),
+    );
+    expect(h.rewind).not.toHaveBeenCalled();
   });
 
   it('retains hidden checkpoints through the identity-based recorded boundary', async () => {

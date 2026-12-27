@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.runtimebroker;
 
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Pass-through {@link RuntimeBindingRepository} base for test doubles, so a
@@ -28,6 +30,12 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     @Override
     public List<RuntimeBindingRecord> findByStorage(String tenant, String storage, String cursor, int limit) {
         return delegate.findByStorage(tenant, storage, cursor, limit);
+    }
+
+    @Override
+    public List<RuntimeBindingRecord> findActiveByStorage(String tenant, String storage,
+            String cursor, int limit) {
+        return delegate.findActiveByStorage(tenant, storage, cursor, limit);
     }
 
     @Override
@@ -120,13 +128,13 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     }
 
     @Override
-    public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request) {
-        return delegate.findLatestForRequest(request);
+    public RuntimeBindingRecord findActive(RuntimeProvisionRequest request) {
+        return delegate.findActive(request);
     }
 
     @Override
-    public RuntimeBindingRecord findActive(RuntimeProvisionRequest request) {
-        return delegate.findActive(request);
+    public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request) {
+        return delegate.findLatestForRequest(request);
     }
 
     @Override
@@ -141,9 +149,20 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     }
 
     @Override
+    public Map<String, String> findActiveProvisionRequests(Collection<String> bindingIds) {
+        return delegate.findActiveProvisionRequests(bindingIds);
+    }
+
+    @Override
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement) {
         return delegate.compareAndSet(expected, replacement);
+    }
+
+    @Override
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
+            RuntimeBindingRecord ready) {
+        return delegate.completeFirstLeaseRetry(expected, ready);
     }
 
     @Override

@@ -245,9 +245,6 @@ export const DialogManager = ({ terminalWidth }: DialogManagerProps) => {
         config={config}
         settings={settings}
         onClose={uiActions.closeSkillDetailView}
-        onSave={async () => {
-          await config?.reloadSkills();
-        }}
         loadWarning={skillWarning}
       />
     );

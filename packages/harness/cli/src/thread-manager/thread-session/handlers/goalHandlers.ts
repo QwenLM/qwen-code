@@ -68,12 +68,15 @@ export async function setGoal(
     // 显式按本会话 sessionId 解析，避免落到进程级 config。
     const manager = session.requireConfig().getGoalManager();
     const previousGoal = manager.getGoal();
-    manager.setGoal({
-      objective,
-      status: status !== undefined ? toGoalStatus(status) : undefined,
-      creditsBudget,
-      customContext: goal.customContext,
-    });
+    manager.setGoal(
+      {
+        objective,
+        status: status !== undefined ? toGoalStatus(status) : undefined,
+        creditsBudget,
+        customContext: goal.customContext,
+      },
+      { triggerSource: 'sdk_set', reason: 'agent' },
+    );
 
     const current = manager.getGoal();
 
@@ -177,6 +180,8 @@ export async function resumeGoal(
     const manager = session.requireConfig().getGoalManager();
     await manager.activateAfterResume({
       grantFreshBudget: true,
+      triggerSource: 'sdk_resume',
+      reason: 'user',
     });
     const goal = manager.getGoal();
 

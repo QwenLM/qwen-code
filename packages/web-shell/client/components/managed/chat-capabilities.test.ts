@@ -40,6 +40,7 @@ describe('managed chat capability map', () => {
       childAgents: true,
       tasks: true,
       diagnostics: true,
+      componentTimings: true,
       artifacts: true,
       workspaceTurns: true,
       modelChange: true,
@@ -49,6 +50,7 @@ describe('managed chat capability map', () => {
       btw: true,
       recap: true,
       terminal: true,
+      userShell: true,
       clientFiles: true,
     };
     const keys: ManagedCapabilityKey[] = Object.keys(

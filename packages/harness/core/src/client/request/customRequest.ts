@@ -5,7 +5,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { INFERENCE, type EndpointType } from '../endpoint/endpoint.js';
+import {
+  INFERENCE,
+  type Endpoint,
+  type EndpointType,
+} from '../endpoint/endpoint.js';
 import type { ResolvedIp } from '../ip/ipResolver.js';
 import { joinOriginPath } from '../utils/urlUtils.js';
 
@@ -23,6 +27,7 @@ export interface CreateCustomRequestOptions {
   query?: Readonly<Record<string, string>>;
   requestId?: string;
   resetTimeoutOnStreamActivity?: boolean;
+  enterIdleOnStreamActivity?: boolean;
   idempotent?: boolean;
   maxAttempts?: number;
   minRouteAttemptMs?: number;
@@ -37,7 +42,7 @@ export interface CreateCustomRequestOptions {
    */
   maxResponseBytes?: number;
   /**
-   * Trusted, static path template used by every logging surface in
+   * Trusted, static path template used by every logging/telemetry surface in
    * place of the concrete path, for requests whose URL embeds sensitive
    * resource names. Mirrors `sensitivePathTemplate` on the core server request.
    */
@@ -50,6 +55,7 @@ export interface CreateCustomRequestOptions {
   proxy?: string;
   ip?: string;
   ips?: readonly ResolvedIp[];
+  skipTlsVerify?: boolean;
   connectTimeoutMs?: number;
   responseHeadersTimeoutMs?: number;
   requestTimeoutMs?: number;
@@ -84,6 +90,7 @@ export class CustomRequest {
   protected _addressFailover?: boolean;
   protected _preRequestAddressFailover?: boolean;
   protected _resetTimeoutOnStreamActivity?: boolean;
+  protected _enterIdleOnStreamActivity?: boolean;
   protected _bodyReplayable?: boolean;
   protected _url: string;
   protected readonly _method: string;
@@ -93,6 +100,7 @@ export class CustomRequest {
   protected _proxy?: string;
   protected _ip?: string;
   protected _ips?: readonly ResolvedIp[];
+  protected _skipTlsVerify: boolean;
   protected _connectTimeoutMs?: number;
   protected _responseHeadersTimeoutMs?: number;
   protected _requestTimeoutMs?: number;
@@ -112,6 +120,7 @@ export class CustomRequest {
     this._proxy = options.proxy;
     this._ip = options.ip;
     this._ips = options.ips;
+    this._skipTlsVerify = options.skipTlsVerify ?? false;
     this._connectTimeoutMs = options.connectTimeoutMs;
     this._responseHeadersTimeoutMs = options.responseHeadersTimeoutMs;
     this._requestTimeoutMs = options.requestTimeoutMs;
@@ -138,6 +147,7 @@ export class CustomRequest {
     this._addressFailover = options.addressFailover;
     this._preRequestAddressFailover = options.preRequestAddressFailover;
     this._resetTimeoutOnStreamActivity = options.resetTimeoutOnStreamActivity;
+    this._enterIdleOnStreamActivity = options.enterIdleOnStreamActivity;
   }
 
   get protocol(): 'http' {
@@ -169,7 +179,7 @@ export class CustomRequest {
     return this._method;
   }
 
-  /** 含鉴权凭证，日志与诊断不得原样记录。 */
+  /** 含鉴权凭证，日志与遥测不得原样记录。 */
   get headers(): Readonly<Record<string, string>> {
     return this._headers;
   }
@@ -192,6 +202,10 @@ export class CustomRequest {
 
   get ips(): readonly ResolvedIp[] | undefined {
     return this._ips;
+  }
+
+  get skipTlsVerify(): boolean {
+    return this._skipTlsVerify;
   }
 
   get connectTimeoutMs(): number | undefined {
@@ -305,6 +319,20 @@ export class CustomRequest {
     }
   }
 
+  setEndpoint(endpoint: Endpoint | undefined): void {
+    if (endpoint === undefined) return;
+    this.setOrigin(endpoint.origin);
+    if (endpoint.headers) this.addHeaders(endpoint.headers);
+    this._skipTlsVerify = endpoint.skipTlsVerify ?? false;
+  }
+
+  removeEndpoint(endpoint: Endpoint | undefined): void {
+    if (endpoint === undefined) return;
+    this.setOrigin(undefined);
+    if (endpoint.headers) this.removeHeaders(endpoint.headers);
+    this._skipTlsVerify = false;
+  }
+
   get operation(): string {
     return this._operation;
   }
@@ -314,7 +342,7 @@ export class CustomRequest {
     return this._sensitivePathTemplate;
   }
 
-  /** The path safe to write into logs. */
+  /** The path safe to write into logs and telemetry. */
   get logPath(): string {
     return this._sensitivePathTemplate ?? this.path;
   }
@@ -375,6 +403,14 @@ export class CustomRequest {
     this._resetTimeoutOnStreamActivity = value;
   }
 
+  get enterIdleOnStreamActivity(): boolean | undefined {
+    return this._enterIdleOnStreamActivity;
+  }
+
+  set enterIdleOnStreamActivity(value: boolean) {
+    this._enterIdleOnStreamActivity = value;
+  }
+
   /** Whether the body can be re-sent on a retry; settled by ResilienceValve. */
   get bodyReplayable(): boolean | undefined {
     return this._bodyReplayable;
@@ -413,7 +449,27 @@ export class CustomRequest {
 
   /** Merge headers onto the request, overwriting same-name keys. */
   mergeHeaders(headers: Readonly<Record<string, string>>): void {
-    Object.assign(this._headers, headers);
+    this.addHeaders(headers);
+  }
+
+  addHeaders(headers: Readonly<Record<string, string>>): void {
+    for (const [name, value] of Object.entries(headers)) {
+      this.setHeader(name, value);
+    }
+  }
+
+  removeHeaders(
+    source: readonly string[] | Readonly<Record<string, string>>,
+  ): void {
+    const names: readonly string[] = Array.isArray(source)
+      ? source
+      : Object.keys(source);
+    const normalizedNames = new Set(names.map((name) => name.toLowerCase()));
+    for (const existingName of Object.keys(this._headers)) {
+      if (normalizedNames.has(existingName.toLowerCase())) {
+        delete this._headers[existingName];
+      }
+    }
   }
 
   /**

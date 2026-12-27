@@ -16,12 +16,12 @@ import type { ListedModelEntryFixture } from '../../../core/src/test-utils/liste
 
 const mockGetAvailableModels = vi.fn();
 const mockGetModelsForConfiguredScene = vi.fn();
-const mockIsServiceAccountPrincipal = vi.fn(() => false);
 const mockListModels = vi.fn();
 
 vi.mock('@qwen-code/core', () => ({
-  isServiceAccountPrincipal: () => mockIsServiceAccountPrincipal(),
   getSupportedContextWindows: () => [],
+  isCustomProviderModel: (model: { source: string }) =>
+    model.source !== 'qoder',
   isDirectConnectionModel: (model: { source: string; connection?: unknown }) =>
     model.source === 'qoder' && model.connection !== undefined,
 }));
@@ -85,35 +85,6 @@ describe('buildSessionModelList', () => {
     mockGetAvailableModels.mockReset();
     mockGetModelsForConfiguredScene.mockReset();
     mockListModels.mockReset();
-    mockIsServiceAccountPrincipal.mockReturnValue(false);
-  });
-
-  it('does not append direct-connection models to the SA catalog in cached or live SDK lists', async () => {
-    mockIsServiceAccountPrincipal.mockReturnValue(true);
-    mockGetModelsForConfiguredScene.mockReturnValue([
-      {
-        key: 'sa-model',
-        display_name: 'SA Model',
-        is_default: true,
-        enable: true,
-        is_reasoning: false,
-        is_vl: false,
-        is_new: false,
-        source: 'system',
-        format: 'openai',
-        tags: [],
-      },
-    ]);
-    const config = makeConfig([
-      { key: 'local-direct', display_name: 'Local Direct' },
-    ]) as unknown as Parameters<typeof buildSessionModelList>[0];
-
-    expect(
-      (await buildSessionModelList(config)).map((model) => model.modelId),
-    ).toEqual(['sa-model']);
-    expect(
-      (await buildLiveSessionModelList(config)).map((model) => model.modelId),
-    ).toEqual(['sa-model']);
   });
 
   it.each(['system', 'user', 'organization', 'custom'] as const)(
@@ -164,6 +135,35 @@ describe('buildSessionModelList', () => {
       expect(liveList).toEqual(list);
     },
   );
+
+  it('forwards the raw server entry to SDK hosts', async () => {
+    mockGetModelsForConfiguredScene.mockReturnValue([
+      {
+        key: 'queued-model',
+        display_name: 'Queued Model',
+        is_default: false,
+        enable: true,
+        is_reasoning: false,
+        is_vl: false,
+        is_new: false,
+        max_input_tokens: 200_000,
+        max_output_tokens: 8192,
+        source: 'system',
+        format: 'openai',
+        tags: [],
+        server_model: { key: 'queued-model', status: 'busy' },
+      },
+    ]);
+
+    const [entry] = await buildSessionModelList(
+      makeConfig() as unknown as Parameters<typeof buildSessionModelList>[0],
+    );
+
+    expect(entry?.serverModel).toEqual({
+      key: 'queued-model',
+      status: 'busy',
+    });
+  });
 
   it('does not add price fields when the source model omits them', async () => {
     mockGetModelsForConfiguredScene.mockReturnValue([
@@ -743,5 +743,57 @@ describe('buildSessionModelList', () => {
       isVl: true,
       maxInputTokens: 1_024_000,
     });
+  });
+
+  it('includes local Custom Provider models as source="user" without leaking credentials', async () => {
+    const config = makeConfig() as unknown as Parameters<
+      typeof buildSessionModelList
+    >[0];
+    const customModel = {
+      source: 'my-openai',
+      key: 'my-openai/gpt-5',
+      displayName: 'My GPT-5',
+      capabilities: {
+        tools: true,
+        vision: true,
+        reasoning: {
+          supported: true,
+          supportedEfforts: ['none', 'low', 'high'],
+        },
+        contextWindows: [{ tokens: 200_000 }],
+      },
+      limits: {
+        maxContextTokens: 200_000,
+      },
+      defaultModelConfig: {
+        context: { maxOutputTokens: 32_000 },
+      },
+      // Simulate accidental/extra credential-like properties that must never cross the wire.
+      apiKey: 'sk-custom-secret',
+      baseUrl: 'https://internal.local/v1',
+      headers: { Authorization: 'Bearer sk-custom-secret' },
+    } as unknown as QoderListedModel;
+    mockListModels.mockResolvedValueOnce([customModel]);
+
+    const list = await buildSessionModelList(config);
+
+    expect(list).toHaveLength(1);
+    expect(list[0]).toEqual(
+      expect.objectContaining({
+        value: 'my-openai/gpt-5',
+        modelId: 'my-openai/gpt-5',
+        displayName: 'My GPT-5',
+        source: 'user',
+        isEnabled: true,
+        isReasoning: true,
+        isVl: true,
+        efforts: ['low', 'high'],
+        supportsDisabled: true,
+        maxInputTokens: 200_000,
+        maxOutputTokens: 32_000,
+      }),
+    );
+    expect(JSON.stringify(list[0])).not.toContain('sk-custom-secret');
+    expect(JSON.stringify(list[0])).not.toContain('internal.local');
   });
 });

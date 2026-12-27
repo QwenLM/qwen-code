@@ -209,16 +209,21 @@ async function writeSession(
 }
 
 describe('transcriptSessionService', () => {
-  it('fails bounded resume discovery rather than filtering over-budget candidates and changing selection', async () => {
+  it('propagates cancellation during resume discovery without selecting a partial catalog', async () => {
     const projectRoot = '/workspace/bounded-catalog';
     for (const id of ['first', 'second', 'third']) {
       await writeSession(projectRoot, id, [makeUserMessage(id, 'prompt', '2026-01-01T00:00:00Z')]);
     }
-    const attempt = await beginResumeRead({ limits: { maxStructureEntries: 2 } });
+    const controller = new AbortController();
+    const attempt = await beginResumeRead({ signal: controller.signal });
     try {
-      await expect(listTranscriptSessions(projectRoot, undefined, {
-        lightweight: true, forResume: true, resumeAttempt: attempt,
-      })).rejects.toMatchObject({ reason: 'budget' });
+      const pending = listTranscriptSessions(projectRoot, undefined, {
+        lightweight: true,
+        forResume: true,
+        resumeAttempt: attempt,
+      });
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ reason: 'cancelled' });
     } finally {
       attempt.finish();
     }

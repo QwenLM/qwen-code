@@ -14,7 +14,7 @@ import {
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -73,7 +73,7 @@ function longText(lines: number): string {
   return `${Array.from({ length: lines }, (_, i) => `line ${i}`).join('\n')}\n`;
 }
 
-test('distinguishes copied image URLs from PPT text and command arguments @smoke', async ({
+test('distinguishes copied image URLs from PPT text and command arguments', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -128,7 +128,53 @@ test('distinguishes copied image URLs from PPT text and command arguments @smoke
   }
 });
 
-test('warns for an advertised file paste with no available files @smoke', async ({
+test('keeps attachment remove buttons round under host button sizing', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+  const editor = page.locator(COMPOSER_EDITOR);
+  await page.addStyleTag({ content: 'button { min-height: 36px; }' });
+
+  await editor.evaluate((element) => {
+    const clipboard = new DataTransfer();
+    const bytes = Uint8Array.from(
+      atob(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=',
+      ),
+      (c) => c.charCodeAt(0),
+    );
+    clipboard.items.add(new File([bytes], 'image.png', { type: 'image/png' }));
+    element.dispatchEvent(
+      new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: clipboard,
+      }),
+    );
+  });
+
+  await pasteText(editor, longText(250));
+
+  const images = page.locator('[data-web-shell-composer-images]');
+  const attachments = page.locator(COMPOSER_ATTACHMENTS);
+  const imageRemove = images.getByRole('button', { name: 'Remove image' });
+  const fileRemove = attachments.getByRole('button', { name: /^Remove / });
+
+  await expect(imageRemove).toBeEnabled();
+  await expect(fileRemove).toBeEnabled();
+  await expect(imageRemove).toHaveCSS('width', '16px');
+  await expect(imageRemove).toHaveCSS('height', '16px');
+  await expect(fileRemove).toHaveCSS('width', '20px');
+  await expect(fileRemove).toHaveCSS('height', '20px');
+  await imageRemove.click();
+  await fileRemove.click();
+  await expect(images).toHaveCount(0);
+  await expect(attachments).toHaveCount(0);
+});
+
+test('warns for an advertised file paste with no available files', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -179,9 +225,7 @@ test('folds a long paste into a card and keeps the editor empty @paste-fold @smo
   await expect(editor).not.toContainText('line 249');
 });
 
-test('keeps a short paste inline @paste-fold @smoke', async ({
-  page,
-}, testInfo) => {
+test('keeps a short paste inline @paste-fold', async ({ page }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoSession(page, scenario, daemon);
@@ -193,7 +237,7 @@ test('keeps a short paste inline @paste-fold @smoke', async ({
   await expect(page.locator(COMPOSER_ATTACHMENTS)).toHaveCount(0);
 });
 
-test('moves the folded paste into the editor on request @paste-fold @smoke', async ({
+test('moves the folded paste into the editor on request @paste-fold', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();

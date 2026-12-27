@@ -12,7 +12,10 @@ import type {
   DaemonSessionSummary,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
-import { SESSION_LIST_PAGE_SIZE } from '../constants/sessions';
+import {
+  SCHEDULED_TASK_SESSION_SOURCE_TYPE,
+  SESSION_LIST_PAGE_SIZE,
+} from '../constants/sessions';
 import { SESSION_CATALOG_ERROR_RETRY_MS } from '../session-catalog/session-catalog-store';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -37,9 +40,17 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let latest: ReturnType<typeof useOtherWorkspaceSessions>;
 let enabled = true;
+let pollIntervalMs: number | undefined;
+let shouldPollWorkspace: ((workspaceCwd: string) => boolean) | undefined;
+let sourceType: string | undefined;
 
 function Harness() {
-  latest = useOtherWorkspaceSessions(enabled);
+  latest = useOtherWorkspaceSessions(
+    enabled,
+    pollIntervalMs,
+    shouldPollWorkspace,
+    sourceType,
+  );
   return null;
 }
 
@@ -74,6 +85,7 @@ function session(id: string, cwd: string): DaemonSessionSummary {
 beforeEach(() => {
   enabled = true;
   capabilities = {};
+  sourceType = undefined;
   listWorkspaceSessionsPage = vi.fn(async () => ({ sessions: [] }));
   client = { listWorkspaceSessionsPage };
 });
@@ -101,6 +113,7 @@ describe('useOtherWorkspaceSessions', () => {
     // workspace-locked split).
     expect(latest.loading).toBe(false);
     expect(latest.notReadyCwds).toEqual([]);
+    expect(latest.erroredCwds).toEqual([]);
     expect(latest.queriedCwds).toEqual([]);
   });
 
@@ -111,12 +124,13 @@ describe('useOtherWorkspaceSessions', () => {
     expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
   });
 
-  it('lists only non-primary, trusted workspaces (live/active)', async () => {
+  it('lists non-primary trusted workspaces, including a live one on the default catalog', async () => {
     capabilities = {
       workspaces: [
         ws('/w', true, true), // primary → skipped
         ws('/b', false, true), // listed
         ws('/c', false, false), // untrusted → skipped
+        { ...ws('/live', false, true), kind: 'live' }, // default catalog → listed
       ],
     };
     listWorkspaceSessionsPage.mockImplementation(async (cwd: string) =>
@@ -124,13 +138,34 @@ describe('useOtherWorkspaceSessions', () => {
     );
     render();
     await flush();
-    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    expect(latest.queriedCwds).toEqual(['/b', '/live']);
     expect(listWorkspaceSessionsPage).toHaveBeenCalledWith('/b', {
       pageSize: SESSION_LIST_PAGE_SIZE,
       archiveState: 'active',
       sourceType: 'default',
     });
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
+  });
+
+  it('skips a live workspace on a source the daemon rejects for it', async () => {
+    sourceType = SCHEDULED_TASK_SESSION_SOURCE_TYPE;
+    capabilities = {
+      workspaces: [
+        ws('/w', true, true), // primary → skipped
+        ws('/b', false, true), // listed
+        { ...ws('/live', false, true), kind: 'live' }, // non-default source → skipped
+      ],
+    };
+    render();
+    await flush();
+    expect(latest.queriedCwds).toEqual(['/b']);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledWith('/b', {
+      pageSize: SESSION_LIST_PAGE_SIZE,
+      archiveState: 'active',
+      sourceType: SCHEDULED_TASK_SESSION_SOURCE_TYPE,
+    });
   });
 
   it('merges workspaces and keeps the ones that respond when another fails', async () => {
@@ -150,6 +185,7 @@ describe('useOtherWorkspaceSessions', () => {
     await flush();
     // /b's session survives even though /c rejected.
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
+    expect(latest.erroredCwds).toEqual(['/c']);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -337,6 +373,7 @@ describe('useOtherWorkspaceSessions', () => {
     await flush();
     // A fresh, complete page: absence can be proven.
     expect(latest.notReadyCwds).toEqual([]);
+    expect(latest.stale).toBe(false);
     // A failed refresh retains the page but marks it stale: it is no longer a
     // fresh answer from the daemon, so absence from it proves nothing.
     await act(async () => {
@@ -344,6 +381,7 @@ describe('useOtherWorkspaceSessions', () => {
     });
     await flush();
     expect(latest.notReadyCwds).toEqual(['/b']);
+    expect(latest.stale).toBe(true);
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
     warn.mockRestore();
   });
@@ -368,6 +406,51 @@ describe('useOtherWorkspaceSessions', () => {
       void latest.reload();
     });
     expect(latest.notReadyCwds).toEqual(['/b']);
+    expect(latest.stale).toBe(false);
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
+  });
+
+  it('polls only workspaces permitted by shouldPollWorkspace and reacts to coverage changes', async () => {
+    vi.useFakeTimers();
+    try {
+      capabilities = {
+        workspaces: [
+          ws('/w', true, true),
+          ws('/b', false, true),
+          ws('/live', false, true),
+        ],
+      };
+      listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+        sessions: [session(`s-${cwd}`, cwd)],
+      }));
+      pollIntervalMs = 3000;
+      shouldPollWorkspace = (cwd) => cwd === '/live';
+
+      render();
+      await flush();
+      listWorkspaceSessionsPage.mockClear();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        listWorkspaceSessionsPage.mock.calls.map((call) => call[0]),
+      ).toEqual(['/live']);
+
+      // When /b loses coverage and becomes pollable, it starts polling too.
+      shouldPollWorkspace = () => true;
+      act(() => root!.render(<Harness />));
+      listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        new Set(listWorkspaceSessionsPage.mock.calls.map((call) => call[0])),
+      ).toEqual(new Set(['/b', '/live']));
+    } finally {
+      pollIntervalMs = undefined;
+      shouldPollWorkspace = undefined;
+      vi.useRealTimers();
+    }
   });
 });

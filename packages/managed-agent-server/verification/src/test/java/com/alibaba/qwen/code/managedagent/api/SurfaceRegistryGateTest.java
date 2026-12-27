@@ -45,8 +45,6 @@ import static org.mockito.Mockito.mock;
         "qwen.managed-agent.harness.enabled=false",
         "qwen.managed-agent.session-store.enabled=true",
         "qwen.managed-agent.client-files.enabled=true",
-        "qwen.managed-agent.harness.pool.enabled=true",
-        "qwen.managed-agent.harness-pull.enabled=true",
         "qwen.managed-agent.tool-publication.entry-concurrency=4"
 })
 @Import(SurfaceRegistryGateTest.ExtraControllers.class)
@@ -80,6 +78,8 @@ class SurfaceRegistryGateTest {
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_QUERY.ruleClass())
                 .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_READ.ruleClass())
+                .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
+        assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_SAVE.ruleClass())
                 .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_UPLOAD.ruleClass())
                 .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
@@ -199,6 +199,12 @@ class SurfaceRegistryGateTest {
                     mock(com.alibaba.qwen.code.managedagent.workspace.runtime
                             .WorkspaceTerminalRelayService.class),
                     mock(TerminalTicketStore.class));
+        }
+
+        @Bean
+        UserShellController surfaceGateUserShell() {
+            return new UserShellController(
+                    mock(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService.class));
         }
     }
 }

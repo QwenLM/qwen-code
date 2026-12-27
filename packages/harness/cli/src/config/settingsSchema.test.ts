@@ -37,6 +37,7 @@ describe('SettingsSchema', () => {
         'mcpServers',
         'general',
         'ui',
+        'privacy',
         'model',
         'context',
         'tools',
@@ -68,6 +69,7 @@ describe('SettingsSchema', () => {
       const nestedSettings: Array<keyof Settings> = [
         'general',
         'ui',
+        'privacy',
         'model',
         'context',
         'tools',
@@ -93,13 +95,13 @@ describe('SettingsSchema', () => {
       expect(properties['model']).toBeDefined();
       expect(
         properties['protocol']?.options?.map((option) => option.value),
-      ).toEqual(['openai', 'openai-responses', 'anthropic']);
+      ).toEqual(['openai', 'openai-responses', 'anthropic', 'gemini']);
       expect(
         properties['type']?.options?.map((option) => option.value),
       ).toEqual(['openai-compatible', 'alibaba', 'aliyun-bailian']);
       expect(
         properties['authType']?.options?.map((option) => option.value),
-      ).toEqual(['bearer', 'api-key']);
+      ).toEqual(['bearer', 'api-key', 'google-api-key']);
       expect(properties['image']).toBeUndefined();
       expect(provider.forbiddenProperties).toContain('image');
       expect(
@@ -233,7 +235,7 @@ describe('SettingsSchema', () => {
       expect(definition?.options?.map((o) => o.value)).toEqual(['low', 'full']);
     });
 
-    it('defines the interactive UI language without changing the AI response language', () => {
+    it('keeps interactive UI language separate from the hot-reloadable reply language', () => {
       const definition = getSettingsSchema().ui.properties.language;
 
       expect(definition).toMatchObject({
@@ -247,7 +249,10 @@ describe('SettingsSchema', () => {
         'zh-CN',
         'en',
       ]);
-      expect(getSettingsSchema().language).toBeDefined();
+      expect(getSettingsSchema().language).toMatchObject({
+        requiresRestart: false,
+        showInDialog: false,
+      });
       expect(getDialogSettingKeys()).toContain('ui.language');
     });
 
@@ -399,6 +404,10 @@ describe('SettingsSchema', () => {
       expect(getSettingsSchema().ui.properties.hideBanner.showInDialog).toBe(
         false,
       );
+      expect(
+        getSettingsSchema().privacy.properties.usageStatisticsEnabled
+          .showInDialog,
+      ).toBe(false);
 
       // Check that advanced settings are hidden from dialog
       expect(getSettingsSchema().security.properties.auth.showInDialog).toBe(

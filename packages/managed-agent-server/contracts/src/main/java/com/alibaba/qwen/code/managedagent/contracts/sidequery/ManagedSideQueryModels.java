@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.contracts.sidequery;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+
 import java.util.List;
 import java.util.Map;
 
@@ -34,7 +36,12 @@ public final class ManagedSideQueryModels {
         }
     }
 
-    public record Admission(Query query, boolean replayed, boolean dispatch) {}
+    /** {@code traceContext} is the stored context of a query this admission dispatches. */
+    public record Admission(Query query, boolean replayed, boolean dispatch, TraceContext traceContext) {
+        public Admission(Query query, boolean replayed, boolean dispatch) {
+            this(query, replayed, dispatch, null);
+        }
+    }
     public record Page(List<Query> items, String nextCursor) {}
     public record Claim(String instanceId, String bootId, long generation, String token) {}
     public record Pair(String question, String text) {}

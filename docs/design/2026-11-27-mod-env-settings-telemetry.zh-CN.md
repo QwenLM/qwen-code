@@ -88,7 +88,7 @@ Qwen Code 还没有这些方法。每次调用都会抛出 `Mod API not supporte
   - `env(name)`：返回字符串或 `undefined`；
   - `settings()`：返回 `{ layers, merged }`，每层是 `{ source, settings }`。
 - 没有 `reads` 宿主时：
-  - `env.get` 和 `settings.read` 以 `This host gives Mods no environment or settings.` 拒绝；
+  - `env.get` 和 `settings.read` 以 `This host gives Mods no environment, settings or transcript.` 拒绝；
   - `$.session.version()` 里不列出它们；
   - 它们的 hook 被跳过。
 - worker 发送 `{ type: 'read', id, read }`，运行时回复 `{ type: 'read-result', id, value?, error? }`。值大到放不进宿主消息时，只让这次调用失败，不影响会话。

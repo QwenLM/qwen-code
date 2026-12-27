@@ -8,10 +8,105 @@
 import { BaseAttachment } from './base-attachment.js';
 import type { AttachmentData } from '../types.js';
 import type { ModelStreamUserMessage } from '../../provider/modelStreamRequest.js';
-import { TASK_CREATE_TOOL_NAME } from '../../tools/tool-names.js';
-import { TASK_UPDATE_TOOL_NAME } from '../../tools/tool-names.js';
-import { WRITE_TODOS_TOOL_NAME } from '../../tools/tool-names.js';
+import {
+  SEND_MESSAGE_TOOL_NAME,
+  TASK_CREATE_TOOL_NAME,
+  TASK_STOP_TOOL_NAME,
+  TASK_UPDATE_TOOL_NAME,
+  WRITE_TODOS_TOOL_NAME,
+} from '../../tools/tool-names.js';
 import { systemReminder } from '../message-helpers.js';
+
+/** Point-in-time snapshot of a background task captured from the live registry at compaction. */
+export class BackgroundTaskStatusAttachment extends BaseAttachment {
+  readonly type = 'background_task_status' as const;
+  declare kind: 'agent' | 'shell' | 'monitor' | 'workflow';
+  declare taskId: string;
+  declare description: string;
+  declare status?: 'running' | 'completed' | 'failed' | 'killed';
+  declare stoppedBy?: 'user' | 'sdk';
+  declare command?: string;
+  declare progress?: string;
+  declare error?: string;
+  declare toolUseCount?: number;
+  declare outputPath?: string;
+  declare canMessage?: boolean;
+  declare canStop?: boolean;
+
+  constructor(data: AttachmentData<BackgroundTaskStatusAttachment>) {
+    super(data);
+  }
+
+  override toUserMessages(): ModelStreamUserMessage[] {
+    if (this.status === 'killed') {
+      const actor =
+        this.stoppedBy === 'user'
+          ? ' by the user'
+          : this.stoppedBy === 'sdk'
+            ? ' by the user or by the app connected to this session'
+            : '';
+      const guidance = this.stoppedBy
+        ? this.kind === 'workflow'
+          ? ' No result will follow unless the user has it resumed.'
+          : ' Do not start it again unless the user asks.'
+        : '';
+      return [
+        systemReminder(
+          `Background ${this.kind} ${quoteTaskField(this.taskId)} (${quoteTaskField(this.description)}) was stopped${actor}.${guidance}`,
+        ),
+      ];
+    }
+    if (this.status === 'completed' || this.status === 'failed') {
+      const lines = [
+        `Background ${this.kind} ${quoteTaskField(this.taskId)} (${quoteTaskField(this.description)}) has ${this.status}.`,
+      ];
+      if (this.error) lines.push(`Error: ${quoteTaskField(this.error)}.`);
+      if (this.outputPath) {
+        const followUpHint =
+          this.kind === 'agent' &&
+          this.status === 'completed' &&
+          this.canMessage
+            ? ` (if you cannot read it and do not already have its result, ask agent ${quoteTaskField(this.taskId)} with ${SEND_MESSAGE_TOOL_NAME})`
+            : '';
+        lines.push(
+          `Read the output file to retrieve the result: ${sanitizeTaskPath(this.outputPath)}${followUpHint}.`,
+        );
+      } else if (this.kind === 'agent' && this.canMessage) {
+        lines.push(
+          `Use ${SEND_MESSAGE_TOOL_NAME} with the agent ID if you do not already have its result.`,
+        );
+      }
+      return [systemReminder(lines.join(' '))];
+    }
+    const lines = [
+      `Background ${this.kind} ${quoteTaskField(this.taskId)} (${quoteTaskField(this.description)}) was still running at compaction. Do not start it again.`,
+    ];
+    if (this.command) lines.push(`Command: ${quoteTaskField(this.command)}.`);
+    if (this.canStop)
+      lines.push(`To restart it, stop it with ${TASK_STOP_TOOL_NAME} first.`);
+    if (this.progress)
+      lines.push(`Progress: ${quoteTaskField(this.progress)}.`);
+    if (this.kind === 'agent')
+      lines.push('You will be notified when it finishes.');
+    if (this.toolUseCount)
+      lines.push(`Tool calls so far: ${this.toolUseCount}.`);
+    if (this.outputPath)
+      lines.push(`Output: ${sanitizeTaskPath(this.outputPath)}.`);
+    if (this.canMessage)
+      lines.push(
+        `Use ${SEND_MESSAGE_TOOL_NAME} with the agent ID to follow up.`,
+      );
+    return [systemReminder(lines.join(' '))];
+  }
+}
+
+function quoteTaskField(value: string): string {
+  return JSON.stringify(value).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+function sanitizeTaskPath(value: string): string {
+  return value.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
 
 /**
  * Periodic reminder of current task list (TodoV2 mode).

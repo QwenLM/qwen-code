@@ -74,6 +74,7 @@ export const DEFAULT_CONFIG_PARAMETERS: ConfigParameters = {
   get loadedSettings() {
     return createEmptyLoadedSettings();
   },
+  usageStatisticsEnabled: true,
   debugMode: false,
   sessionId: 'test-session-id',
   proxy: undefined,

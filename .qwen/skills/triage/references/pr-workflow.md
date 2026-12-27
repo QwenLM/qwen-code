@@ -137,6 +137,12 @@ Then **stop**. This is a wall, not a guideline.
 
 **Why two tiers:** A one-line bugfix in `packages/core/src/providers/install.ts` with a clear reproduction is different from a 75-file refactor of the provider system. The gate can handle the former; the latter requires maintainer architectural context. But for any core change, **when in doubt, escalate. Better to wrongly escalate than to wrongly approve.**
 
+**Provider listings in official docs.** If the diff adds a named third-party
+provider setup guide, endpoint example, or signup link recommending a provider,
+escalate for maintainer review under the provider listing policy in the base
+branch's `CONTRIBUTING.md`. Apply the Stage 0 escalation path even for docs-only
+PRs. Generic protocol documentation can proceed through normal triage.
+
 ### Stage 1: Gate (Template + Direction + Solution Review)
 
 **⛔ Before anything else: create a worktree.** This is the #1 forgotten step.

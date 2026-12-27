@@ -26,6 +26,14 @@ interface ToolActionsContextValue {
     outcome: ToolConfirmationOutcome,
     payload?: ToolConfirmationPayload,
   ) => Promise<void>;
+  /**
+   * Reports that the user has touched this prompt, carrying no decision.
+   *
+   * Safe to call on every keypress: only the first one is kept, and the receiver reads its own clock.
+   * Separate from `confirm` because interacting is not deciding — a prompt can be typed into, moved
+   * around and then abandoned.
+   */
+  noteInteraction: (callId: string) => void;
   cancel: (callId: string) => Promise<void>;
   isExpanded: (callId: string) => boolean;
   toggleExpansion: (callId: string) => void;
@@ -95,6 +103,20 @@ export const ToolActionsProvider: React.FC<ToolActionsProviderProps> = (
     [toolCalls, permissionQueueLookup],
   );
 
+  const noteInteraction = useCallback(
+    (callId: string) => {
+      if (!permissionQueueLookup) return;
+      const tool = toolCalls.find((t) => t.callId === callId);
+      const item = permissionQueueLookup(tool?.correlationId ?? callId);
+      // Silent when the prompt is not in the queue: unlike a confirmation, a lost
+      // interaction report costs nothing, and this runs on every keypress. The note
+      // is one-way and idempotent — it records when the user first touched the
+      // prompt, which is the idle-span half of the prompt's wait.
+      item?.noteFirstInteraction();
+    },
+    [toolCalls, permissionQueueLookup],
+  );
+
   const cancel = useCallback(
     async (callId: string) => {
       await confirm(callId, ToolConfirmationOutcome.Cancel);
@@ -106,6 +128,7 @@ export const ToolActionsProvider: React.FC<ToolActionsProviderProps> = (
     <ToolActionsContext.Provider
       value={{
         confirm,
+        noteInteraction,
         cancel,
         isExpanded,
         toggleExpansion,

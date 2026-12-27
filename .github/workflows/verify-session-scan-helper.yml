@@ -1,0 +1,194 @@
+name: 'Verify Session Scan helper'
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/verify-session-scan-helper.yml'
+      - '.github/scripts/verify-session-scan-helper-parity.cjs'
+      - 'packages/core/vendor/session-scan/**'
+      - 'scripts/build_session_scan.mjs'
+      - 'packages/core/src/services/session-scanner.ts'
+      - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-scanner-worker.ts'
+      - 'packages/core/src/services/session-scanner-worker.test.ts'
+      - 'packages/core/src/services/session-scanner-worker.adversarial.test.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.test.ts'
+      - 'packages/core/src/services/session-search-scanner.ts'
+      - 'packages/core/src/services/session-search-scanner.test.ts'
+      - 'packages/core/src/services/session-artifact-scanner.ts'
+      - 'packages/core/src/services/session-artifact-scanner.test.ts'
+      - 'packages/core/src/services/usage-scanner.ts'
+      - 'packages/core/src/services/usage-scanner.test.ts'
+      - 'packages/core/src/services/tokenUsageService.ts'
+      - 'packages/core/src/services/usageHistoryService.ts'
+      - 'packages/core/src/services/pr-command-scanner.ts'
+      - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.test.ts'
+      - 'packages/core/src/services/last-user-prompt-time.ts'
+      - 'packages/core/src/services/session-prompt-time-sidecar.ts'
+      - 'packages/core/src/services/session-transcript-reader.ts'
+      - 'packages/core/src/services/session-export-scanner.ts'
+      - 'packages/core/src/services/session-export-scanner.test.ts'
+      - 'packages/serve/src/routes/session-pr-backfill.ts'
+      - 'packages/serve/src/server/session-list.ts'
+  push:
+    branches:
+      - 'main'
+    paths:
+      - '.github/workflows/verify-session-scan-helper.yml'
+      - '.github/scripts/verify-session-scan-helper-parity.cjs'
+      - 'packages/core/vendor/session-scan/**'
+      - 'scripts/build_session_scan.mjs'
+      - 'packages/core/src/services/session-scanner.ts'
+      - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-scanner-worker.ts'
+      - 'packages/core/src/services/session-scanner-worker.test.ts'
+      - 'packages/core/src/services/session-scanner-worker.adversarial.test.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.test.ts'
+      - 'packages/core/src/services/session-search-scanner.ts'
+      - 'packages/core/src/services/session-search-scanner.test.ts'
+      - 'packages/core/src/services/session-artifact-scanner.ts'
+      - 'packages/core/src/services/session-artifact-scanner.test.ts'
+      - 'packages/core/src/services/usage-scanner.ts'
+      - 'packages/core/src/services/usage-scanner.test.ts'
+      - 'packages/core/src/services/tokenUsageService.ts'
+      - 'packages/core/src/services/usageHistoryService.ts'
+      - 'packages/core/src/services/pr-command-scanner.ts'
+      - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.test.ts'
+      - 'packages/core/src/services/last-user-prompt-time.ts'
+      - 'packages/core/src/services/session-prompt-time-sidecar.ts'
+      - 'packages/core/src/services/session-transcript-reader.ts'
+      - 'packages/core/src/services/session-export-scanner.ts'
+      - 'packages/core/src/services/session-export-scanner.test.ts'
+      - 'packages/serve/src/routes/session-pr-backfill.ts'
+      - 'packages/serve/src/server/session-list.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: 'read'
+
+jobs:
+  verify:
+    name: '${{ matrix.target }}'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: 'x64-linux'
+            runner: 'ubuntu-24.04'
+            rust_target: ''
+            exec_prefix: ''
+            binary_suffix: ''
+          - target: 'arm64-linux'
+            runner: 'ubuntu-24.04-arm'
+            rust_target: ''
+            exec_prefix: ''
+            binary_suffix: ''
+          - target: 'riscv64-linux'
+            runner: 'ubuntu-24.04'
+            rust_target: 'riscv64gc-unknown-linux-musl'
+            exec_prefix: 'qemu-riscv64'
+            binary_suffix: ''
+          - target: 'arm64-darwin'
+            runner: 'macos-15'
+            rust_target: ''
+            exec_prefix: ''
+            binary_suffix: ''
+          - target: 'x64-darwin'
+            runner: 'macos-15-intel'
+            rust_target: ''
+            exec_prefix: ''
+            binary_suffix: ''
+          - target: 'x64-win32'
+            runner: 'windows-2022'
+            rust_target: ''
+            exec_prefix: ''
+            binary_suffix: '.exe'
+    runs-on: '${{ matrix.runner }}'
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: 'bash'
+    steps:
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
+
+      - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
+        with:
+          node-version: '22.x'
+          package-manager-cache: false
+
+      - uses: 'dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4' # stable
+
+      - name: 'Install cross-compilation Rust target'
+        if: "${{ matrix.rust_target != '' }}"
+        env:
+          RUST_TARGET: '${{ matrix.rust_target }}'
+        run: 'rustup target add "${RUST_TARGET}"'
+
+      - name: 'Install QEMU user-mode emulator'
+        if: "${{ matrix.exec_prefix != '' }}"
+        run: |-
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+
+      - name: 'Rebuild helper from committed Rust source'
+        env:
+          TARGET: '${{ matrix.target }}'
+          BINARY_SUFFIX: '${{ matrix.binary_suffix }}'
+        run: |-
+          rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}${BINARY_SUFFIX}"
+          node scripts/build_session_scan.mjs "${TARGET}" "${rebuilt}"
+          if command -v file >/dev/null 2>&1; then file "${rebuilt}"; fi
+
+      - name: 'Typecheck Windows (not(unix)) fallback branch'
+        if: "${{ matrix.target == 'x64-linux' }}"
+        run: |-
+          rustup target add x86_64-pc-windows-msvc
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 \
+            CARGO_ENCODED_RUSTFLAGS="-D$(printf '\x1f')warnings" \
+            cargo check --manifest-path packages/core/vendor/session-scan/Cargo.toml \
+            --release --frozen --target x86_64-pc-windows-msvc \
+            --target-dir "${RUNNER_TEMP}/qwen-session-scan-win-check"
+
+      # Native cargo test runs on every natively-built target, x64-win32
+      # included: the Unix-only test helpers are cfg-gated, so the Windows build
+      # is warning-clean and exercises the NTFS junction containment case.
+      - name: 'Run Rust unit tests'
+        if: "${{ matrix.rust_target == '' }}"
+        run: |-
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 \
+            CARGO_ENCODED_RUSTFLAGS="-D$(printf '\x1f')warnings" \
+            cargo test --manifest-path packages/core/vendor/session-scan/Cargo.toml \
+            --release --frozen \
+            --target-dir "${RUNNER_TEMP}/qwen-session-scan-tests"
+
+      - name: 'Upload rebuilt helper artifact'
+        if: 'always()'
+        uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
+        with:
+          name: 'qwen-session-scan-${{ matrix.target }}'
+          path: '${{ runner.temp }}/qwen-session-scan-${{ matrix.target }}${{ matrix.binary_suffix }}'
+          if-no-files-found: 'ignore'
+
+      - name: 'Verify committed binary matches source digest and rebuilt behavior'
+        env:
+          TARGET: '${{ matrix.target }}'
+          EXEC_PREFIX: '${{ matrix.exec_prefix }}'
+          BINARY_SUFFIX: '${{ matrix.binary_suffix }}'
+        run: |-
+          committed="packages/core/vendor/session-scan/${TARGET}/qwen-session-scan${BINARY_SUFFIX}"
+          rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}${BINARY_SUFFIX}"
+          # Windows carries no POSIX exec bit — the committed .exe is 0644 like
+          # its ripgrep sibling, and check-release-tarball-exec-bits.mjs skips
+          # win32 for the same reason. Presence is the meaningful assertion.
+          if [ "${TARGET}" = 'x64-win32' ]; then
+            test -f "${committed}"
+          else
+            test -x "${committed}"
+          fi
+          node .github/scripts/verify-session-scan-helper-parity.cjs "${committed}" "${rebuilt}"

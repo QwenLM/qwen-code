@@ -1270,7 +1270,7 @@ describe('ForkSessionService', () => {
         users.map((message) => message.uuid),
       );
       expect(wholeFile).not.toHaveBeenCalled();
-      const next = await beginResumeRead({ limits: { timeoutMs: 1000 } });
+      const next = await beginResumeRead({ signal: AbortSignal.timeout(1000) });
       next.finish();
       const retained = await store.acquireExistingSessionWriter({
         filePath: sourcePath,

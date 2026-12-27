@@ -33,9 +33,20 @@ import {
 } from '../../tools/tools.js';
 import type { ToolUseContext } from '../../tools/tool-types.js';
 import { mcpModelContext, type McpModelInfo } from './mcp-model-context.js';
-import type { CallableTool, FunctionCall, Part, Tool } from '@google/genai';
+import type {
+  CallableTool,
+  FunctionCall,
+  FunctionDeclaration,
+  Part,
+  Tool,
+} from '@google/genai';
 import type { Client } from '@modelcontextprotocol/client';
 import type { McpClientContext } from '../mcpClientContext.js';
+import {
+  resolveMaxMcpDescriptionLength,
+  resolveMaxMcpDynamicDescriptionLength,
+  truncateMcpToolDescription,
+} from '../mcp-instructions-budget.js';
 import { validateAndTruncateMcpTextOutputWithResult } from '../mcpOutputValidation.js';
 import { DEFAULT_MAX_RESULT_SIZE_CHARS } from '../../utils/fileUtils.js';
 import { MAX_READ_TOKENS } from '../../utils/constants.js';
@@ -84,7 +95,7 @@ import {
   resolveMcpToolIdleTimeoutMs,
 } from './mcp-timeouts.js';
 import type { McpProgressReporter } from '../client/progress.js';
-import { inferMcpTransportType } from '../client/mcpClient.js';
+import { inferMcpTransportTelemetryType } from '../client/mcpClient.js';
 
 export {
   MCP_QUALIFIED_NAME_SEPARATOR,
@@ -332,36 +343,40 @@ export class DiscoveredMCPToolInvocation extends BaseToolInvocation<
 
     let rawResponseParts: Part[];
     try {
-      // Race MCP tool call with abort signal to respect cancellation.
-      rawResponseParts = await new Promise<Part[]>((resolve, reject) => {
-        if (signal.aborted) {
-          const error = new Error('Tool call aborted');
-          error.name = 'AbortError';
-          reject(error);
-          return;
-        }
-        const onAbort = () => {
-          cleanup();
-          const error = new Error('Tool call aborted');
-          error.name = 'AbortError';
-          reject(error);
-        };
-        const cleanup = () => {
-          signal.removeEventListener('abort', onAbort);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
+      rawResponseParts = await (async () => {
+        // Race MCP tool call with abort signal to respect cancellation.
+        const parts = await new Promise<Part[]>((resolve, reject) => {
+          if (signal.aborted) {
+            const error = new Error('Tool call aborted');
+            error.name = 'AbortError';
+            reject(error);
+            return;
+          }
+          const onAbort = () => {
+            cleanup();
+            const error = new Error('Tool call aborted');
+            error.name = 'AbortError';
+            reject(error);
+          };
+          const cleanup = () => {
+            signal.removeEventListener('abort', onAbort);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
 
-        (this.mcpTool as SignalAwareCallableTool)
-          .callTool(functionCalls, signal)
-          .then((res) => {
-            cleanup();
-            resolve(res);
-          })
-          .catch((err) => {
-            cleanup();
-            reject(err);
-          });
-      });
+          (this.mcpTool as SignalAwareCallableTool)
+            .callTool(functionCalls, signal)
+            .then((res) => {
+              cleanup();
+              resolve(res);
+            })
+            .catch((err) => {
+              cleanup();
+              reject(err);
+            });
+        });
+
+        return parts;
+      })();
     } catch (error) {
       if (isCancelledError(error, signal)) throw error;
       const result = createMcpToolErrorResult(error);
@@ -495,6 +510,29 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
   }
 
   private readonly _isReadOnly?: boolean;
+
+  override getSchema(_modelId?: string): FunctionDeclaration {
+    return {
+      name: this.name,
+      description: truncateMcpToolDescription(
+        this.description,
+        resolveMaxMcpDescriptionLength(),
+        `${this.serverName}/${this.serverToolName}`,
+        { log: false },
+      ).text,
+      parametersJsonSchema: this.parameterSchema,
+    };
+  }
+
+  /** 按需查询（懒加载详情 / CodeMode describeTool）使用的工具描述，默认上限 16,384 字符。 */
+  getDynamicDescription(): string {
+    return truncateMcpToolDescription(
+      this.description,
+      resolveMaxMcpDynamicDescriptionLength(),
+      `${this.serverName}/${this.serverToolName}`,
+      { log: false },
+    ).text;
+  }
 
   override get programmatic(): ProgrammaticContract {
     return mcpContract;
@@ -1201,7 +1239,7 @@ export async function discoverTools(
             mcpServerConfig.plugin?.name,
             mcpServerConfig.plugin?.id,
             annotations as Record<string, unknown> | undefined,
-            inferMcpTransportType(mcpServerConfig),
+            inferMcpTransportTelemetryType(mcpServerConfig),
             mcpServerConfig.deferred === true
               ? { ...toolOverride, deferred: true }
               : toolOverride,
@@ -1267,19 +1305,16 @@ class McpCallableTool implements CallableTool {
     private readonly propertyKeyMap: Map<string, string> | null = null,
   ) {}
 
-  /** Maximum characters for tool description sent to the model */
-  private static readonly MAX_DESCRIPTION_LENGTH = 2048;
-
   async tool(): Promise<Tool> {
-    let description = this.toolDef.description;
-    if (
-      description &&
-      description.length > McpCallableTool.MAX_DESCRIPTION_LENGTH
-    ) {
-      description =
-        description.slice(0, McpCallableTool.MAX_DESCRIPTION_LENGTH - 3) +
-        '...';
-    }
+    const description =
+      this.toolDef.description !== undefined
+        ? truncateMcpToolDescription(
+            this.toolDef.description,
+            resolveMaxMcpDescriptionLength(),
+            this.toolDef.name,
+            { log: false },
+          ).text
+        : undefined;
     return {
       functionDeclarations: [
         {

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setLanguageAsync, t } from './index.js';
 import { SUPPORTED_LANGUAGES } from './languages.js';
-import { MUST_TRANSLATE_KEYS } from './mustTranslateKeys.js';
+import { MUST_TRANSLATE_KEYS } from '@qwen-code/serve/support/i18n/mustTranslateKeys.js';
 import type { TranslationDict } from './translationDict.js';
 import { BuiltinCommandLoader } from '../services/BuiltinCommandLoader.js';
 import { advisorCommand } from '../ui/commands/advisor-command.js';
@@ -38,15 +38,19 @@ const FORK_COMMAND_REQUIRED_KEYS = [
 
 const PR_COMMAND_REQUIRED_KEYS = [
   'Bind a GitHub pull request to this session',
-  'Usage: /pr <number | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]',
   'No PRs bound to this session.',
   'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}',
   'PR #{{number}} is already bound to this session: {{url}}',
   'Failed to bind PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}',
+  'PR #{{number}} is not bound to this session.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
 ] as const;
@@ -61,7 +65,7 @@ const STRICT_PARITY_NON_ENGLISH_LANGUAGES = NON_ENGLISH_LANGUAGES.filter(
 async function loadEnglishBaselineTranslations(): Promise<TranslationDict> {
   const localePath = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
-    'locales',
+    '../../../serve/src/support/i18n/locales',
     'en.js',
   );
   const module = (await import(pathToFileURL(localePath).href)) as {
@@ -118,7 +122,7 @@ describe('must-translate locale coverage', () => {
     const enTranslations = await loadEnglishBaselineTranslations();
     const localePath = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
-      'locales',
+      '../../../serve/src/support/i18n/locales',
       'ru.js',
     );
     const ruTranslations =
@@ -135,6 +139,18 @@ describe('must-translate locale coverage', () => {
     expect(ruTranslations['Copied to clipboard']).toBe(
       'Скопировано в буфер обмена',
     );
+    const terminologyOffenders = Object.entries(ruTranslations).filter(
+      ([, value]) => {
+        const text =
+          typeof value === 'function'
+            ? value({})
+            : Array.isArray(value)
+              ? value.join('\n')
+              : value;
+        return /таймаут/i.test(text) || /мост[а-яё]*\s+зрен/i.test(text);
+      },
+    );
+    expect(terminologyOffenders).toEqual([]);
     await setLanguageAsync('ru');
     expect(t('{{count}} extensions', { count: '5' })).toBe('5 расширений');
   });
@@ -236,6 +252,26 @@ describe('must-translate locale coverage', () => {
         .map(({ path }) => path);
 
       expect(fallbackDescriptions).toEqual([]);
+    },
+    SLOW_LOCALE_TEST_TIMEOUT_MS,
+  );
+
+  it.each(NON_ENGLISH_LANGUAGES)(
+    'translates all AskUserQuestion recommended and shortcut hint keys in %s',
+    async (language) => {
+      const askUserKeys = [
+        '(Recommended)',
+        '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select',
+        '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel',
+        '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel',
+        '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel',
+        '↑/↓: Navigate | Enter: Select | Esc: Cancel',
+      ] as const;
+
+      await setLanguageAsync(language.code);
+      for (const key of askUserKeys) {
+        expect(t(key)).not.toBe(key);
+      }
     },
     SLOW_LOCALE_TEST_TIMEOUT_MS,
   );

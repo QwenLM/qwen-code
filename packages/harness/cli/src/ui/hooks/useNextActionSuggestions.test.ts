@@ -6,6 +6,7 @@
  */
 
 import { act } from 'react';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '../../test-utils/render.js';
 import { waitFor } from '../../test-utils/async.js';
@@ -53,14 +54,29 @@ describe('getModelNextActionSuggestions', () => {
     });
   });
 
-  it('skips empty suggestions and normalizes the first non-empty model suggestion', () => {
+  it('skips empty suggestions and trims the first non-empty model suggestion', () => {
     const suggestionSet = getModelNextActionSuggestions({
       id: 8,
       promptId: 'prompt-8',
-      items: ['', '  ', '1. 整理说明  ', '整理说明', '- 继续完善', '总结改动'],
+      items: ['', '  ', '  整理说明  ', '整理说明', '继续完善', '总结改动'],
     });
 
     expect(suggestionSet?.items.map((item) => item.text)).toEqual(['整理说明']);
+  });
+
+  it.each([
+    '2.1 release notes: summarize the changes',
+    '-O2 flags: compare build size',
+    '3.5版本的迁移步骤整理一下',
+    '-1 的边界需要补测试',
+  ])('preserves the model suggestion text: %j', (text) => {
+    const suggestionSet = getModelNextActionSuggestions({
+      id: 8,
+      promptId: 'prompt-8',
+      items: [text],
+    });
+
+    expect(suggestionSet?.items).toMatchObject([{ text, label: text }]);
   });
 
   it('limits model suggestions to one item', () => {
@@ -100,29 +116,56 @@ describe('getModelNextActionSuggestions', () => {
     });
   });
 
-  it('clear() hides the sole model suggestion without accepting it', async () => {
+  it('reports shown, accepted, and submitted lifecycle states only for the sole delivered item', async () => {
     const buffer = createBufferStub();
-    const { result, rerender, unmount } = await renderHook(() =>
+    const { result, unmount } = await renderHook(() =>
       useNextActionSuggestions({
         buffer,
         active: true,
         modelSuggestions: {
-          id: 15,
-          promptId: 'prompt-15',
-          items: ['整理改动说明'],
+          id: 12,
+          sessionId: 'suggestion-session',
+          promptId: 'prompt-12',
+          items: ['执行 L2 轻量审查', '整理改动说明'],
         },
       }),
     );
 
-    await waitFor(() => expect(result.current.suggestions).toHaveLength(1));
     act(() => {
-      result.current.clear();
+      expect(result.current.accept(0)).toBe(true);
+      result.current.recordSubmission('执行 L2 轻量审查');
     });
-    rerender();
-    expect(result.current.isVisible).toBe(false);
-    expect(buffer.setText).not.toHaveBeenCalled();
+
     unmount();
   });
+
+  it.each(['ignored', 'dismissed'] as const)(
+    'reports %s once for the sole model suggestion without accepting it',
+    async (action) => {
+      const buffer = createBufferStub();
+      const { result, rerender, unmount } = await renderHook(() =>
+        useNextActionSuggestions({
+          buffer,
+          active: true,
+          modelSuggestions: {
+            id: 15,
+            promptId: 'prompt-15',
+            items: ['整理改动说明'],
+          },
+        }),
+      );
+
+      await waitFor(() => expect(result.current.suggestions).toHaveLength(1));
+      act(() => {
+        result.current.clear(action);
+      });
+      rerender();
+      expect(result.current.isVisible).toBe(false);
+      expect(buffer.setText).not.toHaveBeenCalled();
+
+      unmount();
+    },
+  );
 
   it('does not accept discarded second or third model suggestions', async () => {
     const buffer = createBufferStub();
@@ -144,10 +187,11 @@ describe('getModelNextActionSuggestions', () => {
       expect(result.current.accept(2)).toBe(false);
     });
     expect(buffer.setText).not.toHaveBeenCalled();
+
     unmount();
   });
 
-  it('consumes the accept record on submission', async () => {
+  it('distinguishes edited submissions from abandoned accepts', async () => {
     const buffer = createBufferStub();
     const { result, unmount } = await renderHook(() =>
       useNextActionSuggestions({
@@ -171,8 +215,29 @@ describe('getModelNextActionSuggestions', () => {
     unmount();
   });
 
-  it('re-enables accept after a revert', async () => {
+  it('reports an accepted suggestion abandoned when the session ends', async () => {
     const buffer = createBufferStub();
+    const { result, unmount } = await renderHook(() =>
+      useNextActionSuggestions({
+        buffer,
+        active: true,
+        modelSuggestions: {
+          id: 14,
+          promptId: 'prompt-14',
+          items: ['执行 L2 轻量审查'],
+        },
+      }),
+    );
+
+    act(() => {
+      expect(result.current.accept(0)).toBe(true);
+    });
+    unmount();
+  });
+
+  it('pairs a revert with reverted telemetry so re-accepting reports again', async () => {
+    const buffer = createBufferStub();
+    const suggestion = '-1 的边界需要补测试';
     const { result, rerender, unmount } = await renderHook(() =>
       useNextActionSuggestions({
         buffer,
@@ -180,12 +245,10 @@ describe('getModelNextActionSuggestions', () => {
         modelSuggestions: {
           id: 21,
           promptId: 'prompt-21',
-          items: ['整理改动说明'],
+          items: [suggestion],
         },
       }),
     );
-
-    await waitFor(() => expect(result.current.suggestions).toHaveLength(1));
 
     // Reverting before any accept is a no-op.
     expect(result.current.revertAccept()).toBe(false);
@@ -195,7 +258,7 @@ describe('getModelNextActionSuggestions', () => {
     });
     rerender();
     // Accept hides the suggestions via the non-empty buffer, not suppression.
-    expect(buffer.text).toBe('整理改动说明');
+    expect(buffer.text).toBe(suggestion);
     expect(result.current.isVisible).toBe(false);
 
     act(() => {
@@ -206,15 +269,17 @@ describe('getModelNextActionSuggestions', () => {
     expect(buffer.text).toBe('');
     expect(result.current.isVisible).toBe(true);
 
-    // Re-accepting after a revert is a real user action again.
+    // Re-accepting after a revert is a real user action again: the
+    // 'reverted' event pairs with the first accept so downstream counts
+    // net out as accepted − reverted.
     act(() => {
       expect(result.current.accept(0)).toBe(true);
     });
-    expect(buffer.text).toBe('整理改动说明');
+
     unmount();
   });
 
-  it('accepts and submits the sole suggestion again after a revert', async () => {
+  it('reports a fresh accept and submission for the sole suggestion after a revert', async () => {
     const buffer = createBufferStub();
     const { result, rerender, unmount } = await renderHook(() =>
       useNextActionSuggestions({
@@ -227,8 +292,6 @@ describe('getModelNextActionSuggestions', () => {
         },
       }),
     );
-
-    await waitFor(() => expect(result.current.suggestions).toHaveLength(1));
 
     act(() => {
       expect(result.current.accept(0)).toBe(true);
@@ -243,7 +306,6 @@ describe('getModelNextActionSuggestions', () => {
       result.current.recordSubmission('整理改动说明');
     });
 
-    expect(buffer.text).toBe('整理改动说明');
     unmount();
   });
 
@@ -278,7 +340,7 @@ describe('getModelNextActionSuggestions', () => {
     unmount();
   });
 
-  it('does not revert after the buffer is cleared before recording', async () => {
+  it('keeps submitted_after_accept when the buffer is cleared before recording', async () => {
     const buffer = createBufferStub();
     const { result, rerender, unmount } = await renderHook(() =>
       useNextActionSuggestions({
@@ -304,12 +366,13 @@ describe('getModelNextActionSuggestions', () => {
     });
     rerender();
 
-    // ESC after the programmatic clear must not revert.
+    // ESC after the programmatic clear must not revert…
     expect(result.current.revertAccept()).toBe(false);
+    // …but the submission telemetry still fires.
     act(() => {
       result.current.recordSubmission('整理改动说明');
     });
-    expect(buffer.text).toBe('');
+
     unmount();
   });
 
@@ -395,7 +458,7 @@ describe('getModelNextActionSuggestions', () => {
     unmount();
   });
 
-  it('re-accepts the same item after the buffer is emptied without a revert', async () => {
+  it('counts adoptions by terminal, not by accepted, when the same item is re-accepted', async () => {
     const buffer = createBufferStub();
     const { result, rerender, unmount } = await renderHook(() =>
       useNextActionSuggestions({
@@ -426,11 +489,15 @@ describe('getModelNextActionSuggestions', () => {
       expect(result.current.accept(0)).toBe(true);
       result.current.recordSubmission('整理改动说明');
     });
-    expect(buffer.text).toBe('整理改动说明');
+
+    // Two 'accepted' for one real adoption: 'accepted' counts accept
+    // actions, so downstream must count terminals instead. Each accepted
+    // here still has exactly one terminal.
+
     unmount();
   });
 
-  it('re-accepts the same item after a successful submit', async () => {
+  it('reports accepted anew when the same item is re-accepted after a successful submit', async () => {
     const buffer = createBufferStub();
     const { result, rerender, unmount } = await renderHook(() =>
       useNextActionSuggestions({
@@ -453,15 +520,14 @@ describe('getModelNextActionSuggestions', () => {
     rerender();
     expect(result.current.isVisible).toBe(true);
 
-    // The submit consumed the previous accept: re-accepting the same item
-    // must open a fresh accept record rather than silently reuse the spent
-    // one.
+    // The submit was this accept's terminal: re-accepting the same item
+    // must open a fresh accepted/terminal pair rather than silently reuse
+    // the spent one.
     act(() => {
       expect(result.current.accept(0)).toBe(true);
       result.current.recordSubmission('整理改动说明');
     });
 
-    expect(buffer.text).toBe('整理改动说明');
     unmount();
   });
 

@@ -93,13 +93,13 @@ class JournalStoreRowsPublishedResourceTest {
         publish("man-1");
         publish("page-1");
         ManagedSessionStoreModels.StoredResource manifest = transaction.execute(
-                status -> storeRows.storedResource(TENANT, WORKSPACE, session, "man-1"));
+                status -> storeRows.storedResource(TENANT, WORKSPACE, session, "man-1", null));
         assertThat(manifest.kind()).isEqualTo("managed-tool-result-manifest");
         ManagedSessionStoreModels.StoredResource page = transaction.execute(
-                status -> storeRows.storedResource(TENANT, WORKSPACE, session, "page-1"));
+                status -> storeRows.storedResource(TENANT, WORKSPACE, session, "page-1", null));
         assertThat(page.kind()).isEqualTo("managed-tool-result-page");
         ManagedSessionStoreModels.StoredResource args = transaction.execute(
-                status -> storeRows.storedResource(TENANT, WORKSPACE, session, "args-1"));
+                status -> storeRows.storedResource(TENANT, WORKSPACE, session, "args-1", null));
         assertThat(args.kind()).isEqualTo("managed-tool-args");
     }
 
@@ -108,7 +108,7 @@ class JournalStoreRowsPublishedResourceTest {
         jdbc.update("UPDATE ma_resource SET state = 'PUBLISHED'"
                 + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?", TENANT, session, "outcome-1");
         assertThatThrownBy(() -> transaction.execute(
-                status -> storeRows.storedResource(TENANT, WORKSPACE, session, "outcome-1")))
+                status -> storeRows.storedResource(TENANT, WORKSPACE, session, "outcome-1", null)))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(error -> {
                     assertThat(((ManagedAgentException) error).getStatus()).isEqualTo(409);
@@ -123,7 +123,7 @@ class JournalStoreRowsPublishedResourceTest {
         jdbc.update("UPDATE ma_resource SET object_key = NULL"
                 + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?", TENANT, session, "man-1");
         assertThatThrownBy(() -> transaction.execute(
-                status -> storeRows.storedResource(TENANT, WORKSPACE, session, "man-1")))
+                status -> storeRows.storedResource(TENANT, WORKSPACE, session, "man-1", null)))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(error ->
                         assertThat(((ManagedAgentException) error).getStatus()).isEqualTo(500));

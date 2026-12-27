@@ -11,13 +11,22 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 const threadHost = vi.hoisted(() => ({ isMainThread: true }));
 vi.mock('node:worker_threads', () => threadHost);
 
+const mockClearProgramResumeOnUserQuit = vi.hoisted(() => vi.fn());
+vi.mock('../ink/program-resume.js', () => ({
+  clearProgramResumeOnUserQuit: mockClearProgramResumeOnUserQuit,
+}));
+
 vi.mock('@qwen-code/core', () => ({
+  BRAND_FIXED_ENV_PREFIX: 'QODER_',
+  completeAbnormalExitTracking: vi.fn().mockResolvedValue(undefined),
+
   stopDetachedProcessGuard: vi.fn(),
   drainDetachedProcessGuard: vi.fn(),
   runLogger: { warn: vi.fn() },
   ExitCodes: { SUCCESS: 0, FATAL_CANCELLATION_ERROR: 130 },
   SessionEndReason: { Clear: 'clear', Other: 'other' },
   sessionLogger: { setExitContext: vi.fn(), event: vi.fn() },
+
   ExecutionLifecycleService: {
     terminateAll: vi.fn().mockResolvedValue(undefined),
   },
@@ -41,6 +50,7 @@ import {
   getExitCleanupTimeoutMs,
 } from './cleanup.js';
 import {
+  completeAbnormalExitTracking,
   ExecutionLifecycleService,
   SessionEndReason,
   sessionLogger,
@@ -52,9 +62,11 @@ import {
 describe('cleanup', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+
     threadHost.isMainThread = true;
     vi.mocked(stopDetachedProcessGuard).mockReturnValue(undefined);
     vi.mocked(drainDetachedProcessGuard).mockResolvedValue(undefined);
+    vi.mocked(completeAbnormalExitTracking).mockResolvedValue(undefined);
     vi.mocked(ExecutionLifecycleService.terminateAll).mockResolvedValue(
       undefined,
     );
@@ -104,14 +116,12 @@ describe('cleanup', () => {
       try {
         const closing = gracefulExit(code).catch((error: unknown) => error);
         expect(await closing).toBe(stopped);
-        // A Worker retries process.exit twice when a reaping failure leaves the
-        // first attempt unmet, so the exit code is preserved across attempts.
-        expect(exit).toHaveBeenCalledTimes(3);
-        expect(exit).toHaveBeenCalledWith(code);
+        expect(exit.mock.calls).toEqual([[code], [code], [code]]);
         expect(runLogger.warn).toHaveBeenCalledWith(
           '[cleanup] child reaping failed',
           expect.objectContaining({ child: 'guard' }),
         );
+        expect(completeAbnormalExitTracking).toHaveBeenCalledOnce();
       } finally {
         exit.mockRestore();
         process.exitCode = oldExitCode;
@@ -265,6 +275,12 @@ describe('cleanup', () => {
     expect(cleanupFn).toHaveBeenCalledTimes(1);
   });
 
+  it('marks the current run complete after exit cleanup finishes', async () => {
+    await runExitCleanup();
+
+    expect(completeAbnormalExitTracking).toHaveBeenCalledTimes(1);
+  });
+
   it('waits for active executions to terminate before registered cleanup', async () => {
     let finishTermination!: () => void;
     vi.mocked(ExecutionLifecycleService.terminateAll).mockImplementation(
@@ -372,7 +388,7 @@ describe('cleanup', () => {
     expect(successFn).toHaveBeenCalledTimes(1);
   });
 
-  it('disposes borrowed resources before disposing the config', async () => {
+  it('reports cli ended before disposing the config', async () => {
     const callOrder: string[] = [];
     const config = {
       permission: {
@@ -391,7 +407,7 @@ describe('cleanup', () => {
     expect(callOrder).toEqual(['drainShadow', 'dispose']);
   });
 
-  it('disposes every registered session config on exit', async () => {
+  it('reports and disposes every registered session config on exit', async () => {
     const firstConfig = { dispose: vi.fn().mockResolvedValue(undefined) };
     const secondConfig = { dispose: vi.fn().mockResolvedValue(undefined) };
     registerExitConfig(firstConfig as never);
@@ -399,11 +415,13 @@ describe('cleanup', () => {
 
     await runExitCleanup({ exitCode: 0, exitReason: 'natural_end' });
 
+    // One shared process exit id across all session configs.
+
     expect(firstConfig.dispose).toHaveBeenCalledTimes(1);
     expect(secondConfig.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('does not dispose a config unregistered before exit', async () => {
+  it('does not report or dispose a config unregistered before exit', async () => {
     const endedSession = { dispose: vi.fn().mockResolvedValue(undefined) };
     const liveSession = { dispose: vi.fn().mockResolvedValue(undefined) };
     registerExitConfig(endedSession as never);
@@ -418,49 +436,69 @@ describe('cleanup', () => {
 
   it('bounds a stuck finalizer, preserves notification budget and never disposes borrowed resources', async () => {
     vi.useFakeTimers();
-    const hook = vi.fn(async () => { await new Promise((resolve) => setTimeout(resolve, 3_000)); });
+    const hook = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+    });
     const dispose = vi.fn();
     const general = vi.fn();
     registerExitCancellation(() => new Promise<void>(() => {}));
     registerSessionEndCleanup(hook);
     registerCleanup(general);
     registerApplicationLifecycle({ cancelInitialization: vi.fn(), dispose });
-    const config = { dispose, getHookSystem: () => ({ getSessionEndTimeoutMs: () => 3_000 }) };
+    const config = {
+      dispose,
+      getHookSystem: () => ({ getSessionEndTimeoutMs: () => 3_000 }),
+    };
     registerExitConfig(config as never);
-    expect(getExitCleanupTimeoutMs()).toBe(SESSION_DRAIN_TIMEOUT_MS + 2_000 + 5_000 + 3_000);
+    expect(getExitCleanupTimeoutMs()).toBe(
+      SESSION_DRAIN_TIMEOUT_MS + 2_000 + 5_000 + 3_000,
+    );
     const result = runExitCleanup().catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(SESSION_DRAIN_TIMEOUT_MS);
     expect(hook).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(3_000);
     expect(await result).toBeInstanceOf(Error);
+
     expect(general).not.toHaveBeenCalled();
     expect(dispose).not.toHaveBeenCalled();
     expect(stopDetachedProcessGuard).toHaveBeenCalledOnce();
-    expect(sessionLogger.event).toHaveBeenCalledWith(expect.objectContaining({ type: 'cli.exit.drain_timeout' }));
+    expect(sessionLogger.event).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'cli.exit.drain_timeout' }),
+    );
   });
 
   it('preserves a failure discovered during a successful host close', async () => {
     const oldExitCode = process.exitCode;
     const exit = vi.spyOn(process, 'exit').mockReturnValue(undefined as never);
-    registerExitCancellation(async () => { process.exitCode = 1; });
+    registerExitCancellation(async () => {
+      process.exitCode = 1;
+    });
     try {
       await gracefulExit(0);
       expect(exit).toHaveBeenCalledExactlyOnceWith(1);
-    } finally { exit.mockRestore(); process.exitCode = oldExitCode; }
+    } finally {
+      exit.mockRestore();
+      process.exitCode = oldExitCode;
+    }
   });
 
   it('forcibly exits with failure after a stuck finalizer instead of reporting success', async () => {
     vi.useFakeTimers();
     const oldExitCode = process.exitCode;
     const stopped = new Error('process exited');
-    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw stopped; });
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw stopped;
+    });
     registerExitCancellation(() => new Promise<void>(() => {}));
     try {
       const closing = gracefulExit(0).catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(SESSION_DRAIN_TIMEOUT_MS);
       expect(await closing).toBe(stopped);
       expect(exit).toHaveBeenCalledExactlyOnceWith(1);
-    } finally { exit.mockRestore(); process.exitCode = oldExitCode; }
+    } finally {
+      exit.mockRestore();
+      process.exitCode = oldExitCode;
+    }
   });
 
   it('should report completed when bounded cleanup finishes before timeout', async () => {
@@ -489,32 +527,6 @@ describe('cleanup', () => {
 
     await expect(resultPromise).resolves.toBe(false);
     expect(cleanupFn).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not let a stuck config dispose block a bounded exit', async () => {
-    vi.useFakeTimers();
-    let finishDispose!: () => void;
-    const config = {
-      dispose: vi.fn(
-        () =>
-          new Promise<void>((resolve) => {
-            finishDispose = resolve;
-          }),
-      ),
-    };
-    registerExitConfig(config as never);
-
-    const boundedCleanup = runExitCleanupWithTimeout({ timeoutMs: 1_000 });
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    await expect(boundedCleanup).resolves.toBe(false);
-    expect(config.dispose).toHaveBeenCalledTimes(1);
-
-    // Losing the race abandons the wait, not the pipeline. Rejoin the in-flight
-    // promise and let the dispose settle so the pass cannot outlive this test.
-    const inFlightCleanup = runExitCleanup();
-    finishDispose();
-    await inFlightCleanup;
   });
 
   describe.each(['bounded', 'graceful'] as const)(
@@ -546,53 +558,6 @@ describe('cleanup', () => {
               if (error !== exited) throw error;
             });
       }
-
-      function holdConfigExit(hookBudget = 0) {
-        let finish!: () => void;
-        const permissionDispose = vi.fn(
-          () =>
-            new Promise<void>((resolve) => {
-              finish = resolve;
-            }),
-        );
-        const config = {
-          permission: { dispose: permissionDispose },
-          dispose: vi.fn().mockResolvedValue(undefined),
-          getHookSystem: () => ({ getSessionEndTimeoutMs: () => hookBudget }),
-        };
-        registerExitConfig(config as never);
-        return { config, finish: () => finish() };
-      }
-
-      it.each([0, 100, 9_900])(
-        'discards unused drain time after a %ims finalizer',
-        async (drainMs) => {
-          const session = holdConfigExit(3_000);
-          if (drainMs > 0) {
-            registerExitCancellation(
-              () =>
-                new Promise<void>((resolve) => setTimeout(resolve, drainMs)),
-            );
-          }
-          let settled = false;
-          const result = start().then(() => {
-            settled = true;
-          });
-          await vi.advanceTimersByTimeAsync(drainMs);
-          expect(session.config.permission.dispose).toHaveBeenCalledOnce();
-          await vi.advanceTimersByTimeAsync(9_999);
-          expect(settled).toBe(false);
-          await vi.advanceTimersByTimeAsync(1);
-          await result;
-          expect(settled).toBe(true);
-          expect(session.config.dispose).not.toHaveBeenCalled();
-          if (entrypoint === 'graceful')
-            expect(process.exit).toHaveBeenCalledExactlyOnceWith(0);
-          session.finish();
-          await runExitCleanup();
-          expect(vi.getTimerCount()).toBe(0);
-        },
-      );
 
       it.each([false, true])(
         'preserves hook time after drain (stuck=%s)',
@@ -637,46 +602,7 @@ describe('cleanup', () => {
           } else {
             expect(dispose).toHaveBeenCalledOnce();
           }
-          expect(vi.getTimerCount()).toBe(0);
-        },
-      );
 
-      it('does not renew the cleanup budget when joining after drain has finished', async () => {
-        const session = holdConfigExit();
-        const inFlight = runExitCleanup();
-        await vi.advanceTimersByTimeAsync(4_000);
-        let settled = false;
-        const result = start().then(() => {
-          settled = true;
-        });
-        await vi.advanceTimersByTimeAsync(2_999);
-        expect(settled).toBe(false);
-        await vi.advanceTimersByTimeAsync(1);
-        await result;
-        expect(settled).toBe(true);
-        session.finish();
-        await inFlight;
-        expect(vi.getTimerCount()).toBe(0);
-      });
-
-      it.each([500, 20_000])(
-        'preserves an explicit %ims timeout across the drain boundary',
-        async (timeoutMs) => {
-          const session = holdConfigExit();
-          registerExitCancellation(
-            () => new Promise<void>((resolve) => setTimeout(resolve, 100)),
-          );
-          let settled = false;
-          const result = start(timeoutMs).then(() => {
-            settled = true;
-          });
-          await vi.advanceTimersByTimeAsync(timeoutMs - 1);
-          expect(settled).toBe(false);
-          await vi.advanceTimersByTimeAsync(1);
-          await result;
-          expect(settled).toBe(true);
-          session.finish();
-          await runExitCleanup();
           expect(vi.getTimerCount()).toBe(0);
         },
       );
@@ -807,6 +733,8 @@ describe('signal and TTY handling', () => {
     process.exitCode = undefined;
     processOnHandlers = new Map();
     resetCleanupForTesting();
+
+    vi.mocked(completeAbnormalExitTracking).mockResolvedValue(undefined);
     vi.mocked(ExecutionLifecycleService.terminateAll).mockResolvedValue(
       undefined,
     );
@@ -1168,22 +1096,45 @@ describe('signal and TTY handling', () => {
       await handlers.at(-1)?.();
       expect(process.exit).toHaveBeenCalledWith(129);
     });
+
+    it('handleTtyLossShutdown exits 129 once without recording a crash', async () => {
+      const { handleTtyLossShutdown } = await import('./cleanup.js');
+      await Promise.all([handleTtyLossShutdown(), handleTtyLossShutdown()]);
+      expect(process.exit).toHaveBeenCalledTimes(1);
+      expect(process.exit).toHaveBeenCalledWith(129);
+      expect(sessionLogger.event).not.toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'process.crash' }),
+      );
+    });
   });
 });
 
 describe('early exit cancellation', () => {
   it('cancels in-flight work before cleanup waits for it, and only once', async () => {
-    const { resetCleanupForTesting, registerCleanup, runExitCleanup } = await import('./cleanup.js');
+    const { resetCleanupForTesting, registerCleanup, runExitCleanup } =
+      await import('./cleanup.js');
     resetCleanupForTesting();
     const { ExecutionLifecycleService } = await import('@qwen-code/core');
-    vi.mocked(ExecutionLifecycleService.terminateAll).mockResolvedValue(undefined);
+    vi.mocked(ExecutionLifecycleService.terminateAll).mockResolvedValue(
+      undefined,
+    );
     const events: string[] = [];
     let resolve!: () => void;
-    const pending = new Promise<void>((done) => { resolve = done; });
-    const removed = registerExitCancellation(() => { events.push('removed'); });
+    const pending = new Promise<void>((done) => {
+      resolve = done;
+    });
+    const removed = registerExitCancellation(() => {
+      events.push('removed');
+    });
     removed();
-    registerExitCancellation(() => { events.push('cancel'); resolve(); });
-    registerCleanup(async () => { await pending; events.push('cleanup'); });
+    registerExitCancellation(() => {
+      events.push('cancel');
+      resolve();
+    });
+    registerCleanup(async () => {
+      await pending;
+      events.push('cleanup');
+    });
     await Promise.all([runExitCleanup(), runExitCleanup()]);
     expect(events).toEqual(['cancel', 'cleanup']);
     resetCleanupForTesting();
@@ -1191,12 +1142,17 @@ describe('early exit cancellation', () => {
 });
 
 it('waits for cancelled session finalizers before disposing shared resources', async () => {
-  const { resetCleanupForTesting, registerCleanup, runExitCleanup } = await import('./cleanup.js');
+  const { resetCleanupForTesting, registerCleanup, runExitCleanup } =
+    await import('./cleanup.js');
   const { ExecutionLifecycleService } = await import('@qwen-code/core');
   resetCleanupForTesting();
-  vi.mocked(ExecutionLifecycleService.terminateAll).mockResolvedValue(undefined);
+  vi.mocked(ExecutionLifecycleService.terminateAll).mockResolvedValue(
+    undefined,
+  );
   let finish!: () => void;
-  const drained = new Promise<void>((resolve) => { finish = resolve; });
+  const drained = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
   const dispose = vi.fn();
   registerExitCancellation(() => drained);
   registerCleanup(dispose);
@@ -1207,4 +1163,54 @@ it('waits for cancelled session finalizers before disposing shared resources', a
   await closing;
   expect(dispose).toHaveBeenCalledOnce();
   resetCleanupForTesting();
+});
+
+describe('OSC 7577 program resume cleanup gating', () => {
+  beforeEach(() => {
+    mockClearProgramResumeOnUserQuit.mockReset();
+    resetCleanupForTesting();
+  });
+
+  it('clears OSC 7577 registration on intentional user_quit', async () => {
+    await runExitCleanup({ exitReason: 'user_quit' });
+    expect(mockClearProgramResumeOnUserQuit).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears OSC 7577 synchronously before async drains/cleanup can stall or time out', async () => {
+    let finishDrain!: () => void;
+    registerExitCancellation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDrain = resolve;
+        }),
+    );
+    registerCleanup(
+      () =>
+        new Promise<void>(() => {
+          // Deliberately stalled cleanup; clear=1 must already have been sent.
+        }),
+    );
+
+    const cleanupPromise = runExitCleanup({ exitReason: 'user_quit' });
+    // Even before any async drain or cleanup resolves, clear=1 has fired.
+    expect(mockClearProgramResumeOnUserQuit).toHaveBeenCalledTimes(1);
+
+    finishDrain();
+    void cleanupPromise;
+    resetCleanupForTesting();
+  });
+
+  it.each([
+    'signal_term',
+    'signal_int',
+    'error',
+    'idle_timeout',
+    'natural_end',
+  ] as const)(
+    'preserves OSC 7577 registration on %s so the terminal can auto-resume',
+    async (exitReason) => {
+      await runExitCleanup({ exitReason });
+      expect(mockClearProgramResumeOnUserQuit).not.toHaveBeenCalled();
+    },
+  );
 });

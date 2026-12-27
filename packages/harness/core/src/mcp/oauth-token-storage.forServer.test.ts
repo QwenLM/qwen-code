@@ -93,6 +93,11 @@ const plugin: MCPServerConfig = {
   url: URL_,
   plugin: { id: 'github@market', name: 'gh', path: '/p' },
 };
+const projectPlugin = (projectDirectory: string) =>
+  ({
+    ...plugin,
+    plugin: { ...plugin.plugin!, projectDirectory },
+  }) as MCPServerConfig;
 const token = (accessToken: string) => ({ accessToken, tokenType: 'Bearer' });
 const keyOf = (config: MCPServerConfig) =>
   mcpOAuthCredentialIdentity('github', config)!.key;
@@ -221,7 +226,7 @@ describe.each([
     const storage = MCPOAuthTokenStorage.forServer('github', config);
     await storage.saveToken(
       'github',
-      { ...token('expired'), refreshToken: 'refresh', expiresAt: 1 },
+      { ...token('expired'), issuer: 'https://auth.example.com', refreshToken: 'refresh', expiresAt: 1 },
       'client',
       `http://127.0.0.1:${port}/token`,
     );
@@ -249,6 +254,7 @@ describe.each([
     const storage = MCPOAuthTokenStorage.forServer('github', config);
     const expired = {
       ...token('expired'),
+      issuer: 'https://auth.example.com',
       refreshToken: 'refresh',
       expiresAt: 1,
     };
@@ -262,7 +268,7 @@ describe.each([
     let release!: () => void;
     const refresh = vi
       .spyOn(provider, 'refreshAccessToken')
-      .mockImplementationOnce(async (_config, _token, _url, signal) => {
+      .mockImplementationOnce(async (_config, _token, _url, _resource, signal) => {
         expect(signal).toBe(controller.signal);
         await new Promise<void>((resolve) => {
           release = resolve;
@@ -289,7 +295,10 @@ describe.each([
   it('does not save an SDK transport refresh after its connection was cancelled', async () => {
     const config = { ...user, [MCP_ENTERPRISE_SOURCE]: 'org-user' };
     const storage = MCPOAuthTokenStorage.forServer('github', config);
-    await storage.saveToken('github', token('original'));
+    await storage.saveToken('github', {
+      ...token('original'),
+      issuer: 'https://auth.example.com',
+    });
     const controller = new AbortController();
     const provider = new McpOAuthTokenProvider('github', {}, storage, controller.signal);
     expect((await provider.tokens())?.access_token).toBe('original');
@@ -386,6 +395,43 @@ describe.each([
     expect((await forServer(plugin).getCredentials('github'))?.token.accessToken).toBe(
       'plugin',
     );
+  });
+
+  it('keeps same-name project plugins apart without exposing their directories', async () => {
+    const first = projectPlugin('/workspace/one');
+    const second = projectPlugin('/workspace/two');
+    await forServer(first).saveToken('github', token('one'));
+    await forServer(second).saveToken('github', token('two'));
+
+    expect(keyOf(first)).not.toContain('/workspace/one');
+    expect(keyOf(first)).not.toBe(keyOf(second));
+    expect((await forServer(first).getCredentials('github'))?.token.accessToken).toBe(
+      'one',
+    );
+    expect((await forServer(second).getCredentials('github'))?.token.accessToken).toBe(
+      'two',
+    );
+  });
+
+  it('never reads, migrates, or clears user or legacy same-name credentials for a project plugin', async () => {
+    const config = projectPlugin('/workspace/project');
+    const oldPluginKey = 'plugin:gh:github';
+    await legacy('bare', URL_);
+    await raw().saveToken(oldPluginKey, token('old-plugin'), undefined, undefined, URL_);
+    await raw().saveToken(keyOf(user), token('user'), undefined, undefined, URL_);
+
+    const storage = forServer(config);
+    expect(await storage.getCredentials('github')).toBeNull();
+    await storage.adoptLegacy();
+    await storage.saveToken('github', token('project'));
+    await storage.deleteCredentials('github');
+
+    expect(await stored('github')).toBe('bare');
+    expect(await stored(oldPluginKey)).toBe('old-plugin');
+    expect((await forServer(user).getCredentials('github'))?.token.accessToken).toBe(
+      'user',
+    );
+    expect(await storage.getCredentials('github')).toBeNull();
   });
 
   describe('a legacy entry stored by name', () => {
@@ -790,7 +836,7 @@ describe.each([
     );
     await raw().saveToken(
       keyOf(user),
-      { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', expiresAt: Date.now() - 1 },
+      { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', issuer: 'https://auth.example.com', expiresAt: Date.now() - 1 },
       'client',
       'https://auth.example.com/token',
       URL_,
@@ -809,7 +855,7 @@ describe.each([
   it('uses a token another process stored while it waited for the refresh lock', async () => {
     await raw().saveToken(
       keyOf(user),
-      { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', expiresAt: Date.now() - 1 },
+      { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', issuer: 'https://auth.example.com', expiresAt: Date.now() - 1 },
       'client',
       'https://auth.example.com/token',
       URL_,
@@ -839,7 +885,7 @@ describe.each([
 
   describe('a refresh still on the wire', () => {
     const tokenUrl = 'https://auth.example.com/token';
-    const expired = { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', expiresAt: Date.now() - 1 };
+    const expired = { accessToken: 'A1', refreshToken: 'R1', tokenType: 'Bearer', issuer: 'https://auth.example.com', expiresAt: Date.now() - 1 };
     /** Starts a refresh of the stored A1 and holds it until `finish()`. */
     async function refreshing(
       storage: MCPOAuthTokenStorage,
@@ -903,6 +949,25 @@ describe.each([
       expect(await stored(keyOf(user))).toBe('signed in again');
     });
 
+    it('does not restore the old access token on a late pre-expiry rejection', async () => {
+      const storage = forServer(user);
+      await storage.saveToken(
+        'github',
+        { ...expired, expiresAt: Date.now() + 120_000 },
+        'client',
+        tokenUrl,
+        URL_,
+      );
+      const refresh = await refreshing(storage, 'rejected');
+      await forServer(user).saveToken('github', token('signed in again'));
+      refresh.finish();
+
+      await expect(refresh.result).resolves.toMatchObject({
+        accessToken: 'signed in again',
+      });
+      expect(await stored(keyOf(user))).toBe('signed in again');
+    });
+
     it('that is rejected deletes the token it refreshed from', async () => {
       const refresh = await refreshing(forServer(user), 'rejected');
       refresh.finish();
@@ -931,6 +996,7 @@ describe.each([
   describe('a refresh the SDK made', () => {
     const valid = (accessToken: string) => ({
       accessToken,
+      issuer: 'https://auth.example.com',
       refreshToken: `R-${accessToken}`,
       tokenType: 'Bearer',
       expiresAt: Date.now() + 3_600_000,

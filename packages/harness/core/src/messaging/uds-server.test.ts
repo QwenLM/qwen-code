@@ -23,12 +23,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ENV_MESSAGING_SELF_TOKEN, ENV_PRODUCT_HOME } from '../config/brand.js';
 import { buildCrossSessionEnvelope } from './cross-session-envelope.js';
-import {
-  _resetInboundPolicyForTest,
-  listHeldMessages,
-  setCrossSessionInboundResolver,
-  setPermissionModeGetter,
-} from './inbound-policy.js';
+import { _resetInboundPolicyForTest, listHeldMessages, setCrossSessionInboundResolver, setPermissionModeGetter } from './inbound-policy.js';
 import { toUdsAddress } from './peer-address.js';
 import { peerDropReporter } from './peer-guard.js';
 import {
@@ -462,6 +457,12 @@ describe('uds server', () => {
       await vi.waitFor(() => expect(enqueueMock).toHaveBeenCalledTimes(2));
       expect(connection.destroyed()).toBe(false);
     });
+
+    /**
+     * [RA19] Frames the transport discards never reach the gate, so without this
+     * they were absent from the telemetry entirely — "no inbound traffic" and
+     * "all of it malformed" looked identical.
+     */
 
     it('[RA15] delivers a trailing frame that arrives without a newline', async () => {
       const connection = attachFakeConnection();

@@ -63,8 +63,11 @@ export interface HostHandoff {
   origin: string;
   workspaceCwd?: string;
   sessionId?: string;
+  /** Session display title captured before the focused-host remount. */
+  displayName?: string;
   /** Composer text to restore on the new host (attachments cannot carry). */
   draftText?: string;
+  suppressSessionSuggestion?: boolean;
 }
 
 export interface DaemonTargetController {

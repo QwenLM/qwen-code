@@ -16,7 +16,10 @@ import type { CustomResponse } from '../../../client/response/customResponse.js'
 import type { Transport } from '../../../client/transport/transport.js';
 import { QoderCredentialStore } from '../credential-store.js';
 import { QoderOAuthError } from '../oauth-client.js';
-import { QODER_ENV_GATEWAY_BASE_URL } from '../regions.js';
+import {
+  QODER_ENV_GATEWAY_BASE_URL,
+  QODER_REGION_ENDPOINTS,
+} from '../regions.js';
 import { QoderInferenceError } from './api/inference/inference.js';
 import type { QoderTokenProvider } from './pipeline/valve/authValve.js';
 import { createQoderClient } from './qoderClientFactory.js';
@@ -115,6 +118,89 @@ function createClient(
 }
 
 describe('QoderClient', () => {
+  it.each(['global', 'cn'] as const)(
+    '默认网关的模型与推理请求保留地域路由：%s',
+    async (region) => {
+      const transport = new RecordingTransport(
+        jsonResponse({ qcode: [] }),
+        sseResponse([{ type: 'response.completed' }]),
+      );
+      const client = createQoderClient({
+        region,
+        env: {},
+        credentialStore: store,
+        tokenProvider: { getAccessToken: async () => 'token' },
+        transport,
+      });
+      await client.api.models.list();
+      await collect(client.api.inference.stream({ body: responsesBody() }));
+      for (const request of transport.requests) {
+        expect(request.headers['X-Qoder-Region']).toBe(
+          region === 'global' ? '2' : undefined,
+        );
+        expect(request.headers['Authorization']).toBe('Bearer token');
+      }
+      const baseUrl = QODER_REGION_ENDPOINTS[region].gatewayBaseUrl;
+      expect(transport.requests[0].url).toBe(
+        `${baseUrl}/api/v3/model/list?categories=qcode`,
+      );
+      expect(transport.requests[1].url).toBe(
+        `${baseUrl}/api/v1/responses?AgentId=agent_common`,
+      );
+    },
+  );
+
+  it.each(['env', 'option'] as const)(
+    '自定义网关不强加默认地域头：%s',
+    async (override) => {
+      const baseUrl = 'https://private.example.test/qsvr';
+      const transport = new RecordingTransport(
+        jsonResponse({ qcode: [] }),
+        sseResponse([{ type: 'response.completed' }]),
+      );
+      const client = createQoderClient({
+        region: 'global',
+        env:
+          override === 'env' ? { [QODER_ENV_GATEWAY_BASE_URL]: baseUrl } : {},
+        ...(override === 'option' ? { gatewayBaseUrl: baseUrl } : {}),
+        credentialStore: store,
+        tokenProvider: { getAccessToken: async () => 'token' },
+        transport,
+      });
+      await client.api.models.list();
+      await collect(client.api.inference.stream({ body: responsesBody() }));
+      for (const request of transport.requests) {
+        expect(request.url.startsWith(`${baseUrl}/`)).toBe(true);
+        expect(request.headers).not.toHaveProperty('X-Qoder-Region');
+      }
+    },
+  );
+
+  it('默认地域头在 401 认证重试时保留', async () => {
+    const transport = new RecordingTransport(
+      new Response('token expired', { status: 401 }),
+      sseResponse([{ type: 'response.completed' }]),
+    );
+    const getAccessToken = vi
+      .fn()
+      .mockResolvedValueOnce('stale-token')
+      .mockResolvedValueOnce('fresh-token');
+    const client = createQoderClient({
+      region: 'global',
+      env: {},
+      credentialStore: store,
+      tokenProvider: { getAccessToken },
+      transport,
+    });
+    await collect(client.api.inference.stream({ body: responsesBody() }));
+    expect(transport.requests).toHaveLength(2);
+    for (const request of transport.requests) {
+      expect(request.headers['X-Qoder-Region']).toBe('2');
+    }
+    expect(transport.requests[1].headers['Authorization']).toBe(
+      'Bearer fresh-token',
+    );
+  });
   it('lists the qcode catalog through the outbound pipeline', async () => {
     const transport = new RecordingTransport(
       jsonResponse({ qcode: [{ key: 'auto', display_name: 'Auto' }] }),
@@ -137,14 +223,10 @@ describe('QoderClient', () => {
   });
 
   it('includes the request id when the catalog request fails', async () => {
-    const transport = new RecordingTransport(
-      new Response('', { status: 404 }),
-    );
+    const transport = new RecordingTransport(new Response('', { status: 404 }));
     const client = createClient(transport);
 
-    await expect(client.api.models.list()).rejects.toThrow(
-      /requestId=id-1/,
-    );
+    await expect(client.api.models.list()).rejects.toThrow(/requestId=id-1/);
   });
 
   it('streams inference with attribution headers and a pruned body', async () => {

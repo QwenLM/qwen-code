@@ -30,6 +30,7 @@ import {
   type ActivityEntry,
   type ActivityPreferences,
 } from './activity-model';
+import { ActivityPreviewTooLargeError } from './activity-preview';
 import { SidebarSectionHeader } from './SidebarSectionHeader';
 import { hasLiveWork } from '../../session-catalog/session-live-work';
 import sidebarStyles from './WebShellSidebar.module.css';
@@ -138,21 +139,26 @@ function ActivityRow({
   const { t } = useI18n();
   const [preview, setPreview] = useState<string>();
   const [failed, setFailed] = useState(false);
+  const [tooLarge, setTooLarge] = useState(false);
   const [retry, setRetry] = useState(0);
   const entryRef = useRef(entry);
   entryRef.current = entry;
-  const stamp = activityRecency(entry);
+  const stamp =
+    Date.parse(entry.session.updatedAt ?? '') || activityRecency(entry);
   useEffect(() => {
     let cancelled = false;
     setFailed(false);
+    setTooLarge(false);
     setPreview(undefined);
     void loadPreview(entryRef.current)
       .then((text) => {
         if (!cancelled)
           setPreview(text ? [...text].slice(0, 600).join('') : undefined);
       })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof ActivityPreviewTooLargeError) setTooLarge(true);
+        else setFailed(true);
       });
     return () => {
       cancelled = true;
@@ -161,6 +167,11 @@ function ActivityRow({
   return (
     <div className="contents" data-activity-key={entry.key}>
       {renderSession(entry, preview)}
+      {tooLarge && (
+        <p className={sidebarStyles.notice} role="status">
+          {t('activity.previewTooLarge')}
+        </p>
+      )}
       {failed && (
         <button
           type="button"

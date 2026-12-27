@@ -16,7 +16,7 @@ import {
   type Model,
   type ModelConfig,
   type PermissionMode,
-  type PermissionModeChangeContext,
+  type PermissionModeChangeTelemetryContext,
   type ReasoningEffortLevel,
 } from '@qwen-code/core';
 import type { SessionHandle, SessionSettings } from '../../session/session.js';
@@ -158,15 +158,15 @@ export function createSessionConfig(
         return async (
           model: string,
           sessionOnly?: boolean,
-          reasoningEffort?: ReasoningEffortLevel,
-          contextWindow?: number,
         ) => {
           if (binding.current.kind === 'local') {
             const saved = await binding.current.session.setModel(
               model,
               undefined,
               undefined,
-              { sessionOnly },
+              {
+                sessionOnly,
+              },
             );
             return saved !== false;
           }
@@ -174,7 +174,7 @@ export function createSessionConfig(
           const identity = config.getModelRequestIdentity();
           const sessionId = config.getSessionId();
           const session = binding.current.session;
-          await session.setModel(model, reasoningEffort, contextWindow);
+          await session.setModel(model, undefined, undefined);
           if (
             revision !== modelRevision ||
             session !== binding.current.session ||
@@ -185,8 +185,6 @@ export function createSessionConfig(
           binding.current.settings = {
             ...binding.current.settings,
             model,
-            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-            ...(contextWindow !== undefined ? { contextWindow } : {}),
           };
           return true;
         };
@@ -222,7 +220,7 @@ export function createSessionConfig(
       if (property === 'setPermissionMode')
         return (
           permissionMode: PermissionMode,
-          context?: PermissionModeChangeContext,
+          context?: PermissionModeChangeTelemetryContext,
         ) => {
           const previous = binding.current.settings.permissionMode;
           binding.current.settings = {

@@ -119,6 +119,30 @@ describe('taskNotification', () => {
       expect(xml).toContain('<result>Done &lt;ok&gt; &amp; ready</result>');
     });
 
+    it('should include escaped agent-id when provided and omit when absent', () => {
+      const xml = buildTaskNotificationXml({
+        taskId: 'run-2',
+        agentId: 'worker<1>&a',
+        outputPath: '/tmp/agent.jsonl',
+        status: 'completed',
+        summary: 'Agent finished',
+      });
+
+      expect(xml).toContain('<agent-id>worker&lt;1&gt;&amp;a</agent-id>');
+      expect(parseTaskNotificationXml(xml)).toMatchObject({
+        taskId: 'run-2',
+        agentId: 'worker<1>&a',
+      });
+
+      const withoutAgent = buildTaskNotificationXml({
+        taskId: 'run-2',
+        outputPath: '/tmp/agent.jsonl',
+        status: 'completed',
+        summary: 'Agent finished',
+      });
+      expect(withoutAgent).not.toContain('<agent-id>');
+    });
+
     it('should include subagent usage in the reference layout', () => {
       const xml = buildTaskNotificationXml({
         taskId: 'agent-1',
@@ -134,6 +158,24 @@ describe('taskNotification', () => {
       expect(parseTaskNotificationXml(xml)).toMatchObject({
         usage: { total_tokens: 321, tool_uses: 4, duration_ms: 1_500 },
       });
+    });
+
+    it('should include note and worktree metadata when provided', () => {
+      const xml = buildTaskNotificationXml({
+        taskId: 'agent-wt',
+        outputPath: '/tmp/agent.jsonl',
+        status: 'completed',
+        summary: 'Agent finished',
+        note: 'Agent stopped cleanly.',
+        worktreePath: '/tmp/wt/path',
+        worktreeBranch: 'feat/wt<1>',
+        event: 'CHROME_READY <ok>',
+      });
+      expect(xml).toContain('<event>CHROME_READY &lt;ok&gt;</event>');
+      expect(xml).toContain('<note>Agent stopped cleanly.</note>');
+      expect(xml).toContain(
+        '<worktree><worktreePath>/tmp/wt/path</worktreePath><worktreeBranch>feat/wt&lt;1&gt;</worktreeBranch></worktree>',
+      );
     });
   });
 
@@ -171,7 +213,7 @@ describe('taskNotification', () => {
       });
     });
 
-    it('preserves empty output file fields', () => {
+    it('omits empty output-file tag while preserving empty outputFile on parse', () => {
       const xml = buildTaskNotificationXml({
         taskId: 'task-1',
         outputPath: '',
@@ -179,6 +221,7 @@ describe('taskNotification', () => {
         summary: 'Task finished',
       });
 
+      expect(xml).not.toContain('<output-file>');
       expect(parseTaskNotificationXml(xml)).toEqual({
         taskId: 'task-1',
         outputFile: '',
@@ -242,6 +285,16 @@ describe('taskNotification', () => {
       expect(
         buildMonitorCompletionSummary('service readiness', 'completed', 0),
       ).toBe('Monitor "service readiness" stream ended');
+      expect(
+        buildMonitorCompletionSummary(
+          'service readiness',
+          'completed',
+          0,
+          false,
+        ),
+      ).toBe(
+        'Monitor "service readiness" ended without producing output (exit 0)',
+      );
       expect(
         buildMonitorCompletionSummary('service readiness', 'failed', 2),
       ).toBe('Monitor "service readiness" script failed (exit 2)');

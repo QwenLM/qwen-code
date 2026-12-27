@@ -41,9 +41,11 @@ public class TenantContextFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = PublicSurface.pathWithinApplication(request);
-        // The terminal upgrade carries its identity in the single-use ticket,
-        // not the tenant header a browser WebSocket cannot set.
-        if (PublicSurface.terminalUpgrade(request)) {
+        // The terminal and ticket-authenticated ACP WebSocket upgrades carry
+        // their identity in the single-use ticket, not the tenant header a
+        // browser WebSocket cannot set.
+        if (PublicSurface.terminalUpgrade(request)
+                || PublicSurface.acpTicketUpgrade(request)) {
             return true;
         }
         // The client-files MCP leg carries no tenant context: the binding is

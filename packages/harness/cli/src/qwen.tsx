@@ -5,29 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  traceStartupStep,
-  traceStartupStepAsync,
-  configureDefaultCertificateStore,
-  ensureLocalFilesGitignored,
-  ExitCodes,
-  type ExitContext,
-  getConfigHomeDir,
-  isAbortError,
-  isAbortErrorDeep,
-  isNodeError,
-  isRetryableNetworkError,
-  patchStdio,
-  runLogger,
-  sessionLogger,
-  setCwd,
-  setOriginalCwd,
-  setShellCwd,
-  setDefaultAuthType,
-  type AuthType,
-  startOomDiagnostics,
-  writeToStderr,
-} from '@qwen-code/core';
+import { traceStartupStep, traceStartupStepAsync, configureDefaultCertificateStore, ensureLocalFilesGitignored, ExitCodes, type ExitContext, getConfigHomeDir, isAbortError, isAbortErrorDeep, isNodeError, isRetryableNetworkError, patchStdio, recordAbnormalExitErrorHint, runLogger, sessionLogger, setCwd, setOriginalCwd, setShellCwd, setDefaultAuthType, type AuthType, startOomDiagnostics, writeToStderr } from '@qwen-code/core';
 
 import { CommanderError } from '@commander-js/extra-typings';
 
@@ -50,9 +28,9 @@ import {
 } from './config/startupInputError.js';
 import {
   markProcessStart,
-  endCliStartup,
   startParseArgsTimer,
   stopParseArgsTimer,
+  endCliStartup,
 } from './utils/processStartClock.js';
 import * as fs from 'node:fs';
 import { setDefaultSettingSourcesForProcess } from './config/settings.js';
@@ -64,11 +42,18 @@ import {
 import { prefetchStartupWarnings } from './utils/startupWarnings.js';
 import { initializeOutputListenersAndFlush } from './utils/outputListeners.js';
 import {
+  handleTtyLossShutdown,
   registerCleanup,
   registerSyncCleanup,
   runExitCleanupWithTimeout,
   setupSignalHandlers,
 } from './utils/cleanup.js';
+import {
+  isStdioTerminalDisconnectError,
+  isTerminalDisconnectError,
+} from './ink/terminal.js';
+import { captureProgramResumeToken } from './ink/program-resume.js';
+
 import { SlashCommandConflictHandler } from './services/SlashCommandConflictHandler.js';
 
 const EARLY_CWD_FLAGS = new Set(['-w', '--cwd', '--workspace']);
@@ -179,8 +164,82 @@ function isKnownWindowsPtyResizeRace(error: unknown): boolean {
   );
 }
 
+type StdioDisconnectStream = {
+  destroyed?: boolean;
+  on(event: 'error', listener: (err: NodeJS.ErrnoException) => void): unknown;
+  removeListener(
+    event: 'error',
+    listener: (err: NodeJS.ErrnoException) => void,
+  ): unknown;
+  destroy?: () => unknown;
+};
+
+/**
+ * Attach terminal/pipe disconnect error listeners (`EIO`, `EPIPE`, `EBADF`,
+ * `ENXIO`) across stdin, stdout, and stderr. On disconnect, destroys the
+ * broken stream and triggers the normal TTY-loss shutdown flow once.
+ */
+export function attachStdioDisconnectHandlers(
+  streams: {
+    stdin: StdioDisconnectStream;
+    stdout: StdioDisconnectStream;
+    stderr: StdioDisconnectStream;
+  },
+  onDisconnect: () => void,
+): () => void {
+  let triggered = false;
+  const entries: Array<[string, StdioDisconnectStream]> = [
+    ['stdin', streams.stdin],
+    ['stdout', streams.stdout],
+    ['stderr', streams.stderr],
+  ];
+  const listeners = new Map<
+    StdioDisconnectStream,
+    (err: NodeJS.ErrnoException) => void
+  >();
+
+  for (const [name, stream] of entries) {
+    const handler = (err: NodeJS.ErrnoException) => {
+      if (isTerminalDisconnectError(err)) {
+        try {
+          if (!stream.destroyed && typeof stream.destroy === 'function') {
+            stream.destroy();
+          }
+        } catch {
+          // Best-effort cleanup of revoked PTY/pipe stream.
+        }
+        if (!triggered) {
+          triggered = true;
+          runLogger.warn(
+            `[stdio] ${name} disconnected (${err.code ?? err.message}); initiating TTY loss shutdown`,
+          );
+          onDisconnect();
+        }
+        return;
+      }
+      runLogger.warn(`Unexpected ${name} error: ${err.message}`);
+    };
+    listeners.set(stream, handler);
+    stream.on('error', handler);
+  }
+
+  return () => {
+    for (const [stream, handler] of listeners) {
+      stream.removeListener('error', handler);
+    }
+  };
+}
+
 export function setupUnhandledRejectionHandler() {
   process.on('uncaughtException', (error) => {
+    if (isStdioTerminalDisconnectError(error)) {
+      runLogger.warn(
+        `[uncaughtException] Terminal disconnected (${(error as NodeJS.ErrnoException).code ?? error.message}); initiating TTY loss shutdown`,
+      );
+      void handleTtyLossShutdown();
+      return;
+    }
+
     // A response-body cancellation can surface as an AbortError if a transport
     // loses its error listener while being destroyed. Keep that cancellation
     // non-fatal, but do not infer that other uncaught network errors are safe:
@@ -196,6 +255,11 @@ export function setupUnhandledRejectionHandler() {
     }
 
     const errorMessage = `[uncaughtException] ${error instanceof Error ? error.message : String(error)}`;
+    recordAbnormalExitErrorHint({
+      errorClass: error instanceof Error ? error.name : 'UnknownError',
+      errorLocation: 'gemini.uncaughtException',
+      handlingStage: 'uncaught_exception_observed',
+    });
     runLogger.error(errorMessage);
     if (error instanceof Error && error.stack) {
       runLogger.error(error.stack);
@@ -211,6 +275,14 @@ export function setupUnhandledRejectionHandler() {
     });
   });
   process.on('unhandledRejection', (reason, _promise) => {
+    if (isStdioTerminalDisconnectError(reason)) {
+      runLogger.warn(
+        `[unhandledRejection] Terminal disconnected (${(reason as NodeJS.ErrnoException).code ?? (reason instanceof Error ? reason.message : String(reason))}); initiating TTY loss shutdown`,
+      );
+      void handleTtyLossShutdown();
+      return;
+    }
+
     // Network errors and cancellations from background fetches are non-fatal —
     // log as warning without scaring the user or opening debug console.
     if (isBenignBackgroundRejection(reason)) {
@@ -221,6 +293,11 @@ export function setupUnhandledRejectionHandler() {
     }
 
     const errorMessage = `[unhandledRejection] ${reason instanceof Error ? reason.message : String(reason)}`;
+    recordAbnormalExitErrorHint({
+      errorClass: reason instanceof Error ? reason.name : 'UnknownError',
+      errorLocation: 'gemini.unhandledRejection',
+      handlingStage: 'unhandled_rejection_observed',
+    });
     runLogger.error(errorMessage);
     if (reason instanceof Error && reason.stack) {
       runLogger.error(reason.stack);
@@ -238,6 +315,10 @@ export function setupUnhandledRejectionHandler() {
 }
 
 export async function main(options: CliOptions = {}): Promise<void> {
+  // Capture and immediately scrub OSC7577_TOKEN from process.env before any
+  // plugins, MCP servers, hooks, or shell tools can spawn and inherit it.
+  captureProgramResumeToken();
+
   // The CLI entry defaults to Qoder OAuth; commercial entries keep the
   // built-in Qoder browser/PAT fallback.
   if (options.defaultAuthType) {
@@ -246,7 +327,7 @@ export async function main(options: CliOptions = {}): Promise<void> {
   if (options.defaultThemePair) {
     setDefaultThemeNames(options.defaultThemePair);
   }
-  // Framework 管应用资源；退出先取消未完成的准备，等会话收尾结束后再释放共享组件。
+  // Framework 管应用资源；退出先取消未完成的准备，等会话和上报结束后再释放共享组件。
   const controller = new AbortController();
   let framework: EntryFramework | undefined;
   let starting: Promise<EntryFramework> | undefined;
@@ -300,16 +381,19 @@ export async function main(options: CliOptions = {}): Promise<void> {
     type: 'cli.main.started',
   });
 
-  // Without an error listener, a detached/revoked terminal emits EIO and Node
-  // throws it as an unhandled 'error' event, crashing the process.
-  const stdinErrorHandler = (err: NodeJS.ErrnoException) => {
-    if (err.code === 'EIO' || err.code === 'EBADF') return;
-    runLogger.warn(`Unexpected stdin error: ${err.message}`);
-  };
-  process.stdin.on('error', stdinErrorHandler);
-  registerSyncCleanup(() =>
-    process.stdin.removeListener('error', stdinErrorHandler),
+  // Without error listeners on stdin/stdout/stderr, a detached/revoked terminal
+  // or broken pipe emits EIO/EPIPE/EBADF/ENXIO and crashes the process.
+  const detachStdioHandlers = attachStdioDisconnectHandlers(
+    {
+      stdin: process.stdin,
+      stdout: process.stdout,
+      stderr: process.stderr,
+    },
+    () => {
+      void handleTtyLossShutdown();
+    },
   );
+  registerSyncCleanup(detachStdioHandlers);
 
   const cleanupStdio = patchStdio();
   registerSyncCleanup(() => {
@@ -349,93 +433,89 @@ export async function main(options: CliOptions = {}): Promise<void> {
   const earlySettingSources = eagerParseSettingSourcesFlag();
   setDefaultSettingSourcesForProcess(earlySettingSources);
 
+  preparingSettings = Promise.resolve().then(async () => {
+    restoreSettingsPolicy = await options.prepareSettings?.();
+  });
+  await preparingSettings;
+  controller.signal.throwIfAborted();
+  settingsService = createCliSettingsService({ environmentPolicy: 'session' });
+
   startParseArgsTimer();
-  try {
-    preparingSettings = Promise.resolve().then(async () => {
-      restoreSettingsPolicy = await options.prepareSettings?.();
-    });
-    await preparingSettings;
+  const declarations =
+    (await options.declarations?.(() => {
+      if (!framework) throw new Error('Command runtime has not started');
+      return framework;
+    })) ?? [];
+  let selectedMode: FrameworkMode | undefined;
+  const startFramework: StartFramework = (mode, input) => {
+    if (selectedMode && selectedMode !== mode)
+      throw new Error('Cannot switch entry framework');
     controller.signal.throwIfAborted();
-    settingsService = createCliSettingsService({
-      environmentPolicy: 'session',
-    });
-    const declarations =
-      (await options.declarations?.(() => {
-        if (!framework) throw new Error('Command runtime has not started');
-        return framework;
-      })) ?? [];
-    let selectedMode: FrameworkMode | undefined;
-    const startFramework: StartFramework = (mode, input) => {
-      if (selectedMode && selectedMode !== mode)
-        throw new Error('Cannot switch entry framework');
+    selectedMode = mode;
+    starting ??= (async () => {
+      framework = await traceStartupStepAsync(
+        'main.create_framework',
+        async () =>
+          (options.createFramework ?? createFramework)(
+            controller.signal,
+            settingsService!,
+            mode,
+            input,
+          ),
+      );
       controller.signal.throwIfAborted();
-      selectedMode = mode;
-      starting ??= (async () => {
-        framework = await traceStartupStepAsync(
-          'main.create_framework',
-          async () =>
-            (options.createFramework ?? createFramework)(
-              controller.signal,
-              settingsService!,
-              mode,
-              input,
-            ),
-        );
-        controller.signal.throwIfAborted();
-        await framework.init();
-        return framework;
-      })();
-      return starting;
-    };
-    const program = await traceStartupStepAsync('main.command_tree', () =>
-      createCommand(settingsService!, declarations, startFramework),
-    );
-    program.hook('preAction', () => stopParseArgsTimer());
-    // 命令树负责加载 Settings/.env 以发现外部命令；若位置参数最终是根命令
-    // prompt，则在其 action 中确认 Resume 资源根，再合并环境参数默认值。
-    void ensureLocalFilesGitignored();
-    prefetchStartupWarnings();
-    try {
-      await program.parseAsync(normalizeStartupFlagCase(process.argv));
-    } catch (e) {
-      // The root command's own failure is not an argv problem: rethrow it so the
-      // entry point's handler maps FatalError subclasses to their exit codes
-      // instead of the generic parse-error epilogue below.
-      if (e instanceof RootCommandExecutionError) {
-        throw e.reason;
-      }
-      // commander throws these only after it has already printed what was asked
-      // for, so they are successful exits.
-      if (
-        e instanceof CommanderError &&
-        (e.code === 'commander.helpDisplayed' || e.code === 'commander.version')
-      ) {
-        await exitAfterCleanup({
-          reason: 'success',
-          exit_code: 0,
-          message:
-            e.code === 'commander.version'
-              ? 'Displayed version'
-              : 'Displayed help',
-          source: 'gemini.main',
-        });
-      }
-      // A StartupInputError was already reported to the user by whoever rejected
-      // the argv; every other error arrives here unannounced and needs printing.
-      const msg = e instanceof Error ? e.message : String(e);
-      const alreadyReported = e instanceof StartupInputError;
-      if (!alreadyReported) {
-        emitStartupError(msg);
-      }
+      await framework.init();
+      return framework;
+    })();
+    return starting;
+  };
+  const program = await traceStartupStepAsync('main.command_tree', () =>
+    createCommand(settingsService!, declarations, startFramework),
+  );
+  // 命令树负责加载 Settings/.env 以发现外部命令；若位置参数最终是根命令
+  // prompt，则在其 action 中确认 Resume 资源根，再合并环境参数默认值。
+  void ensureLocalFilesGitignored();
+  prefetchStartupWarnings();
+  try {
+    await program.parseAsync(normalizeStartupFlagCase(process.argv));
+  } catch (e) {
+    // The root command's own failure is not an argv problem: rethrow it so the
+    // entry point's handler maps FatalError subclasses to their exit codes
+    // instead of the generic parse-error epilogue below.
+    if (e instanceof RootCommandExecutionError) {
+      throw e.reason;
+    }
+    // commander throws these only after it has already printed what was asked
+    // for, so they are successful exits.
+    if (
+      e instanceof CommanderError &&
+      (e.code === 'commander.helpDisplayed' || e.code === 'commander.version')
+    ) {
       await exitAfterCleanup({
-        reason: 'input_error',
-        exit_code: 1,
-        message: alreadyReported ? msg : `Argument parsing failed: ${msg}`,
+        reason: 'success',
+        exit_code: 0,
+        message:
+          e.code === 'commander.version'
+            ? 'Displayed version'
+            : 'Displayed help',
         source: 'gemini.main',
-        error_name: e instanceof Error ? e.name : undefined,
-        error_stack: e instanceof Error ? e.stack : undefined,
       });
     }
+    // A StartupInputError was already reported to the user by whoever rejected
+    // the argv; every other error arrives here unannounced and needs printing.
+    const msg = e instanceof Error ? e.message : String(e);
+    const alreadyReported = e instanceof StartupInputError;
+    if (!alreadyReported) {
+      emitStartupError(msg);
+    }
+    await exitAfterCleanup({
+      reason: 'input_error',
+      exit_code: 1,
+      message: alreadyReported ? msg : `Argument parsing failed: ${msg}`,
+      source: 'gemini.main',
+      error_name: e instanceof Error ? e.name : undefined,
+      error_stack: e instanceof Error ? e.stack : undefined,
+    });
   } finally {
     stopParseArgsTimer();
     endCliStartup();

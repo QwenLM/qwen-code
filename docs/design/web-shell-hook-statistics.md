@@ -28,9 +28,9 @@ records outside the rendered transcript remain queryable through navigation.
 
 ## Interface
 
-The latest assistant reply of a turn has a quiet anchor icon between branching
-and sources/time. Before a reply it uses the prompt row; a turn without an
-assistant reply uses its terminal status when available.
+Hook statistics appears once the turn finishes. The latest assistant reply has
+a quiet anchor icon between branching and sources/time. A finished turn without
+an assistant reply uses its terminal status when available, or its prompt row.
 Hover or keyboard focus shows a compact summary of runs, blocked, unsuccessful
 and total duration; clicking opens the statistics dialog. Recent records appear
 only in the dialog. Narrow screens use a more menu. Reuse the shared tooltip,

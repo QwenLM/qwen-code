@@ -15,8 +15,9 @@
 
 import { addLineNumbers, stripLineNumberPrefix } from '../utils/lineNumbers.js';
 import { readFileWithMetadata } from '../utils/fileWriteUtils.js';
+import { isPDFExtension } from '../utils/pdfUtils.js';
 import { statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   normalizeFileStateContent,
@@ -38,7 +39,6 @@ import {
 } from '../utils/notebook.js';
 import { restoreAttachment } from './transcript-conversion.js';
 import { attachmentReadMetadata } from './restore-context-helpers.js';
-import { sha1 } from '../utils/paths.js';
 export { sessionStartHookOutputFingerprint } from './restore-context-helpers.js';
 import type { SkillManager } from '../skills/skillManager.js';
 import type {
@@ -52,18 +52,20 @@ export function restoreAttachmentTranscriptState(
   messages: readonly Message[],
 ): void {
   restoreToolFileReadState(ctx.fileReadState, messages, ctx.cwd);
-  ctx.sentSkillNames.clear();
+  ctx.sentSkillFingerprints.clear();
   ctx.announcedMcpInstructionServers.clear();
   ctx.announcedLazyMcpTools.clear();
   ctx.announcedAgentTypes.clear();
   ctx.announcedAgentDescriptions?.clear();
   ctx.loadedNestedMemoryPaths.clear();
+  ctx.pluginRuleReadStates?.clear();
   ctx.seenSessionStartHookOutputs.clear();
   ctx.lastSubagentHash = undefined;
   ctx.lastDateSeen = undefined;
   ctx.postCompactCandidates = null;
   ctx.postCompactPlanAttachment = null;
   ctx.pendingPostCompactDeltaAttachments = null;
+  ctx.pendingBackgroundTaskStatusAttachments = [];
 
   for (const message of messages) {
     if (message.type !== 'attachment') continue;
@@ -100,7 +102,16 @@ export function restoreInvokedSkillsFromTranscript(
       if (!isString(skill['name']) || !isString(skill['content'])) {
         continue;
       }
-      skillManager.activateSkill(skill['name'], skill['content'], agentId);
+      if (isString(skill['path']) && skill['path']) {
+        skillManager.activateSkill(
+          skill['name'],
+          skill['content'],
+          agentId,
+          skill['path'],
+        );
+      } else {
+        skillManager.activateSkill(skill['name'], skill['content'], agentId);
+      }
     }
   }
 }
@@ -117,21 +128,57 @@ function isString(value: unknown): value is string {
 export function snapshotAttachmentDeltaState(
   ctx: AttachmentToolUseContext,
 ): (delivered?: readonly AttachmentMessage[]) => void {
+  const pdfBaselines = [ctx.readFileState, ctx.fileReadState].map((cache) => ({
+    cache,
+    entries: new Map(
+      [...cache.entries()].filter(
+        ([filePath]) => isPDFExtension(extname(filePath)),
+      ),
+    ),
+  }));
   const lazyMcpTools = new Set(ctx.announcedLazyMcpTools);
+  const memoryPaths = new Set(ctx.loadedNestedMemoryPaths);
+  const pluginRuleReadStates = ctx.pluginRuleReadStates
+    ? new Map(ctx.pluginRuleReadStates)
+    : undefined;
   const mcpInstructionServers = new Set(ctx.announcedMcpInstructionServers);
   const agentTypes = new Set(ctx.announcedAgentTypes);
   const agentDescriptions = ctx.announcedAgentDescriptions
     ? new Map(ctx.announcedAgentDescriptions)
     : undefined;
-  const skillNames = new Map(
-    [...ctx.sentSkillNames].map(([scope, names]) => [scope, new Set(names)]),
+  const skillFingerprints = new Map(
+    [...ctx.sentSkillFingerprints].map(([scope, fingerprints]) => [
+      scope,
+      new Map(fingerprints),
+    ]),
   );
-  const skillListingFingerprints = ctx.sentSkillListingFingerprints
-    ? new Map(ctx.sentSkillListingFingerprints)
-    : undefined;
   const pending = ctx.pendingPostCompactDeltaAttachments;
   const deferredPostCompactDeltas = pending ? [...pending] : pending;
+  const pendingStoppedTaskStatuses =
+    ctx.pendingBackgroundTaskStatusAttachments &&
+    ctx.pendingBackgroundTaskStatusAttachments.length > 0
+      ? [...ctx.pendingBackgroundTaskStatusAttachments]
+      : undefined;
   return (delivered = []) => {
+    // Restore only plugin-rule delivery paths; other memory generators keep
+    // their existing first-turn/static seeding behavior.
+    for (const rulePath of new Set([
+      ...(ctx.pluginRuleReadStates?.keys() ?? []),
+      ...(pluginRuleReadStates?.keys() ?? []),
+    ])) {
+      if (memoryPaths.has(rulePath)) ctx.loadedNestedMemoryPaths.add(rulePath);
+      else ctx.loadedNestedMemoryPaths.delete(rulePath);
+    }
+    ctx.pluginRuleReadStates = pluginRuleReadStates
+      ? new Map(pluginRuleReadStates)
+      : undefined;
+    for (const { cache, entries } of pdfBaselines) {
+      for (const filePath of cache.keys()) {
+        if (isPDFExtension(extname(filePath)) && !entries.has(filePath))
+          cache.delete(filePath);
+      }
+      for (const [filePath, state] of entries) cache.set(filePath, state);
+    }
     const generatedAgentDescriptions = ctx.announcedAgentDescriptions
       ? new Map(ctx.announcedAgentDescriptions)
       : undefined;
@@ -149,12 +196,9 @@ export function snapshotAttachmentDeltaState(
     } else {
       ctx.announcedAgentDescriptions?.clear();
     }
-    ctx.sentSkillNames.clear();
-    for (const [scope, names] of skillNames)
-      ctx.sentSkillNames.set(scope, new Set(names));
-    ctx.sentSkillListingFingerprints = skillListingFingerprints
-      ? new Map(skillListingFingerprints)
-      : undefined;
+    ctx.sentSkillFingerprints.clear();
+    for (const [scope, fingerprints] of skillFingerprints)
+      ctx.sentSkillFingerprints.set(scope, new Map(fingerprints));
 
     // A batch can stop between attachments. Roll back generation, then replay
     // only the announcements accepted by the host, in their delivery order.
@@ -173,6 +217,17 @@ export function snapshotAttachmentDeltaState(
       const wasDeferred = pendingIndex !== -1;
       if (wasDeferred) remaining.splice(pendingIndex, 1);
       switch (attachment.type) {
+        case 'relevant_memories':
+          attachment.restoreAttachmentContext(ctx);
+          break;
+        case 'file': {
+          if (!attachment.pdf || attachment.pdfError) break;
+          attachment.restoreAttachmentContext(ctx);
+          const filePath = resolve(ctx.cwd, attachment.filename);
+          const state = ctx.readFileState.get(filePath);
+          if (state) ctx.fileReadState.set(filePath, state);
+          break;
+        }
         case 'mcp_lazy_tools_delta':
         case 'mcp_instructions_delta':
           attachment.restoreAttachmentContext(ctx);
@@ -195,19 +250,26 @@ export function snapshotAttachmentDeltaState(
         }
         case 'skill_listing': {
           attachment.restoreAttachmentContext(ctx);
-          ctx.sentSkillListingFingerprints ??= new Map();
-          ctx.sentSkillListingFingerprints.set(
-            ctx.agentId ?? 'main',
-            sha1(
-              `${attachment.isInitial ? 'full' : 'delta'}\u0000${attachment.content}`,
-            ),
-          );
           break;
         }
         case 'plan_mode':
-          // A fresh human-turn plan reminder supersedes the queued copy.
+        case 'language':
+          // A delivered reminder supersedes the queued copy of the same type.
           for (let i = remaining.length - 1; i >= 0; i--)
-            if (remaining[i].type === 'plan_mode') remaining.splice(i, 1);
+            if (remaining[i].type === attachment.type) remaining.splice(i, 1);
+          break;
+        case 'background_task_status':
+          // A live re-snapshot supersedes the queued snapshot for the same task.
+          for (let i = remaining.length - 1; i >= 0; i--) {
+            const candidate = remaining[i];
+            if (
+              candidate.type === 'background_task_status' &&
+              candidate.kind === attachment.kind &&
+              candidate.taskId === attachment.taskId
+            ) {
+              remaining.splice(i, 1);
+            }
+          }
           break;
         default:
           break;
@@ -216,6 +278,33 @@ export function snapshotAttachmentDeltaState(
     if (deferredPostCompactDeltas && delivered.length > 0) {
       ctx.pendingPostCompactDeltaAttachments =
         remaining.length > 0 ? remaining : null;
+    }
+    if (pendingStoppedTaskStatuses) {
+      const snapshotted = new Set(pendingStoppedTaskStatuses);
+      const remainingStopped = [...pendingStoppedTaskStatuses];
+      for (const message of delivered) {
+        const attachment = restoreAttachment(message.attachment);
+        if (!attachment || attachment.type !== 'background_task_status') {
+          continue;
+        }
+        const index = remainingStopped.findIndex(
+          (candidate) =>
+            candidate.kind === attachment.kind &&
+            candidate.taskId === attachment.taskId &&
+            candidate.status === attachment.status,
+        );
+        if (index !== -1) {
+          remainingStopped.splice(index, 1);
+        }
+      }
+      // 保留在异步附件生成期间新入队的项，同时避免未排空队列在回滚时重复叠加。
+      const newlyQueued = (
+        ctx.pendingBackgroundTaskStatusAttachments ?? []
+      ).filter((item) => !snapshotted.has(item));
+      ctx.pendingBackgroundTaskStatusAttachments = [
+        ...remainingStopped,
+        ...newlyQueued,
+      ];
     }
   };
 }
@@ -361,6 +450,7 @@ export function restoreToolFileReadState(
         cache.set(filePath, {
           content: normalizeFileStateContent(actualContent),
           timestamp,
+          timestampFromTranscript: true,
           offset: undefined,
           limit: undefined,
           contentNotInModelContext:
@@ -387,7 +477,8 @@ export function restoreToolFileReadState(
           timestamp,
           replacementPath !== undefined,
         );
-        if (state) cache.set(filePath, state);
+        if (state)
+          cache.set(filePath, { ...state, timestampFromTranscript: true });
       }
     }
   }
@@ -486,6 +577,21 @@ export function readFileStateFromResult(
       offset: 1,
       limit: undefined,
       isPartialView: !visible,
+      contentNotInModelContext: !visible,
+    };
+  }
+  if (file && typeof file === 'object' && 'pdf' in file &&
+      'content' in file && typeof file.content === 'string') {
+    const pdf = file.pdf as Record<string, unknown> | null;
+    const { firstPage, lastPage, lastCompletePage, truncated, partialPage, nextPage } = pdf ?? {};
+    const visible = output === file.content || output.endsWith('\n' + file.content);
+    const complete = firstPage === 1 &&
+      typeof lastPage === 'number' && Number.isSafeInteger(lastPage) && lastPage > 0 &&
+      lastCompletePage === lastPage && truncated === false && partialPage === undefined && nextPage === null;
+    return {
+      content: normalizeFileStateContent(file.content), timestamp,
+      offset: undefined, limit: undefined,
+      isPartialView: !complete || Boolean(input['pages']) || !visible,
       contentNotInModelContext: !visible,
     };
   }

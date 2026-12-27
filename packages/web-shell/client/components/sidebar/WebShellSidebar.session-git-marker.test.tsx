@@ -133,6 +133,7 @@ describe('WebShellSidebar session git marker', () => {
     const row = sessionRow('Branch session');
     const marker = row.querySelector('[class*="sessionGitIcon"]');
     expect(marker).not.toBeNull();
+    expect(marker!.getAttribute('title')).toBe('feat/b');
     expect(marker!.querySelector('[aria-label="feat/b"]')).not.toBeNull();
   });
 

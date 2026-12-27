@@ -28,6 +28,8 @@ import {
   tildeifyPath,
   expandHomeDir,
   getProjectHash,
+  getProjectKey,
+  sanitizeCwd,
   realpathNearestExisting,
   realpathNearestExistingAsync,
   _resetValidatePathCacheForTest,
@@ -907,6 +909,48 @@ describe('getProjectHash', () => {
       }
     });
   });
+});
+
+describe('getProjectKey', () => {
+  it('keeps a readable prefix followed by a 16-hex path hash', () => {
+    // Derived through the same two functions `getProjectKey` calls: on win32
+    // the path gains a drive and `sanitizeCwd` lowercases it.
+    const project = '/work/apps/api';
+    const resolved = path.resolve(project);
+    expect(getProjectKey(project)).toBe(
+      `${sanitizeCwd(resolved).slice(0, 120)}-${getProjectHash(resolved).slice(
+        0,
+        16,
+      )}`,
+    );
+  });
+
+  it('caps the prefix so the directory name fits the filename limit', () => {
+    const deep = `/work/${'nested/'.repeat(40)}api`;
+    const key = getProjectKey(deep);
+    expect(key).toHaveLength(120 + 1 + 16);
+    expect(key.slice(0, 120)).toBe(
+      sanitizeCwd(path.resolve(deep)).slice(0, 120),
+    );
+  });
+
+  it('separates sibling paths that sanitizeCwd collapses', () => {
+    expect(sanitizeCwd('/work/src/过山车')).toBe(
+      sanitizeCwd('/work/src/热气球'),
+    );
+    expect(getProjectKey('/work/src/过山车')).not.toBe(
+      getProjectKey('/work/src/热气球'),
+    );
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'keeps differently-cased spellings distinct instead of folding case',
+    () => {
+      // macOS may treat these as one volume entry, but folding case into the
+      // key would change every existing key and orphan written directories.
+      expect(getProjectKey('/work/App')).not.toBe(getProjectKey('/work/app'));
+    },
+  );
 });
 
 describe('expandHomeDir', () => {

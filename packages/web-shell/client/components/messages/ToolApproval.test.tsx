@@ -1548,6 +1548,28 @@ describe('ToolApproval accessibility', () => {
     },
   );
 
+  it('styles the approval dropdown menu with the card font and content width', () => {
+    render(undefined, scopedRequest);
+    const items = openApprovalMenu();
+    const menu = document.body.querySelector<HTMLElement>(
+      '[data-slot="dropdown-menu-content"]',
+    );
+    expect(menu).not.toBeNull();
+    expect(menu?.className).toContain('font-sans');
+    expect(menu?.className).toContain('w-max');
+    expect(menu?.className).toContain('approvalMenu');
+    expect(menu?.className).not.toContain(
+      'w-(--radix-dropdown-menu-trigger-width)',
+    );
+    expect(items.length).toBeGreaterThan(0);
+    for (const item of items) {
+      expect(item.className).toContain('text-xs');
+      expect(item.className).toContain('font-medium');
+      expect(item.className).toContain('approvalMenuItem');
+      expect(item.className).not.toContain('text-sm');
+    }
+  });
+
   it('confirms by digit shortcut, scoped to the panel', () => {
     render(undefined);
     // '2' picks the second ordered option (proceed). Dispatched on a button so

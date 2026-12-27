@@ -187,6 +187,12 @@ describe('Subagent Provider bridge with a direct custom HTTP endpoint', () => {
           return;
         }
 
+        // The Config is never initialized, so it has no session permission manager.
+        const permission = vi
+          .spyOn(config, 'permission', 'get')
+          .mockReturnValue({
+            releaseAutoClassifier: vi.fn(),
+          } as unknown as NonNullable<Config['permission']>);
         const result = await runSubagent({
           definition: {
             kind: 'local',
@@ -213,6 +219,7 @@ describe('Subagent Provider bridge with a direct custom HTTP endpoint', () => {
           disableCompression: true,
           maxTurns: 1,
         });
+        permission.mockRestore();
         expect(result.textContent).toBe('DIRECT_TASK_OK');
         expect(result.terminal?.reason).toBe('end_turn');
         expect(calls).toEqual([

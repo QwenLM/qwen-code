@@ -5,6 +5,7 @@
  */
 
 import {
+  assert,
   describe,
   it,
   expect,
@@ -31,7 +32,10 @@ import {
 } from './responses-pipeline.js';
 import type { Config } from '../../config/config.js';
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
-import type { ResponsesApiRequest } from './types.js';
+import type {
+  ResponsesApiFunctionCallOutputItem,
+  ResponsesApiRequest,
+} from './types.js';
 import { preloadRuntimeFetchModule } from '../../utils/runtimeFetchOptions.js';
 import { classifyRetryError } from '../../utils/retryErrorClassification.js';
 import { retryContext } from '../../utils/retryContext.js';
@@ -352,6 +356,126 @@ describe('ResponsesPipeline', () => {
     },
   );
 
+  it.each([undefined, true, false])(
+    'applies splitToolMedia=%s to tool images in the request body',
+    async (splitToolMedia) => {
+      const body = await sendBody(pipe({ splitToolMedia }), {
+        model: 'gpt-5',
+        contents: [
+          content('model', fnCall('Read', { path: 'image.png' }, 'c1')),
+          content('user', {
+            functionResponse: {
+              id: 'c1',
+              name: 'Read',
+              response: { output: 'Loaded image' },
+              parts: [
+                {
+                  inlineData: { mimeType: 'image/png', data: 'YWJj' },
+                },
+              ],
+            },
+          }),
+        ],
+      });
+      const toolOutput = body.input.at(-1) as
+        | ResponsesApiFunctionCallOutputItem
+        | undefined;
+      if (splitToolMedia === false) {
+        expect(toolOutput).toMatchObject({
+          type: 'function_call_output',
+          call_id: 'c1',
+        });
+        expect(toolOutput?.output).toEqual([
+          { type: 'input_text', text: 'Loaded image' },
+          {
+            type: 'input_image',
+            image_url: 'data:image/png;base64,YWJj',
+          },
+        ]);
+      } else {
+        const splitOutput = body.input.at(-2) as
+          | ResponsesApiFunctionCallOutputItem
+          | undefined;
+        expect(splitOutput).toMatchObject({
+          type: 'function_call_output',
+          call_id: 'c1',
+        });
+        expect(splitOutput?.output).toBe(
+          'Loaded image\n[Attached image media in following user message]',
+        );
+      }
+      expect(
+        body.input.some(
+          (item) =>
+            item.type === 'message' &&
+            item.role === 'user' &&
+            JSON.stringify(item).includes('data:image/png;base64,YWJj'),
+        ),
+      ).toBe(splitToolMedia !== false);
+    },
+  );
+
+  it('keeps the wire dialect bound to the endpoint it POSTs to under a DashScope proxy env', async () => {
+    const proxy = 'https://proxy.example/v1';
+    const original = process.env['DASHSCOPE_PROXY_BASE_URL'];
+    process.env['DASHSCOPE_PROXY_BASE_URL'] = proxy;
+    try {
+      // A plaintext reasoning thought: only the DashScope dialect replays it
+      // as a `reasoning` item, so a body without one proves the strict shape.
+      const plaintextReasoningRequest = () =>
+        ({
+          model: 'gpt-5',
+          contents: [
+            content(
+              'model',
+              {
+                thought: true,
+                text: 'summary of the thought',
+                thoughtSignature: '{"id":"rs_1","plaintext":true}',
+              },
+              fnCall('Read', { path: 'a' }, 'c1'),
+            ),
+            content('user', fnResponse('Read', { output: 'ok' }, 'c1')),
+          ],
+        }) as GenerateContentParameters;
+
+      // An unset baseUrl is dialled onto the configured proxy, so the POST
+      // and the DashScope dialect (plaintext reasoning replayed) must agree.
+      const body = await sendBody(
+        pipe({ baseUrl: undefined }),
+        plaintextReasoningRequest(),
+      );
+      expect(fetchMock.mock.calls[0]![0]).toBe(`${proxy}/responses`);
+      expect(body.input).toContainEqual(
+        expect.objectContaining({ type: 'reasoning' }),
+      );
+
+      // Without the proxy env the same unset baseUrl stays on the OpenAI
+      // default and gets the strict shape: plaintext reasoning degrades.
+      delete process.env['DASHSCOPE_PROXY_BASE_URL'];
+      fetchMock.mockClear();
+      const openAiBody = await sendBody(
+        pipe({ baseUrl: undefined }),
+        plaintextReasoningRequest(),
+      );
+      expect(fetchMock.mock.calls[0]![0]).toBe(
+        'https://api.openai.com/v1/responses',
+      );
+      expect(openAiBody.input.some((item) => item.type === 'reasoning')).toBe(
+        false,
+      );
+      expect(openAiBody.input).toContainEqual({
+        type: 'message',
+        role: 'assistant',
+        content: 'summary of the thought',
+      });
+    } finally {
+      if (original === undefined)
+        delete process.env['DASHSCOPE_PROXY_BASE_URL'];
+      else process.env['DASHSCOPE_PROXY_BASE_URL'] = original;
+    }
+  });
+
   it('POSTs to <baseUrl>/v1/responses with the converted request body', async () => {
     mockResponse([...deltaEvent('hi'), ...DONE_R1]);
     const chunks = await streamed(pipe(), textRequest('hello'), 'prompt-1');
@@ -569,6 +693,55 @@ describe('ResponsesPipeline', () => {
     expect(fetchMock.mock.calls[0]![0]).toBe(
       'https://api.openai.com/v1/responses',
     );
+  });
+
+  it('routes an unset baseUrl to DASHSCOPE_PROXY_BASE_URL and keeps the DashScope dialect aligned with the endpoint', async () => {
+    vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', 'https://proxy.example/v1');
+    const body = await sendBody(
+      pipe({
+        baseUrl: undefined,
+        model: 'qwen3.8-omni-flash',
+        modalities: { image: true, audio: true, video: true },
+      }),
+      {
+        model: 'qwen3.8-omni-flash',
+        contents: [
+          content('user', {
+            inlineData: { mimeType: 'video/mp4', data: 'YWJj' },
+          }),
+        ],
+      },
+    );
+    // The request target follows the proxy env, not the OpenAI default.
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://proxy.example/v1/responses',
+    );
+    // The payload is shaped with the DashScope dialect (input_video retained),
+    // matching the proxy endpoint rather than the strict OpenAI descriptor.
+    expect(JSON.stringify(body.input)).toContain('input_video');
+  });
+
+  it('keeps the OpenAI default endpoint and dialect when no proxy env is configured', async () => {
+    vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', undefined);
+    const body = await sendBody(
+      pipe({
+        baseUrl: undefined,
+        model: 'qwen3.8-omni-flash',
+        modalities: { image: true, audio: true, video: true },
+      }),
+      {
+        model: 'qwen3.8-omni-flash',
+        contents: [
+          content('user', {
+            inlineData: { mimeType: 'video/mp4', data: 'YWJj' },
+          }),
+        ],
+      },
+    );
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+    expect(JSON.stringify(body.input)).not.toContain('input_video');
   });
 
   describe('reasoning request shape', () => {
@@ -1599,6 +1772,35 @@ describe('ResponsesPipeline', () => {
   it('mergeStreamResponses([]) returns an empty candidates array, not undefined', () => {
     const merged = mergeStreamResponses([]);
     expect(merged.candidates).toEqual([]);
+  });
+
+  it('recovers a text follow-up by replacing only rejected tool audio', async () => {
+    const message =
+      'only text, image and inline PDF Responses content is supported';
+    const body = JSON.stringify({ error: { message } });
+    fetchMock.mockResolvedValueOnce(errorResponse(400, body));
+    mockResponse(DONE);
+    const result = fnResponse('read_file', { output: 'media' }, 'c1');
+    result.functionResponse!.parts = [
+      { inlineData: { mimeType: 'audio/wav', data: 'YQ==' } },
+      { inlineData: { mimeType: 'image/png', data: 'Yg==' } },
+    ];
+    await streamed(pipe({ modalities: { image: true, audio: true } }), {
+      model: 'gpt-5',
+      contents: [
+        content('model', fnCall('read_file', {}, 'c1')),
+        content('user', result),
+        userText('continue'),
+      ],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const expected = sentBody();
+    const media = expected.input[2];
+    assert(media?.type === 'message' && Array.isArray(media.content));
+    expect(media.content[1]?.type).toBe('input_audio');
+    expect(media.content[2]?.type).toBe('input_image');
+    media.content[1] = { type: 'input_text', text: '[Audio unsupported.]' };
+    expect(sentBody(1)).toEqual(expected);
   });
 
   // Issue #9452: an already-persisted session replays prior-turn reasoning

@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
-import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
@@ -77,8 +76,7 @@ final class RuntimeExecutionCancellation {
             String executionCallId,
             BiFunction<String, String, CompletionStage<SessionContext>> sessionLookup) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId,
-                "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         return mapStoreFailure(safeStage(() -> {
             OwnedExecution owned = executionState.requireOwnership(harnessSessionId,
                     runtimeSessionId, executionId);
@@ -104,7 +102,8 @@ final class RuntimeExecutionCancellation {
                 // does; another Harness's Session under the same id stays a
                 // conflict below.
                 CompletableFuture<SessionContext> local = bindingRegistry.session(runtimeSessionId);
-                if (local == null || !local.isDone() || local.isCompletedExceptionally()) {
+                if ((local == null && !RuntimeObservationCoordinator.isExternalRequestBinding(binding))
+                        || (local != null && (!local.isDone() || local.isCompletedExceptionally()))) {
                     throw unavailable("runtime_reconciliation_required",
                             "Runtime Session is not active in this Broker process; "
                                     + "acquire the Session again to confirm the cancellation");
@@ -137,7 +136,7 @@ final class RuntimeExecutionCancellation {
                             }
                             publicationV3 = isPublicationV3(requested.getReference());
                             drainProofLane = publicationV3
-                                    && WorkspaceExecutionProfile.isExternalShellRequest(
+                                    && WorkspaceExecutionProfile.usesExternalBrokerPull(
                                             context.binding().getRequest());
                             // An UNKNOWN record may still have an invocation
                             // running in this process, or be one its original

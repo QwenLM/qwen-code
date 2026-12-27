@@ -42,6 +42,7 @@ import java.util.concurrent.RejectedExecutionException;
 public class HostedCleanupRetryCoordinator {
     private static final Logger LOG = LoggerFactory.getLogger(HostedCleanupRetryCoordinator.class);
     private static final int SCAN_LIMIT = 20;
+    static final Duration CLAIM_LEASE = Duration.ofSeconds(30);
     static final Duration INITIAL_DELAY = Duration.ofSeconds(10);
     static final Duration MAX_DELAY = Duration.ofMinutes(5);
     /** A debt still owed is re-attempted within MAX_DELAY; idle entries older
@@ -124,12 +125,30 @@ public class HostedCleanupRetryCoordinator {
     }
 
     private void retry(CleanupDebt debt) {
+        boolean claimed;
+        try {
+            claimed = store.claim(debt, CLAIM_LEASE.toMillis());
+        } catch (RuntimeException error) {
+            LOG.warn("Hosted cleanup claim failed tenant={} session={} owner={} failure={}",
+                    debt.tenantId(), debt.sessionId(), debt.ownerKey(), error.getMessage());
+            return;
+        }
+        if (!claimed) {
+            return;
+        }
         try {
             if (harness.recheckRecoveryCleanup(debt.tenantId(), debt.sessionId(),
                     debt.promptId())) {
                 // Accepted, not yet confirmed: the projection disappears with
                 // the confirmed event. A short pace keeps a slow confirmation
                 // from re-loading the Session on every scan tick.
+                try {
+                    store.recordAccepted(debt, INITIAL_DELAY.toMillis());
+                } catch (RuntimeException error) {
+                    LOG.warn("Hosted cleanup accepted lease update failed tenant={} session={}"
+                                    + " owner={} failure={}",
+                            debt.tenantId(), debt.sessionId(), debt.ownerKey(), error.getMessage());
+                }
                 long now = clock.millis();
                 attempts.put(paceKey(debt),
                         new Attempt(now + INITIAL_DELAY.toMillis(), 0, now));
@@ -177,8 +196,17 @@ public class HostedCleanupRetryCoordinator {
     }
 
     private void backoff(CleanupDebt debt, RuntimeException error) {
+        int recorded = 0;
+        try {
+            recorded = store.recordFailure(debt, INITIAL_DELAY.toMillis(), MAX_DELAY.toMillis());
+        } catch (RuntimeException storeError) {
+            LOG.warn("Hosted cleanup backoff update failed tenant={} session={} owner={} failure={}",
+                    debt.tenantId(), debt.sessionId(), debt.ownerKey(), storeError.getMessage());
+        }
         Attempt previous = attempts.get(paceKey(debt));
-        int failures = Math.min(previous == null ? 1 : previous.failures() + 1, 8);
+        int failures = recorded > 0
+                ? recorded
+                : Math.min(previous == null ? 1 : previous.failures() + 1, 8);
         // Explicit ladder: 10s, 20s, 40s, 80s, 160s, then the 5-minute cap.
         // The shift doubles until it would exceed the cap, which clamps it.
         long delay = Math.min(MAX_DELAY.toMillis(),

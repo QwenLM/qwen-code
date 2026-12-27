@@ -30,9 +30,11 @@ final class ManagedSchemaDdlParser {
             String name,
             List<ColumnSpec> columns,
             List<String> primaryKey,
-            List<List<String>> uniqueKeys,
+            List<UniqueKeySpec> uniqueKeys,
             List<IndexSpec> inlineIndexes,
             List<CheckSpec> checks) {}
+
+    record UniqueKeySpec(String name, List<String> columns) {}
 
     record ColumnSpec(
             String name,
@@ -42,6 +44,7 @@ final class ManagedSchemaDdlParser {
             boolean autoIncrement,
             boolean notNull,
             boolean inlinePrimaryKey,
+            String collation,
             String generatedExpression) {}
 
     record IndexSpec(
@@ -58,28 +61,76 @@ final class ManagedSchemaDdlParser {
     }
 
     static ParsedDdl parse(String ddl) throws SQLException {
+        return parse(List.of(ddl));
+    }
+
+    static ParsedDdl parse(List<String> migrationDdls) throws SQLException {
         Map<String, TableSpec> tables = new LinkedHashMap<>();
         List<IndexSpec> indexes = new ArrayList<>();
-        for (String raw : splitStatements(ddl)) {
-            String stmt = stripCommentsPreserveHints(raw).trim();
-            if (stmt.isEmpty()) {
-                continue;
-            }
-            List<Token> head = scanTokens(stmt, 6);
-            if (head.size() >= 3
-                    && eq(head.get(0), "CREATE")
-                    && eq(head.get(1), "TABLE")) {
-                TableSpec table = parseCreateTable(stmt, head);
-                if (tables.put(table.name(), table) != null) {
-                    throw new SQLException("Canonical DDL repeats table: " + table.name());
+        for (String ddl : migrationDdls) {
+            for (String raw : splitStatements(ddl)) {
+                String stmt = stripCommentsPreserveHints(raw).trim();
+                if (stmt.isEmpty()) {
+                    continue;
                 }
-            } else if (head.size() >= 5
-                    && eq(head.get(0), "CREATE")
-                    && (eq(head.get(1), "INDEX")
-                            || (eq(head.get(1), "UNIQUE") && eq(head.get(2), "INDEX")))) {
-                indexes.add(parseCreateIndex(stmt, head));
-            } else {
-                throw new SQLException("Unsupported statement in canonical Managed DDL: " + stmt);
+                List<Token> head = scanTokens(stmt, 8);
+                if (head.isEmpty()) {
+                    continue;
+                }
+                if (head.size() >= 3
+                        && eq(head.get(0), "CREATE")
+                        && eq(head.get(1), "TABLE")) {
+                    CreateTableResult created = parseCreateTable(stmt, head);
+                    if (tables.containsKey(created.table().name())) {
+                        if (created.ifNotExists()) {
+                            continue;
+                        }
+                        throw new SQLException(
+                                "Canonical DDL repeats table: " + created.table().name());
+                    }
+                    tables.put(created.table().name(), created.table());
+                } else if (head.size() >= 5
+                        && eq(head.get(0), "CREATE")
+                        && (eq(head.get(1), "INDEX")
+                                || (eq(head.get(1), "UNIQUE") && eq(head.get(2), "INDEX")))) {
+                    CreateIndexResult created = parseCreateIndex(stmt, head);
+                    IndexSpec index = created.index();
+                    if (!tables.containsKey(index.table())) {
+                        throw new SQLException("CREATE INDEX targets unknown table: " + index.table());
+                    }
+                    boolean alreadyExists =
+                            indexes.stream()
+                                    .anyMatch(
+                                            existing ->
+                                                    existing.table().equals(index.table())
+                                                            && existing.name().equals(index.name()));
+                    if (alreadyExists) {
+                        if (created.ifNotExists()) {
+                            continue;
+                        }
+                        throw new SQLException(
+                                "Canonical DDL repeats index: "
+                                        + index.table()
+                                        + "."
+                                        + index.name());
+                    }
+                    indexes.add(index);
+                } else if (head.size() >= 3
+                        && eq(head.get(0), "DROP")
+                        && eq(head.get(1), "INDEX")) {
+                    ManagedSchemaDdlAlterFolder.applyDropIndex(stmt, tables, indexes);
+                } else if (head.size() >= 4
+                        && eq(head.get(0), "ALTER")
+                        && eq(head.get(1), "TABLE")) {
+                    ManagedSchemaDdlAlterFolder.applyAlterTable(stmt, tables, indexes);
+                } else if (eq(head.get(0), "INSERT")
+                        || eq(head.get(0), "UPDATE")
+                        || eq(head.get(0), "DELETE")) {
+                    // Data-only backfill DML inside a migration does not change table structure.
+                    continue;
+                } else {
+                    throw new SQLException("Unsupported statement in canonical Managed DDL: " + stmt);
+                }
             }
         }
         return new ParsedDdl(tables, indexes);
@@ -88,7 +139,7 @@ final class ManagedSchemaDdlParser {
     static TableSpec parseTableBody(String tableName, String body) throws SQLException {
         List<ColumnSpec> columns = new ArrayList<>();
         List<String> primaryKey = new ArrayList<>();
-        List<List<String>> uniqueKeys = new ArrayList<>();
+        List<UniqueKeySpec> uniqueKeys = new ArrayList<>();
         List<IndexSpec> inlineIndexes = new ArrayList<>();
         List<CheckSpec> checks = new ArrayList<>();
 
@@ -113,11 +164,16 @@ final class ManagedSchemaDdlParser {
                 if (idx < tokens.size() && (eq(tokens.get(idx), "KEY") || eq(tokens.get(idx), "INDEX"))) {
                     idx++;
                 }
+                String uniqueName = null;
                 if (idx < tokens.size() && tokens.get(idx).kind() == TokenKind.WORD) {
+                    uniqueName = lower(unquote(tokens.get(idx).text()));
                     idx++;
                 }
                 int afterPos = idx > 0 ? tokens.get(idx - 1).end() : tokens.get(0).end();
-                uniqueKeys.add(parseIndexFields(findParenGroupAfter(entry, afterPos).content()).columns());
+                uniqueKeys.add(
+                        new UniqueKeySpec(
+                                uniqueName,
+                                parseIndexFields(findParenGroupAfter(entry, afterPos).content()).columns()));
             } else if ("INDEX".equals(first) || "KEY".equals(first)) {
                 if (tokens.size() < 2 || tokens.get(1).kind() != TokenKind.WORD) {
                     throw new SQLException("Malformed inline INDEX in " + tableName + ": " + entry);
@@ -127,7 +183,11 @@ final class ManagedSchemaDdlParser {
                         parseIndexFields(findParenGroupAfter(entry, tokens.get(1).end()).content());
                 inlineIndexes.add(new IndexSpec(indexName, tableName, false, fields.columns(), fields.prefixes()));
             } else if ("CHECK".equals(first)) {
-                checks.add(new CheckSpec("", parenGroupAfter(entry, tokens.get(0).end())));
+                throw new SQLException(
+                        "Table CHECK must declare an explicit CONSTRAINT name in "
+                                + tableName
+                                + ": "
+                                + entry);
             } else {
                 ColumnSpec col = parseColumn(tableName, entry, tokens);
                 columns.add(col);
@@ -139,12 +199,18 @@ final class ManagedSchemaDdlParser {
         return new TableSpec(tableName, columns, primaryKey, uniqueKeys, inlineIndexes, checks);
     }
 
-    private static TableSpec parseCreateTable(String stmt, List<Token> head) throws SQLException {
+    private record CreateTableResult(TableSpec table, boolean ifNotExists) {}
+
+    private record CreateIndexResult(IndexSpec index, boolean ifNotExists) {}
+
+    private static CreateTableResult parseCreateTable(String stmt, List<Token> head) throws SQLException {
         int nameIdx = 2;
+        boolean ifNotExists = false;
         if (head.size() >= 6
                 && eq(head.get(2), "IF")
                 && eq(head.get(3), "NOT")
                 && eq(head.get(4), "EXISTS")) {
+            ifNotExists = true;
             nameIdx = 5;
         }
         String tableName = lower(unquote(head.get(nameIdx).text()));
@@ -163,13 +229,21 @@ final class ManagedSchemaDdlParser {
         if (!innoDb) {
             throw new SQLException("Canonical DDL table must declare ENGINE=InnoDB: " + tableName);
         }
-        return parseTableBody(tableName, slice.content());
+        return new CreateTableResult(parseTableBody(tableName, slice.content()), ifNotExists);
     }
 
-    private static IndexSpec parseCreateIndex(String stmt, List<Token> head) throws SQLException {
+    private static CreateIndexResult parseCreateIndex(String stmt, List<Token> head) throws SQLException {
         boolean unique = eq(head.get(1), "UNIQUE");
         int nameIdx = unique ? 3 : 2;
-        List<Token> all = scanTokens(stmt, 8);
+        List<Token> all = scanTokens(stmt, 12);
+        boolean ifNotExists = false;
+        if (all.size() > nameIdx + 3
+                && eq(all.get(nameIdx), "IF")
+                && eq(all.get(nameIdx + 1), "NOT")
+                && eq(all.get(nameIdx + 2), "EXISTS")) {
+            ifNotExists = true;
+            nameIdx += 3;
+        }
         if (all.size() <= nameIdx + 2 || !eq(all.get(nameIdx + 1), "ON")) {
             throw new SQLException("Malformed CREATE INDEX statement: " + stmt);
         }
@@ -177,15 +251,17 @@ final class ManagedSchemaDdlParser {
         String tableName = lower(unquote(all.get(nameIdx + 2).text()));
         IndexFields fields =
                 parseIndexFields(findParenGroupAfter(stmt, all.get(nameIdx + 2).end()).content());
-        return new IndexSpec(indexName, tableName, unique, fields.columns(), fields.prefixes());
+        return new CreateIndexResult(
+                new IndexSpec(indexName, tableName, unique, fields.columns(), fields.prefixes()),
+                ifNotExists);
     }
 
-    private static void parseConstraintClause(
+    static void parseConstraintClause(
             String tableName,
             String entry,
             List<Token> tokens,
             List<String> primaryKey,
-            List<List<String>> uniqueKeys,
+            List<UniqueKeySpec> uniqueKeys,
             List<CheckSpec> checks) throws SQLException {
         if (tokens.size() < 3) {
             throw new SQLException("Malformed CONSTRAINT clause in " + tableName + ": " + entry);
@@ -205,7 +281,10 @@ final class ManagedSchemaDdlParser {
                 }
             }
             uniqueKeys.add(
-                    parseIndexFields(findParenGroupAfter(entry, tokens.get(idx - 1).end()).content()).columns());
+                    new UniqueKeySpec(
+                            name,
+                            parseIndexFields(findParenGroupAfter(entry, tokens.get(idx - 1).end()).content())
+                                    .columns()));
         } else if ("CHECK".equals(kind)) {
             checks.add(new CheckSpec(name, parenGroupAfter(entry, tokens.get(2).end())));
         } else {
@@ -213,7 +292,7 @@ final class ManagedSchemaDdlParser {
         }
     }
 
-    private static ColumnSpec parseColumn(String tableName, String entry, List<Token> tokens)
+    static ColumnSpec parseColumn(String tableName, String entry, List<Token> tokens)
             throws SQLException {
         if (tokens.size() < 2) {
             throw new SQLException("Malformed column definition in " + tableName + ": " + entry);
@@ -242,6 +321,7 @@ final class ManagedSchemaDdlParser {
         boolean autoIncrement = false;
         boolean notNull = false;
         boolean inlinePrimaryKey = false;
+        String collation = null;
         String generatedExpression = null;
 
         while (idx < tokens.size()) {
@@ -254,6 +334,9 @@ final class ManagedSchemaDdlParser {
             if ("UNSIGNED".equals(word)) {
                 unsigned = true;
                 idx++;
+            } else if ("COLLATE".equals(word) && idx + 1 < tokens.size()) {
+                collation = lower(unquote(tokens.get(idx + 1).text()));
+                idx += 2;
             } else if ("AUTO_INCREMENT".equals(word)) {
                 autoIncrement = true;
                 idx++;
@@ -276,17 +359,21 @@ final class ManagedSchemaDdlParser {
                 idx += 2;
             } else if ("DEFAULT".equals(word)) {
                 idx += 2;
+            } else if ("AFTER".equals(word)) {
+                idx += 2;
+            } else if ("FIRST".equals(word)) {
+                idx++;
             } else {
                 idx++;
             }
         }
         return new ColumnSpec(
-                colName, typeName, length, unsigned, autoIncrement, notNull, inlinePrimaryKey, generatedExpression);
+                colName, typeName, length, unsigned, autoIncrement, notNull, inlinePrimaryKey, collation, generatedExpression);
     }
 
-    private record IndexFields(List<String> columns, List<Integer> prefixes) {}
+    record IndexFields(List<String> columns, List<Integer> prefixes) {}
 
-    private static IndexFields parseIndexFields(String rawList) throws SQLException {
+    static IndexFields parseIndexFields(String rawList) throws SQLException {
         List<String> cols = new ArrayList<>();
         List<Integer> prefixes = new ArrayList<>();
         for (String item : splitTopLevel(rawList, ',')) {
@@ -315,14 +402,14 @@ final class ManagedSchemaDdlParser {
         return new IndexFields(cols, prefixes);
     }
 
-    private record ParenSlice(String content, int openIndex, int closeIndex) {}
+    record ParenSlice(String content, int openIndex, int closeIndex) {}
 
-    private static String parenGroupAfter(String text, int startIndex) throws SQLException {
+    static String parenGroupAfter(String text, int startIndex) throws SQLException {
         ParenSlice slice = findParenGroupAfter(text, startIndex);
         return "(" + slice.content() + ")";
     }
 
-    private static ParenSlice findParenGroupAfter(String text, int startIndex) throws SQLException {
+    static ParenSlice findParenGroupAfter(String text, int startIndex) throws SQLException {
         int i = startIndex;
         while (i < text.length() && Character.isWhitespace(text.charAt(i))) {
             i++;
@@ -368,7 +455,7 @@ final class ManagedSchemaDdlParser {
         throw new SQLException("Unbalanced '(' in DDL");
     }
 
-    private static List<String> splitTopLevel(String text, char delimiter) throws SQLException {
+    static List<String> splitTopLevel(String text, char delimiter) throws SQLException {
         List<String> parts = new ArrayList<>();
         int depth = 0;
         int start = 0;
@@ -441,7 +528,7 @@ final class ManagedSchemaDdlParser {
         return out.toString();
     }
 
-    private static String stripCommentsPreserveHints(String text) throws SQLException {
+    static String stripCommentsPreserveHints(String text) throws SQLException {
         StringBuilder out = new StringBuilder(text.length());
         int i = 0;
         while (i < text.length()) {
@@ -496,13 +583,13 @@ final class ManagedSchemaDdlParser {
         throw new SQLException("Unterminated quoted literal in DDL");
     }
 
-    private enum TokenKind {
+    enum TokenKind {
         WORD, STRING, SYMBOL
     }
 
-    private record Token(TokenKind kind, String text, int start, int end) {}
+    record Token(TokenKind kind, String text, int start, int end) {}
 
-    private static List<Token> scanTokens(String text, int maxTokens) throws SQLException {
+    static List<Token> scanTokens(String text, int maxTokens) throws SQLException {
         List<Token> tokens = new ArrayList<>();
         int i = 0;
         while (i < text.length() && tokens.size() < maxTokens) {
@@ -551,29 +638,29 @@ final class ManagedSchemaDdlParser {
         return tokens;
     }
 
-    private static void requireToken(List<Token> tokens, int index, String expected, String context)
+    static void requireToken(List<Token> tokens, int index, String expected, String context)
             throws SQLException {
         if (index >= tokens.size() || !eq(tokens.get(index), expected)) {
             throw new SQLException("Expected " + expected + " in DDL clause: " + context);
         }
     }
 
-    private static boolean eq(Token token, String word) {
+    static boolean eq(Token token, String word) {
         return token.kind() == TokenKind.WORD && token.text().equalsIgnoreCase(word);
     }
 
-    private static String unquote(String identifier) {
+    static String unquote(String identifier) {
         if (identifier.length() >= 2 && identifier.startsWith("`") && identifier.endsWith("`")) {
             return identifier.substring(1, identifier.length() - 1).replace("``", "`");
         }
         return identifier;
     }
 
-    private static String lower(String value) {
+    static String lower(String value) {
         return value.toLowerCase(Locale.ROOT);
     }
 
-    private static String upper(String value) {
+    static String upper(String value) {
         return value.toUpperCase(Locale.ROOT);
     }
 }

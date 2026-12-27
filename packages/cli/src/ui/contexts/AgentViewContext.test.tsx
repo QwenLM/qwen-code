@@ -8,12 +8,9 @@ import { render } from 'ink-testing-library';
 import { Text } from 'ink';
 import { act, useEffect, useRef } from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import {
-  AgentStatus,
-  ApprovalMode,
-  type AgentInteractive,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { AgentInteractive, Config } from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   AgentViewProvider,
   useAgentViewActions,

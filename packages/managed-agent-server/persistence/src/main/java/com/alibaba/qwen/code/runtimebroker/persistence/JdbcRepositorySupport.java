@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
@@ -18,6 +19,13 @@ import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public final class JdbcRepositorySupport {
     static final String BINDING_COLUMNS =
@@ -62,6 +70,26 @@ public final class JdbcRepositorySupport {
                     "drain_receipt_json");
 
     private JdbcRepositorySupport() {
+    }
+
+    static void setScope(PreparedStatement statement, int start,
+            RuntimeScope scope) throws SQLException {
+        setIdentity(statement, start, scope.getTenantId());
+        setIdentity(statement, start + 1, scope.getWorkspaceId());
+        setIdentity(statement, start + 2, scope.getWorkspaceGeneration());
+        statement.setString(start + 3, scope.getCanonicalCwd());
+        setIdentity(statement, start + 4, scope.getCapabilityDigest());
+        statement.setString(start + 5, scope.getIsolationClass());
+    }
+
+    static RuntimeScope mapScope(ResultSet result)
+            throws SQLException {
+        return new RuntimeScope(result.getString("tenant_id"),
+                result.getString("workspace_id"),
+                result.getString("workspace_generation"),
+                result.getString("canonical_cwd"),
+                result.getString("capability_digest"),
+                result.getString("isolation_class"));
     }
 
     static DataSource requireDataSource(DataSource dataSource) {
@@ -252,6 +280,47 @@ public final class JdbcRepositorySupport {
     static StoreFailureException failure(SQLException exception) {
         return new StoreFailureException(
                 "Runtime Broker database operation failed", exception);
+    }
+
+    static Map<String, String> findActiveProvisionRequests(
+            DataSource dataSource, Collection<String> bindingIds) {
+        if (bindingIds == null || bindingIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (String bindingId : bindingIds) {
+            ids.add(BrokerValues.requireBindingId(bindingId, "bindingId"));
+        }
+        List<String> ordered = List.copyOf(ids);
+        return read(dataSource, connection -> {
+            Map<String, String> active = new HashMap<>();
+            for (int from = 0; from < ordered.size(); from += 100) {
+                List<String> chunk = ordered.subList(
+                        from, Math.min(from + 100, ordered.size()));
+                String placeholders = String.join(", ",
+                        Collections.nCopies(chunk.size(), "?"));
+                String sql = "SELECT binding_id, provision_request_id"
+                        + " FROM ma_runtime_binding"
+                        + " WHERE binding_id IN (" + placeholders + ")"
+                        + " AND binding_state NOT IN ('RELEASED', 'FAILED')"
+                        + " AND provision_request_id IS NOT NULL";
+                try (PreparedStatement statement = statement(connection, sql)) {
+                    for (int index = 0; index < chunk.size(); index++) {
+                        setIdentity(statement, index + 1, chunk.get(index));
+                    }
+                    try (ResultSet rows = statement.executeQuery()) {
+                        while (rows.next()) {
+                            String id = rows.getString("binding_id");
+                            String requestId = rows.getString("provision_request_id");
+                            if (ids.contains(id) && requestId != null) {
+                                active.put(id, requestId);
+                            }
+                        }
+                    }
+                }
+            }
+            return Map.copyOf(active);
+        });
     }
 
     private static void rollback(Connection connection,

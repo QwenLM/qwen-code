@@ -73,4 +73,40 @@ describe('SdkControlClientTransport', () => {
     ).rejects.toThrow('SdkControlClientTransport is closed');
     expect(sendMcpMessage).not.toHaveBeenCalled();
   });
+
+  it('ignores empty notification acknowledgment envelopes without id or method', async () => {
+    const sendMcpMessage = vi
+      .fn()
+      .mockResolvedValue({ jsonrpc: '2.0' } as unknown as JSONRPCMessage);
+    const transport = new SdkControlClientTransport('demo', sendMcpMessage);
+    const onmessage = vi.fn();
+    transport.onmessage = onmessage;
+
+    await transport.send({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: 7 },
+    } as JSONRPCMessage);
+
+    expect(sendMcpMessage).toHaveBeenCalledOnce();
+    expect(onmessage).not.toHaveBeenCalled();
+  });
+
+  it('delivers inbound unsolicited notifications via receive() while open', async () => {
+    const sendMcpMessage = vi.fn();
+    const transport = new SdkControlClientTransport('demo', sendMcpMessage);
+    const onmessage = vi.fn();
+    transport.onmessage = onmessage;
+
+    const notification: JSONRPCMessage = {
+      jsonrpc: '2.0',
+      method: 'notifications/tools/list_changed',
+    } as JSONRPCMessage;
+    transport.receive(notification);
+    expect(onmessage).toHaveBeenCalledWith(notification);
+
+    await transport.close();
+    transport.receive(notification);
+    expect(onmessage).toHaveBeenCalledTimes(1);
+  });
 });

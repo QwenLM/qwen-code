@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # GITHUB_STEP_SUMMARY/GITHUB_WORKSPACE/GITHUB_PATH are runner-provided (invoked from qwen-code-pr-review.yml).
 # SPDX-License-Identifier: Apache-2.0
 #
 # Production CLI capability gate for the tiered /review cutover.

@@ -8,7 +8,7 @@
 import { recordScopedCredits } from '../usage/conversation-metering.js';
 import type { NonNullableUsage } from '../protocol/schemas/common.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
-import { sessionStatsService } from '../services/session-stats.js';
+import { uiTelemetryService } from './uiTelemetry.js';
 import { runLogger } from '../utils/runLogger.js';
 import type {
   SessionStatePayload,
@@ -140,7 +140,7 @@ export function getSessionCreditsSnapshot(
 
 export function clearSessionCredits(sessionId: string): void {
   sessionCreditsById.delete(sessionId);
-  sessionStatsService.setSessionCreditsSnapshot(
+  uiTelemetryService.setSessionCreditsSnapshot(
     sessionId,
     emptySessionCreditsSnapshot(),
   );
@@ -184,7 +184,7 @@ export function hydrateSessionCredits(
   state.recordedRequestIds.clear();
   state.recordedRequestMetering.clear();
   state.meteringAliases.clear();
-  sessionStatsService.setSessionCreditsSnapshot(sessionId, state.snapshot);
+  uiTelemetryService.setSessionCreditsSnapshot(sessionId, state.snapshot);
 }
 
 /** Server-provided metering for one completed request. */
@@ -278,7 +278,7 @@ export function recordCompletedRequest(params: {
       recordSessionCreditsInMemory(binding.store, snapshot);
     }
   }
-  sessionStatsService.setSessionCreditsSnapshot(sessionId, snapshot);
+  uiTelemetryService.setSessionCreditsSnapshot(sessionId, snapshot);
   return true;
 }
 

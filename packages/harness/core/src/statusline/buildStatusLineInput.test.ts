@@ -37,7 +37,7 @@ describe('buildStatusLineInput', () => {
     ).toBeUndefined();
   });
 
-  it('includes diff cost stats when provided', () => {
+  it('includes diff cost metrics when provided', () => {
     const input = buildStatusLineInput({
       ...baseParams,
       totalLinesAdded: 1,
@@ -49,7 +49,7 @@ describe('buildStatusLineInput', () => {
     });
   });
 
-  it('defaults missing diff cost stats to zero', () => {
+  it('defaults missing diff cost metrics to zero', () => {
     const input = buildStatusLineInput({
       ...baseParams,
       totalLinesAdded: 3,
@@ -60,7 +60,7 @@ describe('buildStatusLineInput', () => {
     });
   });
 
-  it('includes context window stats when provided', () => {
+  it('includes context window metrics when provided', () => {
     const input = buildStatusLineInput({
       ...baseParams,
       totalInputTokens: 100,

@@ -119,7 +119,7 @@ export type SDKPermissionDenial = Omit<
  * carried with tool results and classifier transcript outcomes.
  *
  * Never infer it from model- or tool-authored error text: that text is
- * attacker-influenceable, and this value gates behaviour and reporting.
+ * attacker-influenceable, and this value gates behaviour and telemetry.
  *
  * This is the wire's `SDKToolNonExecutionKind` under the host's spelling, so
  * the two can never drift apart.
@@ -168,9 +168,9 @@ export interface ToolPermissionDecision {
   permissionScope?: 'once' | 'session';
   /** Reason for denial (only meaningful when allowed=false). */
   reason?: string;
-  /** Structured reason category for denial reports and SDK messages. */
+  /** Structured reason category for denial telemetry and SDK messages. */
   decisionReasonType?: SDKPermissionDeniedReasonType;
-  /** Human-readable structured reason detail for denial reports and SDK messages. */
+  /** Human-readable structured reason detail for denial telemetry and SDK messages. */
   decisionReason?: string;
   /** Stable denial outcome supplied by the permission decision boundary. */
   toolDenialKind?: ToolDenialKind;

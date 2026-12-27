@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.RecoveryStatus;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
@@ -35,6 +36,12 @@ public class SessionRecoveryService {
     private final HarnessConnector harness;
     private final SessionRecoveryRepository recovery;
     private final ManagedSessionStore journals;
+    private ExternalOwnerRecoveryService externalOwnerRecovery;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setExternalOwnerRecovery(ExternalOwnerRecoveryService externalOwnerRecovery) {
+        this.externalOwnerRecovery = externalOwnerRecovery;
+    }
 
     public SessionRecoveryService(ManagedAgentService sessions, SessionQueryStore store,
             HarnessCoordinator coordinator, HarnessConnector harness, SessionRecoveryRepository recovery, ManagedSessionStore journals) {
@@ -48,12 +55,26 @@ public class SessionRecoveryService {
 
     public SessionRecovery query(String tenantId, String actorId, String sessionId) {
         SessionRecord session = sessions.requireReadableSession(tenantId, actorId, sessionId);
-        return inspect(session, actorId, true);
+        return attachExternalOwnerRecovery(inspect(session, actorId, true), session, actorId);
     }
 
     SessionRecovery projection(SessionRecord session, String actorId) {
-        SessionRecovery recovery = inspect(session, actorId, true);
+        SessionRecovery recovery = attachExternalOwnerRecovery(inspect(session, actorId, true), session, actorId);
         return "turn_active".equals(recovery.reasonCode()) ? null : recovery;
+    }
+
+    private SessionRecovery attachExternalOwnerRecovery(SessionRecovery base,
+            SessionRecord session, String actorId) {
+        if (base == null || externalOwnerRecovery == null
+                || !externalOwnerRecovery.isConfirmReattachAvailable(session, actorId)) {
+            return base;
+        }
+        SessionRecoveryActions actions = base.actions();
+        return new SessionRecovery(base.state(), base.reasonCode(), base.turnId(),
+                base.nextTurnAllowed(),
+                new SessionRecoveryActions(actions.recheck(), actions.cancel(),
+                        actions.continueInNewSession(), Boolean.TRUE),
+                base.nextRecheckAt());
     }
 
     public SessionRecovery recheck(String tenantId, String actorId,
@@ -108,7 +129,12 @@ public class SessionRecoveryService {
     // ineligible-work refusal that never changes.
     private boolean recheckCleanup(String tenantId, String sessionId, String promptId) {
         try {
-            return harness.recheckRecoveryCleanup(tenantId, sessionId, promptId);
+            return HarnessClaimWait.awaiting(() -> harness.recheckRecoveryCleanup(tenantId, sessionId, promptId));
+        } catch (HarnessClaimWait unavailable) {
+            LOG.warn("Managed recovery cleanup recheck unavailable tenant={} session={}",
+                    tenantId, sessionId, unavailable);
+            throw new ManagedAgentException(503, "recovery_runtime_unavailable",
+                    "No Hosted Harness can open this Session to recheck its recovery.", unavailable);
         } catch (ManagedAgentException refusal) {
             throw refusal;
         } catch (HostedHarnessRecoveryDeclinedException decline) {
@@ -133,7 +159,7 @@ public class SessionRecoveryService {
             throw new ManagedAgentException(409,
                     "recovery_target_changed", "The Session's recovery Turn has changed.");
         }
-        return recovery;
+        return attachExternalOwnerRecovery(recovery, current, actorId);
     }
 
     private SessionRecovery inspect(SessionRecord session, String actorId, boolean publicView) {
@@ -154,8 +180,11 @@ public class SessionRecoveryService {
                     turn, false, false, cancel);
         }
         boolean localCancellation = cancelledBeforeAdmission(turn);
-        boolean initial = turn == null || localCancellation
-                && recovery.nonInitialTurns(session.tenantId(), session.sessionId()) == 0;
+        // A failed worktree also fails the first Turn before submission, and it refuses every later one.
+        boolean initial = turn == null || neverSubmitted(turn)
+                && recovery.nonInitialTurns(session.tenantId(), session.sessionId()) == 0
+                && (localCancellation || ManagedUserMessagePolicy.ready(
+                        store.findSessionWorktree(session.tenantId(), session.sessionId())));
         if (initial && (heads.isEmpty() || journals.hasPristineInitialJournal(session.tenantId(),
                 session.sessionId(), session.workspace() == null ? null : session.workspace().getWorkspaceId()))) {
             return view("ready", "ready", turn, true, false, false);
@@ -299,7 +328,11 @@ public class SessionRecoveryService {
     }
 
     private static boolean cancelledBeforeAdmission(TurnRecord turn) {
-        return turn != null && "CANCELLED".equals(turn.status())
+        return neverSubmitted(turn) && "CANCELLED".equals(turn.status());
+    }
+
+    private static boolean neverSubmitted(TurnRecord turn) {
+        return turn != null && ("CANCELLED".equals(turn.status()) || "FAILED".equals(turn.status()))
                 && !turn.submissionAttempted() && turn.harnessEventEpoch() == null;
     }
 
@@ -332,6 +365,7 @@ public class SessionRecoveryService {
     private static boolean recheckIntent(TurnRecord turn) {
         return turn != null && ACTIVE.contains(turn.status())
                 && ("CANCELLING".equals(turn.status())
+                        || TurnExecutionStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode())
                         || TurnExecutionStore.RUNTIME_RECOVERY_BLOCKED.equals(turn.errorCode()));
     }
 

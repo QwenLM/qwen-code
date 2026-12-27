@@ -7,6 +7,7 @@
 import {
   ChannelBase,
   ChannelProactiveDeliveryError,
+  ChannelProactiveDeliverySizeError,
   isChannelProactiveDeliveryError,
 } from '@qwen-code/channel-base';
 import type {
@@ -112,8 +113,7 @@ export class WeComWebhookChannel extends ChannelBase {
       );
     }
     if (Buffer.byteLength(text, 'utf8') > MAX_CONTENT_BYTES) {
-      throw new ChannelProactiveDeliveryError(
-        'permanent',
+      throw new ChannelProactiveDeliverySizeError(
         'WeCom webhook content exceeds the 4096-byte limit.',
       );
     }

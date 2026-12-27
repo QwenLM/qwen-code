@@ -8,6 +8,8 @@
 /** Shared command syntax; products can replace actions on their own tree. */
 export { createPluginsCommand } from './src/commands/plugins/index.js';
 export { createSkillsCommand } from './src/commands/skills/index.js';
+export { formatSkillList } from './src/commands/skills/list.js';
+export { createEditSkillOverridesCommand } from './src/commands/editSkillOverrides.js';
 export { createAgentsCommand } from './src/commands/agents/index.js';
 export { createMcpCommand } from './src/commands/mcp/index.js';
 export { createRemoveCommand as createMcpRemoveCommand } from './src/commands/mcp/remove.js';

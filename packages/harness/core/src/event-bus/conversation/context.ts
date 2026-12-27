@@ -7,6 +7,7 @@
 import type { HookCoordinatorAdapter } from '../../core/hook-coordinator-types.js';
 import type { Message } from '../../protocol/transcript/message.js';
 import type { ToolExecutionSummary } from '../../tool-executor/index.js';
+
 import type { QueryEvent, Terminal } from '../../core/query-event.js';
 import type { RequestReason, ToolCancelReason } from '../events.js';
 import type { QueryState, ToolContinuation } from '../state.js';
@@ -29,6 +30,8 @@ export interface ConversationContext {
   cancelTools(reason: ToolCancelReason): void;
   /** Continue on tool.settled; the summary is in round.toolSummary. */
   afterTools(continuation: ToolContinuation): void;
+  reportLoopIteration(toolCallCount: number): void;
+
   checkpointTurn(trailing?: Message[]): void;
   fireStopFailure(
     error: Parameters<HookCoordinatorAdapter['fireStopFailure']>[0],

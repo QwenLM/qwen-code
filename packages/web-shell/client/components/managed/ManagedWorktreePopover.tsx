@@ -30,7 +30,7 @@ export function ManagedWorktreePopover({
     : currentBranch || text('mode');
 
   return (
-    <span className={styles.wrap}>
+    <span className={styles.wrap} data-web-shell-git-branch-wrap>
       <Popover open={open} onOpenChange={onOpenChange}>
         <PopoverTrigger asChild>
           <button

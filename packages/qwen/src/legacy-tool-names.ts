@@ -136,6 +136,8 @@ const LEGACY_TOOL_NAMES: ReadonlyMap<string, string | undefined> = new Map([
   ['ProposeGoalTool', undefined],
   ['display_image', undefined],
   ['DisplayImage', undefined],
+  ['prune_tool_result', undefined],
+  ['PruneToolResult', undefined],
   ['omni_downsample_image', undefined],
   ['DownsampleImage', undefined],
   ['omni_downscale_video', undefined],
@@ -167,6 +169,11 @@ const LEGACY_TOOL_NAMES: ReadonlyMap<string, string | undefined> = new Map([
   ['omni_recall_media_memory', undefined],
   ['RecallMediaMemory', undefined],
 ]);
+
+/** Each 0.28 name with its new name, if any. */
+export const LEGACY_TOOL_ENTRIES: ReadonlyArray<
+  readonly [string, string | undefined]
+> = [...LEGACY_TOOL_NAMES];
 
 /**
  * Explains why a tool rule names a 0.28 tool, or returns undefined when it

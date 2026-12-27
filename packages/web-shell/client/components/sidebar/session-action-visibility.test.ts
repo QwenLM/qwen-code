@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { buildForkToManagedAction } from './session-action-items';
 import {
   DEFAULT_INLINE_ACTION_ITEMS,
   DEFAULT_SESSION_ACTION_ITEMS,
@@ -16,6 +17,9 @@ const DEFAULT_INLINE_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =
 /** Items that can never appear as inline buttons. */
 const DROPDOWN_ONLY_ITEMS: readonly WebShellSidebarSessionActionItem[] = [
   'archive',
+  'branch',
+  'copyLink',
+  'forkToManaged',
   'group',
   'split',
   'move',
@@ -76,8 +80,11 @@ describe('session action visibility matrix', () => {
       expect([...dropdown].sort()).toEqual([
         'archive',
         'bindPr',
+        'branch',
+        'copyLink',
         'delete',
         'export',
+        'forkToManaged',
         'group',
         'move',
         'pin',
@@ -123,7 +130,10 @@ describe('session action visibility matrix', () => {
       expect([...dropdown].sort()).toEqual([
         'archive',
         'bindPr',
+        'branch',
+        'copyLink',
         'export',
+        'forkToManaged',
         'group',
         'move',
         'pin',
@@ -179,4 +189,59 @@ describe('session action visibility matrix', () => {
       }
     });
   });
+});
+
+describe('buildForkToManagedAction', () => {
+  const session = { sessionId: 'session-1', displayName: 'Session One' };
+  const scope: { cwd?: string } = { cwd: '/work/demo-project' };
+  const flags = {
+    standalone: false,
+    isLiveSession: false,
+    trusted: true,
+    busy: false,
+    allowed: true,
+    label: 'Fork to Managed',
+  };
+
+  it('builds an opensDialog action that forwards the selected session target', () => {
+    const onFork = vi.fn();
+    const action = buildForkToManagedAction(session, scope, flags, onFork);
+    expect(action).toMatchObject({
+      id: 'forkToManaged',
+      label: 'Fork to Managed',
+      disabled: false,
+      opensDialog: true,
+    });
+    action?.onSelect();
+    expect(onFork).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      workspaceCwd: '/work/demo-project',
+      displayName: 'Session One',
+      archiveState: 'active',
+    });
+  });
+
+  const hiddenCases: Array<[string, typeof flags, { cwd?: string }, boolean]> =
+    [
+      ['standalone surface', { ...flags, standalone: true }, scope, true],
+      ['live session', { ...flags, isLiveSession: true }, scope, true],
+      ['untrusted workspace', { ...flags, trusted: false }, scope, true],
+      ['missing workspace cwd', flags, { cwd: undefined }, true],
+      ['disallowed action item', { ...flags, allowed: false }, scope, true],
+      ['missing handler', flags, scope, false],
+    ];
+
+  it.each(hiddenCases)(
+    'hides the action in %s',
+    (_name, actionFlags, actionScope, withFork) => {
+      expect(
+        buildForkToManagedAction(
+          session,
+          actionScope,
+          actionFlags,
+          withFork ? vi.fn() : undefined,
+        ),
+      ).toBeUndefined();
+    },
+  );
 });

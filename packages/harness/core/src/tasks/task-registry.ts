@@ -7,14 +7,11 @@
 
 import { EventEmitter } from 'node:events';
 import { ExecutionLifecycleService } from '../services/executionLifecycleService.js';
+import { hasQueuedChildBackgroundNotification } from '../services/messageQueueManager.js';
 import { getBusinessInfoFromContext } from '../utils/sessionIdContext.js';
 import type {
   AgentUnifiedTask,
-  BashUnifiedTask,
-  InternalAgentUnifiedTask,
   UnifiedTask,
-  VideoGenUnifiedTask,
-  WorkflowUnifiedTask,
 } from './unified-task.js';
 import {
   isAgentTask,
@@ -28,8 +25,9 @@ import type {
   WorkflowTerminationReason,
 } from '../workflows/workflow-types.js';
 import type { Message } from '../protocol/transcript/message.js';
+import type { BackgroundTaskStatusAttachment } from '../attachments/models/task-attachments.js';
 
-const EVICT_GRACE_MS = 30_000;
+export const EVICT_GRACE_MS = 30_000;
 const PROGRESS_THROTTLE_MS = 100;
 export const MAX_BASH_OUTPUT_SIZE = 10_000_000;
 export const BASH_OUTPUT_TRUNCATION_BUFFER = 1_000_000;
@@ -52,12 +50,7 @@ export interface TaskRegistryEvents {
   task_removed: [taskId: string];
 }
 
-type UnifiedTaskPatch =
-  | Partial<BashUnifiedTask>
-  | Partial<AgentUnifiedTask>
-  | Partial<WorkflowUnifiedTask>
-  | Partial<InternalAgentUnifiedTask>
-  | Partial<VideoGenUnifiedTask>;
+type UnifiedTaskPatch = Partial<UnifiedTask>;
 
 type AgentSlotWaiter = {
   maxConcurrent: number;
@@ -67,7 +60,7 @@ type AgentSlotWaiter = {
   reject: (error: unknown) => void;
 };
 
-// A restored idle teammate has no running member loop to do final cleanup.
+// A restored idle teammate or parked background agent has no running loop to do final cleanup.
 function stopIdleTeammateShells(task: UnifiedTask | undefined): void {
   if (
     task?.type === 'in_process_teammate' &&
@@ -82,8 +75,25 @@ function stopIdleTeammateShells(task: UnifiedTask | undefined): void {
   }
 }
 
+function isRunningOwnedBackgroundShellTask(
+  task: UnifiedTask | undefined,
+): task is UnifiedTask & { ownerAgentId: string } {
+  return Boolean(
+    task &&
+      task.ownerAgentId &&
+      task.status === 'running' &&
+      task.completionBehavior !== 'silent' &&
+      ((task.type === 'local_bash' &&
+        task.shellType !== 'powershell' &&
+        task.isBackgrounded) ||
+        (task.type === 'monitor_ws' && task.isBackgrounded)),
+  );
+}
+
 export class TaskRegistry extends EventEmitter {
   private readonly tasks = new Map<string, UnifiedTask>();
+  private readonly supersededNotifications = new Map<number, AgentUnifiedTask>();
+  private readonly stoppedAgentExecutions = new Map<string, number>();
   private concurrentAgentSlots = 0;
   private readonly agentSlotWaiters: AgentSlotWaiter[] = [];
   private readonly progressThrottles = new Map<string, number>();
@@ -97,6 +107,85 @@ export class TaskRegistry extends EventEmitter {
     ReturnType<typeof setTimeout>
   >();
   private readonly transcriptViewerCounts = new Map<string, number>();
+  private readonly runningOwnedShellCounts = new Map<string, number>();
+  private readonly globalRunningOwnedShellCounts = new Map<string, number>();
+  private readonly pendingAgentWakeControllers = new Map<
+    string,
+    Set<AbortController>
+  >();
+  private silentTaskStatusSink?: (
+    attachment: BackgroundTaskStatusAttachment,
+  ) => void | Promise<void>;
+
+  private adjustOwnedShellCount(
+    task: UnifiedTask | undefined,
+    delta: 1 | -1,
+  ): void {
+    if (!isRunningOwnedBackgroundShellTask(task)) return;
+    if (task.sessionId !== undefined) {
+      const key = `${task.sessionId}\0${task.ownerAgentId}`;
+      const next = (this.runningOwnedShellCounts.get(key) ?? 0) + delta;
+      if (next > 0) this.runningOwnedShellCounts.set(key, next);
+      else this.runningOwnedShellCounts.delete(key);
+      return;
+    }
+    const next =
+      (this.globalRunningOwnedShellCounts.get(task.ownerAgentId) ?? 0) + delta;
+    if (next > 0) {
+      this.globalRunningOwnedShellCounts.set(task.ownerAgentId, next);
+    } else {
+      this.globalRunningOwnedShellCounts.delete(task.ownerAgentId);
+    }
+  }
+
+  registerPendingAgentWake(
+    agentId: string,
+    controller: AbortController,
+  ): () => void {
+    let controllers = this.pendingAgentWakeControllers.get(agentId);
+    if (!controllers) {
+      controllers = new Set();
+      this.pendingAgentWakeControllers.set(agentId, controllers);
+    }
+    controllers.add(controller);
+    return () => {
+      const current = this.pendingAgentWakeControllers.get(agentId);
+      if (!current) return;
+      current.delete(controller);
+      if (current.size === 0) {
+        this.pendingAgentWakeControllers.delete(agentId);
+      }
+    };
+  }
+
+  abortPendingAgentWakes(agentId: string, reason = 'agent-stopped'): void {
+    const controllers = this.pendingAgentWakeControllers.get(agentId);
+    if (!controllers) return;
+    this.pendingAgentWakeControllers.delete(agentId);
+    for (const controller of controllers) {
+      controller.abort(reason);
+    }
+  }
+
+  setSilentTaskStatusSink(
+    sink?: (attachment: BackgroundTaskStatusAttachment) => void | Promise<void>,
+  ): void {
+    this.silentTaskStatusSink = sink;
+  }
+
+  clearSilentTaskStatusSink(
+    sink: (attachment: BackgroundTaskStatusAttachment) => void | Promise<void>,
+  ): void {
+    if (this.silentTaskStatusSink === sink) {
+      this.silentTaskStatusSink = undefined;
+    }
+  }
+
+  recordSilentTaskStatus(attachment: BackgroundTaskStatusAttachment): void {
+    void Promise.resolve(this.silentTaskStatusSink?.(attachment)).catch(
+      () => {},
+    );
+  }
 
   override emit<K extends keyof TaskRegistryEvents>(
     event: K,
@@ -131,10 +220,18 @@ export class TaskRegistry extends EventEmitter {
 
     const existing = this.tasks.get(task.id);
     if (existing) {
+      // SendMessage reuses the agent ID. Its predecessor can still be flushing
+      // output before queueing its terminal notification.
+      if (existing.type === 'local_agent' && existing.isBackgrounded &&
+          isTerminalStatus(existing.status) && !existing.notified &&
+          existing.executionId !== task.executionId) {
+        this.supersededNotifications.set(existing.executionId, existing);
+      }
       this.update(task.id, task);
       return;
     }
     this.tasks.set(task.id, task);
+    this.adjustOwnedShellCount(task, 1);
     this.emit('task_registered', task);
   }
 
@@ -214,9 +311,11 @@ export class TaskRegistry extends EventEmitter {
     return this.concurrentAgentSlots;
   }
 
-  update(taskId: string, patch: UnifiedTaskPatch): void {
+  update(taskId: string, patch: UnifiedTaskPatch, expectedExecutionId?: number): void {
     const existing = this.tasks.get(taskId);
     if (!existing) return;
+
+    if (expectedExecutionId !== undefined && existing.executionId !== expectedExecutionId) return;
 
     // 更新任务状态时保留创建时的业务 ID，不能把后台结果挪到后续会话。
     let updated = {
@@ -260,7 +359,9 @@ export class TaskRegistry extends EventEmitter {
       };
     }
 
+    this.adjustOwnedShellCount(existing, -1);
     this.tasks.set(taskId, updated);
+    this.adjustOwnedShellCount(updated, 1);
     this.emit('task_updated', taskId, updated);
   }
 
@@ -570,11 +671,42 @@ export class TaskRegistry extends EventEmitter {
     }
   }
 
+  /** TaskStop and session shutdown can await the same in-flight stop. */
+  claimAgentStoppedNotification(taskId: string, executionId: number): boolean {
+    const task = this.get(taskId);
+    if (
+      !task ||
+      !isAgentTask(task) ||
+      task.executionId !== executionId ||
+      (task.status === 'completed' &&
+        !this.isWaitingForBackgroundShell(task)) ||
+      task.status === 'failed' ||
+      this.stoppedAgentExecutions.get(taskId) === executionId
+    ) {
+      return false;
+    }
+    this.stoppedAgentExecutions.set(taskId, executionId);
+    return true;
+  }
+
+  private stopParkedAgentShells(task: UnifiedTask | undefined): void {
+    if (task && this.isWaitingForBackgroundShell(task)) {
+      void ExecutionLifecycleService.stopShellsForAgent(
+        task.sessionId,
+        task.agentId,
+        task.toolUseId,
+      );
+    }
+  }
+
   remove(taskId: string): void {
     const task = this.tasks.get(taskId);
     if (!task) return;
     stopIdleTeammateShells(task);
+    this.stopParkedAgentShells(task);
+    this.adjustOwnedShellCount(task, -1);
     this.tasks.delete(taskId);
+    this.stoppedAgentExecutions.delete(taskId);
     this.progressThrottles.delete(taskId);
     this.messageThrottles.delete(taskId);
     this.transcriptViewerCounts.delete(taskId);
@@ -587,18 +719,21 @@ export class TaskRegistry extends EventEmitter {
     return this.tasks.get(taskId);
   }
 
+  // Historical Bash records can share a PID (also the public ID for older callers).
   getByPublicId(publicId: string): UnifiedTask | undefined {
+    let latest: UnifiedTask | undefined;
     for (const task of this.tasks.values()) {
-      if (task.publicId === publicId) return task;
+      if (task.publicId === publicId) latest = task;
     }
-    return undefined;
+    return latest;
   }
 
   getByExecutionId(executionId: number): UnifiedTask | undefined {
+    let latest: UnifiedTask | undefined;
     for (const task of this.tasks.values()) {
-      if (task.executionId === executionId) return task;
+      if (task.executionId === executionId) latest = task;
     }
-    return undefined;
+    return latest;
   }
 
   all(): UnifiedTask[] {
@@ -623,6 +758,34 @@ export class TaskRegistry extends EventEmitter {
     return count;
   }
 
+  hasOwnedBackgroundShell(sessionId: string, agentId: string): boolean {
+    const scopedCount =
+      this.runningOwnedShellCounts.get(`${sessionId}\0${agentId}`) ?? 0;
+    const unscopedCount =
+      this.globalRunningOwnedShellCounts.get(agentId) ?? 0;
+    if (scopedCount > 0 || unscopedCount > 0) {
+      return true;
+    }
+    return hasQueuedChildBackgroundNotification(sessionId, agentId);
+  }
+
+  /**
+   * True when a background local_agent completed its current turn with GOAL
+   * while still owning a live background Bash/Monitor task or its pending notification.
+   */
+  isWaitingForBackgroundShell(
+    task: UnifiedTask,
+  ): task is AgentUnifiedTask & { sessionId: string } {
+    return (
+      task.type === 'local_agent' &&
+      task.isBackgrounded &&
+      task.status === 'completed' &&
+      task.waitingForBackgroundShell !== false &&
+      Boolean(task.sessionId) &&
+      this.hasOwnedBackgroundShell(task.sessionId!, task.agentId)
+    );
+  }
+
   hasUnfinishedBackgroundTasks(
     sessionId: string,
     businessId: string
@@ -631,7 +794,8 @@ export class TaskRegistry extends EventEmitter {
       (task) =>
         task.sessionId === sessionId &&
         task.businessId === businessId &&
-        !isTerminalStatus(task.status) &&
+        (!isTerminalStatus(task.status) ||
+          this.isWaitingForBackgroundShell(task)) &&
         (!('isBackgrounded' in task) || task.isBackgrounded !== false),
     );
   }
@@ -646,6 +810,7 @@ export class TaskRegistry extends EventEmitter {
     if (!isTerminalStatus(task.status)) return false;
     if (!task.notified) return false;
     if (task.retainReason) return false;
+    if (this.isWaitingForBackgroundShell(task)) return false;
     if ((this.transcriptViewerCounts.get(taskId) ?? 0) > 0) return false;
     // Without a durable transcript this task is the only lossless source for
     // Ctrl+O. Keep it for the session instead of silently degrading history.
@@ -669,8 +834,18 @@ export class TaskRegistry extends EventEmitter {
     }
   }
 
-  /** Mark a task once its completion notification has been queued. */
-  markNotified(taskId: string): void {
+  getSupersededNotifications(): AgentUnifiedTask[] {
+    return [...this.supersededNotifications.values()];
+  }
+
+  /** A late output flush may acknowledge only its own execution. */
+  markNotified(taskId: string, executionId?: number): void {
+    if (executionId !== undefined) {
+      if (this.supersededNotifications.get(executionId)?.id === taskId) {
+        this.supersededNotifications.delete(executionId);
+      }
+      if (this.tasks.get(taskId)?.executionId !== executionId) return;
+    }
     const task = this.tasks.get(taskId);
     if (!task || task.notified) return;
     this.update(taskId, { notified: true });
@@ -704,7 +879,18 @@ export class TaskRegistry extends EventEmitter {
   }
 
   clear(): void {
-    for (const task of this.tasks.values()) stopIdleTeammateShells(task);
+    for (const task of this.tasks.values()) {
+      stopIdleTeammateShells(task);
+      this.stopParkedAgentShells(task);
+    }
+    for (const controllers of this.pendingAgentWakeControllers.values()) {
+      for (const controller of controllers) {
+        controller.abort('registry-cleared');
+      }
+    }
+    this.pendingAgentWakeControllers.clear();
+    this.runningOwnedShellCounts.clear();
+    this.globalRunningOwnedShellCounts.clear();
     for (const timer of this.progressFlushTimers.values()) {
       clearTimeout(timer);
     }
@@ -712,6 +898,8 @@ export class TaskRegistry extends EventEmitter {
       clearTimeout(timer);
     }
     this.tasks.clear();
+    this.supersededNotifications.clear();
+    this.stoppedAgentExecutions.clear();
     this.concurrentAgentSlots = 0;
     for (const waiter of this.agentSlotWaiters.splice(0)) {
       if (waiter.signal && waiter.onAbort) {

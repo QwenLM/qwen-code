@@ -12,6 +12,7 @@ import type {
 } from '@qwen-code/resource';
 import { ToolErrorType } from './tool-error.js';
 import type { GrepMatch } from './grep-utils.js';
+import type { PDFTextMetadata } from '../utils/pdfTypes.js';
 import type { ShellExecutionConfig } from '../services/shellExecutionService.js';
 import {
   SchemaValidator,
@@ -33,6 +34,7 @@ import type {
   AgentToolTeammateSpawnedResult,
 } from '../agents/agent-tool-result.js';
 import type { QuestionAnnotation } from './ask-user-types.js';
+import type { UserMessage } from '../protocol/transcript/message.js';
 import type {
   PermissionDecision,
   InterruptBehavior,
@@ -49,6 +51,7 @@ import {
   type ToolExposureHints,
 } from '../codemode/types.js';
 import { textContract } from '../codemode/contracts.js';
+import type { Config } from '../config/config.js';
 
 const NO_EXPOSURE_HINTS: ToolExposureHints = Object.freeze({});
 
@@ -160,6 +163,12 @@ export interface ToolInvocation<
    * permission is granted.
    */
   validateBeforePermission?(ctx: ToolUseContext): Promise<TResult | undefined>;
+
+  /**
+   * Optional bounded fields produced after parameter validation/build.
+   * The lifecycle reporter namespaces and sanitizes the returned primitives.
+   */
+  getValidationTelemetry?(): import('./tool-types.js').ToolLifecycleCustomFields;
 }
 
 /**
@@ -336,6 +345,19 @@ export abstract class DeclarativeTool<
   get exposureHints(): ToolExposureHints {
     return NO_EXPOSURE_HINTS;
   }
+
+  /** Whether this request must omit the tool's direct model declaration. */
+  isHiddenToModel?(
+    modelId: string,
+    config: Config,
+  ): boolean | Promise<boolean>;
+
+  /** Render guidance from the final request surface, after all visibility filters. */
+  getModelDescription?(
+    modelId: string,
+    declaredToolNames: ReadonlySet<string>,
+  ): string;
+
   constructor(
     readonly name: string, // 模型可见，调用时使用的 Tool 名称
     readonly displayName: string, // UI 展示名称、参数校验报错名称
@@ -615,8 +637,7 @@ export abstract class BaseDeclarativeTool<
     });
   }
 
-  override validateToolParams(params: TParams, context?: ToolUseContext): string | null {
-    const schema = this.parameterValidationSchema;
+  protected normalizeToolParams(params: TParams, schema: unknown): void {
     const schemaProps = getSchemaProperties(schema);
     const coercedParams = coerceContainerArgsToSchema(
       params as Record<string, unknown>,
@@ -625,6 +646,11 @@ export abstract class BaseDeclarativeTool<
     if (coercedParams && coercedParams !== params) {
       Object.assign(params, coercedParams);
     }
+  }
+
+  override validateToolParams(params: TParams, context?: ToolUseContext): string | null {
+    const schema = this.parameterValidationSchema;
+    this.normalizeToolParams(params, schema);
 
     const errors = SchemaValidator.validate(
       schema,
@@ -700,6 +726,8 @@ export interface NewToolMessage {
   readonly content: PartListUnion;
   /** When true, the message is visible to the model but hidden in the UI. */
   readonly isMeta?: boolean;
+  /** Skill identity when this supplementary message carries an injected Skill body. */
+  readonly invokedSkill?: UserMessage['invokedSkill'];
 }
 
 export interface FileWriteFacts {
@@ -732,6 +760,8 @@ export interface ToolResult {
   error?: {
     message: string; // raw error message
     type?: ToolErrorType; // An optional machine-readable error type (e.g., 'FILE_NOT_FOUND').
+    /** Optional verbatim tool_result content for the model. */
+    modelContent?: string;
   };
 
   /**
@@ -742,7 +772,7 @@ export interface ToolResult {
    * reaches the model, only with `is_error: true` set on the resulting
    * tool_result block so the model can see the failure semantics. It does
    * however participate in the failure lifecycle: `PostToolUseFailure` fires
-   * and execution records `failed` (see `coreToolHookTriggers.ts`).
+   * and execution telemetry records `failed` (see `coreToolHookTriggers.ts`).
    */
   isError?: boolean;
 
@@ -806,6 +836,7 @@ export interface ToolResult {
    *
    */
   newMessages?: NewToolMessage[];
+  commitSkillActivation?: () => void;
 }
 
 /**
@@ -1199,6 +1230,7 @@ export type FileReadResult =
         numLines: number;
         startLine: number;
         totalLines: number;
+        pdf?: PDFTextMetadata;
       };
     }
   | {

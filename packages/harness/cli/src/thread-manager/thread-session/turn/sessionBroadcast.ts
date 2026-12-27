@@ -36,12 +36,15 @@ import {
   type SessionArtifactRuntime,
 } from '../../../session/artifacts/sessionArtifactRuntime.js';
 import {
-  buildSdkCommandSnapshot,
+  readSdkCommandSnapshot,
   SdkCommandCatalogPublisher,
 } from '../../../sdkCommandCatalog.js';
 import { buildGoalSnapshot } from '../../../utils/goalControlProtocol.js';
 import { buildAvailableModelsSnapshot } from '../../../worker/availableModelsSnapshot.js';
-import type { ThreadNotice } from '../contract/hostContext.js';
+import type {
+  ThreadHostRequests,
+  ThreadNotice,
+} from '../contract/hostContext.js';
 import type { ThreadSessionDeclarations } from '../contract/threadSessionTypes.js';
 
 /** artifact 观察 flush 的超时上界。 */
@@ -62,6 +65,7 @@ function supportsSdkCommandsChanged(
 export interface SessionBroadcastParams {
   readonly config: Config;
   readonly sessionId: string;
+  readonly buildSessionModelList?: ThreadHostRequests['buildSessionModelList'];
   /**
    * 出站写一条语义通知；subtype 字符串、`uuid` 与 `session_id` 信封、蛇形字段名归宿主。
    */
@@ -91,6 +95,8 @@ export interface SessionBroadcast {
   observeQueryEvent(event: QueryEvent): void;
   /** 最终 assistant 出站前等待本轮 artifact observation 完成。 */
   waitForArtifacts(): Promise<void>;
+  /** Queue every accepted catalog change before a reload response is returned. */
+  flushCommandCatalog(signal: AbortSignal): Promise<void>;
   /** 每会话独占的 artifact 运行时；host refresh 与 `resolve_session_artifacts` 要用。 */
   readonly artifactRuntime: SessionArtifactRuntime;
   /** 会话关闭时调用：停派发 → 等在途 → 退订。幂等。 */
@@ -136,14 +142,17 @@ export function createSessionBroadcast(
   let modelStateRevision = 0;
   const publishModelState = async (force = false): Promise<void> => {
     if (!modelStatePublisherStarted || disposed) return;
-    // 快照仍要读：fingerprint 自比对是「变了才发」的唯一依据。models 是原始目录快照，
-    // wire 投影归宿主。
+    // 快照仍要读：fingerprint 自比对是「变了才发」的唯一依据，包含宿主提供的展示字段。
+    // 产品目录投影归宿主；帧信封与 wire 字段映射仍归宿主。
     const revision = ++modelStateRevision;
     const model = config.getModel();
     const identity = config.getModelRequestIdentity();
     const targetSessionId = config.getSessionId();
     try {
-      const snapshot = await buildAvailableModelsSnapshot(config);
+      const models = params.buildSessionModelList
+        ? await params.buildSessionModelList(config)
+        : undefined;
+      const snapshot = await buildAvailableModelsSnapshot(config, models);
       if (
         !modelStatePublisherStarted ||
         disposed ||
@@ -184,8 +193,21 @@ export function createSessionBroadcast(
 
   // ── artifacts_update ───────────────────────────────────────────────────────
   const artifactRuntime = createSessionArtifactRuntime(config);
-  let artifactStateInitialization: Promise<void> | null = null;
-  let artifactHistoryInitialization: Promise<void> | null = null;
+  type ArtifactInitStage = {
+    pending: Promise<boolean> | null;
+    succeeded: boolean;
+    failed: boolean;
+  };
+  const artifactStateStage: ArtifactInitStage = {
+    pending: null,
+    succeeded: false,
+    failed: false,
+  };
+  const artifactHistoryStage: ArtifactInitStage = {
+    pending: null,
+    succeeded: false,
+    failed: false,
+  };
   let artifactQueue: Promise<void> = Promise.resolve();
   /** 停止接纳新的观察必须在 flush 之前，否则 teardown 期间落进来的事件永远等不到 flush。 */
   let admitArtifactObservations = true;
@@ -203,24 +225,72 @@ export function createSessionBroadcast(
     },
   );
 
-  const initializeArtifacts = async (): Promise<void> => {
-    artifactStateInitialization ??= artifactRuntime
-      .initialize([])
-      .then(() => undefined);
-    await artifactStateInitialization;
+  const runArtifactInitStage = (
+    name: 'state' | 'history',
+    stage: ArtifactInitStage,
+    retryFailed: boolean,
+    run: () => Promise<unknown>,
+  ): Promise<boolean> => {
+    if (stage.succeeded) return Promise.resolve(true);
+    if (stage.pending) return stage.pending;
+    if (stage.failed && !retryFailed) return Promise.resolve(false);
+    stage.failed = false;
+    const pending = run().then(
+      () => {
+        if (stage.pending === pending) stage.pending = null;
+        stage.succeeded = true;
+        return true;
+      },
+      (error: unknown) => {
+        if (stage.pending === pending) stage.pending = null;
+        stage.failed = true;
+        runLogger.warn(
+          `[thread-session] artifact ${name} initialization failed`,
+          { sessionId, error },
+        );
+        return false;
+      },
+    );
+    stage.pending = pending;
+    return pending;
+  };
+
+  const ensureArtifactsInitialized = async (
+    retryFailed: boolean,
+  ): Promise<boolean> => {
+    // 产物缓存初始化属于非致命辅助能力：失败时告警降级并阻断同轮流式事件里的重复重试，
+    // 仅在下一次显式 initializeArtifacts（下一轮 emitInitMessage）时再重试恢复。
+    const stateOk = await runArtifactInitStage(
+      'state',
+      artifactStateStage,
+      retryFailed,
+      () => artifactRuntime.initialize([]),
+    );
+    if (!stateOk) return false;
     const runner = getQueryRunner();
-    if (!runner) return;
-    artifactHistoryInitialization ??= artifactRuntime
-      .initialize(runner.getMessages(), { forcePublish: false })
-      .then(() => undefined);
-    await artifactHistoryInitialization;
+    if (!runner) return true;
+    return runArtifactInitStage(
+      'history',
+      artifactHistoryStage,
+      retryFailed,
+      () =>
+        artifactRuntime.initialize(runner.getMessages(), {
+          forcePublish: false,
+        }),
+    );
+  };
+
+  const initializeArtifacts = async (): Promise<void> => {
+    await ensureArtifactsInitialized(true);
   };
 
   const observeQueryEvent = (event: QueryEvent): void => {
     if (!admitArtifactObservations) return;
     artifactQueue = artifactQueue
       .then(async () => {
-        await initializeArtifacts();
+        // 初始化失败时内存条目已回滚为空，不能继续 observeEvent 以免覆盖已有持久化产物，
+        // 同时不在高频流式事件里重复重试磁盘写入（留给下一轮 initializeArtifacts 重试）。
+        if (!(await ensureArtifactsInitialized(false))) return;
         await artifactRuntime.observeEvent(event);
       })
       .catch((error) => {
@@ -285,7 +355,7 @@ export function createSessionBroadcast(
     });
 
     const publisher = new SdkCommandCatalogPublisher(
-      () => buildSdkCommandSnapshot(config),
+      (signal) => readSdkCommandSnapshot(config, signal),
       (commands) => {
         // commands 是命令目录快照，原样透传；宿主渲染成 `commands_changed` 帧。
         emitNoticeLogged({ kind: 'commandsChanged', commands });
@@ -351,7 +421,9 @@ export function createSessionBroadcast(
 
     // ── plan_mode_changed ───────────────────────────────────────────────────
     // PlanStateChangedPayload 带 sessionId，经 onSessionEvent 过滤到本会话。
-    const reportPlanModeChanged = (payload: PlanStateChangedPayload): void => {
+    const buildPlanModeChangedAttributes = (
+      payload: PlanStateChangedPayload,
+    ): void => {
       if (disposed) return;
       // 帧上把 active 包在 plan_mode 一层是 wire 形状，归宿主。
       emitNoticeLogged({ kind: 'planModeChanged', active: payload.active });
@@ -360,7 +432,7 @@ export function createSessionBroadcast(
       coreEvents.onSessionEvent(
         CoreEvent.PlanStateChanged,
         sessionId,
-        reportPlanModeChanged,
+        buildPlanModeChangedAttributes,
       ),
     );
   }
@@ -396,8 +468,9 @@ export function createSessionBroadcast(
         const policyManager = config.getProcessPermissionManager() as
           | { subscribePolicyChanges?: (listener: () => void) => () => void }
           | undefined;
-        unsubscribePermissionPolicy =
-          policyManager?.subscribePolicyChanges?.(publishPermissionPolicy);
+        unsubscribePermissionPolicy = policyManager?.subscribePolicyChanges?.(
+          publishPermissionPolicy,
+        );
         // 先订阅，再补发当前快照，覆盖初始化期间发生的变化。
         publishPermissionPolicy();
       }
@@ -421,6 +494,11 @@ export function createSessionBroadcast(
     initializeArtifacts,
     observeQueryEvent,
     waitForArtifacts: () => artifactQueue,
+    flushCommandCatalog: async (signal) => {
+      // Startup change events are debounced. Reconcile now; the fingerprint
+      // still suppresses a duplicate when the queued event arrives later.
+      await commandCatalogPublisher?.flush(signal);
+    },
 
     dispose() {
       disposePromise ??= runDispose();

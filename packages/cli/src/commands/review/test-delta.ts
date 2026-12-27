@@ -564,8 +564,8 @@ export function runTestDelta(args: TestDeltaArgs): TestDeltaReport {
   const effectiveBackend =
     verdict.kind === 'microvm'
       ? verdict.backend
-      : verdict.kind === 'container' && mountable
-        ? 'container'
+      : (verdict.kind === 'container' || verdict.kind === 'bwrap') && mountable
+        ? verdict.kind
         : 'direct';
   const teardownStatuses = [
     ...entries
@@ -589,8 +589,9 @@ export function runTestDelta(args: TestDeltaArgs): TestDeltaReport {
           : 'container teardown verification failed — a timed-out container may still be running'
         : teardownStatus === 'partial' && verdict.kind === 'microvm'
           ? `microVM (${verdict.backend}) teardown or guest session cleanup could not be fully verified`
-          : verdict.kind === 'container' && !mountable
-            ? 'baseline tree is not under a review temp dir, so reruns executed directly rather than in a container'
+          : (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
+              !mountable
+            ? `baseline tree is not under a review temp dir, so reruns executed directly rather than in ${verdict.kind === 'bwrap' ? 'bwrap' : 'a container'}`
             : undefined;
   return {
     entries,
@@ -600,6 +601,7 @@ export function runTestDelta(args: TestDeltaArgs): TestDeltaReport {
     note: parts.join('. ') || 'nothing to report',
     executionBoundary: describeExecutionBoundary({
       policy,
+      verdict,
       backend: effectiveBackend,
       trustContext,
       teardownStatus,

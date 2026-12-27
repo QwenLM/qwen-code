@@ -6,9 +6,12 @@
  */
 
 import { gracefulExit } from './cleanup.js';
+
 import { sessionLogger } from '@qwen-code/core';
 
 export async function exitCli(exitCode = 0) {
+  // Count a started subcommand once for the process exit summary.
+
   sessionLogger.setExitContext({
     reason: exitCode === 0 ? 'success' : 'fatal_error',
     exit_code: exitCode,

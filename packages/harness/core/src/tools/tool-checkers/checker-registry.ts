@@ -14,6 +14,7 @@ import {
   BASH_RESIZE_TOOL_NAME,
   CRON_CREATE_TOOL_NAME,
   CRON_DELETE_TOOL_NAME,
+  DELETE_TOOL_NAME,
   EDIT_TOOL_NAME,
   ENTER_PLAN_MODE_TOOL_NAME,
   ENTER_WORKTREE_TOOL_NAME,
@@ -144,6 +145,10 @@ export function createToolCheckerMap(
     createGrepToolChecker(deps.getSearchCwd, deps.internalPaths),
   );
   register(WRITE_FILE_TOOL_NAME, createWriteToolChecker(deps.internalPaths));
+  register(
+    DELETE_TOOL_NAME,
+    createWriteToolChecker(deps.internalPaths, DELETE_TOOL_NAME),
+  );
   register(EDIT_TOOL_NAME, createEditToolChecker(deps.internalPaths));
   register(
     NOTEBOOK_EDIT_TOOL_NAME,
@@ -239,7 +244,7 @@ export function createToolCheckerMap(
   // default allow; with no matching rule the permission mode resolves the
   // gap-shaped ask. Reading output and resizing are observation/viewport only
   // and stay allowed, but keep their own decision points so permission
-  // reports can tell them apart.
+  // telemetry can tell them apart.
   register(
     BASH_INPUT_TOOL_NAME,
     createBashInputToolChecker(BASH_INPUT_TOOL_NAME),

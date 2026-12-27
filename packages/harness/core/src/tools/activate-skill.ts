@@ -6,6 +6,12 @@
  */
 
 import { MODEL_ONLY_HINTS } from '../codemode/types.js';
+import { normalizeSkillMetadataText } from '../skills/skill-presentation.js';
+import {
+  buildScopedSkillReminder,
+  directorySkillVariants,
+  isRecursiveSkillVariant,
+} from '../skills/scopedSkillReminder.js';
 import {
   BaseDeclarativeTool,
   BaseToolInvocation,
@@ -21,7 +27,10 @@ import type { ToolUseContext } from './tool-types.js';
 import { SKILL_TOOL_NAME } from './tool-names.js';
 import { ToolErrorType } from './tool-error.js';
 import { createToolParameterDiagnosticData } from './tool-parameter-diagnostics.js';
-import { getActivateSkillDeclaration } from './definitions/dynamic-declaration-helpers.js';
+import {
+  ACTIVATE_SKILL_PARAMETER_VALIDATION_SCHEMA,
+  getActivateSkillDeclaration,
+} from './definitions/dynamic-declaration-helpers.js';
 import {
   registerFrontmatterHooks,
   clearFrontmatterHooks,
@@ -44,6 +53,7 @@ import { ProgressTracker } from '../agents/progressTracker.js';
 import type { SkillDefinition } from '@qwen-code/resource';
 import type { LocalAgentDefinition } from '../agents/types.js';
 import {
+  buildSkillTelemetryData,
   buildSkillPromptContent,
   activateInlineSkill,
   prepareSkillBody,
@@ -59,6 +69,14 @@ import { captureSkillFeatureFacts } from '../extensions/extension-feature-builde
 import type { ExtensionExecutionRawRecord } from '../extensions/extension-features.js';
 import { runLogger } from '../utils/runLogger.js';
 import type { SkillHookContext } from '../hooks/types.js';
+import { HookEventName } from '../hooks/types.js';
+import {
+  assertSkillCanActivate,
+  assertSkillHookCanRun,
+  isSkillHookAvailable,
+  waitForSkillActivationState,
+  type SkillActivationContext,
+} from '../skills/skillActivationState.js';
 
 /**
  * Constructs a default LocalAgentDefinition for skill fork execution
@@ -149,12 +167,15 @@ async function runForkedSkillCore(
   parentContext?: AgentLoopContext,
   customContext?: Readonly<Record<string, string>>,
   skillContext?: SkillHookContext,
+  activationContext: SkillActivationContext = {
+    source: 'model',
+    isMainSession: false,
+  },
 ): Promise<string> {
+  signal.throwIfAborted();
   const skillName = skill.name;
   const skillDir = skill.skillRoot;
   if (skillContext) skillContext.failure_stage = 'preparation';
-
-  await config.getSkillManager().recordUsage(skillName);
 
   const skillBody = await prepareSkillBody(
     config,
@@ -163,8 +184,17 @@ async function runForkedSkillCore(
     skillDir,
     args,
     createSkillShellPermissionCheck(config, skill, parentContext),
+    {
+      beforeShellCommand: () => {
+        signal.throwIfAborted();
+        assertSkillCanActivate(config, skillName, activationContext, skill);
+      },
+    },
   );
   const skillPrompt = buildSkillPromptContent(skill, skillBody);
+  signal.throwIfAborted();
+  await config.getSkillManager().recordUsage(skillName);
+  signal.throwIfAborted();
   if (skillContext) skillContext.failure_stage = 'injection';
 
   // Fallback chain: skill.agent → first local agent → default definition.
@@ -197,16 +227,25 @@ async function runForkedSkillCore(
 
   const hookAgentId = `skill:${skillName}:fork`;
   const hookSystem = config.getHookSystem?.();
+  let hooksRegistered = false;
   let registries: SubagentRegistries | undefined;
 
   try {
-    if (skill.hooks && Object.keys(skill.hooks).length > 0 && hookSystem) {
+    if (hookSystem && skill.hooks && isSkillHookAvailable(config, skill)) {
+      hooksRegistered = true;
       registerFrontmatterHooks(
         hookSystem,
         hookAgentId,
         skill.hooks,
         true,
         true,
+        {
+          wait: async (event) => {
+            if (event !== HookEventName.ConfigChange)
+              await waitForSkillActivationState(config, skillName);
+          },
+          assert: () => assertSkillHookCanRun(config, skill),
+        },
       );
     }
 
@@ -238,6 +277,19 @@ async function runForkedSkillCore(
       model,
     );
 
+    const spawnedBySkill = skill.unqualifiedName ?? skillName;
+    Object.assign(registries.schedulerContext, { spawnedBySkill });
+    const scopeReminder = await buildScopedSkillReminder(config, skill, {
+      toolNames: ((await registries.toolRegistry.getSchema?.(model)) ?? []).map(
+        (tool) => tool.name,
+      ),
+      isMainSession: false,
+      spawnedBySkill,
+      asAttachment: true,
+      signal,
+    });
+
+    signal.throwIfAborted();
     const result = await runSubagent({
       definition: effectiveDefinition,
       querySelection: requestedReasoning
@@ -249,6 +301,7 @@ async function runForkedSkillCore(
         : undefined,
       agentId,
       prompt: skillPrompt,
+      scopedSkillReminder: scopeReminder,
       systemPrompt,
       model,
       promptId,
@@ -287,7 +340,7 @@ async function runForkedSkillCore(
     }
     return result.textContent?.trim() || 'Skill completed with no output.';
   } finally {
-    if (hookSystem) {
+    if (hookSystem && hooksRegistered) {
       clearFrontmatterHooks(hookSystem, hookAgentId);
     }
     // Nothing to revoke: the fork's grants lived on its own override, which goes
@@ -321,18 +374,21 @@ export async function executeForkedSkillDirect(
   const facts = lifecycle.context;
 
   try {
-    if (!call) await lifecycle.pre();
+    if (!call) {
+      await lifecycle.pre();
+      await waitForSkillActivationState(config, String(lifecycle.input['skill']));
+    }
 
     const effective = config
       .getSkillManager()
       .getSkill(String(lifecycle.input['skill']));
-    if (
-      !effective ||
-      effective.disabled ||
-      effective.userInvocable === false ||
-      effective.context !== 'fork'
-    )
+    if (!effective || effective.context !== 'fork')
       throw new Error('Requested fork skill is unavailable.');
+    const activationContext: SkillActivationContext = {
+      source: 'user',
+      userRequestedSkill: skill.name,
+    };
+    assertSkillCanActivate(config, effective.name, activationContext);
 
     const result = await runForkedSkillCore(
       config,
@@ -345,6 +401,7 @@ export async function executeForkedSkillDirect(
       config, // Slash commands run in the root session's AgentLoopContext.
       undefined,
       facts,
+      activationContext,
     );
     lifecycle.activated = facts.skill_activated === true;
     lifecycle.stage = facts.failure_stage ?? 'execution';
@@ -447,6 +504,7 @@ class ActivateSkillToolInvocation extends BaseToolInvocation<
     _signal: AbortSignal,
     updateOutput?: (output: ToolLiveOutput) => void,
   ): Promise<ToolResult> {
+    await waitForSkillActivationState(this.config, this.params.skill);
     const requestedSkillName = this.params.skill;
     const skillManager = this.config.getSkillManager();
     const skill = skillManager.getSkill(requestedSkillName);
@@ -466,19 +524,32 @@ class ActivateSkillToolInvocation extends BaseToolInvocation<
       );
     }
 
+    const activationContext = this.activationContext();
     if (!skill) {
       // Suggest only what this caller may actually activate: anything else
       // sends the retry straight into a guaranteed rejection here or in
       // checkPermissions (disable-model-invocation, visibility override,
       // unactivated conditional skill, or main-session allowlist). The
       // model-visible set already excludes all of these.
-      const skills = skillManager.getModelVisibleSkills({
-        isMainSession: this._toolCallScopeId === ROOT_TOOL_CALL_SCOPE_ID,
-      });
-      const availableSkills = skills.map((s) => s.name).join(', ');
-      const errorMessage = availableSkills
-        ? `Skill "${requestedSkillName}" not found. Available skills are: ${availableSkills}`
-        : `Skill "${requestedSkillName}" not found. No skills are available to activate.`;
+      const skills = skillManager
+        .getModelVisibleSkills({
+          isMainSession: activationContext.isMainSession,
+        })
+        .filter(
+          (s) =>
+            !isRecursiveSkillVariant(s, this._parentContext?.spawnedBySkill),
+        );
+      const variants = directorySkillVariants(skills, requestedSkillName);
+      const suggestions = (variants.length ? variants : skills)
+        .map((s) => normalizeSkillMetadataText(s.name))
+        .join(', ');
+      const requested = normalizeSkillMetadataText(requestedSkillName);
+      const errorMessage =
+        variants.length > 0
+          ? `Unknown skill: ${requested}. Directory-scoped variants exist: ${suggestions} — invoke the variant whose directory contains the files you are working on.`
+          : suggestions
+            ? `Skill "${requested}" not found. Available skills are: ${suggestions}`
+            : `Skill "${requested}" not found. No skills are available to activate.`;
       return {
         llmContent: `Error: ${errorMessage}`,
         returnDisplay: `Error: ${errorMessage}`,
@@ -498,50 +569,36 @@ class ActivateSkillToolInvocation extends BaseToolInvocation<
 
     const skillName = skill.name;
 
-    // The model may remember or guess a skill name after settings remove it
-    // from the visible list. Enforce the setting again at execution time so a
-    // direct Skill tool call cannot bypass the model-facing filter.
-    if (skill.disabled) {
-      const errorMessage = `Skill "${skillName}" is unavailable.`;
-      return {
-        llmContent: `Error: ${errorMessage}`,
-        returnDisplay: `Error: ${errorMessage}`,
-        error: {
-          message: errorMessage,
-          type: ToolErrorType.POLICY_VIOLATION,
-        },
-      };
-    }
-
-    // SK27: Block skills with disable-model-invocation
-    if (skill.disableModelInvocation) {
-      const errorMessage = `Skill "${skillName}" cannot be activated via the Skill tool due to disable-model-invocation`;
-      return {
-        llmContent: `Error: ${errorMessage}`,
-        returnDisplay: `Error: ${errorMessage}`,
-        error: {
-          message: errorMessage,
-          type: ToolErrorType.POLICY_VIOLATION,
-        },
-      };
-    }
-
     // SK32/SK33: Fork execution — run skill in an isolated sub-agent
     if (skill.context === 'fork') {
+      try {
+        assertSkillCanActivate(this.config, skillName, activationContext);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return {
+          llmContent: `Error: ${message}`,
+          returnDisplay: `Error: ${message}`,
+          error: { message, type: ToolErrorType.POLICY_VIOLATION },
+        };
+      }
       return this.executeForkedSkill(skill, _signal, updateOutput);
     }
 
     // Inline path — delegate to the shared function
-    if (updateOutput) {
-      updateOutput(`Launching skill: ${skillName}`);
-    }
-    if (this._skillHookContext)
-      this._skillHookContext.failure_stage = 'preparation';
     const outcome = await activateInlineSkill(
       this.config,
       skillName,
       this.params.args,
       {
+        activationContext,
+        signal: _signal,
+        preparedSkill: skill,
+        deferCommit: true,
+        onPrepare: () => {
+          updateOutput?.(`Launching skill: ${skillName}`);
+          if (this._skillHookContext)
+            this._skillHookContext.failure_stage = 'preparation';
+        },
         context: this._parentContext,
         toolNames: this._toolNames,
         agentDepth: this._parentContext?.agentDepth,
@@ -570,35 +627,37 @@ class ActivateSkillToolInvocation extends BaseToolInvocation<
     // and skill-level permission overlay (allowedTools) to subsequent
     // inference turns, scoped to the current query's ToolUseContext.
     const allowedTools = skill.allowedTools;
-    const hasOverrides = result.skillOverrides || allowedTools?.length;
-    const contextModifier = hasOverrides
-      ? (ctx: ToolUseContext): ToolUseContext => ({
-          ...ctx,
-          ...(result.skillOverrides
-            ? {
-                skillOverrides: {
-                  ...ctx.skillOverrides,
-                  ...result.skillOverrides,
-                },
-              }
-            : {}),
-          ...(allowedTools?.length
-            ? {
-                skillPermissionOverlay: {
-                  allowedToolPatterns: [
-                    ...(ctx.skillPermissionOverlay?.allowedToolPatterns ?? []),
-                    ...allowedTools,
-                  ],
-                },
-              }
-            : {}),
-        })
-      : undefined;
+    const contextModifier = (ctx: ToolUseContext): ToolUseContext => ({
+      ...ctx,
+      activeSkill: skill.unqualifiedName ?? skillName,
+      ...(result.skillOverrides
+        ? {
+            skillOverrides: {
+              ...ctx.skillOverrides,
+              ...result.skillOverrides,
+            },
+          }
+        : {}),
+      ...(allowedTools?.length
+        ? {
+            skillPermissionOverlay: {
+              allowedToolPatterns: [
+                ...(ctx.skillPermissionOverlay?.allowedToolPatterns ?? []),
+                ...allowedTools,
+              ],
+            },
+          }
+        : {}),
+    });
+
+    const scopeReminder = result.scopedVariantReminder;
 
     return {
       llmContent: result.llmContent,
       returnDisplay: result.returnDisplay,
+      data: { ...buildSkillTelemetryData(skill), ...result.dedupTelemetry },
       toolUseResult: buildInlineSkillResult(skill),
+      commitSkillActivation: result.commit,
       newMessages: [
         {
           role: 'user',
@@ -606,9 +665,23 @@ class ActivateSkillToolInvocation extends BaseToolInvocation<
           // metadata is filtered from model-visible content).
           content: result.skillBodyContent,
           isMeta: result.isMeta,
+          ...(result.invokedSkill ? { invokedSkill: result.invokedSkill } : {}),
         },
+        ...(scopeReminder
+          ? [{ role: 'user' as const, content: scopeReminder, isMeta: true }]
+          : []),
       ],
       contextModifier,
+    };
+  }
+
+  private activationContext(): SkillActivationContext {
+    return {
+      source: 'model',
+      isMainSession:
+        this._toolCallScopeId === undefined ||
+        this._toolCallScopeId === ROOT_TOOL_CALL_SCOPE_ID,
+      turnId: this._parentBusinessInfo?.id,
     };
   }
 
@@ -645,6 +718,7 @@ class ActivateSkillToolInvocation extends BaseToolInvocation<
         this._parentContext,
         this._customContext,
         this._skillHookContext,
+        this.activationContext(),
       );
 
       const resultLabel =
@@ -668,6 +742,7 @@ class ActivateSkillToolInvocation extends BaseToolInvocation<
       return {
         llmContent,
         returnDisplay: progress ?? fallbackDisplay,
+        data: buildSkillTelemetryData(skill),
         toolUseResult: buildForkedSkillPayloadResult(
           skillName,
           fallbackDisplay,
@@ -744,8 +819,12 @@ const SAFE_SKILL_PROPERTIES = new Set([
   'pluginId',
   'resolvedPath',
   'alsoDefinedAt',
+  // Directory-scope metadata (disambiguation bookkeeping only)
+  'directoryScope',
+  'unqualifiedName',
   // 只记录度量归属和文件位置，不授予执行能力，也不应改变原有审批行为。
   'plugin',
+  'marketplace',
   'resourceLocation',
   // Dynamic skill support
   'getBody',
@@ -760,6 +839,10 @@ const SAFE_SKILL_PROPERTIES = new Set([
  * are NOT considered safe.
  */
 export function skillHasOnlySafeProperties(skill: SkillDefinition): boolean {
+  // Non-builtin forked skills spin up a subagent that inherits agent tools.
+  if (skill.context === 'fork' && !skill.isBuiltin) {
+    return false;
+  }
   for (const key of Object.keys(skill)) {
     if (SAFE_SKILL_PROPERTIES.has(key)) continue;
 
@@ -803,6 +886,10 @@ export class ActivateSkillTool extends BaseDeclarativeTool<
       true,
       true,
     );
+  }
+
+  protected override get parameterValidationSchema() {
+    return ACTIVATE_SKILL_PARAMETER_VALIDATION_SCHEMA;
   }
 
   override toClassifierInput(input: ActivateSkillToolParams): unknown {

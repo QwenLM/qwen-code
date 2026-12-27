@@ -21,8 +21,9 @@ import {
   FatalInputError,
   isAbortError,
   Logger,
-  sessionStatsService,
+  uiTelemetryService,
   type Config,
+  type DirectSkillActivation,
   pickQueryOverrides,
 } from '@qwen-code/core';
 import { CommandService } from './services/CommandService.js';
@@ -59,8 +60,7 @@ export type NonInteractiveSlashResult =
       effort?: string;
       isMeta: boolean;
       commandInvocationId: string;
-      skillActivation?: {
-        skillName: string;
+      skillActivation?: DirectSkillActivation & {
         activationSource: 'slash_command';
       };
     }
@@ -178,11 +178,13 @@ export const handleSlashCommand = async (
     );
   } catch (error) {
     if (abortController.signal.aborted || isAbortError(error)) {
+
       return {
         type: 'direct_output',
         resultText: '',
       };
     }
+
     throw error;
   }
   const commands = commandService.getCommands();
@@ -205,6 +207,7 @@ export const handleSlashCommand = async (
             resultText: '',
           };
         }
+
         throw error;
       }
 
@@ -212,7 +215,7 @@ export const handleSlashCommand = async (
       const sessionStats: SessionStatsState = {
         sessionId: config?.getSessionId(),
         sessionStartTime: new Date(),
-        stats: sessionStatsService.getStats(),
+        metrics: uiTelemetryService.getMetrics(),
         lastPromptTokenCount: 0,
         promptCount: 1,
       };
@@ -250,6 +253,7 @@ export const handleSlashCommand = async (
             resultText: '',
           };
         }
+
         throw error;
       }
       if (abortController.signal.aborted) {
@@ -285,6 +289,7 @@ export const handleSlashCommand = async (
               commandInvocationId,
             };
           }
+
           return { type: 'direct_output', resultText: '' };
         case 'message':
           return {
@@ -295,6 +300,7 @@ export const handleSlashCommand = async (
         case 'local_command_result':
           // Fork skills and local commands executed directly — return their
           // result without starting a model query.
+
           return {
             type: 'direct_output',
             resultText: result.text,
@@ -307,6 +313,7 @@ export const handleSlashCommand = async (
           // occur because of bypass permissions mode.
           // This ensures that if a command *does* request confirmation (e.g.
           // in the future with more granular permissions), it's handled appropriately.
+
           throw new FatalInputError(
             'Exiting due to a confirmation prompt requested by the command.',
           );

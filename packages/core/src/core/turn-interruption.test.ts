@@ -471,8 +471,9 @@ describe('detectTurnInterruption with authoritative notification provenance', ()
   });
 
   it('leaves the shape-only contract untouched for one-argument callers', () => {
-    // `tailHoldsAnyFunctionCall` (packages/cli/src/serve/prompt-terminal-ledger.ts)
-    // calls `effectiveHistoryEnd(apiHistory)` with no provenance; it must keep
+    // `classifySessionPromptReconciliation` / `tailHoldsAnyFunctionCall`
+    // (packages/core/src/services/session-prompt-reconciliation.ts) calls
+    // `effectiveHistoryEnd(apiHistory)` with no provenance; it must keep
     // getting exactly the trim it gets today.
     const history = envelopeTailHistory();
     expect(effectiveHistoryEnd(history)).toBe(2);

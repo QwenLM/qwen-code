@@ -13,8 +13,11 @@ import { tmpdir } from 'node:os';
 import {
   beginResumeRead,
   ModelTransportManager,
+  readAgentTaskRecord,
+  registerAgentTask,
   ResourceService,
   TranscriptStore,
+  WorkspaceContext,
   type Message,
   type Model,
   type ModelConfig,
@@ -33,6 +36,7 @@ import {
   type ResumeRuntimeConfigRestoreResult,
 } from '../../utils/resumeModel.js';
 import { ThreadSession, type ThreadSessionParams } from './threadSession.js';
+import type { ThreadCallContext } from './contract/hostContext.js';
 import type { SessionResumeData } from '@qwen-code/core';
 
 vi.mock('../../utils/resumeModel.js', () => ({
@@ -65,6 +69,8 @@ interface ResumeInternals {
   loadResumeMetadata(config: Config): Promise<void>;
   applyResumeRuntimeConfig(config: Config): Promise<void>;
   applyResumeWorkspaceDirectories(config: Config): void;
+  scheduleResumeSubagentTaskReconcile(config: Config): void;
+  subagentTaskReconcilePromise: Promise<void> | undefined;
   releaseResumeLease(): void;
   resumeSnapshot: SessionResumeData | undefined;
   resumeReadState: unknown;
@@ -77,6 +83,17 @@ function internalsOf(session: ThreadSession): ResumeInternals {
 async function dispose(options: ThreadSessionParams): Promise<void> {
   await options.resourceService.dispose();
   await options.settingsService.dispose();
+}
+
+function setEnsureAuthReady(
+  options: ThreadSessionParams,
+  ensureAuthReady: () => Promise<void>,
+): void {
+  (
+    options.host.requests as unknown as {
+      ensureAuthReady?: () => Promise<void>;
+    }
+  ).ensureAuthReady = ensureAuthReady;
 }
 
 function userMessage(uuid: string, sessionId: string): Message {
@@ -96,7 +113,7 @@ function isolateSidecar(): void {
       openSessionStateStore(): unknown;
     },
     'openSessionStateStore',
-  ).mockReturnValue({});
+  ).mockReturnValue({ getSegment: vi.fn().mockResolvedValue(undefined) });
 }
 
 async function transcriptFixture(persistence = true) {
@@ -143,6 +160,7 @@ async function transcriptFixture(persistence = true) {
     },
   };
   const overrides: Record<string, unknown> = {
+    queryEventRuntime: { store: { deleteSession: vi.fn() } },
     getSessionId: () => options.sessionId,
     getWorkingDir: () => root,
     getProjectRoot: () => root,
@@ -315,6 +333,50 @@ describe('ThreadSession resume 元数据', () => {
     }
   });
 
+  it('resume reads back the directories persisted by addDirectories / removeDirectories', async () => {
+    const f = await transcriptFixture();
+    try {
+      const root = await fs.realpath(f.root);
+      const other = path.join(root, 'other');
+      await fs.mkdir(other);
+      const workspace = new WorkspaceContext(root);
+      Object.assign(f.config, {
+        getWorkspaceContext: () => workspace,
+        permission: undefined,
+        shouldLoadMemoryFromIncludeDirectories: () => false,
+      });
+      isolateSidecar();
+      const ctx = {} as ThreadCallContext;
+      const resumedDirectories = async (
+        change: (session: ThreadSession) => Promise<unknown>,
+      ) => {
+        const session = new ThreadSession(f.options);
+        Object.assign(session, { config: f.config, settings: {} });
+        await session.getQueryRunner();
+        await change(session);
+        await session.close();
+        const reopened = new ThreadSession(f.options);
+        await internalsOf(reopened).loadResumeMetadata(f.config);
+        const directories = internalsOf(reopened).resumeSnapshot?.directories;
+        await reopened.close();
+        return directories;
+      };
+
+      expect(
+        await resumedDirectories((session) =>
+          session.addDirectories(ctx, [other], { persist: true }),
+        ),
+      ).toEqual([root, other]);
+      expect(
+        await resumedDirectories((session) =>
+          session.removeDirectories(ctx, [other], { persist: true }),
+        ),
+      ).toEqual([root]);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it('plain resume 截点同时约束运行历史、续写父节点与冷恢复', async () => {
     const f = await transcriptFixture();
     const droppedTurn = '22222222-2222-4222-8222-222222222222';
@@ -477,7 +539,7 @@ describe('ThreadSession resume 元数据', () => {
         }
       ).releasedResumeAttempt;
       expect(failedAttempt?.signal.aborted).toBe(true);
-      const other = await beginResumeRead({ limits: { timeoutMs: 100 } });
+      const other = await beginResumeRead({ signal: AbortSignal.timeout(100) });
       other.finish();
 
 
@@ -803,6 +865,72 @@ describe('ThreadSession resume 恢复应用', () => {
     return dispose(options);
   });
 
+  it('恢复运行配置前先等宿主身份准备结算', async () => {
+    mockedRestore.mockClear();
+    const order: string[] = [];
+    const options = params();
+    const ensureAuthReady = vi.fn(async () => {
+      order.push('auth');
+    });
+    setEnsureAuthReady(options, ensureAuthReady);
+    mockedRestore.mockImplementationOnce(async () => {
+      order.push('restore');
+      return {};
+    });
+    const session = new ThreadSession(options);
+    const internals = internalsOf(session);
+    internals.resumeSnapshot = {
+      sessionId: 'resume-metadata',
+      messages: [],
+      model: 'm-1',
+    } as SessionResumeData;
+
+    await internals.applyResumeRuntimeConfig({} as Config);
+
+    expect(ensureAuthReady).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['auth', 'restore']);
+    return dispose(options);
+  });
+
+  it('身份准备失败时原样上抛且不恢复运行配置', async () => {
+    mockedRestore.mockClear();
+    const failure = new Error('AUTH_REQUIRED');
+    const options = params();
+    setEnsureAuthReady(
+      options,
+      vi.fn(async () => {
+        throw failure;
+      }),
+    );
+    const session = new ThreadSession(options);
+    const internals = internalsOf(session);
+    internals.resumeSnapshot = {
+      sessionId: 'resume-metadata',
+      messages: [],
+      model: 'm-1',
+    } as SessionResumeData;
+
+    await expect(
+      internals.applyResumeRuntimeConfig({} as Config),
+    ).rejects.toBe(failure);
+    expect(mockedRestore).not.toHaveBeenCalled();
+    return dispose(options);
+  });
+
+  it('没有恢复快照时不触发宿主身份准备', async () => {
+    const options = params();
+    const ensureAuthReady = vi.fn(async () => {});
+    setEnsureAuthReady(options, ensureAuthReady);
+    const session = new ThreadSession(options);
+    const internals = internalsOf(session);
+    internals.resumeSnapshot = undefined;
+
+    await internals.applyResumeRuntimeConfig({} as Config);
+
+    expect(ensureAuthReady).not.toHaveBeenCalled();
+    return dispose(options);
+  });
+
   it('applyResumeWorkspaceDirectories：目录进 WorkspaceContext 与 permission，并刷新文件发现', () => {
     const options = params();
     const session = new ThreadSession(options);
@@ -856,5 +984,135 @@ describe('ThreadSession resume 恢复应用', () => {
     internals.applyResumeWorkspaceDirectories(config);
     expect(addDirectories).not.toHaveBeenCalled();
     return dispose(options);
+  });
+
+  it('非 fork resume 异步协调历史遗留的 running 子 Agent 记录为 interrupted', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'thread-reconcile-'));
+    const sessionTranscriptPath = path.join(root, 'resume-metadata.jsonl');
+    const options = {
+      ...params(),
+      cwd: root,
+      resumeTranscriptPath: sessionTranscriptPath,
+    };
+    try {
+      await registerAgentTask({
+        projectRoot: { sessionTranscriptPath },
+        sessionId: options.sessionId,
+        taskId: 'stale-task-1',
+        executionId: 2_000_000_001,
+        agentId: 'agent-stale-1',
+        agentType: 'general-purpose',
+        description: 'interrupted across restart',
+      });
+
+      const session = new ThreadSession(options);
+      const internals = internalsOf(session);
+      const config = {
+        getSessionId: () => options.sessionId,
+        getSessionPersistence: () => true,
+      } as unknown as Config;
+
+      internals.scheduleResumeSubagentTaskReconcile(config);
+      const firstPromise = internals.subagentTaskReconcilePromise;
+      expect(firstPromise).toBeDefined();
+      // 单飞去重：重复调用不启动第二次协调。
+      internals.scheduleResumeSubagentTaskReconcile(config);
+      expect(internals.subagentTaskReconcilePromise).toBe(firstPromise);
+
+      await firstPromise;
+
+      const updated = await readAgentTaskRecord(
+        { sessionTranscriptPath },
+        options.sessionId,
+        'stale-task-1',
+      );
+      expect(updated?.status).toBe('interrupted');
+    } finally {
+      await dispose(options);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fork 会话不协调源会话的 subagent task 记录', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'thread-reconcile-fork-'));
+    const sessionTranscriptPath = path.join(root, 'fork-session.jsonl');
+    const options = {
+      ...params(),
+      cwd: root,
+      resumeTranscriptPath: sessionTranscriptPath,
+      forked: true,
+    };
+    try {
+      await registerAgentTask({
+        projectRoot: { sessionTranscriptPath },
+        sessionId: options.sessionId,
+        taskId: 'source-task-1',
+        executionId: 2_000_000_001,
+        agentId: 'agent-source-1',
+        agentType: 'general-purpose',
+        description: 'source running task',
+      });
+
+      const session = new ThreadSession(options);
+      const internals = internalsOf(session);
+      const config = {
+        getSessionId: () => options.sessionId,
+        getSessionPersistence: () => true,
+      } as unknown as Config;
+
+      internals.scheduleResumeSubagentTaskReconcile(config);
+      expect(internals.subagentTaskReconcilePromise).toBeUndefined();
+
+      const record = await readAgentTaskRecord(
+        { sessionTranscriptPath },
+        options.sessionId,
+        'source-task-1',
+      );
+      expect(record?.status).toBe('running');
+    } finally {
+      await dispose(options);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('协调使用已解析的 resume 快照路径，而不是只看启动参数', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'thread-reconcile-snap-'));
+    const sessionTranscriptPath = path.join(root, 'resolved-session.jsonl');
+    // `--resume <id>` 时启动参数里没有 transcript 路径，路径来自加载后的快照。
+    const options = { ...params(), cwd: root };
+    try {
+      await registerAgentTask({
+        projectRoot: { sessionTranscriptPath },
+        sessionId: options.sessionId,
+        taskId: 'snapshot-task-1',
+        executionId: 2_000_000_001,
+        agentId: 'agent-snapshot-1',
+        agentType: 'general-purpose',
+        description: 'stale task under the resolved transcript',
+      });
+
+      const session = new ThreadSession(options);
+      const internals = internalsOf(session);
+      internals.resumeSnapshot = {
+        sessionPath: sessionTranscriptPath,
+      } as SessionResumeData;
+      const config = {
+        getSessionId: () => options.sessionId,
+        getSessionPersistence: () => true,
+      } as unknown as Config;
+
+      internals.scheduleResumeSubagentTaskReconcile(config);
+      await internals.subagentTaskReconcilePromise;
+
+      const record = await readAgentTaskRecord(
+        { sessionTranscriptPath },
+        options.sessionId,
+        'snapshot-task-1',
+      );
+      expect(record?.status).toBe('interrupted');
+    } finally {
+      await dispose(options);
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

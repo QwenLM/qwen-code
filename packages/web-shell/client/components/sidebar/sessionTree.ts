@@ -5,31 +5,169 @@
  */
 
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { hasLiveWork } from '../../session-catalog/session-live-work';
+import {
+  sortSessionStackSiblings,
+  type SessionStackInfo,
+} from './session-stack';
 
 const STORAGE_PREFIX = 'qwen.web-shell.sidebar.session-tree-expanded:';
 
+export type SessionTreeChildStatus =
+  | 'approval'
+  | 'input'
+  | 'error'
+  | 'running'
+  | 'unread'
+  | null;
+
+const CHILD_STATUS_RANK: Record<
+  Exclude<SessionTreeChildStatus, null>,
+  number
+> = {
+  approval: 0,
+  input: 1,
+  error: 2,
+  running: 3,
+  unread: 4,
+};
+
 export interface SessionTreeOptions {
+  childLimit?: number;
+  showAllParentIds?: ReadonlySet<string>;
+  activeSessionId?: string;
+  editingSessionId?: string;
+  focusedChildSessionId?: string | null;
+  menuAnchorSessionId?: string | null;
   expandedParentIds?: ReadonlySet<string>;
   /**
-   * Parent ids rendered expanded regardless of the stored toggle. A search
-   * uses this so a matched child is never hidden behind a collapsed parent.
+   * Parent ids rendered expanded regardless of the stored toggle. A search or
+   * an active child session uses this so the target row is never hidden behind
+   * a collapsed parent.
    */
   forceExpandedParentIds?: ReadonlySet<string>;
+  /** Reports whether a child session has an unread completed turn. */
+  isSessionUnread?: (session: DaemonSessionSummary) => boolean;
+  /**
+   * Stacked-session relations derived once for the whole workspace page. Child
+   * rows are ordered bottom → top where the evidence relates them; the map is
+   * built by the caller so every surface shares one derivation.
+   */
+  stacks?: ReadonlyMap<string, SessionStackInfo>;
 }
 
 export interface SessionTreeRow {
   session: DaemonSessionSummary;
+  disclosure?: {
+    parentId: string;
+    hidden: number;
+    status: SessionTreeChildStatus;
+    count: number;
+  };
   depth: 0 | 1;
   childCount: number;
   expanded: boolean;
+  isLastChild: boolean;
+  childStatus: SessionTreeChildStatus;
+  childStatusCount?: number;
+  /** Present only when the session belongs to a stack of two or more. */
+  stack?: SessionStackInfo;
 }
 
-/** Tree state a session row needs to render its chevron and indentation. */
+/** Tree state a session row needs to render its chevron, badge, and indent. */
 export interface SessionTreeRenderOptions {
   depth: 0 | 1;
   childCount: number;
   expanded: boolean;
+  isLastChild: boolean;
+  childStatus: SessionTreeChildStatus;
+  childStatusCount?: number;
+  stack?: SessionStackInfo;
   onToggle: () => void;
+  onRowFocus?: (rowElement: HTMLElement) => void;
+  onRowBlur?: () => void;
+  onRowMenuOpenChange?: (open: boolean) => void;
+}
+
+function childStatusOf(
+  child: DaemonSessionSummary,
+  isUnread?: SessionTreeOptions['isSessionUnread'],
+): SessionTreeChildStatus {
+  if (child.isWaitingForPermission) return 'approval';
+  if (child.isWaitingForUserQuestion) return 'input';
+  if (child.hasTurnError) return 'error';
+  if (hasLiveWork(child)) return 'running';
+  return isUnread?.(child) ? 'unread' : null;
+}
+
+export function summarizeSessionTreeChildStatus(
+  children: readonly DaemonSessionSummary[],
+  isSessionUnread?: SessionTreeOptions['isSessionUnread'],
+) {
+  let status: SessionTreeChildStatus = null;
+  let count = 0;
+  for (const child of children) {
+    const next = childStatusOf(child, isSessionUnread);
+    if (!next) continue;
+    if (next === status) count++;
+    else if (!status || CHILD_STATUS_RANK[next] < CHILD_STATUS_RANK[status]) {
+      status = next;
+      count = 1;
+    }
+  }
+  return { status, count };
+}
+
+function previewChildren(
+  parentId: string,
+  ordered: readonly DaemonSessionSummary[],
+  options: SessionTreeOptions,
+) {
+  const {
+    childLimit,
+    activeSessionId,
+    editingSessionId,
+    focusedChildSessionId,
+    menuAnchorSessionId,
+    isSessionUnread,
+  } = options;
+  if (!childLimit || ordered.length <= childLimit) return { visible: ordered };
+  if (options.showAllParentIds?.has(parentId)) {
+    return {
+      visible: ordered,
+      disclosure: { parentId, hidden: 0, status: null, count: 0 },
+    };
+  }
+  const ranked = ordered.map((child) => {
+    const pinned =
+      child.sessionId === activeSessionId ||
+      child.sessionId === editingSessionId ||
+      child.sessionId === focusedChildSessionId ||
+      child.sessionId === menuAnchorSessionId;
+    const status = childStatusOf(child, isSessionUnread);
+    return {
+      child,
+      rank: pinned ? -1 : status ? CHILD_STATUS_RANK[status] : Infinity,
+    };
+  });
+  ranked.sort((a, b) => a.rank - b.rank);
+  const pinnedCount = ranked.filter((item) => item.rank === -1).length;
+  const selected = new Set(
+    ranked
+      .slice(0, Math.max(childLimit, pinnedCount))
+      .map((item) => item.child),
+  );
+  const hidden = ordered.filter((child) => !selected.has(child));
+  const visible = ordered.filter((child) => selected.has(child));
+  if (hidden.length === 0) return { visible };
+  return {
+    visible,
+    disclosure: {
+      parentId,
+      hidden: hidden.length,
+      ...summarizeSessionTreeChildStatus(hidden, isSessionUnread),
+    },
+  };
 }
 
 /**
@@ -45,6 +183,7 @@ export function buildSessionTree(
 ): SessionTreeRow[] {
   const expandedParentIds = options.expandedParentIds;
   const forceExpandedParentIds = options.forceExpandedParentIds;
+  const isSessionUnread = options.isSessionUnread;
   const rootIds = new Set<string>();
   for (const session of sessions) {
     if (!session.parentSessionId) rootIds.add(session.sessionId);
@@ -59,6 +198,7 @@ export function buildSessionTree(
   }
 
   const rows: SessionTreeRow[] = [];
+  const stacks = options.stacks;
   for (const session of sessions) {
     const parentId = session.parentSessionId;
     if (!parentId) {
@@ -67,15 +207,46 @@ export function buildSessionTree(
         children.length > 0 &&
         (expandedParentIds?.has(session.sessionId) === true ||
           forceExpandedParentIds?.has(session.sessionId) === true);
+      const { status: childStatus, count: childStatusCount } =
+        summarizeSessionTreeChildStatus(children, isSessionUnread);
       rows.push({
         session,
         depth: 0,
         childCount: children.length,
         expanded,
+        isLastChild: false,
+        childStatus,
+        childStatusCount,
+        ...(stacks?.get(session.sessionId)
+          ? { stack: stacks.get(session.sessionId) }
+          : {}),
       });
       if (!expanded) continue;
-      for (const child of children) {
-        rows.push({ session: child, depth: 1, childCount: 0, expanded: false });
+      // Stacked siblings render bottom → top; unrelated children keep the
+      // page's activity order. Nesting stays at one level regardless.
+      const ordered = stacks
+        ? sortSessionStackSiblings(children, stacks)
+        : children;
+      const { visible, disclosure } = previewChildren(
+        session.sessionId,
+        ordered,
+        options,
+      );
+      for (let i = 0; i < visible.length; i += 1) {
+        const child = visible[i]!;
+        const isLastChild = i === visible.length - 1;
+        rows.push({
+          session: child,
+          depth: 1,
+          childCount: 0,
+          expanded: false,
+          isLastChild,
+          ...(isLastChild && disclosure ? { disclosure } : {}),
+          childStatus: null,
+          ...(stacks?.get(child.sessionId)
+            ? { stack: stacks.get(child.sessionId) }
+            : {}),
+        });
       }
       continue;
     }
@@ -84,9 +255,142 @@ export function buildSessionTree(
     // the loaded page — the child keeps a flat row so it stays reachable: no
     // other sidebar list would show an unarchived child of an archived parent.
     if (rootIds.has(parentId)) continue;
-    rows.push({ session, depth: 0, childCount: 0, expanded: false });
+    rows.push({
+      session,
+      depth: 0,
+      childCount: 0,
+      expanded: false,
+      isLastChild: false,
+      childStatus: null,
+      ...(stacks?.get(session.sessionId)
+        ? { stack: stacks.get(session.sessionId) }
+        : {}),
+    });
   }
   return rows;
+}
+
+export function countSessionTreeRoots(rows: readonly SessionTreeRow[]): number {
+  let count = 0;
+  for (const row of rows) {
+    if (row.depth === 0) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Slices a tree sequence by top-level root budget so expanding a visible parent
+ * reveals its children instead of clipping them at the preview limit.
+ */
+export function sliceSessionTreeRows(
+  rows: readonly SessionTreeRow[],
+  rootLimit: number,
+): SessionTreeRow[] {
+  if (rootLimit <= 0) return [];
+  const sliced: SessionTreeRow[] = [];
+  let roots = 0;
+  for (const row of rows) {
+    if (row.depth === 0) {
+      if (roots >= rootLimit) break;
+      roots += 1;
+      sliced.push(row);
+    } else if (roots > 0) {
+      sliced.push(row);
+    }
+  }
+  return sliced;
+}
+
+/**
+ * Returns the 0-based root index that owns the first matching row (its own
+ * root index for depth 0, or its parent's root index for depth 1), or -1.
+ */
+export function findSessionTreeRootIndex(
+  rows: readonly SessionTreeRow[],
+  predicate: (session: DaemonSessionSummary) => boolean,
+): number {
+  let rootIndex = -1;
+  for (const row of rows) {
+    if (row.depth === 0) rootIndex += 1;
+    if (predicate(row.session)) return rootIndex;
+  }
+  return -1;
+}
+
+/**
+ * Raises a preview root limit just enough to keep `activeSessionId` and a
+ * keyboard-focused child (with their expanded parents) visible without
+ * changing the caller's persisted visible count.
+ */
+export function resolveSessionTreeVisibleRootCount(
+  rows: readonly SessionTreeRow[],
+  baseRootLimit: number,
+  activeSessionId: string | undefined,
+  focusedSessionId?: string,
+  menuAnchorSessionId?: string,
+): number {
+  let visibleCount = baseRootLimit;
+  for (const sessionId of [
+    activeSessionId,
+    focusedSessionId,
+    menuAnchorSessionId,
+  ]) {
+    if (!sessionId) continue;
+    const rootIndex = findSessionTreeRootIndex(
+      rows,
+      (session) => session.sessionId === sessionId,
+    );
+    if (rootIndex >= 0) {
+      visibleCount = Math.max(visibleCount, rootIndex + 1);
+    }
+  }
+  return visibleCount;
+}
+
+/**
+ * Computes root-space preview slicing for flat and grouped sidebar lists so
+ * both an active session, a keyboard-focused child, their expanded parents,
+ * and an actively renamed row beyond the preview bound stay visible.
+ */
+export function resolveSessionTreePreview(options: {
+  rows: readonly SessionTreeRow[];
+  baseRootLimit: number;
+  activeSessionId: string | undefined;
+  focusedSessionId?: string | null;
+  menuAnchorSessionId?: string | null;
+  canLimit: boolean;
+  isEditingSession?: (session: DaemonSessionSummary) => boolean;
+}): {
+  rootCount: number;
+  visibleCount: number;
+  editingBeyondBound: boolean;
+  previewLimited: boolean;
+  displayedRows: readonly SessionTreeRow[];
+} {
+  const rootCount = countSessionTreeRoots(options.rows);
+  const visibleCount = resolveSessionTreeVisibleRootCount(
+    options.rows,
+    options.baseRootLimit,
+    options.activeSessionId,
+    options.focusedSessionId ?? undefined,
+    options.menuAnchorSessionId ?? undefined,
+  );
+  const editingBeyondBound =
+    options.isEditingSession !== undefined &&
+    findSessionTreeRootIndex(options.rows, options.isEditingSession) >=
+      visibleCount;
+  const previewLimited =
+    options.canLimit && !editingBeyondBound && rootCount > visibleCount;
+  const displayedRows = previewLimited
+    ? sliceSessionTreeRows(options.rows, visibleCount)
+    : options.rows;
+  return {
+    rootCount,
+    visibleCount,
+    editingBeyondBound,
+    previewLimited,
+    displayedRows,
+  };
 }
 
 export function readSessionTreeExpanded(storageId: string): Set<string> {

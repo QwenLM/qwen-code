@@ -43,7 +43,7 @@ export const PREFERENCE_SECTIONS: readonly PromptSectionDescriptor[] = [
     // memory 输入自己决定 lean 下渲染什么。SDK 明确提供的 prompt
     // 两种 bundle 返回同一份；CLI fallback 则提供两版。
     id: PROMPT_SECTION_ID.memoryAuto,
-    version: 2,
+    version: 3,
     systemBlock: 'dynamic',
     order: 130,
     requiredCapabilities: ['memory'],
@@ -54,16 +54,16 @@ export const PREFERENCE_SECTIONS: readonly PromptSectionDescriptor[] = [
   },
   {
     id: 'session.guidance',
-    version: 5,
+    version: 9,
     systemBlock: 'dynamic',
     order: 120,
     cacheVariant: (context) =>
-      `${context.bundle}:${context.renderInputs.sessionGuidance?.cacheVariant ?? 'none'}:skill-applicability=${context.skillApplicabilityGuidance === true}`,
+      `${context.bundle}:${context.renderInputs.sessionGuidance?.cacheVariant ?? 'none'}:skill-applicability=${context.skillApplicabilityGuidance === true}:agent-explicit-request=${context.agentExplicitRequestGuidance === true}`,
     render: (context) =>
       context.renderInputs.sessionGuidance?.computeForBundle(
         context.bundle,
         context.skillApplicabilityGuidance,
-      ) ??
-      null,
+        context.agentExplicitRequestGuidance,
+      ) ?? null,
   },
 ];

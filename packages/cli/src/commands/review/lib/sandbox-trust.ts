@@ -30,6 +30,7 @@ export type ReviewBoundaryExecutionClass =
 export type ReviewSandboxBackend =
   | 'direct'
   | 'container'
+  | 'bwrap'
   | 'firecracker'
   | 'vfkit'
   | 'provider-vm'

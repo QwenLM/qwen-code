@@ -73,9 +73,8 @@ export function taskIdForQuerySource(
 /** Request observation context shared by the agent loop and single-request forks. */
 interface ModelRequestExecutionContext {
   readonly onMainPromptTokenCount?: (inputTokens: number) => void;
-  readonly diagnostic?: ModelRequestDiagnostic & {
-    requestMessagesBuildDurationMs?: number;
-  };
+  readonly diagnostic?: Omit<ModelRequestDiagnostic, 'telemetryConfig'>;
+  readonly onEnterInference?: () => void;
 }
 
 /**
@@ -230,6 +229,9 @@ export async function* streamProviderRequest(
       request.cacheKey === undefined && sessionId
         ? { ...request, cacheKey: sessionId }
         : request;
+    if (!signal?.aborted) {
+      context.onEnterInference?.();
+    }
     // 以本次请求绑定会话，避免后台或子请求继承外层会话身份。
     const pendingResponse = sessionIdContext.run(sessionId ?? '', () =>
       provider.inference(inferenceRequest),
@@ -244,6 +246,12 @@ export async function* streamProviderRequest(
     let next = await events.next();
     while (!next.done) {
       firstEventAt ??= Date.now();
+      if (
+        next.value.type === 'stream_event' &&
+        next.value.event.type === 'message_delta'
+      ) {
+        next.value.contextWindow = contextWindow;
+      }
       yield next.value;
       next = await events.next();
     }
@@ -341,17 +349,20 @@ export function buildModelPrompt(
     tools,
     toolChoice,
     skipCacheWrite,
+    supportsVisionWithFallback,
   }: {
     system?: SystemPrompt;
     messages: readonly ModelStreamMessage[];
     tools: ModelStreamTool[];
     toolChoice?: ModelToolChoice;
     skipCacheWrite?: boolean;
+    supportsVisionWithFallback?: boolean;
   },
 ): ModelPrompt {
   const reasoning = selected.config.reasoning;
   let conversation = convertMessages(messages, skipCacheWrite, {
     supportsVision: selected.model.capabilities.vision,
+    supportsVisionWithFallback,
     maxRequestImages: getMaxRequestImages(),
   });
   if (reasoning?.preserve === false) {

@@ -102,8 +102,8 @@ export type PoolEvent =
        *     follow-up.
        * SDK consumers writing reducers around `'failed'` should NOT
        * assume "reconnect was attempted and exhausted"; the entry is
-       * simply terminal and the manager-side `onFailed` listener has
-       * evicted it from `pooledConnections`.
+       * simply terminal and every session's binding has let go of its
+       * lease on it.
        */
       lastError: string;
     };

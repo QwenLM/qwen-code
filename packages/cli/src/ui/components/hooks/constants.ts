@@ -4,11 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { hookEventSupportsMatcher } from '@qwen-code/qwen-code-core/hooks/hookPlanner.js';
 import {
   HooksConfigSource,
   HookEventName,
-  hookEventSupportsMatcher,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HookExitCode, HookEventDisplayInfo } from './types.js';
 import { t } from '../../../i18n/index.js';
 
@@ -291,7 +291,7 @@ export function getHookDescription(eventName: string): string {
       'Input to command is JSON with tool_name, tool_input, and tool_use_id. Output JSON with hookSpecificOutput containing decision to allow or deny.',
     ),
     [HookEventName.PermissionDenied]: t(
-      'Input to command is JSON with tool_name, tool_input, tool_use_id, and reason.',
+      'Input to command is JSON with tool_name, tool_input, tool_use_id, and reason. Output JSON with hookSpecificOutput.retry set to true to tell the model it may retry.',
     ),
     [HookEventName.TodoCreated]: t(
       'Input to command is JSON with todo_id, todo_content, todo_status, all_todos, and phase. In validation, output JSON with decision (allow/block/deny) and reason. In postWrite, block/deny is ignored.',

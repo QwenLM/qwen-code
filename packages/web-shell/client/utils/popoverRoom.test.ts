@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { popoverTopEdge, readPopoverSafeTop } from './popoverRoom';
+import { popoverVerticalBounds, readPopoverSafeTop } from './popoverRoom';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -11,7 +11,7 @@ afterEach(() => {
 function mockTops(tops: Map<Element, number>) {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
     function (this: HTMLElement) {
-      return { top: tops.get(this) ?? -1000 } as DOMRect;
+      return { top: tops.get(this) ?? -1000, bottom: 600 } as DOMRect;
     },
   );
 }
@@ -28,7 +28,7 @@ describe('readPopoverSafeTop', () => {
   });
 });
 
-describe('popoverTopEdge', () => {
+describe('popoverVerticalBounds', () => {
   it('stays below the lowest clipping edge and the declared safe top', () => {
     const shell = document.createElement('div');
     const body = document.createElement('div');
@@ -56,9 +56,9 @@ describe('popoverTopEdge', () => {
     );
 
     // The unclipped wrapper and the anchor itself do not bound the popover.
-    expect(popoverTopEdge(anchor)).toBe(53);
+    expect(popoverVerticalBounds(anchor)).toEqual({ top: 53, bottom: 600 });
     anchor.style.setProperty('--web-shell-popover-safe-top', '64px');
-    expect(popoverTopEdge(anchor)).toBe(64);
+    expect(popoverVerticalBounds(anchor).top).toBe(64);
   });
 
   it('falls back to the viewport top without clipping ancestors', () => {
@@ -66,7 +66,10 @@ describe('popoverTopEdge', () => {
     document.body.append(anchor);
     mockTops(new Map<Element, number>([[anchor, 200]]));
 
-    expect(popoverTopEdge(anchor)).toBe(0);
+    expect(popoverVerticalBounds(anchor)).toEqual({
+      top: 0,
+      bottom: window.innerHeight,
+    });
   });
 
   // The desktop empty-chat pane clips with overflow-y: auto, so `auto` alone
@@ -84,6 +87,6 @@ describe('popoverTopEdge', () => {
       ]),
     );
 
-    expect(popoverTopEdge(anchor)).toBe(70);
+    expect(popoverVerticalBounds(anchor).top).toBe(70);
   });
 });

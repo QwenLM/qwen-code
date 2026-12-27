@@ -34,12 +34,16 @@ function attachCommandStartup(
   command: CommandUnknownOpts,
   settings: SettingsService,
   startFramework: StartFramework,
+  startup?: 'remoteWorker',
 ): void {
   commandStarts.set(command, async (components) => {
     const { getSettingsResolveOptions } = await import('../config/settings.js');
     const argv = command.optsWithGlobals() as unknown as CliArgs;
     return startFramework(
-      command.optsWithGlobals()['remoteControl'] ? 'remoteWorker' : 'command',
+      startup ??
+        (command.optsWithGlobals()['remoteControl']
+          ? 'remoteWorker'
+          : 'command'),
       {
         argv,
         settings: settings.resolve(getSettingsResolveOptions(process.cwd())),
@@ -145,7 +149,7 @@ export function registerAppPluginTerminalCommands(
     reserveCommandNames(command, names);
     const attach = (node: CommandUnknownOpts) => {
       if (settingsService && startFramework && startup !== 'local')
-        attachCommandStartup(node, settingsService, startFramework);
+        attachCommandStartup(node, settingsService, startFramework, startup);
       for (const child of node.commands) attach(child);
     };
     attach(command);

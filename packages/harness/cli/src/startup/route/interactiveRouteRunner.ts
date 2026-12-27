@@ -11,6 +11,7 @@ import {
   OutputFormat,
   runLogger,
   sessionLogger,
+  startupProfiler,
   writeToStderr,
 } from '@qwen-code/core';
 import { gracefulExit } from '../../utils/cleanup.js';
@@ -43,9 +44,20 @@ export async function runInteractiveRoute(
     process.stdin.resume();
   }
 
-  const modules = await preloadInteractiveUI();
+  const loadHandle = startupProfiler.start('load_interactive_ui');
+  let modules: InteractiveUIModules;
+  try {
+    modules = await preloadInteractiveUI();
+  } finally {
+    loadHandle?.end();
+  }
   const { ensureYogaLoaded, startInteractiveUI } = modules;
-  await ensureYogaLoaded();
+  const yogaHandle = startupProfiler.start('ensure_yoga_loaded');
+  try {
+    await ensureYogaLoaded();
+  } finally {
+    yogaHandle?.end();
+  }
 
   await startInteractiveUI(
     framework.getAppContainer(),
@@ -83,6 +95,9 @@ async function validateHeadlessOnlyFlagsForInteractive(
   }
   if (argv.includePartialMessages) {
     headlessOnlyFlags.push('--include-partial-messages');
+  }
+  if (argv.forwardSubagentText) {
+    headlessOnlyFlags.push('--forward-subagent-text');
   }
   if (argv.replayUserMessages) {
     headlessOnlyFlags.push('--replay-user-messages');
@@ -125,6 +140,7 @@ let interactiveUIImportPromise: Promise<InteractiveUIModules> | undefined;
 
 export function preloadInteractiveUI(): Promise<InteractiveUIModules> {
   if (!interactiveUIImportPromise) {
+    const preloadHandle = startupProfiler.start('preload_interactive_ui');
     interactiveUIImportPromise = Promise.all([
       import('../../ink/layout/yoga.js'),
       import('../../interactiveCli.js'),
@@ -136,7 +152,8 @@ export function preloadInteractiveUI(): Promise<InteractiveUIModules> {
       .catch((error) => {
         interactiveUIImportPromise = undefined;
         throw error;
-      });
+      })
+      .finally(() => preloadHandle?.end());
   }
   return interactiveUIImportPromise;
 }

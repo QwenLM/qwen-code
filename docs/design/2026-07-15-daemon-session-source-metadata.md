@@ -32,6 +32,15 @@ so the channel instance — and, via the channel configuration, the channel kind
 (dingtalk/feishu/...) — is attributable on the daemon data plane. Loading or
 attaching an existing session never re-stamps its creation source.
 
+A fresh workspace sub-session gets a daemon-owned source when its creator did
+not give one: `sub_session` when a session's `create_sub_session` tool made it,
+and `workspace_send` when a person sent it from a session's page (a linked
+daemon's child takes whichever applies on the calling side). `parentSessionId`
+keeps the lineage, and a send to an existing child keeps its original source.
+Apart from attribution these children behave like sessions with no source: the
+`default` list filter includes both values, and lineage classification
+follows the parent as it does for an unattributed child.
+
 ## Persistence
 
 A fresh session stores one `session_source` system record near the head of its

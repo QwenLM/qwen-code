@@ -1147,7 +1147,6 @@ describe('loadUsageDashboard', () => {
         timestamp,
       );
       expect(sources.records).toHaveLength(1);
-      expect(sources.records).toHaveLength(1);
       expect(sources.records[0]).toMatchObject({
         models: { 'qwen-max': { requests: 1, totalTokens: 100 } },
         tools: { totalCalls: 1 },
@@ -1937,7 +1936,6 @@ describe('loadUsageDashboard', () => {
       );
     }
     const sources = await loadScopedSourcesAt([rootA, rootB], timestamp);
-    expect(sources.records).toHaveLength(1);
     expect(sources.records).toHaveLength(1);
     expect(sources.records[0]).toMatchObject({
       totalLatencyMs: 180,
@@ -4069,6 +4067,21 @@ describe('loadUsageDashboard', () => {
     const cell = dash.heatmap[dayKey(now)];
     expect(cell?.tokens).toBe(1200);
     expect(cell?.cacheReadRate).toBeCloseTo(0.9, 6);
+  });
+
+  it('clamps cache-read rates above 100% at every dashboard surface', async () => {
+    const now = Date.now();
+    seed([
+      rec({
+        sessionId: 'over',
+        timestamp: now,
+        model: { inputTokens: 100, cachedTokens: 150, totalTokens: 200 },
+      }),
+    ]);
+    const dash = await loadUsageDashboard();
+    expect(dash.summary.cacheReadRate).toBe(1);
+    expect(dash.models[0]!.cacheReadRate).toBe(1);
+    expect(dash.heatmap[dayKey(now)]?.cacheReadRate).toBe(1);
   });
 
   it('deducts partial Gemini reasoning and cache-only live usage accurately', async () => {

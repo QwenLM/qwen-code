@@ -99,12 +99,20 @@ describe('built generated UI MCP artifact', () => {
       expect(tools[0]?.description).toContain(
         appUri === APP_URI
           ? 'Web Shell performs neither ui.copy nor ui.download'
-          : 'In a click handler, ui.copy(text) and ui.download',
+          : 'ui.copy(text) and ui.download(filename, mimeType, text) ask the host',
+      );
+      expect(tools[0]?.description).toContain(
+        appUri === APP_URI
+          ? 'sends a message to this conversation after the user reviews it'
+          : "sends the text to this conversation as the user's message",
       );
       expect(tools[0]?.description).toContain(
         appUri === APP_URI
           ? 'Web Shell ignores revises'
           : 'pass the cardId from its result as revises',
+      );
+      expect(tools[0]?.description).toContain(
+        'You cannot remove a card once it is shown. If you showed one by mistake, say so in your reply',
       );
       expect(tools[0]).toMatchObject({
         name: 'generated_ui_show',
@@ -212,7 +220,7 @@ describe('built generated UI MCP artifact', () => {
       content: [
         {
           type: 'text',
-          text: "VIEW_ERROR: Script error: ReferenceError: 'workers' is not defined (line 1, column 28). Nothing was displayed. Correct the document and call generated_ui_show again with all five required fields.",
+          text: "VIEW_ERROR: Script error: ReferenceError: 'workers' is not defined (line 1, column 28). Nothing was displayed. Correct the document and call generated_ui_show again with all five required fields. If the view is not needed, do not call generated_ui_show again; reply in text instead.",
         },
       ],
     });
@@ -236,7 +244,9 @@ describe('built generated UI MCP artifact', () => {
       content: [
         {
           type: 'text',
-          text: expect.stringContaining(`Keep revises set to "${cardId}".`),
+          text: expect.stringContaining(
+            `with all five required fields. Keep revises set to "${cardId}". If the view is not needed,`,
+          ),
         },
       ],
     });

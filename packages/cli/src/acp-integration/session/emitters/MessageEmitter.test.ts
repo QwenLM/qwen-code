@@ -7,11 +7,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MessageEmitter } from './MessageEmitter.js';
 import type { SessionContext } from '../types.js';
-import {
-  apiActivityTracker,
-  type Config,
-  type GoalSnapshotV2,
-} from '@qwen-code/qwen-code-core';
+import type { Config, GoalSnapshotV2 } from '@qwen-code/qwen-code-core';
+import { apiActivityTracker } from '@qwen-code/qwen-code-core/telemetry/api-activity-tracker.js';
 
 describe('MessageEmitter', () => {
   let mockContext: SessionContext;

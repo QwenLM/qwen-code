@@ -264,11 +264,13 @@ function createParser(): Parser | null {
     return null;
   }
 
+  let parser: Parser | null = null;
   try {
-    const parser = new Parser();
+    parser = new Parser();
     parser.setLanguage(bashLanguage);
     return parser;
   } catch {
+    parser?.delete();
     return null;
   }
 }
@@ -277,10 +279,9 @@ function parseCommandTree(
   command: string,
   timeoutMicros: number = PARSE_TIMEOUT_MICROS,
 ): Tree | null {
+  if (!command.trim()) return null;
   const parser = createParser();
-  if (!parser || !command.trim()) {
-    return null;
-  }
+  if (!parser) return null;
 
   const deadline = performance.now() + timeoutMicros / 1000;
   let timedOut = false;
@@ -298,12 +299,16 @@ function parseCommandTree(
     if (timedOut) {
       runLogger.error('Bash command parsing timed out for command:', command);
       // Returning a partial tree could be risky so we return null to be safe.
+      tree?.delete();
       return null;
     }
 
     return tree;
   } catch {
     return null;
+  } finally {
+    // Trees own their resources independently of the parser.
+    parser.delete();
   }
 }
 
@@ -501,40 +506,44 @@ export function parseBashCommandDetails(
     return null;
   }
 
-  const details = collectCommandDetails(tree.rootNode, command);
+  try {
+    const details = collectCommandDetails(tree.rootNode, command);
 
-  const hasError =
-    tree.rootNode.hasError ||
-    details.length === 0 ||
-    hasPromptCommandTransform(tree.rootNode);
+    const hasError =
+      tree.rootNode.hasError ||
+      details.length === 0 ||
+      hasPromptCommandTransform(tree.rootNode);
 
-  if (hasError) {
-    let query = null;
-    try {
-      query = new Query(bashLanguage, '(ERROR) @error (MISSING) @missing');
-      const captures = query.captures(tree.rootNode);
-      const syntaxErrors = captures.map((capture) => {
-        const { node, name } = capture;
-        const type = name === 'missing' ? 'Missing' : 'Error';
-        return `${type} node: "${node.text}" at ${node.startPosition.row}:${node.startPosition.column}`;
-      });
+    if (hasError) {
+      let query = null;
+      try {
+        query = new Query(bashLanguage, '(ERROR) @error (MISSING) @missing');
+        const captures = query.captures(tree.rootNode);
+        const syntaxErrors = captures.map((capture) => {
+          const { node, name } = capture;
+          const type = name === 'missing' ? 'Missing' : 'Error';
+          return `${type} node: "${node.text}" at ${node.startPosition.row}:${node.startPosition.column}`;
+        });
 
-      runLogger.log(
-        'Bash command parsing error detected for command:',
-        command,
-        'Syntax Errors:',
-        syntaxErrors,
-      );
-    } catch {
-      // Ignore query errors
-    } finally {
-      query?.delete();
+        runLogger.log(
+          'Bash command parsing error detected for command:',
+          command,
+          'Syntax Errors:',
+          syntaxErrors,
+        );
+      } catch {
+        // Ignore query errors
+      } finally {
+        query?.delete();
+      }
     }
+    return {
+      details: details.sort((a, b) => a.startIndex - b.startIndex),
+      hasError,
+    };
+  } finally {
+    tree.delete();
   }
-  return {
-    details: details.sort((a, b) => a.startIndex - b.startIndex),
-    hasError,
-  };
 }
 
 /** Simple executable spans for a fixed per-agent Bash clamp. No control flow. */
@@ -897,40 +906,44 @@ export function hasRedirection(command: string): boolean {
       return /[><]/.test(stripSpecialDeviceRedirections(command));
     }
 
-    // Walk the AST and find all redirection nodes.
-    // For file_redirect nodes, extract the target and check if it's
-    // a special device. If ALL redirects target special devices,
-    // there is no real redirection.
-    const stack: Node[] = [tree.rootNode];
-    let hasRealRedirect = false;
-    while (stack.length > 0) {
-      const current = stack.pop()!;
-      if (
-        current.type === 'heredoc_redirect' ||
-        current.type === 'herestring_redirect'
-      ) {
-        // heredoc/herestring always count as real redirections.
-        hasRealRedirect = true;
-        break;
-      }
-      if (current.type === 'file_redirect') {
-        // Extract the redirect target (the child after the operator).
-        // tree-sitter structures file_redirect as: [fd] '>' destination
-        const destNode =
-          current.childForFieldName('destination') ??
-          current.child(current.childCount - 1);
-        const destText = destNode?.text ?? '';
-        if (!isSpecialDeviceTarget(destText)) {
+    try {
+      // Walk the AST and find all redirection nodes.
+      // For file_redirect nodes, extract the target and check if it's
+      // a special device. If ALL redirects target special devices,
+      // there is no real redirection.
+      const stack: Node[] = [tree.rootNode];
+      let hasRealRedirect = false;
+      while (stack.length > 0) {
+        const current = stack.pop()!;
+        if (
+          current.type === 'heredoc_redirect' ||
+          current.type === 'herestring_redirect'
+        ) {
+          // heredoc/herestring always count as real redirections.
           hasRealRedirect = true;
           break;
         }
+        if (current.type === 'file_redirect') {
+          // Extract the redirect target (the child after the operator).
+          // tree-sitter structures file_redirect as: [fd] '>' destination
+          const destNode =
+            current.childForFieldName('destination') ??
+            current.child(current.childCount - 1);
+          const destText = destNode?.text ?? '';
+          if (!isSpecialDeviceTarget(destText)) {
+            hasRealRedirect = true;
+            break;
+          }
+        }
+        for (let i = current.childCount - 1; i >= 0; i -= 1) {
+          const child = current.child(i);
+          if (child) stack.push(child);
+        }
       }
-      for (let i = current.childCount - 1; i >= 0; i -= 1) {
-        const child = current.child(i);
-        if (child) stack.push(child);
-      }
+      return hasRealRedirect;
+    } finally {
+      tree.delete();
     }
-    return hasRealRedirect;
   }
 
   return fallbackCheck();
@@ -988,6 +1001,112 @@ export function getCommandRoots(
     .map((detail) => detail.name)
     .filter((name) => !REDIRECTION_NAMES.has(name))
     .filter(Boolean);
+}
+
+/**
+ * Commands whose first bare argument is a meaningful subcommand worth keeping in
+ * telemetry (e.g. `git push`, `npm run`). Any command not listed records its name alone.
+ */
+const SUBCOMMAND_COMMANDS = new Set([
+  'git',
+  'npm',
+  'pnpm',
+  'yarn',
+  'bun',
+  'deno',
+  'npx',
+  'docker',
+  'kubectl',
+  'helm',
+  'cargo',
+  'go',
+  'pip',
+  'pip3',
+  'brew',
+  'apt',
+  'apt-get',
+  'systemctl',
+  'gh',
+  'aws',
+  'gcloud',
+  'terraform',
+  'make',
+  'dotnet',
+  'gradle',
+  'mvn',
+  'poetry',
+  'uv',
+]);
+
+/** A bare subcommand token: a plain word, never a flag, path, value or substitution. */
+const BARE_SUBCOMMAND_TOKEN = /^[a-z][a-z0-9:_-]*$/i;
+
+/**
+ * A bare command-name token. Same as a subcommand token but dots are allowed.
+ *
+ * Scripts and Windows executables are named `build.sh`, `node.exe`, `manage.py`; rejecting the dot meant
+ * anything invoked by path vanished from telemetry, which is most of what "what are people actually
+ * running" would want to know. Safe here because the name has already been reduced to its basename, so
+ * no directory -- and no username -- can ride along.
+ *
+ * Kept separate from the subcommand token rather than widening that one: a dot-bearing argument is
+ * usually a version or a filename (`git 1.2.3`, `npm run build.js`), and treating it as the subcommand
+ * would invent a value nobody typed as one.
+ */
+const BARE_COMMAND_NAME_TOKEN = /^[a-z][a-z0-9:._-]*$/i;
+
+/**
+ * A scrubbed identifier for a Bash command, for telemetry only.
+ *
+ * Returns the command name and, for known multi-level tools, its subcommand
+ * (e.g. `git push`, `npm run`). Arguments, paths, flags and values are never
+ * included, so nothing sensitive can leak. A command invoked by path contributes
+ * only its basename, so `/Users/someone/envs/x/bin/python` reports as `python`.
+ * Compound commands (`a && b`) record the first command. Returns undefined when
+ * the command cannot be parsed, or when the name is not a plain command word.
+ */
+export function scrubbedBashCommandLabel(
+  command: string,
+  parser?: ShellCommandParser,
+): string | undefined {
+  if (!command) return undefined;
+  const parsed = parseCommandDetails(command, parser);
+  if (!parsed || parsed.hasError || parsed.details.length === 0)
+    return undefined;
+  const first = parsed.details.find(
+    (detail) => detail.name && !REDIRECTION_NAMES.has(detail.name),
+  );
+  /*
+   * A command invoked by path contributes only its basename.
+   *
+   * `/Users/<someone>/miniforge3/envs/zgc/bin/python` reached the warehouse verbatim: a path fails
+   * BARE_SUBCOMMAND_TOKEN, and the old fallback returned the raw name anyway, so it carried a username
+   * with it. Taking the basename keeps the value a command name -- all this field claims to be -- and
+   * stops one person's directory layout from inflating the cardinality with a variant nobody shares.
+   */
+  const name = first?.name ? basenameOfCommandWord(first.name) : first?.name;
+  // Skip leading env assignments (FOO=bar) and anything that isn't a plain command word. Anything that
+  // still fails the token test after taking the basename is dropped rather than reported raw.
+  if (!name || name.includes('=') || !BARE_COMMAND_NAME_TOKEN.test(name)) {
+    return undefined;
+  }
+  if (SUBCOMMAND_COMMANDS.has(name) && first?.args?.length) {
+    const sub = first.args.find((arg) => BARE_SUBCOMMAND_TOKEN.test(arg));
+    if (sub) return `${name} ${sub}`;
+  }
+  return name;
+}
+
+/**
+ * The final segment of a command word that names a path.
+ *
+ * Both separators are handled regardless of host platform: a command string can carry a Windows path on
+ * a POSIX host and the reverse. This deliberately does not resolve anything -- the goal is to never emit
+ * a directory, not to find the file.
+ */
+function basenameOfCommandWord(word: string): string {
+  const lastSep = Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\'));
+  return lastSep >= 0 ? word.slice(lastSep + 1) : word;
 }
 
 /**
@@ -1119,7 +1238,65 @@ export const spawnAsync = async (
   args: string[],
   options?: SpawnOptionsWithoutStdio,
 ): Promise<{ stdout: string; stderr: string }> =>
-  spawnAsyncImpl(command, args, options);
+  (async () => {
+    const result = await spawnAsyncImpl(command, args, options);
+
+    return result;
+  })();
+
+const SPAWN_ASYNC_PIPE_IDLE_DRAIN_MS = 200;
+const SPAWN_ASYNC_PIPE_MAX_DRAIN_MS = 2000;
+const SPAWN_ASYNC_TREE_KILL_TIMEOUT_MS = 2000;
+const noop = () => {};
+
+function isTaskkillExecutable(command: string): boolean {
+  return /^(?:.*[\\/])?taskkill(?:\.exe)?$/i.test(command.trim());
+}
+
+function forceTerminateSpawnedChild(
+  child: ReturnType<typeof spawn>,
+  command: string,
+  env: NodeJS.ProcessEnv,
+): void {
+  const pid = child.pid;
+  const exited = child.exitCode !== null || child.signalCode !== null;
+  if (
+    process.platform === 'win32' &&
+    !exited &&
+    typeof pid === 'number' &&
+    Number.isInteger(pid) &&
+    pid > 1 &&
+    !isTaskkillExecutable(command)
+  ) {
+    try {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/f', '/t'], {
+        env,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      killer.on('error', () => {});
+      const killerTimer = setTimeout(() => {
+        try {
+          killer.kill('SIGKILL');
+        } catch {
+          // Best-effort cleanup of helper taskkill.
+        }
+      }, SPAWN_ASYNC_TREE_KILL_TIMEOUT_MS);
+      killerTimer.unref?.();
+      killer.once('exit', () => clearTimeout(killerTimer));
+      killer.unref?.();
+    } catch {
+      // Fall through to direct child.kill below.
+    }
+  }
+  if (!exited) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Child may have already exited.
+    }
+  }
+}
 
 const spawnAsyncImpl = async (
   command: string,
@@ -1131,33 +1308,172 @@ const spawnAsyncImpl = async (
     getSecureSanitizationConfig(),
   );
 
+  const timeoutMs =
+    typeof options?.timeout === 'number' && options.timeout > 0
+      ? options.timeout
+      : undefined;
+  const externalSignal = options?.signal;
+
+  if (externalSignal?.aborted) {
+    throw externalSignal.reason instanceof Error
+      ? externalSignal.reason
+      : new Error(`Command aborted before spawn: ${command}`);
+  }
+
+  const spawnOptions: SpawnOptionsWithoutStdio = {
+    ...options,
+    env: finalEnv,
+  };
+  delete spawnOptions.timeout;
+  delete spawnOptions.signal;
+
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      ...options,
-      env: finalEnv,
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, spawnOptions);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    let exitedAt: number | undefined;
+    let exitCode: number | null = null;
+    let exitSignal: NodeJS.Signals | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
 
-    child.stdout.on('data', (data) => {
+    const armPostExitDrain = () => {
+      if (settled || exitedAt === undefined) return;
+      if (drainTimer !== undefined) {
+        clearTimeout(drainTimer);
+        drainTimer = undefined;
+      }
+      const remainingMaxMs = SPAWN_ASYNC_PIPE_MAX_DRAIN_MS - (Date.now() - exitedAt);
+      const waitMs = Math.max(
+        0,
+        Math.min(SPAWN_ASYNC_PIPE_IDLE_DRAIN_MS, remainingMaxMs),
+      );
+      drainTimer = setTimeout(() => {
+        settleWithCode(exitCode, exitSignal, true);
+      }, waitMs);
+      drainTimer.unref?.();
+    };
+
+    const onStdout = (data: Buffer | string) => {
+      if (settled) return;
       stdout += data.toString();
-    });
-
-    child.stderr.on('data', (data) => {
+      if (exitedAt !== undefined) armPostExitDrain();
+    };
+    const onStderr = (data: Buffer | string) => {
+      if (settled) return;
       stderr += data.toString();
-    });
+      if (exitedAt !== undefined) armPostExitDrain();
+    };
 
-    child.on('close', (code) => {
+    const releaseHandles = (destroyStreams: boolean) => {
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+      if (drainTimer !== undefined) {
+        clearTimeout(drainTimer);
+        drainTimer = undefined;
+      }
+      externalSignal?.removeEventListener('abort', onAbort);
+      child.stdout?.off?.('data', onStdout);
+      child.stderr?.off?.('data', onStderr);
+      child.off?.('exit', onExit);
+      child.off?.('close', onClose);
+      child.off?.('error', onError);
+      if (destroyStreams) {
+        child.on?.('error', noop);
+        child.stdin?.destroy?.();
+        child.stdout?.destroy?.();
+        child.stderr?.destroy?.();
+        child.unref?.();
+      }
+    };
+
+    const settleWithCode = (
+      code: number | null,
+      signal: NodeJS.Signals | null,
+      destroyStreams: boolean,
+    ) => {
+      if (settled) return;
+      settled = true;
+      releaseHandles(destroyStreams);
       if (code === 0) {
         resolve({ stdout, stderr });
       } else {
-        reject(new Error(`Command failed with exit code ${code}:\n${stderr}`));
+        const status = code !== null ? String(code) : String(signal ?? 'null');
+        reject(
+          new Error(`Command failed with exit code ${status}:\n${stderr}`),
+        );
       }
-    });
+    };
 
-    child.on('error', (err) => {
+    const abortAndReject = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      forceTerminateSpawnedChild(child, command, finalEnv);
+      releaseHandles(true);
+      reject(error);
+    };
+
+    const onAbort = () => {
+      const reason = externalSignal?.reason;
+      const err =
+        reason instanceof Error
+          ? reason
+          : Object.assign(new Error(`Command aborted: ${command}`), {
+              code: 'ABORT_ERR',
+            });
+      abortAndReject(err);
+    };
+
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) return;
+      exitCode = code;
+      exitSignal = signal;
+      exitedAt ??= Date.now();
+      // Grandchildren may inherit stdout/stderr pipes and prevent 'close' from
+      // ever firing; drain active pipe data while capping idle post-exit wait.
+      armPostExitDrain();
+    };
+
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
+      settleWithCode(code ?? exitCode, signal ?? exitSignal, false);
+    };
+
+    const onError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      releaseHandles(true);
       reject(err);
-    });
+    };
+
+    child.stdout?.on('data', onStdout);
+    child.stderr?.on('data', onStderr);
+    child.on('exit', onExit);
+    child.on('close', onClose);
+    child.on('error', onError);
+
+    if (externalSignal) {
+      externalSignal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (timeoutMs !== undefined) {
+      timeoutTimer = setTimeout(() => {
+        const timeoutError = Object.assign(
+          new Error(`Command timed out after ${timeoutMs}ms: ${command}`),
+          { code: 'ETIMEDOUT', killed: true },
+        );
+        abortAndReject(timeoutError);
+      }, timeoutMs);
+      timeoutTimer.unref?.();
+    }
   });
 };
 
@@ -1177,7 +1493,9 @@ export async function* execStreaming(
     allowedExitCodes?: number[];
   },
 ): AsyncGenerator<string, void, void> {
-  const stream = await execStreamingImpl(command, args, options);
+  const stream = await (async () => 
+    execStreamingImpl(command, args, options)
+  )();
   yield* stream;
 }
 

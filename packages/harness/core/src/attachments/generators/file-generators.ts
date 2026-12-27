@@ -23,7 +23,7 @@ import * as path from 'node:path';
 import { expandTilde } from '../../utils/expandTilde.js';
 import { parseAtMentions } from '../at-mentions.js';
 import type { Dirent, Stats } from 'node:fs';
-import { makeRelative } from '../../utils/paths.js';
+import { makeRelative, normalizePath } from '../../utils/paths.js';
 import { getDiffContextSnippet } from '../../tools/diff-utils.js';
 import {
   IMAGE_EXTENSIONS,
@@ -36,15 +36,19 @@ import { pathPermissionContextOf } from '../path-permission.js';
 import { runLogger } from '../../utils/runLogger.js';
 import {
   ImageResizeError,
-  maybeResizeAndDownsampleImageBuffer,
   readImageWithMediaLimits,
 } from '../../utils/imageReader.js';
-import { extractPDFPages, getPDFPageCount } from '../../utils/pdf.js';
+import { readPDF, takePDFPageImages } from '../../utils/pdf.js';
+import { isPDFExtension } from '../../utils/pdfUtils.js';
+import {
+  isVisionSupportedModel,
+  isVisionSupportedWithFallback,
+} from '../../config/models.js';
+import { withTimeout, type AttachmentGeneratorDiagnostics } from '../maybe.js';
 import {
   API_MAX_MEDIA_PER_REQUEST,
   MAX_OUTPUT_SIZE,
   MAX_READ_TOKENS,
-  PDF_AT_MENTION_INLINE_THRESHOLD,
 } from '../../utils/constants.js';
 import { mapWithConcurrency } from '../../utils/generators.js';
 import {
@@ -53,11 +57,13 @@ import {
   readFileInRange,
 } from '../../utils/readFileInRange.js';
 import { BINARY_EXTENSIONS } from '../../utils/ignorePatterns.js';
+import { isRuleMemoryPath } from '../../utils/memoryDiscovery.js';
 import type { FileState } from '../../utils/fileStateCache.js';
 import type { ModelImageBlock } from '../../provider/modelStreamRequest.js';
 import {
   type AttachmentToolUseContext,
   DirectoryAttachment,
+  type AttachmentExternalContext,
   EditedTextFileAttachment,
   EditedImageFileAttachment,
   ImageFileAttachment,
@@ -175,6 +181,9 @@ export async function processAtMentionedFiles(
   ctx: AttachmentToolUseContext,
   agentNames?: ReadonlySet<string>,
   signal?: AbortSignal,
+  effectiveModel?: string,
+  optionalTimeoutMs = 10_000,
+  diagnostics?: AttachmentGeneratorDiagnostics,
 ): Promise<Attachment[]> {
   const paths = parseMentionedFiles(input, ctx.cwd, agentNames);
   if (paths.length === 0) return [];
@@ -182,6 +191,7 @@ export async function processAtMentionedFiles(
   const pathCtx = pathPermissionContextOf(ctx);
   const seen = new Set<string>();
   const results: Attachment[] = [];
+  let remainingOptionalMs = optionalTimeoutMs;
 
   for (const mention of paths) {
     signal?.throwIfAborted();
@@ -201,14 +211,35 @@ export async function processAtMentionedFiles(
     }
 
     try {
-      const attachment = await generateFileAttachment(
-        filePath,
-        'at-mention',
-        ctx,
-        mention.offset !== undefined
-          ? { offset: mention.offset, limit: mention.limit }
-          : undefined,
-      );
+      const generate = () =>
+        generateFileAttachment(
+          filePath,
+          'at-mention',
+          ctx,
+          mention.offset !== undefined
+            ? { offset: mention.offset, limit: mention.limit }
+            : undefined,
+          { signal, effectiveModel },
+        );
+      const isPDF = isPDFExtension(path.extname(filePath));
+      let attachment: Attachment | null = null;
+      if (isPDF) {
+        attachment = await generate();
+      } else if (remainingOptionalMs > 0) {
+        const start = performance.now();
+        const optional = await withTimeout(
+          'processAtMentionedFiles',
+          async () => {
+            const value = await generate();
+            return value ? [value] : [];
+          },
+          remainingOptionalMs,
+          diagnostics,
+        );
+        remainingOptionalMs -= performance.now() - start;
+        attachment = optional[0] ?? null;
+      }
+      signal?.throwIfAborted();
       if (attachment) results.push(attachment);
     } catch (error) {
       signal?.throwIfAborted();
@@ -219,6 +250,18 @@ export async function processAtMentionedFiles(
     }
   }
 
+  // PDF 正文只有整批生成成功后才进入缓存；交付阶段的丢弃由既有快照回滚。
+  for (const attachment of results) {
+    if (attachment.type === 'file' && attachment.pdf) {
+      setFileState(
+        ctx,
+        attachment.filename,
+        attachment.content,
+        attachment.mtime!,
+        { isPartialView: attachment.truncated },
+      );
+    }
+  }
   // Enforce per-request image count limit.
   let imageCount = 0;
   return results.filter((a) => {
@@ -239,15 +282,21 @@ function setFileState(
   filename: string,
   content: string,
   timestamp: number,
-  isPartialView = false,
-  range?: { offset: number; limit?: number },
+  options: {
+    isPartialView?: boolean;
+    range?: { offset: number; limit?: number };
+    autoInjectedPluginRule?: true;
+  } = {},
 ): void {
   const state = {
     content,
     timestamp,
-    offset: range?.offset,
-    limit: range?.limit,
-    ...(isPartialView ? { isPartialView: true } : {}),
+    offset: options.range?.offset,
+    limit: options.range?.limit,
+    ...(options.isPartialView ? { isPartialView: true } : {}),
+    ...(options.autoInjectedPluginRule
+      ? { autoInjectedPluginRule: true as const }
+      : {}),
   };
   ctx.readFileState.set(filename, state);
   ctx.fileReadState.set(filename, state);
@@ -268,90 +317,115 @@ function hasBinaryExtension(ext: string): boolean {
   return BINARY_EXTENSIONS.includes(`.${ext}`);
 }
 
-async function tryGetPDFReference(
-  filename: string,
-  displayPath: string,
-  stats: Stats,
-): Promise<PDFReferenceAttachment | null> {
-  try {
-    const pageCount = await getPDFPageCount(filename);
-    const effectivePageCount = pageCount ?? estimatePDFPageCount(stats.size);
-
-    if (effectivePageCount > PDF_AT_MENTION_INLINE_THRESHOLD) {
-      return new PDFReferenceAttachment({
-        type: 'pdf_reference',
-        filename,
-        pageCount: effectivePageCount,
-        fileSize: stats.size,
-        displayPath,
-      });
-    }
-  } catch {
-    // Fall through to normal PDF reading behavior.
-  }
-
-  return null;
-}
-
-async function generateInlinePDFAttachment(
+async function generatePDFAttachment(
   filename: string,
   displayPath: string,
   stats: Stats,
   ctx: AttachmentToolUseContext,
-): Promise<PDFFileAttachment | null> {
-  const extractResult = await extractPDFPages(filename);
-  if (!extractResult.success) return null;
-
-  const outputDir = extractResult.data.file.outputDir;
+  options?: { signal?: AbortSignal; effectiveModel?: string },
+): Promise<Attachment> {
+  const signal = options?.signal;
   try {
-    const entries = await fs.readdir(outputDir);
-    const imageFiles = entries.filter((f) => f.endsWith('.jpg')).sort();
-    const pages = await Promise.all(
-      imageFiles.map(async (entry) => {
-        const imagePath = path.join(outputDir, entry);
-        const imageBuffer = await fs.readFile(imagePath);
-        const resized = await maybeResizeAndDownsampleImageBuffer(
-          imageBuffer,
-          imageBuffer.length,
-          'jpeg',
-        );
-        return {
-          base64: resized.buffer.toString('base64'),
-          mediaType: `image/${resized.mediaType}`,
-        };
-      }),
+    const model = options?.effectiveModel
+      ? await ctx.config
+          ?.getModelProviderManager()
+          .getModel(options.effectiveModel)
+      : undefined;
+    let renderPages =
+      options?.effectiveModel === undefined || isVisionSupportedModel(model);
+    if (!renderPages && model && ctx.config) {
+      try {
+        renderPages = await isVisionSupportedWithFallback(model, ctx.config);
+      } catch (error) {
+        signal?.throwIfAborted();
+        runLogger.warn('PDF attachment vision fallback lookup failed', error);
+      }
+    }
+    signal?.throwIfAborted();
+    const result = await readPDF(
+      {
+        filePath: filename,
+        mode: renderPages ? 'images' : 'text',
+      },
+      signal,
+      { source: 'attachment', config: ctx.config },
     );
-    const pageBlocks: ModelImageBlock[] = pages.map((page) => ({
-      type: 'image' as const,
+    if (result.type === 'reference')
+      return new PDFReferenceAttachment({
+        type: 'pdf_reference',
+        filename,
+        displayPath,
+        fileSize: stats.size,
+        pageCount: result.pageCount,
+      });
+    if (result.type === 'text') {
+      signal?.throwIfAborted();
+      const {
+        firstPage,
+        lastPage,
+        lastCompletePage,
+        truncated,
+        partialPage,
+        nextPage,
+      } = result;
+      return new FileAttachment({
+        type: 'file',
+        filename,
+        displayPath,
+        content: result.content,
+        mtime: Math.floor(stats.mtimeMs),
+        truncated,
+        pdf: {
+          firstPage,
+          lastPage,
+          lastCompletePage,
+          truncated,
+          partialPage,
+          nextPage,
+        },
+      });
+    }
+    const pages = (await takePDFPageImages(result, signal)).map((page) => ({
+      base64: page.buffer.toString('base64'),
+      mediaType: `image/${page.mediaType}`,
+    }));
+    const blocks: ModelImageBlock[] = pages.map((page) => ({
+      type: 'image',
       source: {
-        type: 'base64' as const,
+        type: 'base64',
         mediaType: page.mediaType,
         data: page.base64,
       },
     }));
-    const uploadedPageBlocks = await prepareImageBlocks(pageBlocks, { config: ctx.config });
-    const uploadedPages = pages.map((page, index) => {
-      const block = uploadedPageBlocks[index];
-      if (block?.type === 'image' && block.source.type === 'url') {
-        return {
-          url: block.source.url,
-          mediaType: page.mediaType,
-        };
-      }
-      return page;
+    const uploaded = await prepareImageBlocks(blocks, {
+      config: ctx.config,
+      modelKey: options?.effectiveModel,
+      signal,
     });
-
+    signal?.throwIfAborted();
     return new PDFFileAttachment({
       type: 'pdf_file',
       filename,
-      pageCount: pages.length,
-      fileSize: stats.size,
       displayPath,
-      pages: uploadedPages,
+      fileSize: stats.size,
+      pageCount: result.pageCount,
+      pages: pages.map((page, index) => {
+        const block = uploaded[index];
+        return block?.type === 'image' && block.source.type === 'url'
+          ? { url: block.source.url, mediaType: page.mediaType }
+          : page;
+      }),
     });
-  } finally {
-    // Clean up the temporary directory created by extractPDFPages.
-    await fs.rm(outputDir, { recursive: true, force: true }).catch(() => {});
+  } catch (error) {
+    signal?.throwIfAborted();
+    const reason = error instanceof Error ? error.message : String(error);
+    return new FileAttachment({
+      type: 'file',
+      filename,
+      displayPath,
+      content: `Failed to read PDF: ${reason}`,
+      pdfError: reason,
+    });
   }
 }
 
@@ -379,6 +453,7 @@ export async function generateFileAttachment(
   mode: 'at-mention' | 'compact',
   ctx: AttachmentToolUseContext,
   range?: { offset: number; limit?: number },
+  pdfContext?: { signal?: AbortSignal; effectiveModel?: string },
 ): Promise<Attachment | null> {
   // Honor user-configured read-deny rules at the entry of generic file
   // attachment generation. Ensures no attachment subtype bypasses an
@@ -427,20 +502,20 @@ export async function generateFileAttachment(
 
   if (ext === PDF_EXTENSION) {
     if (mode === 'at-mention') {
-      const pdfReference = await tryGetPDFReference(
+      return generatePDFAttachment(
         filename,
         displayPath,
         stats,
+        ctx,
+        pdfContext,
       );
-      if (pdfReference) return pdfReference;
-      return generateInlinePDFAttachment(filename, displayPath, stats, ctx);
     }
 
     return new PDFReferenceAttachment({
       type: 'pdf_reference',
       filename,
-      pageCount:
-        (await getPDFPageCount(filename)) ?? estimatePDFPageCount(stats.size),
+      pageCount: estimatePDFPageCount(stats.size),
+      estimatedPageCount: true,
       fileSize: stats.size,
       displayPath,
     });
@@ -451,14 +526,19 @@ export async function generateFileAttachment(
   if (IMAGE_EXTENSIONS.has(ext)) {
     try {
       const imageResult = await readImageWithMediaLimits(filename);
-      const [uploadedBlock] = await prepareImageBlocks<ModelImageBlock>([{
-        type: 'image',
-        source: {
-          type: 'base64',
-          mediaType: imageResult.mediaType,
-          data: imageResult.base64,
-        },
-      }], { config: ctx.config });
+      const [uploadedBlock] = await prepareImageBlocks<ModelImageBlock>(
+        [
+          {
+            type: 'image',
+            source: {
+              type: 'base64',
+              mediaType: imageResult.mediaType,
+              data: imageResult.base64,
+            },
+          },
+        ],
+        { config: ctx.config },
+      );
       const imageAttachment: ImageFileAttachment = new ImageFileAttachment({
         type: 'image_file',
         filename,
@@ -548,8 +628,7 @@ export async function generateFileAttachment(
     filename,
     read.content,
     timestamp,
-    range !== undefined || truncated,
-    range,
+    { isPartialView: range !== undefined || truncated, range },
   );
   return new FileAttachment({
     type: 'file',
@@ -654,10 +733,29 @@ function formatLsDate(ms: number): string {
  */
 export async function getChangedFiles(
   ctx: AttachmentToolUseContext,
+  memoryContext?: AttachmentExternalContext['memoryContextManager'],
 ): Promise<Array<EditedTextFileAttachment | EditedImageFileAttachment>> {
+  const loadedPaths = memoryContext?.getLoadedPaths?.();
   const entries = [...ctx.readFileState.entries()].filter(
-    ([, fileState]) =>
-      fileState.offset === undefined && fileState.limit === undefined,
+    ([filePath, fileState]) => {
+      if (
+        fileState.autoInjectedPluginRule &&
+        loadedPaths &&
+        !loadedPaths.has(normalizePath(filePath))
+      ) {
+        ctx.readFileState.delete(filePath);
+        if (ctx.fileReadState.get(filePath)?.autoInjectedPluginRule) {
+          ctx.fileReadState.delete(filePath);
+        }
+        ctx.loadedNestedMemoryPaths.delete(filePath);
+        return false;
+      }
+      return (
+        !isPDFExtension(path.extname(filePath)) &&
+        fileState.offset === undefined &&
+        fileState.limit === undefined
+      );
+    },
   );
 
   const results = await Promise.all(
@@ -670,9 +768,32 @@ export async function getChangedFiles(
     (r): r is EditedTextFileAttachment | EditedImageFileAttachment =>
       r !== null,
   );
+  const staticPaths =
+    attachments.length > 0 ? memoryContext?.getCategorizedPaths?.() : undefined;
+  const jitPaths =
+    attachments.length > 0 ? memoryContext?.getJitDiscoveredPaths?.() : undefined;
+  const instructionPaths = new Set([
+    ...(staticPaths?.project ?? []),
+    ...(staticPaths?.plugin ?? []),
+    ...(staticPaths?.global.filter(isRuleMemoryPath) ?? []),
+    ...(jitPaths?.project ?? []),
+    ...(jitPaths?.plugin ?? []),
+  ]);
   let remaining = CHANGED_FILES_TOTAL_MAX_BYTES;
   for (const attachment of attachments) {
     if (attachment.type !== 'edited_text_file') continue;
+    if (instructionPaths.has(attachment.filename)) {
+      attachment.projectInstruction = true;
+      if (memoryContext?.isPluginRulePath?.(attachment.filename)) {
+        attachment.rule = true;
+        attachment.ruleGlobBaseDir = memoryContext.getPluginRuleGlobBaseDir?.(
+          attachment.filename,
+        );
+        attachment.ruleGlobs = memoryContext.getPluginRuleMetadata?.(
+          attachment.filename,
+        )?.globs;
+      }
+    }
     const clipped = truncateChangedFileSnippet(
       attachment.snippet,
       Math.min(CHANGED_FILE_SNIPPET_MAX_BYTES, remaining),
@@ -747,7 +868,9 @@ async function checkFileForChanges(
       if (newContent === fileState.content) return null;
       const snippet = getDiffContextSnippet(fileState.content, newContent);
       const readMtime = Math.floor(mtimeMs);
-      setFileState(ctx, filePath, newContent, readMtime);
+      setFileState(ctx, filePath, newContent, readMtime, {
+        autoInjectedPluginRule: fileState.autoInjectedPluginRule,
+      });
       markChangedContentUnseen(ctx, filePath);
 
       if (snippet.trim().length === 0) return null;
@@ -758,6 +881,9 @@ async function checkFileForChanges(
         snippet,
         content: newContent,
         mtime: readMtime,
+        ...(fileState.autoInjectedPluginRule
+          ? { autoInjectedPluginRule: true as const }
+          : {}),
       });
     } catch (error) {
       if (

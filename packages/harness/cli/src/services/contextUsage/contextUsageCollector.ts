@@ -21,7 +21,7 @@ import {
   type Config,
   type Message,
   type ModelStreamTool,
-  type SessionStats,
+  type SessionMetrics,
   type SkillSource,
   type SystemPrompt,
   estimateRequestBlockTokens,
@@ -62,7 +62,7 @@ export interface ContextUsageDuplicateRead {
 }
 
 export interface ContextUsageSessionInput {
-  stats: SessionStats;
+  metrics: SessionMetrics;
 }
 
 export interface ContextUsageSessionSnapshot {
@@ -124,18 +124,6 @@ export function calculateContextPercentage(
 ): number {
   if (contextWindowTokens <= 0) return 0;
   return Math.min(100, Math.round((tokens / contextWindowTokens) * 1_000) / 10);
-}
-
-function getToolSchemas(
-  config: Config,
-  cachedParentToolSchemas?: readonly ModelStreamTool[],
-): readonly ModelStreamTool[] {
-  return (
-    cachedParentToolSchemas ??
-    buildModelStreamTools(
-      config.getToolRegistry().getFunctionDeclarations(),
-    )
-  );
 }
 
 function getSkillDetails(config: Config): ContextUsageSkillDetail[] {
@@ -222,10 +210,12 @@ export async function collectContextUsage(
       estimateRequestBlockTokens(block),
     0,
   );
-  const toolSchemas = getToolSchemas(
-    config,
-    input.requestSnapshot?.toolSchemas ?? input.cachedParentToolSchemas,
-  );
+  const toolSchemas =
+    input.requestSnapshot?.toolSchemas ??
+    input.cachedParentToolSchemas ??
+    buildModelStreamTools(
+      config.getToolRegistry().getFunctionDeclarations(model),
+    );
   let toolSchemaTokens =
     toolSchemas.length > 0 ? roughEstimate(toolSchemas) : 0;
   let skillDetails = getSkillDetails(config);
@@ -356,8 +346,8 @@ export async function collectContextUsage(
     );
   }
 
-  const toolsStats = input.session.stats?.tools;
-  const filesStats = input.session.stats?.files;
+  const toolsMetrics = input.session.metrics?.tools;
+  const filesMetrics = input.session.metrics?.files;
 
   return {
     model,
@@ -383,13 +373,13 @@ export async function collectContextUsage(
       messageCount: messages.length,
       promptCount: countHumanPromptMessages(messages),
       toolCalls: {
-        total: toolsStats?.totalCalls ?? 0,
-        succeeded: toolsStats?.totalSuccess ?? 0,
-        failed: toolsStats?.totalFail ?? 0,
+        total: toolsMetrics?.totalCalls ?? 0,
+        succeeded: toolsMetrics?.totalSuccess ?? 0,
+        failed: toolsMetrics?.totalFail ?? 0,
       },
       linesChanged: {
-        added: filesStats?.totalLinesAdded ?? 0,
-        removed: filesStats?.totalLinesRemoved ?? 0,
+        added: filesMetrics?.totalLinesAdded ?? 0,
+        removed: filesMetrics?.totalLinesRemoved ?? 0,
       },
     },
   };

@@ -21,11 +21,13 @@ vi.mock('../BranchPickerPopover', async () => {
       open,
       onOpenChange,
       onBranchChanged,
+      onOpenPrs,
     }: {
       children: ReactNode;
       open: boolean;
       onOpenChange: (open: boolean) => void;
       onBranchChanged?: () => void;
+      onOpenPrs?: () => void;
     }) =>
       createElement(
         'div',
@@ -33,6 +35,7 @@ vi.mock('../BranchPickerPopover', async () => {
           'data-testid': 'branch-picker',
           'data-open': String(open),
           'data-has-branch-changed': String(Boolean(onBranchChanged)),
+          'data-has-open-prs': String(Boolean(onOpenPrs)),
         },
         cloneElement(children as ReactElement, {
           onClick: () => onOpenChange(true),
@@ -42,6 +45,13 @@ vi.mock('../BranchPickerPopover', async () => {
           'data-testid': 'branch-picker-close',
           onClick: () => onOpenChange(false),
         }),
+        onOpenPrs
+          ? createElement('button', {
+              type: 'button',
+              'data-testid': 'branch-picker-open-prs',
+              onClick: () => onOpenPrs(),
+            })
+          : null,
       ),
   };
 });
@@ -624,6 +634,49 @@ function picker(details: HTMLElement): HTMLElement | null {
 }
 
 describe('WorkspaceDetailsTooltip menu suppression', () => {
+  it('keeps keyboard opening available while suppression blocks hover', async () => {
+    // An open drawer is a layout state a desktop keyboard user also reaches by
+    // narrowing the window, and this popover carries actions with no
+    // action-sheet equivalent. Suppression must therefore stop hover only.
+    const content = (
+      <SidebarHoverSuppressionContext.Provider value={true}>
+        <I18nProvider language="en">
+          <WorkspaceDetailsTooltip
+            label="workspace"
+            cwd="/workspace"
+            overview={undefined}
+            items={[]}
+          >
+            <button type="button">Workspace</button>
+          </WorkspaceDetailsTooltip>
+        </I18nProvider>
+      </SidebarHoverSuppressionContext.Provider>
+    );
+    vi.useFakeTimers();
+    await act(async () => {
+      root.render(content);
+    });
+    const trigger = () => container.querySelector<HTMLButtonElement>('button')!;
+
+    // Hover stays suppressed.
+    await act(async () => {
+      trigger().dispatchEvent(new Event('pointerover', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Keyboard focus opens it, and suppression must not tear it back down.
+    await act(async () => {
+      trigger().focus();
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
   it('closes and cancels hover without stealing focus, then restores hover and focus opening', async () => {
     let suppressed = true;
     const content = (suppressed: boolean) => (
@@ -1082,5 +1135,37 @@ describe('WorkspaceDetailsTooltip interactive overview facets', () => {
 
     act(() => root.unmount());
     container.remove();
+  });
+
+  it('forwards gitActions.onOpenPrs to BranchPickerPopover', async () => {
+    const onOpenPrs = vi.fn();
+    await openDetails(
+      <WorkspaceDetailsTooltip
+        label="api"
+        cwd="/work/api"
+        branch="main"
+        overview={snapshot}
+        items={[]}
+        gitActions={{
+          workspaceCwd: '/work/api',
+          onOpenDiff: vi.fn(),
+          onOpenPrs,
+          onStatusRefreshed: vi.fn(),
+          onBranchChanged: vi.fn(),
+        }}
+      >
+        <button type="button">api</button>
+      </WorkspaceDetailsTooltip>,
+    );
+
+    const picker = document.querySelector('[data-testid="branch-picker"]');
+    expect(picker?.getAttribute('data-has-open-prs')).toBe('true');
+    const prsTrigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="branch-picker-open-prs"]',
+    );
+    await act(async () => {
+      prsTrigger!.click();
+    });
+    expect(onOpenPrs).toHaveBeenCalledTimes(1);
   });
 });

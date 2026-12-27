@@ -65,7 +65,7 @@ const createMockConfig = (overrides = {}) => ({
   getScreenReader: vi.fn(() => false),
   getCliVersion: vi.fn(() => '0.0.0'),
   getUseAlternateBuffer: vi.fn(() => false),
-  getMcpClientManager: vi.fn().mockImplementation(() => ({
+  getSessionMcpManager: vi.fn().mockImplementation(() => ({
     getMcpConfigurationErrorCount: vi.fn(() => 0),
     getBlockedMcpServers: vi.fn(() => []),
     getMcpServers: vi.fn(() => ({})),

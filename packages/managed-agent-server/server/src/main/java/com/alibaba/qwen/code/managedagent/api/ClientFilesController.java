@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModel
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.UnregisterRequest;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ClientFilesRelayService;
+import com.alibaba.qwen.code.managedagent.session.ManagedSseEmitter;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
@@ -80,7 +81,7 @@ public class ClientFilesController {
         long generation = request.generation();
         service.requireStreamConnection(tenant.tenantId(), actor, session, generation,
                 request.connectionId());
-        var emitter = new SseEmitter(300_000L);
+        var emitter = new ManagedSseEmitter(300_000L);
         var open = new AtomicBoolean(true);
         // Single owner per (tenant, actor, Session): a reconnect replaces the
         // previous downlink instead of running a second poll loop that would
@@ -124,7 +125,9 @@ public class ClientFilesController {
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 emitter.complete();
-            } catch (IOException | RuntimeException ended) {
+            } catch (IOException disconnected) {
+                // Spring delegates a failed response write to the container's error callback.
+            } catch (RuntimeException ended) {
                 emitter.completeWithError(ended);
             }
         });

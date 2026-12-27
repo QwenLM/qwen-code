@@ -5,6 +5,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { CliApplicationContext } from './contexts/CliApplicationContext.js';
+import { FoldStateProvider } from './contexts/FoldStateContext.js';
+import { SettingsContext } from './contexts/SettingsContext.js';
+import { KeypressProvider } from './contexts/KeypressContext.js';
+import { AppFocusProvider } from './state/AppFocusContext.js';
+import { KeyboardContextProvider } from './contexts/KeyboardContextRegistry.js';
+import { ActionHandlerRegistryProvider } from './contexts/ActionHandlerRegistry.js';
+import { OverflowProvider } from './contexts/OverflowContext.js';
+import { I18nTestProvider as UiI18nProvider } from '../test-utils/I18nTestProvider.js';
 import {
   describe,
   it,
@@ -33,7 +42,7 @@ vi.mock('../startup/applyStartupModel.js', () => ({
   createStartupModelApplier: () => startupModelMocks.apply,
 }));
 import { ConfigContext, useModel } from './contexts/ConfigContext.js';
-import { CliApplicationContext } from './contexts/CliApplicationContext.js';
+
 import type { SessionUiBinding } from './session/prepareSessionUi.js';
 import {
   LocalTuiSessionAdapter,
@@ -42,11 +51,8 @@ import {
 import { testProviderModel } from '../../../core/src/test-utils/model-resolution.js';
 import type { SessionSettings } from '../session/session.js';
 import type { LocalSessionHandle } from '../session/localSession.js';
-import {
-  FoldStateProvider,
-  useFoldState,
-} from './contexts/FoldStateContext.js';
-import { SettingsContext } from './contexts/SettingsContext.js';
+import { useFoldState } from './contexts/FoldStateContext.js';
+
 import { type TrackedToolCall } from './hooks/useToolScheduler.js';
 import { EMPTY_EXTERNAL_IMPORT_STATE } from './hooks/localSession.shared.js';
 import type { SessionBrowserOpenOptions } from './hooks/useSessionBrowser.js';
@@ -152,13 +158,21 @@ vi.mock('@qwen-code/core', async (importOriginal) => {
     AutoMemoryExtractionService: vi.fn(),
     enableMouseEvents: vi.fn(),
     disableMouseEvents: vi.fn(),
-    FileDiscoveryService: vi.fn().mockImplementation(() => ({
-      initialize: vi.fn(),
-    })),
+    FileDiscoveryService: vi.fn().mockImplementation(function Mock () {
+      return {
+        initialize: vi.fn(),
+      };
+    }),
+    startupProfiler: {
+      flush: vi.fn(),
+      start: vi.fn(),
+      end: vi.fn(),
+    },
   };
 });
 
 vi.mock('../startup/startupCoordinator.js', () => ({
+  flushStartupMetrics: vi.fn(async () => true),
   runAfterConfigInitializedStartup: vi.fn(async () => true),
 }));
 vi.mock('../utils/worktreeStartupRequest.js', async (importOriginal) => {
@@ -187,17 +201,10 @@ import {
   UIActionsContext,
   type UIActions,
 } from './contexts/UIActionsContext.js';
-import { KeypressProvider } from './contexts/KeypressContext.js';
-import { AppFocusProvider } from './state/AppFocusContext.js';
-import {
-  KeyboardContextProvider,
-  useKeyboardContextRegistry,
-} from './contexts/KeyboardContextRegistry.js';
-import {
-  ActionHandlerRegistryProvider,
-  useActionHandlerRegistry,
-} from './contexts/ActionHandlerRegistry.js';
-import { OverflowProvider } from './contexts/OverflowContext.js';
+
+import { useKeyboardContextRegistry } from './contexts/KeyboardContextRegistry.js';
+import { useActionHandlerRegistry } from './contexts/ActionHandlerRegistry.js';
+
 import {
   useOverflowActions,
   type OverflowActions,
@@ -401,8 +408,7 @@ import { useSessionStats } from './contexts/SessionContext.js';
 import { useTextBuffer } from './components/shared/text-buffer.js';
 import { useLogger } from './hooks/useLogger.js';
 import { useLoadingIndicator } from './hooks/useLoadingIndicator.js';
-import { getUiLocale } from './i18n/uiLocaleState.js';
-import { I18nTestProvider as UiI18nProvider } from '../test-utils/I18nTestProvider.js';
+
 import { useInputHistoryStore } from './hooks/useInputHistoryStore.js';
 import { useSuspend } from './hooks/useSuspend.js';
 import { disableMouseEvents } from '@qwen-code/core';
@@ -755,7 +761,7 @@ describe('AppContainer State Management', () => {
           capturedActionRegistry!.invokeAction('Global', 'app:escape', escape);
         });
         if (owner === 'model request') {
-          expect(cancel).toHaveBeenCalledOnce();
+          expect(cancel).toHaveBeenCalledExactlyOnceWith('esc', 'user');
           expect(controller.signal.aborted).toBe(true);
           expect(cancelCommand).not.toHaveBeenCalled();
         } else {
@@ -1088,6 +1094,7 @@ describe('AppContainer State Management', () => {
       expect(setPermissionMode.mock.calls[0][1]).toEqual(
         expect.objectContaining({
           trigger: 'shortcut',
+          inPermissionPrompt: false,
         }),
       );
       expect(setPermissionMode.mock.calls[0]).toHaveLength(2);
@@ -1360,7 +1367,7 @@ describe('AppContainer State Management', () => {
     mockAutoMemoryService.callbacks.length = 0;
     mockAutoMemoryService.instances.length = 0;
     (AutoMemoryExtractionService as unknown as Mock).mockImplementation(
-      (_config: unknown, callbacks: unknown) => {
+      function Mock (_config: unknown, callbacks: unknown) {
         mockAutoMemoryService.callbacks.push(callbacks);
         const instance = {
           onTurnComplete: vi.fn(async () => {}),
@@ -1616,9 +1623,15 @@ describe('AppContainer State Management', () => {
     it.each([true, false])(
       'keeps native model selection scope %s and its original save result',
       async (sessionOnly) => {
+        // Explicit switches go through switchModel -> setModelWithResult.
         const select = vi
-          .spyOn(mockConfig, 'setModel')
-          .mockResolvedValueOnce(false);
+          .spyOn(mockConfig, 'setModelWithResult')
+          .mockImplementationOnce(async (toModel) => ({
+            status: 'applied',
+            fromModel: mockConfig.getModel(),
+            toModel,
+            persistence: 'failed',
+          }));
         const sync = vi.spyOn(LocalTuiSessionAdapter.prototype, 'sync');
         const rendered = await act(async () => renderAppContainer());
         try {
@@ -1642,6 +1655,7 @@ describe('AppContainer State Management', () => {
           expect(select).toHaveBeenCalledExactlyOnceWith(
             'selected-model',
             sessionOnly,
+            expect.anything(),
           );
         } finally {
           rendered.unmount();
@@ -1686,6 +1700,7 @@ describe('AppContainer State Management', () => {
         const request = vi.spyOn(adapter, 'setPermissionMode');
         const metadata = {
           trigger: 'shortcut' as const,
+          inPermissionPrompt: true,
         };
         await act(async () =>
           capturedConfig!.setPermissionMode('yolo', metadata),
@@ -1759,7 +1774,7 @@ describe('AppContainer State Management', () => {
       });
       const rendered = await act(async () => renderAppContainer());
       try {
-        expect(label).toHaveBeenLastCalledWith(thought, expect.any(String));
+        expect(label).toHaveBeenLastCalledWith(thought, expect.any(Function));
       } finally {
         rendered.unmount();
       }
@@ -1872,7 +1887,7 @@ describe('AppContainer State Management', () => {
         });
         expect(
           DEFAULT_RUN_LOOP_MOCK.cancelOngoingRequest,
-        ).toHaveBeenCalledOnce();
+        ).toHaveBeenCalledExactlyOnceWith('ctrl_c', 'user');
       } finally {
         rendered.unmount();
       }
@@ -1933,6 +1948,7 @@ describe('AppContainer State Management', () => {
 
         expect(setMode).toHaveBeenCalledExactlyOnceWith(next, {
           trigger: 'shortcut',
+          inPermissionPrompt: false,
         });
         unmount();
       },
@@ -2612,6 +2628,7 @@ describe('AppContainer State Management', () => {
       expect(pending).toHaveBeenCalledWith(
         mockSettings,
         '/original-project',
+        true,
         mockConfig.getProcessMcpManager(),
       );
       unmount();
@@ -2834,7 +2851,7 @@ describe('AppContainer State Management', () => {
       unmount();
     });
 
-    it('forces English loading content and relays English to plugins in Remote Controller mode', async () => {
+    it('forces English loading content in Remote Controller mode', async () => {
       const settings = createMockSettings({ ui: { language: 'zh-CN' } });
       const { unmount } = await act(async () =>
         renderAppContainer({
@@ -2846,8 +2863,6 @@ describe('AppContainer State Management', () => {
       expect(mockedUseLoadingIndicator).toHaveBeenLastCalledWith(
         expect.objectContaining({ locale: 'en' }),
       );
-      // Plugins (e.g. the changelog refresh) follow the relayed UI locale.
-      expect(getUiLocale()).toBe('en');
       unmount();
     });
 
@@ -2871,9 +2886,10 @@ describe('AppContainer State Management', () => {
 
       const chineseSettings = createMockSettings({ ui: { language: 'zh-CN' } });
       rendered.rerender(getAppContainer({ settings: chineseSettings }));
-      await waitFor(() => expect(getUiLocale()).toBe('zh-CN'));
-      expect(mockedUseLoadingIndicator).toHaveBeenLastCalledWith(
-        expect.objectContaining({ locale: 'zh-CN' }),
+      await waitFor(() =>
+        expect(mockedUseLoadingIndicator).toHaveBeenLastCalledWith(
+          expect.objectContaining({ locale: 'zh-CN' }),
+        ),
       );
       expect(fireSessionStartEvent).toHaveBeenCalledTimes(1);
       rendered.unmount();
@@ -4808,7 +4824,7 @@ describe('AppContainer State Management', () => {
       });
     });
 
-    it('interrupts the turn when a user prompt is queued', async () => {
+    it('interrupts the turn with the send_now source when a user prompt is queued', async () => {
       const { unmount } = await act(async () => renderAppContainer());
       // Enqueue and send in the same tick, as InputPrompt does: the live
       // queue must be read, not the render-time projection.
@@ -4821,7 +4837,7 @@ describe('AppContainer State Management', () => {
         capturedUIActions.sendQueuedNow();
       });
 
-      expect(cancelOngoingRequest).toHaveBeenCalledOnce();
+      expect(cancelOngoingRequest).toHaveBeenCalledWith('send_now', 'user');
       unmount();
     });
 
@@ -5331,14 +5347,7 @@ describe('AppContainer State Management', () => {
 
     it('skips auto Memory extraction when no parent prompt was rendered', async () => {
       vi.spyOn(mockConfig, 'isAutoMemoryEnabled').mockReturnValue(true);
-      vi.spyOn(
-        mockConfig as Config & {
-          getSystemPrompt: () =>
-            | import('@qwen-code/core').SystemPrompt
-            | undefined;
-        },
-        'getSystemPrompt',
-      ).mockReturnValue(undefined);
+      mockConfig.getSystemPrompt = vi.fn(() => undefined);
 
       let unmount: () => void;
       await act(async () => {
@@ -5370,14 +5379,7 @@ describe('AppContainer State Management', () => {
 
     it('passes a legitimate empty parent prompt to auto Memory extraction', async () => {
       vi.spyOn(mockConfig, 'isAutoMemoryEnabled').mockReturnValue(true);
-      vi.spyOn(
-        mockConfig as Config & {
-          getSystemPrompt: () =>
-            | import('@qwen-code/core').SystemPrompt
-            | undefined;
-        },
-        'getSystemPrompt',
-      ).mockReturnValue([]);
+      mockConfig.getSystemPrompt = vi.fn(() => []);
 
       let unmount: () => void;
       await act(async () => {
@@ -6316,6 +6318,115 @@ describe('AppContainer State Management', () => {
         FoldLevel.GroupExpandedToolCollapsed,
       );
       expect(capturedToolActions.isExpanded('test-call')).toBe(false);
+
+      unmount();
+    });
+
+    it('activates Transcript Ctrl+E toggle on main screen and resets showAllInTranscript when exiting', async () => {
+      const ctrlOKey = {
+        name: 'o',
+        shift: false,
+        alt: false,
+        ctrl: true,
+        cmd: false,
+        insertable: false,
+        sequence: '\x0f',
+      };
+      const ctrlEKey = {
+        name: 'e',
+        shift: false,
+        alt: false,
+        ctrl: true,
+        cmd: false,
+        insertable: false,
+        sequence: '\x05',
+      };
+
+      // Also guard the screen-reader main-screen fallback: useAlternateBuffer=true
+      // with screenReader=true renders on main screen, so Transcript must stay active.
+      vi.spyOn(mockConfig, 'getUseAlternateBuffer').mockReturnValue(true);
+      vi.spyOn(mockConfig, 'getScreenReader').mockReturnValue(true);
+
+      const { unmount } = await act(async () => renderAppContainer());
+      await waitFor(() => {
+        expect(
+          capturedActionRegistry?.getActionsForContext('Global'),
+        ).toContain('app:showMoreLines');
+      });
+
+      expect(capturedKeyboardContextRegistry?.isActive('Transcript')).toBe(
+        false,
+      );
+      expect(capturedUIState.showAllInTranscript).toBe(false);
+
+      // Enter detailed transcript via Ctrl+O.
+      act(() => {
+        capturedActionRegistry?.invokeAction(
+          'Global',
+          'app:showMoreLines',
+          ctrlOKey,
+        );
+      });
+
+      await waitFor(() => {
+        expect(capturedUIState.conversationScreen).toBe('transcript');
+        expect(capturedKeyboardContextRegistry?.isActive('Transcript')).toBe(
+          true,
+        );
+      });
+      expect(
+        capturedActionRegistry?.getActionsForContext('Transcript'),
+      ).toContain('transcript:toggleShowAll');
+
+      // Toggle showAllInTranscript via Ctrl+E -> true -> false -> true.
+      act(() => {
+        capturedActionRegistry?.invokeAction(
+          'Transcript',
+          'transcript:toggleShowAll',
+          ctrlEKey,
+        );
+      });
+      await waitFor(() => {
+        expect(capturedUIState.showAllInTranscript).toBe(true);
+      });
+
+      act(() => {
+        capturedActionRegistry?.invokeAction(
+          'Transcript',
+          'transcript:toggleShowAll',
+          ctrlEKey,
+        );
+      });
+      await waitFor(() => {
+        expect(capturedUIState.showAllInTranscript).toBe(false);
+      });
+
+      act(() => {
+        capturedActionRegistry?.invokeAction(
+          'Transcript',
+          'transcript:toggleShowAll',
+          ctrlEKey,
+        );
+      });
+      await waitFor(() => {
+        expect(capturedUIState.showAllInTranscript).toBe(true);
+      });
+
+      // Exiting detailed transcript resets showAllInTranscript and deactivates Transcript.
+      act(() => {
+        capturedActionRegistry?.invokeAction(
+          'Global',
+          'app:showMoreLines',
+          ctrlOKey,
+        );
+      });
+      await waitFor(() => {
+        expect(capturedUIState.conversationScreen).toBe('prompt');
+        expect(capturedUIState.showAllInTranscript).toBe(false);
+        expect(capturedKeyboardContextRegistry?.isActive('Transcript')).toBe(
+          false,
+        );
+      });
 
       unmount();
     });

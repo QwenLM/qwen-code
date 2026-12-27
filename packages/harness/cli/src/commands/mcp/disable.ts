@@ -7,7 +7,7 @@
 
 import type { McpCommandOptions } from './options.js';
 import { resolveCommandSettings } from '../../config/createCliSettingsService.js';
-import { BRAND_CLI_BIN } from '@qwen-code/core';
+import { BRAND_CLI_BIN, normalizeServerId } from '@qwen-code/core';
 import { Command } from '@commander-js/extra-typings';
 import { runTerminalCommand } from '../../app-plugins/commands.js';
 
@@ -38,14 +38,10 @@ async function handleDisable(
     process.stdout.write(`MCP server '${managed.name}' disabled.\n`);
     return;
   }
-  const { McpServerEnablementManager, normalizeServerId } = await import(
-    '../../config/mcp/mcpServerEnablement.js'
-  );
   const { getMcpServersFromConfig } = await import('./list.js');
   const { persistentDisableMcpServer } = await import(
     '../../config/localSettings.js'
   );
-  const manager = McpServerEnablementManager.getInstance();
   const name = normalizeServerId(args.name);
 
   const settings = await resolveCommandSettings();
@@ -64,19 +60,21 @@ async function handleDisable(
   }
 
   if (args.session) {
-    manager.disableForSession(name);
+    // A standalone command has no session state to mutate (the old singleton
+    // was process-local too). Keep the same no-side-effect output contract;
+    // live sessions change their own state through the session MCP control.
     process.stdout.write(
       `${GREEN}✓${RESET} MCP server '${name}' disabled for this session.\n`,
     );
-  } else {
-    await persistentDisableMcpServer(
-      name,
-      process.cwd(),
-      settings,
-      commandOptions.projectConfigValidator,
-    );
-    process.stdout.write(`${GREEN}✓${RESET} MCP server '${name}' disabled.\n`);
+    return;
   }
+  await persistentDisableMcpServer(
+    name,
+    process.cwd(),
+    settings,
+    commandOptions.projectConfigValidator,
+  );
+  process.stdout.write(`${GREEN}✓${RESET} MCP server '${name}' disabled.\n`);
 }
 
 export function createDisableCommand(commandOptions: McpCommandOptions = {}) {

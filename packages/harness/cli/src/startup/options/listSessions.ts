@@ -12,7 +12,7 @@ import type { ConfiguredStartupContext } from '../startupContext.js';
 
 export async function runListSessionsOption(
   context: ConfiguredStartupContext,
-  _startupCoordinator: StartupCoordinator,
+  startupCoordinator: StartupCoordinator,
 ): Promise<never> {
   logRouteEntered(context, 'listSessions');
   const { config } = context;
@@ -20,6 +20,8 @@ export async function runListSessionsOption(
   const { listSessions } = await import('../../utils/sessions.js');
   await listSessions(config);
   return exitSuccessfully(
+    config,
+    startupCoordinator,
     'Listed sessions successfully',
     'gemini.listSessions',
   );

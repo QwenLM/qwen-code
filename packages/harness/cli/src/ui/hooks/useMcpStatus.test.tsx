@@ -36,7 +36,7 @@ describe('useMcpStatus', () => {
     };
 
     mockConfig = {
-      getMcpClientManager: vi.fn().mockReturnValue(mockMcpClientManager),
+      getSessionMcpManager: vi.fn().mockReturnValue(mockMcpClientManager),
       waitForMcpInit: vi.fn().mockResolvedValue(undefined),
     } as unknown as Config;
   });

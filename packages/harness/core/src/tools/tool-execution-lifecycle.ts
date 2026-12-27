@@ -11,7 +11,7 @@
  * Stages: runtime validation → BeforeTool hooks → policy check →
  * confirmation (optional) → execution → AfterTool hooks.
  *
- * The pipeline is decoupled from scheduler state and diagnostics; callers
+ * The pipeline is decoupled from scheduler state and telemetry; callers
  * inject confirmation, policy and hooks through options.
  */
 
@@ -22,6 +22,7 @@ import type {
 } from './tools.js';
 import type { ToolCallRequestInfo } from '../tool-executor/types.js';
 import { toError, isCancelledError } from './abort-utils.js';
+import { isToolResultFailure } from './tool-result-utils.js';
 import type { PostToolUseFailureHookResult } from './hook-types.js';
 import {
   handlePostToolUseFailure,
@@ -99,7 +100,7 @@ export type PreExecutionGateFn = (
  * Optional post-execution callback.
  *
  * Called after successful execution to fire AfterTool hooks and perform
- * any cleanup or reporting. The result is provided for inspection but
+ * any cleanup or telemetry. The result is provided for inspection but
  * must not be mutated.
  */
 export type PostExecutionFn = (
@@ -139,7 +140,7 @@ export interface ToolUseLifecycleOptions {
    */
   readonly preExecutionGate?: PreExecutionGateFn;
   /**
-   * Optional post-execution callback (after-hooks, diagnostics).
+   * Optional post-execution callback (after-hooks, telemetry).
    * If omitted, no post-processing is performed.
    */
   readonly postExecution?: PostExecutionFn;
@@ -407,13 +408,24 @@ export async function runToolUseLifecycle(
   let toolResult: ToolResult;
   let recoveredAdditionalContexts: string[] | undefined;
   const execStartMs = Date.now();
+  request.lifecycleTelemetry?.executionStarted();
   try {
     toolResult = await execute(effectiveInvocation, signal);
+    request.lifecycleTelemetry?.executionFinished(
+      signal.aborted
+        ? 'cancelled'
+        : isToolResultFailure(toolResult)
+          ? 'failed'
+          : 'success',
+    );
     runLogger.debug(
       `[ToolLifecycle] "${tool.name}" executed in ${Date.now() - execStartMs}ms`,
     );
   } catch (execError) {
     const cancelled = isCancelledError(execError, signal);
+    request.lifecycleTelemetry?.executionFinished(
+      cancelled ? 'cancelled' : 'failed',
+    );
     const execErr = toError(execError);
     runLogger.warn(
       `[ToolLifecycle] "${tool.name}" execution failed (${Date.now() - execStartMs}ms, cancelled=${cancelled}): ${execErr.message}`,
@@ -475,7 +487,7 @@ export async function runToolUseLifecycle(
   }
 
   // -----------------------------------------------------------------------
-  // 4. Post-execution callback (after-hooks, diagnostics)
+  // 4. Post-execution callback (after-hooks, telemetry)
   // -----------------------------------------------------------------------
   if (postExecution) {
     try {

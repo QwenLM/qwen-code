@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.workspace;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceException;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorktreeOperations;
@@ -90,6 +91,12 @@ public class ChildWorkspaceService {
     private final LeaseRenewalRunner runner;
     private final String owner;
     private final long renewMillis;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
 
     @Autowired
     public ChildWorkspaceService(SessionQueryStore sessions, ChildWorkspaceStore store,
@@ -191,7 +198,7 @@ public class ChildWorkspaceService {
             return;
         }
         long started = clock.get();
-        for (Row row : store.findDue(started, SCAN_LIMIT)) {
+        for (Row row : store.findDue(SCAN_LIMIT)) {
             if (clock.get() - started >= SCAN_BUDGET_MS) {
                 break;
             }
@@ -225,11 +232,10 @@ public class ChildWorkspaceService {
         ChildWorkspaceProvider provider = warmer.childWorkspaces();
         Row current = row;
         for (int step = 0; provider != null && step < MAX_STEPS; step++) {
-            long now = clock.get();
-            if (!owes(current) || current.nextRetryAt() > now) {
+            if (!owes(current) || !current.due()) {
                 break;
             }
-            Row claimed = store.claim(current, owner, now, LEASE_MS);
+            Row claimed = store.claim(current, owner, clock.get(), LEASE_MS);
             if (claimed == null) {
                 break;
             }
@@ -241,7 +247,7 @@ public class ChildWorkspaceService {
                 failed(claimed, error);
             } catch (RuntimeBrokerException error) {
                 if ("workspace_busy".equals(error.getCode())) {
-                    store.retry(claimed, owner, false, clock.get() + BUSY_DELAY_MS,
+                    store.retry(claimed, owner, false, BUSY_DELAY_MS,
                             error.getMessage(), clock.get());
                 } else {
                     retry(claimed, error.getCode(), error.getMessage());
@@ -289,7 +295,7 @@ public class ChildWorkspaceService {
      */
     private void startFinish(Row claimed) {
         if (!store.childSessionsClosed(claimed)) {
-            store.retry(claimed, owner, false, clock.get() + CHILD_CLOSE_DELAY_MS,
+            store.retry(claimed, owner, false, CHILD_CLOSE_DELAY_MS,
                     "The child Session bound to this Workspace is not closed.", clock.get());
             return;
         }
@@ -497,7 +503,7 @@ public class ChildWorkspaceService {
         AtomicLong renewed = new AtomicLong(clock.get());
         ScheduledFuture<?> renewal = runner.scheduleWithFixedDelay(() -> {
             try {
-                if (store.renew(claimed, owner, clock.get() + LEASE_MS, clock.get())) {
+                if (store.renew(claimed, owner, LEASE_MS, clock.get())) {
                     renewed.set(clock.get());
                 } else {
                     live.set(false);
@@ -519,7 +525,13 @@ public class ChildWorkspaceService {
             String execution = leases.holdForMaintenance(storage, claimed.childWorkspaceId(), claimed.claimGeneration());
             boolean stopped = true;
             try {
-                return provider.git().runWhileLive(live::get, () -> work.apply(root));
+                return tracer.spanBuilder("managed_agent.child_workspace.git").root()
+                        .attribute("managed_agent.tenant_id", claimed.tenantId())
+                        .attribute("session.id", claimed.parentSessionId())
+                        .attribute("managed_agent.child_run_id", claimed.childRunId())
+                        .attribute("managed_agent.child_workspace_state", claimed.state())
+                        .attribute("managed_agent.attempt", claimed.attempts() + 1L)
+                        .call(span -> provider.git().runWhileLive(live::get, () -> work.apply(root)));
             } catch (ChildWorkspaceException error) {
                 stopped = !ChildWorkspaceException.STOP_UNVERIFIED.equals(error.code());
                 throw error;
@@ -570,7 +582,7 @@ public class ChildWorkspaceService {
             return;
         }
         long backoff = Math.min(MAX_BACKOFF_MS, 1_000L << Math.min(latest.attempts(), 6));
-        store.retry(latest, owner, true, clock.get() + backoff, StringUtils.truncate(message, 1024), clock.get());
+        store.retry(latest, owner, true, backoff, StringUtils.truncate(message, 1024), clock.get());
     }
 
     /**

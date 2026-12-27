@@ -7,7 +7,7 @@
 import { act } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { subagentGenerator } from '@qwen-code/qwen-code-core';
+import { subagentGenerator } from '@qwen-code/qwen-code-core/utils/subagentGenerator.js';
 import { renderWithProviders } from '../../../../test-utils/render.js';
 import { DescriptionInput } from './DescriptionInput.js';
 import type { CreationWizardState, WizardAction } from '../types.js';
@@ -24,14 +24,9 @@ vi.mock('../../shared/TextInput.js', () => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importActual) => {
-  const actual =
-    await importActual<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    subagentGenerator: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/subagentGenerator.js', () => ({
+  subagentGenerator: vi.fn(),
+}));
 
 const baseState: CreationWizardState = {
   currentStep: 3,

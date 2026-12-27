@@ -104,7 +104,7 @@ export function isHostPolicyDeny(decision: McpGateDecision): boolean {
  * the complete policy when no other gate is supplied.
  *
  * Matching is exact and case-sensitive, which is what the MCP runtime has always
- * done. `canLoadServer` in the CLI's config layer matches the same lists
+ * done. `canLoadServer` in `mcpServerPolicy.ts` matches the same lists
  * case-insensitively for `mcp list` / `mcp enable` output; unifying the two is
  * deliberate future work, not something to slip into a decoupling change,
  * because loosening allowlist matching here would admit servers that are

@@ -7,6 +7,8 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { PermissionManager } from '../permissions/manager/permission-manager.js';
+import { setTestSessionPermission } from '../test-utils/config.js';
 import { createProviderHttpFixture } from '../test-utils/provider-http-fixture.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { ReadFileTool } from '../tools/read-file.js';
@@ -40,6 +42,13 @@ it.each(['agent', 'teammate'] as const)(
   async (kind) => {
     const fixture = await createProviderHttpFixture(undefined, true);
     const { config, manager, dir, requests } = fixture;
+    const permissions = new PermissionManager();
+    permissions.initialize();
+    setTestSessionPermission(config, permissions.createSessionPermissionManager({
+      getSessionId: () => config.getSessionId(),
+      getWorkingDir: () => dir,
+      flagSettings: { initialMode: 'default', rules: { allow: {}, deny: {}, ask: {} }, additionalDirectories: [] },
+    }));
     const registry = new AgentRegistry(config);
     const tools = new ToolRegistry(config);
     tools.registerTool(new ReadFileTool(config));
@@ -105,12 +114,11 @@ it.each(['agent', 'teammate'] as const)(
       if (kind === 'agent') {
         const recipient = tasks.get(`a-${first.agentId}`) as AgentUnifiedTask;
         expect(recipient.resolvedModel).toBe('fixture/model-b');
-        const wake = await resumeBackgroundAgentWithMessage({
-          context,
-          recipient,
-          message: 'E12_WAKE_MESSAGE',
-          origin: { kind: 'human' },
+        const send = (message: string) => resumeBackgroundAgentWithMessage({
+          context, recipient, message, origin: { kind: 'human' },
         });
+        const [wake, joined] = await Promise.all([send('E12_WAKE_MESSAGE'), send('CONCURRENT_MESSAGE')]);
+        expect(joined).toMatchObject({ taskId: wake.taskId, delivery: 'joined' });
         expect(wake.agentId).toBe(first.agentId);
         expect(wake.taskId).not.toBe(first.taskId);
         await vi.waitFor(() =>
@@ -165,6 +173,11 @@ it.each(['agent', 'teammate'] as const)(
       expect(JSON.stringify(requests[1].messages)).toContain(
         'E12_WAKE_MESSAGE',
       );
+      if (kind === 'agent') {
+        const messages = JSON.stringify(requests[1].messages);
+        expect(messages.match(/E12_WAKE_MESSAGE/g)).toHaveLength(1);
+        expect(messages.match(/CONCURRENT_MESSAGE/g)).toHaveLength(1);
+      }
       const after = await readSubagentTranscript(
         getSubagentArtifactContext(config),
         config.getSessionId(),
@@ -182,6 +195,7 @@ it.each(['agent', 'teammate'] as const)(
       tasks.clear();
       registry.dispose();
       await fixture.dispose();
+      await permissions.dispose();
     }
   },
   30000,

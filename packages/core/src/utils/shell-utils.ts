@@ -1012,6 +1012,19 @@ function restAfterOptionTerminator(rest: string): string | null {
   return takeLeadingToken(terminator.rest) ? terminator.rest : null;
 }
 
+const PLAIN_SHELL_SCRIPT =
+  /^\s*(?:\/(?:usr\/)?bin\/)?(?:ba)?sh\s+-l?c\s+(?:'([^']*)'|"([^"\\$`]*)")\s*$/;
+
+/**
+ * The script of a plain `bash -c '...'`, which can be checked like a command.
+ * Any other wrapper is returned as it is and asks: a variable, an option or
+ * another shell can change what the script reads, and more may follow it.
+ */
+export function unwrapPlainShell(command: string): string {
+  const match = PLAIN_SHELL_SCRIPT.exec(command);
+  return match?.[1] ?? match?.[2] ?? command;
+}
+
 export function stripShellWrapper(command: string): string {
   const trimmed = trimBashEdgeSeparators(command);
   let rest = trimmed;
@@ -2855,6 +2868,28 @@ export async function checkCommandPermissions(
 
   // When PermissionManager is available, use PM-based evaluation.
   if (pm) {
+    // When `command` is a partitioned data-sink heredoc, `splitCommands()`
+    // strips newlines before per-segment checks, bypassing `PermissionManager`'s
+    // heredoc prefix-allow floor and cross-line outer deny/ask checks (R3-4).
+    // Non-partitioned commands stay untouched at exact baseline parity.
+    let fullPartitionedDecision:
+      | 'allow'
+      | 'ask'
+      | 'deny'
+      | 'default'
+      | undefined;
+    if (pm.isPartitionedDataSinkHeredoc?.(command)) {
+      fullPartitionedDecision = await pm.isCommandAllowed(command);
+      if (fullPartitionedDecision === 'deny') {
+        return {
+          allAllowed: false,
+          disallowedCommands: [command],
+          blockReason: `Command '${command}' is blocked by permission rules`,
+          isHardDenial: true,
+        };
+      }
+    }
+
     const disallowedCommands: string[] = [];
 
     for (const cmd of commandsToValidate) {
@@ -2896,6 +2931,22 @@ export async function checkCommandPermissions(
         disallowedCommands.push(cmd);
       }
       // Default Allow mode: not matched by any rule → allowed
+    }
+
+    // After both full-command and per-segment hard-deny checks have passed,
+    // an exact verbatim `sessionAllowlist` entry for the partitioned heredoc
+    // lets both `ProceedOnce` and `ProceedAlways` converge in a single prompt;
+    // otherwise include the full command when its verdict is not `allow`.
+    if (fullPartitionedDecision !== undefined) {
+      if (sessionAllowlist?.has(command)) {
+        return { allAllowed: true, disallowedCommands: [] };
+      }
+      if (fullPartitionedDecision !== 'allow') {
+        // Every per-segment entry in `disallowedCommands` is whitespace-collapsed
+        // by `normalize`, whereas a partitioned heredoc always contains `\n`, so
+        // `command` cannot already be present.
+        disallowedCommands.push(command);
+      }
     }
 
     if (disallowedCommands.length > 0) {

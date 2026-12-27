@@ -127,4 +127,25 @@ class ManagedUserQuestionsTest {
         }
         assertThat(new ApiModels.PermissionResponse("permission", JSON.getNodeFactory().numberNode(1), "policy", "allow").answers()).isNull();
     }
+
+    @Test
+    void preservesTrueRecommendedOmitsFalseAndRejectsInvalidRecommendedFlags() {
+        ObjectNode input = input(false);
+        ((ObjectNode) input.withArray("questions").get(0).withArray("options").get(0)).put("recommended", true);
+        ((ObjectNode) input.withArray("questions").get(0).withArray("options").get(1)).put("recommended", false);
+        ArrayNode questions = ManagedUserQuestions.questionsFromInput(input);
+        assertThat(questions.get(0).path("options").get(0).path("recommended").booleanValue()).isTrue();
+        assertThat(questions.get(0).path("options").get(1).has("recommended")).isFalse();
+        assertThatCode(() -> ManagedUserQuestions.validateQuestions(questions)).doesNotThrowAnyException();
+
+        ObjectNode invalidInput = input(false);
+        ((ObjectNode) invalidInput.withArray("questions").get(0).withArray("options").get(0)).put("recommended", "true");
+        assertThatThrownBy(() -> ManagedUserQuestions.questionsFromInput(invalidInput))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        ArrayNode invalidSaved = questions.deepCopy();
+        ((ObjectNode) invalidSaved.get(0).withArray("options").get(0)).put("recommended", false);
+        assertThatThrownBy(() -> ManagedUserQuestions.validateQuestions(invalidSaved))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

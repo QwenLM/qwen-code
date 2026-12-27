@@ -19,6 +19,16 @@ export type BaseHookInput = {
     agent_id?: string;
     agent_type?: string;
 };
+export type ModelSwitchHookFields = {
+    from_model: string;
+    to_model: string;
+};
+export type PreModelSwitchHookInput = BaseHookInput & ModelSwitchHookFields & {
+    hook_event_name: 'PreModelSwitch';
+};
+export type PostModelSwitchHookInput = BaseHookInput & ModelSwitchHookFields & {
+    hook_event_name: 'PostModelSwitch';
+};
 export type PreToolUseHookInput = BaseHookInput & {
     hook_event_name: 'PreToolUse';
     tool_name: string;
@@ -175,7 +185,7 @@ export type FileChangedHookInput = BaseHookInput & {
     file_path: string;
     event: 'change' | 'add' | 'unlink';
 };
-export type HookInput = PreToolUseHookInput | PostToolUseHookInput | PostToolUseFailureHookInput | UserPromptSubmitHookInput | SessionStartHookInput | SessionEndHookInput | StopHookInput | StopFailureHookInput | SubagentStartHookInput | SubagentStopHookInput | PreCompactHookInput | PostCompactHookInput | PermissionRequestHookInput | PermissionDeniedHookInput | SetupHookInput | TeammateIdleHookInput | TaskCreatedHookInput | TaskCompletedHookInput | ElicitationHookInput | ElicitationResultHookInput | ConfigChangeHookInput | InstructionsLoadedHookInput | WorktreeCreateHookInput | WorktreeRemoveHookInput | CwdChangedHookInput | FileChangedHookInput;
+export type HookInput = PreModelSwitchHookInput | PostModelSwitchHookInput | PreToolUseHookInput | PostToolUseHookInput | PostToolUseFailureHookInput | UserPromptSubmitHookInput | SessionStartHookInput | SessionEndHookInput | StopHookInput | StopFailureHookInput | SubagentStartHookInput | SubagentStopHookInput | PreCompactHookInput | PostCompactHookInput | PermissionRequestHookInput | PermissionDeniedHookInput | SetupHookInput | TeammateIdleHookInput | TaskCreatedHookInput | TaskCompletedHookInput | ElicitationHookInput | ElicitationResultHookInput | ConfigChangeHookInput | InstructionsLoadedHookInput | WorktreeCreateHookInput | WorktreeRemoveHookInput | CwdChangedHookInput | FileChangedHookInput;
 export type PreToolUseHookSpecificOutput = {
     hookEventName: 'PreToolUse';
     permissionDecision?: PermissionBehavior;
@@ -244,6 +254,13 @@ export type WorktreeCreateHookSpecificOutput = {
     hookEventName: 'WorktreeCreate';
     worktreePath: string;
 };
+export type PreModelSwitchHookSpecificOutput = {
+    hookEventName: 'PreModelSwitch';
+};
+export type PostModelSwitchHookSpecificOutput = {
+    hookEventName: 'PostModelSwitch';
+    additionalContext?: string;
+};
 export type SyncHookJSONOutput = {
     continue?: boolean;
     suppressOutput?: boolean;
@@ -251,11 +268,11 @@ export type SyncHookJSONOutput = {
     decision?: 'approve' | 'block';
     systemMessage?: string;
     reason?: string;
-    hookSpecificOutput?: PreToolUseHookSpecificOutput | UserPromptSubmitHookSpecificOutput | SessionStartHookSpecificOutput | SetupHookSpecificOutput | SubagentStartHookSpecificOutput | PostToolUseHookSpecificOutput | PostToolUseFailureHookSpecificOutput | PermissionRequestHookSpecificOutput | ElicitationHookSpecificOutput | ElicitationResultHookSpecificOutput | CwdChangedHookSpecificOutput | FileChangedHookSpecificOutput | WorktreeCreateHookSpecificOutput;
+    hookSpecificOutput?: PreModelSwitchHookSpecificOutput | PostModelSwitchHookSpecificOutput | PreToolUseHookSpecificOutput | UserPromptSubmitHookSpecificOutput | SessionStartHookSpecificOutput | SetupHookSpecificOutput | SubagentStartHookSpecificOutput | PostToolUseHookSpecificOutput | PostToolUseFailureHookSpecificOutput | PermissionRequestHookSpecificOutput | ElicitationHookSpecificOutput | ElicitationResultHookSpecificOutput | CwdChangedHookSpecificOutput | FileChangedHookSpecificOutput | WorktreeCreateHookSpecificOutput;
 };
 export type AsyncHookJSONOutput = {
     async: true;
     asyncTimeout?: number;
 };
 export type HookJSONOutput = AsyncHookJSONOutput | SyncHookJSONOutput;
-export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure' | 'UserPromptSubmit' | 'SessionStart' | 'SessionEnd' | 'Stop' | 'StopFailure' | 'SubagentStart' | 'SubagentStop' | 'PreCompact' | 'PostCompact' | 'PermissionRequest' | 'PermissionDenied' | 'Setup' | 'TeammateIdle' | 'TaskCreated' | 'TaskCompleted' | 'Elicitation' | 'ElicitationResult' | 'ConfigChange' | 'WorktreeCreate' | 'WorktreeRemove' | 'InstructionsLoaded' | 'CwdChanged' | 'FileChanged';
+export type HookEvent = 'PreModelSwitch' | 'PostModelSwitch' | 'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure' | 'UserPromptSubmit' | 'SessionStart' | 'SessionEnd' | 'Stop' | 'StopFailure' | 'SubagentStart' | 'SubagentStop' | 'PreCompact' | 'PostCompact' | 'PermissionRequest' | 'PermissionDenied' | 'Setup' | 'TeammateIdle' | 'TaskCreated' | 'TaskCompleted' | 'Elicitation' | 'ElicitationResult' | 'ConfigChange' | 'WorktreeCreate' | 'WorktreeRemove' | 'InstructionsLoaded' | 'CwdChanged' | 'FileChanged';

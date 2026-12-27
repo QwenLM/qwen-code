@@ -87,7 +87,7 @@ const SESSION_STATS = {
   sessionStartTime: new Date(0),
   lastPromptTokenCount: 100,
   promptCount: 1,
-  stats: {
+  metrics: {
     files: { totalLinesAdded: 3, totalLinesRemoved: 1 },
     models: {
       ultimate: { tokens: { prompt: 500, candidates: 250 } },
@@ -413,7 +413,7 @@ describe('StatusLine', () => {
       expect(input.agent).toEqual({ name: 'reviewer' });
       // `total_input_tokens` is the current context occupancy, not a session
       // total, so it tracks lastPromptTokenCount rather than the cumulative
-      // per-model stats. `total_output_tokens` is intentionally not emitted.
+      // per-model metrics. `total_output_tokens` is intentionally not emitted.
       expect(input.context_window?.total_input_tokens).toBe(100);
       expect(input.context_window?.total_output_tokens).toBeUndefined();
     });

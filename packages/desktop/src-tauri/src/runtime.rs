@@ -44,6 +44,7 @@ impl DesktopRuntime {
     pub fn start(
         app: &AppHandle,
         workspace: &Path,
+        conversations_dir: Option<&Path>,
         log_path: &Path,
         on_spawned: impl FnOnce(Arc<Mutex<Option<GroupChild>>>, Arc<AtomicBool>),
     ) -> Result<Self, String> {
@@ -54,17 +55,14 @@ impl DesktopRuntime {
         let mut command = Command::new(&layout.node);
         command
             .arg(&layout.entry)
-            .args(runtime_arguments(workspace))
+            .args(runtime_arguments(workspace, conversations_dir))
             .current_dir(workspace)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("QWEN_CODE_DESKTOP", "1")
             .env("QWEN_SERVER_TOKEN", &token);
-        // macOS GUI apps inherit launchd's minimal PATH, which hides user
-        // tooling (gh, docker, Homebrew, CLIs in ~/.local/bin) from the
-        // daemon's shell subprocesses; prepend the standard locations.
-        apply_daemon_path_env(&mut command);
+        apply_daemon_env(&mut command);
 
         let mut child = spawn_runtime_group(&mut command)
             .map_err(|error| format!("Failed to start bundled Qwen Code runtime: {error}"))?;
@@ -84,6 +82,13 @@ impl DesktopRuntime {
                 return Err(error);
             }
         };
+        if std::env::var_os("QWEN_CLI_ENTRY").is_some() {
+            append_log(
+                &log,
+                "desktop",
+                "Ignoring inherited QWEN_CLI_ENTRY to use the bundled CLI.",
+            );
+        }
         let (listen_sender, listen_receiver) = std::sync::mpsc::channel();
         capture_stdout(
             stdout,
@@ -534,8 +539,8 @@ fn startup_error(message: &str, output: &Mutex<String>) -> String {
     }
 }
 
-fn runtime_arguments(workspace: &Path) -> Vec<OsString> {
-    [
+fn runtime_arguments(workspace: &Path, conversations_dir: Option<&Path>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
         OsString::from("serve"),
         OsString::from("--port"),
         OsString::from("0"),
@@ -544,10 +549,15 @@ fn runtime_arguments(workspace: &Path) -> Vec<OsString> {
         OsString::from("--require-auth"),
         OsString::from("--workspace"),
         workspace.as_os_str().to_owned(),
-        OsString::from("--no-open"),
     ]
     .into_iter()
-    .collect()
+    .collect();
+    if let Some(dir) = conversations_dir {
+        args.push(OsString::from("--conversations-dir"));
+        args.push(dir.as_os_str().to_owned());
+    }
+    args.push(OsString::from("--no-open"));
+    args
 }
 
 // macOS apps launched from Finder or Dock run in launchd's GUI domain and
@@ -593,7 +603,11 @@ fn merged_daemon_path(inherited: &str, prepend: &[String]) -> String {
     merged.join(":")
 }
 
-fn apply_daemon_path_env(command: &mut Command) {
+fn apply_daemon_env(command: &mut Command) {
+    // ACP children must use the same bundled entry as the daemon (process.argv[1]).
+    command.env_remove("QWEN_CLI_ENTRY");
+
+    // macOS GUI apps inherit launchd's minimal PATH, which hides user tooling.
     let prepend = daemon_path_prepend_entries();
     if prepend.is_empty() {
         return;
@@ -607,14 +621,14 @@ fn apply_daemon_path_env(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_failure_output, apply_daemon_path_env, daemon_path_prepend_entries,
-        merged_daemon_path, parse_listening_url, resolve_workspace, runtime_arguments,
-        DesktopRuntime, RuntimeStopped, FAILURE_OUTPUT_LIMIT,
+        append_failure_output, apply_daemon_env, daemon_path_prepend_entries, merged_daemon_path,
+        parse_listening_url, resolve_workspace, runtime_arguments, DesktopRuntime, RuntimeStopped,
+        FAILURE_OUTPUT_LIMIT,
     };
-    #[cfg(unix)]
-    use super::{stop_runtime_handle, wait_for_listening};
     #[cfg(windows)]
     use super::{layout_from_root, spawn_runtime_group};
+    #[cfg(unix)]
+    use super::{stop_runtime_handle, wait_for_listening};
     use std::path::Path;
     #[cfg(windows)]
     use std::path::PathBuf;
@@ -754,7 +768,7 @@ mod tests {
 
     #[test]
     fn runtime_arguments_enable_ephemeral_authenticated_web_shell() {
-        let args = runtime_arguments(Path::new("/tmp/workspace"));
+        let args = runtime_arguments(Path::new("/tmp/workspace"), None);
         let args: Vec<_> = args
             .iter()
             .map(|value| value.to_string_lossy().into_owned())
@@ -770,6 +784,34 @@ mod tests {
                 "--require-auth",
                 "--workspace",
                 "/tmp/workspace",
+                "--no-open",
+            ]
+        );
+    }
+
+    #[test]
+    fn runtime_arguments_forward_the_selected_conversations_dir() {
+        let args = runtime_arguments(
+            Path::new("/tmp/workspace"),
+            Some(Path::new("/Users/dev/QwenConversations")),
+        );
+        let args: Vec<_> = args
+            .iter()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "serve",
+                "--port",
+                "0",
+                "--hostname",
+                "127.0.0.1",
+                "--require-auth",
+                "--workspace",
+                "/tmp/workspace",
+                "--conversations-dir",
+                "/Users/dev/QwenConversations",
                 "--no-open",
             ]
         );
@@ -838,9 +880,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn daemon_ignores_inherited_cli_entry() {
+        let mut command = std::process::Command::new("node");
+        apply_daemon_env(&mut command);
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "QWEN_CLI_ENTRY" && value.is_none()));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
-    fn apply_daemon_path_env_prepends_macos_locations() {
+    fn apply_daemon_env_prepends_macos_locations() {
         // The inherited PATH is whatever this process has, so recompute the
         // expected value from the same inputs instead of asserting a fixed
         // prefix: missing entries are prepended (in order) and the inherited
@@ -857,7 +908,7 @@ mod tests {
             &format!("{home}/.local/bin"),
         ];
         let mut command = std::process::Command::new("echo");
-        apply_daemon_path_env(&mut command);
+        apply_daemon_env(&mut command);
         let path = command
             .get_envs()
             .find(|(key, _)| *key == "PATH")
@@ -888,10 +939,10 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn apply_daemon_path_env_is_inert_off_macos() {
+    fn apply_daemon_env_preserves_path_off_macos() {
         let mut command = std::process::Command::new("echo");
-        apply_daemon_path_env(&mut command);
-        assert_eq!(command.get_envs().count(), 0);
+        apply_daemon_env(&mut command);
+        assert!(command.get_envs().all(|(key, _)| key != "PATH"));
     }
 
     #[test]

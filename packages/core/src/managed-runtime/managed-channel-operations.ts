@@ -25,7 +25,7 @@ import {
 // the ingress identities the control plane and the Harness derive alike,
 // the input envelope and reply resources, the route policy pin, and every
 // revision body the channel funnel commits. Writers go through the verb
-// funnel (packages/cli/src/serve/hosted-channel-session.ts), which
+// funnel (packages/serve/src/hosted-channel-session.ts), which
 // serializes these builders onto `commitExtensionRecord`. See
 // docs/design/2026-10-07-managed-channel-runtime.md.
 

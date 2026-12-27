@@ -49,7 +49,7 @@ export interface PeerDropReporter {
    * @returns whether this drop was reported, or swallowed by the window.
    *
    * Callers use it to hang their own per-drop work off the same suppression —
-   * reporting, in particular, which a looping peer could otherwise emit as fast
+   * telemetry, in particular, which a looping peer could otherwise emit as fast
    * as it can write to a socket.
    */
   report(drop: PeerDrop, now?: number): boolean;

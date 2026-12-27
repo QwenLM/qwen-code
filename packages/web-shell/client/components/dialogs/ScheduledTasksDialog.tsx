@@ -21,6 +21,7 @@ import {
   PencilIcon,
   PlayIcon,
   Trash2Icon,
+  WebhookIcon,
 } from 'lucide-react';
 import {
   useWorkspace,
@@ -40,6 +41,7 @@ import type {
   DaemonSessionGroupPresetColor,
 } from '@qwen-code/sdk/daemon';
 import { sanitizeDisplayText } from '../../hooks/useAtMentionMenu';
+import { isDiagnosticMcpServerRow } from '../../hooks/mcp-status-row-filter';
 import {
   isTaggedAbortError,
   runScheduledTaskManually,
@@ -52,10 +54,12 @@ import { getModelDisplayName } from '../../utils/modelDisplay';
 import { workspaceLabel, workspaceLabelForCwd } from '../../utils/workspace';
 import { WorkspacePill } from '../WorkspacePill';
 import { DialogShell } from './DialogShell';
+import { ScheduledTaskDeliveryFields } from './ScheduledTaskDeliveryFields';
+import { ScheduledTaskWebhookDialog } from './ScheduledTaskWebhookDialog';
 import {
-  ScheduledTaskDeliveryFields,
-  sameDelivery,
-} from './ScheduledTaskDeliveryFields';
+  SCHEDULED_TASK_TEMPLATES,
+  type ScheduledTaskTemplate,
+} from './scheduled-task-templates';
 import {
   buildCron,
   describeCron,
@@ -184,7 +188,11 @@ interface ScheduledTasksDialogProps {
    * silently, so it is never sent without the capability. */
   gateAvailable?: boolean;
   deliveryAvailable?: boolean;
+  multiDeliveryAvailable?: boolean;
   observedContactsAvailable?: boolean;
+  /** The daemon advertises `scheduled_task_webhooks`: each task card offers
+   * external webhook trigger configuration and delivery history. */
+  webhooksAvailable?: boolean;
   /** The daemon advertises `autofix_pr_watches`: the card of an
    * `/autofix-pr` watch's task shows the watch's state, and can stop it. */
   autofixPrWatchesAvailable?: boolean;
@@ -661,6 +669,27 @@ function PromptReferenceEditor({
   );
 }
 
+function getTaskDeliveries(task: DaemonScheduledTask): DaemonChannelDelivery[] {
+  return task.deliveries ?? (task.delivery ? [task.delivery] : []);
+}
+
+function sameDeliveries(
+  left: DaemonChannelDelivery[],
+  right: DaemonChannelDelivery[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every(({ target }, index) => {
+      const original = right[index]?.target;
+      return (
+        original?.channelName === target.channelName &&
+        original.type === target.type &&
+        original.id === target.id
+      );
+    })
+  );
+}
+
 export function ScheduledTasksDialog({
   onRunPrompt,
   onCreateViaChat,
@@ -672,7 +701,9 @@ export function ScheduledTasksDialog({
   currentSessionSchedulingAvailable,
   gateAvailable,
   deliveryAvailable = false,
+  multiDeliveryAvailable = false,
   observedContactsAvailable = false,
+  webhooksAvailable,
   autofixPrWatchesAvailable = false,
   shouldRefuseManualRun,
   overloadDetail,
@@ -688,6 +719,16 @@ export function ScheduledTasksDialog({
   workspaceClientRef.current = workspace.client;
   const actions = useWorkspaceActions();
   const portalRoot = useWebShellPortalRoot();
+  const effectiveWebhooksAvailable =
+    webhooksAvailable ??
+    workspace.capabilities?.features?.includes('scheduled_task_webhooks') ===
+      true;
+  const [webhookTask, setWebhookTask] = useState<DaemonScheduledTask | null>(
+    null,
+  );
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(
+    null,
+  );
 
   // Multi-workspace aggregation. `workspaces` mirrors the daemon capabilities;
   // with more than one the page lists every trusted workspace's tasks together
@@ -754,7 +795,7 @@ export function ScheduledTasksDialog({
   const sharedWatchesReload = sharedAutofixPrWatches?.reload;
   useEffect(() => {
     if (sharedWatchesReload && hasWatchTask) {
-      void sharedWatchesReload();
+      void sharedWatchesReload({ skipIfHidden: true });
     }
   }, [hasWatchTask, sharedWatchesReload]);
   const autofixPrWatches = sharedAutofixPrWatches ?? localAutofixPrWatches;
@@ -782,9 +823,15 @@ export function ScheduledTasksDialog({
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [gate, setGate] = useState('');
-  const [delivery, setDelivery] = useState<DaemonChannelDelivery | null>(null);
-  const [editedDelivery, setEditedDelivery] =
-    useState<DaemonChannelDelivery | null>(null);
+  const [deliveries, setDeliveries] = useState<DaemonChannelDelivery[]>([]);
+  const [editedDeliveries, setEditedDeliveries] = useState<
+    DaemonChannelDelivery[]
+  >([]);
+  const hasMultipleTargets =
+    deliveries.length > 1 || editedDeliveries.length > 1;
+  const canEditDeliveries =
+    deliveryAvailable && (multiDeliveryAvailable || !hasMultipleTargets);
+  const deliveriesChanged = !sameDeliveries(deliveries, editedDeliveries);
   // The edited task's gate and recurrence as loaded: a save sends `gate` only
   // when the field changed it, and a one-shot (which refuses a gate) never
   // shows the field.
@@ -1184,7 +1231,9 @@ export function ScheduledTasksDialog({
         } else {
           const status = await actions.loadMcpStatus();
           items = (status.servers ?? [])
-            .filter((server) => !server.disabled)
+            .filter(
+              (server) => !server.disabled && !isDiagnosticMcpServerRow(server),
+            )
             .map((server) => ({
               id: server.name,
               kind,
@@ -1250,8 +1299,8 @@ export function ScheduledTasksDialog({
     setPrompt('');
     setGate('');
     setEditedGate('');
-    setDelivery(null);
-    setEditedDelivery(null);
+    setDeliveries([]);
+    setEditedDeliveries([]);
     setEditedRecurring(true);
     setRunDestination('per_run');
     setModelServiceId('');
@@ -1262,6 +1311,7 @@ export function ScheduledTasksDialog({
     setShowForm(false);
     setEditingId(null);
     setEditingSessionId(undefined);
+    setSelectedTemplateId(null);
     setFormWorkspaceId(lockedWorkspaceId);
     resetReferenceState();
   }, [lockedWorkspaceId, resetReferenceState]);
@@ -1289,8 +1339,8 @@ export function ScheduledTasksDialog({
     setPrompt('');
     setGate('');
     setEditedGate('');
-    setDelivery(null);
-    setEditedDelivery(null);
+    setDeliveries([]);
+    setEditedDeliveries([]);
     setEditedRecurring(true);
     setRunDestination('per_run');
     setModelServiceId('');
@@ -1313,8 +1363,9 @@ export function ScheduledTasksDialog({
       setPrompt(task.prompt);
       setGate(task.gate ?? '');
       setEditedGate(task.gate ?? '');
-      setDelivery(task.delivery ?? null);
-      setEditedDelivery(task.delivery ?? null);
+      const savedDeliveries = getTaskDeliveries(task);
+      setDeliveries(savedDeliveries);
+      setEditedDeliveries(savedDeliveries);
       setEditedRecurring(task.recurring);
       setRunDestination(
         task.sessionMode === 'per_run' ? 'per_run' : 'dedicated',
@@ -1340,17 +1391,16 @@ export function ScheduledTasksDialog({
       setFormError(t('scheduledTasks.error.workspaceUnavailable'));
       return;
     }
-    if (!deliveryAvailable && !sameDelivery(delivery, editedDelivery)) {
+    if (!canEditDeliveries && deliveriesChanged) {
       setFormError(t('scheduledTasks.delivery.unavailable'));
       return;
     }
-    if (delivery && runDestination === 'per_run') {
+    if (deliveries.length > 0 && runDestination === 'per_run') {
       setFormError(t('scheduledTasks.delivery.perRun'));
       return;
     }
     if (
-      delivery &&
-      (!delivery.target.channelName || !delivery.target.id.trim())
+      deliveries.some(({ target }) => !target.channelName || !target.id.trim())
     ) {
       setFormError(t('scheduledTasks.delivery.required'));
       return;
@@ -1422,8 +1472,10 @@ export function ScheduledTasksDialog({
             cron,
             prompt: prompt.trim(),
             name: name.trim() || null,
-            ...(deliveryAvailable && !sameDelivery(delivery, editedDelivery)
-              ? { delivery }
+            ...(canEditDeliveries && deliveriesChanged
+              ? multiDeliveryAvailable
+                ? { deliveries }
+                : { delivery: deliveries[0] ?? null }
               : {}),
             sessionMode:
               runDestination === 'per_run' ? 'per_run' : 'persistent',
@@ -1452,7 +1504,11 @@ export function ScheduledTasksDialog({
             name: name.trim() || null,
             recurring: true,
             enabled: true,
-            ...(deliveryAvailable && delivery ? { delivery } : {}),
+            ...(canEditDeliveries && deliveries[0]
+              ? multiDeliveryAvailable
+                ? { deliveries }
+                : { delivery: deliveries[0] }
+              : {}),
             sessionMode:
               runDestination === 'per_run' ? 'per_run' : 'persistent',
             ...(runDestination === 'per_run' && modelServiceId
@@ -1493,9 +1549,10 @@ export function ScheduledTasksDialog({
     currentSessionDisabledReason,
     editingId,
     editingSessionId,
-    delivery,
-    editedDelivery,
-    deliveryAvailable,
+    deliveries,
+    deliveriesChanged,
+    canEditDeliveries,
+    multiDeliveryAvailable,
     formWorkspaceCwd,
     formWorkspaceId,
     formWorkspaceMissing,
@@ -1763,6 +1820,52 @@ export function ScheduledTasksDialog({
           dismissible={!submitting}
         >
           <div className={styles.formFields}>
+            {editingId === null && (
+              <div
+                className={styles.templateSection}
+                data-testid="scheduled-task-templates"
+              >
+                <div className={styles.templateHeader}>
+                  <span className={styles.fieldLabel}>
+                    {t('scheduledTasks.templates.label')}
+                  </span>
+                  <span className={styles.fieldHint}>
+                    {t('scheduledTasks.templates.hint')}
+                  </span>
+                </div>
+                <div className={styles.templateGrid}>
+                  {SCHEDULED_TASK_TEMPLATES.map(
+                    (template: ScheduledTaskTemplate) => {
+                      const active = selectedTemplateId === template.id;
+                      return (
+                        <button
+                          key={template.id}
+                          type="button"
+                          className={`${styles.templateCard} ${
+                            active ? styles.templateCardActive : ''
+                          }`}
+                          aria-pressed={active}
+                          onClick={() => {
+                            setSelectedTemplateId(template.id);
+                            setName(t(template.nameKey));
+                            setPrompt(t(template.promptKey));
+                            setBuilder(template.buildSchedule());
+                            setFormError(null);
+                          }}
+                        >
+                          <span className={styles.templateTitle}>
+                            {t(template.titleKey)}
+                          </span>
+                          <span className={styles.templateSummary}>
+                            {t(template.summaryKey)}
+                          </span>
+                        </button>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            )}
             {isMultiWorkspace ? (
               <label className={styles.field}>
                 <span className={styles.fieldLabel}>
@@ -1779,8 +1882,8 @@ export function ScheduledTasksDialog({
                   }
                   onChange={(e) => {
                     setFormWorkspaceId(e.target.value || undefined);
-                    setDelivery(null);
-                    setEditedDelivery(null);
+                    setDeliveries([]);
+                    setEditedDeliveries([]);
                     setModelServiceId('');
                     setGroupChoice('');
                     setNewGroupName('');
@@ -1921,8 +2024,8 @@ export function ScheduledTasksDialog({
                 <option
                   value="per_run"
                   disabled={
-                    !deliveryAvailable &&
-                    (delivery !== null || editedDelivery !== null)
+                    !canEditDeliveries &&
+                    (deliveries.length > 0 || editedDeliveries.length > 0)
                   }
                 >
                   {t('scheduledTasks.sessionMode.perRun')}
@@ -1951,12 +2054,15 @@ export function ScheduledTasksDialog({
               </span>
             </label>
 
-            {(deliveryAvailable || delivery || editedDelivery) && (
+            {(deliveryAvailable ||
+              deliveries.length > 0 ||
+              editedDeliveries.length > 0) && (
               <ScheduledTaskDeliveryFields
                 key={`${formWorkspaceId ?? ''}:${formWorkspaceCwd ?? ''}`}
-                delivery={delivery}
-                onChange={setDelivery}
-                available={deliveryAvailable}
+                deliveries={deliveries}
+                onChange={setDeliveries}
+                multiple={multiDeliveryAvailable || hasMultipleTargets}
+                available={canEditDeliveries}
                 observedContactsAvailable={observedContactsAvailable}
                 workspaceId={formWorkspaceId}
                 workspaceCwd={formWorkspaceCwd}
@@ -1965,13 +2071,13 @@ export function ScheduledTasksDialog({
                 disabled={submitting}
               />
             )}
-            {!deliveryAvailable && !sameDelivery(delivery, editedDelivery) && (
+            {!canEditDeliveries && deliveriesChanged && (
               <button
                 type="button"
                 className={styles.secondaryButton}
                 disabled={submitting}
                 onClick={() => {
-                  setDelivery(editedDelivery);
+                  setDeliveries(editedDeliveries);
                   setFormError(null);
                 }}
               >
@@ -2274,9 +2380,13 @@ export function ScheduledTasksDialog({
           const taskWorkspaceCwd =
             task.workspaceCwd ??
             (!isMultiWorkspace ? primaryWorkspaceCwd : undefined);
-          const deliveryLabel = task.delivery
-            ? `${t('scheduledTasks.delivery.cardPrefix')} ${task.delivery.target.channelName} · ${task.delivery.target.id}`
-            : undefined;
+          const savedDeliveries = getTaskDeliveries(task);
+          const deliveryLabel =
+            savedDeliveries.length > 0
+              ? `${t('scheduledTasks.delivery.cardPrefix')} ${savedDeliveries
+                  .map(({ target }) => `${target.channelName} · ${target.id}`)
+                  .join('; ')}`
+              : undefined;
           const busy = busyId === taskKey(task);
           return (
             <div
@@ -2313,6 +2423,28 @@ export function ScheduledTasksDialog({
                   >
                     <PlayIcon aria-hidden="true" />
                   </button>
+                  {effectiveWebhooksAvailable && (
+                    <button
+                      type="button"
+                      className={`${styles.iconAction} ${
+                        task.webhook?.enabled ? styles.iconActionActive : ''
+                      }`}
+                      onClick={() => setWebhookTask(task)}
+                      disabled={busy}
+                      title={
+                        !task.recurring
+                          ? t('scheduledTasks.webhook.oneShotWarning')
+                          : task.webhook?.enabled
+                            ? t('scheduledTasks.webhook.badgeEnabled')
+                            : task.webhook
+                              ? t('scheduledTasks.webhook.badgePaused')
+                              : t('scheduledTasks.webhook.action')
+                      }
+                      aria-label={t('scheduledTasks.webhook.action')}
+                    >
+                      <WebhookIcon aria-hidden="true" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={styles.iconAction}
@@ -2341,7 +2473,7 @@ export function ScheduledTasksDialog({
                   {task.prompt}
                 </div>
               )}
-              {task.delivery && (
+              {deliveryLabel && (
                 <div
                   className={styles.cardPrompt}
                   data-testid="scheduled-task-delivery"
@@ -2519,6 +2651,28 @@ export function ScheduledTasksDialog({
           );
         })}
       </div>
+
+      {webhookTask && (
+        <ScheduledTaskWebhookDialog
+          task={webhookTask}
+          baseUrl={workspace.baseUrl}
+          actions={actions}
+          onClose={() => setWebhookTask(null)}
+          onChanged={() => {
+            void reload();
+            onTaskMutated?.({
+              workspaceId: webhookTask.workspaceId,
+              sessionId: webhookTask.sessionId,
+            });
+          }}
+          onOpenSession={
+            onOpenSession
+              ? (sessionId) =>
+                  onOpenSession(sessionId, ...inWorkspace(webhookTask))
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 }

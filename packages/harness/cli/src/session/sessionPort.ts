@@ -6,11 +6,14 @@
  */
 
 import type {
+  CancelOrigin,
+  CancelSource,
   CommandMode,
   MessageOrigin,
   ModelStreamToolResultContent,
   PastedContent,
   QueuedCommand,
+  QueryParams,
 } from '@qwen-code/core';
 
 /** Ordinary message input. Display policy and transport envelopes stay outside. */
@@ -21,7 +24,7 @@ export interface SessionMessageInput {
 }
 
 /** Per-submission metadata; message identity and content remain unchanged. */
-export interface SessionSubmitOptions {
+export interface SessionSubmitOptions extends Pick<QueryParams, 'extraHeaders'> {
   /** Local execution preserves the existing human/bridge rules; omitted means human. */
   origin?: Extract<MessageOrigin, { kind: 'human' | 'bridge' }>;
   /** Preserve the original message time when the caller already has one. */
@@ -33,6 +36,11 @@ export interface SessionSubmitOptions {
   commandMode?: CommandMode;
   queuedCommands?: QueuedCommand[];
   suppressWorkflowKeyword?: boolean;
+}
+
+export interface SessionInterruptOptions {
+  source?: CancelSource;
+  origin?: CancelOrigin;
 }
 
 export interface SessionUserContent {
@@ -125,7 +133,7 @@ export interface SessionPort {
     message: SessionMessageInput,
     options?: SessionSubmitOptions,
   ) => Promise<void>;
-  interrupt: () => Promise<void>;
+  interrupt: (options?: SessionInterruptOptions) => Promise<void>;
   /** Deliver current facts first, then ordered changes without an attachment gap. */
   observe: (listener: (change: SessionChange) => void) => () => void;
 }

@@ -26,6 +26,7 @@ import { DiscoveredMCPTool } from '../../tools/mcp-tool.js';
 import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   EMPTY_AUTO_MEMORY_CATALOG,
+  getRequestOnlyMemoryCatalog,
   withoutAutoMemorySnapshots,
 } from '../../memory/request-context.js';
 import { ToolNames } from '../../tools/tool-names.js';
@@ -186,7 +187,12 @@ function loadedSkillBodies(config: Config): LoadedSkillBodies {
   for (const skill of cachedSkills) {
     if (!loadedNames.has(skill.name)) continue;
     outputs.push(
-      buildSkillLlmContent(path.dirname(skill.filePath), skill.body),
+      buildSkillLlmContent(
+        path.dirname(skill.filePath),
+        skill.body,
+        skill,
+        config,
+      ),
     );
   }
   return indexLoadedSkillBodies(outputs);
@@ -262,7 +268,9 @@ export function createContextUsageSnapshot(
   const tools = estimateToolCategories(request, config);
   if (!tools) return undefined;
   const contents = toContents(request.contents);
-  const catalog = config.getAutoMemoryContext?.() ?? '';
+  const catalog = getRequestOnlyMemoryCatalog(
+    config.getAutoMemoryContext?.() ?? '',
+  );
   const last = contents.at(-1);
   const hasCatalog =
     catalog.length > 0 &&
@@ -294,6 +302,7 @@ export function createContextUsageSnapshot(
   const thresholds = computeThresholds(
     contextWindowSize,
     config.getAutoCompactThreshold(),
+    config.autoCompactTokenLimit,
   );
   const snapshot: ContextUsageV1 = {
     version: 1,

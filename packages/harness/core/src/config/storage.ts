@@ -66,6 +66,10 @@ export class Storage {
     return path.join(Storage.getGlobalConfigDir(), 'settings.json');
   }
 
+  static getInstallationIdPath(): string {
+    return path.join(Storage.getGlobalConfigDir(), 'installation_id');
+  }
+
   static getUserCommandsDir(): string {
     return path.join(Storage.getGlobalConfigDir(), 'commands');
   }
@@ -125,6 +129,10 @@ export class Storage {
     const identifier = this.getProjectIdentifier();
     const tempDir = Storage.getGlobalTempDir();
     return path.join(tempDir, identifier);
+  }
+
+  getSessionImagesDir(sessionId: string): string {
+    return path.join(this.getProjectTempDir(), 'images', sessionId);
   }
 
   /** 任意项目根对应的临时目录，供未初始化 Storage 的跨项目清理使用。 */

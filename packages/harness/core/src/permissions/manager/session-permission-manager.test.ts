@@ -38,7 +38,7 @@ import { _resetPowerShellRuntimeForTest, _setPowerShellRuntimeForTest } from '..
 import { constrainAgentPermissions } from '../agent-tool-constraints.js';
 import { createAskHandler, withPermissionRequestHook, withPermissionRequestHookHandler } from '../ask-handler/ask-handler.js';
 import type { PermissionRequestHookBridge } from '../ask-handler/ask-handler.js';
-import { createAskFactsStore } from '../ask-handler/ask-facts.js';
+import { createAskMetricsStore } from '../ask-handler/permission-ask-metrics.js';
 import { checkInternalRead } from '../file-read.js';
 import type { HostAskHandler } from '../../tools/tool-checkers/checker-reasons.js';
 import type { AskHandler, PermissionMode, PermissionRules } from './decision/index.js';
@@ -1235,6 +1235,30 @@ describe('shell rules', () => {
       const original = await local.run(command);
       // This is parity coverage, not proof that interpreter payloads are denied.
       expect(managed.kind).toBe(original.kind);
+    });
+    it('requires socket approval independently of Monitor command grants', async () => {
+      const request = {
+        toolName: 'Monitor',
+        toolUseId: 'socket-watch',
+        input: {
+          ws: { url: 'wss://example.com/events' },
+          description: 'events',
+        },
+      };
+      const scoped = setup({ deny: [], ask: [] }, 'dontAsk', {
+        allow: { userSettings: ['Monitor(git:*)'] },
+        deny: {},
+        ask: {},
+      });
+      expect((await scoped.permission.check(request)).kind).toBe('deny');
+      const granted = setup({ deny: [], ask: [] }, 'dontAsk', {
+        allow: { userSettings: ['Monitor'] },
+        deny: {},
+        ask: {},
+      });
+      expect((await granted.permission.check(request)).kind).toBe('allow');
+      const denied = setup({ deny: ['Monitor'], ask: [] });
+      expect((await denied.permission.check(request)).kind).toBe('deny');
     });
     it('uses the actual shell tool name for Monitor rules', async () => {
       const s = setup({ deny: ['Monitor(git push:*)'], ask: [] });
@@ -2745,7 +2769,7 @@ describe('tool rules', () => {
     ): PermissionRequestHookBridge {
       return {
         permission,
-        askFacts: createAskFactsStore(),
+        askMetrics: createAskMetricsStore(),
         getVerdict: vi.fn(async () => ({ behavior: 'allow' as const })),
       };
     }
@@ -2854,7 +2878,7 @@ describe('read channels', () => {
       fileReadState: createToolFileStateCache(),
       readFileState: createFileStateCacheWithSizeLimit(10),
       loadedNestedMemoryPaths: new Set(),
-      sentSkillNames: new Map(),
+      sentSkillFingerprints: new Map(),
       pendingHookOutputs: [],
       pendingHookAttachments: [],
       postCompactCandidates: null,

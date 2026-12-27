@@ -11,6 +11,7 @@ import type {
   RuntimeConfigEntry,
   TranscriptWorktreeSession,
 } from '../../protocol/transcript/entry.js';
+import type { TitleNeutralAppend } from './snapshot.js';
 import type { Message } from '../../protocol/transcript/message.js';
 import type { ManagedSessionWriterState, TranscriptStore } from './store.js';
 import type {
@@ -135,9 +136,10 @@ export class TranscriptWriterHandle {
 
   recordFileHistorySnapshot(
     entry: Omit<FileHistorySnapshotEntry, 'type'>,
+    durable = false,
   ): Promise<void> {
     this.assertActive();
-    return this.state.writer.recordFileHistorySnapshot(entry);
+    return this.state.writer.recordFileHistorySnapshot(entry, durable);
   }
 
   recordContentReplacement(
@@ -155,7 +157,9 @@ export class TranscriptWriterHandle {
     return this.state.writer.createForkSnapshot(messages);
   }
 
-  withTranscriptRead<T>(read: (filePath: string) => Promise<T>): Promise<T> {
+  withTranscriptRead<T>(
+    read: (filePath: string, titleNeutralAppend?: TitleNeutralAppend) => Promise<T>,
+  ): Promise<T> {
     this.assertActive();
     return this.state.writer.withTranscriptRead(read);
   }

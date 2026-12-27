@@ -30,6 +30,7 @@ function tool(name: string, description = 'Plugin tool'): MockTool {
 beforeEach(async () => {
   registry = new ToolRegistry({
     getExcludeTools: () => new Set<string>(),
+    isAsyncUserInteractionEnabled: () => false,
   } as unknown as Config);
   owned = new Set();
   tools = [tool('ExampleTool')];

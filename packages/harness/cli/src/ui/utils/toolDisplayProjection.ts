@@ -32,6 +32,8 @@ import {
   type TodoList,
   ASK_USER_TOOL_NAME,
   AGENT_TOOL_NAME,
+  AgentTerminateMode,
+  formatMaxTurnsReachedNotice,
   SHELL_TOOL_NAME,
   POWERSHELL_TOOL_NAME,
   TASK_STOP_TOOL_NAME,
@@ -577,6 +579,15 @@ function projectAgentResultDisplay(
   }
 
   if (isAgentToolCompletionResult(toolUseResult)) {
+    if (
+      !toolUseResult.content &&
+      toolUseResult.terminateReason === AgentTerminateMode.MAX_TURNS
+    ) {
+      const maxTurns = toolUseResult.terminationDetails?.maxTurns;
+      return maxTurns !== undefined
+        ? formatMaxTurnsReachedNotice(maxTurns)
+        : 'Reached the maximum turn limit; partial progress returned.';
+    }
     return toolUseResult.content;
   }
 
@@ -769,6 +780,7 @@ function projectReadFileResultDisplay(
     switch (toolUseResult.type) {
       case 'text': {
         const { startLine, numLines, totalLines } = toolUseResult.file;
+        if (numLines === 0 && startLine > totalLines) return 'Read 0 lines';
         const endLine = startLine + numLines - 1;
         return startLine > 1 || endLine < totalLines
           ? `Read lines ${startLine}-${endLine} of ${totalLines}`

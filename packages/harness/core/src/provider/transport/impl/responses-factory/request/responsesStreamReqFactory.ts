@@ -29,13 +29,16 @@ import {
 import { ModelThinkingUtils } from '../../../../utils/modelThinkingUtils.js';
 import { ModelWireUtils } from '../../../../utils/modelWireUtils.js';
 
+export type ResponsesSystemPromptPlacement = 'instructions' | 'developer';
+
 /**
  * buildResponsesStreamReq 的字段映射台账：
  *
  * - model：resolution.model.key 直传；stream：恒 true。store:false +
  *   include:['reasoning.encrypted_content']：无状态全量重放，推理密文随响应
  *   取回，下一轮经 reasoning 项回放（不用 previous_response_id）。
- * - instructions：连续开头的 system 消息以空行拼成文本，沿用顶层指令位。
+ * - 开头连续的 system 消息以空行拼成文本，默认写入 instructions；
+ *   个人自定义 Provider 写成 input 首条 developer 消息。
  * - input：
  *   - 非前缀 system → role:'system' 消息，对话中途的 system 保留原位。
  *   - user → 单个文本收敛为字符串，否则 input_text / input_image 分片；图片经
@@ -61,6 +64,7 @@ import { ModelWireUtils } from '../../../../utils/modelWireUtils.js';
 /** 把协议无关推理入参映射为 OpenAI Responses 流式请求体。 */
 export function buildResponsesStreamReq(
   request: ModelStreamRequest,
+  systemPromptPlacement: ResponsesSystemPromptPlacement = 'instructions',
 ): ResponseCreateParamsStreaming {
   const { model, config } = request.resolution;
   const { prompt } = request;
@@ -73,12 +77,23 @@ export function buildResponsesStreamReq(
     if (message.role !== 'system') break;
     leadingSystem.push(ModelWireUtils.systemText(message.content));
   }
+  const systemPrompt =
+    leadingSystem.length > 0 ? leadingSystem.join('\n\n') : undefined;
+  const input = buildResponsesInput(request, leadingSystem.length);
+  const useDeveloperMessage = systemPromptPlacement === 'developer';
+  if (useDeveloperMessage && systemPrompt !== undefined) {
+    input.unshift({
+      type: 'message',
+      role: 'developer',
+      content: systemPrompt,
+    });
+  }
   const req: ResponseCreateParamsStreaming = {
     model: ModelWireUtils.modelId(model),
-    ...(leadingSystem.length > 0
-      ? { instructions: leadingSystem.join('\n\n') }
+    ...(!useDeveloperMessage && systemPrompt !== undefined
+      ? { instructions: systemPrompt }
       : {}),
-    input: buildResponsesInput(request, leadingSystem.length),
+    input,
     stream: true,
     store: false,
     include: ['reasoning.encrypted_content'],

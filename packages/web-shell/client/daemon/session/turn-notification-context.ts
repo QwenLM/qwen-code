@@ -14,6 +14,7 @@ import {
 import { assistantBlockRendersAsSystemNotice } from '../../adapters/transcriptToMessages.js';
 import { extractPendingPermission } from '../../adapters/transcriptAdapter.js';
 import { isAskUserPermission } from '../../utils/askUserPermission.js';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote.js';
 import type {
   DaemonConnectionState,
   DaemonProductSessionContext,
@@ -38,6 +39,7 @@ export interface TurnNotificationContent {
 
 export interface TurnNotification extends TurnNotificationContent {
   key: string;
+  promptId?: string;
   outcome:
     | 'completed'
     | 'failed'
@@ -65,6 +67,31 @@ export interface TurnNotificationObserver {
 export const TurnNotificationContext = createContext<
   TurnNotificationObserver | undefined
 >(undefined);
+
+/**
+ * The page navigates a notification's target on its own daemon. A session
+ * on another daemon still notifies, but its click only focuses the page,
+ * where its panel already is.
+ */
+export function withoutNotificationTarget(
+  observer: TurnNotificationObserver,
+): TurnNotificationObserver {
+  const strip = (content: TurnNotificationContent | undefined) =>
+    content && { ...content, target: undefined };
+  return {
+    retain: (scope) => observer.retain(scope),
+    admit: (scope, promptId, label) => observer.admit(scope, promptId, label),
+    remove: (scope, promptId) => observer.remove(scope, promptId),
+    observe: (scope, sessionId, event, replay, content) =>
+      observer.observe(
+        scope,
+        sessionId,
+        event,
+        replay,
+        typeof content === 'function' ? () => strip(content()) : strip(content),
+      ),
+  };
+}
 
 interface NotificationOwner {
   sessionId: string;
@@ -213,7 +240,7 @@ export function useTurnNotificationBinding(
 }
 
 function notificationPromptText(text: string): string {
-  const lines = text
+  const lines = stripReplyQuotesForPreview(text)
     .slice(0, MAX_NOTIFICATION_SOURCE_LENGTH)
     .trimEnd()
     .split('\n');
@@ -442,6 +469,7 @@ export function createTurnNotificationObserver(
           ...(sessionTitle ? { sessionTitle } : {}),
           ...(promptText ? { promptText } : {}),
           key: keyFor(scope, promptId),
+          promptId,
           outcome:
             event.type === 'turn_error'
               ? 'failed'

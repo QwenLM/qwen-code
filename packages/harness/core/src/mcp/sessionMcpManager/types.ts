@@ -26,6 +26,7 @@ import type { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import type { McpAuthTool } from '../../tools/mcp-auth-tool.js';
 import type { McpAuthorizationCoordinator } from '../authorization.js';
 import type { McpElicitationHost } from '../elicitation.js';
+import type { LoadedPlugin } from '../../plugins/types.js';
 
 /**
  * Enum representing the overall MCP discovery state for one session.
@@ -81,6 +82,11 @@ export interface McpSessionContext {
   getCodeModeExposure?(): CodeModeExposure | undefined;
   getSetting?(key: 'codeMode'): unknown;
   getMcpServers(): Record<string, MCPServerConfig> | undefined;
+  /** The session's enabled plugin snapshot; plugin MCP bindings follow it. */
+  getEnabledPlugins?(): readonly LoadedPlugin[];
+  getEnabledMcpPlugins?(): readonly LoadedPlugin[];
+  /** Whether this session may expose plugin-declared MCP servers at all. */
+  getPluginMcpServersEnabled?(): boolean;
   getManagedMcpServer?(name: string): ManagedMcpResource | undefined;
   getManagedMcpServers?(): readonly ManagedMcpResource[];
   getManagedResourcesProvider?():
@@ -99,7 +105,7 @@ export interface McpSessionContext {
   /** Registers the lazy `mcp_list`/`mcp_get`/`mcp_call` meta-tools. */
   registerLazyMetaTools?(registry: ToolRegistry): void;
   /** Called when the session's MCP tool set changed. */
-  mcpToolListChange(): void | Promise<void>;
+  mcpToolListChange(declaredToolsChanged?: boolean): void | Promise<void>;
 }
 
 /** One MCP tool's metadata for the lazy-mode aggregator and `mcp_call` dispatch. */

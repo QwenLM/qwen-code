@@ -14,10 +14,16 @@ import {
 import {
   defaultPoolEntryOptions,
   PoolEntry,
+  type McpCallConnection,
   type PooledConnection,
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
 import { type ConnectionId } from './mcp-pool-events.js';
+import {
+  getMCPServerStatus,
+  redactMcpServerError,
+  updateMCPServerStatus,
+} from './mcp-status.js';
 import {
   connectionIdOf,
   isPoolable,
@@ -26,9 +32,15 @@ import {
   POOLED_TRANSPORTS_DEFAULT,
   type McpTransportKind,
 } from './mcp-pool-key.js';
-import { SessionMcpView } from './session-mcp-view.js';
+import {
+  SessionMcpView,
+  type SessionPromptRegistry,
+  type SessionResourceRegistry,
+  type SessionToolRegistry,
+} from './session-mcp-view.js';
+import { isMcpEventsActive } from '../mcp/events/register-event-tools.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
-import type { ResourceRegistry } from '../resources/resource-registry.js';
+import type { McpDirectClient } from './mcp-tool.js';
 import type { ToolRegistry } from './tool-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import type { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
@@ -43,6 +55,21 @@ import {
 import { BudgetExhaustedError } from './mcp-client-manager.js';
 
 const debugLogger = createDebugLogger('McpPool');
+
+/**
+ * Session-owned tool registry accepted by the pool: the `SessionMcpView`
+ * contract plus the `mcpStatusIsolated` flag the unpooled `McpClient` reads.
+ * Prompt/resource registries need only their `SessionMcpView` contract.
+ */
+type PoolSessionToolRegistry = SessionToolRegistry &
+  Pick<ToolRegistry, 'mcpStatusIsolated'>;
+
+interface PoolAcquireOptions {
+  bundledGeneratedUi?: boolean;
+  signal?: AbortSignal;
+  /** A resource reader can still use the transport after a listing failure. */
+  needsResourceConnection?: () => boolean;
+}
 
 /**
  * Pool-wide configuration. Caller (typically `QwenAgent` in daemon
@@ -67,10 +94,9 @@ export interface McpTransportPoolOptions {
   entryOptions?: (transport: McpTransportKind) => PoolEntryOptions;
   /**
    * optional workspace-scoped budget controller.
-   * When present, pool's `acquire` consults `tryReserve` pre-spawn
-   * (refused → `BudgetExhaustedError` after `recordRefusal`) and
-   * pool releases the slot when an entry transitions to `closed`
-   * with no sibling entry sharing the same `serverName`. Absent →
+   * When present, each entry holds the slot of its server name from
+   * the start of its spawn until it closes (refused →
+   * `BudgetExhaustedError` after `recordRefusal`). Absent →
    * pool runs unbounded (the per-session `McpClientManager`'s budget
    * machinery is dormant in pool mode anyway, so absent here means
    * "no enforcement at all" — operators get this when
@@ -88,16 +114,17 @@ export interface McpTransportPoolOptions {
  *
  * See `docs/design/f2-mcp-transport-pool.md` for the full design.
  * Key public methods:
- *   - `acquire(name, cfg, sessionId)` — get or spawn entry, return handle
- *   - `release(id, sessionId)` — drop one reference; pool starts drain at refs=0
- *   - `releaseSession(sessionId)` — bulk release all entries this session holds (uses reverse index, O(refs))
+ *   - `acquire(name, cfg, sessionId)` — get or spawn entry, return a lease on it
+ *   - `release(id, sessionId)` — drop the session's leases on one entry; pool starts drain when none is left
+ *   - `releaseSession(sessionId)` — release every lease of the session and end its pending acquires
  *   - `restartByName(name, opts?)` — restart all entries (or one via entryIndex)
  *   - `drainAll(opts?)` — graceful + timeout-bounded shutdown for daemon close
  *
  * Lifecycle invariants:
  *   - Entries are eager: first `acquire` for a key spawns; subsequent acquires reuse
  *   - `spawnInFlight` dedupes concurrent acquires for the same key
- *   - Spawn failure releases the reserved budget slot
+ *   - An entry holds its budget slot until it closes; a failed spawn drops it
+ *   - Acquiring registers nothing in the session; the lease's `project()` does
  *   - Drain timer cancelled on attach; restarted on last detach
  *   - `MAX_IDLE_MS` (5min default) hard cap survives drain/attach flap
  *   - Global `serverStatuses` Map written via aggregated status function
@@ -105,9 +132,22 @@ export interface McpTransportPoolOptions {
 export class McpTransportPool {
   private readonly entries = new Map<ConnectionId, PoolEntry>();
   private readonly unpooledIds = new Set<ConnectionId>();
-  private readonly spawnInFlight = new Map<ConnectionId, Promise<PoolEntry>>();
-  /** Reverse index for O(refs) `releaseSession`. */
-  private readonly sessionToEntries = new Map<string, Set<ConnectionId>>();
+  private readonly spawnInFlight = new Map<ConnectionId, InFlightSpawn>();
+  /** Entries of spawns in flight; they count in the status of their name. */
+  private readonly connecting = new Set<PoolEntry>();
+  /** Every lease a session holds, for `releaseSession`. */
+  private readonly sessionLeases = new Map<string, Set<PooledConnection>>();
+  /** Aborts for the acquires a session is still waiting on. */
+  private readonly sessionWaits = new Map<string, Set<AbortController>>();
+  /** The entry behind an SDK client that tools call, also once it is closed. */
+  private readonly entryOfClient = new WeakMap<McpDirectClient, PoolEntry>();
+  /** What each entry reserved its budget slot with. */
+  private readonly budgetHolders = new WeakMap<PoolEntry, object>();
+  /**
+   * Connection attempts and closes that are still running, including those
+   * of entries the pool has already given up. `drainAll` waits for them.
+   */
+  private readonly settling = new Set<Promise<unknown>>();
   /**
    * Drain mutex: when `drainAll` is in progress, new
    * acquires reject so they don't latch onto entries that are about
@@ -159,386 +199,173 @@ export class McpTransportPool {
     return this.opts.budget;
   }
 
-  /**
-   * Check whether any pool entry (live OR currently spawning) shares
-   * the given `serverName`. Used by the close-callback and spawn-
-   * failure rollback to decide whether the budget slot for `name`
-   * should still be held — slot ownership is per-NAME, so the slot
-   * stays reserved as long as at least one entry / spawn for the
-   * name exists.
-   *
-   * `spawnInFlight` keys have the form `${name}::${fingerprint}`.
-   * Pre-fix used `startsWith(`${name}::`)`
-   * which produced a false positive when a sibling name BEGAN with
-   * `${name}::` (server names can contain `::` per
-   * `mcp-pool-key.test.ts:258`; `parseConnectionId` uses
-   * `lastIndexOf('::')` precisely to split on the LAST occurrence).
-   * `connectionIdOf` is just string concatenation — zero
-   * sanitization. Now: parse each id with `parseConnectionId` and
-   * compare the extracted `serverName` exactly. Malformed ids
-   * (defensive) are skipped so a stray bad key in `spawnInFlight`
-   * can't crash the rollback path.
-   */
-  private hasNameSibling(serverName: string): boolean {
-    for (const e of this.entries.values()) {
-      if (e.serverName === serverName) return true;
+  /** Reserve a slot for a pool entry or a session-owned client. */
+  holdBudgetSlot(
+    serverName: string,
+    holder: object,
+  ): 'reserved' | 'already_held' | 'refused' {
+    const budget = this.opts.budget;
+    if (!budget) return 'reserved';
+    const reservation = budget.hold(serverName, holder);
+    if (reservation === 'refused' && this.tryMakeRoomFor(serverName)) {
+      return budget.hold(serverName, holder);
     }
-    for (const id of this.spawnInFlight.keys()) {
-      try {
-        if (parseConnectionId(id).serverName === serverName) return true;
-      } catch {
-        // Malformed id — skip rather than crash the rollback path.
-      }
-    }
-    return false;
+    return reservation;
+  }
+
+  /** Reclaim idle slots if a new name would otherwise exceed the budget. */
+  tryMakeRoomFor(serverName: string): boolean {
+    const budget = this.opts.budget;
+    const limit = budget?.getBudget();
+    if (!budget?.wouldExceed(serverName) || limit === undefined) return true;
+    const needed = budget.getReservedCount() - Math.ceil(limit) + 1;
+    return this.closeIdleEntries(budget, needed);
   }
 
   /**
-   * Acquire a pooled (or unpooled, if `cfg` is not poolable) connection
-   * for `sessionId`. Returns the connection handle; caller should call
-   * `pool.release(handle.id, sessionId)` when done.
+   * Acquire a lease on a pooled (or unpooled, if `cfg` is not poolable)
+   * connection for `sessionId`. The caller ends it with `release()` on the
+   * returned handle.
+   *
+   * Acquiring registers nothing in the session: the caller decides whether
+   * the connection is still wanted and then calls `project()`. Each call
+   * returns its own lease, also when the session already holds one on the
+   * same entry.
    *
    * Concurrent acquires for the same `(name, cfg)` are deduped via
    * `spawnInFlight` so only one transport is created.
    *
    * @param sessionToolRegistry The acquiring session's ToolRegistry;
-   *   passed to `SessionMcpView` so filtered tool snapshots register
-   *   into THIS session, not the pool's shared state.
+   *   `project()` registers the filtered tool snapshot into it.
    * @param sessionPromptRegistry Same for prompts.
    * @param sessionResourceRegistry Same for resources.
+   * @param options.signal Aborting it ends the wait at once. A spawn nobody
+   *   waits for any more is stopped.
    */
   async acquire(
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    sessionResourceRegistry: SessionResourceRegistry,
+    options?: PoolAcquireOptions,
   ): Promise<PooledConnection> {
     if (this.draining) {
       throw new Error(
         `McpTransportPool is draining; refusing acquire for ${serverName} (session ${sessionId})`,
       );
     }
+    if (options?.signal?.aborted) throw acquireAborted(serverName);
+    const view = new SessionMcpView(
+      sessionToolRegistry,
+      sessionPromptRegistry,
+      sessionResourceRegistry,
+      sessionId,
+      serverName,
+      cfg,
+    );
 
-    // For pooled transports, fast-path attach to an existing entry
-    // — that entry's prior reservation already covers the slot, no
-    // new tryReserve needed.
-    const poolable = isPoolable(cfg, this.opts.pooledTransports);
-    const id = poolable ? connectionIdOf(serverName, cfg) : undefined;
-    if (id !== undefined) {
-      const existing = this.entries.get(id);
-      // defense-in-depth
-      // against terminal-state attach race. With the silent-drop
-      // listener calls `onClosed` which removes the entry from
-      // `pool.entries`, so the common path is `entries.get(id) ===
-      // undefined` → fall through to spawn. But a narrow race remains:
-      // the listener could fire BETWEEN `entries.get(id)` above and
-      // the `attach` call below. The pre-check + post-attach try/catch
-      // both fall through to spawn so the pool self-heals without
-      // surfacing "Cannot attach to PoolEntry in state failed" to the
-      // session caller. Also handles the leftover stale entry case
-      // (any pre-existing zombie not yet evicted by `onClosed`).
-      if (existing && !existing.isTerminated()) {
-        // index update
-        // happens AFTER `attach` succeeds. Pre-fix the order was
-        // reversed; an `attach` rejection (e.g., entry transitioned
-        // to `closed`/`failed` between the `entries.get` check and the
-        // `attach` call) left a stale `sessionToEntries[sessionId]`
-        // mapping with no matching `entry.refs.has(sessionId)`
-        // `releaseSession` would later iterate the stale id and call
-        // `entry.detach` on a non-attached session.
-        // `attachPooledSession` is the shared view+attach helper;
-        // call-site ordering (indexAttach AFTER attach, terminal-state
-        // self-heal in catch) stays here, not in the helper.
-        try {
-          const conn = this.attachPooledSession(
-            existing,
-            id,
-            serverName,
-            cfg,
-            sessionId,
-            sessionToolRegistry,
-            sessionPromptRegistry,
-            sessionResourceRegistry,
-          );
-          this.indexAttach(sessionId, id);
-          return conn;
-        } catch (err) {
-          // A race transitioned the entry to terminal between
-          // the isTerminated() pre-check and the attach call. Evict
-          // and fall through to spawn instead of propagating
-          // "Cannot attach in state failed" out of the pool.
-          if (existing.isTerminated()) {
-            //
-            // Route through `evictEntry` so the budget slot is
-            // released. Pre-fix the bare `entries.delete(id)` left
-            // the slot reserved permanently — the entry's own
-            // `onClosed` (when its async terminal-state tail finally
-            // fired) saw `entries.get(id) === undefined` and skipped
-            // budget release. `evictEntry` is identity-checked, so
-            // it's safe under any interleaving with the entry's own
-            // onClosed (the second call no-ops via `current !== entry`).
-            this.evictEntry(id, existing);
-            debugLogger.warn(
-              `pool self-heal: evicted terminal entry ${id} ` +
-                `(state='${existing.currentState}', serverName='${serverName}') ` +
-                `mid-attach race; falling through to spawn fresh entry`,
-            );
-          } else {
-            throw err;
-          }
-        }
-      } else if (existing && existing.isTerminated()) {
-        //
-        // pre-existing terminal entry that hadn't been evicted yet
-        // (e.g. mid-`forceShutdown` between the sync `state='closed'`
-        // assignment and the async `await sweepAndDisconnect` →
-        // `onClosed` tail). `evictEntry` is identity-checked + budget-
-        // releasing, mirroring the eventual onClosed semantics. Pre-
-        // fix the bare `entries.delete(id)` here permanently leaked
-        // the budget slot for this race.
-        this.evictEntry(id, existing);
-        debugLogger.warn(
-          `pool self-heal: evicted stale terminal entry ${id} ` +
-            `(state='${existing.currentState}', serverName='${serverName}') ` +
-            `before fast-path attach; falling through to spawn fresh entry`,
-        );
-      }
-    }
-
-    // Below this point we're committed to creating a NEW connection
-    // (pooled spawn OR unpooled). Apply the workspace budget check
-    // by NAME — divergent fingerprints for the same name share one
-    // slot (matches v1's "configured server slots" semantic).
-    //
-    // pre-fix the
-    // budget check ran AFTER the `!isPoolable` early-return, so
-    // unpooled HTTP/SSE/SDK-MCP connections bypassed enforcement
-    // entirely (`--mcp-client-budget=2` would let 3 HTTP MCP servers
-    // connect without refusal). Now the check applies uniformly to
-    // both branches; refusal under enforce mode throws
-    // BudgetExhaustedError so the caller's catch translates to
-    // `refused_batch` in the snapshot.
-    //
-    // hoist `reservationResult` into outer scope so the catch blocks
-    // below can distinguish `'reserved'` (THIS acquire actually
-    // consumed a slot, must roll back on failure) from
-    // `'already_held'` (a same-name sibling held the slot, this
-    // acquire reserved nothing, must NOT release on failure). Pre-
-    // R24 the catches called `budget.release(serverName)` whenever
-    // `!hasNameSibling()` was true — a sibling concurrently evicted
-    // between this acquire's `tryReserve` and the catch would cause
-    // a phantom release of a slot this acquire never reserved,
-    // drifting the budget counter (false-positive
-    // `BudgetExhaustedError` refusals or under-counted over-spawn).
-    let reservationResult: 'reserved' | 'already_held' | undefined;
-    if (this.opts.budget !== undefined) {
-      const reservation = this.opts.budget.tryReserve(serverName);
-      if (reservation === 'refused') {
-        const transport = mcpTransportOf(cfg);
-        this.opts.budget.recordRefusal(serverName, transport);
-        throw new BudgetExhaustedError(
-          serverName,
-          this.opts.budget.getBudget() ?? 0,
-          this.opts.budget.getReservedCount(),
-        );
-      }
-      // 'reserved' or 'already_held' both proceed — `already_held`
-      // means same-name divergent-fingerprint or a reconnect-after-
-      // drain. Either way no slot is newly consumed.
-      reservationResult = reservation;
-    }
-
-    // SDK MCP / non-pooled HTTP go through the per-session bypass.
-    if (!poolable) {
-      try {
-        return await this.createUnpooledConnection(
-          serverName,
-          cfg,
-          sessionId,
-          sessionToolRegistry,
-          sessionPromptRegistry,
-          sessionResourceRegistry,
-        );
-      } catch (err) {
-        // Only release if THIS acquire actually reserved a new slot.
-        // `'already_held'` means the sibling holds it; not ours to
-        // release.
-        this.rollbackReservationOnSpawnFailure(reservationResult, serverName);
-        throw err;
-      }
-    }
-
-    // From here on poolable === true → id !== undefined (TS doesn't
-    // narrow the local across the early-returns above, so re-narrow
-    // explicitly via a type predicate). Throwing is unreachable; the
-    // assertion documents the invariant for the spawn-in-flight block.
-    if (id === undefined) {
-      throw new Error('unreachable: poolable && id === undefined');
-    }
-    // In-flight path: another acquire for the same key is already
-    // spawning the entry. Await its completion, then attach.
-    let inFlight = this.spawnInFlight.get(id);
-    if (!inFlight) {
-      const spawnPromise = this.spawnEntry(serverName, cfg, id);
-      // Order of cleanup matters: `finally` removes the in-flight
-      // promise from `spawnInFlight` BEFORE the catch block runs the
-      // budget rollback, so `hasNameSibling` (which inspects
-      // `spawnInFlight.keys`) sees the post-cleanup state.
-      // race-fix: previously the rollback only checked `this.entries`
-      // and a sibling entry could prematurely keep the slot reserved
-      // even when this rollback should have released it.
-      inFlight = spawnPromise
-        .finally(() => {
-          this.spawnInFlight.delete(id);
-        })
-        .catch((err) => {
-          // roll back the slot reservation on
-          // spawn failure so a transient connect failure
-          // doesn't leak the slot until daemon restart.
-          //
-          // Contract (codified as `rollbackReservationOnSpawnFailure`
-          // helper): only release if THIS acquire actually
-          // reserved a new slot (`reservationResult === 'reserved'`).
-          // `'already_held'` means a sibling holds the slot — phantom-
-          // releasing here would decrement the counter if the sibling
-          // were concurrently evicted between `tryReserve` and this
-          // catch.
-          this.rollbackReservationOnSpawnFailure(reservationResult, serverName);
-          throw err;
-        });
-      this.spawnInFlight.set(id, inFlight);
-    }
-    // index the
-    // sessionId BEFORE `await inFlight`. Symmetric to on the
-    // unpooled path. Pre-fix the in-flight branch indexed only after
-    // `attach` succeeded (former line 351), so `releaseSession(sessionId)`
-    // fired during the await window walked an empty `sessionToEntries`
-    // entry and missed the in-flight acquire. With the early index a
-    // concurrent `releaseSession` AFTER the spawn's `entries.set` runs
-    // finds the entry via the reverse index and invokes
-    // `forceShutdown`, which the post-await `isTerminated()` guard
-    // below catches. NOTE: a `releaseSession` that fires BEFORE
-    // spawnEntry's `entries.set` is still a residual race — the reverse
-    // index has the id but `entries.get(id)` is `undefined` so
-    // `releaseSession`'s loop skips. Closing that window requires
-    // per-session cancellation plumbing (tracked as a follow-up).
-    this.indexAttach(sessionId, id);
-
-    let entry: PoolEntry;
-    try {
-      entry = await inFlight;
-    } catch (err) {
-      // Roll back the early index on spawn failure so a later
-      // `releaseSession(sessionId)` doesn't iterate a stale id with
-      // no matching entry.
-      this.indexDetach(sessionId, id);
-      throw err;
-    }
-
-    // Post-await terminal-state guard: a concurrent
-    // `releaseSession` after `entries.set` may have invoked
-    // `forceShutdown` on the now-spawned entry, flipping state to
-    // 'closed'. `attach` would throw with a deep "Cannot attach in
-    // state closed" error; we surface a clearer message and clean up
-    // the reverse index.
-    if (!this.entries.has(id) || entry.isTerminated()) {
-      this.indexDetach(sessionId, id);
-      throw new Error(
-        `PoolEntry ${id} torn down before attach (concurrent release)`,
-      );
-    }
-
-    try {
-      const conn = this.attachPooledSession(
-        entry,
-        id,
+    // SDK MCP / non-pooled HTTP get a connection of their own.
+    if (!isPoolable(cfg, this.opts.pooledTransports)) {
+      return this.createUnpooledConnection(
         serverName,
         cfg,
         sessionId,
         sessionToolRegistry,
         sessionPromptRegistry,
-        sessionResourceRegistry,
+        view,
+        options,
       );
-      // re-index
-      // AFTER attach succeeds. Pre-fix the early `indexAttach` at the
-      // top of this branch was enough on the unpooled path
-      // because a concurrent `releaseSession` during the spawn window
-      // there always invoked `forceShutdown('manual')` (unpooled +
-      // refs=0 → terminal), which the `isTerminated()` guard above
-      // caught. On the POOLED path a concurrent `releaseSession`
-      // instead calls `entry.startDrainTimer()` (state='draining',
-      // NOT terminal) AND then `sessionToEntries.delete(sessionId)`.
-      // The post-await guard wouldn't fire (state is 'draining', not
-      // 'closed'/'failed'), `attach` would transition the entry back
-      // to 'active' and add the ref — but `sessionToEntries[sessionId]`
-      // would be empty, so subsequent `releaseSession(sessionId)`
-      // returned early without ever dropping the ref. Result: leaked
-      // pool ref for the entry's lifetime.
-      //
-      // Re-running `indexAttach` is idempotent (the underlying
-      // `Set.add` is a no-op if the id is already there in the rare
-      // case `releaseSession` didn't fire). The early indexAttach at
-      // the top stays — it's load-bearing for the `isTerminated()`
-      // guard to actually find an entry to forceShutdown if a
-      // releaseSession DOES race AFTER `entries.set` runs.
-      this.indexAttach(sessionId, id);
-      return conn;
-    } catch (err) {
-      // Defensive: if `attach` throws between the `isTerminated` check
-      // and this line (narrow but possible race window), clean up the
-      // early index. Without this, `releaseSession` would later
-      // iterate the stale id.
-      this.indexDetach(sessionId, id);
-      throw err;
     }
+
+    const id = connectionIdOf(serverName, cfg);
+    const existing = this.entries.get(id);
+    if (existing) {
+      if (!existing.isTerminated()) {
+        if (existing.catalogFailure && !options?.needsResourceConnection) {
+          throw existing.catalogFailure.error;
+        }
+        return this.lease(existing, sessionId, view);
+      }
+      // Terminal but not yet evicted by its own `onClosed` (the tail of
+      // `forceShutdown` is async): evict now and spawn a fresh entry.
+      this.evictEntry(id, existing);
+      debugLogger.warn(
+        `pool self-heal: evicted stale terminal entry ${id} ` +
+          `(state='${existing.currentState}', serverName='${serverName}') ` +
+          `before attach; spawning a fresh entry`,
+      );
+    }
+
+    // Everything up to here is synchronous, so the budget check and the
+    // registration in `spawnInFlight` cannot interleave with another acquire.
+    let spawn = this.spawnInFlight.get(id);
+    if (!spawn) {
+      spawn = this.startSpawn(
+        serverName,
+        cfg,
+        id,
+        this.reserveSlot(serverName, cfg),
+        options,
+      );
+    }
+    const waited = spawn;
+    waited.waiters += 1;
+    const resourceReader = options?.needsResourceConnection;
+    if (resourceReader) waited.resourceReaders.add(resourceReader);
+    const wait = this.trackWait(sessionId, options?.signal);
+    // Stop an abandoned spawn within the abort so the next request can use
+    // its slot immediately. A published entry keeps its slot until eviction.
+    const leave = () => {
+      if (resourceReader) waited.resourceReaders.delete(resourceReader);
+      waited.waiters -= 1;
+      this.abandonSpawn(id, waited);
+    };
+    wait.signal.addEventListener('abort', leave, { once: true });
+    let entry: PoolEntry;
+    try {
+      entry = await raceAbort(waited.promise, wait.signal, serverName);
+    } catch (err) {
+      if (!wait.signal.aborted) waited.waiters -= 1;
+      throw err;
+    } finally {
+      if (resourceReader) waited.resourceReaders.delete(resourceReader);
+      wait.done();
+      wait.signal.removeEventListener('abort', leave);
+    }
+    if (wait.signal.aborted) throw acquireAborted(serverName);
+    waited.waiters -= 1;
+    if (this.entries.get(id) !== entry || entry.isTerminated()) {
+      throw new Error(`PoolEntry ${id} torn down before attach`);
+    }
+    if (entry.catalogFailure && !resourceReader) {
+      if (waited.waiters === 0) this.closeIfIdle(entry);
+      throw entry.catalogFailure.error;
+    }
+    return this.lease(entry, sessionId, view);
   }
 
   /**
-   * Drop one session's reference to a connection. Starts the drain
-   * grace timer if this was the last reference.
-   *
-   * Idempotent on unknown id (e.g. entry already closed via restart
-   * or shutdown).
+   * Drop every lease `sessionId` holds on `id`. Starts the drain grace
+   * timer if that was the last lease. Idempotent on unknown id.
    */
   release(id: ConnectionId, sessionId: string): void {
-    const entry = this.entries.get(id);
-    if (!entry) return;
-    entry.detach(sessionId);
-    this.indexDetach(sessionId, id);
-    if (entry.refs.size === 0) {
-      if (this.unpooledIds.has(id)) {
-        void entry.forceShutdown('manual');
-        return;
-      }
-      entry.startDrainTimer(this.opts.drainDelayMs);
-    }
+    this.entries.get(id)?.detach(sessionId);
   }
 
   /**
-   * Bulk release all entries `sessionId` currently holds. O(refs of
-   * this session) via the reverse index. Use this from
-   * `acpAgent.killSession` to ensure no leaked refs.
+   * Release everything `sessionId` holds and end the acquires it is still
+   * waiting on. The id itself stays usable: a session loaded again under the
+   * same id acquires as usual.
    */
   releaseSession(sessionId: string): void {
-    const ids = this.sessionToEntries.get(sessionId);
-    if (!ids) return;
-    // Snapshot the set since detach mutates state.
-    const idList = [...ids];
-    for (const id of idList) {
-      const entry = this.entries.get(id);
-      if (!entry) continue;
-      entry.detach(sessionId);
-      if (entry.refs.size === 0) {
-        if (this.unpooledIds.has(id)) {
-          void entry.forceShutdown('manual');
-          continue;
-        }
-        entry.startDrainTimer(this.opts.drainDelayMs);
-      }
+    for (const wait of [...(this.sessionWaits.get(sessionId) ?? [])]) {
+      wait.abort();
     }
-    this.sessionToEntries.delete(sessionId);
+    for (const lease of [...(this.sessionLeases.get(sessionId) ?? [])]) {
+      lease.release();
+    }
   }
 
   /**
@@ -578,6 +405,15 @@ export class McpTransportPool {
       matching.map(async (entry) => {
         const started = Date.now();
         try {
+          // An entry that is still connecting has nothing to restart, and
+          // a second connect on its client would outlive both.
+          if (entry.currentState === 'spawning') {
+            return {
+              entryIndex: entry.entryIndex,
+              restarted: false,
+              reason: 'the server is still connecting',
+            };
+          }
           await entry.restart();
           //
           // re-arm the drain timer if the restarted entry has no
@@ -595,7 +431,7 @@ export class McpTransportPool {
           // configured pool `drainDelayMs` is used instead of
           // `PoolEntry.opts.drainDelayMs` (which defaults to 30s and
           // is independent of the pool's setting).
-          if (entry.refs.size === 0 && !this.unpooledIds.has(entry.id)) {
+          if (entry.leaseCount === 0 && !this.unpooledIds.has(entry.id)) {
             entry.startDrainTimer(this.opts.drainDelayMs);
           }
           return {
@@ -607,11 +443,39 @@ export class McpTransportPool {
           return {
             entryIndex: entry.entryIndex,
             restarted: false,
-            reason: String(err instanceof Error ? err.message : err),
+            reason: redactMcpServerError(
+              entry.serverName,
+              String(err instanceof Error ? err.message : err),
+            ),
           };
         }
       }),
     );
+  }
+
+  /**
+   * The connection a tool call on `client` uses now. Undefined when `client`
+   * is not of this pool, such as a server hosted by the session's client.
+   */
+  connectionOf(client: McpDirectClient): McpCallConnection | undefined {
+    return this.entryOfClient.get(client)?.connection;
+  }
+
+  /**
+   * Reconnect the entry a call failed on, for every session that shares it.
+   * Joins a restart that is running and leaves a newer connection alone.
+   * Returns whether the entry has a newer connection than `failed` now.
+   */
+  async reconnect(failed: McpCallConnection): Promise<boolean> {
+    const { entry } = failed;
+    if (entry.isTerminated()) return false;
+    if (entry.connection !== failed && !entry.restarting) return true;
+    const [result] = await this.restartByName(entry.serverName, {
+      entryIndex: entry.entryIndex,
+    });
+    if (!result?.restarted) return false;
+    // The restart joined may be the one that opened `failed`.
+    return entry.connection !== failed || this.reconnect(failed);
   }
 
   // the pool-level
@@ -637,6 +501,9 @@ export class McpTransportPool {
       string,
       {
         entryCount: number;
+        liveTransports: Set<McpTransportKind>;
+        allTransports: Set<McpTransportKind>;
+        allBundledGeneratedUi: boolean;
         entrySummary: Array<{
           entryIndex: number;
           refs: number;
@@ -663,9 +530,18 @@ export class McpTransportPool {
       }
       const row = byName.get(entry.serverName) ?? {
         entryCount: 0,
+        liveTransports: new Set<McpTransportKind>(),
+        allTransports: new Set<McpTransportKind>(),
+        allBundledGeneratedUi: true,
         entrySummary: [],
       };
       row.entryCount += 1;
+      row.allTransports.add(entry.transportKind);
+      if (status === MCPServerStatus.CONNECTED) {
+        row.liveTransports.add(entry.transportKind);
+      }
+      row.allBundledGeneratedUi =
+        row.allBundledGeneratedUi && entry.bundledGeneratedUi === true;
       row.entrySummary.push({
         entryIndex: entry.entryIndex,
         refs: entry.refs.size,
@@ -673,23 +549,39 @@ export class McpTransportPool {
       });
       byName.set(entry.serverName, row);
     }
+    const outByName: McpPoolSnapshot['byName'] = {};
+    for (const [name, row] of byName) {
+      // Prefer live entries so a disconnected sibling of another
+      // transport cannot make the live row's transport depend on
+      // insertion order. Mixed transports collapse to 'unknown'.
+      const kinds =
+        row.liveTransports.size > 0 ? row.liveTransports : row.allTransports;
+      const transport: McpTransportKind =
+        kinds.size === 1 ? [...kinds][0] : 'unknown';
+      outByName[name] = {
+        entryCount: row.entryCount,
+        transport,
+        ...(row.allBundledGeneratedUi ? { bundledGeneratedUi: true } : {}),
+        entrySummary: row.entrySummary,
+      };
+    }
     return {
       total,
       subprocessCount,
-      byName: Object.fromEntries(byName.entries()),
+      byName: outByName,
     };
   }
 
   /**
-   * Aggregate the local statuses of all entries that share `name`,
+   * Aggregate the local statuses of the entries in use that share `name`,
    * collapsing to a single MCPServerStatus per the "any-CONNECTED
    * wins" rule. Called by individual `PoolEntry` instances
    * via the callback wired in their constructor.
    */
   aggregateStatusByName(serverName: string): MCPServerStatus {
     let sawConnecting = false;
-    for (const entry of this.entries.values()) {
-      if (entry.serverName !== serverName) continue;
+    for (const entry of [...this.entries.values(), ...this.connecting]) {
+      if (entry.serverName !== serverName || !entry.speaksForName) continue;
       const s = entry.getLocalStatus();
       if (s === MCPServerStatus.CONNECTED) return MCPServerStatus.CONNECTED;
       if (s === MCPServerStatus.CONNECTING) sawConnecting = true;
@@ -697,6 +589,33 @@ export class McpTransportPool {
     return sawConnecting
       ? MCPServerStatus.CONNECTING
       : MCPServerStatus.DISCONNECTED;
+  }
+
+  /**
+   * Make the process-wide status of `serverName` say what the connections
+   * the pool still has for it say. The value is shared by every session, so
+   * one that gives the server up, or a connection that was given up and
+   * closes late, must not leave it reading "disconnected" while another
+   * connection works. Returns false, and writes nothing, when the pool has
+   * no connection for the name.
+   */
+  publishStatus(serverName: string): boolean {
+    let held = false;
+    for (const entry of [...this.entries.values(), ...this.connecting]) {
+      if (
+        entry.serverName === serverName &&
+        entry.speaksForName &&
+        !entry.isTerminated()
+      ) {
+        held = true;
+      }
+    }
+    if (!held) return false;
+    const status = this.aggregateStatusByName(serverName);
+    if (getMCPServerStatus(serverName) !== status) {
+      updateMCPServerStatus(serverName, status);
+    }
+    return true;
   }
 
   /**
@@ -740,8 +659,13 @@ export class McpTransportPool {
     // `clear()` below). Per-spawn timeouts bound individual
     // spawns; the race here is the safety net for misconfigured
     // overrides.
-    if (this.spawnInFlight.size > 0) {
-      const spawnWait = Promise.allSettled([...this.spawnInFlight.values()]);
+    // Nobody gets a connection any more: end every wait, which stops the
+    // attempts nobody else waits for.
+    for (const waits of [...this.sessionWaits.values()]) {
+      for (const wait of [...waits]) wait.abort();
+    }
+    if (this.settling.size > 0) {
+      const spawnWait = Promise.allSettled([...this.settling]);
       let inflightTimer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         spawnWait.then(() => {
@@ -750,12 +674,10 @@ export class McpTransportPool {
         new Promise<void>((resolve) => {
           inflightTimer = setTimeout(
             () => {
-              const stuckIds = [...this.spawnInFlight.keys()];
               debugLogger.warn(
-                `drainAll: spawnInFlight wait timed out after ${timeoutMs}ms; ` +
-                  `${stuckIds.length} spawn(s) still in-flight: ${stuckIds.join(
-                    ', ',
-                  )}. Proceeding with drain.`,
+                `drainAll: ${this.settling.size} connection attempt(s) or ` +
+                  `close(s) still running after ${timeoutMs}ms. ` +
+                  `Proceeding with drain.`,
               );
               resolve();
             },
@@ -783,7 +705,10 @@ export class McpTransportPool {
           errors.push({
             entryIndex: entry.entryIndex,
             serverName: entry.serverName,
-            error: String(err instanceof Error ? err.message : err),
+            error: redactMcpServerError(
+              entry.serverName,
+              String(err instanceof Error ? err.message : err),
+            ),
           });
         }),
     );
@@ -815,7 +740,7 @@ export class McpTransportPool {
     const errorsCopy = [...errors];
     this.entries.clear();
     this.unpooledIds.clear();
-    this.sessionToEntries.clear();
+    this.sessionLeases.clear();
     this.spawnInFlight.clear();
     return {
       drained: drainedCount,
@@ -826,124 +751,230 @@ export class McpTransportPool {
 
   // ---------- internals ----------
 
-  /**
-   * shared
-   * view+attach helper for the two POOLED `acquire()` branches (the
-   * fast-path for an existing entry, and the post-spawn attach after
-   * `await inFlight`). Pre-fix both branches inlined the same 3-step
-   * pattern (build view → entry.attach → return) with identical
-   * release-callback wiring; stated cleanup goal is to dedupe
-   * without losing the per-call-site race-window invariant comments
-   * that explain WHY each branch's surrounding ordering is what it is.
-   *
-   * NOT used by `createUnpooledConnection` — the unpooled release
-   * callback runs `entry.forceShutdown('manual')` directly (no pool
-   * refcount accounting since unpooled entries are per-session) and
-   * also calls `indexDetach` from the release callback itself.
-   *
-   * Caller is responsible for:
-   *   - Terminal-state pre-check (`!entry.isTerminated()`) + race-
-   *     window self-heal (`evictEntry` on the catch path).
-   *   - Reverse-index ordering (early `indexAttach` BEFORE await on
-   *     the post-spawn branch; AFTER attach on the fast-path;
-   *     re-indexAttach AFTER attach on post-spawn).
-   *   The race-window comments live at the call sites because they
-   *   describe the surrounding ordering, not the attach itself.
-   */
-  private attachPooledSession(
+  private track(work: Promise<unknown>): void {
+    const tracked = work.catch(() => {});
+    this.settling.add(tracked);
+    void tracked.then(() => this.settling.delete(tracked));
+  }
+
+  /** Add a lease on `entry` for `sessionId` and index it. */
+  private lease(
     entry: PoolEntry,
-    id: ConnectionId,
+    sessionId: string,
+    view: SessionMcpView,
+  ): PooledConnection {
+    this.entryOfClient.set(entry.client.getDirectClient(), entry);
+    const lease: PooledConnection = entry.attach(sessionId, view, {
+      release: () => {
+        const leases = this.sessionLeases.get(sessionId);
+        leases?.delete(lease);
+        if (leases?.size === 0) this.sessionLeases.delete(sessionId);
+        this.closeIfIdle(entry);
+      },
+    });
+    let leases = this.sessionLeases.get(sessionId);
+    if (!leases) {
+      leases = new Set();
+      this.sessionLeases.set(sessionId, leases);
+    }
+    leases.add(lease);
+    return lease;
+  }
+
+  /**
+   * An unused entry closes if it is unpooled or its catalog failed. Other
+   * pooled entries stay available for reuse during the drain grace.
+   */
+  private closeIfIdle(entry: PoolEntry): void {
+    if (entry.isTerminated() || entry.leaseCount > 0) return;
+    if (this.unpooledIds.has(entry.id) || entry.catalogFailure) {
+      this.track(entry.forceShutdown('manual'));
+      // Its slot is free from now on, not only once the disconnect is done.
+      this.evictEntry(entry.id, entry);
+    } else {
+      entry.startDrainTimer(this.opts.drainDelayMs);
+    }
+  }
+
+  /** Track one wait of `sessionId` so `releaseSession` can end it. */
+  private trackWait(
+    sessionId: string,
+    signal: AbortSignal | undefined,
+  ): { signal: AbortSignal; done: () => void } {
+    const wait = new AbortController();
+    const forward = () => wait.abort();
+    signal?.addEventListener('abort', forward, { once: true });
+    let waits = this.sessionWaits.get(sessionId);
+    if (!waits) {
+      waits = new Set();
+      this.sessionWaits.set(sessionId, waits);
+    }
+    waits.add(wait);
+    return {
+      signal: wait.signal,
+      done: () => {
+        signal?.removeEventListener('abort', forward);
+        waits.delete(wait);
+        if (waits.size === 0 && this.sessionWaits.get(sessionId) === waits) {
+          this.sessionWaits.delete(sessionId);
+        }
+      },
+    };
+  }
+
+  /**
+   * A waiter of `spawn` gave up. Stop the spawn when it was the last one;
+   * if the spawn had already finished, the entry it produced may be idle.
+   */
+  private abandonSpawn(id: ConnectionId, spawn: InFlightSpawn): void {
+    if (spawn.waiters > 0) return;
+    if (spawn.entry) {
+      if (this.entries.get(id) === spawn.entry) this.closeIfIdle(spawn.entry);
+    } else if (this.spawnInFlight.get(id) === spawn) {
+      this.spawnInFlight.delete(id);
+      spawn.abort();
+    }
+  }
+
+  /**
+   * Reserve the budget slot of `serverName` for a connection about to be
+   * created, and return the holder to drop when that connection is gone.
+   * Throws `BudgetExhaustedError` when the cap is full.
+   */
+  private reserveSlot(
     serverName: string,
     cfg: MCPServerConfig,
-    sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
-  ): PooledConnection {
-    const view = new SessionMcpView(
-      sessionToolRegistry,
-      sessionPromptRegistry,
-      sessionResourceRegistry,
-      sessionId,
-      serverName,
-      cfg,
-    );
-    return entry.attach(sessionId, view, {
-      release: () => this.release(id, sessionId),
-    });
-  }
-
-  /**
-   * Roll back THIS acquire's slot reservation on
-   * spawn failure. Used by both the unpooled-spawn catch and the
-   * pooled-spawn-in-flight catch — both decisions are identical:
-   *   - `'reserved'` → THIS acquire newly held the slot; release
-   *                        if no sibling holds it
-   *   - `'already_held'` → sibling holds it; never release here (the
-   *                        sibling's own onClosed / evictEntry will
-   *                        handle it). Pre-R24 the bare
-   *                        `!hasNameSibling()` check would phantom-
-   *                        release a slot this acquire never reserved
-   *                        when the sibling was concurrently evicted.
-   *   - `undefined` → no budget configured; nothing to do.
-   */
-  private rollbackReservationOnSpawnFailure(
-    reservationResult: 'reserved' | 'already_held' | undefined,
-    serverName: string,
-  ): void {
-    if (
-      this.opts.budget !== undefined &&
-      reservationResult === 'reserved' &&
-      !this.hasNameSibling(serverName)
-    ) {
-      this.opts.budget.release(serverName);
+  ): object | undefined {
+    const budget = this.opts.budget;
+    if (budget === undefined) return undefined;
+    const holder = {};
+    const reservation = this.holdBudgetSlot(serverName, holder);
+    if (reservation === 'refused') {
+      budget.recordRefusal(serverName, mcpTransportOf(cfg));
+      throw new BudgetExhaustedError(
+        serverName,
+        budget.getBudget() ?? 0,
+        budget.getReservedCount(),
+      );
     }
+    return holder;
   }
 
   /**
-   *
-   * Single source of truth for evicting a pooled entry from
-   * `this.entries` AND releasing its budget slot. Used by:
-   *   - The pool-managed onClosed callback (terminal-state transition
-   *     paths: `forceShutdown`, `doRestart` catch, / silent-
-   *     drop listener).
-   *   - The fast-path self-heal branches (catch + else-if) which
-   *     pre-fix called `this.entries.delete(id)` directly and bypassed
-   *     budget release entirely → permanent slot leak per occurrence.
-   *
-   * Identity check (`current === entry`):
-   *   The same id can host multiple entry objects across its lifetime
-   *   (eviction + respawn). When `forceShutdown`'s async tail
-   *   (`await sweepAndDisconnect`) runs concurrently with a
-   *   fast-path eviction + spawn under the same id, the OLD entry's
-   *   onClosed fires AFTER the NEW entry has been inserted. Without
-   *   this guard, the OLD onClosed would silently evict the NEW
-   *   entry and (incorrectly) release its budget slot. `entry` may
-   *   be `undefined` only during the brief constructor window where
-   *   the assignment hasn't completed; in production the callback
-   *   is never invoked synchronously from the constructor.
-   *
-   * Budget release: matches the prior inline logic exactly
-   * `hasNameSibling` keeps the slot reserved when divergent-
-   * fingerprint entries (e.g. multi-OAuth) or in-flight spawns share
-   * the name.
+   * Reclaim just enough slots from names whose only holders are idle entries.
    */
-  private evictEntry(id: ConnectionId, entry: PoolEntry | undefined): void {
-    if (entry === undefined) return;
-    const current = this.entries.get(id);
-    if (current !== entry) return;
-    this.entries.delete(id);
-    if (this.opts.budget !== undefined) {
-      if (!this.hasNameSibling(entry.serverName)) {
-        this.opts.budget.release(entry.serverName);
+  private closeIdleEntries(
+    budget: WorkspaceMcpBudget,
+    needed: number,
+  ): boolean {
+    const busy = new Set<string>();
+    const idle = new Map<string, PoolEntry[]>();
+    for (const id of this.spawnInFlight.keys()) {
+      busy.add(parseConnectionId(id).serverName);
+    }
+    for (const entry of this.entries.values()) {
+      if (entry.isTerminated()) continue;
+      if (entry.currentState !== 'draining' || entry.leaseCount > 0) {
+        busy.add(entry.serverName);
+        continue;
+      }
+      const list = idle.get(entry.serverName) ?? [];
+      list.push(entry);
+      idle.set(entry.serverName, list);
+    }
+    const reclaimable: PoolEntry[][] = [];
+    for (const [name, entries] of idle) {
+      // A session-owned client of this name can keep its slot occupied even
+      // when every pool entry of the name is idle.
+      if (busy.has(name) || budget.getHolderCount(name) !== entries.length) {
+        continue;
+      }
+      reclaimable.push(entries);
+      if (reclaimable.length === needed) break;
+    }
+    if (reclaimable.length < needed) return false;
+    for (const entries of reclaimable) {
+      for (const entry of entries) {
+        this.track(entry.forceShutdown('manual'));
+        this.evictEntry(entry.id, entry);
       }
     }
+    return true;
+  }
+
+  /**
+   * Drop `entry` from the pool's maps and give up its budget slot. Safe to
+   * call more than once and in any order with the entry's own `onClosed`:
+   * the map is only touched while it still holds this very entry (the same
+   * id can host a respawned one), and the slot is dropped by holder.
+   */
+  private evictEntry(id: ConnectionId, entry: PoolEntry): void {
+    this.connecting.delete(entry);
+    if (this.entries.get(id) === entry) {
+      this.entries.delete(id);
+      this.unpooledIds.delete(id);
+    }
+    const holder = this.budgetHolders.get(entry);
+    if (holder) this.opts.budget?.drop(entry.serverName, holder);
+    // The status of the name is written here, once, in the same step: a
+    // connection that closes later has nothing more to say about it.
+    if (entry.retire() && !this.publishStatus(entry.serverName)) {
+      updateMCPServerStatus(entry.serverName, MCPServerStatus.DISCONNECTED);
+    }
+  }
+
+  /** Start a pooled spawn and register it for acquires to wait on. */
+  private startSpawn(
+    serverName: string,
+    cfg: MCPServerConfig,
+    id: ConnectionId,
+    holder: object | undefined,
+    options?: { bundledGeneratedUi?: boolean },
+  ): InFlightSpawn {
+    const stop = new AbortController();
+    const resourceReaders = new Set<() => boolean>();
+    const spawn: InFlightSpawn = {
+      waiters: 0,
+      resourceReaders,
+      abort: () => {
+        stop.abort();
+        // The slot is free at once; closing the client follows.
+        if (holder) this.opts.budget?.drop(serverName, holder);
+      },
+      promise: this.spawnEntry(
+        serverName,
+        cfg,
+        id,
+        holder,
+        stop.signal,
+        () => [...resourceReaders].some((needsConnection) => needsConnection()),
+        (entry) => {
+          // The published entry owns the slot, even before waiters attach.
+          spawn.entry = entry;
+          this.entries.set(id, entry);
+          this.spawnInFlight.delete(id);
+        },
+        options,
+      ).finally(() => {
+        if (this.spawnInFlight.get(id) === spawn) this.spawnInFlight.delete(id);
+      }),
+    };
+    // Every waiter may have left before the spawn fails; the pool still
+    // waits for it to close what it opened.
+    this.track(spawn.promise);
+    this.spawnInFlight.set(id, spawn);
+    return spawn;
   }
 
   private async spawnEntry(
     serverName: string,
     cfg: MCPServerConfig,
     id: ConnectionId,
+    holder: object | undefined,
+    stop: AbortSignal,
+    needsResourceConnection: () => boolean,
+    publish: (entry: PoolEntry) => void,
+    options?: { bundledGeneratedUi?: boolean },
   ): Promise<PoolEntry> {
     const entryIndex = this.allocateEntryIndex(serverName);
     const transport = mcpTransportOf(cfg);
@@ -956,37 +987,21 @@ export class McpTransportPool {
       // McpClient's `discoverAndReturn` (commit 1) is pure. Passing
       // placeholders that throw on use would catch any regression
       // where a pool path accidentally fell back to legacy `discover()`.
-      poisonedToolRegistry(serverName),
+      poisonedToolRegistry(serverName, isMcpEventsActive(this.cliConfig)),
       poisonedPromptRegistry(serverName),
       this.opts.workspaceContext,
       this.opts.debugMode,
       this.opts.sendSdkMcpMessage,
     );
 
-    //
-    // capture `entry` in the onClosed callback closure so the eviction
-    // helper can identity-check against a respawned entry. Pre-fix the
-    // callback did `entries.get(closedId)` and unconditionally
-    // `entries.delete(closedId)` — but if a concurrent fast-path
-    // eviction + spawn replaced this id with a NEW entry between the
-    // OLD entry's terminal-state transition and its async tail
-    // (`forceShutdown`'s `await sweepAndDisconnect`), `onClosed(id)`
-    // would silently evict the new entry and (incorrectly) release
-    // its budget slot. `evictEntry` below short-circuits when the
-    // current map slot doesn't match the captured ref — safe under
-    // any interleaving with 's self-heal path.
-    // Mutable holder so the onClosed callback can resolve the
-    // captured entry reference at fire time (not construction time
-    // the entry doesn't exist yet when we build the callback).
-    // `entryRef.current` is guaranteed populated before the callback
-    // is ever invoked: the assignment happens synchronously after the
-    // PoolEntry constructor returns, and onClosed is only called from
-    // terminal-state code paths that fire AFTER construction.
+    // The callback resolves the entry at fire time: it does not exist yet
+    // when the callback is built, and `evictEntry` needs it to tell this
+    // entry from one respawned under the same id.
     const entryRef: { current: PoolEntry | undefined } = {
       current: undefined,
     };
     const onClosedForThisEntry = (closedId: ConnectionId) => {
-      this.evictEntry(closedId, entryRef.current);
+      if (entryRef.current) this.evictEntry(closedId, entryRef.current);
     };
     const entry = new PoolEntry(
       id,
@@ -998,10 +1013,15 @@ export class McpTransportPool {
       entryOpts,
       onClosedForThisEntry,
       (name) => this.aggregateStatusByName(name),
+      options?.bundledGeneratedUi === true,
     );
     entryRef.current = entry;
+    if (holder) this.budgetHolders.set(entry, holder);
+    this.connecting.add(entry);
 
+    let handshake: Promise<unknown> | undefined;
     try {
+      this.publishStatus(serverName);
       //
       // bound the `connect()` + `discoverAndReturn()` sequence with
       // a wall-clock timeout matching
@@ -1027,26 +1047,14 @@ export class McpTransportPool {
       // the catch BEFORE these state writes can happen; if the
       // background IIFE eventually settles, its return value is
       // discarded by the rejected `await runWithTimeout(...)`.
-      const timeoutMs = discoveryTimeoutFor(cfg);
-      const snap = await runWithTimeout(
-        (async () => {
-          await client.connect();
-          // explicitly
-          // opt out of `applyConfigFilters` for pool snapshot. Per-
-          // session `SessionMcpView.applyTools` is the authoritative
-          // filter (otherwise pool-mode trust + include/exclude would
-          // apply twice — once at the shared snapshot level and again
-          // at the per-session view, with potentially divergent
-          // decisions when sessions in the same workspace have
-          // different runtime trust state).
-          return client.discoverAndReturn(this.cliConfig, {
-            applyConfigFilters: false,
-          });
-        })(),
-        timeoutMs,
-        `pool spawn for ${id} ` +
-          `(pool will roll back the spawn and free its budget slot)`,
+      const connecting = this.connectAndDiscover(
+        entry,
+        cfg,
+        needsResourceConnection,
       );
+      handshake = connecting;
+      const snap = await raceAbort(connecting, stop, serverName);
+      if (stop.aborted) throw acquireAborted(serverName);
       if (this.draining) {
         debugLogger.warn(
           `Spawn for ${id} completed while pool is draining; discarding entry`,
@@ -1068,7 +1076,8 @@ export class McpTransportPool {
       // DISCONNECTED`, defeating the CONNECTED state markActive
       // had just set. Setting first means the aggregator sees the
       // entry mid-`active` transition and returns CONNECTED.
-      this.entries.set(id, entry);
+      publish(entry);
+      this.connecting.delete(entry);
       entry.markActive(snap.tools, snap.prompts, snap.resources);
       debugLogger.info(
         `Spawned pool entry ${id} (entryIndex=${entryIndex}, transport=${transport})`,
@@ -1077,7 +1086,7 @@ export class McpTransportPool {
     } catch (err) {
       debugLogger.error(
         `Failed to spawn pool entry for '${serverName}' ` +
-          `(id=${id}, transport=${transport}): ${String(err)}`,
+          `(id=${id}, transport=${transport}): ${redactMcpServerError(serverName, String(err))}`,
       );
       // Don't leak the entry. McpClient self-flips status to
       // DISCONNECTED on discoverAndReturn error.
@@ -1097,17 +1106,8 @@ export class McpTransportPool {
       // try/catch because the entry is in an inconsistent state
       // (state machine never reached `active`); errors are
       // non-actionable here.
-      try {
-        await entry.forceShutdown('manual');
-      } catch {
-        /* best effort — entry never reached active state */
-      }
-      this.entries.delete(id);
-      try {
-        await client.disconnect();
-      } catch {
-        /* best effort */
-      }
+      this.evictEntry(id, entry);
+      await closeAttempt(entry, client, transport, handshake);
       throw err;
     }
   }
@@ -1118,46 +1118,33 @@ export class McpTransportPool {
     return next;
   }
 
-  private indexAttach(sessionId: string, id: ConnectionId): void {
-    let ids = this.sessionToEntries.get(sessionId);
-    if (!ids) {
-      ids = new Set();
-      this.sessionToEntries.set(sessionId, ids);
-    }
-    ids.add(id);
-  }
-
-  private indexDetach(sessionId: string, id: ConnectionId): void {
-    const ids = this.sessionToEntries.get(sessionId);
-    if (!ids) return;
-    ids.delete(id);
-    if (ids.size === 0) this.sessionToEntries.delete(sessionId);
-  }
-
   /**
    * Per-session connection for transports that bypass the pool (SDK
-   * MCP, HTTP/SSE when not opt-in). Constructs a fresh `McpClient`
-   * tied to THIS session's registries. No refcounting; lifetime
-   * managed by the caller via `release()`.
+   * MCP, HTTP/SSE when not opt-in): a fresh `McpClient` that only this
+   * acquire's lease uses, closed when the lease is released.
    *
    * Stored in `this.entries` with an `unpooled-*` id so shared lifecycle
-   * methods (`releaseSession`, `drainAll`, budget sibling checks, and
-   * snapshots) can still reach it even though it is never reused by another
-   * session.
+   * methods (`drainAll`, budget accounting, and snapshots) can still reach
+   * it even though it is never reused by another session.
    */
   private async createUnpooledConnection(
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    view: SessionMcpView,
+    options?: PoolAcquireOptions,
   ): Promise<PooledConnection> {
+    const holder = this.reserveSlot(serverName, cfg);
     const entryIndex = this.allocateEntryIndex(serverName);
     const id: ConnectionId =
       `${serverName}::unpooled-${entryIndex}` as ConnectionId;
     const transport = mcpTransportOf(cfg);
     const entryOpts = this.opts.entryOptions(transport);
+    // The client only reads flags of the session registry (MCP Events,
+    // status isolation); discovery below is pure and the lease's view is
+    // the one place that registers.
     const client = new McpClient(
       serverName,
       cfg,
@@ -1167,27 +1154,9 @@ export class McpTransportPool {
       this.opts.debugMode,
       this.opts.sendSdkMcpMessage,
     );
-
-    // Build a SessionMcpView that wraps this session's registries.
-    // post-/
-    // refactor, the unpooled path uses `client.discoverAndReturn`
-    // (pure) to obtain a snapshot, then routes through `markActive`
-    // + `attach` (no `skipReplay`) — so `view.applyTools` /
-    // `applyPrompts` are the AUTHORITATIVE filtered registration
-    // (apply per-session `includeTools` / `excludeTools` and the
-    // trust copy), not no-ops. Do NOT re-add `skipReplay: true` on
-    // the `attach` call below — that would silently re-introduce
-    //  (unpooled servers receiving ALL tools, every tool with
-    // `trust: undefined`).
-    const view = new SessionMcpView(
-      sessionToolRegistry,
-      sessionPromptRegistry,
-      sessionResourceRegistry,
-      sessionId,
-      serverName,
-      cfg,
-    );
-
+    const entryRef: { current: PoolEntry | undefined } = {
+      current: undefined,
+    };
     const entry = new PoolEntry(
       id,
       serverName,
@@ -1196,157 +1165,179 @@ export class McpTransportPool {
       client,
       this.cliConfig,
       entryOpts,
-      // release the
-      // budget slot when this unpooled entry closes. Pre-fix
-      // unpooled connections (HTTP/SSE not in `pooledTransports`,
-      // SDK MCP) bypassed budget enforcement entirely AND skipped
-      // budget release on close — the slot was never reserved
-      // either, but this hook makes the close-path symmetric for
-      // when budget is now reserved at acquire (follow-on).
-      // `hasNameSibling` keeps the slot reserved if any pooled
-      // entry or in-flight spawn shares the name.
       (closedId) => {
-        this.entries.delete(closedId);
-        this.unpooledIds.delete(closedId);
-        if (this.opts.budget !== undefined) {
-          if (!this.hasNameSibling(serverName)) {
-            this.opts.budget.release(serverName);
-          }
-        }
+        if (entryRef.current) this.evictEntry(closedId, entryRef.current);
       },
-      // aggregator
-      // delegates to McpClient.getStatus() instead of hardcoded
-      // CONNECTED. After `forceShutdown` flips client to
-      // DISCONNECTED, the global serverStatuses Map gets the
-      // correct value rather than a permanently-stale CONNECTED
-      // (which would mislead operators reading the global map
-      // for unpooled servers).
-      () => client.getStatus(),
+      // A per-session entry shares the status of its name with the other
+      // connections of that name the pool has.
+      (name) => this.aggregateStatusByName(name),
+      options?.bundledGeneratedUi === true,
     );
+    entryRef.current = entry;
+    if (holder) this.budgetHolders.set(entry, holder);
+    this.entries.set(id, entry);
+    this.unpooledIds.add(id);
+    // Until the attempt has connected, or has closed what it opened.
+    let settled: () => void = () => {};
+    this.track(new Promise<void>((resolve) => (settled = resolve)));
 
+    const wait = this.trackWait(sessionId, options?.signal);
+    // Gone from the pool and the budget within the abort itself.
+    const leave = () => this.evictEntry(id, entry);
+    wait.signal.addEventListener('abort', leave, { once: true });
+    let handshake: Promise<unknown> | undefined;
     try {
-      this.entries.set(id, entry);
-      this.unpooledIds.add(id);
-      // populate the
-      // reverse index synchronously, BEFORE the connect/discover
-      // await. Pre-fix, `releaseSession(sessionId)` fired during this
-      // window walked an empty `sessionToEntries[sessionId]` and
-      // returned without touching the in-flight unpooled entry — the
-      // transport kept starting and `attach()` later registered tools/
-      // prompts into a session that had already been closed. With the
-      // early indexing, a concurrent `releaseSession` finds the entry,
-      // calls `entry.forceShutdown('manual')` (which synchronously
-      // flips state→'closed'), and the post-await
-      // `isTerminated()` guard below catches it. Every error/discard
-      // path now mirrors this with `indexDetach` to keep the index
-      // consistent.
-      this.indexAttach(sessionId, id);
-      // bound the
-      // unpooled connect+discover with the same `runWithTimeout`
-      // wrapper `spawnEntry` and `doRestart` use. Pre-
-      // fix a hung SDK MCP / non-pooled HTTP server blocked
-      // `acquire` indefinitely, stalling the entire session's tool
-      // discovery. Same `discoveryTimeoutFor(cfg)` resolution
-      // (stdio 30s default, remote 5s, per-server override).
-      const timeoutMs = discoveryTimeoutFor(cfg);
-      // route
-      // unpooled through the same `discoverAndReturn` snapshot path as
-      // the pooled flow, so the per-session `SessionMcpView.applyTools`
-      // / `applyPrompts` filter+trust+rename pipeline is the
-      // authoritative registration. Pre-fix `client.discover(cliConfig)`
-      // called `discoverAndReturn({ applyConfigFilters: false })` and
-      // then registered the UNFILTERED snapshot directly into the
-      // session registries, while `attach(skipReplay: true)` bypassed
-      // the only filtering layer (view.applyTools). Net effect: SDK
-      // MCP / HTTP / SSE servers with `includeTools` / `excludeTools`
-      // received ALL tools and every tool had `trust: undefined`. The
-      // prior "avoid double-registration" rationale is obsolete
-      // `view.applyTools` calls `removeMcpToolsByServer(serverName)`
-      // first, so the snapshot path is idempotent.
-      const snap = await runWithTimeout(
-        (async () => {
-          await client.connect();
-          // same
-          // opt-out as the pooled spawn — view.applyTools handles
-          // filtering for the unpooled path too (/ fix routes
-          // unpooled through attach's snapshot-replay).
-          return await client.discoverAndReturn(this.cliConfig, {
-            applyConfigFilters: false,
-          });
-        })(),
-        timeoutMs,
-        `unpooled spawn for ${id} ` +
-          `(pool will roll back the spawn and free its budget slot)`,
+      this.publishStatus(serverName);
+      const connecting = this.connectAndDiscover(
+        entry,
+        cfg,
+        options?.needsResourceConnection,
       );
-      // Re-check terminal state after the await — a concurrent
-      // `releaseSession(sessionId)` may have invoked `forceShutdown`
-      // while we were spawning. Without this guard, `markActive` /
-      // `attach` would either resurrect the entry or throw deep in
-      // attach's state check, leaking the in-flight transport. Now
-      // that the / fix routes registration through `attach`'s
-      // snapshot-replay path, no direct registry mutation has happened
-      // yet at this point — `attach` is the only side-effecting call
-      // below. `view.teardown` is still defensive in case a future
-      // refactor moves registration earlier; it's a cheap no-op when
-      // nothing has been registered for this server.
-      if (this.draining || !this.entries.has(id) || entry.isTerminated()) {
-        try {
-          view.teardown();
-        } catch {
-          /* best effort — view may already be torn down */
-        }
-        try {
-          await entry.forceShutdown('manual');
-        } catch {
-          /* best effort — pool is already draining */
-        }
-        this.indexDetach(sessionId, id);
+      handshake = connecting;
+      const snap = await raceAbort(connecting, wait.signal, serverName);
+      if (wait.signal.aborted) throw acquireAborted(serverName);
+      if (this.draining || entry.isTerminated()) {
         throw new Error(
           `McpTransportPool is draining or unpooled ${id} was cancelled`,
         );
       }
       entry.markActive(snap.tools, snap.prompts, snap.resources);
-      // Unpooled handle: snapshot replay through `view.applyTools` /
-      // `applyPrompts` applies per-session `includeTools` / `excludeTools`
-      // filtering and the per-session trust copy (fix). Release
-      // callback runs `forceShutdown` directly — no pool refcount
-      // accounting for unpooled entries since they're per-session.
-      const conn = entry.attach(sessionId, view, {
-        release: () => {
-          this.indexDetach(sessionId, id);
-          void entry.forceShutdown('manual');
-        },
-      });
-      return conn;
+      // Status listeners run inside `markActive` and may give the server up.
+      if (wait.signal.aborted) throw acquireAborted(serverName);
+      settled();
+      return this.lease(entry, sessionId, view);
     } catch (err) {
-      // same listener-
-      // leak as the pooled spawn-failure path. The unpooled
-      // entry's ctor also registered a `statusChangeListener` via
-      // `addMCPStatusChangeListener`, and only `forceShutdown`
-      // removes it. Pre-fix every unpooled connect/discover failure
-      // leaked one listener permanently.
-      try {
-        await entry.forceShutdown('manual');
-      } catch {
-        /* best effort — entry never reached active state */
-      }
-      this.entries.delete(id);
-      this.unpooledIds.delete(id);
-      // Roll back the early reverse-index insertion above so
-      // `sessionToEntries[sessionId]` does not accumulate stale ids
-      // pointing at deleted entries. `indexDetach` is a no-op if the
-      // failure happened before we ever indexed (e.g. an error in
-      // `entries.set` itself, which is impossible today but defends
-      // against future restructuring).
-      this.indexDetach(sessionId, id);
-      try {
-        await client.disconnect();
-      } catch {
-        /* best effort */
-      }
+      // `forceShutdown` also removes the status listener the entry's
+      // constructor registered, and evicts the entry through `onClosed`.
+      this.evictEntry(id, entry);
+      const closed = closeAttempt(entry, client, transport, handshake).then(
+        settled,
+      );
+      // Whoever gave the attempt up is told at once; nothing it holds
+      // depends on the client having closed.
+      if (!wait.signal.aborted) await closed;
       throw err;
+    } finally {
+      wait.done();
+      wait.signal.removeEventListener('abort', leave);
     }
   }
+
+  private async connectAndDiscover(
+    entry: PoolEntry,
+    cfg: MCPServerConfig,
+    needsResourceConnection?: () => boolean,
+  ) {
+    const client = entry.client;
+    const discoveryStartedAt = Date.now();
+    const timeoutMs = discoveryTimeoutFor(cfg);
+    let handshakeCompleted = false;
+    try {
+      return await runWithTimeout(
+        (async () => {
+          await client.connect();
+          handshakeCompleted = true;
+          // The session view applies catalog filters when the lease is projected.
+          return client.discoverAndReturn(this.cliConfig, {
+            applyConfigFilters: false,
+            preserveStatusOnFailure: true,
+            discoveryStartedAt,
+          });
+        })(),
+        timeoutMs,
+        `pool spawn for ${entry.id} (pool will roll back the spawn and free its budget slot)`,
+      );
+    } catch (error) {
+      if (
+        !handshakeCompleted ||
+        !needsResourceConnection?.() ||
+        client.getStatus() !== MCPServerStatus.CONNECTED
+      ) {
+        entry.recordError(error);
+        throw error;
+      }
+      entry.catalogFailure = { error };
+      return { tools: [], prompts: [], resources: [] };
+    }
+  }
+}
+
+/** A pooled spawn that acquires for the same connection id wait on. */
+interface InFlightSpawn {
+  promise: Promise<PoolEntry>;
+  entry?: PoolEntry;
+  resourceReaders: Set<() => boolean>;
+  /** Acquires still waiting; the spawn is stopped when the last one leaves. */
+  waiters: number;
+  abort: () => void;
+}
+
+/**
+ * Close whatever a failed or given-up attempt has opened or may still open.
+ *
+ * A local process is stopped at once. A remote server may already have
+ * opened a session for a handshake that is still in flight, and only the
+ * client that completes the handshake can end that session, so a remote
+ * handshake runs to its end first, within its own timeout. In both cases the
+ * client is closed (again) once the handshake has settled: a transport that
+ * came into being after the first close must not be left to itself.
+ */
+async function closeAttempt(
+  entry: PoolEntry,
+  client: McpClient,
+  transport: McpTransportKind,
+  handshake: Promise<unknown> | undefined,
+): Promise<void> {
+  const close = async () => {
+    try {
+      await entry.forceShutdown('manual');
+    } catch {
+      /* best effort — entry never reached active state */
+    }
+    try {
+      await client.disconnect();
+    } catch {
+      /* best effort */
+    }
+  };
+  if (transport === 'stdio') await close();
+  if (handshake) {
+    await handshake.catch(() => {});
+    await close();
+  } else if (transport !== 'stdio') {
+    await close();
+  }
+}
+
+function acquireAborted(serverName: string): Error {
+  const error = new Error(
+    `MCP connection attempt for '${serverName}' was cancelled`,
+  );
+  error.name = 'AbortError';
+  return error;
+}
+
+/** `promise`, or a rejection as soon as `signal` aborts. */
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  serverName: string,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(acquireAborted(serverName));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 /**
@@ -1369,6 +1360,12 @@ export interface McpPoolSnapshot {
     string,
     {
       entryCount: number;
+      transport?: McpTransportKind;
+      /**
+       * True only when every entry under this name was registered by the
+       * bundled generated-ui provider.
+       */
+      bundledGeneratedUi?: boolean;
       entrySummary: Array<{
         entryIndex: number;
         refs: number;
@@ -1399,10 +1396,15 @@ export interface DrainResult {
  * where a pool entry accidentally falls back to legacy `discover()`
  * (which would write to these registries instead of returning a
  * snapshot) immediately surfaces as a loud error rather than
- * cross-contaminating sessions.
+ * cross-contaminating sessions. `mcpEvents` decides whether the shared
+ * connection declares MCP Events; each session still subscribes on its own.
  */
-function poisonedToolRegistry(serverName: string): ToolRegistry {
+function poisonedToolRegistry(
+  serverName: string,
+  mcpEvents: boolean,
+): ToolRegistry {
   return {
+    mcpEvents,
     registerTool() {
       throw new Error(
         `Pool invariant violated: poisoned ToolRegistry for ${serverName} ` +

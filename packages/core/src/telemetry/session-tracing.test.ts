@@ -28,9 +28,7 @@ const mockState = vi.hoisted(() => ({
   activeOtelContext: undefined as unknown,
 }));
 
-const mockMetrics = vi.hoisted(() => ({
-  recordApiRequestBreakdown: vi.fn(),
-}));
+const mockMetrics = vi.hoisted(() => ({ recordApiRequestBreakdown: vi.fn() }));
 
 vi.mock('./sdk.js', () => ({
   isTelemetrySdkInitialized: () => mockState.sdkInitialized,
@@ -127,11 +125,7 @@ vi.mock('@opentelemetry/api', async () => {
     mockSpans.push(record);
     const spanId = Math.random().toString(16).slice(2, 18).padEnd(16, '0');
     return Object.assign(record, {
-      spanContext: () => ({
-        spanId,
-        traceId: '0'.repeat(32),
-        traceFlags: 0,
-      }),
+      spanContext: () => ({ spanId, traceId: '0'.repeat(32), traceFlags: 0 }),
       setAttributes: (attrs: Record<string, unknown>) => {
         if (mockState.throwOnSetAttributes) {
           throw new Error('setAttributes failed');
@@ -1293,6 +1287,18 @@ describe('session-tracing', () => {
         'error.type': undefined,
         error_status_code: undefined,
       });
+    });
+
+    it('endLLMRequestSpan marks interrupted spans without failure attributes', () => {
+      const llm = runLLM({ success: false, interrupted: true });
+      expectAttrs(llm.attributes, {
+        'stream.interrupted': true,
+        failure_reason: undefined,
+        error_type: undefined,
+        'error.type': undefined,
+        error_status_code: undefined,
+      });
+      expect(llm.statuses).toEqual([]);
     });
 
     it('endLLMRequestSpan emits all new attributes together', () => {
@@ -2924,6 +2930,38 @@ describe('session-tracing', () => {
         // Parented under interaction span, NOT subagent (ALS frame exited).
         expect(parentOf(rec('llm_request'))).toBe(interactionRecord);
         endAll(subagent.span);
+      });
+    });
+
+    describe('InteractionSpanConfig structural narrowing', () => {
+      it('accepts minimal structural config with parentContext for Hosted Harness turns', async () => {
+        const parentContext = ROOT_CONTEXT;
+        const result = await withInteractionSpan(
+          {
+            getSessionId: () => 'hosted-sess-1',
+            getApprovalMode: () => 'yolo',
+          },
+          {
+            promptId: 'hosted-prompt-1',
+            model: 'hosted-harness',
+            messageType: 'userQuery',
+            parentContext,
+          },
+          async () => 'done',
+        );
+
+        expect(result).toBe('done');
+        const interaction = mockSpans.find(
+          (s) => s.name === 'qwen-code.interaction',
+        );
+        expect(interaction).toBeDefined();
+        expect(interaction?.attributes['session.id']).toBe('hosted-sess-1');
+        expect(interaction?.attributes['qwen-code.approval_mode']).toBe('yolo');
+        expect(interaction?.attributes['qwen-code.prompt_id']).toBe(
+          'hosted-prompt-1',
+        );
+        expect(interaction?.parentContext).toBe(parentContext);
+        expect(interaction?.ended).toBe(true);
       });
     });
   });

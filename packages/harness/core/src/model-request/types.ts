@@ -5,10 +5,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { PromptTelemetrySnapshot } from '../prompts/types.js';
+import type { RequestPreparationTiming } from './preparation-timing.js';
+
+import type { Config } from '../config/config.js';
 import type { AssistantBlockEvent, StreamEvent } from '../core/query-event.js';
 import type { SystemMessage } from '../protocol/transcript/message.js';
 import type { NonNullableUsage } from '../protocol/schemas/common.js';
-
+import type { WorkflowTelemetryContext } from '../workflows/workflow-event.js';
 import type { ModelMessage } from '../provider/event/modelCompleteEvent.js';
 import type { ModelPartialMessage } from '../provider/aggregate/modelPartialMessage.js';
 import type { ModelResponseDelivery } from '../core/model-response-to-query-event.js';
@@ -58,15 +62,21 @@ export interface ModelRequestFinishedSnapshot {
 }
 
 export interface ModelRequestDiagnostic {
+  /** Immutable provenance from the prompt used by this request, retained across retries. */
+  promptTelemetry?: PromptTelemetrySnapshot;
   loopId: string;
   requestIndex: number;
   requestMessageCount: number;
   toolSchemaCount: number;
+  telemetryConfig?: Config;
   taskId?: string;
   isSubagent?: boolean;
   querySource?: string;
+  /** Shared across this user query's rounds; total freezes at first network dispatch. */
+  turnTiming?: RequestPreparationTiming['turn'];
   userMessageTiming?: {
     submittedAtMs: number;
+    preparation?: RequestPreparationTiming;
     /** First logical main-model call; retries retain this owner across request IDs. */
     firstModelRequestId?: string;
     firstRequestId?: string;
@@ -81,7 +91,7 @@ export interface ModelRequestDiagnostic {
   onFinished?: (result: ModelRequestFinishedSnapshot) => void;
   /** Best-effort observations; throwing must never affect inference or retries. */
   onObservation?: ModelRequestObserver;
-  isWorkflowAgent?: boolean;
+  workflowTelemetry?: WorkflowTelemetryContext;
 }
 
 export type ModelRequestRunnerEvent =
@@ -108,6 +118,19 @@ export interface QueueNotificationState {
   lastEmittedAt: number;
   lastQueueCount?: number;
   lastWaitTimeMs?: number;
+}
+
+export interface QueueTelemetryState {
+  recovered: boolean;
+  waitStartedAt?: number;
+  waitMs?: number;
+  pollCount: number;
+  pollFailureCount: number;
+  recoveryAttempt: number;
+  endpointUnavailable: boolean;
+  serviceUnavailableCount: number;
+  serverRetryAfterMs?: number;
+  serverWaitTimeMs?: number;
 }
 
 export type ModelRequestOutcome =

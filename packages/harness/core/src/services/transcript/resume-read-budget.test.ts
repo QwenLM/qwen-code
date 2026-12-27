@@ -10,7 +10,6 @@ import {
   beginResumeRead,
   ResumeReadError,
   type ResumeReadAttempt,
-  type ResumeReadLimits,
 } from './resume-read-budget.js';
 
 const attempts: ResumeReadAttempt[] = [];
@@ -23,12 +22,16 @@ function controller(): AbortController {
 }
 
 async function start(
-  limits?: Partial<ResumeReadLimits>,
   signal = controller().signal,
 ): Promise<ResumeReadAttempt> {
-  const attempt = await beginResumeRead({ limits, signal });
+  const attempt = await beginResumeRead({ signal });
   attempts.push(attempt);
   return attempt;
+}
+
+async function startInLastSlot(signal?: AbortSignal) {
+  await Promise.all(Array.from({ length: 3 }, () => start()));
+  return start(signal);
 }
 
 function deferred<T>() {
@@ -45,29 +48,67 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('resume read budgets', () => {
-  it('does not reject default reads at the former byte, entry or nested-item ceilings', async () => {
-    const attempt = await start();
-    attempt.checkLineBytes(8 * 1024 ** 2 + 1);
-    attempt.addReadBytes(8 * 1024 ** 3 + 1);
-    attempt.addStructure(32 * 1024 ** 2 + 1, 200_001);
-    attempt.retain(64 * 1024 ** 2 + 1, 200_001, true);
-    for (let index = 0; index < 50_000; index++) attempt.retain(0);
-    // 默认无嵌套预算时跳过全树遍历：不拒绝，也不计数。
-    expect(attempt.validateValue(Array(50_001).fill(null))).toBe(0);
-    expect(attempt.stats).toMatchObject({
-      bytesRead: 8 * 1024 ** 3 + 1,
-      retainedEntries: 50_001,
-      nestedItems: 200_001,
-      structureEntries: 200_001,
+describe('resume read attempts', () => {
+  it('accepts legacy unlimited reads but rejects explicit finite limits', async () => {
+    const options = {
+      signal: controller().signal,
+      limits: { timeoutMs: Infinity, maxReadBytes: Infinity },
+    };
+    const attempt = await beginResumeRead(options);
+    attempt.finish();
+    options.limits.maxReadBytes = 1;
+    await expect(beginResumeRead(options)).rejects.toThrow(/finite limits/);
+  });
+
+  it('uses one timeout from queue entry through the active read', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const active = await startInLastSlot();
+    const expiresInQueue = beginResumeRead({ limits: { timeoutMs: 10 } });
+    const rejected = expect(expiresInQueue).rejects.toMatchObject({
+      code: 'RESUME_READ_TIMEOUT',
     });
-    expect(attempt.signal.aborted).toBe(false);
+    const waiting = beginResumeRead({ limits: { timeoutMs: 30 } });
+    await vi.advanceTimersByTimeAsync(10);
+    await rejected;
+    active.finish();
+    const admitted = await waiting;
+    attempts.push(admitted);
+    await vi.advanceTimersByTimeAsync(19);
+    admitted.check();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(admitted.signal.reason).toMatchObject({ code: 'RESUME_READ_TIMEOUT' });
+    (await start()).check();
+  });
+
+  it('reports timeout when decoding fails after the deadline but before the timer runs', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const attempt = await beginResumeRead({ limits: { timeoutMs: 100 } });
+    attempts.push(attempt);
+    await expect(attempt.run(async () => {
+      vi.advanceTimersByTime(100);
+      throw new Error('late read error');
+    })).rejects.toMatchObject({ reason: 'timeout' });
+  });
+
+  it('keeps cancellation distinct and clears even a long explicit timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const abort = controller();
+    const attempt = await beginResumeRead({
+      signal: abort.signal,
+      limits: { timeoutMs: 2 ** 31 },
+    });
+    attempts.push(attempt);
+    await vi.advanceTimersByTimeAsync(10);
+    attempt.check();
+    abort.abort();
+    expect(attempt.signal.reason).toMatchObject({ code: 'RESUME_READ_CANCELLED' });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('keeps default reads and queued requests alive beyond 60 seconds until cancellation', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const abort = controller();
-    const active = await start(undefined, abort.signal);
+    const active = await startInLastSlot(abort.signal);
     let admitted = false;
     const pending = start().then((attempt) => {
       admitted = true;
@@ -89,156 +130,11 @@ describe('resume read budgets', () => {
     next.check();
   });
 
-  it('releases phase residency and structure without resetting cumulative I/O', async () => {
-    const attempt = await start();
-    attempt.addReadBytes(10);
-    attempt.retain(20, 4, true);
-    attempt.retain(30, 2);
-    attempt.addStructure(40, 3);
-    expect(attempt.stats).toMatchObject({
-      bytesRead: 10,
-      retainedBytes: 50,
-      retainedEntries: 2,
-      nestedItems: 6,
-      metadataBytes: 20,
-      metadataEntries: 1,
-      structureBytes: 40,
-      structureEntries: 3,
-    });
-    attempt.resetRetained();
-    attempt.resetStructure();
-    expect(attempt.stats).toMatchObject({
-      bytesRead: 10,
-      retainedBytes: 0,
-      retainedEntries: 0,
-      nestedItems: 0,
-      metadataBytes: 0,
-      metadataEntries: 0,
-      structureBytes: 0,
-      structureEntries: 0,
-    });
-    attempt.addReadBytes(5);
-    expect(attempt.stats.bytesRead).toBe(15);
-  });
-
-  it.each([
-    [
-      'line bytes',
-      { maxLineBytes: 2 },
-      (a: ResumeReadAttempt) => a.checkLineBytes(2),
-      (a: ResumeReadAttempt) => a.checkLineBytes(3),
-    ],
-    [
-      'read bytes',
-      { maxReadBytes: 2 },
-      (a: ResumeReadAttempt) => a.addReadBytes(2),
-      (a: ResumeReadAttempt) => a.addReadBytes(1),
-    ],
-    [
-      'resident bytes',
-      { maxRetainedBytes: 2 },
-      (a: ResumeReadAttempt) => a.retain(2),
-      (a: ResumeReadAttempt) => a.retain(1),
-    ],
-    [
-      'resident entries',
-      { maxRetainedEntries: 1 },
-      (a: ResumeReadAttempt) => a.retain(1),
-      (a: ResumeReadAttempt) => a.retain(0),
-    ],
-    [
-      'metadata bytes',
-      { maxMetadataBytes: 2 },
-      (a: ResumeReadAttempt) => a.retain(2, 0, true),
-      (a: ResumeReadAttempt) => a.retain(1, 0, true),
-    ],
-    [
-      'structure bytes',
-      { maxStructureBytes: 2 },
-      (a: ResumeReadAttempt) => a.addStructure(2, 0),
-      (a: ResumeReadAttempt) => a.addStructure(1, 0),
-    ],
-    [
-      'structure entries',
-      { maxStructureEntries: 1 },
-      (a: ResumeReadAttempt) => a.addStructure(0),
-      (a: ResumeReadAttempt) => a.addStructure(0),
-    ],
-    [
-      'resident nested items',
-      { maxNestedItems: 2 },
-      (a: ResumeReadAttempt) => a.retain(1, 2),
-      (a: ResumeReadAttempt) => a.retain(1, 1),
-    ],
-    [
-      'per-entry nested items',
-      { maxNestedItemsPerEntry: 2 },
-      (a: ResumeReadAttempt) => a.validateValue([1, 2]),
-      (a: ResumeReadAttempt) => a.validateValue([1, 2, 3]),
-    ],
-  ] as const)(
-    'accepts the exact %s boundary and rejects growth before accounting it',
-    async (_name, limits, accept, exceed) => {
-      const attempt = await start(limits);
-      accept(attempt);
-      const before = { ...attempt.stats };
-      expect(() => exceed(attempt)).toThrow(ResumeReadError);
-      expect(attempt.stats).toEqual(before);
-      expect(attempt.signal.aborted).toBe(true);
-      expect(() => attempt.check()).toThrow(
-        expect.objectContaining({ reason: 'budget' }),
-      );
-      const next = await start();
-      next.check();
-    },
-  );
-
-  it('metadata consumes the total record and byte budget as well as its sub-budget', async () => {
-    const attempt = await start({
-      maxRetainedEntries: 1,
-      maxMetadataBytes: 100,
-    });
-    attempt.retain(1);
-    expect(() => attempt.retain(1, 0, true)).toThrow(
-      expect.objectContaining({ reason: 'budget' }),
-    );
-  });
-
-  it('counts properties and array elements without charging released historical records', async () => {
-    const attempt = await start({
-      maxNestedItemsPerEntry: 4,
-      maxNestedItems: 4,
-      maxDepth: 3,
-    });
-    for (let index = 0; index < 100; index++) {
-      expect(
-        attempt.validateValue({ blocks: [{ text: 'x' }], extra: null }),
-      ).toBe(4);
-    }
-    expect(attempt.stats.nestedItems).toBe(0);
-    expect(() => attempt.validateValue({ blocks: [[[]]] })).toThrow(
-      expect.objectContaining({ reason: 'budget' }),
-    );
-  });
-
-  it('counts deeply nested historical values iteratively without imposing a default depth ceiling', async () => {
-    let value: unknown = null;
-    for (let depth = 0; depth < 10_000; depth++) value = { child: value };
-    // 默认无嵌套预算：跳过遍历，深嵌套不拒绝也不计数。
-    const unlimited = await start();
-    expect(unlimited.validateValue(value)).toBe(0);
-    unlimited.finish();
-    // 显式有限预算仍走迭代遍历：无深度上限、按节点计数，深嵌套不爆栈。
-    const counted = await start({ maxNestedItems: 1_000_000 });
-    expect(counted.validateValue(value)).toBe(10_000);
-  });
-
   it('shares one snapshot retry across read and Writer stages without resetting cumulative work', async () => {
     const attempt = await start();
     attempt.addReadBytes(64);
     attempt.retrySnapshot();
     attempt.resetRetained();
-    attempt.resetStructure();
     expect(attempt.stats.bytesRead).toBe(64);
     expect(attempt.stats.snapshotRetries).toBe(1);
     expect(() => attempt.retrySnapshot()).toThrow(expect.objectContaining({ reason: 'snapshot' }));
@@ -248,42 +144,43 @@ describe('resume read budgets', () => {
 });
 
 describe('process-wide resume admission and ownership', () => {
-  it('holds a single FIFO lease across successful read stages and initialization until finish', async () => {
-    const first = await start();
+  it('holds four leases across read stages and admits waiters in FIFO order as any lease finishes', async () => {
+    const active = await Promise.all(Array.from({ length: 4 }, () => start()));
     const admitted: number[] = [];
-    const second = start().then((attempt) => {
-      admitted.push(2);
+    const fifth = start().then((attempt) => {
+      admitted.push(5);
       return attempt;
     });
-    const third = start().then((attempt) => {
-      admitted.push(3);
+    const sixth = start().then((attempt) => {
+      admitted.push(6);
       return attempt;
     });
-    expect(await first.run(async () => 'structure')).toBe('structure');
-    expect(await first.run(async () => 'body')).toBe('body');
+    expect(await active[0].run(async () => 'structure')).toBe('structure');
+    expect(await active[0].run(async () => 'body')).toBe('body');
     expect(admitted).toEqual([]);
-    first.finish();
-    first.finish();
-    const secondAttempt = await second;
-    expect(admitted).toEqual([2]);
-    secondAttempt.finish();
-    await third;
-    expect(admitted).toEqual([2, 3]);
-    expect(() => first.check()).toThrow(
+    active[3].finish();
+    active[3].finish();
+    await fifth;
+    expect(admitted).toEqual([5]);
+    active[1].finish();
+    await sixth;
+    expect(admitted).toEqual([5, 6]);
+    active[0].check();
+    expect(() => active[3].check()).toThrow(
       expect.objectContaining({ reason: 'cancelled' }),
     );
   });
 
-  it('bounds pending attempts to eight and removes a cancelled waiter without disturbing FIFO', async () => {
-    const active = await start();
-    const signals = Array.from({ length: 8 }, () => controller());
+  it('accepts 64 waiters, rejects the 69th request and reuses a cancelled queue slot', async () => {
+    const active = await startInLastSlot();
+    const signals = Array.from({ length: 64 }, () => controller());
     const pending = signals.map((value) =>
-      start(undefined, value.signal).then(
+      start(value.signal).then(
         (attempt) => ({ attempt }),
         (error: unknown) => ({ error }),
       ),
     );
-    await expect(start()).rejects.toMatchObject({ reason: 'busy' });
+    await expect(start()).rejects.toMatchObject({ code: 'RESUME_READ_BUSY' });
     signals[3].abort(new Error('private-content'));
     expect(await pending[3]).toMatchObject({ error: { reason: 'cancelled' } });
     const replacement = start();
@@ -300,7 +197,7 @@ describe('process-wide resume admission and ownership', () => {
   it('does not acquire a lease for a pre-aborted request or retain its raw abort reason', async () => {
     const abort = controller();
     abort.abort(new Error('/private/path and content'));
-    await expect(start(undefined, abort.signal)).rejects.toMatchObject({
+    await expect(start(abort.signal)).rejects.toMatchObject({
       reason: 'cancelled',
       message: 'Transcript resume failed: cancelled.',
     });
@@ -309,7 +206,7 @@ describe('process-wide resume admission and ownership', () => {
 
   it('defers finish and cancellation release until an ongoing read run has actually stopped', async () => {
     const abort = controller();
-    const attempt = await start(undefined, abort.signal);
+    const attempt = await startInLastSlot(abort.signal);
     const reading = deferred<void>();
     const result = attempt
       .run(() => reading.promise)
@@ -321,15 +218,15 @@ describe('process-wide resume admission and ownership', () => {
     });
     abort.abort();
     attempt.finish();
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(admitted).toBe(false);
     reading.resolve();
     expect(await result).toMatchObject({ reason: 'cancelled' });
     (await next).check();
   });
 
-  it('preserves non-budget I/O errors and releases only when the owner finishes', async () => {
-    const attempt = await start();
+  it('preserves I/O errors and releases only when the owner finishes', async () => {
+    const attempt = await startInLastSlot();
     const ioError = new Error('I/O operation failed');
     await expect(
       attempt.run(async () => {
@@ -343,14 +240,14 @@ describe('process-wide resume admission and ownership', () => {
     void next.then(() => {
       admitted = true;
     });
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(admitted).toBe(false);
     attempt.finish();
     (await next).check();
   });
 
-  it('reuses admission and cumulative budgets when snapshot retry is handled within the run', async () => {
-    const attempt = await start();
+  it('reuses admission and cumulative I/O when snapshot retry is handled within the run', async () => {
+    const attempt = await startInLastSlot();
     let admitted = false;
     const next = start().then((value) => {
       admitted = true;
@@ -363,7 +260,6 @@ describe('process-wide resume admission and ownership', () => {
       } catch (error) {
         expect(error).toMatchObject({ reason: 'snapshot' });
         attempt.resetRetained();
-        attempt.resetStructure();
         attempt.check();
         attempt.addReadBytes(20);
       }
@@ -372,72 +268,5 @@ describe('process-wide resume admission and ownership', () => {
     expect(admitted).toBe(false);
     attempt.finish();
     (await next).check();
-  });
-
-  it('checks elapsed deadlines on failure even before a timer callback can execute', async () => {
-    vi.useFakeTimers({ toFake: ['performance'] });
-    const attempt = await start({ timeoutMs: 100 });
-    await expect(
-      attempt.run(async () => {
-        vi.advanceTimersByTime(100);
-        throw new Error('late I/O error');
-      }),
-    ).rejects.toMatchObject({ reason: 'timeout' });
-    (await start()).check();
-  });
-
-  it('automatically frees an initialization lease on deadline and rejects late commit checks', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-    const attempt = await start({ timeoutMs: 100 });
-    await attempt.run(async () => undefined);
-    const next = start();
-    await vi.advanceTimersByTimeAsync(100);
-    expect(attempt.signal.aborted).toBe(true);
-    expect(() => attempt.check()).toThrow(
-      expect.objectContaining({ reason: 'timeout' }),
-    );
-    (await next).check();
-    attempt.finish();
-  });
-
-  it('includes FIFO waiting time in the same deadline across all stages', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-    const active = await start();
-    const pending = start({ timeoutMs: 100 });
-    const outcome = pending.then(() => undefined, (error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(await outcome).toMatchObject({ reason: 'timeout' });
-    active.finish();
-    (await start()).check();
-  });
-
-  it('does not return the lease while a timed-out run is still draining', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-    const attempt = await start({ timeoutMs: 100 });
-    const reading = deferred<void>();
-    const result = attempt
-      .run(() => reading.promise)
-      .catch((error: unknown) => error);
-    let admitted = false;
-    const next = start().then((value) => {
-      admitted = true;
-      return value;
-    });
-    await vi.advanceTimersByTimeAsync(100);
-    expect(attempt.signal.aborted).toBe(true);
-    expect(admitted).toBe(false);
-    reading.resolve();
-    expect(await result).toMatchObject({ reason: 'timeout' });
-    (await next).check();
-  });
-
-  it('releases timeout and admission when a no-Writer owner finishes', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-    const abort = controller();
-    const attempt = await start(undefined, abort.signal);
-    await attempt.run(async () => undefined);
-    attempt.finish();
-    expect(vi.getTimerCount()).toBe(0);
-    (await start()).check();
   });
 });

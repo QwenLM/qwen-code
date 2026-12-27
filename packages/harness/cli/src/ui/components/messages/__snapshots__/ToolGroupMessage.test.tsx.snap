@@ -46,7 +46,18 @@ exports[`<ToolGroupMessage /> > Golden Snapshots > renders canceled tool calls >
 
 exports[`<ToolGroupMessage /> > Golden Snapshots > renders empty tool calls array 1`] = `""`;
 
-exports[`<ToolGroupMessage /> > Golden Snapshots > renders header when scrolled 1`] = `""`;
+exports[`<ToolGroupMessage /> > Golden Snapshots > renders header when scrolled 1`] = `
+" ▪ tool-1 Description 1. This is a long description that will need to be trun…
+   └ line1
+     line2
+     line3
+     line4
+     line5
+ ▪ tool-2 Description 2
+   └ line1
+     line2
+"
+`;
 
 exports[`<ToolGroupMessage /> > Golden Snapshots > renders mixed tool calls including update_topic 1`] = `
 "
@@ -84,7 +95,15 @@ exports[`<ToolGroupMessage /> > Golden Snapshots > renders tool call with output
 "
 `;
 
-exports[`<ToolGroupMessage /> > Golden Snapshots > renders two tool groups where only the last line of the previous group is visible 1`] = `""`;
+exports[`<ToolGroupMessage /> > Golden Snapshots > renders two tool groups where only the last line of the previous group is visible 1`] = `
+" ▪ tool-1 Description 1
+   └ line1
+     line2
+     line3
+     line4
+     line5
+"
+`;
 
 exports[`<ToolGroupMessage /> > Golden Snapshots > renders update_topic tool call using TopicMessage > update_topic_tool 1`] = `
 "
