@@ -106,6 +106,7 @@ import {
   buildManagedSessionHeaderLocation,
   ExternalWorkspaceExecutionBadge,
 } from './ExternalWorkspaceExecutionBadge';
+import { ManagedPendingInbox } from './ManagedPendingInbox';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
@@ -5017,6 +5018,15 @@ function ManagedSessionsContent({
   return gateway ? (
     <ManagedStandaloneSidebar
       navigation={navigation}
+      pendingInbox={
+        provider.actions && (
+          <ManagedPendingInbox
+            provider={provider}
+            clientId={clientId}
+            onOpenSession={openSession}
+          />
+        )
+      }
       busy={busy}
       onNew={newSession}
       onRefresh={refresh}
