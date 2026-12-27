@@ -20,20 +20,30 @@ const EXPIRY_GRACE_MS = 1_000;
 // transient failure does not hide an approval until it expires.
 const LOAD_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
 // The contract's codes for an Action that already ended: it expired, was
-// cancelled, or was answered elsewhere. Retrying the answer cannot succeed.
-// `action_response_delivery_failed` is deliberately absent: the service
-// re-admits a retried click whose Action is still requested, so a retry
-// after a delivery failure can succeed and the card must stay retryable.
-// `action_response_decision_expired` is absent too, although no retry of it
-// succeeds: the service records it while the Action is still requested, so
-// the list keeps returning the Action and a hidden card would come straight
-// back on the next read, only without the reason. The rejection keeps that
-// reason on screen until the Action's end projects (review round 1, R1-2;
-// the missing terminal signal is #14351).
+// cancelled, was answered elsewhere, or its answered delivery outlived the
+// Action (`action_response_decision_expired`). Retrying the answer cannot
+// succeed. `action_response_delivery_failed` is deliberately absent: the
+// service re-admits a retried click whose Action is still requested, so a
+// retry after a delivery failure can succeed and the card must stay retryable.
 const ENDED_ACTION_CODES: ReadonlySet<string> = new Set([
   'action_expired',
   'action_cancelled',
   'action_already_resolved',
+  'action_response_decision_expired',
+]);
+// Terminal response failure codes on a still-requested Action that the service
+// re-admits on retry: pruning the Action from `answered` lets the card
+// reappear without waiting for a reload. This reaches an answer the hook still
+// holds hidden, which is the one whose Action a re-list dropped before its
+// response settled; an answer that merely outlives the client's own settle
+// window is already retryable before the service can certify this code.
+const READMISSIBLE_RESPONSE_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'action_response_delivery_failed',
+]);
+// Terminal response failure codes on a still-requested Action that can never
+// succeed even before the Harness projects the Action's end.
+const TERMINAL_PENDING_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'action_response_decision_expired',
 ]);
 
 export function managedActionKey(action: ManagedAgentPendingAction): string {
@@ -57,6 +67,20 @@ function endedAction(failure: unknown): boolean {
       ? (failure as { code?: unknown }).code
       : undefined;
   return typeof code === 'string' && ENDED_ACTION_CODES.has(code);
+}
+
+function hasReadmissibleFailure(action: ManagedAgentPendingAction): boolean {
+  return (
+    action.responseFailureCode !== undefined &&
+    READMISSIBLE_RESPONSE_FAILURE_CODES.has(action.responseFailureCode)
+  );
+}
+
+function hasTerminalPendingFailure(action: ManagedAgentPendingAction): boolean {
+  return (
+    action.responseFailureCode !== undefined &&
+    TERMINAL_PENDING_FAILURE_CODES.has(action.responseFailureCode)
+  );
 }
 
 export type ManagedActionRespondOutcome = 'responded' | 'ended' | 'skipped';
@@ -213,6 +237,8 @@ export function useManagedActions(
   // an approvable Action.
   const endedAnswers = useRef(new Set<string>());
   const inFlight = useRef(new Map<string, typeof owner>());
+  const answerSeq = useRef(0);
+  const answeredAt = useRef(new Map<string, number>());
   const trigger = useMemo(() => {
     let last = 0;
     for (const event of events) {
@@ -238,6 +264,7 @@ export function useManagedActions(
     setSubmitting(new Set());
     loadFailures.current = 0;
     endedAnswers.current.clear();
+    answeredAt.current.clear();
   }, [owner, cancelInboxFocus]);
 
   useEffect(() => {
@@ -316,6 +343,7 @@ export function useManagedActions(
               expiresAt > now &&
               entry.expiresAt > now &&
               !current.current.answered.has(managedActionKey(entry)) &&
+              !hasTerminalPendingFailure(entry) &&
               inFlight.current.get(managedActionKey(entry)) !== owner,
           );
       setInboxState((current) =>
@@ -348,6 +376,7 @@ export function useManagedActions(
       return undefined;
     }
     const abort = new AbortController();
+    const seqAtStart = answerSeq.current;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     reader
       .listPending(sessionId, {
@@ -362,20 +391,53 @@ export function useManagedActions(
         setPending({ owner, actions });
         setLoadError(undefined);
         const stillListed = actions
+          .filter((entry) => !hasTerminalPendingFailure(entry))
           .map(managedActionKey)
           .filter((id) => endedAnswers.current.has(id));
         endedAnswers.current.clear();
-        if (stillListed.length > 0) {
+        const retryable = actions.filter((entry) => {
+          if (!hasReadmissibleFailure(entry)) return false;
+          const key = managedActionKey(entry);
+          return (
+            inFlight.current.get(key) !== owner &&
+            (answeredAt.current.get(key) ?? 0) <= seqAtStart
+          );
+        });
+        const reappeared = retryable.filter((entry) =>
+          current.current.answered.has(managedActionKey(entry)),
+        );
+        const toRestore = [...stillListed, ...retryable.map(managedActionKey)];
+        if (toRestore.length > 0) {
+          for (const id of toRestore) answeredAt.current.delete(id);
           setAnswered((current) => {
             const next = new Set(current);
-            for (const id of stillListed) next.delete(id);
+            for (const id of toRestore) next.delete(id);
             return next;
           });
         }
-        const listed = new Set(actions.map(managedActionKey));
-        setAnswerErrors(
-          (current) => new Map([...current].filter(([key]) => listed.has(key))),
+        const listed = new Set(
+          actions
+            .filter((entry) => !hasTerminalPendingFailure(entry))
+            .map(managedActionKey),
         );
+        setAnswerErrors((current) => {
+          const next = new Map([...current].filter(([key]) => listed.has(key)));
+          for (const entry of reappeared) {
+            const key = managedActionKey(entry);
+            if (!next.has(key) && entry.responseFailureCode) {
+              next.set(
+                key,
+                Object.assign(
+                  new Error(
+                    `Managed Agent approval answer failed (${entry.responseFailureCode})`,
+                  ),
+                  { code: entry.responseFailureCode },
+                ),
+              );
+            }
+          }
+          return next;
+        });
         setDrafts(
           (current) => new Map([...current].filter(([key]) => listed.has(key))),
         );
@@ -422,8 +484,11 @@ export function useManagedActions(
     visible,
   ]);
 
-  const earliestExpiry = pending.actions.length
-    ? Math.min(...pending.actions.map((action) => action.expiresAt))
+  const activeExpiries = pending.actions
+    .filter((entry) => !hasTerminalPendingFailure(entry))
+    .map((action) => action.expiresAt);
+  const earliestExpiry = activeExpiries.length
+    ? Math.min(...activeExpiries)
     : undefined;
   useEffect(() => {
     if (earliestExpiry === undefined) return undefined;
@@ -443,7 +508,11 @@ export function useManagedActions(
   const available = useMemo(
     () =>
       actions
-        .filter((entry) => !answered.has(managedActionKey(entry)))
+        .filter(
+          (entry) =>
+            !answered.has(managedActionKey(entry)) &&
+            !hasTerminalPendingFailure(entry),
+        )
         .sort(
           (left, right) =>
             (left.createdAt ?? Number.MAX_SAFE_INTEGER) -
@@ -484,7 +553,11 @@ export function useManagedActions(
       if (
         current.current.owner === owner &&
         !current.current.answered.has(key) &&
-        current.current.actions.some((entry) => managedActionKey(entry) === key)
+        current.current.actions.some(
+          (entry) =>
+            managedActionKey(entry) === key &&
+            !hasTerminalPendingFailure(entry),
+        )
       ) {
         cancelInboxFocus();
         setSelection({ owner, key: actionSelectionKey(target) });
@@ -501,7 +574,9 @@ export function useManagedActions(
         !current.current.answered.has(key) &&
         current.current.actions.some(
           (entry) =>
-            entry.kind === 'question' && managedActionKey(entry) === key,
+            entry.kind === 'question' &&
+            managedActionKey(entry) === key &&
+            !hasTerminalPendingFailure(entry),
         )
       ) {
         if (inbox.current) cancelInboxFocus();
@@ -521,7 +596,9 @@ export function useManagedActions(
       const key = managedActionKey(requested);
       const target = current.current.actions.find(
         (entry) =>
-          managedActionKey(entry) === key && !current.current.answered.has(key),
+          managedActionKey(entry) === key &&
+          !current.current.answered.has(key) &&
+          !hasTerminalPendingFailure(entry),
       );
       const actionReader = current.current.reader;
       if (!target || !actionReader) return 'skipped';
@@ -534,8 +611,10 @@ export function useManagedActions(
         current.current.actions.some(
           (entry) => managedActionKey(entry) === key,
         );
-      if (target.kind !== 'question')
+      if (target.kind !== 'question') {
+        answeredAt.current.set(key, ++answerSeq.current);
         setAnswered((current) => new Set(current).add(key));
+      }
       try {
         if ((target.kind === 'question') !== (typeof response !== 'string')) {
           throw new Error('Action response kind does not match the request');
@@ -561,6 +640,7 @@ export function useManagedActions(
         // action before the response settled, report `'responded'` rather than
         // `'skipped'` so callers do not treat a delivered answer as refused.
         if (!isPending()) return 'responded';
+        answeredAt.current.set(key, ++answerSeq.current);
         setAnswered((current) => new Set(current).add(key));
         setAnswerErrors((current) => {
           const next = new Map(current);
@@ -612,6 +692,7 @@ export function useManagedActions(
           setRevision((value) => value + 1);
           return 'ended';
         }
+        answeredAt.current.delete(key);
         setAnswered((current) => {
           const next = new Set(current);
           next.delete(key);

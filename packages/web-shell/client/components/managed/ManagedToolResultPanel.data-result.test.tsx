@@ -88,6 +88,69 @@ async function render(
   );
 }
 
+it('keeps approved Managed SQL read-only and removes it on denial', async () => {
+  const sqlText = text.replace(
+    '"totalRows":1',
+    '"totalRows":1,"displaySql":"SELECT 1"',
+  );
+  const body = new TextEncoder().encode(sqlText);
+  const file = { ...stdout, byte_length: body.length };
+  const item = {
+    ...success,
+    preview: { ...preview, text: sqlText, source_end: body.length },
+    artifacts: [file, stderr],
+  };
+  vi.mocked(reader.getResult).mockResolvedValue({ result: item, access });
+  vi.mocked(reader.getArtifact).mockResolvedValue({ artifact: file, access });
+  vi.mocked(reader.readRange).mockResolvedValue(body);
+  const insertText = vi.fn();
+  const target = {
+    scope: 'session-1',
+    enabled: true,
+    isCurrent: () => true,
+    editor: {
+      current: {
+        insertText,
+        addTags: vi.fn(),
+        getText: () => '',
+        isShellMode: () => false,
+        focus: vi.fn(),
+      },
+    },
+  };
+  await render('session-1', 'client', 'item-1', target);
+  const sql = [...host.querySelectorAll('button')].find(
+    (b) => b.textContent === 'SQL',
+  )!;
+  await act(async () => sql.click());
+  expect(host.querySelector('[aria-label="SQL"] code')?.textContent).toBe(
+    'SELECT 1',
+  );
+  expect(host.textContent).not.toMatch(/Draft explanation|Draft change/);
+  reader = {
+    ...reader,
+    getResult: vi.fn().mockResolvedValue({ result: item, access: denied }),
+  };
+  await render('session-1', 'client', 'item-1', target);
+  expect(host.querySelector('[aria-label="SQL"]')).toBeNull();
+  expect(
+    [...host.querySelectorAll('button')].some((b) => b.textContent === 'SQL'),
+  ).toBe(false);
+  reader = {
+    ...reader,
+    getResult: vi.fn().mockResolvedValue({
+      result: { ...item, preview: undefined },
+      access: denied,
+    }),
+    getArtifact: vi.fn().mockResolvedValue({ artifact: file, access: denied }),
+    readRange: vi.fn(),
+  };
+  await render('session-1', 'client', 'item-1', target);
+  expect(reader.readRange).not.toHaveBeenCalled();
+  expect(host.textContent).not.toContain('SELECT 1');
+  expect(insertText).not.toHaveBeenCalled();
+});
+
 it('only promotes the matching complete stdout already read for the panel', async () => {
   await render();
   expect(host.querySelector('td')?.textContent).toBe('東京');
