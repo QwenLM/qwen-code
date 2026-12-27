@@ -173,22 +173,6 @@ describe('managed-runtime-pool-worker', () => {
       code: 'managed_runtime_pool_conflict',
     });
 
-    // Two distinct slots must never share the same slot bearer token (409).
-    const duplicateSlotTokenBoot = {
-      ...makeSlotBoot('duplicate-slot-token', dirB),
-      token: bootA.token,
-    };
-    const dupTokenRes = await postJson(
-      url,
-      MANAGED_RUNTIME_POOL_REGISTER_PATH,
-      POOL_BOOT.token,
-      { protocolVersion: 1, boot: duplicateSlotTokenBoot },
-    );
-    expect(dupTokenRes.status).toBe(409);
-    await expect(dupTokenRes.json()).resolves.toMatchObject({
-      code: 'managed_runtime_pool_conflict',
-    });
-
     // Pool token cannot hit normal slot routes
     expect(
       (
@@ -244,6 +228,22 @@ describe('managed-runtime-pool-worker', () => {
       workspaceId: bootB.workspaceId,
       mountRoot: dirB,
       runtimeInstanceId: bootB.runtimeInstanceId,
+    });
+
+    // Two distinct slots must never share the same slot bearer token (409).
+    const duplicateSlotTokenBoot = {
+      ...makeSlotBoot('duplicate-slot-token', dirB),
+      token: bootA.token,
+    };
+    const dupTokenRes = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: duplicateSlotTokenBoot },
+    );
+    expect(dupTokenRes.status).toBe(409);
+    await expect(dupTokenRes.json()).resolves.toMatchObject({
+      code: 'managed_runtime_pool_conflict',
     });
 
     // Slot token cannot call pool control routes
