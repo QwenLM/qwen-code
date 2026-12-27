@@ -109,11 +109,16 @@ export function createAcpCompiledIndexRuntime(params: {
           );
         }
         if (hasPreviousSnapshot) {
-          catalog.restoreSnapshot(previousSnapshot);
+          const restored = previousSnapshot;
+          catalog.restoreSnapshot(restored);
           previousSnapshot = undefined;
           hasPreviousSnapshot = false;
           workspaceSessionCache.invalidateExtensions();
-          return { accepted: true, restored: true };
+          return {
+            accepted: true,
+            restored: true,
+            ...(restored !== undefined ? { rev: restored.rev } : {}),
+          };
         }
         return { accepted: true, restored: false };
       }

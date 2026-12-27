@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getActiveExtensionWorkflows } from '../agents/runtime/workflow-saved.js';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { HookRegistry } from '../hooks/hookRegistry.js';
@@ -740,6 +741,149 @@ describe('SharedCompiledExtensionCatalog', () => {
                 version: '1.0.0',
                 sha256: SHA_C,
                 casPath: casSymDir,
+              },
+            ],
+            false,
+          ).filePath,
+        ),
+      'CAS_CONTAINMENT_VIOLATION',
+    );
+  });
+
+  it('preserves compiled-catalog extensions across refreshCacheIfSourcesChanged until watched sources or disk extensions change', async () => {
+    const casA = writeCasExt('alpha', SHA_A);
+    const { currentPath } = writeIdx('r1', [
+      { name: 'alpha', version: '1.0.0', sha256: SHA_A, casPath: casA },
+    ]);
+    const cat = new SharedCompiledExtensionCatalog();
+    const snap = cat.reload(currentPath);
+    const cacheSnap = cat.buildExtensionCacheSnapshot({
+      matched: cat.matchPins([
+        { name: 'alpha', version: '1.0.0', sha256: SHA_A },
+      ])!,
+      snapshot: snap,
+      workspaceDir: wsDir,
+      isWorkspaceTrusted: true,
+    })!;
+    expect(cacheSnap).not.toBeNull();
+
+    const mgr = new ExtensionManager({
+      workspaceDir: wsDir,
+      isWorkspaceTrusted: true,
+    });
+    expect(mgr.hydrateFromCacheSnapshot(cacheSnap)).toBe(true);
+    expect(mgr.getLoadedExtensions().map((e) => e.name)).toEqual(['alpha']);
+
+    // Repeated revalidation against an empty extensions dir must keep catalog extensions intact.
+    expect(await mgr.refreshCacheIfSourcesChanged()).toBe(false);
+    expect(mgr.getLoadedExtensions().map((e) => e.name)).toEqual(['alpha']);
+    expect(await mgr.refreshCacheIfSourcesChanged()).toBe(false);
+    expect(mgr.getLoadedExtensions().map((e) => e.name)).toEqual(['alpha']);
+
+    // Mutating extension-enablement.json invalidates the catalog baseline and triggers refresh.
+    const extDir = Storage.getUserExtensionsDir();
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, 'extension-enablement.json'),
+      JSON.stringify({ alpha: { overrides: ['!*'] } }),
+    );
+    expect(await mgr.refreshCacheIfSourcesChanged()).toBe(true);
+    expect(mgr.getLoadedExtensions()).toEqual([]);
+
+    // Adding an on-disk extension directory also invalidates a freshly hydrated catalog manager.
+    fs.rmSync(path.join(extDir, 'extension-enablement.json'), { force: true });
+    fs.rmSync(path.join(storeDir, 'state.json'), { force: true });
+    const mgr2 = new ExtensionManager({
+      workspaceDir: wsDir,
+      isWorkspaceTrusted: true,
+    });
+    const cacheSnap2 = cat.buildExtensionCacheSnapshot({
+      matched: cat.matchPins([
+        { name: 'alpha', version: '1.0.0', sha256: SHA_A },
+      ])!,
+      snapshot: snap,
+      workspaceDir: wsDir,
+      isWorkspaceTrusted: true,
+    })!;
+    expect(mgr2.hydrateFromCacheSnapshot(cacheSnap2)).toBe(true);
+    expect(await mgr2.refreshCacheIfSourcesChanged()).toBe(false);
+    const localExtDir = path.join(extDir, 'disk-ext');
+    fs.mkdirSync(localExtDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(localExtDir, 'qwen-extension.json'),
+      JSON.stringify({ name: 'disk-ext', version: '1.0.0' }),
+    );
+    expect(await mgr2.refreshCacheIfSourcesChanged()).toBe(true);
+    expect(mgr2.getLoadedExtensions().map((e) => e.name)).toEqual(['disk-ext']);
+  });
+
+  it('hydrates extension workflows from CAS and enforces CAS symlink containment', () => {
+    const casA = writeCasExt('alpha', SHA_A);
+    const wfDir = path.join(casA, 'workflows');
+    fs.mkdirSync(wfDir, { recursive: true });
+    const auditFile = path.join(wfDir, 'audit.js');
+    fs.writeFileSync(
+      auditFile,
+      [
+        'export const meta = {',
+        "  name: 'audit',",
+        "  description: 'Audit repository state',",
+        "  whenToUse: 'When auditing code',",
+        '};',
+        'export default async function () {}',
+      ].join('\n'),
+    );
+    const { currentPath } = writeIdx('rwf1', [
+      { name: 'alpha', version: '1.0.0', sha256: SHA_A, casPath: casA },
+    ]);
+    const cat = new SharedCompiledExtensionCatalog();
+    const snap = cat.reload(currentPath);
+    const cacheSnap = cat.buildExtensionCacheSnapshot({
+      matched: cat.matchPins([
+        { name: 'alpha', version: '1.0.0', sha256: SHA_A },
+      ])!,
+      snapshot: snap,
+      workspaceDir: wsDir,
+      isWorkspaceTrusted: true,
+    })!;
+    const mgr = new ExtensionManager({
+      workspaceDir: wsDir,
+      isWorkspaceTrusted: true,
+    });
+    expect(mgr.hydrateFromCacheSnapshot(cacheSnap)).toBe(true);
+
+    const workflows = getActiveExtensionWorkflows({
+      getActiveExtensions: () => mgr.getLoadedExtensions(),
+    } as unknown as Config);
+    expect(workflows).toHaveLength(1);
+    expect(workflows[0]).toMatchObject({
+      name: 'alpha:audit',
+      extensionName: 'alpha',
+      scriptPath: fs.realpathSync.native(auditFile),
+      description: 'Audit repository state',
+      whenToUse: 'When auditing code',
+    });
+
+    // Symlinked workflows/evil.js inside CAS must be rejected.
+    const outsideWf = path.join(root, 'outside-wf.js');
+    fs.writeFileSync(
+      outsideWf,
+      "export const meta = { name: 'evil', description: 'Evil' };\n",
+    );
+    const casSymFile = writeCasExt('wfsym', SHA_B);
+    fs.mkdirSync(path.join(casSymFile, 'workflows'), { recursive: true });
+    fs.symlinkSync(outsideWf, path.join(casSymFile, 'workflows', 'evil.js'));
+    expectCode(
+      () =>
+        cat.loadFromFile(
+          writeIdx(
+            'wfsymf',
+            [
+              {
+                name: 'wfsym',
+                version: '1.0.0',
+                sha256: SHA_B,
+                casPath: casSymFile,
               },
             ],
             false,

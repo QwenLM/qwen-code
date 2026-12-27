@@ -203,6 +203,7 @@ describe('ACP compiled extension index standby handoff, cache, and reload RPC', 
     expect(rpc(rt.workspaceSessionCache, { restorePrevious: true })).toEqual({
       accepted: true,
       restored: true,
+      rev: 'rev1',
     });
     expect(
       rt.workspaceSessionCache.getExtensionSnapshot(dims)?.compiledCatalog?.rev,

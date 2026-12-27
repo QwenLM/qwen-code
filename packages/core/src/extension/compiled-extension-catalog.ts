@@ -7,6 +7,13 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {
+  EXTENSION_WORKFLOWS_DIR,
+  MAX_EXTENSION_WORKFLOW_SCRIPT_BYTES,
+  parseExtensionWorkflowSource,
+  type ExtensionWorkflowDefinition,
+} from '../agents/runtime/workflow-extension.js';
+import { isValidWorkflowExtensionName } from '../agents/runtime/workflow-saved.js';
 import { Storage } from '../config/storage.js';
 import { containsEnvReference } from '../config/workspace-env-references.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
@@ -240,6 +247,125 @@ function loadCasAgents(cas: string): {
   }
   return { agents, agentExecutorRefusals };
 }
+function loadCasWorkflowFile(
+  cas: string,
+  filePath: string,
+  owner: { name: string; displayName?: string },
+  found: Map<string, ExtensionWorkflowDefinition>,
+): void {
+  if (!filePath.endsWith('.js')) return;
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch (e) {
+    if (isMiss(e)) return;
+    fail(E.casRd, 'workflows', e);
+  }
+  if (st.isSymbolicLink()) fail(E.casEsc, 'workflows');
+  if (!st.isFile()) return;
+  const realFile = tryOr(E.casRd, 'workflows', () => rp(filePath));
+  if (!within(realFile, cas)) fail(E.casEsc, 'workflows');
+  let fd: number;
+  try {
+    fd = openSyncNoFollow(realFile, { nonBlocking: true });
+  } catch (e) {
+    fail(errCode(e) === 'ELOOP' ? E.casEsc : E.casRd, 'workflows', e);
+  }
+  let source: string | undefined;
+  try {
+    const fstat = tryOr(E.casRd, 'workflows', () =>
+      fs.fstatSync(fd, { bigint: true }),
+    );
+    if (
+      fstat.isFile() &&
+      fstat.size <= BigInt(MAX_EXTENSION_WORKFLOW_SCRIPT_BYTES)
+    ) {
+      const buf = tryOr(E.casRd, 'workflows', () => fs.readFileSync(fd));
+      if (buf.byteLength <= MAX_EXTENSION_WORKFLOW_SCRIPT_BYTES) {
+        source = buf.toString('utf8');
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (source === undefined) return;
+  const def = parseExtensionWorkflowSource(source, realFile, owner);
+  if (def && !found.has(def.name)) found.set(def.name, def);
+}
+function loadCasWorkflows(
+  cas: string,
+  owner: { name: string; displayName?: string },
+  declared: unknown,
+): ExtensionWorkflowDefinition[] {
+  if (!isValidWorkflowExtensionName(owner.name)) return [];
+  const rawEntries: string[] =
+    declared === undefined || declared === null
+      ? [EXTENSION_WORKFLOWS_DIR]
+      : typeof declared === 'string'
+        ? declared.trim().length > 0
+          ? [declared]
+          : []
+        : Array.isArray(declared)
+          ? declared.filter(
+              (x): x is string => typeof x === 'string' && x.trim().length > 0,
+            )
+          : [];
+  const casNorm = cas.replaceAll('\\', '/').replace(/\/+$/, '');
+  const casPfx = `${casNorm}/`;
+  const found = new Map<string, ExtensionWorkflowDefinition>();
+  for (const raw of rawEntries) {
+    if (raw.includes('\0')) fail(E.casEsc, 'workflows');
+    const norm = raw.replaceAll('\\', '/');
+    const rel =
+      norm.replace(/\/+$/, '') === casNorm
+        ? '.'
+        : norm.startsWith(casPfx)
+          ? norm.slice(casPfx.length)
+          : norm;
+    if (/^\/|^[A-Za-z]:/.test(rel) || path.isAbsolute(rel)) {
+      fail(E.casEsc, 'workflows');
+    }
+    const segs = rel.split('/').filter((s) => s !== '' && s !== '.');
+    if (segs.some((s) => s === '..')) fail(E.casEsc, 'workflows');
+    let cur = cas;
+    let leafStat: fs.Stats | undefined;
+    for (let i = 0; i < segs.length; i++) {
+      cur = path.join(cur, segs[i]!);
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(cur);
+      } catch (e) {
+        if (isMiss(e)) {
+          leafStat = undefined;
+          break;
+        }
+        fail(E.casRd, 'workflows', e);
+      }
+      if (st.isSymbolicLink()) fail(E.casEsc, 'workflows');
+      if (i < segs.length - 1 && !st.isDirectory()) {
+        leafStat = undefined;
+        break;
+      }
+      leafStat = st;
+    }
+    if (segs.length === 0) {
+      leafStat = tryOr(E.casRd, 'workflows', () => fs.lstatSync(cas));
+    }
+    if (!leafStat) continue;
+    const realCur = tryOr(E.casRd, 'workflows', () => rp(cur));
+    if (realCur !== cas && !within(realCur, cas)) fail(E.casEsc, 'workflows');
+    if (leafStat.isDirectory()) {
+      const files = tryOr(E.casRd, 'workflows', () => fs.readdirSync(realCur));
+      if (files.length > 64) fail(E.schema, 'workflows');
+      for (const file of files.filter((f) => f.endsWith('.js')).sort()) {
+        loadCasWorkflowFile(cas, path.join(realCur, file), owner, found);
+      }
+    } else if (leafStat.isFile()) {
+      loadCasWorkflowFile(cas, realCur, owner, found);
+    }
+  }
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
 function expandVars(v: unknown, root: string): unknown {
   if (typeof v === 'string')
     return v.replace(VARS_RE, (_, k: string) =>
@@ -376,6 +502,11 @@ function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
     .map((c) => resolveCas(cas, c, false))
     .filter((p): p is string => p !== undefined);
   const { agents, agentExecutorRefusals } = loadCasAgents(cas);
+  const workflows = loadCasWorkflows(
+    cas,
+    { name, displayName: config.displayName },
+    config.workflows,
+  );
   return {
     name,
     version,
@@ -403,7 +534,7 @@ function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
       commands: [],
       agents,
       ...(agentExecutorRefusals.size > 0 ? { agentExecutorRefusals } : {}),
-      workflows: [],
+      workflows,
     },
   };
 }

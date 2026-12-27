@@ -182,6 +182,47 @@ export function computeExtensionStoreFingerprint(
   ].join('|');
 }
 
+export interface CompiledCatalogSourceBaseline {
+  readonly rev: string;
+  readonly mutationEpoch: number;
+  readonly watchedStamps: ReadonlyArray<readonly [string, string]>;
+  readonly versionsDir: string;
+}
+
+export type ExtensionSourceBaseline = string | CompiledCatalogSourceBaseline;
+
+export function isExtensionSourcesUnchanged(
+  baseline: ExtensionSourceBaseline | undefined,
+  currentSourceFingerprint: string,
+): boolean {
+  if (baseline === undefined) return false;
+  if (typeof baseline === 'string') {
+    return baseline === currentSourceFingerprint;
+  }
+  if (baseline.mutationEpoch !== extensionMutationEpoch) {
+    return false;
+  }
+  if (!verifyExtensionWatchedStamps(baseline.watchedStamps)) {
+    return false;
+  }
+  const sep = currentSourceFingerprint.indexOf('||');
+  const dir =
+    sep === -1
+      ? currentSourceFingerprint
+      : currentSourceFingerprint.slice(0, sep);
+  if (dir !== 'dir:-' && dir !== 'manifest:-' && dir !== 'manifest:untrusted') {
+    return false;
+  }
+  if (dir === 'dir:-') {
+    try {
+      if (fs.readdirSync(baseline.versionsDir).length > 0) return false;
+    } catch {
+      // Missing or unreadable versionsDir means no versioned extensions on disk.
+    }
+  }
+  return true;
+}
+
 export interface ExtensionManagerCacheSnapshot {
   readonly mutationEpoch: number;
   readonly workspaceDir: string;
@@ -971,7 +1012,7 @@ export interface ExtensionManagerSnapshotExportState {
   readonly cacheInitialized: boolean;
   readonly extensionCache: ReadonlyMap<string, Extension> | null;
   readonly storeSnapshot: ExtensionStoreSnapshot | undefined;
-  readonly lastSourceFingerprint: string | undefined;
+  readonly lastSourceFingerprint: ExtensionSourceBaseline | undefined;
   readonly workspaceManifest: WorkspaceExtensionsManifest | null;
   readonly workspaceManifestError: string | undefined;
   readonly workspaceDir: string;
@@ -1003,7 +1044,7 @@ export function exportExtensionManagerCacheSnapshot(
     !state.cacheInitialized ||
     !state.extensionCache ||
     !state.storeSnapshot ||
-    state.lastSourceFingerprint === undefined ||
+    typeof state.lastSourceFingerprint !== 'string' ||
     state.workspaceManifestError !== undefined
   ) {
     return null;
@@ -1122,6 +1163,7 @@ export interface ExtensionManagerSnapshotHydrateTarget {
   readonly workspaceDir: string;
   readonly configDir: string;
   readonly storeDir: string;
+  readonly versionsDir?: string;
   readonly isWorkspaceTrusted: boolean;
   readonly locale: string | undefined;
   readonly enabledExtensionNamesOverride: readonly string[];
@@ -1134,7 +1176,7 @@ export interface ExtensionManagerSnapshotHydrateTarget {
     extensionCache: Map<string, Extension>;
     storeSnapshot: ExtensionStoreSnapshot;
     workspaceManifest: WorkspaceExtensionsManifest | null;
-    lastSourceFingerprint: string;
+    lastSourceFingerprint: ExtensionSourceBaseline;
   }) => void;
 }
 
@@ -1197,7 +1239,18 @@ export function hydrateExtensionManagerFromCacheSnapshot(
     extensionCache: nextCache,
     storeSnapshot: structuredClone(snapshot.storeSnapshot),
     workspaceManifest: structuredClone(snapshot.workspaceManifest),
-    lastSourceFingerprint: snapshot.lastSourceFingerprint,
+    lastSourceFingerprint: snapshot.compiledCatalog
+      ? {
+          rev: snapshot.compiledCatalog.rev,
+          mutationEpoch: snapshot.mutationEpoch,
+          watchedStamps: snapshot.watchedStamps.map(
+            ([targetPath, stamp]) => [targetPath, stamp] as const,
+          ),
+          versionsDir:
+            target.versionsDir ??
+            path.join(path.dirname(target.configDir), 'extension-versions'),
+        }
+      : snapshot.lastSourceFingerprint,
   });
   return true;
 }

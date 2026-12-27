@@ -805,4 +805,181 @@ describe('POST /qwen/control/compiled-index/reload', () => {
     ).toBeUndefined();
     release();
   });
+
+  it('rolls back via restorePrevious when a regular compiled-index file is overwritten in place and verifies rollback rev', async () => {
+    const fx = makeIndexFixture();
+    const cas1 = path.join(fx.catalogOptions.allowedCasRoots[0]!, SHA_1);
+    const cas2 = path.join(fx.catalogOptions.allowedCasRoots[0]!, SHA_2);
+    for (const casDir of [cas1, cas2]) {
+      fs.mkdirSync(casDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(casDir, 'qwen-extension.json'),
+        JSON.stringify({ name: 'ext-a', version: '1.0.0' }),
+      );
+    }
+    const stableFile = path.join(fx.storeDir, 'compiled-index.current.json');
+    const writeInPlace = (rev: string, sha256: string, casPath: string) => {
+      fs.writeFileSync(
+        stableFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          rev,
+          generatedAt: '2026-12-26T00:00:00Z',
+          extensions: [{ name: 'ext-a', version: '1.0.0', sha256, casPath }],
+        }),
+      );
+    };
+    writeInPlace('rev1', SHA_1, cas1);
+
+    const workspaceCwd = makeDir('inplace-ws-');
+    const primaryCalls: Array<Record<string, unknown>> = [];
+    const diagnostics: string[] = [];
+    let primaryRev: string | undefined;
+    let primaryPrevRev: string | undefined;
+    let failSibling = false;
+    let corruptRollbackRev = false;
+    let nextShard = 0;
+
+    const makeShardChannel = (shardIndex: number): AcpChannel => {
+      const { clientStream, agentStream, abort } = createInMemoryChannel();
+      let sessSeq = 0;
+      const agent = {
+        initialize: async () => ({
+          protocolVersion: PROTOCOL_VERSION,
+          agentInfo: { name: `inplace-${shardIndex}`, version: '0' },
+          authMethods: [],
+          agentCapabilities: {},
+        }),
+        newSession: async () => ({
+          sessionId: `inplace-${shardIndex}-s-${++sessSeq}`,
+        }),
+        authenticate: async () => {},
+        prompt: async () => ({ stopReason: 'end_turn' as const }),
+        cancel: async () => {},
+        extMethod: async (method: string, params: Record<string, unknown>) => {
+          if (method !== SERVE_CONTROL_EXT_METHODS.compiledIndexReload) {
+            return {};
+          }
+          if (shardIndex === 0) {
+            primaryCalls.push(params);
+            if (params['restorePrevious'] === true) {
+              const restored = primaryPrevRev;
+              primaryRev = restored;
+              primaryPrevRev = undefined;
+              return {
+                accepted: true,
+                restored: true,
+                rev: corruptRollbackRev ? 'rev2' : restored,
+              };
+            }
+            const loadedRev = (
+              JSON.parse(
+                fs.readFileSync(String(params['compiledIndexPath']), 'utf8'),
+              ) as { rev: string }
+            ).rev;
+            primaryPrevRev = primaryRev;
+            primaryRev = loadedRev;
+            return { accepted: true, rev: loadedRev };
+          }
+          if (failSibling) return { accepted: false };
+          const loadedRev = (
+            JSON.parse(
+              fs.readFileSync(String(params['compiledIndexPath']), 'utf8'),
+            ) as { rev: string }
+          ).rev;
+          return { accepted: true, rev: loadedRev };
+        },
+      };
+      new AgentSideConnection(() => agent as unknown as Agent, agentStream);
+      let exit!: () => void;
+      const exited = new Promise<undefined>((resolve) => {
+        exit = () => resolve(undefined);
+      });
+      const stop = () => {
+        abort();
+        exit();
+      };
+      return {
+        stream: clientStream,
+        exited,
+        kill: async () => stop(),
+        killSync: stop,
+      };
+    };
+
+    const bridge = createAcpSessionBridge({
+      boundWorkspace: workspaceCwd,
+      sessionScope: 'thread',
+      maxSessions: 4,
+      maxSessionsPerChild: 1,
+      channelFactory: async () => makeShardChannel(nextShard++),
+    });
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd });
+      await bridge.spawnOrAttach({ workspaceCwd });
+      const primary = makeStandbyRuntime(makeDir('p-inplace-'), {
+        primary: true,
+      });
+      const runtime = {
+        ...makeStandbyRuntime(workspaceCwd, { primary: false }),
+        bridge,
+      };
+      const app = express()
+        .use(express.json())
+        .use((req: Request, _res, next) => {
+          (req as Request & { [AUTHENTICATED_REQUEST]?: true })[
+            AUTHENTICATED_REQUEST
+          ] = true;
+          next();
+        });
+      const handle = registerCompiledIndexControlRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([primary, runtime]),
+        safeBody: (r) => (r.body ?? {}) as Record<string, unknown>,
+        catalogOptions: fx.catalogOptions,
+        onDiagnosticLine: (line) => diagnostics.push(line),
+      });
+
+      const res1 = await postReload(app, { compiledIndexPath: stableFile }, '');
+      expect([res1.status, res1.body]).toEqual([
+        200,
+        { accepted: true, rev: 'rev1' },
+      ]);
+      expect(primaryRev).toBe('rev1');
+
+      // Overwrite the regular file in place with rev2 and fail sibling shard.
+      writeInPlace('rev2', SHA_2, cas2);
+      failSibling = true;
+      const res2 = await postReload(app, { compiledIndexPath: stableFile }, '');
+      expect([res2.status, res2.body.accepted, res2.body.code]).toEqual([
+        500,
+        false,
+        'COMPILED_INDEX_RELOAD_FAILED',
+      ]);
+      expect(primaryCalls).toEqual([
+        { compiledIndexPath: stableFile },
+        { compiledIndexPath: stableFile },
+        { restorePrevious: true },
+      ]);
+      expect(primaryRev).toBe('rev1');
+      expect(diagnostics.some((line) => line.includes('rollback'))).toBe(false);
+      expect(handle.getActiveCompiledIndexState()).toEqual({
+        path: stableFile,
+        generation: 1,
+        rev: 'rev1',
+      });
+
+      // Verify rollback ack rev mismatch is surfaced in diagnostics.
+      await bridge.spawnOrAttach({ workspaceCwd });
+      corruptRollbackRev = true;
+      const res3 = await postReload(app, { compiledIndexPath: stableFile }, '');
+      expect(res3.status).toBe(500);
+      expect(
+        diagnostics.some(
+          (line) => line.includes('rev2') && line.includes('rev1'),
+        ),
+      ).toBe(true);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
 });

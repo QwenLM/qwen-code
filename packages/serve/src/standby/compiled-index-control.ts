@@ -243,12 +243,19 @@ export function registerCompiledIndexControlRoutes(
           }
 
           const nextCompiledIndexPath = nextSnapshot.resolvedIndexPath;
+          const previousSnapshot = catalog.getSnapshot();
+          const previousRev = previousSnapshot?.rev ?? activeState?.rev;
           const previousCompiledIndexPath = activeState?.path;
-          const previousResolvedIndexPath =
-            catalog.getSnapshot()?.resolvedIndexPath;
+          const previousResolvedIndexPath = previousSnapshot?.resolvedIndexPath;
           const rollbackPath =
             previousResolvedIndexPath ?? previousCompiledIndexPath;
-          const rollbackPayload = rollbackPath
+          // When a mutable regular file is overwritten in place, rollbackPath
+          // equals nextCompiledIndexPath and now holds the failing revision;
+          // ask touched children to restore their in-memory prior snapshot.
+          const canRollbackByPath =
+            rollbackPath !== undefined &&
+            rollbackPath !== nextCompiledIndexPath;
+          const rollbackPayload = canRollbackByPath
             ? { compiledIndexPath: rollbackPath }
             : { restorePrevious: true };
           const notified = new Set<WorkspaceRuntime>();
@@ -283,6 +290,20 @@ export function registerCompiledIndexControlRoutes(
               ) {
                 reportDiagnostic(
                   `qwen serve: POST /qwen/control/compiled-index/reload rollback was not accepted by ${runtime.workspaceCwd}`,
+                );
+              } else if (
+                !canRollbackByPath &&
+                (outcome.value as { restored?: unknown }).restored === false
+              ) {
+                reportDiagnostic(
+                  `qwen serve: POST /qwen/control/compiled-index/reload rollback had no previous compiled index snapshot on ${runtime.workspaceCwd}`,
+                );
+              } else if (
+                previousRev !== undefined &&
+                (outcome.value as { rev?: unknown }).rev !== previousRev
+              ) {
+                reportDiagnostic(
+                  `qwen serve: POST /qwen/control/compiled-index/reload rollback restored compiled index rev ${String((outcome.value as { rev?: unknown }).rev)} instead of ${previousRev} for ${runtime.workspaceCwd}`,
                 );
               }
             }
