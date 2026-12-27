@@ -2227,6 +2227,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case WORKSPACE_ARTIFACT_LIST -> "{\"workspaceId\":\"" + ARTIFACT_WORKSPACE + "\"}";
             case WORKSPACE_CREATE -> "{\"displayName\":\"New workspace\",\"idempotencyKey\":\"create-key\"}";
             case WORKSPACE_FILES_QUERY -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"directory\":\".\"}";
+            case WORKSPACE_GIT_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"operation\":\"status\"}";
             case WORKSPACE_FILES_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"path\":\"file.txt\",\"expectedScopeRevision\":\"revision\"}";
             case WORKSPACE_FILES_SAVE -> """
                     {"workspaceId":"workspace","cwdRelative":".","path":"file.txt","expectedScopeRevision":"%s",

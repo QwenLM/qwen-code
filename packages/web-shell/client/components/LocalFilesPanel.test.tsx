@@ -239,10 +239,10 @@ describe('LocalFilesPanel affordances', () => {
     expect(text()).toContain('ai_coding');
   });
 
-  it('explains that a session is required, and still lets the grant be made', () => {
+  it('keeps the grant without asking to pick it again while waiting for a session', () => {
     mount({ phase: 'needs-session', blocker: null, rootName: 'ai_coding' });
     expect(text()).toContain('Start a session first');
-    expect(buttonByLabel('Connect a directory…')).toBeDefined();
+    expect(buttonByLabel('Connect a directory…')).toBeUndefined();
     // The grant exists, so it must be releasable.
     expect(buttonByLabel('Disconnect')).toBeDefined();
   });
@@ -329,6 +329,43 @@ describe('LocalFilesPanel usability affordances', () => {
     rootName: 'ai_coding',
     toolCount: 4,
   };
+
+  it('inserts a selected local prompt only on click', () => {
+    const onInsertPrompt = vi.fn();
+    mountExtra(connected, { onInsertPrompt });
+    expect(onInsertPrompt).not.toHaveBeenCalled();
+    const prompt = 'Explain the structure of the connected local directory.';
+    act(() => buttonByLabel(prompt)!.click());
+    expect(onInsertPrompt).toHaveBeenCalledWith(prompt);
+    expect(onInsertPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides examples until the directory is connected', () => {
+    mountExtra(
+      { phase: 'reconnecting', rootName: 'dir', blocker: null },
+      { onInsertPrompt: vi.fn() },
+    );
+    expect(text()).not.toContain('Insert a prompt');
+  });
+
+  it('offers browse local files only while connected and fires the prop', () => {
+    const onOpenBrowser = vi.fn();
+    mountExtra(connected, { onOpenBrowser });
+    const browse = buttonByLabel('Browse local files');
+    expect(browse).toBeDefined();
+    act(() => {
+      browse!.click();
+    });
+    expect(onOpenBrowser).toHaveBeenCalledOnce();
+  });
+
+  it('hides browse local files when not connected', () => {
+    mountExtra(
+      { phase: 'reconnecting', rootName: 'dir', blocker: null },
+      { onOpenBrowser: vi.fn() },
+    );
+    expect(buttonByLabel('Browse local files')).toBeUndefined();
+  });
 
   it('offers change directory only while connected and fires the prop', () => {
     const onChangeDirectory = vi.fn();

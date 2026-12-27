@@ -1038,7 +1038,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // model-scope slice measures 2,164,193 injected JS bytes on Node 26.12.1
 // (component CSS 2,068,155), +460 vs the 2,163,733 row above. Re-track with
 // the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_164_193;
+// PR #22582's transcript-side parsing (AST-backed trailing Answer JSON
+// stripping, shell command gate, and secondary transcript readers) adds
+// 16,785 bytes, measuring 2,180,518 injected JS bytes on Node 22.23.4 and
+// Node 26.12.1 (component CSS 2,068,155), with the forbidden-input guard
+// passing and third-party inputs unchanged. Re-track with the same 713 /
+// 1,713 margins.
+// Merging main 1320f5004d12 with the model-scope slice measures 2,179,143
+// injected JS bytes on Node 26.12.1 (component CSS 2,070,354), -1,375 vs the
+// 2,180,518 row above. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_179_143;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
