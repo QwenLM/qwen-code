@@ -2923,6 +2923,7 @@ export class Session implements SessionContext {
       this.sessionId,
       turn.permit.turnId,
       (error) => this.#formatError(error),
+      this.clientCapabilities,
     );
     try {
       if (turn.controller.signal.aborted) {

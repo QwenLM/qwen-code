@@ -17,7 +17,10 @@ import {
   CHANNEL_LIVENESS_META_KEY,
   MODEL_ROUTE_HEALTH_META_KEY,
 } from '../bridgeTypes.js';
-import { PRIVATE_PARENT_CAPABILITY_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import {
+  GOAL_TURN_FENCE_TIMEOUT_META_KEY,
+  PRIVATE_PARENT_CAPABILITY_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { createChannelInitializeRequest } from './channel-handshake.js';
 import { CHANNEL_LIVENESS_INTERVAL_MS } from './channel-liveness.js';
 import { SERVE_STATUS_EXT_METHODS } from '../status.js';
@@ -152,6 +155,24 @@ describe('channel handshake', () => {
         'active',
       );
       expect(bridge.activeWorkCoverage.covered).toBe(1);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('advertises the Goal fence timeout derived from initializeTimeoutMs', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      initializeTimeoutMs: 30_000,
+    });
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(
+        handle.agent.initializeCalls[0]?.clientCapabilities?._meta?.[
+          GOAL_TURN_FENCE_TIMEOUT_META_KEY
+        ],
+      ).toBe(31_000);
     } finally {
       await bridge.shutdown();
     }

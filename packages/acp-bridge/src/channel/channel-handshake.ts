@@ -38,6 +38,7 @@ import {
   type SameHostStagingCapability,
 } from '../utils/same-host-staging.js';
 import {
+  GOAL_TURN_FENCE_TIMEOUT_META_KEY,
   META_KEYS,
   QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
@@ -60,6 +61,7 @@ export function createChannelInitializeRequest(
   delegateReadTextFileToClient: boolean,
   sameHostStaging?: SameHostStagingCapability,
   desktopProject?: boolean,
+  goalTurnFenceTimeoutMs?: number,
 ): InitializeRequest {
   return {
     protocolVersion: PROTOCOL_VERSION,
@@ -90,6 +92,9 @@ export function createChannelInitializeRequest(
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
         ...(sameHostStaging
           ? { [SAME_HOST_STAGING_CAPABILITY_META_KEY]: sameHostStaging }
+          : {}),
+        ...(goalTurnFenceTimeoutMs !== undefined
+          ? { [GOAL_TURN_FENCE_TIMEOUT_META_KEY]: goalTurnFenceTimeoutMs }
           : {}),
       },
       fs: {

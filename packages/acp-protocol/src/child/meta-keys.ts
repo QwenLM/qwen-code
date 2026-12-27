@@ -50,6 +50,12 @@ export const MOD_ROWS_CLIENT_CAPABILITY = 'qwen.modRows';
  * the single-threaded ACP stdio NDJSON pipe.
  */
 export const SAME_HOST_STAGING_CAPABILITY_META_KEY = 'qwenSameHostStaging';
+/**
+ * Capability advertised in `initialize.clientCapabilities._meta` carrying the
+ * bridge's derived Goal start-turn admission fence in milliseconds.
+ */
+export const GOAL_TURN_FENCE_TIMEOUT_META_KEY =
+  'qwen.daemon.goalTurnFenceTimeoutMs';
 
 // --- `initialize` response ------------------------------------------------
 

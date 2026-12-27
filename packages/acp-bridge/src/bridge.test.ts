@@ -1020,6 +1020,7 @@ describe('createAcpSessionBridge', () => {
       expect(
         handle.agent.initializeCalls[0]?.clientCapabilities?._meta,
       ).toEqual({
+        'qwen.daemon.goalTurnFenceTimeoutMs': 11_000,
         'qwen.goalProposals': true,
         'qwen.asyncUserQuestions': true,
         'qwen.structuredQuestions': true,

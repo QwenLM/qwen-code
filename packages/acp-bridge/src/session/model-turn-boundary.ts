@@ -83,6 +83,12 @@ async function waitForSettledPromise(
   });
 }
 
+export function goalTurnFenceTimeoutMsFor(
+  initializeTimeoutMs = 10_000,
+): number {
+  return Math.min(2_147_483_647, Math.max(11_000, initializeTimeoutMs + 1_000));
+}
+
 export class ModelTurnBoundary {
   readonly goalTurnFenceTimeoutMs: number;
   private pending?: ModelTurnBoundaryPending;
@@ -97,10 +103,8 @@ export class ModelTurnBoundary {
   private readonly timedOutSwitchTargets = new Map<string, number>();
 
   constructor(initializeTimeoutMs = 10_000) {
-    this.goalTurnFenceTimeoutMs = Math.min(
-      2_147_483_647,
-      Math.max(11_000, initializeTimeoutMs + 1_000),
-    );
+    this.goalTurnFenceTimeoutMs =
+      goalTurnFenceTimeoutMsFor(initializeTimeoutMs);
   }
 
   snapshot() {

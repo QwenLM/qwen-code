@@ -30,6 +30,7 @@ import {
   createChannelInitializeRequest,
   negotiateChannelCapabilities,
 } from './channel-handshake.js';
+import { goalTurnFenceTimeoutMsFor } from '../session/model-turn-boundary.js';
 import type { SameHostStagingCapability } from '../utils/same-host-staging.js';
 import {
   terminateChannel,
@@ -346,6 +347,7 @@ export function createChannelStartup({
                   delegateReadTextFileToClient,
                   sameHostStaging,
                   desktopProject,
+                  goalTurnFenceTimeoutMsFor(initTimeoutMs),
                 ),
               ),
               'during initialize',
