@@ -1026,7 +1026,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Merging main 6087376defba with the model-scope slice measures 2,163,956
 // injected JS bytes on Node 26.12.1 (component CSS 2,066,858), +544 vs the
 // 2,163,412 row above. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_163_956;
+// Main 51496322574c measures 2,163,524 injected JS bytes on macOS (Node
+// 24.12.0, component CSS 2,068,155), leaving 13 bytes below the previous
+// 2,163,537 ceiling. Moving StatsMessage's unavailable notice off
+// transcript-stubbed tokenUsage.unavailable onto stats.unavailable adds 209
+// injected JS bytes across the transcript-inlined EN/ZH-CN/AR catalogs,
+// measuring 2,163,733 bytes with component CSS unchanged at 2,068,155,
+// third-party inputs unchanged, and the forbidden-input guard passing.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 8133f0a65788 (which includes 51496322574c above) with the
+// model-scope slice measures 2,164,193 injected JS bytes on Node 26.12.1
+// (component CSS 2,068,155), +460 vs the 2,163,733 row above. Re-track with
+// the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_164_193;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
