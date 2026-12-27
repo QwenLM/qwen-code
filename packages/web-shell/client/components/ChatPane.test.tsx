@@ -4806,6 +4806,10 @@ describe('ChatPane continuation errors', () => {
       Object.assign(daemonActions, { continueSession: continueAction });
       try {
         render({ onError });
+        expect(latestChatEditorProps.continueAction).toMatchObject({
+          label: 'Continue execution',
+          pending: false,
+        });
         expect(
           testid('session-recovery-banner')?.querySelector(
             '[aria-label="Switch model and continue"]',
@@ -4816,12 +4820,14 @@ describe('ChatPane continuation errors', () => {
         );
         expect(button).toBeTruthy();
         act(() => {
-          button!.click();
+          latestChatEditorProps.continueAction.onClick();
+          expect(continueRequest).toHaveBeenCalledOnce();
           button!.click();
         });
         rerender({ onError });
         expect(continueRequest).toHaveBeenCalledOnce();
         expect(connectionState.context.recovery.canContinue).toBe(false);
+        expect(latestChatEditorProps.continueAction).toBeUndefined();
         expect(
           testid('session-recovery-banner')?.querySelector('button'),
         ).toBeFalsy();
@@ -4885,6 +4891,28 @@ describe('ChatPane continuation errors', () => {
     expect(
       document.querySelector('[aria-label="Switch model and continue"]'),
     ).toBeNull();
+  });
+
+  it('withholds composer Play for approvals, active prompts and read-only panes', () => {
+    connectionState.context = {
+      v: 1,
+      sessionId: 'sess-1',
+      workspaceCwd: '/w',
+      state: {},
+      recovery: { kind: 'interrupted_prompt', canContinue: true },
+    };
+    render({ onError: vi.fn() });
+    expect(latestChatEditorProps.continueAction).toBeDefined();
+    pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    rerender({ onError: vi.fn() });
+    expect(latestChatEditorProps?.continueAction).toBeUndefined();
+    pendingPermission = null;
+    sessionHasActivePromptValue = true;
+    rerender();
+    expect(latestChatEditorProps.continueAction).toBeUndefined();
+    sessionHasActivePromptValue = false;
+    rerender({ readOnly: true, onError: vi.fn() });
+    expect(container!.querySelector('[data-web-shell-composer]')).toBeNull();
   });
 });
 

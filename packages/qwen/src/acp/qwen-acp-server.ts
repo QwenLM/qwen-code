@@ -34,7 +34,9 @@ import {
   CoreEvent,
   coreEvents,
   getSessionTranscriptPath,
+  type SendMcpMessageCallback,
 } from '@qwen-code/core';
+import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
 import {
   CHANNEL_LIVENESS_VERSION,
   TOOL_GUARD_REQUIRED_VALUE,
@@ -45,6 +47,7 @@ import {
   type ActivePromptHandle,
 } from './ext/cancel-pending-prompt.js';
 import { handleChannelPing } from './ext/channel-ping.js';
+import { createLanguageHandlers } from './ext/language.js';
 import {
   describeApprovalMode,
   handleSessionApprovalMode,
@@ -61,6 +64,21 @@ import {
   SessionTurnLedger,
   truncateTurnText,
 } from './ext/session-turn-status.js';
+import {
+  createRuntimeMcpControl,
+  type RuntimeMcpController,
+} from './ext/runtime-mcp-control.js';
+import { createWorkspaceDirectoryHandlers } from './ext/workspace-directories.js';
+import {
+  syncSessionProjectHooks,
+  type HookDecisionOverride,
+} from './ext/workspace-hooks-control.js';
+import {
+  createWorkspaceMcpControlHandlers,
+  createWorkspaceMcpDiscoveryTracker,
+  readMergedExcludedMcpServers,
+} from './ext/workspace-mcp-control.js';
+import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import {
@@ -94,6 +112,8 @@ export interface QwenAcpServerOptions {
   readonly toolGuardInstalled: boolean;
   readonly midTurn?: DaemonMidTurnPlugin;
   readonly updateMeta?: UpdateMetaTracker;
+  readonly primaryDirectory?: string;
+  readonly flagSettings?: Readonly<Record<string, unknown>>;
 }
 
 export class QwenAcpServer extends AcpServer {
@@ -114,10 +134,20 @@ export class QwenAcpServer extends AcpServer {
   private readonly activePrompts = new Map<string, Set<ActivePromptRecord>>();
   private readonly executingPromptIds = new Map<string, string>();
   private readonly turnLedger = new SessionTurnLedger();
+  private readonly hookDecisionOverrides = new Map<
+    string,
+    HookDecisionOverride
+  >();
+  private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
+  private readonly runtimeMcp: RuntimeMcpController;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
   private readonly onSessionTitleChanged: (payload: {
     sessionId: string;
     title: string;
+  }) => void;
+  private readonly onHookDiagnosticsChanged: (payload: {
+    sessionId?: string;
+    failed?: boolean;
   }) => void;
   private disposed = false;
 
@@ -131,9 +161,69 @@ export class QwenAcpServer extends AcpServer {
       this.emitTitleUpdate(sessionId, title);
     };
     coreEvents.on(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
+    this.onHookDiagnosticsChanged = ({ sessionId, failed }) => {
+      if (failed || !sessionId || !this.manager.isLive(sessionId)) return;
+      const config = this.manager.get?.(sessionId)?.requireConfig?.();
+      if (config) {
+        void syncSessionProjectHooks(config, {
+          decisionOverrides: this.hookDecisionOverrides,
+        }).catch(() => {});
+      }
+    };
+    coreEvents.on(
+      CoreEvent.HookDiagnosticsChanged,
+      this.onHookDiagnosticsChanged,
+    );
+    this.runtimeMcp = createRuntimeMcpControl({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+      getSessionConfig: (sessionId) =>
+        this.manager.get?.(sessionId)?.requireConfig?.(),
+      isTrustedParent: () =>
+        this.options.parentCapability !== undefined &&
+        this.parentState === 'accepted',
+      addDynamicMcpServer: (sessionId, name, config) =>
+        this.manager.addDynamicMcpServer(
+          this.getCallContext(sessionId),
+          sessionId,
+          name,
+          config,
+        ),
+      removeDynamicMcpServer: (sessionId, name) =>
+        this.manager.removeDynamicMcpServer(
+          this.getCallContext(sessionId),
+          sessionId,
+          name,
+        ),
+      sendSdkMcpMessage:
+        typeof params.connection.extMethod === 'function'
+          ? async (sessionId, serverName, message) => {
+              const response = await params.connection.extMethod(
+                SERVE_CONTROL_EXT_METHODS.clientMcpMessage,
+                { sessionId, server: serverName, payload: message },
+              );
+              return (response as { payload: unknown }).payload as Awaited<
+                ReturnType<SendMcpMessageCallback>
+              >;
+            }
+          : undefined,
+      listDaemonMcpServers:
+        typeof this.manager.listMcpServers === 'function'
+          ? (options) => this.manager.listMcpServers(options)
+          : undefined,
+      emitSessionMcpChanged: (sessionId) =>
+        this.emitSessionMcpChanged(sessionId),
+    });
     this.unsubscribeManager = this.manager.subscribe?.((event) => {
       if (event.type === 'sessionOpened') {
         this.attachSessionMcpListener(event.sessionId);
+        void this.runtimeMcp.replayWorkspaceServersToSession(event.sessionId);
+        const config = this.manager.get?.(event.sessionId)?.requireConfig?.();
+        if (config) {
+          void syncSessionProjectHooks(config, {
+            decisionOverrides: this.hookDecisionOverrides,
+          }).catch(() => {});
+        }
         return;
       }
       if (event.type === 'sessionRenamed') {
@@ -145,7 +235,11 @@ export class QwenAcpServer extends AcpServer {
         event.type === 'sessionTerminated'
       ) {
         this.detachStaleSessionMcpListener(event.sessionId);
-        this.cleanupSession(event.sessionId);
+        // A late sessionClosed from a retiring generation must not wipe live
+        // state (including runtime MCP ownership) for a reopened session.
+        if (!this.manager.isLive(event.sessionId)) {
+          this.cleanupSession(event.sessionId);
+        }
       }
     });
     options.updateMeta?.setMessageReader(
@@ -174,11 +268,68 @@ export class QwenAcpServer extends AcpServer {
       recall: (sessionId, uuid) =>
         void this.manager.requireSession(sessionId).cancelQueuedMessage(uuid),
     });
+    const getPrimaryDirectory = () =>
+      this.options.primaryDirectory ?? process.cwd();
+    // Match prepareQwenSettings: only daemon-spawned ACP children enable
+    // legacyFolderTrust; standalone headless ACP sessions trust the workspace.
+    const isWorkspaceTrusted = (workspaceDir: string) =>
+      this.options.parentCapability !== undefined
+        ? isLegacyFolderTrusted(workspaceDir)
+        : true;
+    const languageHandlers = createLanguageHandlers({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getPrimaryDirectory,
+      isTrusted: isWorkspaceTrusted,
+      setSessionLanguage: (sessionId, language) =>
+        this.manager.setLanguage(
+          this.getCallContext(sessionId),
+          sessionId,
+          language,
+        ),
+      setLanguageForAllSessions: (language) =>
+        this.manager.setLanguageForAllSessions(language),
+      flagSettings: this.options.flagSettings,
+    });
+    const workspaceDirectoryHandlers = createWorkspaceDirectoryHandlers({
+      getPrimaryDirectory,
+      isTrusted: isWorkspaceTrusted,
+      getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+      addDirectories: (sessionId, directories, dirOptions) =>
+        this.manager.addDirectories(
+          this.getCallContext(sessionId),
+          sessionId,
+          directories,
+          { persist: dirOptions?.persist ?? true },
+        ),
+      removeDirectories: (sessionId, directories, dirOptions) =>
+        this.manager.removeDirectories(
+          this.getCallContext(sessionId),
+          sessionId,
+          directories,
+          { persist: dirOptions?.persist ?? true },
+        ),
+    });
     this.extHandlers = new Map<string, ExtHandler>([
       [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
       [
         SERVE_STATUS_EXT_METHODS.workspaceResource,
         createWorkspaceResourceHandler(),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionLanguage,
+        (request) => languageHandlers.sessionLanguage(request),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.userLanguage,
+        (request) => languageHandlers.userLanguage(request),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.workspaceChange,
+        (request) => workspaceDirectoryHandlers.workspaceChange(request),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+        (request) => workspaceDirectoryHandlers.workspaceDirectories(request),
       ],
       [
         SERVE_CONTROL_EXT_METHODS.sessionClose,
@@ -349,7 +500,7 @@ export class QwenAcpServer extends AcpServer {
           this.manager.get?.(sessionId)?.requireConfig?.(),
         listDaemonMcpServers:
           typeof this.manager.listMcpServers === 'function'
-            ? () => this.manager.listMcpServers()
+            ? (options) => this.manager.listMcpServers(options)
             : undefined,
         getDaemonMcpServer:
           typeof this.manager.getMcpServer === 'function'
@@ -359,6 +510,151 @@ export class QwenAcpServer extends AcpServer {
           typeof this.manager.listMcpServerResources === 'function'
             ? (serverId) => this.manager.listMcpServerResources(serverId)
             : undefined,
+        getMcpDiscoveryOverride: (workspaceCwd) =>
+          this.mcpDiscovery.get(workspaceCwd),
+        getExcludedMcpServers: (workspaceCwd) =>
+          readMergedExcludedMcpServers(workspaceCwd) ?? [],
+      }),
+      ...createWorkspaceMcpControlHandlers({
+        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+        getSessionConfig: (sessionId) =>
+          this.manager.get?.(sessionId)?.requireConfig?.(),
+        reconnectMcp: (sessionId, serverName) =>
+          this.manager.reconnectMcp(
+            this.getCallContext(sessionId),
+            sessionId,
+            serverName,
+          ),
+        toggleMcp: (sessionId, serverName, enabled) =>
+          this.manager.toggleMcp(
+            this.getCallContext(sessionId),
+            sessionId,
+            serverName,
+            enabled,
+          ),
+        reloadMcp: (sessionId, options) =>
+          this.manager.reloadMcp(
+            this.getCallContext(sessionId),
+            sessionId,
+            options,
+          ),
+        reloadMcpForAllSessions:
+          typeof this.manager.reloadMcpForAllSessions === 'function'
+            ? (options) => this.manager.reloadMcpForAllSessions(options)
+            : undefined,
+        authenticateMcp:
+          typeof this.manager.authenticateMcp === 'function'
+            ? (sessionId, payload) =>
+                this.manager.authenticateMcp(
+                  this.getCallContext(sessionId),
+                  sessionId,
+                  payload,
+                )
+            : undefined,
+        clearMcpAuth:
+          typeof this.manager.clearMcpAuth === 'function'
+            ? (sessionId, payload) =>
+                this.manager.clearMcpAuth(
+                  this.getCallContext(sessionId),
+                  sessionId,
+                  payload,
+                )
+            : undefined,
+        loadProjectMcp:
+          typeof this.manager.loadProject === 'function'
+            ? (cwds) => this.manager.loadProject(cwds)
+            : undefined,
+        listDaemonMcpServers:
+          typeof this.manager.listMcpServers === 'function'
+            ? (options) => this.manager.listMcpServers(options)
+            : undefined,
+        reloadDaemonMcpServers:
+          typeof this.manager.reloadMcpServers === 'function'
+            ? (options) => this.manager.reloadMcpServers(options)
+            : undefined,
+        reconnectDaemonMcpServer:
+          typeof this.manager.reconnectMcpServer === 'function'
+            ? (serverId) => this.manager.reconnectMcpServer(serverId)
+            : undefined,
+        authDaemonMcpServer:
+          typeof this.manager.authMcpServer === 'function'
+            ? (request) => this.manager.authMcpServer(request)
+            : undefined,
+        emitSessionMcpChanged: (sessionId) =>
+          this.emitSessionMcpChanged(sessionId),
+        discovery: this.mcpDiscovery,
+      }),
+      ...this.runtimeMcp.handlers(),
+      ...createWorkspaceRefreshHandlers({
+        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+        isLive: (sessionId) => this.manager.isLive(sessionId),
+        getSessionConfig: (sessionId) =>
+          this.manager.get?.(sessionId)?.requireConfig?.(),
+        reloadSkills: (sessionId) =>
+          this.manager.reloadSkills(this.getCallContext(sessionId), sessionId),
+        reloadPlugins: (sessionId) =>
+          this.manager.reloadPlugins(this.getCallContext(sessionId), sessionId),
+        refreshAvailableCommands: (sessionId) =>
+          this.sendSessionAvailableCommands(sessionId),
+        hookDecisionOverrides: this.hookDecisionOverrides,
+        cancelActiveTurn: async (sessionId) => {
+          const active = this.activePrompts.get(normalizeSessionId(sessionId));
+          if (!active || active.size === 0) return;
+          const targeted = [...active];
+          const cancelledAt = Date.now();
+          for (const prompt of targeted) {
+            prompt.markCancelled(cancelledAt);
+          }
+          await this.cancel({ sessionId });
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              Promise.allSettled(targeted.map((prompt) => prompt.settled)),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, 5_000);
+                timer.unref?.();
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
+        },
+        stopBackgroundTasks: async (sessionId) => {
+          try {
+            const session = this.manager.get?.(sessionId);
+            const tasks = session?.taskRegistry?.all?.() ?? [];
+            const activeTasks = tasks.filter(
+              (task) => task.status === 'running' || task.status === 'pending',
+            );
+            if (activeTasks.length === 0) return;
+            const ctx = this.getCallContext(sessionId);
+            await Promise.allSettled(
+              activeTasks.map((task) =>
+                this.manager.stopTask(ctx, sessionId, task.id),
+              ),
+            );
+          } catch {
+            // Best-effort: an uninitialized taskRegistry or closing session
+            // must not block model-provider reload on subscription sign-out.
+          }
+        },
+        emitModelUpdate: (sessionId, payload) => {
+          const sessionKey = normalizeSessionId(sessionId);
+          if (payload.currentModelId) {
+            this.reportedModels.set(sessionKey, payload.currentModelId);
+          }
+          if (this.options.parentCapability === undefined) return;
+          void this.connection
+            .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
+              v: 1,
+              sessionId,
+              currentModelId: payload.currentModelId,
+              ...(payload.subscriptionSignedOut
+                ? { subscriptionSignedOut: true }
+                : {}),
+            })
+            .catch(() => {});
+        },
       }),
     ]);
   }
@@ -603,12 +899,21 @@ export class QwenAcpServer extends AcpServer {
     event: MidTurnEvent & {
       commandUuid?: string;
       state?: string;
-      notice?: { kind: string; currentModel?: unknown };
+      notice?: { kind: string; currentModel?: unknown; commands?: unknown };
     },
   ): void {
     const sessionKey = normalizeSessionId(sessionId);
     this.options.midTurn?.onThreadEvent(sessionId, event);
     this.options.updateMeta?.onThreadEvent(sessionId, event);
+    if (event.notice?.kind === 'commandsChanged') {
+      // Active sessions already emit via AcpSessionHost.handleNotice; cover
+      // freshly-opened pre-prompt sessions with the same ACP-filtered sender.
+      const state = this.getSessionState(sessionId);
+      if (state && !state.active && !state.disposed) {
+        void state.host.sendAvailableCommands().catch(() => {});
+      }
+      return;
+    }
     if (
       event.kind === 'commandLifecycle' &&
       typeof event.commandUuid === 'string'
@@ -738,11 +1043,49 @@ export class QwenAcpServer extends AcpServer {
   }
 
   private emitSessionMcpChanged(sessionId: string): void {
+    if (
+      this.options.parentCapability === undefined ||
+      !this.manager.isLive(sessionId)
+    ) {
+      return;
+    }
     void this.connection
       .extNotification(CHILD_NOTIFICATIONS.mcpChanged, { sessionId })
       .catch(() => {
         // Advisory: the connection is gone, and the daemon with it.
       });
+  }
+
+  private getSessionState(sessionId: string):
+    | {
+        readonly active?: boolean;
+        readonly disposed?: boolean;
+        readonly host: { sendAvailableCommands(): Promise<void> };
+      }
+    | undefined {
+    const sessions = (
+      this as unknown as {
+        sessions?: Map<
+          string,
+          {
+            readonly active?: boolean;
+            readonly disposed?: boolean;
+            readonly host: { sendAvailableCommands(): Promise<void> };
+          }
+        >;
+      }
+    ).sessions;
+    return sessions?.get(sessionId);
+  }
+
+  private async sendSessionAvailableCommands(sessionId: string): Promise<void> {
+    const state = this.getSessionState(sessionId);
+    if (!state || state.disposed) return;
+    try {
+      await state.host.sendAvailableCommands();
+    } catch {
+      // Advisory: the connection or session may already be closing.
+    }
   }
 
   private emitTitleUpdate(sessionId: string, title: string): void {
@@ -846,6 +1189,7 @@ export class QwenAcpServer extends AcpServer {
     this.activePrompts.delete(key);
     this.executingPromptIds.delete(key);
     this.turnLedger.clearSession(key);
+    this.runtimeMcp.cleanupSession(key);
     this.options.updateMeta?.clearSession(key);
   }
 
@@ -864,6 +1208,10 @@ export class QwenAcpServer extends AcpServer {
     }
     this.mcpUnsubscribers.clear();
     coreEvents.off(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
+    coreEvents.off(
+      CoreEvent.HookDiagnosticsChanged,
+      this.onHookDiagnosticsChanged,
+    );
     this.options.updateMeta?.dispose();
   }
 

@@ -151,7 +151,7 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  padding: 14px 14px 4px;
+  padding: 0 14px;
 }
 
 .channelIdentity {
@@ -223,47 +223,6 @@
 
 .errorAlert [data-slot='alert-description'] {
   overflow-wrap: anywhere;
-}
-
-.channelFooter {
-  min-height: 58px;
-  padding: 11px 14px;
-  border-block-start: 1px solid var(--border);
-}
-
-.startupControl {
-  display: flex;
-  width: 100%;
-  cursor: pointer;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-
-.startupCopy {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.startupLabel {
-  color: var(--foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  font-weight: 500;
-  line-height: 1.35;
-}
-
-.startupDescription {
-  color: var(--muted-foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  line-height: 1.4;
 }
 
 .platformSection {
