@@ -6524,6 +6524,17 @@ export function normalizeLanguage(
   return 'en';
 }
 
+export function browserLanguage(): WebShellLanguage {
+  if (typeof navigator === 'undefined') return 'en';
+  // Try navigator.language before navigator.languages. normalizeLanguage folds
+  // unsupported tags into English, so stop only for an explicit English tag.
+  for (const tag of [navigator.language, ...(navigator.languages ?? [])]) {
+    const language = normalizeLanguage(tag);
+    if (language !== 'en' || /^en(?:[-_]|$)/i.test(tag)) return language;
+  }
+  return 'en';
+}
+
 export function languageSettingToWebShellLanguage(
   value: unknown,
 ): WebShellLanguage | undefined {
@@ -6531,9 +6542,7 @@ export function languageSettingToWebShellLanguage(
   const normalized = value.trim().toLowerCase().replace(/_/g, '-');
   if (!normalized) return undefined;
   if (normalized === 'auto') {
-    return normalizeLanguage(
-      typeof navigator !== 'undefined' ? navigator.language : undefined,
-    );
+    return browserLanguage();
   }
   if (
     isTraditionalChineseTag(normalized) ||
