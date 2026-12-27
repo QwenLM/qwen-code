@@ -1,5 +1,13 @@
+import { ASSET_PREFIX } from '../../utils/composerTag';
+import { parseReplyQuotesFromMessage } from '../../utils/reply-quote';
 import type { Message } from '../../adapters/types';
 import { isRetryableTurnErrorKind } from '../../adapters/transcriptToMessages';
+
+export function hasManagedAsset(text: string, assetReference?: boolean) {
+  return typeof assetReference === 'boolean'
+    ? assetReference
+    : parseReplyQuotesFromMessage(text).body.startsWith(ASSET_PREFIX);
+}
 
 export interface RetryableManagedTurnTarget {
   /** ID of the terminal `turn_error` system message to mark as retryable. */
@@ -78,7 +86,7 @@ export function findRetryableManagedTurnError(
       return undefined;
     }
     const promptText = candidate.content.trim();
-    if (!promptText) return undefined;
+    if (!promptText || hasManagedAsset(promptText)) return undefined;
     return {
       errorMessageId: errorMessage.id,
       promptText,

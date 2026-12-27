@@ -387,9 +387,18 @@ import { useTerminalSize } from './hooks/useTerminalSize.js';
 import { useKeypress, type Key } from './hooks/useKeypress.js';
 import { ShellExecutionService } from '@qwen-code/qwen-code-core';
 import { clearCiEnv } from '../test-utils/ci-env.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 import { restorePromptStash } from '../services/prompt-stash.js';
 
 describe('AppContainer State Management', () => {
+  // One test below runs the real config.initialize(), which warms the tool
+  // registry; under heavy parallel CI load that can exceed the default
+  // timeout without any real hang. Vitest reads each test's timeout when it
+  // registers, so this must precede the first test.
+  const timeoutMs =
+    isSlowTestHost() || process.env['RUNNER_OS'] === 'macOS' ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
+
   it('hands the delete command the session logger, so the log purge is live', async () => {
     deleteCommandOptions.length = 0;
     const { unmount } = render(
@@ -410,11 +419,6 @@ describe('AppContainer State Management', () => {
     ).toBeInstanceOf(Function);
     unmount();
   });
-
-  // One test below runs the real config.initialize(), which warms the tool
-  // registry; under heavy parallel CI load that can exceed the default
-  // timeout without any real hang.
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
 
   // That same initialize() creates a real ExtensionStore under the resolved
   // QWEN_HOME (~/.qwen when unset); some runners — including the

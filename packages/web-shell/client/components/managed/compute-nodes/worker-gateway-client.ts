@@ -190,8 +190,46 @@ export interface WorkerGatewayClientOptions {
   readonly managementToken?: string;
 }
 
+export type EffectiveExternalWorkspaceMode =
+  | 'files-and-shell'
+  | 'files-only-server-disabled'
+  | 'files-only-node-disabled'
+  | 'files-only-workspace-isolation'
+  | 'unknown';
+
+export interface WorkerGatewayOpsPolicy {
+  readonly externalShellEnabled: boolean | null;
+}
+
+export function resolveEffectiveNodeWorkspaceMode(
+  nodeCapabilities: readonly string[] | undefined,
+  externalShellEnabled: boolean | null | undefined,
+  isolationClass?: WorkspaceIsolationClass,
+): EffectiveExternalWorkspaceMode {
+  if (isolationClass === 'workspace') {
+    return 'files-only-workspace-isolation';
+  }
+  if (!nodeCapabilities || nodeCapabilities.length === 0) {
+    return 'unknown';
+  }
+  const nodeSupportsShell = nodeCapabilities.includes('fg-shell/1');
+  if (!nodeSupportsShell) {
+    return 'files-only-node-disabled';
+  }
+  if (externalShellEnabled === false) {
+    return 'files-only-server-disabled';
+  }
+  if (externalShellEnabled === true) {
+    return 'files-and-shell';
+  }
+  return 'unknown';
+}
+
 export interface WorkerGatewayClient {
   readonly baseUrl: string;
+  // No AbortSignal: the ops-policy promise is shared across callers, so one
+  // caller's abort must not cancel the others' fetch.
+  getOpsPolicy?(): Promise<WorkerGatewayOpsPolicy | null>;
   approveDeviceCode(
     request: DeviceCodeApproveRequest,
     signal?: AbortSignal,
@@ -744,6 +782,10 @@ export function createWorkerGatewayClient(
   const encodeNodePath = (nodeId: string, suffix = ''): string =>
     `${API_BASE_PATH}/nodes/${encodeURIComponent(nodeId)}${suffix}`;
 
+  // A non-null policy is cached for this client's lifetime; a remount (new
+  // client instance) refreshes it. A null result clears the cache so it retries.
+  let opsPolicyCache: Promise<WorkerGatewayOpsPolicy | null> | undefined;
+
   const resolveManagedLocalGatewayOrigin = async (
     signal?: AbortSignal,
   ): Promise<string | undefined> => {
@@ -790,6 +832,49 @@ export function createWorkerGatewayClient(
 
   return {
     baseUrl,
+
+    getOpsPolicy() {
+      if (!options.request || baseUrl) {
+        return Promise.resolve(null);
+      }
+      if (opsPolicyCache) {
+        return opsPolicyCache;
+      }
+      const load = (async (): Promise<WorkerGatewayOpsPolicy | null> => {
+        let status: {
+          workerGateway?: {
+            enabled?: boolean;
+            externalShellEnabled?: boolean;
+          };
+        } | null = null;
+        try {
+          status = await requestJson<{
+            workerGateway?: {
+              enabled?: boolean;
+              externalShellEnabled?: boolean;
+            };
+          }>('/managed/local/ops/status', { method: 'GET' });
+        } catch {
+          return null;
+        }
+        const gateway = status?.workerGateway;
+        if (!gateway?.enabled) {
+          return null;
+        }
+        const externalShellEnabled =
+          typeof gateway.externalShellEnabled === 'boolean'
+            ? gateway.externalShellEnabled
+            : null;
+        return { externalShellEnabled };
+      })();
+      opsPolicyCache = load;
+      void load.then((value) => {
+        if (value === null && opsPolicyCache === load) {
+          opsPolicyCache = undefined;
+        }
+      });
+      return load;
+    },
 
     async approveDeviceCode(request, signal) {
       return requestJson<DeviceCodeApproveResponse>(
