@@ -25,7 +25,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     token: 'test',
     capabilities: {
       features: ['channel_management'],
-      workspaces: ['/a', '/b', '/untrusted'].map((cwd) => ({
+      workspaces: ['/a', '/a/b', '/b', '/untrusted'].map((cwd) => ({
         id: cwd,
         cwd,
         trusted: cwd !== '/untrusted',
@@ -185,6 +185,10 @@ it('returns focus to the active filter when the focused card leaves that filter'
     stopButton!.click();
   });
   expect(stop).toHaveBeenCalledWith('a');
+  act(() => {
+    stopButton!.disabled = true;
+    stopButton!.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  });
   channels.mockReturnValue({
     channels: makeInstances('stopped'),
     catalog: [],
@@ -308,7 +312,36 @@ it('shares one bounded journal and displays only the newest qualifying times per
 });
 
 it('keeps startup preference visible without enabling read-only writes', async () => {
+  channels.mockReturnValue({
+    channels: instances,
+    catalog: [
+      {
+        type: 'github',
+        displayName: 'GitHub',
+        manageable: true,
+        fields: [],
+      },
+    ],
+    snapshot: { revision: '1' },
+    setStartup: startup,
+  });
   render('/untrusted');
+  const editButton = host.querySelector<HTMLButtonElement>(
+    '[aria-label="Edit connected"]',
+  );
+  expect(editButton?.hasAttribute('disabled')).toBe(true);
+  await act(async () => {
+    editButton?.click();
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  const platformButton = host.querySelector<HTMLButtonElement>(
+    '[data-testid="channel-platform-github"]',
+  );
+  expect(platformButton?.hasAttribute('disabled')).toBe(true);
+  await act(async () => {
+    platformButton?.click();
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
   const more = host.querySelector('[aria-label="More actions for connected"]');
   expect(more?.hasAttribute('disabled')).toBe(false);
   await act(async () => {
@@ -511,12 +544,22 @@ it('disables menu writes while another channel action is in flight', async () =>
       connected: instances['connected'],
       stopped: instances['stopped'],
     },
-    catalog: [],
+    catalog: [
+      {
+        type: 'github',
+        displayName: 'GitHub',
+        manageable: true,
+        fields: [],
+      },
+    ],
     snapshot: { revision: '1' },
     setStartup: startup,
     start,
   });
   render();
+  const editButton = () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="Edit connected"]');
+  expect(editButton()?.hasAttribute('disabled')).toBe(false);
   const more = host.querySelector('[aria-label="More actions for connected"]');
   await act(async () => {
     more?.dispatchEvent(
@@ -535,6 +578,7 @@ it('disables menu writes while another channel action is in flight', async () =>
   });
   expect(start).toHaveBeenCalledWith('stopped');
   expect(more?.hasAttribute('disabled')).toBe(false);
+  expect(editButton()?.hasAttribute('disabled')).toBe(true);
   const busyItems = document.querySelectorAll('[role^="menuitem"]');
   expect(busyItems).toHaveLength(3);
   for (const item of busyItems)
@@ -782,8 +826,11 @@ it('disables editor save on a busy workspace and re-enables it for another works
   });
 });
 
-it('clears a failed card action only after a successful refresh', async () => {
-  const setStartup = vi.fn().mockRejectedValue(new Error('revision conflict'));
+it('clears a failed card action only after success and without crossing workspaces', async () => {
+  const setStartup = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('nested workspace conflict'))
+    .mockRejectedValueOnce(new Error('root workspace conflict'));
   const reload = vi
     .fn()
     .mockResolvedValueOnce(undefined)
@@ -798,34 +845,41 @@ it('clears a failed card action only after a successful refresh', async () => {
     setStartup,
     reload,
   });
-  render();
-  const more = host.querySelector('[aria-label="More actions for connected"]');
-  await act(async () => {
-    more?.dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+  const triggerStartupFailure = async (cwd: string, message: string) => {
+    render(cwd);
+    const more = host.querySelector(
+      '[aria-label="More actions for connected"]',
     );
-  });
+    await act(async () => {
+      more?.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    await act(async () => {
+      document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')?.click();
+    });
+    expect(host.textContent).toContain(message);
+  };
+  await triggerStartupFailure('/a/b', 'nested workspace conflict');
+  await triggerStartupFailure('/a', 'root workspace conflict');
+  expect(setStartup).toHaveBeenCalledTimes(2);
+  const refresh = () =>
+    Array.from(host.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Refresh',
+    );
   await act(async () => {
-    document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')?.click();
-  });
-  expect(setStartup).toHaveBeenCalledWith('connected', {
-    expectedRevision: '1',
-    enabled: true,
-  });
-  expect(host.textContent).toContain('revision conflict');
-  const refresh = Array.from(host.querySelectorAll('button')).find(
-    (button) => button.textContent === 'Refresh',
-  );
-  await act(async () => {
-    refresh?.click();
+    refresh()?.click();
   });
   expect(reload).toHaveBeenCalledTimes(1);
-  expect(host.textContent).toContain('revision conflict');
+  expect(host.textContent).toContain('root workspace conflict');
   await act(async () => {
-    refresh?.click();
+    refresh()?.click();
   });
   expect(reload).toHaveBeenCalledTimes(2);
-  expect(host.textContent).not.toContain('revision conflict');
+  expect(host.textContent).not.toContain('root workspace conflict');
+  render('/a/b');
+  expect(host.textContent).toContain('nested workspace conflict');
+  expect(host.textContent).not.toContain('root workspace conflict');
 });
 
 it('skips journal reads for untrusted or empty workspaces', () => {

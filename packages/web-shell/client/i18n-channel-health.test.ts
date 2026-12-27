@@ -35,10 +35,12 @@ describe('channel health catalog parity', () => {
       const vars = CHANNEL_HEALTH_VARS[key];
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
+      if (vars) expect(en).toContain('bot');
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
+        if (vars) expect(translated).toContain('bot');
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }

@@ -841,11 +841,16 @@ export function ChannelsManagerPage({
                 focusWasInCardsRef.current = true;
               }}
               onBlur={(event: FocusEvent<HTMLDivElement>) => {
+                const related = event.relatedTarget as Node | null;
+                const target = event.target as HTMLElement;
                 if (
-                  !event.currentTarget.contains(
-                    event.relatedTarget as Node | null,
-                  )
+                  !related &&
+                  target instanceof HTMLButtonElement &&
+                  target.disabled
                 ) {
+                  return;
+                }
+                if (!event.currentTarget.contains(related)) {
                   focusWasInCardsRef.current = false;
                 }
               }}
