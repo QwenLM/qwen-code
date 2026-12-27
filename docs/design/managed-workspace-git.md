@@ -59,7 +59,9 @@ type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 
 Use fixed argv, literal paths, bounded reads and a clean environment; disable optional locks, prompts, lazy fetch, external diff, textconv, hooks and executable filters. Reject unsafe configurations rather than executing helpers. Never read reserved `.qwen-managed-worktrees` content from the parent checkout. No secrets or credential lookup.
 
-`diffFile` accepts only the current `path`. Resolve renames inside the verified checkout using the same detection as `diff`. For a rename, validate the derived `oldPath` under the same path and scope rules and pass both literal paths after `git diff -M HEAD --`. Restricting Git to the new path alone makes the whole file appear added. Return only the requested file’s hunks.
+`diffFile` accepts only the current `path`. Resolve renames inside the verified checkout using the same detection as `diff`. Apply the shared `workspaceFilePath` grammar to both `path` and the derived `oldPath`, also rejecting `.` and drive prefixes. This excludes control characters, backslashes and private segments (`.git`, `.qwen-child-workspaces`, `.qwen-managed-*`) at any depth. If the source is invalid, count the rename in `hiddenCount` and return unavailable hunks for the destination. Otherwise pass both literal paths after `git diff -M HEAD --`. Restricting Git to the new path alone makes the whole file appear added. Return only the requested file’s hunks.
+
+Check the source index against core’s 64 MiB limit before copying it. Bound the copy to the checked size and preserve the original timestamp to the second. Return `workspace_git_unavailable` for oversized or active split indexes, since Git can refresh shared index timestamps even with optional locks disabled.
 
 ## B — authorization and worker
 
