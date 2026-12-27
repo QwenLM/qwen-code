@@ -1,0 +1,391 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import {
+  fetchGitDiff,
+  fetchGitDiffHunksForFile,
+  fetchGitLog,
+  getGitWorkingTreeStatus,
+} from '@qwen-code/qwen-code-core/utils/gitDiff.js';
+import { readWorkspaceGit, type Query } from './workspace-git-read.js';
+
+let root: string;
+function git(...args: string[]) {
+  return execFileSync('git', args, {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      PATH: process.env['PATH'],
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: devNull,
+    },
+  }).trim();
+}
+function write(path: string, text: string) {
+  writeFileSync(join(root, path), text);
+}
+function commit(subject = 'first') {
+  git('add', '-A');
+  git(
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.org',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    subject,
+  );
+}
+async function read(query: Query) {
+  const result = await readWorkspaceGit(root, query);
+  expect(result.operation).toBe(query.operation);
+  expect(result.data).not.toHaveProperty('workspaceCwd');
+  expect(result.data).not.toHaveProperty('worktreeSupported');
+  return result.data;
+}
+function snapshot() {
+  return {
+    index: readFileSync(join(root, '.git/index')),
+    head: git('rev-parse', 'HEAD'),
+    refs: git('show-ref'),
+  };
+}
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'workspace-git-read-'));
+  git('init', '-qb', 'main');
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+
+it('matches daemon counts, numstat, deletions, renames and hunks without refreshing the index or refs', async () => {
+  write('a', 'base\n');
+  write('old', 'rename\n');
+  write('gone', 'remove');
+  write('same', 'no');
+  write('binary', '\0');
+  commit();
+  git('mv', 'old', 'new');
+  git('rm', 'gone');
+  write('a', 'staged\n');
+  git('add', 'a');
+  write('a', 'work\n');
+  write('extra', 'one\ntwo');
+  write('binary', '\0x');
+  write('raw', '\0raw');
+  const before = snapshot();
+  const status = await read({ operation: 'status' });
+  expect(status).toEqual({
+    v: 2,
+    ...(await getGitWorkingTreeStatus(root, { lightweight: true })),
+    stashCount: undefined,
+  });
+  const core = await fetchGitDiff(root);
+  expect(core).not.toBeNull();
+  expect(await read({ operation: 'diff' })).toEqual({
+    v: 1,
+    available: true,
+    ...core!.stats,
+    hiddenCount: 0,
+    files: [...core!.perFileStats].map(([path, row]) => ({
+      path,
+      isUntracked: false,
+      isDeleted: false,
+      truncated: false,
+      ...row,
+    })),
+  });
+  for (const path of ['a', 'new', 'gone', 'extra']) {
+    const hunks = await fetchGitDiffHunksForFile(root, path);
+    expect(hunks?.hunks.length).toBeGreaterThan(0);
+    expect(await read({ operation: 'diffFile', path })).toEqual({
+      v: 1,
+      path,
+      available: true,
+      hunks: hunks!.hunks,
+    });
+  }
+  for (const path of ['same', 'binary', 'raw'])
+    expect(await read({ operation: 'diffFile', path })).toEqual({
+      v: 1,
+      path,
+      available: false,
+      hunks: [],
+    });
+  expect(snapshot()).toEqual(before);
+});
+
+it('keeps unborn branch and returns unavailable for HEAD reads', async () => {
+  write('new', 'text');
+  expect(await read({ operation: 'status' })).toMatchObject({
+    branch: 'main',
+    hasHead: false,
+    detached: false,
+    untracked: 1,
+  });
+  expect(await read({ operation: 'diff' })).toEqual({
+    v: 1,
+    available: false,
+    files: [],
+    filesCount: 0,
+    linesAdded: 0,
+    linesRemoved: 0,
+    hiddenCount: 0,
+  });
+  expect(await read({ operation: 'diffFile', path: 'new' })).toEqual({
+    v: 1,
+    available: false,
+    hunks: [],
+    path: 'new',
+  });
+  expect(await read({ operation: 'log' })).toEqual({
+    v: 1,
+    available: false,
+    entries: [],
+    hasMore: false,
+  });
+});
+
+it('pages only detached HEAD history and shows the short SHA', async () => {
+  commit();
+  commit('second');
+  commit('third');
+  git('checkout', '-q', '--detach', 'HEAD~1');
+  expect(await read({ operation: 'status' })).toMatchObject({
+    branch: git('rev-parse', '--short', 'HEAD'),
+    hasHead: true,
+    detached: true,
+  });
+  const core = await fetchGitLog(root);
+  expect(core?.entries.map((e) => e.subject)).toEqual(['second', 'first']);
+  for (const skip of [0, 1, 2]) {
+    const entries = core!.entries.slice(skip, skip + 1).map((e) => ({
+      sha: e.sha,
+      shortSha: e.shortSha,
+      authorName: e.authorName,
+      authorEmail: e.authorEmail,
+      authorDate: e.authorDate,
+      subject: e.subject,
+      ...(e.refs ? { refs: e.refs } : {}),
+      parents: e.parents,
+    }));
+    expect(await read({ operation: 'log', skip, limit: 1 })).toEqual({
+      v: 1,
+      available: true,
+      entries,
+      hasMore: skip === 0,
+    });
+  }
+});
+
+it('does not expand pathspecs or expose reserved worktrees, including tracked files', async () => {
+  const dir = '.qwen-managed-worktrees';
+  mkdirSync(join(root, dir));
+  write(`${dir}/tracked`, 'before');
+  write('other', 'before');
+  write('[x]', 'literal');
+  commit();
+  write(`${dir}/tracked`, 'hidden');
+  write(`${dir}/extra`, 'hidden');
+  write('other', 'changed');
+  write('[x]', 'after');
+  write('x', 'other');
+  expect(await read({ operation: 'status' })).toMatchObject({
+    untracked: 1,
+    unstaged: 2,
+  });
+  const summary = await read({ operation: 'diff' });
+  expect(summary).toMatchObject({
+    filesCount: 3,
+    linesAdded: 3,
+    linesRemoved: 2,
+  });
+  expect(JSON.stringify(summary)).not.toContain(dir);
+  expect(await read({ operation: 'diffFile', path: '[x]' })).toMatchObject({
+    available: true,
+    hunks: [{ lines: expect.arrayContaining(['+after']) }],
+  });
+  for (const path of ['*', ':(glob)**'])
+    expect(await read({ operation: 'diffFile', path })).toMatchObject({
+      available: false,
+      hunks: [],
+    });
+});
+
+it('reads a linked checkout without falling back to its parent', async () => {
+  commit();
+  const child = join(root, '.qwen-managed-worktrees', 'child');
+  git('worktree', 'add', '-qb', 'child', child);
+  expect(await readWorkspaceGit(child, { operation: 'status' })).toMatchObject({
+    data: { branch: 'child' },
+  });
+  rmSync(join(child, '.git'));
+  await expect(
+    readWorkspaceGit(child, { operation: 'status' }),
+  ).rejects.toMatchObject({ code: 'workspace_git_not_repository' });
+});
+
+it('caps visible rows, tracked and new lines, and byte counts independently', async () => {
+  write('a', 'old');
+  commit();
+  write('a', 'a\n'.repeat(401));
+  write('b', 'b\n'.repeat(401));
+  write('c', 'c'.repeat(1000001));
+  for (let i = 0; i < 50; i++) write(`z${i}`, 'z');
+  expect(await read({ operation: 'diff' })).toMatchObject({
+    filesCount: 53,
+    hiddenCount: 3,
+    linesAdded: 852,
+    files: expect.arrayContaining([
+      expect.objectContaining({ path: 'c', truncated: true, added: 0 }),
+    ]),
+  });
+  for (const path of ['a', 'b']) {
+    const data = await read({ operation: 'diffFile', path });
+    expect(data).toMatchObject({ available: true, truncated: true });
+    if (!('hunks' in data)) throw new Error('Expected hunks');
+    const lines = data.hunks[0].lines;
+    expect(lines.filter((line) => !line.startsWith('\\'))).toHaveLength(400);
+    expect(lines.filter((line) => line.startsWith('\\'))).toEqual(
+      path === 'a' ? ['\\ No newline at end of file'] : [],
+    );
+  }
+  for (let i = 50; i < 498; i++) write(`z${i}`, 'z');
+  expect(await read({ operation: 'diff' })).toMatchObject({
+    filesCount: 501,
+    hiddenCount: 501,
+    linesAdded: 401,
+    files: [],
+  });
+});
+
+it('rejects malformed queries, symlink components and reserved paths', async () => {
+  symlinkSync(tmpdir(), join(root, 'link'), 'dir');
+  for (const path of [
+    '',
+    '/etc',
+    'C:x',
+    'a\\b',
+    'a\0b',
+    'a//b',
+    './a',
+    'a/..',
+    'link',
+    'link/x',
+    '.git/config',
+    '.qwen-managed-worktrees/private',
+  ])
+    await expect(read({ operation: 'diffFile', path })).rejects.toMatchObject({
+      code: 'invalid_request',
+    });
+  for (const query of [
+    { operation: 'status', auth: {} },
+    { operation: 'log', skip: -1 },
+    { operation: 'log', skip: 10001 },
+    { operation: 'log', limit: 0 },
+    { operation: 'log', limit: 201 },
+    { operation: 'log', limit: 1.1 },
+    { operation: 'push' },
+  ])
+    await expect(read(query as Query)).rejects.toMatchObject({
+      code: 'invalid_request',
+    });
+});
+
+it('ignores ambient Git settings and rejects local and worktree executable config before invoking helpers', async () => {
+  write('.gitattributes', 'a filter=test\n');
+  write('a', 'old');
+  commit();
+  write('a', 'changed');
+  vi.stubEnv('GIT_DIR', '/missing');
+  vi.stubEnv('GIT_EXTERNAL_DIFF', 'touch marker');
+  vi.stubEnv('GIT_CONFIG_COUNT', '1');
+  expect(await read({ operation: 'diff' })).toMatchObject({ filesCount: 1 });
+  git('config', 'extensions.worktreeConfig', 'true');
+  for (const [scope, key] of [
+    ['--local', 'filter.test.clean'],
+    ['--worktree', 'filter.test.process'],
+    ['--local', 'diff.test.textconv'],
+    ['--local', 'include.path'],
+    ['--local', 'diff.external'],
+    ['--local', 'core.hooksPath'],
+    ['--local', 'core.fsmonitor'],
+  ]) {
+    git('config', scope, key, 'touch marker');
+    await expect(read({ operation: 'status' })).rejects.toMatchObject({
+      code: 'workspace_git_unavailable',
+    });
+    git('config', scope, '--unset', key);
+  }
+  expect(existsSync(join(root, 'marker'))).toBe(false);
+});
+
+it('counts conflicts but withholds transient diffs', async () => {
+  write('a', 'base');
+  commit();
+  git('checkout', '-qb', 'side');
+  write('a', 'side');
+  commit('side');
+  git('checkout', '-q', 'main');
+  write('a', 'main');
+  commit('main');
+  expect(() =>
+    git(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.org',
+      'merge',
+      'side',
+    ),
+  ).toThrow();
+  expect(await read({ operation: 'status' })).toMatchObject({
+    conflicted: 1,
+    staged: 0,
+    unstaged: 0,
+  });
+  expect(await read({ operation: 'diff' })).toMatchObject({
+    available: false,
+    files: [],
+  });
+  expect(await read({ operation: 'diffFile', path: 'a' })).toMatchObject({
+    available: false,
+    hunks: [],
+  });
+});
+
+it('fails closed on excessive patch output', async () => {
+  write('a', 'base');
+  commit();
+  write('a', 'x'.repeat(2100000));
+  await expect(
+    read({ operation: 'diffFile', path: 'a' }),
+  ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
+});
+
+it('never converts a broken index into clean status or echoes diagnostics', async () => {
+  commit();
+  write('.git/index', 'broken');
+  await expect(read({ operation: 'status' })).rejects.toMatchObject({
+    code: 'workspace_git_unavailable',
+    message: 'workspace_git_unavailable',
+  });
+});

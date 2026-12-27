@@ -1,0 +1,419 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFile } from 'node:child_process';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
+import { devNull } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { promisify } from 'node:util';
+import { z } from 'zod';
+import {
+  DEFAULT_LOG_LIMIT,
+  MAX_DIFF_SIZE_BYTES,
+  MAX_FILES,
+  MAX_FILES_FOR_DETAILS,
+  MAX_LINES_PER_FILE,
+  MAX_LOG_LIMIT,
+  parseDeletedFromNameStatus,
+  parseGitDiff,
+  parseGitNumstat,
+  parseStatusBranchLine,
+  parseStatusEntries,
+} from '@qwen-code/qwen-code-core/utils/gitDiff.js';
+import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import type {
+  DaemonGitLog,
+  DaemonWorkspaceGitDiff,
+  DaemonWorkspaceGitDiffHunks,
+  DaemonWorkspaceGitStatus,
+} from '@qwen-code/sdk/daemon';
+
+const querySchema = z.discriminatedUnion('operation', [
+  z.strictObject({ operation: z.literal('status') }),
+  z.strictObject({ operation: z.literal('diff') }),
+  z.strictObject({ operation: z.literal('diffFile'), path: z.string().min(1) }),
+  z.strictObject({
+    operation: z.literal('log'),
+    skip: z.int().min(0).max(10000).optional(),
+    limit: z.int().min(1).max(MAX_LOG_LIMIT).optional(),
+  }),
+]);
+export type Query = z.infer<typeof querySchema>;
+type Public<T> = Omit<T, 'workspaceCwd' | 'worktreeSupported'>;
+export type Result =
+  | { operation: 'status'; data: Public<DaemonWorkspaceGitStatus> }
+  | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
+  | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
+  | { operation: 'log'; data: Public<DaemonGitLog> };
+export type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
+
+class ReadError extends Error {
+  constructor(
+    readonly code:
+      | 'invalid_request'
+      | 'workspace_git_not_repository'
+      | 'workspace_git_unavailable' = 'workspace_git_unavailable',
+  ) {
+    super(code);
+  }
+}
+
+const run = promisify(execFile);
+const reserved = '.qwen-managed-worktrees';
+const scope = ['--', `:(top,exclude,icase)${reserved}`];
+const diff = [
+  'diff',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--ignore-submodules=all',
+  '-M',
+];
+const others = ['ls-files', '-z', '--others', '--exclude-standard'];
+type Git = (...args: string[]) => Promise<string>;
+
+function reader(root: string): Git {
+  const deadline = Date.now() + 25000;
+  return async (...args) => {
+    const timeout = Math.min(5000, deadline - Date.now());
+    if (timeout <= 0) throw new ReadError();
+    const { stdout, stderr } = await run(
+      'git',
+      [
+        '--git-dir=.git',
+        '--work-tree=.',
+        '--no-pager',
+        ...(args[0] === 'config'
+          ? []
+          : [...NO_EXEC_CONFIG, '-c', `core.hooksPath=${devNull}`]),
+        '-c',
+        'core.quotePath=false',
+        '-c',
+        'core.untrackedCache=false',
+        '-c',
+        'color.ui=false',
+        ...args,
+      ],
+      {
+        cwd: root,
+        timeout,
+        maxBuffer: 2 * 1024 * 1024,
+        windowsHide: true,
+        env: {
+          PATH: process.env['PATH'],
+          LC_ALL: 'C',
+          HOME: devNull,
+          XDG_CONFIG_HOME: devNull,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: devNull,
+          GIT_ATTR_NOSYSTEM: '1',
+          GIT_OPTIONAL_LOCKS: '0',
+          GIT_NO_REPLACE_OBJECTS: '1',
+          GIT_NO_LAZY_FETCH: '1',
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_ALLOW_PROTOCOL: '',
+        },
+      },
+    );
+    if (stderr) throw new ReadError();
+    return stdout;
+  };
+}
+
+async function stat(path: string) {
+  return lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+}
+
+async function checkFile(root: string, path: string) {
+  const segments = path.split('/');
+  if (
+    /^[a-z]:|[\\\0]/i.test(path) ||
+    segments.some(
+      (s) =>
+        !s ||
+        s === '.' ||
+        s === '..' ||
+        s.toLowerCase() === '.git' ||
+        s.toLowerCase() === reserved,
+    )
+  )
+    throw new ReadError('invalid_request');
+  let current = root;
+  for (const [i, segment] of segments.entries()) {
+    current = join(current, segment);
+    const info = await stat(current);
+    if (!info) break;
+    if (i === segments.length - 1 ? !info.isFile() : !info.isDirectory())
+      throw new ReadError('invalid_request');
+  }
+}
+
+function records(output: string) {
+  if (!output) return [];
+  if (!output.endsWith('\0')) throw new ReadError();
+  return output.slice(0, -1).split('\0');
+}
+
+async function untracked(root: string, path: string) {
+  const file = join(root, path);
+  if (!(await stat(file))?.isFile()) return null;
+  await checkFile(root, path);
+  const handle = await open(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return null;
+    const bytes = Buffer.allocUnsafe(Math.min(info.size, MAX_DIFF_SIZE_BYTES));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset,
+      );
+      if (!bytesRead) throw new ReadError();
+      offset += bytesRead;
+    }
+    if (bytes.subarray(0, 8192).includes(0)) return null;
+    const truncated = info.size > bytes.length;
+    let added = 0;
+    for (const byte of bytes) if (byte === 10) added++;
+    if (!truncated && bytes.length && bytes.at(-1) !== 10) added++;
+    return { bytes, added, truncated };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function summary(
+  root: string,
+  git: Git,
+  available: boolean,
+): Promise<Public<DaemonWorkspaceGitDiff>> {
+  const { stats, perFileStats } = parseGitNumstat(
+    available ? await git(...diff, '--numstat', '-z', 'HEAD', ...scope) : '',
+  );
+  const paths = available ? records(await git(...others, ...scope)) : [];
+  stats.filesCount += paths.length;
+  if (stats.filesCount > MAX_FILES_FOR_DETAILS) perFileStats.clear();
+  else if (available) {
+    const deleted = parseDeletedFromNameStatus(
+      await git(...diff, '--name-status', '-z', 'HEAD', ...scope),
+    );
+    for (const [path, row] of perFileStats)
+      if (deleted.has(path)) row.isDeleted = true;
+    for (const path of paths) {
+      const file = await untracked(root, path);
+      const added = file?.added ?? 0;
+      stats.linesAdded += added;
+      if (perFileStats.size < MAX_FILES)
+        perFileStats.set(path, {
+          added,
+          removed: 0,
+          isBinary: !file,
+          isUntracked: true,
+          truncated: file?.truncated ?? false,
+        });
+    }
+  }
+  const files = [...perFileStats].map(([path, row]) => ({
+    path,
+    ...row,
+    isDeleted: row.isDeleted ?? false,
+    isUntracked: row.isUntracked ?? false,
+    truncated: row.truncated ?? false,
+  }));
+  return {
+    v: 1,
+    available,
+    ...stats,
+    files,
+    hiddenCount: stats.filesCount - files.length,
+  };
+}
+
+async function fileDiff(
+  root: string,
+  git: Git,
+  path: string,
+  available: boolean,
+): Promise<Public<DaemonWorkspaceGitDiffHunks>> {
+  const result: Public<DaemonWorkspaceGitDiffHunks> = {
+    v: 1,
+    path,
+    available: false,
+    hunks: [],
+  };
+  if (!available) return result;
+  const literal = `:(top,literal)${path}`;
+  const patch = await git(
+    ...diff,
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
+    'HEAD',
+    '--',
+    literal,
+  );
+  if (Buffer.byteLength(patch) > MAX_DIFF_SIZE_BYTES) throw new ReadError();
+  const truncated = new Set<string>();
+  result.hunks = parseGitDiff(patch, truncated).get(path) ?? [];
+  if (truncated.has(path)) result.truncated = true;
+  if (!patch && (await git(...others, '--', literal)) === `${path}\0`) {
+    const file = await untracked(root, path);
+    if (file?.bytes.length) {
+      const lines = file.bytes.toString().split('\n', MAX_LINES_PER_FILE + 1);
+      if (lines.at(-1) === '' && file.added <= MAX_LINES_PER_FILE) lines.pop();
+      if (file.truncated || lines.length > MAX_LINES_PER_FILE)
+        result.truncated = true;
+      const shown = lines.slice(0, MAX_LINES_PER_FILE);
+      result.hunks.push({
+        oldStart: 0,
+        oldLines: 0,
+        newStart: 1,
+        newLines: shown.length,
+        lines: shown.map((line) => '+' + line),
+      });
+    }
+  }
+  result.available = result.hunks.length > 0;
+  return result;
+}
+
+async function history(
+  git: Git,
+  available: boolean,
+  skip = 0,
+  limit = DEFAULT_LOG_LIMIT,
+): Promise<Public<DaemonGitLog>> {
+  if (!available) return { v: 1, available, entries: [], hasMore: false };
+  const fields = records(
+    await git(
+      'log',
+      '--no-show-signature',
+      '--no-color',
+      '-z',
+      '--format=%H%x00%h%x00%an%x00%ae%x00%at%x00%s%x00%D%x00%P',
+      `--skip=${skip}`,
+      `--max-count=${limit + 1}`,
+      'HEAD',
+      '--',
+    ),
+  );
+  if (fields.length % 8) throw new ReadError();
+  const entries = [];
+  for (let i = 0; i < fields.length; i += 8) {
+    const [
+      sha,
+      shortSha,
+      authorName,
+      authorEmail,
+      date,
+      subject,
+      refs,
+      parents,
+    ] = fields.slice(i, i + 8);
+    entries.push({
+      sha,
+      shortSha,
+      authorName,
+      authorEmail,
+      authorDate: Number(date),
+      subject,
+      ...(refs ? { refs } : {}),
+      parents: parents ? parents.split(' ') : [],
+    });
+  }
+  return {
+    v: 1,
+    available,
+    entries: entries.slice(0, limit),
+    hasMore: entries.length > limit,
+  };
+}
+
+export const readWorkspaceGit: GitReader = async (root, raw) => {
+  try {
+    const query = querySchema.parse(raw);
+    const { operation } = query;
+    if (!isAbsolute(root)) throw new ReadError('invalid_request');
+    if (operation === 'diffFile') await checkFile(root, query.path);
+    const marker = await stat(join(root, '.git'));
+    if (!marker) throw new ReadError('workspace_git_not_repository');
+    if (!marker.isFile() && !marker.isDirectory()) throw new ReadError();
+    const git = reader(root);
+    const keys = records(
+      await git('config', '--no-includes', '--name-only', '--list', '-z'),
+    );
+    for (const key of keys) {
+      if (
+        /^(filter|include|includeif)\./i.test(key) ||
+        /^core\.(worktree|attributesfile|excludesfile|fsmonitor|hookspath)$/i.test(
+          key,
+        ) ||
+        /^(extensions\.partialclone|remote\..+\.promisor)$/is.test(key) ||
+        /^diff\.(external|orderfile|.+\.(command|textconv))$/is.test(key) ||
+        /^merge\..+\.driver$/is.test(key)
+      )
+        throw new ReadError();
+    }
+    const [header, ...tokens] = records(
+      await git(
+        'status',
+        '--porcelain=v1',
+        '--branch',
+        '-z',
+        '--untracked-files=normal',
+        '--ignore-submodules=all',
+        ...scope,
+      ),
+    );
+    const branch = parseStatusBranchLine(header ?? '');
+    if (!branch.detached && !branch.branch) throw new ReadError();
+    if (operation === 'status') {
+      if (branch.detached)
+        branch.branch = (await git('rev-parse', '--short', 'HEAD')).trim();
+      return {
+        operation,
+        data: { v: 2, ...branch, ...parseStatusEntries(tokens) },
+      };
+    }
+    if (operation === 'log')
+      return {
+        operation,
+        data: await history(git, branch.hasHead, query.skip, query.limit),
+      };
+    const dir = (await git('rev-parse', '--absolute-git-dir')).trimEnd();
+    const transient = await Promise.all(
+      [
+        'MERGE_HEAD',
+        'CHERRY_PICK_HEAD',
+        'REVERT_HEAD',
+        'rebase-merge',
+        'rebase-apply',
+      ].map((name) => stat(join(dir, name))),
+    );
+    const available = branch.hasHead && !transient.some(Boolean);
+    if (operation === 'diff')
+      return { operation, data: await summary(root, git, available) };
+    return {
+      operation,
+      data: await fileDiff(root, git, query.path, available),
+    };
+  } catch (error) {
+    if (error instanceof ReadError) throw error;
+    throw new ReadError(
+      error instanceof z.ZodError
+        ? 'invalid_request'
+        : 'workspace_git_unavailable',
+    );
+  }
+};
