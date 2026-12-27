@@ -24,6 +24,7 @@ import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-cl
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
+import { createWorkerGatewayClient } from './compute-nodes/worker-gateway-client';
 import type {
   ManagedAgentCommandOptions,
   ManagedAgentPendingAction,
@@ -317,6 +318,12 @@ export function createJavaManagedAgentProvider(
 ): ManagedAgentProvider {
   const client = new JavaManagedAgentClient(options);
   const preferenceListeners = new Set<ManagedModelPreferencesListener>();
+  const workerGateway = createWorkerGatewayClient({
+    baseUrl: normalizeProviderBaseUrl(options.baseUrl),
+    getHeaders: options.getHeaders,
+    credentials: options.credentials ?? 'include',
+    fetch: options.fetch,
+  });
   const browserSave = options.saveArtifact
     ? undefined
     : resolveBrowserArtifactSave();
@@ -1286,6 +1293,19 @@ export function createJavaManagedAgentProvider(
           workspaceBinding: {
             agentId,
             modelPresets: options.modelPresets,
+            personalWorker: {
+              listNodes: (request) =>
+                workerGateway.listNodes({ signal: request?.signal }),
+              listDirectory: (nodeId, path, request) =>
+                workerGateway.listDirectory(nodeId, path, request?.signal),
+              probeDirectory: (nodeId, path, request) =>
+                workerGateway.probeDirectory(nodeId, path, request?.signal),
+              createWorkspace: (request, command) =>
+                workerGateway.createWorkspace(
+                  { ...request, idempotencyKey: command.idempotencyKey },
+                  command.signal,
+                ),
+            },
             registration: {
               listNodes: (request) => client.listRuntimeNodes(request.signal),
               async checkDirectory(request, options) {
@@ -2143,14 +2163,18 @@ function requireMcpManagementSnapshot(
   return snapshot;
 }
 
-function storageKey(options: JavaManagedAgentProviderOptions): string {
+function normalizeProviderBaseUrl(baseUrl: string): string {
   const base = new URL(
-    options.baseUrl,
+    baseUrl,
     typeof window === 'undefined' ? 'http://localhost' : window.location.origin,
   );
   base.search = '';
   base.hash = '';
-  const baseKey = `${base.origin}${base.pathname.replace(/\/+$/, '')}`;
+  return `${base.origin}${base.pathname.replace(/\/+$/, '')}`;
+}
+
+function storageKey(options: JavaManagedAgentProviderOptions): string {
+  const baseKey = normalizeProviderBaseUrl(options.baseUrl);
   const scope = options.productScope ?? 'default';
   const prefix = `${baseKey}:managed:${scope}`;
   return options.enableWorkspaceBinding

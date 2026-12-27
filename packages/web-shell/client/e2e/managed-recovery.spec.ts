@@ -374,7 +374,13 @@ test('recovery evidence controls sending even after Java failure @smoke', async 
 }) => {
   const scenario = await installRecovery(page);
   const send = page.getByRole('button', { name: 'Send message', exact: true });
-  await expect(send).toBeDisabled();
+  await expect(send).toBeHidden();
+  await expect(
+    page.locator('[data-web-shell-composer-submit]'),
+  ).toHaveAttribute('hidden', '');
+  await expect(page.locator('[data-web-shell-composer-continue]')).toHaveCount(
+    0,
+  );
   await expect(
     page.getByRole('region', { name: 'Session recovery' }),
   ).toHaveCount(0);
@@ -612,6 +618,7 @@ test.describe('reattach Russian narrow touch layout', () => {
     expect(boxesOverlap(searchBox!, narrowBannerBox!)).toBe(false);
     expect(boxesOverlap(searchBox!, triggerBox!)).toBe(false);
     const submit = page.locator('[data-web-shell-composer-submit]');
+    await page.locator('textarea[data-web-shell-composer-editor]').fill('Hi');
     const narrowSubmitBox = await submit.boundingBox();
     expect(narrowSubmitBox).not.toBeNull();
     expect(narrowSubmitBox!.y + narrowSubmitBox!.height).toBeLessThanOrEqual(
@@ -671,6 +678,7 @@ test.describe('reattach on a short portrait touch viewport with history', () => 
     expect(triggerBox).not.toBeNull();
     expect(boxesOverlap(searchBox!, bannerBox!)).toBe(false);
     expect(boxesOverlap(searchBox!, triggerBox!)).toBe(false);
+    await page.locator('textarea[data-web-shell-composer-editor]').fill('Hi');
     const submit = page.locator('[data-web-shell-composer-submit]');
     const submitBox = await submit.boundingBox();
     expect(submitBox).not.toBeNull();
@@ -753,7 +761,10 @@ test('unresolved turn conflict blocks sending even when the message queue is ava
     name: 'Send message',
     exact: true,
   });
-  await expect(send).toBeDisabled();
+  await expect(send).toBeHidden();
+  await expect(page.locator('[data-web-shell-composer-continue]')).toHaveCount(
+    0,
+  );
   await expect(editor).toHaveAttribute('contenteditable', 'false');
   expect(
     scenario.writes.some((write) => write.path.endsWith('/turns/submit')),
@@ -822,7 +833,10 @@ test('refresh tracks the original cancel operation until cancellation is confirm
   ).toBe(true);
   await expect(
     page.getByRole('button', { name: 'Send message', exact: true }),
-  ).toBeDisabled();
+  ).toBeHidden();
+  await expect(page.locator('[data-web-shell-composer-continue]')).toHaveCount(
+    0,
+  );
   scenario.summary.activeTurn!.status = 'cancelled';
   scenario.summary.recovery = {
     state: 'ready',
@@ -943,7 +957,10 @@ for (const theme of ['light', 'dark'] as const) {
         await expect(error).toBeVisible();
         await expect(error).toHaveCount(1);
         await expect(error.locator('../..')).toHaveClass(/error/);
-        await expect(send).toBeDisabled();
+        await expect(send).toBeHidden();
+        await expect(
+          page.locator('[data-web-shell-composer-continue]'),
+        ).toHaveCount(0);
       } else {
         await page
           .locator('[data-web-shell-composer-editor] .cm-content')
@@ -1151,6 +1168,7 @@ test.describe('reattach portrait layout at the compact breakpoint boundary', () 
       expect(submitBox).not.toBeNull();
       expect(submitBox!.y + submitBox!.height).toBeLessThanOrEqual(height);
     };
+    await page.locator('textarea[data-web-shell-composer-editor]').fill('Hi');
     await assertLayout(650);
     await page.setViewportSize({ width: 320, height: 761 });
     await assertLayout(761);
