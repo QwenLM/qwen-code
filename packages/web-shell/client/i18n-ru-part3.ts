@@ -466,6 +466,7 @@ export const RU_PART3: Record<
   'prLinks.state.paused': 'Пауза',
   'prLinks.state.closed': 'Закрыт',
   'prLinks.state.merged': 'Влит',
+  'prLinks.state.disabled': 'Отключено',
   'autofixPrWatches.rowKind': 'Автоисправление',
   'watchManagement.here': 'Этот сеанс',
   'watchManagement.other': 'Другой сеанс',
