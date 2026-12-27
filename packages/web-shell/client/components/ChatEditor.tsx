@@ -20,8 +20,6 @@ import type {
   RefObject,
   DragEvent as ReactDragEvent,
   ChangeEvent as ReactChangeEvent,
-  MouseEvent as ReactMouseEvent,
-  PointerEvent as ReactPointerEvent,
 } from 'react';
 import { Tooltip as TooltipPrimitive } from 'radix-ui';
 import { useOptionalComposerWorkspace } from '../hooks/useComposerWorkspace.js';
@@ -189,6 +187,7 @@ import {
   ComposerVoiceControls,
   useComposerVoiceBridge,
 } from './composer/ComposerVoiceControls';
+import { useComposerButtonPress } from './composer/useComposerButtonPress';
 import { useSimpleComposerPress } from './composer/useSimpleComposerPress';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
@@ -299,8 +298,6 @@ function collectDroppedFiles(dataTransfer: DataTransfer): File[] {
   }
   return files;
 }
-
-const TOUCH_DOUBLE_TAP_WINDOW_MS = 350;
 
 const ACTIVE_TOOLBAR_ACTIONS = [
   'approvalMode',
@@ -2909,31 +2906,8 @@ export const ChatEditor = memo(
     const gitModeDraft = gitModeDraftProp ?? internalGitModeDraft;
     const setGitModeDraft = onGitModeDraftChange ?? setInternalGitModeDraft;
     const isMobile = Boolean(core.mobileComposer);
-    // Touch-down blur guard shared by the mobile Send and Stop controls. Do
-    // not dismiss the software keyboard between touch-down and click: the
-    // resulting viewport resize would move the control out from under the same
-    // tap before its click is dispatched (#12462).
-    //
-    // Gate it on the pointer that started the press, not the composer backend:
-    // the history-search panel closes on an *unprevented* window `mousedown`
-    // (useComposerCore's outside handler bails on `defaultPrevented`), so
-    // swallowing a real mouse press would leave the panel open over the
-    // just-sent draft. A finger always emits `touchstart` first — which closes
-    // the panel — before the compatibility `mousedown`, so only touch presses
-    // suppress the blur.
-    const pressWasTouchRef = useRef(false);
-    const ignoreStopTapUntil = useRef(0);
-    const touchDownGuard = {
-      onTouchStart: () => {
-        pressWasTouchRef.current = true;
-      },
-      onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
-        pressWasTouchRef.current = event.pointerType !== 'mouse';
-      },
-      onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => {
-        if (pressWasTouchRef.current) event.preventDefault();
-      },
-    };
+    const { touchDownGuard, recordContinuePress, isRepeatedStopPress } =
+      useComposerButtonPress();
     const [mobileFocused, setMobileFocused] = useState(false);
     const mobileFocus = useMobileEditingFocus();
     const [expandedEditor, setExpandedEditor] = useState(false);
@@ -4948,12 +4922,9 @@ export const ChatEditor = memo(
               }}
               onClick={(e) => {
                 e.stopPropagation();
-                const tap = pressWasTouchRef.current && e.detail > 0;
                 if (continueAction) {
                   if (continueAction.pending) return;
-                  ignoreStopTapUntil.current = tap
-                    ? e.timeStamp + TOUCH_DOUBLE_TAP_WINDOW_MS
-                    : 0;
+                  recordContinuePress(e);
                   continueAction.onClick();
                   return;
                 }
@@ -4961,12 +4932,7 @@ export const ChatEditor = memo(
                   return;
                 }
                 if (stopAffordance) {
-                  // WebKit reports detail 1 for both taps. Only consume the
-                  // trailing tap so the next deliberate Stop still works.
-                  const repeatedTap =
-                    tap && e.timeStamp < ignoreStopTapUntil.current;
-                  ignoreStopTapUntil.current = 0;
-                  if (!repeatedTap && e.detail <= 1) onCancel?.();
+                  if (!isRepeatedStopPress(e)) onCancel?.();
                   return;
                 }
                 core.submitText();

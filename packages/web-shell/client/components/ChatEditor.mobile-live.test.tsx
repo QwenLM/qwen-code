@@ -460,6 +460,46 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
     },
   );
 
+  it.each([
+    [1, 1],
+    [2, 1],
+    [2, 3],
+  ])(
+    'allows Stop after a double tap with click counts 1, %i, %i',
+    (second, third) => {
+      const h = setupHarness(400);
+      const resume = vi.fn();
+      const cancel = vi.fn();
+      try {
+        h.renderProps({
+          continueAction: {
+            label: 'Continue',
+            pending: false,
+            onClick: resume,
+          },
+        });
+        const button = h.container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-composer-continue]',
+        )!;
+        const tap = (detail: number) => {
+          button.dispatchEvent(new Event('touchstart', { bubbles: true }));
+          button.dispatchEvent(
+            new MouseEvent('click', { bubbles: true, detail }),
+          );
+        };
+        tap(1);
+        expect(resume).toHaveBeenCalledOnce();
+        h.renderProps({ isRunning: true, onCancel: cancel });
+        tap(second);
+        expect(cancel).not.toHaveBeenCalled();
+        tap(third);
+        expect(cancel).toHaveBeenCalledOnce();
+      } finally {
+        h.cleanup();
+      }
+    },
+  );
+
   it('keeps Continue enabled while draft submission is blocked', () => {
     const h = setupHarness(400);
     composerCoreState.submitBlocked = true;
