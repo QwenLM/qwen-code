@@ -633,13 +633,19 @@ export async function main() {
   // Performance checkpoint
   profileCheckpoint('after_load_settings');
 
-  // Emit settings warnings early so the parent process surfaces them
-  // before relaunchAppInChildProcess() exits (the child has empty
-  // migrationWarnings because the parent already renamed the file).
-  const settingsWarnings = getSettingsWarnings(settings);
-  for (const warning of settingsWarnings) {
-    writeStderrLine(warning);
-  }
+  const emittedStartupWarnings = new Set<string>();
+  const writeStartupWarnings = (warnings: readonly string[]) => {
+    for (const warning of warnings) {
+      if (emittedStartupWarnings.has(warning)) continue;
+      emittedStartupWarnings.add(warning);
+      writeStderrLine(warning);
+    }
+  };
+  // A migration can rename a file before the child reads it. Leave
+  // repeatable diagnostics to the final process, including early exits.
+  writeStartupWarnings(
+    getSettingsWarnings(settings, { migrationOnly: !argv.listExtensions }),
+  );
   // Corruption notification no longer goes through migrationWarnings —
   // check corruptedPath directly to keep stderr visible in relaunch.
   if (settings.corruptedPath) {
@@ -958,6 +964,10 @@ export async function main() {
       });
     }
   }
+
+  // The supervisor has handed off at this point. Emit settings diagnostics
+  // here even for ACP and other commands that skip UI initialization.
+  writeStartupWarnings(getSettingsWarnings(settings));
 
   if (isAcpMode && process.env[QWEN_CODE_SERVE_ENV] === '1') {
     // A daemon-spawned ACP child hosts sessions for arbitrary workspaces.
@@ -1496,7 +1506,6 @@ export async function main() {
           : []),
       ]),
     ];
-    const emittedStartupWarnings = new Set(startupWarnings);
 
     // Surface critical startup warnings (corrupted settings, recovery, etc.)
     // to stderr so they are visible regardless of UI mode. In interactive
@@ -1505,9 +1514,7 @@ export async function main() {
     // unaware that their settings were reset. Writing to stderr before
     // the TUI takes over ensures the message is visible in the terminal
     // scrollback. In non-interactive mode this is the *only* channel.
-    for (const warning of startupWarnings) {
-      writeStderrLine(warning);
-    }
+    writeStartupWarnings(startupWarnings);
 
     // Render UI, passing necessary config values. Check that there is no command line question.
     profileCheckpoint('before_render');
@@ -1677,11 +1684,7 @@ export async function main() {
     if (inputFormat !== InputFormat.STREAM_JSON) {
       profileCheckpoint('config_initialize_start');
       await config.initialize();
-      for (const warning of config.getWarnings()) {
-        if (emittedStartupWarnings.has(warning)) continue;
-        emittedStartupWarnings.add(warning);
-        writeStderrLine(warning);
-      }
+      writeStartupWarnings(config.getWarnings());
       profileCheckpoint('config_initialize_end');
 
       // Non-interactive paths feed a prompt to the model immediately after

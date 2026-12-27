@@ -12,12 +12,13 @@ import { isValidAdvisorMaxUses } from '@qwen-code/qwen-code-core/config/config-c
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   describeHookTimeout,
-  LEGACY_MILLISECOND_TIMEOUT_THRESHOLD,
+  legacyTimeoutRewriteSeconds,
 } from '@qwen-code/qwen-code-core/hooks/hook-timeout.js';
 import {
   HookEventName,
   HookType,
   type HookDefinition,
+  isCommandHookArgs,
   isNonBlankHookCommand,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
@@ -434,7 +435,7 @@ function getModelProvidersOverrideWarnings(
 function getHookTimeoutWarnings(file: SettingsFile): string[] {
   const events:
     | Partial<Record<HookEventName, readonly HookDefinition[]>>
-    | undefined = file.originalSettings.hooks;
+    | undefined = file.settings.hooks;
   if (!events || file.rawJson === undefined) return [];
 
   const warnings: string[] = [];
@@ -452,7 +453,12 @@ function getHookTimeoutWarnings(file: SettingsFile): string[] {
       for (const [j, hook] of group.hooks.entries()) {
         if (
           hook?.type !== HookType.Command ||
-          !isNonBlankHookCommand(hook.command)
+          typeof hook.command !== 'string' ||
+          !hook.command ||
+          // Only the exec form requires a non-blank executable.
+          (hook.args !== undefined &&
+            (!isCommandHookArgs(hook.args) ||
+              !isNonBlankHookCommand(hook.command)))
         ) {
           continue;
         }
@@ -461,9 +467,8 @@ function getHookTimeoutWarnings(file: SettingsFile): string[] {
           hook.timeout,
         );
         if (source !== 'legacy-milliseconds' || timeoutMs === null) continue;
-        const seconds = timeoutMs / 1000;
-        // Larger values would still be read as milliseconds after conversion.
-        if (seconds >= LEGACY_MILLISECOND_TIMEOUT_THRESHOLD) continue;
+        const seconds = legacyTimeoutRewriteSeconds(timeoutMs);
+        if (seconds === null) continue;
 
         warnings.push(
           `Warning: hooks.${event}[${i}].hooks[${j}].timeout in ${filePath} would be read as ${timeoutMs} ms if this hook runs. ` +
@@ -482,13 +487,18 @@ function getHookTimeoutWarnings(file: SettingsFile): string[] {
  * For `$version: 2` settings files, we do not apply implicit migrations.
  * Instead, we surface actionable, de-duplicated warnings in the terminal UI.
  */
-export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
+export function getSettingsWarnings(
+  loadedSettings: LoadedSettings,
+  options: { migrationOnly?: boolean } = {},
+): string[] {
   const warningSet = new Set<string>();
 
   // Add migration warnings first
   for (const warning of loadedSettings.migrationWarnings) {
     warningSet.add(`Warning: ${warning}`);
   }
+  // The parent can rename files before the relaunched CLI reads them.
+  if (options.migrationOnly) return [...warningSet];
 
   for (const scope of [SettingScope.User, SettingScope.Workspace]) {
     const settingsFile = loadedSettings.forScope(scope);

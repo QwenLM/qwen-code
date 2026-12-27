@@ -1650,6 +1650,16 @@ describe('llm.tsx main function', () => {
     }
   });
 
+  const hook = { type: 'command', command: 'check', timeout: 1500 };
+  const hookSettings = { hooks: { PreToolUse: [{ hooks: [hook] }] } };
+  const userWithHook = {
+    ...userSettings,
+    settings: hookSettings,
+    originalSettings: hookSettings,
+    rawJson: JSON.stringify(hookSettings),
+  };
+  const timeoutKey = 'hooks.PreToolUse[0].hooks[0].timeout';
+
   // Pins the process-replacement predicate in llm.tsx: a one-shot headless
   // prompt replaces the already-loaded process, while supervisor-backed
   // modes (ACP, -i, stream-json / file / json-fd input) keep the parent.
@@ -1658,6 +1668,9 @@ describe('llm.tsx main function', () => {
   // emits a relaunch exit code, so it keeps the execve optimization like any
   // other one-shot prompt.
   describe('relaunch routing', () => {
+    const canExecve =
+      typeof process.execve === 'function' &&
+      !['win32', 'os400'].includes(process.platform);
     // 'in-process': no relaunch at all; otherwise the replaceProcess flag
     // passed to the supervised relaunch.
     const rows: Array<{
@@ -1670,12 +1683,12 @@ describe('llm.tsx main function', () => {
       {
         label: 'plain one-shot prompt',
         argv: { prompt: 'summarize this repository' },
-        expected: 'in-process',
+        expected: canExecve ? 'in-process' : true,
       },
       {
         label: 'headless slash-command prompt',
         argv: { prompt: '/update' },
-        expected: 'in-process',
+        expected: canExecve ? 'in-process' : true,
       },
       {
         label: 'acp mode',
@@ -1685,7 +1698,7 @@ describe('llm.tsx main function', () => {
       {
         label: 'interactive prompt (-i)',
         argv: { prompt: 'hi', promptInteractive: 'follow-up' },
-        expected: 'in-process',
+        expected: canExecve ? 'in-process' : false,
       },
       {
         label: 'file input',
@@ -1713,7 +1726,7 @@ describe('llm.tsx main function', () => {
         // going through a supervising parent.
         label: 'plain interactive launch (no prompt)',
         argv: {},
-        expected: 'in-process',
+        expected: canExecve ? 'in-process' : false,
       },
       {
         // Modules loaded before .env / settings.env were applied read the old
@@ -1745,7 +1758,9 @@ describe('llm.tsx main function', () => {
         vi.stubEnv('QWEN_CODE_NO_RELAUNCH', '');
 
         const { parseArguments } = await import('./config/parse-arguments.js');
-        const { loadSettings } = await import('./config/settings.js');
+        const { loadSettings, SettingScope } = await import(
+          './config/settings.js'
+        );
         const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
         const { relaunchAppInChildProcess } = await import(
           './utils/relaunch.js'
@@ -1760,7 +1775,7 @@ describe('llm.tsx main function', () => {
         vi.mocked(parseArguments).mockResolvedValue(argv as CliArgs);
         vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
         vi.mocked(loadSettings).mockReturnValue({
-          user: userSettings,
+          user: userWithHook,
           errors: [],
           merged: {
             advanced: {},
@@ -1771,8 +1786,9 @@ describe('llm.tsx main function', () => {
               : undefined,
           },
           setValue: vi.fn(),
-          forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
-          migrationWarnings: [],
+          forScope: (scope: string) =>
+            scope === SettingScope.User ? userWithHook : userSettings,
+          migrationWarnings: ['migrated settings'],
           getSystemHooks: () => undefined,
           getUserHooks: () => undefined,
           getProjectHooks: () => undefined,
@@ -1790,6 +1806,7 @@ describe('llm.tsx main function', () => {
           throw new Error('stop after routing check');
         });
 
+        mockWriteStderrLine.mockClear();
         try {
           await expect(main()).rejects.toThrow('stop after routing check');
         } finally {
@@ -1802,6 +1819,12 @@ describe('llm.tsx main function', () => {
           }
         }
 
+        expect(mockWriteStderrLine).toHaveBeenCalledWith(
+          'Warning: migrated settings',
+        );
+        expect(mockWriteStderrLine).not.toHaveBeenCalledWith(
+          expect.stringContaining(timeoutKey),
+        );
         expect(route).toBe(expected);
       },
     );
@@ -2232,7 +2255,7 @@ describe('llm.tsx main function', () => {
     });
   });
 
-  it('writes non-interactive warnings discovered during config initialization', async () => {
+  it('writes a hook timeout warning once and still surfaces late config warnings', async () => {
     const originalNoRelaunch = process.env['QWEN_CODE_NO_RELAUNCH'];
     const originalIsTTY = Object.getOwnPropertyDescriptor(
       process.stdin,
@@ -2251,7 +2274,7 @@ describe('llm.tsx main function', () => {
       });
     const { loadCliConfig } = await import('./config/config.js');
     const { parseArguments } = await import('./config/parse-arguments.js');
-    const { loadSettings } = await import('./config/settings.js');
+    const { loadSettings, SettingScope } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const validatorModule = await import('./validateNonInterActiveAuth.js');
     const nonInteractiveModule = await import('./nonInteractiveCli.js');
@@ -2317,7 +2340,7 @@ describe('llm.tsx main function', () => {
       extensions: [],
     } as unknown as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
-      user: userSettings,
+      user: userWithHook,
       errors: [],
       merged: {
         advanced: {},
@@ -2325,7 +2348,8 @@ describe('llm.tsx main function', () => {
         ui: {},
       },
       setValue: vi.fn(),
-      forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
+      forScope: (scope: string) =>
+        scope === SettingScope.User ? userWithHook : userSettings,
       migrationWarnings: [],
       getSystemHooks: () => undefined,
       getUserHooks: () => undefined,
@@ -2356,6 +2380,11 @@ describe('llm.tsx main function', () => {
       }
     }
 
+    expect(
+      mockWriteStderrLine.mock.calls.filter(([line]) =>
+        line.includes(timeoutKey),
+      ),
+    ).toHaveLength(1);
     expect(mockWriteStderrLine).toHaveBeenCalledWith('late memory warning');
     expect(initializerModule.initializeApp).toHaveBeenCalledWith(
       configStub,

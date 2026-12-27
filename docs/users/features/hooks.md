@@ -132,7 +132,7 @@ Command hooks execute commands via child processes. Input JSON is passed through
 
 Command, HTTP and prompt hooks use seconds for `timeout`. SDK-registered function hooks use milliseconds. A command hook with an invalid timeout such as `"30s"` uses the 60-second default.
 
-For compatibility, command hooks still interpret values of `1000` or more as milliseconds. At startup, Qwen Code warns about values from `1000` up to but excluding `1000000`. The warning identifies the settings file and the hook's position, even if the hook is disabled. Divide the value by 1000 to keep the same duration in seconds. For example, change `10000` to `10` or `1500` to `1.5`.
+For compatibility, command hooks still interpret values of `1000` or more as milliseconds. At startup, Qwen Code warns about values from `1000` up to but excluding `1000000`. The warning identifies the settings file and the hook's position, even if the hook is disabled. If you use an environment variable for the timeout, the warning uses its resolved value. Update the variable or replace the placeholder in that hook. Divide the value by 1000 to keep the same duration in seconds. For example, change `10000` to `10` or `1500` to `1.5`.
 
 For durations of 1000 seconds or longer, keep the value in milliseconds. Use `1800000` for 30 minutes. With debug logging enabled (`QWEN_DEBUG_LOG_FILE=1`), each command hook with a millisecond or ignored `timeout` is named once per session in that session's debug log.
 

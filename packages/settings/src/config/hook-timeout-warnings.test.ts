@@ -80,7 +80,7 @@ describe('command hook timeout warnings', () => {
     expect(warnings[0]).toContain('hooks.PreToolUse[1].hooks[1].timeout');
     expect(warnings[0]).toContain('would be read as 1500 ms');
     expect(warnings[0]).toContain('1.5 seconds');
-    expect(warnings[0]).not.toMatch(/private-|\p{Cc}|\p{Cf}/u);
+    expect(warnings[0]).not.toMatch(/private-|[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
   });
 
   it('checks both managed scopes even when the workspace is untrusted', () => {
@@ -96,6 +96,33 @@ describe('command hook timeout warnings', () => {
     );
     expect(warnings.join('\n')).toContain('60000 ms');
     expect(warnings.join('\n')).not.toContain('hideWindowTitle');
+  });
+
+  it('uses the resolved timeout without changing the saved placeholder', () => {
+    vi.stubEnv('HOOK_TIMEOUT', '1500');
+    write(user, [command('${HOOK_TIMEOUT}')]);
+    const settings = load();
+    const warnings = getSettingsWarnings(settings);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('1500 ms');
+    expect(warnings[0]).toContain('1.5 seconds');
+    expect(fs.readFileSync(user, 'utf8')).toContain('${HOOK_TIMEOUT}');
+  });
+
+  it('skips invalid exec arguments and blank executables but keeps shell commands', () => {
+    write(user, [
+      { ...command(10000), args: 'oops' },
+      { ...command(10000), args: ['ok', 1] },
+      { ...command(10000), command: ' ', args: [] },
+      { ...command(10000), command: '' },
+      { ...command(10000), command: ' ' },
+      { ...command(10000), args: [] },
+    ]);
+    const warnings = getSettingsWarnings(load());
+    expect(warnings).toEqual([
+      expect.stringContaining('hooks.PreToolUse[0].hooks[4].timeout'),
+      expect.stringContaining('hooks.PreToolUse[0].hooks[5].timeout'),
+    ]);
   });
 
   it('only suggests seconds when the command timeout can be rewritten', () => {
@@ -120,7 +147,6 @@ describe('command hook timeout warnings', () => {
         timeout: 10000,
       },
       { type: 'prompt', prompt: 'unused', timeout: 10000 },
-      { type: 'command', command: ' ', timeout: 10000 },
     ]);
     const warnings = getSettingsWarnings(load());
     expect(warnings).toHaveLength(2);
@@ -140,11 +166,11 @@ describe('command hook timeout warnings', () => {
       },
     });
     const settings = load();
-    settings.user.path = '\x1b[32muser\u202e\n.json';
+    settings.user.path = '\x1b[32muser\u202e\u2028\u2029\n.json';
     const warnings = getSettingsWarnings(settings);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('user.json');
     expect(warnings[0]).toContain('hooks.PreToolUse[2].hooks[1].timeout');
-    expect(warnings[0]).not.toMatch(/\p{Cc}|\p{Cf}/u);
+    expect(warnings[0]).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
   });
 });
