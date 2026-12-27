@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -129,7 +130,14 @@ class SessionRecoveryServiceTest {
     void aFirstTurnThatFailedWithItsWorktreeDoesNotReadAsReady() {
         failBeforeAnyClaim();
         worktree("failed");
-        assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+        assertThat(recovery.actions().recheck()).isTrue();
+        assertThatThrownBy(() -> service.recheck("tenant", "actor", "session", "turn"))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("recovery_recheck_unavailable"));
+        // anyString() would miss a call with a null prompt.
+        verify(harness, never()).recheckRecoveryCleanup(any(), any(), any());
     }
 
     // The worktree decides only whether another Turn can start, not whose cleanup is still owed.
