@@ -958,6 +958,16 @@ export class BackgroundShellRegistry {
   }
 
   /**
+   * Settle entries whose child already exited while only output flush is
+   * pending, leaving still-running shells untouched.
+   */
+  settlePendingExits(): void {
+    for (const entry of Array.from(this.entries.values())) {
+      entry.settlePendingExit?.();
+    }
+  }
+
+  /**
    * Cancel every still-running entry. Called on session/Config shutdown so
    * background shells don't outlive the CLI process and leak orphaned
    * children. Symmetric with `BackgroundTaskRegistry.abortAll()` for the

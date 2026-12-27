@@ -5496,9 +5496,6 @@ class QwenAgent implements Agent {
           // Session multi-agent records deferred behind the turn that just
           // settled land now, while the recorder still accepts writes.
           await session.flushDeferredExternalRecords?.();
-          // Settle pending exits while the recorder still accepts writes.
-          const config = session.getConfig();
-          config.getBackgroundShellRegistry().abortAll('session_dispose');
           recorder?.finalize();
           let flushError: unknown;
           try {
@@ -5509,6 +5506,9 @@ class QwenAgent implements Agent {
           if (flushError !== undefined && requireFlush) {
             throw flushError;
           }
+          // Settle pending exits before close() stops accepting writes.
+          const config = session.getConfig();
+          config.getBackgroundShellRegistry().settlePendingExits();
 
           let closeError: unknown;
           try {

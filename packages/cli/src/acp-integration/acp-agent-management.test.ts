@@ -126,7 +126,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
   function makeLiveSessionInnerConfig(
     recording: ReturnType<typeof makeRecordingService> | null,
   ) {
-    const shellRegistry = { abortAll: vi.fn() };
+    const reg = { abortAll: vi.fn(), settlePendingExits: vi.fn() };
     return {
       getModelProvidersConfig: vi.fn(),
       getProviderProtocolConfig: vi.fn().mockReturnValue({}),
@@ -168,7 +168,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
         .mockImplementation(() => recording?.hasWriteOwnership() === true),
       getSessionRuntimeBaseDir: vi.fn().mockReturnValue('/runtime-a'),
       getSessionService: vi.fn(() => new SessionService('/tmp')),
-      getBackgroundShellRegistry: vi.fn(() => shellRegistry),
+      getBackgroundShellRegistry: vi.fn(() => reg),
     };
   }
 
@@ -1459,11 +1459,11 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
       });
       expect(recording.flush).toHaveBeenCalled();
       expect(recording.close).toHaveBeenCalled();
-      const shellRegistry = innerConfig.getBackgroundShellRegistry();
-      expect(shellRegistry.abortAll).toHaveBeenCalledWith('session_dispose');
-      expect(shellRegistry.abortAll.mock.invocationCallOrder[0]).toBeLessThan(
-        recording.close.mock.invocationCallOrder[0],
-      );
+      const shells = innerConfig.getBackgroundShellRegistry();
+      expect(shells.settlePendingExits).toHaveBeenCalled();
+      expect(
+        shells.settlePendingExits.mock.invocationCallOrder[0],
+      ).toBeLessThan(recording.close.mock.invocationCallOrder[0]);
       await expect(
         agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
           sessionId: liveSessionId,

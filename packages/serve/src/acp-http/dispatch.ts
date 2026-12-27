@@ -2770,8 +2770,8 @@ export class AcpDispatcher {
                 ownership,
               );
               if (
-                (method === 'session/resume' ||
-                  (method === 'session/load' && !initialReplayOnDelivery)) &&
+                method === 'session/load' &&
+                !initialReplayOnDelivery &&
                 conn.sessions.get(sessionId)?.stream !== undefined
               ) {
                 void delivery.then(

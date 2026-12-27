@@ -842,7 +842,7 @@ describe('BackgroundShellRegistry', () => {
       expect(e.notified).toBe(false);
       expect(e.interruptedBy).toBeUndefined();
       expect(settle).not.toHaveBeenCalled();
-      settle();
+      reg.settlePendingExits();
       expect(reg.get('a')!.status).toBe('completed');
       expect(callback.mock.calls[0]?.[2].status).toBe('completed');
     });
