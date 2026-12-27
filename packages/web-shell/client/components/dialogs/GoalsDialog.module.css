@@ -256,12 +256,12 @@
 .secondaryActions .iconAction {
   justify-content: flex-start;
 }
-.iconAction {
-  gap: 6px;
-}
 .hint {
   color: var(--status-attention-fg);
-  font-size: var(--web-shell-text-sm, 13px);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 .budgetRow[data-usage='warning'] {
   --usage-color: var(--status-attention-fg);
@@ -343,6 +343,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
 }
 
 .iconAction:hover:not(:disabled) {

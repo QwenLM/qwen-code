@@ -32,7 +32,10 @@
   background: transparent;
   cursor: pointer;
   flex: 1 1 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.25;
 }
 
@@ -83,7 +86,10 @@
   flex-wrap: wrap;
   flex: 0 0 100%;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   gap: 4px;
 }
 

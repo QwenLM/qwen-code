@@ -1038,6 +1038,26 @@ describe('GoalsDialog', () => {
     });
   });
 
+  it('closes More actions on an outside press, not when its summary loses focus', async () => {
+    await mount([baseGoal()]);
+    const details = document.querySelector('details')!;
+    const summary = details.querySelector('summary')!;
+    await act(async () => {
+      details.open = true;
+      details.dispatchEvent(new Event('toggle'));
+    });
+    act(() => {
+      summary.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+      );
+    });
+    expect(details.open).toBe(true);
+    act(() => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    expect(details.open).toBe(false);
+  });
+
   it('clears a goal after confirmation and reloads the list', async () => {
     await mount([baseGoal()]);
     actions.listGoals.mockResolvedValue({ goals: [], droppedCount: 0 });

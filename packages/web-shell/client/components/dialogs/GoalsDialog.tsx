@@ -91,6 +91,85 @@ function GoalObjective({ text }: { text: string }) {
   );
 }
 
+function GoalCardMenu({
+  canEdit,
+  busy,
+  onEdit,
+  onClear,
+}: {
+  canEdit: boolean;
+  busy: boolean;
+  onEdit: () => void;
+  onClear: () => void;
+}) {
+  const { t } = useI18n();
+  const ref = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!ref.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [open]);
+  const close = () => {
+    setOpen(false);
+    ref.current?.querySelector('summary')?.focus();
+  };
+  return (
+    <details
+      ref={ref}
+      className={styles.more}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && open) {
+          event.stopPropagation();
+          close();
+        }
+      }}
+    >
+      <summary
+        className={styles.iconAction}
+        aria-label={t('sidebar.moreActions')}
+      >
+        <Ellipsis size={16} aria-hidden="true" />
+      </summary>
+      <div className={styles.secondaryActions}>
+        {canEdit && (
+          <button
+            type="button"
+            className={styles.iconAction}
+            onClick={() => {
+              close();
+              onEdit();
+            }}
+            disabled={busy}
+            aria-label={t('goal.edit')}
+          >
+            <Pencil size={15} aria-hidden="true" />
+            {t('goal.edit')}
+          </button>
+        )}
+        <button
+          type="button"
+          className={styles.iconAction}
+          onClick={() => {
+            close();
+            onClear();
+          }}
+          disabled={busy}
+          aria-label={t('goals.clear')}
+        >
+          <Trash2 size={15} aria-hidden="true" />
+          {t('goals.clear')}
+        </button>
+      </div>
+    </details>
+  );
+}
+
 interface GoalBudgetBar {
   key: 'turns' | 'tokens' | 'time';
   label: string;
@@ -860,51 +939,12 @@ export function GoalsDialog({
                       {renew && resumeLabel}
                     </button>
                   )}
-                  <details
-                    className={styles.more}
-                    onBlur={(event) => {
-                      if (!event.currentTarget.contains(event.relatedTarget))
-                        event.currentTarget.open = false;
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Escape' && event.currentTarget.open) {
-                        event.stopPropagation();
-                        event.currentTarget.open = false;
-                        event.currentTarget.querySelector('summary')?.focus();
-                      }
-                    }}
-                  >
-                    <summary
-                      className={styles.iconAction}
-                      aria-label={t('sidebar.moreActions')}
-                    >
-                      <Ellipsis size={16} aria-hidden="true" />
-                    </summary>
-                    <div className={styles.secondaryActions}>
-                      {canEdit && (
-                        <button
-                          type="button"
-                          className={styles.iconAction}
-                          onClick={() => openEdit(item)}
-                          disabled={busy}
-                          aria-label={t('goal.edit')}
-                        >
-                          <Pencil size={15} aria-hidden="true" />
-                          {t('goal.edit')}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className={styles.iconAction}
-                        onClick={() => setConfirm({ item, action: 'clear' })}
-                        disabled={busy}
-                        aria-label={t('goals.clear')}
-                      >
-                        <Trash2 size={15} aria-hidden="true" />
-                        {t('goals.clear')}
-                      </button>
-                    </div>
-                  </details>
+                  <GoalCardMenu
+                    canEdit={canEdit}
+                    busy={busy}
+                    onEdit={() => openEdit(item)}
+                    onClear={() => setConfirm({ item, action: 'clear' })}
+                  />
                 </div>
               </div>
               <GoalObjective text={goal.objective} />

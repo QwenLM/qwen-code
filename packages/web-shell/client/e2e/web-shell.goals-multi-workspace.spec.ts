@@ -133,7 +133,11 @@ test('clearing from More actions only affects the confirmed session', async ({
     daemon.requests.filter(
       (r) => r.method === 'POST' && r.path.endsWith('/goal'),
     );
-  await more.click();
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await expect(clear).toBeVisible();
+  await more.evaluate((el) => (el as HTMLElement).blur());
+  await expect(clear).toBeVisible();
   await clear.click();
   await expect(confirm).toContainText('secondary goal');
   await confirm.getByRole('button', { name: 'Cancel' }).click();
