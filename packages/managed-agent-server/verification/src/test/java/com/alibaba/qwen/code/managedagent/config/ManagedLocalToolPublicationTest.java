@@ -135,6 +135,9 @@ class ManagedLocalToolPublicationTest {
         store.putIfAbsent(key, first);
         store.putIfAbsent(key, second);
 
+        Path storedObject = root.resolve(DigestUtils.sha256Hex(key) + ".bin");
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(storedObject)))
+                .isEqualTo("rw-------");
         assertThat(store.objectSize(key)).isEqualTo(first.length);
         try (var stream = store.open(key)) {
             assertThat(stream.readAllBytes()).isEqualTo(first);

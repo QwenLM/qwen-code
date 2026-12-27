@@ -750,4 +750,125 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
       expect(updatesByWorkspace.get(firstA.workspaceId)).toEqual([false, true]),
     );
   });
+
+  it('syncs every workspace bound on the same node while a capability pass is in flight', async () => {
+    const store = new SqliteGatewayStore(':memory:');
+    cleanups.push(() => store.close());
+    const relay = {
+      send: async (
+        _tenantId: string,
+        _nodeId: string,
+        request: { body: string },
+      ) => {
+        const parsed = JSON.parse(request.body) as { path: string };
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            allowed: true,
+            canonicalRoot: parsed.path,
+            markerId: `marker-${parsed.path}`,
+          }),
+        };
+      },
+    } as unknown as RelayCoordinator;
+
+    let markFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      markFirstEntered = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const synced = new Map<string, boolean[]>();
+    let heldOnce = false;
+    const javaClient: JavaWorkspaceRegistrationClient = {
+      registerExternalStorage: async () => ({}),
+      materializeExternalWorkspace: async () => ({}),
+      updateExternalStorageCapabilities: async (input) => {
+        const list = synced.get(input.tenantWorkspaceId) ?? [];
+        list.push(input.foregroundShellSupported);
+        synced.set(input.tenantWorkspaceId, list);
+        if (!heldOnce) {
+          heldOnce = true;
+          markFirstEntered();
+          await firstGate;
+        }
+        return { updated: true };
+      },
+    };
+
+    const service = new WorkerService({
+      store,
+      relay,
+      hasActiveStream: () => true,
+      javaClient,
+      providerId: 'worker-gateway',
+    });
+    const token = service.createEnrollmentToken(
+      'tenant-1',
+      'actor-alice',
+      'Concurrent Node',
+    );
+    const enrolled = service.enrollWithToken({
+      enrollmentToken: token.enrollmentToken,
+      platform: 'darwin',
+    });
+    const auth = service.authenticateBearerToken(enrolled.deviceToken)!;
+    service.recordHeartbeat(auth, {
+      connectionId: 'conn-concurrent',
+      capabilities: ['files/1', 'fg-shell/1'],
+      allowedRoots: ['/Users/alice/projects'],
+    });
+
+    const firstPromise = service.registerWorkspace({
+      tenantId: 'tenant-1',
+      actorId: 'actor-alice',
+      nodeId: enrolled.nodeId,
+      path: '/Users/alice/projects/c-1',
+      displayName: 'C1',
+      isolationClass: 'session',
+    });
+    await firstEntered;
+
+    let first!: Awaited<typeof firstPromise>;
+    let second!: Awaited<typeof firstPromise>;
+    let third!: Awaited<typeof firstPromise>;
+    try {
+      const secondPromise = service.registerWorkspace({
+        tenantId: 'tenant-1',
+        actorId: 'actor-alice',
+        nodeId: enrolled.nodeId,
+        path: '/Users/alice/projects/c-2',
+        displayName: 'C2',
+        isolationClass: 'session',
+      });
+      const thirdPromise = service.registerWorkspace({
+        tenantId: 'tenant-1',
+        actorId: 'actor-alice',
+        nodeId: enrolled.nodeId,
+        path: '/Users/alice/projects/c-3',
+        displayName: 'C3',
+        isolationClass: 'session',
+      });
+      await vi.waitFor(() =>
+        expect(service.listWorkspaces('tenant-1', 'actor-alice')).toHaveLength(
+          3,
+        ),
+      );
+      releaseFirst();
+      [first, second, third] = await Promise.all([
+        firstPromise,
+        secondPromise,
+        thirdPromise,
+      ]);
+    } finally {
+      releaseFirst();
+    }
+
+    expect(synced.get(first.workspaceId)?.at(-1)).toBe(true);
+    expect(synced.get(second.workspaceId)?.at(-1)).toBe(true);
+    expect(synced.get(third.workspaceId)?.at(-1)).toBe(true);
+  });
 });
