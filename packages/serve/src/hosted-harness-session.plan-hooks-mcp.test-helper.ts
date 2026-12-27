@@ -33,7 +33,7 @@ import type { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import { slowHostBudgetMs } from './support/test-utils/slow-test-host.js';
 
 export const PLAN_WAIT_TIMEOUT_MS = slowHostBudgetMs(15_000, 45_000);
-export const PLAN_TEST_TIMEOUT_MS = slowHostBudgetMs(30_000, 60_000);
+export const PLAN_TEST_TIMEOUT_MS = slowHostBudgetMs(60_000, 90_000);
 
 export type PlanConfig =
   | 'baseline'
@@ -134,6 +134,7 @@ export function mockWorkspaceAndMcp() {
   const brokerOwners = new Set<string>();
   const replies = new Map<string, ManagedMcpOperationView>();
   const executedTools: Array<{ toolName: string; input: unknown }> = [];
+  const mcpControls: ManagedMcpControl[] = [];
   const runtime = {
     bindingId: 'binding',
     generation: '1',
@@ -184,6 +185,7 @@ export function mockWorkspaceAndMcp() {
   );
   vi.spyOn(HostedWorkspaceBroker.prototype, 'control').mockImplementation(
     async function (this: HostedWorkspaceBroker, operation: ManagedMcpControl) {
+      mcpControls.push(operation);
       if (!brokerOwners.has(this.runtimeSessionId))
         throw new Error('Runtime Session is not active in this Broker');
       if (operation.kind === 'mcp-status' || operation.kind === 'mcp-cancel')
@@ -240,7 +242,7 @@ export function mockWorkspaceAndMcp() {
       };
     },
   );
-  return { executedTools };
+  return { executedTools, mcpControls };
 }
 
 export function mockHooks(

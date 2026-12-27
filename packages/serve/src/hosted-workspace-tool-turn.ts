@@ -156,6 +156,7 @@ import {
   HOSTED_PUBLIC_PLAN_READS,
   HOSTED_PUBLIC_PLAN_REFUSAL,
   hostedPublicPlanActive,
+  isHostedPublicPlanProfile,
 } from './hosted-plan-mode.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
@@ -2214,12 +2215,7 @@ export class HostedWorkspaceToolTurn {
       this.publicPlanMode &&
       (this.memberPlanMode ||
         this.childDepth !== 0 ||
-        ![
-          'hosted-workspace-files/1',
-          'hosted-workspace-shell/1',
-          'hosted-workspace-shell/3',
-          'hosted-workspace-shell/4',
-        ].includes(this.profile ?? ''))
+        !isHostedPublicPlanProfile(this.profile))
     )
       throw new Error('Public Plan mode is unavailable for this Session.');
     this.publication =

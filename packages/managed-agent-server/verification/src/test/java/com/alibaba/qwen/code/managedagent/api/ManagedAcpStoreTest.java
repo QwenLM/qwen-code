@@ -575,16 +575,23 @@ class ManagedAcpStoreTest {
 
     @Test
     void modeConfigOptionsAdvertisePlanExactlyWhenPlanModeIsSupported() {
-        var supported = new com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval(
+        var supportedInPlan = new com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval(
                 "default", 1L, List.of("default", "auto-edit", "yolo"),
                 true, true, true, true, false, null);
+        var supportedNotInPlan = new com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval(
+                "default", 0L, List.of("default", "auto-edit", "yolo"),
+                true, false, true, true, false, null);
         var unsupported = new com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval(
                 "default", 0L, List.of("default", "auto-edit", "yolo"),
                 true, false, false, true, false, null);
 
-        var supportedOptions = ManagedAcpFrames.configOptions(supported, null);
-        assertThat(supportedOptions.get(0).path("currentValue").asText()).isEqualTo("plan");
-        assertThat(supportedOptions.get(0).path("options").findValuesAsText("value")).contains("plan");
+        var inPlanOptions = ManagedAcpFrames.configOptions(supportedInPlan, null);
+        assertThat(inPlanOptions.get(0).path("currentValue").asText()).isEqualTo("plan");
+        assertThat(inPlanOptions.get(0).path("options").findValuesAsText("value")).contains("plan");
+
+        var readyOptions = ManagedAcpFrames.configOptions(supportedNotInPlan, null);
+        assertThat(readyOptions.get(0).path("currentValue").asText()).isEqualTo("default");
+        assertThat(readyOptions.get(0).path("options").findValuesAsText("value")).contains("plan");
 
         var unsupportedOptions = ManagedAcpFrames.configOptions(unsupported, null);
         assertThat(unsupportedOptions.get(0).path("currentValue").asText()).isEqualTo("default");

@@ -691,7 +691,7 @@ class ManagedActionStoreTest {
                         + "status,approval_mode,approval_revision,is_plan_enabled,gmt_create,gmt_modified)"
                         + " VALUES (?,?,'turn','turn','[]','digest','RUNNING','auto-edit',2,TRUE,0,0)",
                 TENANT, SESSION);
-        ObjectNode options = planExitOptions(runtimeOwnerId);
+        ObjectNode options = planExitOptions(runtimeOwnerId, runtimeOwnerId.startsWith("hooks-activation-"));
         project("requested", null, 1, options);
         project("decided", response("allow"), 2, options);
         assertThat(jdbc.queryForObject("SELECT is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
@@ -703,7 +703,7 @@ class ManagedActionStoreTest {
     }
 
     @Test
-    void activationHookOwnerRemainsRejectedForNonPlanExitContinuations() {
+    void activationHookOwnerRemainsRejectedForNonPlanExitAndMismatchedContinuations() {
         String runtimeOwnerId = "hooks-activation-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
         ObjectNode input = JSON.createObjectNode().put("harnessSessionId", SESSION)
                 .put("runtimeSessionId", runtimeOwnerId)
@@ -740,13 +740,70 @@ class ManagedActionStoreTest {
         assertThatThrownBy(() -> project("requested", null, 1, options))
                 .isInstanceOf(ManagedAgentException.class)
                 .hasMessageContaining("Native Runtime owner conflicts.");
+
+        // Multi-call batch starting with exit_plan_mode on hooks-activation-* is also rejected.
+        ObjectNode planInput = JSON.createObjectNode().put("harnessSessionId", SESSION)
+                .put("runtimeSessionId", runtimeOwnerId)
+                .put("payloadJson", "{\"toolName\":\"exit_plan_mode\",\"input\":{\"plan\":\"Read then edit\"}}");
+        ObjectNode planInputRef = storeBody("plan-neg-input", "managed-tool-input", planInput);
+        ObjectNode multiContinuation = continuation.deepCopy();
+        ObjectNode firstMultiCall = (ObjectNode) multiContinuation.withArray("calls").get(0);
+        ((ObjectNode) firstMultiCall.get("call")).put("name", "exit_plan_mode");
+        firstMultiCall.set("inputRef", planInputRef);
+        ObjectNode secondCall = multiContinuation.withArray("calls").addObject().put("runtimeCallId", "runtime-call-2")
+                .put("requestDigest", "digest").put("argsDigest", "digest")
+                .put("prepareKey", runtimeOwnerId + ":runtime-call-2")
+                .put("partIndex", 1).putNull("actionId");
+        secondCall.putObject("prepareReference").put("sessionId", runtimeOwnerId).put("promptId", "turn")
+                .put("callId", "runtime-call-2").put("argsDigest", "digest");
+        secondCall.putNull("refusal");
+        secondCall.putObject("call").put("name", "write_file").put("callId", "call-2");
+        secondCall.set("inputRef", inputRef);
+        secondCall.set("definitionRef", definitionRef);
+        ObjectNode multiOptions = options.deepCopy().put("toolName", "exit_plan_mode");
+        multiOptions.set("inputRef", planInputRef);
+        multiOptions.set("continuationRef",
+                storeBody("multi-plan-continuation", "hosted-approval-continuation", multiContinuation));
+        jdbc.update("DELETE FROM ma_resource WHERE tenant_id=? AND session_id=? AND resource_id='options'", TENANT, SESSION);
+        assertThatThrownBy(() -> project("requested", null, 1, multiOptions))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("Native Runtime owner conflicts.");
+
+        // Single exit_plan_mode on hooks-activation-* still enforces prepareReference/prepareKey correlation.
+        ObjectNode mismatchedKey = continuation.deepCopy();
+        ObjectNode mismatchedKeyCall = (ObjectNode) mismatchedKey.withArray("calls").get(0);
+        ((ObjectNode) mismatchedKeyCall.get("call")).put("name", "exit_plan_mode");
+        mismatchedKeyCall.set("inputRef", planInputRef);
+        mismatchedKeyCall.put("prepareKey", "foreign-owner:runtime-call");
+        ObjectNode mismatchedKeyOptions = options.deepCopy().put("toolName", "exit_plan_mode");
+        mismatchedKeyOptions.set("inputRef", planInputRef);
+        mismatchedKeyOptions.set("continuationRef",
+                storeBody("mismatch-key-continuation", "hosted-approval-continuation", mismatchedKey));
+        jdbc.update("DELETE FROM ma_resource WHERE tenant_id=? AND session_id=? AND resource_id='options'", TENANT, SESSION);
+        assertThatThrownBy(() -> project("requested", null, 1, mismatchedKeyOptions))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("Native Runtime correlation conflicts.");
+
+        ObjectNode mismatchedSession = continuation.deepCopy();
+        ObjectNode mismatchedSessionCall = (ObjectNode) mismatchedSession.withArray("calls").get(0);
+        ((ObjectNode) mismatchedSessionCall.get("call")).put("name", "exit_plan_mode");
+        mismatchedSessionCall.set("inputRef", planInputRef);
+        ((ObjectNode) mismatchedSessionCall.get("prepareReference")).put("sessionId", "foreign-owner");
+        ObjectNode mismatchedSessionOptions = options.deepCopy().put("toolName", "exit_plan_mode");
+        mismatchedSessionOptions.set("inputRef", planInputRef);
+        mismatchedSessionOptions.set("continuationRef",
+                storeBody("mismatch-session-continuation", "hosted-approval-continuation", mismatchedSession));
+        jdbc.update("DELETE FROM ma_resource WHERE tenant_id=? AND session_id=? AND resource_id='options'", TENANT, SESSION);
+        assertThatThrownBy(() -> project("requested", null, 1, mismatchedSessionOptions))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("Native Runtime correlation conflicts.");
     }
 
     private ObjectNode planExitOptions() {
-        return planExitOptions("turn");
+        return planExitOptions("turn", false);
     }
 
-    private ObjectNode planExitOptions(String runtimeOwnerId) {
+    private ObjectNode planExitOptions(String runtimeOwnerId, boolean withHookResults) {
         ObjectNode input = JSON.createObjectNode().put("harnessSessionId", SESSION)
                 .put("runtimeSessionId", runtimeOwnerId)
                 .put("payloadJson", "{\"toolName\":\"exit_plan_mode\",\"input\":{\"plan\":\"Read then edit\"}}");
@@ -772,6 +829,11 @@ class ManagedActionStoreTest {
         call.putObject("call").put("name", "exit_plan_mode").put("callId", "call");
         call.set("inputRef", inputRef);
         call.set("definitionRef", definitionRef);
+        if (withHookResults) {
+            var hookResults = call.putArray("hookResults");
+            hookResults.addObject().put("event", "PreToolUse").put("resultDigest", "d".repeat(64));
+            hookResults.addObject().put("event", "PermissionRequest").put("resultDigest", "e".repeat(64));
+        }
         ObjectNode options = JSON.createObjectNode().put("v", 3).put("requestId", ACTION).put("turnId", "turn")
                 .put("functionCallId", "call").put("toolName", "exit_plan_mode").put("policyRevision", "hosted-tool-approval/1")
                 .put("inputRevision", 1).put("createdAt", 1).put("expiresAt", 1000);

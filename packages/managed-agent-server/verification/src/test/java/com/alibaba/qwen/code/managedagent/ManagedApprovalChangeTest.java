@@ -461,9 +461,12 @@ class ManagedApprovalChangeTest {
         var shellHooksDef = defineWithPolicy("hosted-workspace-shell/1", "default", true, false);
         var shellMcpDef = defineWithPolicy("hosted-workspace-shell/1", "default", false, true);
         var shellBothDef = defineWithPolicy("hosted-workspace-shell/1", "auto-edit", true, true);
+        var shell3HooksDef = defineWithPolicy("hosted-workspace-shell/3", "default", true, false);
+        var shell4BothDef = defineWithPolicy("hosted-workspace-shell/4", "auto-edit", true, true);
         var legacyMcpDef = defineWithPolicy("hosted-workspace-mcp/1", "default", false, true);
 
-        for (var def : List.of(filesHooksDef, shellHooksDef, shellMcpDef, shellBothDef)) {
+        for (var def : List.of(filesHooksDef, shellHooksDef, shellMcpDef, shellBothDef,
+                shell3HooksDef, shell4BothDef)) {
             assertThat(service.queryWebShellSessionOptions(tenant, "actor", def.agentId()).planModeSupported()).isTrue();
             String createdId = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
                     "plan-create-" + def.agentId(), def.agentId(), null, null, null,
@@ -475,19 +478,32 @@ class ManagedApprovalChangeTest {
             var approval = service.queryWebShellSessionApproval(tenant, "actor", createdId);
             assertThat(approval.planMode()).isTrue();
             assertThat(approval.planModeSupported()).isTrue();
+            jdbc.update("UPDATE ma_turn SET status='COMPLETED' WHERE tenant_id=? AND session_id=?", tenant, createdId);
+            var toggledOff = transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                    createdId, "plan-off-" + def.agentId(), approval.approvalMode(), approval.approvalRevision(), false));
+            assertThat(toggledOff.planMode()).isFalse();
+            assertThat(toggledOff.approvalRevision()).isEqualTo(approval.approvalRevision() + 1L);
+            var ordinaryChanged = transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                    createdId, "mode-change-" + def.agentId(), "yolo", toggledOff.approvalRevision(), null));
+            assertThat(ordinaryChanged.approvalMode()).isEqualTo("yolo");
+            assertThat(ordinaryChanged.planMode()).isFalse();
+            var toggledOn = transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                    createdId, "plan-on-" + def.agentId(), "yolo", ordinaryChanged.approvalRevision(), true));
+            assertThat(toggledOn.planMode()).isTrue();
         }
 
         // Session-settings MCP on built-in shell/1 also stays Plan-capable.
         String mcpSettingsSession = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
                 "mcp-settings-plan", "qwen-code", null, null, null, List.of(),
                 new WorkspaceSelection("ws", "."))).sessionId();
+        String settingsOperationId = UUID.randomUUID().toString();
         var settingsBody = new java.util.LinkedHashMap<String, Object>();
         settingsBody.put("kind", "hosted-mcp-settings");
         settingsBody.put("schemaVersion", 1);
-        settingsBody.put("operationId", UUID.randomUUID().toString());
+        settingsBody.put("operationId", settingsOperationId);
         settingsBody.put("revision", 1);
         settingsBody.put("previousRecordRef", null);
-        settingsBody.put("command", Map.of("operationId", UUID.randomUUID().toString(),
+        settingsBody.put("command", Map.of("operationId", settingsOperationId,
                 "actorKey", "a".repeat(64), "action", "add", "serverId", "docs",
                 "expectedRevision", 0,
                 "server", Map.of("serverId", "docs", "serverRevision", 1,
@@ -505,6 +521,8 @@ class ManagedApprovalChangeTest {
                 + "record_resource_id,gmt_create,settled_at,record_kind,state)"
                 + " VALUES (?,'ws',?,'config_install','hosted-mcp-settings',1,?,1,1,'DOMAIN','active')",
                 tenant, mcpSettingsSession, resId);
+        assertThat(com.alibaba.qwen.code.managedagent.persistence.ManagedMcpSettings.find(
+                jdbc, tenant, mcpSettingsSession)).isNotNull();
         assertThat(service.getWebShellSession(tenant, "actor", mcpSettingsSession).planModeSupported()).isTrue();
         var toggled = transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
                 mcpSettingsSession, "mcp-settings-plan-on", "default", 0, true));

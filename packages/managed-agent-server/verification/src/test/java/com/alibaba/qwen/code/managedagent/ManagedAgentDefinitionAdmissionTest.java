@@ -118,9 +118,14 @@ class ManagedAgentDefinitionAdmissionTest {
         assertThat(planAdmitted).isNotNull();
         assertThat(jdbc.queryForObject("SELECT is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
                 Boolean.class, tenant, id)).isTrue();
-        jdbc.update("UPDATE ma_session SET is_plan_enabled=FALSE WHERE tenant_id=? AND session_id=?", tenant, id);
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'turn', 'prompt', '[]', 'digest', 'RUNNING', 1, 1)", tenant, id);
+        var planReadable = transactions.execute(status -> selected.requireMcpManagement(tenant, "actor", id, null));
+        assertThat(planReadable).isNotNull();
+        assertThatThrownBy(() -> transactions.execute(status -> selected.requireMcpManagement(tenant, "actor", id, "operation")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("turn_active"));
+        jdbc.update("UPDATE ma_session SET is_plan_enabled=FALSE WHERE tenant_id=? AND session_id=?", tenant, id);
         var readable = transactions.execute(status -> selected.requireMcpManagement(tenant, "actor", id, null));
         assertThat(readable).isNotNull();
         assertThatThrownBy(() -> transactions.execute(status -> selected.requireMcpManagement(tenant, "actor", id, "operation")))

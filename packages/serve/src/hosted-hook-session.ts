@@ -287,11 +287,16 @@ export function isHostedConfigScopedOwner(runtimeSessionId: string): boolean {
   return runtimeSessionId.startsWith(CONFIG_SCOPED_OWNER_PREFIX);
 }
 
+const ACTIVATION_HOOK_OWNER_PATTERN = new RegExp(
+  `^${ACTIVATION_HOOK_OWNER_PREFIX}[a-f0-9]{64}$`,
+  'u',
+);
+
 /**
  * Recognises an activation-scoped Hook owner id built by `HostedHookSession`.
  */
 export function isHostedActivationHookOwner(runtimeSessionId: string): boolean {
-  return /^hooks-activation-[a-f0-9]{64}$/u.test(runtimeSessionId);
+  return ACTIVATION_HOOK_OWNER_PATTERN.test(runtimeSessionId);
 }
 
 function exceedsHookResourceLimit(value: unknown): boolean {
@@ -830,7 +835,7 @@ export class HostedHookSession {
           'hook_operation'
       )
         continue;
-      const id = `hooks-activation-${digest([activationId, event.payload['epoch']])}`;
+      const id = `${ACTIVATION_HOOK_OWNER_PREFIX}${digest([activationId, event.payload['epoch']])}`;
       if (id !== this.broker.runtimeSessionId && !this.releasedOwners.has(id))
         owners.set(id, true);
     }
