@@ -9,6 +9,8 @@
 export interface DaemonGitRemoteInfo {
   name: string;
   fetchUrl: string;
+  /** URL after `url.*.insteadOf` rewrites when it differs from `fetchUrl`. */
+  effectiveFetchUrl?: string;
   pushUrl: string;
   /** Configured fetch URLs beyond the first (multi-fetch remotes). */
   extraFetchUrls: number;
