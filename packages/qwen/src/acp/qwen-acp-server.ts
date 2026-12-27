@@ -36,6 +36,7 @@ import {
   getSessionTranscriptPath,
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
+import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
 import {
   CHANNEL_LIVENESS_VERSION,
   TOOL_GUARD_REQUIRED_VALUE,
@@ -46,6 +47,7 @@ import {
   type ActivePromptHandle,
 } from './ext/cancel-pending-prompt.js';
 import { handleChannelPing } from './ext/channel-ping.js';
+import { createLanguageHandlers } from './ext/language.js';
 import {
   describeApprovalMode,
   handleSessionApprovalMode,
@@ -66,6 +68,7 @@ import {
   createRuntimeMcpControl,
   type RuntimeMcpController,
 } from './ext/runtime-mcp-control.js';
+import { createWorkspaceDirectoryHandlers } from './ext/workspace-directories.js';
 import {
   syncSessionProjectHooks,
   type HookDecisionOverride,
@@ -109,6 +112,8 @@ export interface QwenAcpServerOptions {
   readonly toolGuardInstalled: boolean;
   readonly midTurn?: DaemonMidTurnPlugin;
   readonly updateMeta?: UpdateMetaTracker;
+  readonly primaryDirectory?: string;
+  readonly flagSettings?: Readonly<Record<string, unknown>>;
 }
 
 export class QwenAcpServer extends AcpServer {
@@ -263,11 +268,68 @@ export class QwenAcpServer extends AcpServer {
       recall: (sessionId, uuid) =>
         void this.manager.requireSession(sessionId).cancelQueuedMessage(uuid),
     });
+    const getPrimaryDirectory = () =>
+      this.options.primaryDirectory ?? process.cwd();
+    // Match prepareQwenSettings: only daemon-spawned ACP children enable
+    // legacyFolderTrust; standalone headless ACP sessions trust the workspace.
+    const isWorkspaceTrusted = (workspaceDir: string) =>
+      this.options.parentCapability !== undefined
+        ? isLegacyFolderTrusted(workspaceDir)
+        : true;
+    const languageHandlers = createLanguageHandlers({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getPrimaryDirectory,
+      isTrusted: isWorkspaceTrusted,
+      setSessionLanguage: (sessionId, language) =>
+        this.manager.setLanguage(
+          this.getCallContext(sessionId),
+          sessionId,
+          language,
+        ),
+      setLanguageForAllSessions: (language) =>
+        this.manager.setLanguageForAllSessions(language),
+      flagSettings: this.options.flagSettings,
+    });
+    const workspaceDirectoryHandlers = createWorkspaceDirectoryHandlers({
+      getPrimaryDirectory,
+      isTrusted: isWorkspaceTrusted,
+      getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+      addDirectories: (sessionId, directories, dirOptions) =>
+        this.manager.addDirectories(
+          this.getCallContext(sessionId),
+          sessionId,
+          directories,
+          { persist: dirOptions?.persist ?? true },
+        ),
+      removeDirectories: (sessionId, directories, dirOptions) =>
+        this.manager.removeDirectories(
+          this.getCallContext(sessionId),
+          sessionId,
+          directories,
+          { persist: dirOptions?.persist ?? true },
+        ),
+    });
     this.extHandlers = new Map<string, ExtHandler>([
       [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
       [
         SERVE_STATUS_EXT_METHODS.workspaceResource,
         createWorkspaceResourceHandler(),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionLanguage,
+        (request) => languageHandlers.sessionLanguage(request),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.userLanguage,
+        (request) => languageHandlers.userLanguage(request),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.workspaceChange,
+        (request) => workspaceDirectoryHandlers.workspaceChange(request),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+        (request) => workspaceDirectoryHandlers.workspaceDirectories(request),
       ],
       [
         SERVE_CONTROL_EXT_METHODS.sessionClose,

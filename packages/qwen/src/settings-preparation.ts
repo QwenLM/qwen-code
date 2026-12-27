@@ -9,17 +9,22 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { loadCliRuntimeHelpers } from '@qwen-code/cli';
 import {
+  MergeStrategy,
   SettingsService,
   mutateSettingsFile,
   type InitializeSettingsOptions,
   type LoadedSettings,
   type LoadedSettingsFile,
   type LoadedSettingsHost,
+  type LoadedSettingsSnapshot,
+  type MergedSettings,
   type ResolveSettingsOptions,
   type Settings,
   type SettingsFileMutation,
   type SettingsFileSource,
   type SettingsMutationOptions,
+  type SettingsSchema,
+  type SettingsSchemaDefaults,
   type UserSettingsSource,
 } from '@qwen-code/resource';
 import { parse as parseEnvFile } from 'dotenv';
@@ -108,8 +113,79 @@ const hostOwners = new WeakMap<LoadedSettingsHost, LoadedSettings>();
 type SettingsInternals = {
   host: LoadedSettingsHost;
   _projectFile: LoadedSettingsFile;
+  _merged: MergedSettings;
+  _snapshot: LoadedSettingsSnapshot;
   ownWriteIds: Set<string>;
 };
+
+const concatWrappedHosts = new WeakSet<LoadedSettingsHost>();
+
+/**
+ * 0.28 declared `context.includeDirectories` with MergeStrategy.CONCAT, whereas
+ * harness `permissions.additionalDirectories` defaults to replace. Concatenate
+ * across all active layers in priority order so higher scopes do not drop
+ * lower-scope directories.
+ */
+function concatAdditionalDirectories(
+  merged: MergedSettings,
+  user: Settings,
+  project: Settings,
+  trusted: boolean,
+  local?: Settings,
+  flag?: Settings,
+): MergedSettings {
+  const layers = [user, ...(trusted ? [project, local] : []), flag];
+  const directories: string[] = [];
+  let hasAny = false;
+  for (const layer of layers) {
+    const value = layer?.permissions?.additionalDirectories;
+    if (Array.isArray(value)) {
+      hasAny = true;
+      directories.push(...value);
+    }
+  }
+  if (!hasAny) return merged;
+  return {
+    ...merged,
+    permissions: {
+      ...merged.permissions,
+      additionalDirectories: directories,
+    },
+  };
+}
+
+function ensureConcatAdditionalDirectories(settings: LoadedSettings): void {
+  const internals = settings as unknown as SettingsInternals;
+  const { host } = internals;
+  if (!concatWrappedHosts.has(host)) {
+    concatWrappedHosts.add(host);
+    const baseMerge = host.merge.bind(host);
+    host.merge = (user, project, trusted, local, flag) =>
+      concatAdditionalDirectories(
+        baseMerge(user, project, trusted, local, flag),
+        user,
+        project,
+        trusted,
+        local,
+        flag,
+      );
+  }
+  const nextMerged = concatAdditionalDirectories(
+    internals._merged,
+    settings.user.settings,
+    internals._projectFile.settings,
+    settings.isTrusted,
+    settings.local.settings,
+    settings.flag.settings,
+  );
+  if (nextMerged !== internals._merged) {
+    internals._merged = nextMerged;
+    internals._snapshot = {
+      ...internals._snapshot,
+      merged: nextMerged,
+    };
+  }
+}
 
 function describeProjectLegacyToolNames(
   settings: LoadedSettings,
@@ -267,6 +343,27 @@ export class QwenSettingsService extends SettingsService {
     this.shellTelemetryEnv = pickShellTelemetryEnv(options.env ?? process.env);
   }
 
+  override getSchema(defaults: SettingsSchemaDefaults): SettingsSchema {
+    const base = super.getSchema(defaults);
+    const permissions = base['permissions'];
+    const additionalDirectories =
+      permissions?.properties?.['additionalDirectories'];
+    if (!permissions?.properties || !additionalDirectories) return base;
+    return {
+      ...base,
+      permissions: {
+        ...permissions,
+        properties: {
+          ...permissions.properties,
+          additionalDirectories: {
+            ...additionalDirectories,
+            mergeStrategy: MergeStrategy.CONCAT,
+          },
+        },
+      },
+    };
+  }
+
   override initialize(options: InitializeSettingsOptions): void {
     if (!this.isInitialized) {
       const settingsPath = options.userSettingsPath
@@ -328,7 +425,14 @@ export class QwenSettingsService extends SettingsService {
       }),
       ...(mergeSettings && {
         mergeSettings: (user, project, trusted, local, flag) => {
-          const merged = mergeSettings(user, project, trusted, local, flag);
+          const merged = concatAdditionalDirectories(
+            mergeSettings(user, project, trusted, local, flag),
+            user,
+            project,
+            trusted,
+            local,
+            flag,
+          );
           setUsageStatistics(merged, usageStatisticsFromEnv());
           // The kernel ignores the decision when its own settings, which may
           // be another file, turn folder trust off.
@@ -350,6 +454,7 @@ export class QwenSettingsService extends SettingsService {
   // `qwen mcp list` keep working so the file can still be inspected.
   override resolve(options: ResolveSettingsOptions): LoadedSettings {
     const settings = super.resolve(options);
+    ensureConcatAdditionalDirectories(settings);
     this.connectWriteBack(settings);
     if (!this.createFatalError) {
       // Resolved before the service had its rules: refreshSettingsRules()
@@ -358,6 +463,7 @@ export class QwenSettingsService extends SettingsService {
       const refresh = settings.refreshSettingsRules.bind(settings);
       settings.refreshSettingsRules = () => {
         refresh();
+        ensureConcatAdditionalDirectories(settings);
         if (this.createFatalError) guardLaterSettings(settings);
       };
       return settings;
