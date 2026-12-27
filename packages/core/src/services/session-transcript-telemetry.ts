@@ -211,3 +211,20 @@ export async function mergePageTelemetry(
     ? mergeTelemetryRecordsIntoMessages(records, pageTelemetry)
     : records;
 }
+
+export async function resolveTelemetryBeforeRecordPosition(
+  storage: Storage,
+  sessionId: string,
+  index: TranscriptIndex,
+  beforeRecordId: string,
+): Promise<number> {
+  const { sidecar } = await readActiveTelemetry(storage, sessionId, index);
+  const record = sidecar.find((item) => item.uuid === beforeRecordId);
+  if (!record) return -1;
+  if (record.parentUuid === null) {
+    return index.replayUuids.findIndex(
+      (uuid) => index.byUuid.get(uuid)?.parentUuid === null,
+    );
+  }
+  return index.replayUuids.indexOf(record.parentUuid);
+}

@@ -104,6 +104,7 @@ import {
   mergeReplayTelemetry,
   readActiveTelemetry,
   readProjectedHookTurn,
+  resolveTelemetryBeforeRecordPosition,
 } from './session-transcript-telemetry.js';
 import {
   assertTranscriptSnapshotIndexable,
@@ -7240,6 +7241,15 @@ export class SessionTranscriptReader {
         throw new InvalidSessionTranscriptCursorError();
       }
       position = index.replayUuids.indexOf(options.beforeRecordId);
+      if (position < 0) {
+        position = await resolveTelemetryBeforeRecordPosition(
+          this.storage,
+          sessionId,
+          index,
+          options.beforeRecordId,
+        );
+        options.signal?.throwIfAborted();
+      }
       if (position < 0) {
         throw new InvalidSessionTranscriptCursorError();
       }
