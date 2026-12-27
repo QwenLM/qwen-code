@@ -11,7 +11,7 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('groups Skill commands and keeps Extension details @smoke', async ({
+test('groups Skill commands and keeps Extension details', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 });

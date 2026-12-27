@@ -2,7 +2,7 @@
 
 [English](2026-12-18-managed-per-request-telemetry-parity.md) | [简体中文](2026-12-18-managed-per-request-telemetry-parity.zh-CN.md)
 
-- **Status:** Implemented (PR 1 of 2; PR 2 OTel per-request consolidation planned)
+- **Status:** Implemented (PR 1 of 2 merged in #21300; PR 2 OTel consolidation documented in [2026-12-22-managed-otel-per-request-telemetry.md](2026-12-22-managed-otel-per-request-telemetry.md))
 - **Date:** 2026-12-18 (updated 2026-12-21)
 - **Scope:** `packages/core` (`managed-model-statistics`), `packages/managed-agent-server` (`contracts`, `persistence`, `control-plane`), `packages/web-shell` (`managed-usage-stats`)
 

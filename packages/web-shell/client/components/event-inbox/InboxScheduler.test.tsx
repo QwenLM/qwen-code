@@ -1046,6 +1046,177 @@ describe('InboxScheduler', () => {
     expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
   });
 
+  it.each([
+    ['direct-failure', 'Direct failure', 5, ['intent', 'dispatch_failed']],
+    [
+      'recovered-failure',
+      'Recovered failure',
+      6,
+      ['intent', 'receipt_unknown', 'review_required', 'dispatch_failed'],
+    ],
+  ] as const)(
+    'allows manual retry after confirmed dispatch failure (%s)',
+    async (id, title, revision, reasons) => {
+      const item = makeCase({
+        id,
+        title,
+        revision,
+        attempts: 2,
+        decision: { ...decision, caseRevision: revision - 1 },
+      });
+      const history = [
+        { at: 1, state: 'ready' as const, reason: 'accept' },
+        ...reasons.map((reason, index) => ({
+          at: index + 2,
+          state:
+            index === 0 ? ('dispatching' as const) : ('awaiting_user' as const),
+          reason,
+          decisionId: 'd1',
+        })),
+      ];
+      const { client, decideInboxCase } = makeClient([item], {
+        [id]: { case: item, history },
+      });
+      renderScheduler(client);
+      await openCase(title);
+      const retry = (await screen.findByRole('button', {
+        name: 'Retry',
+      })) as HTMLButtonElement;
+      expect(retry.disabled).toBe(false);
+      expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
+      fireEvent.click(retry);
+      await waitFor(() =>
+        expect(decideInboxCase).toHaveBeenCalledWith(
+          id,
+          { revision, decisionId: 'd1', choice: 'retry' },
+          expect.any(AbortSignal),
+        ),
+      );
+    },
+  );
+
+  it.each([
+    [
+      'manual failure',
+      [
+        { at: 1, state: 'running' as const, reason: 'pr_ready_to_merge' },
+        { at: 2, state: 'awaiting_user' as const, reason: 'dispatch_failed' },
+      ],
+    ],
+    [
+      'pr closed',
+      [
+        {
+          at: 1,
+          state: 'awaiting_user' as const,
+          reason: 'pr_closed_before_verification',
+        },
+      ],
+    ],
+    [
+      'pr merged',
+      [
+        {
+          at: 1,
+          state: 'awaiting_user' as const,
+          reason: 'pr_merged_before_verification',
+        },
+      ],
+    ],
+  ])('hides retry for manual final states (%s)', async (_name, history) => {
+    const item = makeCase({
+      id: 'manual-final',
+      title: 'Manual final',
+      revision: 5,
+    });
+    delete item.decision;
+    const { client } = makeClient([item], {
+      [item.id]: { case: item, history },
+    });
+    renderScheduler(client);
+    await openCase('Manual final');
+    await screen.findByTestId('inbox-case-wake-picker');
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('hides retry but keeps proposal actions for a manual-history archive proposal', async () => {
+    const item = makeCase({
+      id: 'archive-proposal',
+      title: 'Archive proposal',
+      revision: 5,
+      decision: {
+        ...decision,
+        action: 'complete_case',
+        caseRevision: 5,
+      },
+    });
+    const { client } = makeClient([item], {
+      [item.id]: {
+        case: item,
+        history: [
+          { at: 1, state: 'running', reason: 'pr_ready_to_merge' },
+          { at: 2, state: 'awaiting_user', reason: 'proposed' },
+        ],
+      },
+    });
+    renderScheduler(client);
+    await openCase('Archive proposal');
+    await screen.findByTestId('inbox-case-wake-picker');
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeTruthy();
+  });
+
+  it('hides retry for a deferred archive proposal with manual history', async () => {
+    const item = makeCase({
+      id: 'archive-deferred',
+      title: 'Archive deferred',
+      state: 'deferred',
+      revision: 4,
+      decision: { ...decision, action: 'defer', caseRevision: 4 },
+    });
+    const { client } = makeClient([item], {
+      [item.id]: {
+        case: item,
+        history: [
+          { at: 1, state: 'running', reason: 'pr_ready_to_merge' },
+          { at: 2, state: 'deferred', reason: 'defer' },
+        ],
+      },
+    });
+    renderScheduler(client);
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    fireEvent.click(button('In progress'));
+    await openCase('Archive deferred');
+    await screen.findByRole('button', { name: 'Cancel case' });
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('restores retry after a new pr_attention event resets manual history', async () => {
+    const item = makeCase({
+      id: 'manual-reset',
+      title: 'Manual reset',
+      state: 'awaiting_user',
+      revision: 5,
+      attempts: 2,
+    });
+    delete item.decision;
+    const { client } = makeClient([item], {
+      [item.id]: {
+        case: item,
+        history: [
+          { at: 1, state: 'running', reason: 'pr_ready_to_merge' },
+          { at: 2, state: 'running', reason: 'review_required' },
+          { at: 3, state: 'awaiting_user', reason: 'dispatch_failed' },
+        ],
+      },
+    });
+    renderScheduler(client);
+    await openCase('Manual reset');
+    await screen.findByTestId('inbox-case-wake-picker');
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
   it.each(['success', 'conflict', 'lost'] as const)(
     'invalidates the prior proposal when detail reload fails after a %s decision',
     async (outcome) => {

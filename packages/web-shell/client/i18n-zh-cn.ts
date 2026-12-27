@@ -9,6 +9,7 @@ import { MANAGED_LIFECYCLE_MESSAGES_ZH } from './components/managed/managed-life
 import { ACTIVITY_MESSAGES_ZH } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_ZH } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_ZH } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_ZH } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
@@ -33,10 +34,12 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH } from './components/context-compres
 import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { PR_DISCUSSION_MESSAGES_ZH } from './components/pr/pr-discussion-messages.js';
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_ZH } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
@@ -61,6 +64,7 @@ import { WATCH_FIX_CHECK_MESSAGES_ZH } from './components/watch-fix-check-messag
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
+import { SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH } from './components/dialogs/scheduled-task-webhook-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_ZH } from './components/new-session-policy-messages.js';
@@ -732,7 +736,7 @@ export const ZH: Messages = {
         'gitMode.worktreeBaseRefLabel': '基准引用',
         'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
         'gitMode.worktreeHint':
-          '可选——基准留空使用当前 HEAD；分支留空保持分离检出',
+          '基准留空自动选择，输入 HEAD 使用当前提交；分支留空保持分离检出',
         'gitMode.confirmWorktree': '创建工作树',
       }),
   'gitMode.resetToCurrent': '恢复当前分支',
@@ -2084,7 +2088,7 @@ export const ZH: Messages = {
   'daemon.usage.loading': '加载用量中…',
   'daemon.usage.failed': '加载用量失败',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': '今日',
   'daemon.usage.rangeWordWeek': '7 天',
   'daemon.usage.rangeWordMonth': '30 天',
@@ -3239,6 +3243,11 @@ export const ZH: Messages = {
     `已选择的 ${v?.count ?? 0} 个对话及其聊天记录将被永久删除，此操作无法撤销。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '包含当前打开的对话，删除后将关闭该对话。',
+  'sidebar.deleteUnavailable': '不可删除',
+  'sidebar.deleteSkipped': '将跳过',
+  'sidebar.deleteNotDirect': '不直接删除',
+  'sidebar.deleteCascadeNote':
+    '本组中的子会话若在确认时处于空闲状态，仍可能随父会话一同删除。',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `另有 ${v?.count ?? 0} 个已选对话正在运行或无法删除，将自动跳过。`,
   'sidebar.unpin': '取消置顶',
@@ -3246,6 +3255,27 @@ export const ZH: Messages = {
   'sidebar.moveToWorkspace': '移动到 workspace…',
   'sidebar.moveToWorkspaceHint':
     '对话会在所选 workspace 中继续，工具也在那里运行；会话会离开当前 workspace 的分组。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sidebar.moveToWorkspaceWorktreeHint':
+          '同 Git 仓库间移动会连带迁移分支与本地改动到新 worktree；跨不同仓库时仅搬迁对话到目标根目录，有本地改动的源 worktree 会保留在原地。',
+        'sidebar.moveToWorkspaceSearchPlaceholder': '搜索 workspace…',
+        'sidebar.moveToWorkspaceNoMatches': '没有匹配的 workspace',
+        'sidebar.moveToWorkspaceBulkTitle': (v) =>
+          `移动 ${v?.count ?? 0} 个会话到 workspace…`,
+        'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+          `另有 ${v?.count ?? 0} 个已选会话正在运行或无法移动，将自动跳过。`,
+        'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+          `已移动 ${v?.moved ?? 0} 个会话，另有 ${v?.failed ?? 0} 个移动失败。`,
+        'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+          `源 worktree 已保留在 ${v?.path ?? ''}。`,
+        'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+          `已将分支与本地改动迁移到新 worktree；源 worktree 已保留在 ${v?.path ?? ''}。`,
+        'sidebar.bulkMove': '移动',
+        'sessionsOverview.bulkMoveHint': (v) =>
+          `将已选的 ${v?.count ?? 0} 个会话移动到其他 workspace`,
+      } satisfies Messages)),
   'sidebar.moveToWorkspaceFailed': '无法移动会话',
   'sidebar.moveRunningDisabled': '请等会话运行结束后再移动',
   'sidebar.groupFilter': '会话分组',
@@ -4833,6 +4863,9 @@ export const ZH: Messages = {
   'sources.attachmentsLoadFailed': (v) =>
     `上传文件加载失败：${v?.error ?? '未知错误'}`,
   'sources.openOriginal': '打开原链接',
+  'sources.openSession': '打开会话',
+  'sources.displayOnly': '仅展示',
+  'sources.details': '来源详情',
   'sources.unavailable': '此引用在当前工作区中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '产物',
@@ -4851,6 +4884,7 @@ export const ZH: Messages = {
   'message.moreActions': '更多操作',
   ...MESSAGE_DELETION_MESSAGES_ZH,
   ...TURN_BOOKMARKS_MESSAGES_ZH,
+  ...REPLY_QUOTE_MESSAGES_ZH,
   'userMessage.editSubmit': '发送',
   'userMessage.editSending': '发送中…',
   'userMessage.editBusy': '请先等待当前轮次结束再编辑。',
@@ -4910,6 +4944,7 @@ export const ZH: Messages = {
   'tasks.failed': '失败',
   'tasks.cancelled': '已停止',
   'tasks.paused': '已暂停',
+  'tasks.starting': '启动中',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '监控',
   'tasks.kind.mcpEvents': 'MCP 事件',
@@ -5936,6 +5971,7 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...PR_DISCUSSION_MESSAGES_ZH,
   ...SESSION_STACK_MESSAGES_ZH,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
@@ -5944,6 +5980,7 @@ export const ZH: Messages = {
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_ZH),
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
+  ...WORKING_FOLD_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
@@ -5968,6 +6005,7 @@ export const ZH: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
+  ...SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH,
   ...LIVE_COMMAND_MESSAGES['zh-CN'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
   ...NEW_SESSION_POLICY_MESSAGES_ZH,

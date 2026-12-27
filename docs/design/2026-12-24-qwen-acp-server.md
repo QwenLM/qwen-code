@@ -21,7 +21,7 @@ Status: implemented by the pull request that adds this document. It builds on [t
 
 - Every other private method. Each answers JSON-RPC `-32601`, which the protocol design defines as "not supported".
 - Changes to the daemon, the bridge, the wire protocol or `packages/harness`.
-- A `serve` command in the new CLI. The placeholder that explains it is unsupported stays.
+- A `serve` command in the new CLI. [A later change](2026-12-24-qwen-serve-command.md) adds it.
 
 ## Design
 
@@ -59,6 +59,8 @@ A built-in `PreToolUse` hook sends each `Bash`, `PowerShell` and `Monitor` call 
 | `qwen/status/workspace/resource` | Returns `rssBytes` and `cpuPercent` since the previous poll. Omits `heap`, which the bridge reads as "not measured". |
 | `qwen/control/session/close`     | Validates like the 0.x child and closes through the kernel. An unknown session counts as closed.                     |
 
+[A later change](2026-12-24-qwen-serve-command.md#approval-mode) adds `qwen/control/session/approval_mode`.
+
 Close accepts three conditions:
 
 - `requireFlush` writes a durable checkpoint first. If that fails, the request fails and the session stays open.
@@ -79,7 +81,7 @@ The daemon sends the last two only to a child that negotiated the matching capab
 - `drainTimeoutMs` is validated but not applied. The kernel waits at most 5 seconds for the transcript on close and only logs a later write failure.
 - The daemon's own duplicate check does not look at the new CLI's transcripts. Reusing the id of a closed session is refused by the child, and REST reports it as HTTP 500 instead of 409.
 - The daemon's experimental paired engines also require an engine receipt on `session/new`, which the child does not send.
-- `--experimental-lsp`, `--restore-ask-user-question` and `--openai-logging-dir`, which the daemon forwards when the matching option is on, are unknown to the new CLI.
+- `--experimental-lsp`, `--restore-ask-user-question` and `--openai-logging-dir`, which the daemon forwards when the matching option is on, are unknown to the new CLI. The new CLI's own `qwen serve` refuses them.
 - Daemon features built on other private methods, such as MCP and skill status, session titles and restoring history in Web Shell, do not work yet.
 
 ## Validation

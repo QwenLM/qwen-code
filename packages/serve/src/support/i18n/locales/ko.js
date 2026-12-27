@@ -188,6 +188,8 @@ export default {
     '확장에서 제공하는 MCP 서버는 즐겨찾기에 추가할 수 없습니다.',
   'User level': '사용자 수준',
   'Project level': '프로젝트 수준',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    '클립보드 텍스트가 {{limit}} MiB 제한을 초과합니다. 더 적은 양의 텍스트를 붙여넣어 보세요.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     '네이티브 클립보드 모듈을 불러오지 못해 클립보드 이미지 붙여넣기를 사용할 수 없습니다. Qwen Code를 다시 설치하거나 npm 설치 방법을 사용하세요.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

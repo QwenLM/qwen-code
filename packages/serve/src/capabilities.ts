@@ -193,6 +193,7 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   ['session_pr_actions', (toggles) => toggles.hostedHarness !== true],
   ['session_pr_merge', (toggles) => toggles.hostedHarness !== true],
+  ['scheduled_task_webhooks', (toggles) => toggles.hostedHarness !== true],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
   [
@@ -279,6 +280,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   [
     'workspace_generation_options',
+    (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
+  ],
+  [
+    'workspace_github_pr_review_guide',
     (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
   ],
   ['rate_limit', (toggles) => toggles.rateLimit === true],
@@ -494,6 +499,7 @@ const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
     'workspace_skills_config_runtime',
     'skill_archive_install',
     'skill_zip_file_source',
+    'scheduled_task_webhooks',
   ]);
 
 function applyExecutionSandboxFeatureToggles(

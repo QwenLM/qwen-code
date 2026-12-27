@@ -58,12 +58,76 @@
   background: var(--sidebar-accent);
 }
 
-.selectionRow:focus-visible {
-  outline: 2px solid var(--sidebar-ring);
-  outline-offset: -2px;
+.selectionLabel {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.selectionRow:disabled,
+.selectionLabel > [data-web-shell-session-title],
+.selectionContext > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selectionContext,
+.selectionCounts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--web-shell-text-xs, 12px);
+  color: var(--muted-foreground);
+}
+
+.selectionContext .sessionStatusDot {
+  position: static;
+  transform: none;
+}
+
+.selectionContext svg {
+  display: inline;
+  vertical-align: middle;
+}
+
+.selectionCounts {
+  justify-content: center;
+  flex-wrap: wrap;
+  padding-block: 4px;
+}
+
+.deleteReview {
+  max-height: 32dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.deleteReview li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-block: 5px;
+}
+
+.deleteReview .selectionContext {
+  flex-wrap: wrap;
+}
+
+.deleteReview .selectionContext > span {
+  white-space: normal;
+}
+
+.selectionRow.selectionTreeParentRow {
+  flex-wrap: wrap;
+}
+
+.selectionRow .selectionTreeParentToggle {
+  flex-basis: 110px;
+}
+
 .selectionActions button:disabled {
   opacity: 0.45;
   cursor: default;
@@ -1211,6 +1275,26 @@ button.livePendingSession:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.workingFoldHeader {
+  white-space: nowrap;
+}
+
+.workingFoldHeader:disabled {
+  cursor: default;
+}
+
+.workingFoldHeader .sessionGroupCount {
+  color: var(--muted-foreground);
+}
+
+.workingFoldDot {
+  background: color-mix(
+    in srgb,
+    var(--agent-blue-500, var(--accent-color)) 78%,
+    transparent
+  );
 }
 
 .showAllSessions {
@@ -2786,6 +2870,15 @@ button.livePendingSession:hover {
   top: 20px;
 }
 
+/* Managed attention rows stack both lines inside the title column, so the
+   running status stays centred on the shorter first title line. */
+.sessionRow.sessionRowTwoLine[data-managed-session-id] .sessionStatusSlot,
+.sidebar[data-action-sheet][data-ultra-narrow]
+  .sessionRow.sessionRowTwoLine[data-managed-session-id]
+  .sessionStatusSlot {
+  top: calc(2px + var(--web-shell-text-sm, 13px) * 1.53847 / 2);
+}
+
 /* Narrow touch/mobile drawers hide trailing git decoration and keep ultra-narrow
    hosts (<=280px) on compact 26px controls while preserving in-flow alignment. */
 @media (pointer: coarse) {
@@ -3380,7 +3473,7 @@ button.livePendingSession:hover {
 .sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1'],
 .sidebar[data-action-sheet]
   .sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1'] {
-  padding-inline-start: 60px;
+  padding-inline-start: 0;
 }
 
 .sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1']
@@ -3415,7 +3508,7 @@ button.livePendingSession:hover {
 }
 
 .selectionTreeParentToggle:focus-visible {
-  outline: 2px solid var(--ws-focus-ring, var(--ws-accent));
+  outline: 2px solid var(--sidebar-ring, currentColor);
   outline-offset: -2px;
   border-radius: 6px;
 }
@@ -4104,7 +4197,7 @@ button.livePendingSession:hover {
   display: flex;
   z-index: 50;
 }
-.sidebar[data-compact] .brandName {
+.sidebar[data-compact] .brandName[data-hide-on-mobile] {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -4625,6 +4718,10 @@ button.livePendingSession:hover {
   align-items: center;
 }
 
+.sidebar.mobileOpen .workingFoldHeader {
+  min-height: var(--sidebar-touch-target);
+}
+
 @media (pointer: coarse) {
   .projectsHeader {
     height: auto;
@@ -4667,5 +4764,9 @@ button.livePendingSession:hover {
     text-align: start;
     display: flex;
     align-items: center;
+  }
+
+  .workingFoldHeader {
+    min-height: var(--sidebar-touch-target);
   }
 }

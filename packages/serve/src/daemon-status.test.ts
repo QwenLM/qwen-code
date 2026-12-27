@@ -1480,6 +1480,7 @@ describe('buildDaemonStatusResponse', () => {
         sessions: [
           {
             sessionId: 'internal-session',
+            hasRunningBackgroundTasks: true,
             workspaceCwd: internalCwd,
             createdAt: '2026-08-14T00:00:00.000Z',
             clientCount: 1,
@@ -1529,6 +1530,11 @@ describe('buildDaemonStatusResponse', () => {
     const response = await buildDaemonStatusResponse('summary', options);
 
     expect(response.runtime.sessions.active).toBe(8);
+    expect(response.runtime.activity.runningBackgroundTaskSessions).toBe(1);
+    expect(response.runtime.activity.backgroundOnlySessions).toBe(1);
+    expect(response.runtime.activity.hasInspectableBackgroundSessions).toBe(
+      false,
+    );
     expect(response.runtime.activity.activePrompts).toBe(4);
     expect(response.runtime.activity.queuedPrompts).toBe(2);
     expect(response.workspaces).toBeUndefined();
@@ -2354,12 +2360,15 @@ describe('buildDaemonStatusResponse', () => {
       activePrompts: 3,
       pendingPrompts: 0,
       queuedPrompts: 0,
+      runningBackgroundTaskSessions: 0,
+      backgroundOnlySessions: 0,
+      hasInspectableBackgroundSessions: false,
       lastActivityAt: '2024-07-03T07:00:00.000Z',
       idleSinceMs: 5000,
     });
   });
 
-  it('summarizes pending and queued prompts across sessions without warning', async () => {
+  it('counts mixed and background-only sessions alongside queued prompts without warning', async () => {
     const response = await buildDaemonStatusResponse(
       'summary',
       makeOptions({
@@ -2378,6 +2387,7 @@ describe('buildDaemonStatusResponse', () => {
               pendingPromptCount: 3,
               pendingPermissionCount: 0,
               hasActivePrompt: true,
+              hasRunningBackgroundTasks: true,
               lastEventId: 10,
               eventRingCount: 2,
               eventRingBytes: 1024,
@@ -2398,6 +2408,7 @@ describe('buildDaemonStatusResponse', () => {
               pendingPromptCount: 0,
               pendingPermissionCount: 0,
               hasActivePrompt: false,
+              hasRunningBackgroundTasks: true,
               lastEventId: 0,
               eventRingCount: 0,
               eventRingBytes: 0,
@@ -2416,6 +2427,9 @@ describe('buildDaemonStatusResponse', () => {
       activePrompts: 1,
       pendingPrompts: 3,
       queuedPrompts: 2,
+      runningBackgroundTaskSessions: 2,
+      backgroundOnlySessions: 1,
+      hasInspectableBackgroundSessions: true,
     });
     expect(response.status).toBe('ok');
   });
@@ -2604,6 +2618,9 @@ describe('buildDaemonStatusResponse', () => {
       activePrompts: 0,
       pendingPrompts: 0,
       queuedPrompts: 0,
+      runningBackgroundTaskSessions: 0,
+      backgroundOnlySessions: 0,
+      hasInspectableBackgroundSessions: false,
       lastActivityAt: null,
       idleSinceMs: null,
     });

@@ -135,10 +135,10 @@ async function reloadLiveHooks(
   workspace: string,
 ): Promise<ReloadOutcome> {
   try {
-    const result = await bridge.invokeWorkspaceCommand<{ reloaded: boolean }>(
+    const result = (await bridge.invokeWorkspaceCommand(
       SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
       { cwd: workspace },
-    );
+    )) as { reloaded: boolean };
     return result?.reloaded === true ? 'reloaded' : 'failed';
   } catch (err) {
     return err instanceof SessionNotFoundError ? 'cold' : 'failed';

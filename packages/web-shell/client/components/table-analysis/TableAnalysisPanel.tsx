@@ -21,6 +21,8 @@ import {
 import { RIGHT_PANEL_DRAWER_WIDTH_CLASSES } from '../right-panel/RightPanelShell';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
+import type { ChartSample } from './chart-data';
+import { ColumnProfile } from './ColumnProfile';
 import { chartMessages } from './messages';
 import { handleShadowDialogTab } from './shadow-dialog-tab';
 
@@ -28,6 +30,7 @@ export function TableAnalysisPanel({
   destination,
   preview,
   closeRef,
+  sample,
   valid,
   onInvalidate,
   onClose,
@@ -37,6 +40,7 @@ export function TableAnalysisPanel({
   destination: HTMLElement | 'drawer';
   preview: boolean;
   closeRef: Ref<HTMLButtonElement>;
+  sample: ChartSample;
   valid: boolean;
   onInvalidate: () => void;
   onClose: () => void;
@@ -145,6 +149,7 @@ export function TableAnalysisPanel({
         className="min-h-0 flex-1 overflow-auto overscroll-contain p-3"
         data-vaul-no-drag=""
       >
+        <ColumnProfile sample={sample} />
         {children}
       </div>
     </section>

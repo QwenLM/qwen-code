@@ -921,6 +921,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'tasks.alreadyStopped': 'المهمة متوقفة بالفعل',
   'tasks.moreAbove': (v) => `^ ${v?.count ?? 0} أخرى بالأعلى`,
   'tasks.moreBelow': (v) => `v ${v?.count ?? 0} أخرى بالأسفل`,
+  'tasks.starting': 'جارٍ البدء',
   'tasks.running': 'قيد التشغيل',
   'tasks.pausing': 'جارٍ الإيقاف المؤقت',
   'tasks.completed': 'مكتمل',

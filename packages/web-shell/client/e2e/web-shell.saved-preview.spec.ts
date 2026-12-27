@@ -341,7 +341,7 @@ ${navHandler}
   }
 }
 
-test('@smoke published Artifact HTML blocks first-script egress across document shapes and separates host CSP headers', async ({
+test('published Artifact HTML blocks first-script egress across document shapes and separates host CSP headers', async ({
   page,
 }) => {
   const probeHits: string[] = [];
@@ -563,7 +563,7 @@ test('@smoke published Artifact HTML blocks first-script egress across document 
   }
 });
 
-test('@smoke saved preview keeps published Artifact HTML interactive, sandboxed, and blocked from network egress', async ({
+test('saved preview keeps published Artifact HTML interactive, sandboxed, and blocked from network egress', async ({
   page,
 }, testInfo) => {
   const probeHits: string[] = [];

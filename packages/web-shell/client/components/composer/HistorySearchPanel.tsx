@@ -28,6 +28,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote';
 import styles from './HistorySearchPanel.module.css';
 
 export interface HistorySearchPanelProps {
@@ -244,7 +245,7 @@ export function HistorySearchPanel({
                           className="inline-block me-1 size-3 align-middle"
                         />
                       )}
-                      {entry.item.text}
+                      {stripReplyQuotesForPreview(entry.item.text)}
                     </span>
                     {entry.item.count >= FREQUENT_INPUT_HISTORY_MIN_COUNT && (
                       <span

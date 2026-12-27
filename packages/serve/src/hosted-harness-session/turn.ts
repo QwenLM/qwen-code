@@ -20,11 +20,15 @@ import {
   type ManagedSessionEvent,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { forceFlushTraces } from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import type { Application, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { writeStderrLineSafe } from '../support/utils/stdioHelpers.js';
+import {
+  sanitizeDaemonLogLine,
+  writeStderrLineSafe,
+} from '../support/utils/stdioHelpers.js';
 import {
   type HostedActionParkRegistration,
   registerHostedActionPark,
@@ -156,6 +160,7 @@ import {
   type HostedSession,
   type HostedSuspensionStats,
 } from './session-state.js';
+import type { HostedSessionSuspension } from './session-suspension.js';
 import {
   parkNeedsNoRuntimeSettlement,
   settleCancelledHarnessTurn,
@@ -385,6 +390,31 @@ async function rememberRecoveredAdmission(
   } catch {
     // Let executeHostedTurn surface invalid admission records through its normal error path.
   }
+}
+
+// A draining Harness gives a running Turn away here instead of holding the
+// process until the Turn ends.
+export async function waitAtStepBoundary(
+  session: HostedSession,
+  promptId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (session.poolAccepting?.() !== false || session.childDepth) return;
+  let frozen = false;
+  try {
+    await session.handOverStep?.({
+      promptId,
+      held: () => !signal.aborted,
+      freeze: () => (frozen = !signal.aborted),
+    });
+  } catch (cause) {
+    // Only the reversible checks can throw: the Turn goes on here instead.
+    writeStderrLineSafe(
+      `qwen serve: Hosted Harness step hand-over failed for prompt ${promptId}: ${sanitizeDaemonLogLine(String(cause))}`,
+    );
+  }
+  // Another Harness owns the Turn now: this one must never continue it.
+  if (frozen) await new Promise<never>(() => {});
 }
 
 export async function startHostedRecoveredTurn(
@@ -1297,6 +1327,8 @@ export async function executeHostedTurn(
                   skills: session.skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
                   ...(toolTurn ? { toolTurn } : {}),
+                  stepBoundary: () =>
+                    waitAtStepBoundary(session, promptId, abort.signal),
                   ...(resumeFromToolResults ? { resumeFromToolResults } : {}),
                   ...(resumeApproval
                     ? { initialRound: resumeApproval.plan.round + 1 }
@@ -1312,35 +1344,31 @@ export async function executeHostedTurn(
                     ? { maxRounds: session.extensionAgentMaxTurns }
                     : {}),
                   ...(resumeModel ? { resumeModel } : {}),
-                  ...(!session.hooks
-                    ? {
-                        prepareModel: async (
-                          prepared,
-                          round,
-                          pendingToolResults,
-                          context,
-                          captureUnsupported,
-                        ) => {
-                          if (captureUnsupported) return undefined;
-                          const snapshot = createHostedModelRequest(
-                            session.managed,
-                            promptId,
-                            prepared,
-                            round,
-                            pendingToolResults,
-                            context,
-                            session.streamOwner,
-                          );
-                          const ref = await publishHostedModelRequest(
-                            session.managed,
-                            snapshot,
-                            savedMessages,
-                          );
-                          deltas.bindMessageId(snapshot.messageId);
-                          return ref;
-                        },
-                      }
-                    : {}),
+                  prepareModel: async (
+                    prepared,
+                    round,
+                    pendingToolResults,
+                    context,
+                    captureUnsupported,
+                  ) => {
+                    if (captureUnsupported) return undefined;
+                    const snapshot = createHostedModelRequest(
+                      session.managed,
+                      promptId,
+                      prepared,
+                      round,
+                      pendingToolResults,
+                      context,
+                      session.streamOwner,
+                    );
+                    const ref = await publishHostedModelRequest(
+                      session.managed,
+                      snapshot,
+                      savedMessages,
+                    );
+                    deltas.bindMessageId(snapshot.messageId);
+                    return ref;
+                  },
                   ...(deltas ? { textDeltas: deltas } : {}),
                   completeFinalOutput: async (attempt, usage, parts, model) => {
                     const message = messageRecord('assistant', parts, model);
@@ -1443,6 +1471,7 @@ export async function executeHostedTurn(
           systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
         });
         onTurnResult?.(turnResult);
+        await forceFlushTraces(500).catch(() => undefined);
         await session.managed.sink.write(turnResult);
         session.eventIngests?.get(promptId)?.wake();
         try {
@@ -1536,6 +1565,7 @@ export function registerHostedPromptRoute({
   suspensionStats,
   cwd,
   releaseRecoveredRuntime,
+  evictSupersededResident,
 }: {
   app: Application;
   sessions: Map<string, HostedSession>;
@@ -1545,6 +1575,7 @@ export function registerHostedPromptRoute({
   suspensionStats: HostedSuspensionStats;
   cwd: string;
   releaseRecoveredRuntime: HostedRuntimeOwnership['releaseRecoveredRuntime'];
+  evictSupersededResident: HostedSessionSuspension['evictSupersededResident'];
 }): void {
   const admitPrompt = async (
     req: Request,
@@ -1752,6 +1783,18 @@ export function registerHostedPromptRoute({
       return admitPrompt(req, res, reconciled, true);
     }
     if (session.active) return error(res, 409, 'hosted_turn_active');
+    // A stopped writer admits no prompt. The control plane loads a Session that
+    // is gone again, and that load gets a new writer.
+    if (
+      session.managed.authority.writesStopped &&
+      unsettledInputs(session).size === 0 &&
+      (await evictSupersededResident(
+        req.params['id'],
+        session,
+        'writes-stopped',
+      )) === 'evicted'
+    )
+      return error(res, 404, 'hosted_session_not_found');
     // A Hook recovery fence is not terminal: reconcile the pending records
     // once — a non-cancelling poll, so no fenced occurrence re-dispatches —
     // and settle the turn the fence parked before the admission gate reads
@@ -2170,6 +2213,7 @@ export function registerHostedPromptRoute({
               ? namedStoreFailure(cause)
               : undefined;
           try {
+            await forceFlushTraces(500).catch(() => undefined);
             await session.managed.sink.write(
               turnResult ??
                 turnResultRecord(

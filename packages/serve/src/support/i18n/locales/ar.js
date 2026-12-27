@@ -233,6 +233,8 @@ export default {
 
   'User level': 'مستوى المستخدم',
   'Project level': 'مستوى المشروع',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'يتجاوز نص الحافظة الحد المسموح به وهو {{limit}} MiB. حاول لصق نص أقصر.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'لصق الصور من الحافظة غير متاح لتعذّر تحميل وحدة الحافظة الأصلية. أعد تثبيت Qwen Code أو استخدم طريقة التثبيت عبر npm.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

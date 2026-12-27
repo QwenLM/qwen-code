@@ -5,8 +5,16 @@
  */
 
 import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
+import {
+  INBOX_HTTP_MODEL_ID_PREFIX,
+  isInboxHttpModelId,
+} from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
-import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import {
+  ModelRegistry,
+  resolveModelProtocol,
+} from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { createHash } from 'node:crypto';
 import type {
   ModelProvidersConfig,
   ProviderProtocolConfig,
@@ -23,6 +31,7 @@ export interface InboxModelConfig {
   providerProtocol?: ProviderProtocolConfig;
   env: NodeJS.ProcessEnv;
   fastModel?: string;
+  inboxHttpModelBaseUrls?: readonly string[];
   restrictedModelFingerprint?: string;
 }
 
@@ -76,6 +85,7 @@ export class CompletionError extends Error {
   constructor(
     readonly code: CompletionErrorCode,
     message = 'Inbox model failed',
+    readonly httpStatus?: number,
   ) {
     super(message);
     this.name = 'CompletionError';
@@ -108,7 +118,7 @@ function isInboxModelProtocol(value: string): value is InboxModelProtocol {
   return INBOX_PROTOCOLS.has(value);
 }
 
-function buildEndpoint(
+export function buildInboxEndpoint(
   url: URL,
   protocol: InboxModelProtocol,
   modelId: string,
@@ -144,9 +154,14 @@ function buildEndpoint(
 const NON_CHAT_MODEL_ID_PATTERN =
   /(?:^|[-_/.:])(?:dall-e|gpt-image|imagen|flux|sdxl|stable-diffusion|midjourney|cogview|cogvideo|seedream|seedance|kolors|sora|veo|kling|hailuo|pika|runway|image|video|audio|voice|realtime|tts|asr|ocr|speech|transcribe|embedding|embeddings|rerank|reranker|moderation|whisper|sambert|gummy|t2v|i2v|t2i|i2i)(?:$|[-_/.:])|(?:^|[-_/.:])(?:sensevoice|cosyvoice|paraformer)|realtime$/i;
 
+export function isInboxChatModelId(modelId: string): boolean {
+  return !NON_CHAT_MODEL_ID_PATTERN.test(modelId);
+}
+
 export function inboxRoutes({
   modelProviders,
   providerProtocol,
+  inboxHttpModelBaseUrls,
   env,
 }: InboxModelConfig): InboxModelRoute[] {
   const registry = new ModelRegistry(modelProviders, providerProtocol);
@@ -172,13 +187,44 @@ export function inboxRoutes({
       url.password ||
       url.search ||
       url.hash ||
-      !(
-        url.protocol === 'https:' ||
-        (url.protocol === 'http:' &&
-          ['127.0.0.1', '[::1]'].includes(url.hostname))
-      )
+      (url.protocol !== 'https:' && url.protocol !== 'http:')
     )
       return [];
+    let label = model.label;
+    if (
+      url.protocol === 'http:' &&
+      !['127.0.0.1', '[::1]'].includes(url.hostname)
+    ) {
+      if (
+        !Array.isArray(inboxHttpModelBaseUrls) ||
+        !inboxHttpModelBaseUrls.includes(baseUrl) ||
+        !/^http:\/\/[^/@]+(?:\/|$)/i.test(baseUrl) ||
+        /[\p{Cc}\s*?#\\]/u.test(baseUrl) ||
+        url.hostname.includes('*')
+      )
+        return [];
+      // The registry keeps the first duplicate. Never authorize by order.
+      const channels = Object.entries(modelProviders ?? {}).flatMap(
+        ([channel, entries]) =>
+          Array.isArray(entries)
+            ? entries
+                .filter(
+                  (entry) =>
+                    entry.id === id &&
+                    entry.baseUrl === baseUrl &&
+                    resolveModelProtocol(channel, entry, providerProtocol) ===
+                      model.authType,
+                )
+                .map(() => channel)
+            : [],
+      );
+      if (channels.length !== 1) return [];
+      modelId = `${INBOX_HTTP_MODEL_ID_PREFIX}${createHash('sha256')
+        .update(JSON.stringify([protocol, id, channels[0], baseUrl]))
+        .digest('base64url')}`;
+      const endpointPath = url.pathname.replace(/\/+$/, '');
+      label = `${label} (HTTP · ${channels[0]} · ${url.host}${endpointPath} · ${modelId.slice(-8)})`;
+    }
     const {
       config: { apiKey },
     } = resolveModelConfig({
@@ -190,11 +236,11 @@ export function inboxRoutes({
     return [
       {
         id: modelId,
-        label: model.label,
+        label,
         model: id,
         protocol,
         registryRouteKey: getModelPreferenceKey(model.authType, id, baseUrl),
-        endpoint: buildEndpoint(url, protocol, id),
+        endpoint: buildInboxEndpoint(url, protocol, id),
         apiKey,
       },
     ];
@@ -208,9 +254,11 @@ export function resolveDefaultInboxModelId(
   const target = fastModel?.trim();
   if (!target) return undefined;
 
-  const exact = routes.filter((route) => route.id === target);
-  if (exact.length === 1) return exact[0].id;
-  if (exact.length > 1) return undefined;
+  const eligible = routes.filter((route) => !isInboxHttpModelId(route.id));
+  const uniqueDefault = (matches: InboxModelRoute[]) =>
+    matches.length === 1 ? matches[0].id : undefined;
+  const exact = eligible.filter((route) => route.id === target);
+  if (exact.length) return uniqueDefault(exact);
 
   const colon = target.indexOf(':');
   if (colon > 0) {
@@ -218,15 +266,14 @@ export function resolveDefaultInboxModelId(
     const model = target.slice(colon + 1);
     if (isInboxModelProtocol(protocol)) {
       if (!model) return undefined;
-      const prefixed = routes.filter(
+      const prefixed = eligible.filter(
         (route) => route.protocol === protocol && route.model === model,
       );
-      return prefixed.length === 1 ? prefixed[0].id : undefined;
+      return uniqueDefault(prefixed);
     }
   }
 
-  const byModel = routes.filter((route) => route.model === target);
-  return byModel.length === 1 ? byModel[0].id : undefined;
+  return uniqueDefault(eligible.filter((route) => route.model === target));
 }
 
 export const INBOX_PROMPT_MAX_BYTES = 96 * 1024;
@@ -496,6 +543,7 @@ async function completeWithOptions(
     throw new CompletionError(
       response.ok ? 'invalid' : 'unavailable',
       'Inbox model failed',
+      response.status,
     );
   }
   const chunks: Uint8Array[] = [];
@@ -546,6 +594,7 @@ export function completeInboxDecision(
     [{ role: 'user', content: prompt }],
     signal,
     {
+      allowAnthropicThinking: true,
       requireAnthropicEndTurn: true,
       requireExplicitStop: true,
     },
@@ -557,5 +606,6 @@ export async function completeSupervisor(
   messages: ReadonlyArray<{ role: string; content: string }>,
   signal: AbortSignal,
 ): Promise<string> {
+  if (isInboxHttpModelId(route.id)) throw new CompletionError('unavailable');
   return completeWithOptions(route, messages, signal, SUPERVISOR_COMPLETION);
 }

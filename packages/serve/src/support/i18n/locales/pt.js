@@ -1919,6 +1919,8 @@ export default {
   'Context Usage': 'Uso do Contexto',
   '% used': '% usado',
   '% context used': '% contexto usado',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'O texto da área de transferência excede o limite de {{limit}} MiB. Tente colar menos texto.',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'Contexto excede o limite! Use /compress ou /clear para reduzir.',
   'No API response yet. Send a message to see actual usage.':

@@ -726,6 +726,9 @@ export function ManagedExtensionInstaller(
               {preview.inspection.manifest.target.platform}/
               {preview.inspection.manifest.target.arch}
             </p>
+            {preview.inspection.manifest.components.includes('workflows') && (
+              <p>{t('managed.install.workflowsNotRun')}</p>
+            )}
             {preview.inspection.skills.map((skill) => (
               <p key={skill.name}>
                 {skill.name}: {skill.description}

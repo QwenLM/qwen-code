@@ -1597,7 +1597,7 @@ export function microcompactHistory(
         ) {
           // Non-compactable tool result: keep response.output, drop only
           // the nested media on functionResponse.parts.
-          tokensSaved += estimatePartTokens(part);
+          tokensSaved += estimateNestedMediaTokens(part);
           mediaCleared++;
           touched = true;
           return clearPart(part, 'nested-media');

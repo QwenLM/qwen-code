@@ -24,6 +24,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,6 +50,13 @@ import static com.alibaba.qwen.code.managedagent.persistence.ManagedActionJourna
 @Repository
 @Qualifier("managedAgentTransactionManager")
 public class JdbcManagedActionStore implements ManagedActionStore {
+    private static final RowMapper<Action> ACTION = (row, index) -> new Action(
+            row.getString("action_id"),
+            row.getString("state"),
+            read(row.getString("options_json")),
+            row.getString("decision_receipt_id"),
+            row.getString("decision_digest"));
+
     private final JdbcTemplate jdbc;
     private final AgentStateStore sessions;
     private final PackageChildGrantAdmission packageChildGrants;
@@ -64,6 +72,11 @@ public class JdbcManagedActionStore implements ManagedActionStore {
         this.jdbc = jdbc;
         this.sessions = sessions;
         this.packageChildGrants = new PackageChildGrantAdmission(jdbc, sessions, records);
+    }
+
+    @Override
+    public Map<String, Attention> attention(String tenantId, String actorId, List<String> visibleIds, long now) {
+        return SessionAttention.query(jdbc, tenantId, actorId, visibleIds, now);
     }
 
     @Autowired(required = false)
@@ -351,13 +364,7 @@ public class JdbcManagedActionStore implements ManagedActionStore {
         return jdbc
                 .query(
                         "SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns() + " FROM ma_session_record WHERE record_kind = 'ACTION' AND tenant_id = ? AND session_id = ? AND action_id = ?",
-                        (r, row) ->
-                                new Action(
-                                        r.getString("action_id"),
-                                        r.getString("state"),
-                                        read(r.getString("options_json")),
-                                        r.getString("decision_receipt_id"),
-                                        r.getString("decision_digest")),
+                        ACTION,
                         tenantId, sessionId, id)
                 .stream()
                 .findFirst();
@@ -381,9 +388,8 @@ public class JdbcManagedActionStore implements ManagedActionStore {
                         + " OR s.parent_session_id=? AND s.public_child_agents_version=1)" + cursor
                         + " ORDER BY r.gmt_create DESC, r.session_id DESC, r.action_id DESC LIMIT ?",
                 (row, index) -> new ScopedAction(row.getString("session_id"),
-                        new Action(row.getString("action_id"), row.getString("state"),
-                                read(row.getString("options_json")), row.getString("decision_receipt_id"),
-                                row.getString("decision_digest"))), args.toArray());
+                        ACTION.mapRow(row, index)),
+                args.toArray());
     }
 
     public List<Action> list(
@@ -401,13 +407,7 @@ public class JdbcManagedActionStore implements ManagedActionStore {
                 "SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns() + " FROM ma_session_record WHERE record_kind = 'ACTION' AND tenant_id = ? AND session_id = ? AND state = 'requested'"
                         + cursor
                         + " ORDER BY gmt_create DESC, action_id DESC LIMIT ?",
-                (r, row) ->
-                        new Action(
-                                r.getString("action_id"),
-                                r.getString("state"),
-                                read(r.getString("options_json")),
-                                r.getString("decision_receipt_id"),
-                                r.getString("decision_digest")),
+                ACTION,
                 args.toArray());
     }
 

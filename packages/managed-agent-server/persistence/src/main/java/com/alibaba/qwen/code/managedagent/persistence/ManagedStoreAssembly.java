@@ -29,6 +29,7 @@ import java.util.Locale;
  * An ordinary immutable object — Spring wiring stays on the facade.
  */
 final class ManagedStoreAssembly {
+    private final JdbcTemplate jdbc;
     private final AgentStoreRows storeRows;
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
@@ -56,6 +57,7 @@ final class ManagedStoreAssembly {
             ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
             JdbcJournalPacks journalPacks, ManagedTracer tracer, ActionParkingMetrics actionParkingMetrics,
             PlatformTransactionManager transactionManager, ToolPublicationObjectStore objects) {
+        this.jdbc = jdbc;
         String approvalMode =
                 properties.getHarness().getApprovalMode().toLowerCase(Locale.ROOT);
         String agentRevision = properties.getAgentRevision();
@@ -101,7 +103,7 @@ final class ManagedStoreAssembly {
         TransactionTemplate defaultTx = txManager == null ? null : new TransactionTemplate(txManager);
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
                 properties.getDispatch().getLeaseDuration(), defaultTx);
-        this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
+        this.turnHandOff = new AgentTurnHandOff(turnExecution, eventJournal, storeRows, jdbc, clock);
         boolean phaseTimingsPersistenceEnabled = properties.getDiagnostics() == null
                 || properties.getDiagnostics().isPhaseTimingsPersistenceEnabled();
         this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc, phaseTimingsPersistenceEnabled);
@@ -167,5 +169,9 @@ final class ManagedStoreAssembly {
 
     AgentExecutionOperations executionOperations() {
         return executionOperations;
+    }
+
+    JdbcTemplate jdbc() {
+        return jdbc;
     }
 }

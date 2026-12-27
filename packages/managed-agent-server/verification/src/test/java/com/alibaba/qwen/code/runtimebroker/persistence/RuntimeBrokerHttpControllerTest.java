@@ -634,6 +634,58 @@ public class RuntimeBrokerHttpControllerTest {
         }
     }
 
+    @Test
+    void aHookRunsAtOnceAfterTheRecoveringBrokerCloses() throws Exception {
+        for (boolean warmUp : List.of(false, true)) {
+            var source = new org.h2.jdbcx.JdbcDataSource();
+            source.setURL("jdbc:h2:mem:broker-close-recovery-" + java.util.UUID.randomUUID()
+                    + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+            verifyHookAfterTheRecoveringBrokerCloses(source, warmUp);
+        }
+    }
+
+    static void verifyHookAfterTheRecoveringBrokerCloses(DataSource source, boolean warmUp) throws Exception {
+        ManagedSchema.initialize(source);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var placements = new AtomicInteger();
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original");
+                Fixture closing = new Fixture(source, scope, provisioners.get(), "closing");
+                Fixture next = new Fixture(source, scope, provisioners.get(), "next")) {
+            HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                    "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
+            assertEquals(200, acquired.statusCode(), acquired.body());
+            String bindingId = JSON.parseObject(acquired.body()).getJSONObject("runtime").getString("bindingId");
+
+            var attestation = new CompletableFuture<Void>();
+            closing.transport.pendingAttestation = attestation;
+            if (warmUp) {
+                closing.service.warm("harness");
+            } else {
+                closing.service.control("harness", "runtime", hookExecute("closing"));
+            }
+            closing.transport.attesting.get(5, TimeUnit.SECONDS);
+            assertEquals("closing", closing.bindings.findById(bindingId).getOperationOwner());
+            closing.service.close();
+
+            HttpResponse<String> hook = next.post("/tool-sessions/runtime/control", Map.of(
+                    "protocolVersion", 1, "requestId", "next", "harnessSessionId", "harness",
+                    "operation", hookExecute("next")));
+            assertEquals(200, hook.statusCode(), hook.body());
+            RuntimeBindingRecord adopted = next.bindings.findById(bindingId);
+
+            // The closed Broker's Worker reply arrives late and must change nothing.
+            attestation.complete(null);
+            assertEquals(adopted.getVersion(), next.bindings.findById(bindingId).getVersion());
+            assertEquals(0, closing.transport.controls.get());
+            assertEquals(1, next.transport.controls.get());
+            assertEquals(1, placements.get());
+        }
+    }
+
     private static Map<String, Object> hookExecute(String operationId) {
         return Map.of("kind", "hook-execute", "operationId", operationId,
                 "sessionKey", Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness"));
@@ -1249,6 +1301,27 @@ public class RuntimeBrokerHttpControllerTest {
                             .toCompletableFuture().join().getState());
             assertEquals(1, fixture.transport.executions.get());
             assertEquals(1, fixture.transport.statusRequests.get());
+        }
+    }
+
+    @Test
+    void namesTheOwnerOfAnExecutionOnlyToItsHarnessSession() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
+            String id = fixture.service.createExecution("harness", "runtime", "key", reference())
+                    .toCompletableFuture().join().getExecutionCallId();
+            String path = "/harness-sessions/harness/executions/" + id + "?requestId=owner&harnessSessionId=harness";
+            var owner = fixture.get(path);
+            assertEquals(200, owner.statusCode(), owner.body());
+            assertEquals(Map.of("protocolVersion", 1, "harnessSessionId", "harness", "executionCallId", id,
+                    "runtimeSessionId", "runtime"), JSON.parseObject(owner.body()));
+            for (String foreign : List.of(path.replace(id, "missing"),
+                    path.replace("/harness/", "/other/").replace("=harness", "=other"))) {
+                var refused = fixture.get(foreign);
+                assertEquals(404, refused.statusCode(), refused.body());
+                assertTrue(refused.body().contains("runtime_execution_not_found"));
+            }
+            assertEquals(400, fixture.get(path.replace("=harness", "=other")).statusCode());
         }
     }
 
@@ -2508,6 +2581,11 @@ public class RuntimeBrokerHttpControllerTest {
 
         private URI uri(String path) {
             return server.getBaseUri().resolve(RuntimeBrokerHttpControllerTestFixture.ROUTE_PREFIX + path);
+        }
+
+        private HttpResponse<String> get(String path) throws Exception {
+            return client.send(HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer secret").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
         }
 
         private HttpResponse<String> post(String path, Map<String, Object> body) throws Exception {

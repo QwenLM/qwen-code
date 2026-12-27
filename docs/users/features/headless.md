@@ -236,10 +236,10 @@ Output (streaming as events occur):
 
 JSON and stream-JSON `result` messages include an optional `terminal_reason` string identifying why the turn ended. It is absent on results from older CLIs and on exit paths that do not emit a `result` message; callers should tolerate missing or unfamiliar values.
 
-- **Non-error completions (`is_error: false`):** `completed`, `max_tokens`, `model_refusal`, `hook_stopped`, `tool_ended_turn`, `session_token_limit`, `user_prompt_blocked`
-- **Error terminations (`is_error: true`):** `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
+- **Non-error completions (`is_error: false`):** `completed`, `model_refusal`, `hook_stopped`, `tool_ended_turn`, `session_token_limit`, `user_prompt_blocked`
+- **Error terminations (`is_error: true`):** `max_tokens`, `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
 
-Note that `max_tokens` and `model_refusal` do not set `is_error: true` — inspect `terminal_reason` to distinguish a truncated or content-filtered response from a normal `completed` turn.
+For one-shot runs, an unrecovered output limit on the final foreground answer sets `terminal_reason` to `max_tokens` and `is_error` to `true`. A content-filtered response uses `model_refusal` and keeps `is_error` set to `false`.
 
 When combined with `--include-partial-messages`, additional stream events are emitted in real-time (message_start, content_block_delta, etc.) for real-time UI updates.
 
@@ -254,6 +254,22 @@ session, JSONL event, tool input, or partial message.
 ```bash
 qwen -p "Write a Python script" --output-format stream-json --include-partial-messages
 ```
+
+### Truncated responses
+
+A one-shot headless run exits with code `1` if its final answer is cut off
+by the model’s output token limit and automatic recovery does not complete
+the answer. In text mode, the CLI reports
+`Response truncated due to token limits.` on stderr. Any partial answer
+from the final foreground turn goes to stdout. With `--json-schema`,
+stdout stays empty in text mode. JSON and stream-JSON report the same
+message in a terminal `result` with `is_error: true` and
+`subtype: error_during_execution`. A successfully recovered answer exits
+with code `0`.
+
+In a reusable stream-JSON session, truncation emits one error result for the
+affected user request or resumed turn. The session can still process the next
+input message.
 
 ### Managed Memory Completion
 
@@ -272,7 +288,7 @@ The `--input-format` parameter controls how Qwen Code consumes input from standa
 - **`text`** (default): Standard text input from stdin or command-line arguments
 - **`stream-json`**: JSON message protocol via stdin for bidirectional communication
 
-> **Note:** Stream-json input mode is currently under construction and is intended for SDK integration. It requires `--output-format stream-json` to be set.
+> **Note:** Stream-json input mode is currently under construction and is intended for SDK integration. It requires `--output-format stream-json` to be set. Send an `initialize` control request before the first message to receive `can_use_tool` requests for calls that need approval. Without it, such calls are declined, as in a `qwen -p` run.
 
 ### File Redirection
 

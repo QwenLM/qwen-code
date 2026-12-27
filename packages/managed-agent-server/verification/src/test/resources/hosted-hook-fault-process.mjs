@@ -123,7 +123,7 @@ if (mode === 'child') {
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
+        hookEventName: value.hook_event_name,
         permissionDecision: deny ? 'deny' : 'allow',
         permissionDecisionReason: deny ? 'FG13_DENIED' : 'FG13_ALLOWED',
       },

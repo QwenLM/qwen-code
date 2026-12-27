@@ -8,7 +8,7 @@
 
 [真实 HTTP 与完整 CI 补充报告](https://github.com/QwenLM/qwen-code/pull/17862#issuecomment-7028422487)报告 150 条脚本断言，覆盖独立编译的 base/head 回放对照、五个被杀死的生产守卫变异，以及真实 daemon 的 full/summary `/load` 检查；完整描述符一直保留到终态 compaction 后。同目录的 `compactionEngine.test.ts` 单测文件通过 152/152。[引擎与身份变异账本](https://github.com/QwenLM/qwen-code/pull/17862#issuecomment-7027993738)另报告 186 条脚本断言通过。二者范围重叠且夹具不同，不能相加当成互不重复的覆盖量。journal 上限和自适应预算策略没有移除，默认上限对照仍会报告截断。
 
-**延期事项：** base 已有的终态 slot 路径仍可能跨不同 background-turn 身份合并并丢失较早的 metadata，本 PR 没有修复该行为。[issue #17914](https://github.com/QwenLM/qwen-code/issues/17914)、[原始非阻塞评审线程](https://github.com/QwenLM/qwen-code/pull/17862#discussion_r4637214828)和[关联该 issue 的线程回复](https://github.com/QwenLM/qwen-code/pull/17862#discussion_r4639238655)共同跟踪这项独立工作，不表示它已经修复。
+**延期事项（已关闭）：** base 已有的终态 slot 路径曾跨不同 background-turn 身份合并并丢失较早的 metadata，该行为未包含在本改动中。[issue #17914](https://github.com/QwenLM/qwen-code/issues/17914)、[原始非阻塞评审线程](https://github.com/QwenLM/qwen-code/pull/17862#discussion_r4637214828)和[关联该 issue 的线程回复](https://github.com/QwenLM/qwen-code/pull/17862#discussion_r4639238655)共同跟踪了这项独立工作。此后 [PR #21848](https://github.com/QwenLM/qwen-code/pull/21848) 让终态路径按与实时路径相同的身份拆分，把无法建模的描述符保留为原始事件，并在原始块或回合切换处关闭子代理已打开的槽位，两条回放路径由此保持一致。
 
 ## 问题
 

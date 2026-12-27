@@ -6,6 +6,7 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import type { WorkspaceGeneratedUiReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import {
   boundActionTemplateEntries,
   validateBoundActionEntries,
@@ -1065,12 +1066,10 @@ async function reloadLiveGeneratedUi(
   const restart = await Promise.all(
     runtimes.map(async ({ bridge, workspaceCwd }) => {
       try {
-        const result = await bridge.invokeWorkspaceCommand<{
-          restartRequired?: unknown;
-        }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
-          cwd: workspaceCwd,
-          generatedUiOnly: true,
-        });
+        const result = (await bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceReload,
+          { cwd: workspaceCwd, generatedUiOnly: true },
+        )) as WorkspaceGeneratedUiReloadResult;
         return result?.restartRequired === true;
       } catch (err) {
         if (err instanceof SessionNotFoundError) return false;

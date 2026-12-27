@@ -380,7 +380,15 @@ describe('createMemoryScopedAgentConfig', () => {
     const enabled = scopedPm({ allowShell: true });
     await expect(enabled.isToolEnabled(SHELL)).resolves.toBe(true);
     await expect(shell(enabled, 'ls -la')).resolves.toBe('allow');
-    await expect(shell(enabled, 'touch bad')).resolves.toBe('deny');
+    await expect(shell(enabled, "bash -c 'ls'")).resolves.toBe('allow');
+    for (const command of [
+      'touch bad',
+      "bash -c 'ls' && touch bad",
+      "bash -c 'ls'; touch bad",
+      "FOO=$(touch bad) bash -c 'ls'",
+    ]) {
+      await expect(shell(enabled, command)).resolves.toBe('deny');
+    }
   });
 
   it('lets base deny rules override scoped allows', async () => {

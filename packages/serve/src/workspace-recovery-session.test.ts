@@ -708,11 +708,15 @@ async function shellFixture(
 }
 
 async function detachedShellFixture(
-  options: { partial?: boolean; recoveredCancellation?: boolean } = {},
+  options: {
+    partial?: boolean;
+    lostOutput?: boolean;
+    executionStatus?: 'success' | 'error' | 'cancelled';
+  } = {},
 ) {
   const f = fixture();
   const partial = options.partial === true;
-  const recoveredCancellation = options.recoveredCancellation === true;
+  const lostOutput = options.lostOutput === true;
   const manifestRef = partial
     ? f.resource('managed-tool-result-manifest', {
         toolResult: 'managed-tool-result/1',
@@ -749,8 +753,8 @@ async function detachedShellFixture(
       })
     : null;
   const envelope = {
-    executionStatus: recoveredCancellation
-      ? ('cancelled' as const)
+    executionStatus: lostOutput
+      ? (options.executionStatus ?? 'cancelled')
       : partial
         ? ('error' as const)
         : ('success' as const),
@@ -766,12 +770,10 @@ async function detachedShellFixture(
           deliveryStatus: 'pending' as const,
         }
       : {
-          captureStatus: recoveredCancellation
+          captureStatus: lostOutput
             ? ('unavailable' as const)
             : ('detached' as const),
-          captureReason: recoveredCancellation
-            ? ('producer_lost' as const)
-            : null,
+          captureReason: lostOutput ? ('producer_lost' as const) : null,
           manifest: null,
           previewTruncated: false,
           deliveryStatus: 'pending' as const,
@@ -816,7 +818,7 @@ async function detachedShellFixture(
     }),
   ]);
   const outcomeRef = f.resource('managed-tool-outcome', {
-    ...(recoveredCancellation
+    ...(lostOutput
       ? {
           version: 1,
           identity: {
@@ -1905,15 +1907,21 @@ describe('verifyRecoverySession', () => {
     ).rejects.toThrow();
   });
 
-  it('replays a recovered cancellation without capture as not captured', async () => {
-    const f = await detachedShellFixture({ recoveredCancellation: true });
-    await expect(verifyRecoverySession(f.source, f.io)).resolves.toEqual({
-      fileHistory: 'not_captured',
-    });
-    expect(f.io.publicationReceipt).not.toHaveBeenCalled();
-    expect(f.io.publicationObject).not.toHaveBeenCalled();
-    expect(f.complete.size).toBe(f.refs.size);
-  });
+  it.each(['cancelled', 'success', 'error'] as const)(
+    'replays a recovered %s result without capture as not captured',
+    async (executionStatus) => {
+      const f = await detachedShellFixture({
+        lostOutput: true,
+        executionStatus,
+      });
+      await expect(verifyRecoverySession(f.source, f.io)).resolves.toEqual({
+        fileHistory: 'not_captured',
+      });
+      expect(f.io.publicationReceipt).not.toHaveBeenCalled();
+      expect(f.io.publicationObject).not.toHaveBeenCalled();
+      expect(f.complete.size).toBe(f.refs.size);
+    },
+  );
   it('uses the actual private workspace key and verifies an initial journal', async () => {
     const f = fixture();
     expect(await verifyRecoverySession(f.source, f.io)).toEqual({

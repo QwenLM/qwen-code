@@ -24,6 +24,7 @@ import {
   MANAGED_MCP_WORKER_ROUTE,
   MANAGED_MONITOR_WORKER_ROUTE,
   MANAGED_OBSERVATION_PULL_ROUTE,
+  MANAGED_RUNTIME_FENCE_ROUTE,
   MANAGED_RUNTIME_PROVIDER_ROUTE,
   MANAGED_RUNTIME_TOOL_V4_ROUTES,
   MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
@@ -184,6 +185,9 @@ export function resolveManagedRuntimeWorkerRoutePlan(
     // dedicated publication listener (#15685's shared-channel contract);
     // the gate must admit what the mount registers.
     ...(input.publication ? EXTERNAL_PUBLICATION_ROUTES : []),
+    ...(input.publication && input.managedExtensions
+      ? [MANAGED_RUNTIME_FENCE_ROUTE]
+      : []),
     ...(input.sshRoute ? [input.sshRoute] : []),
     ...(input.remotePublishers
       ? [

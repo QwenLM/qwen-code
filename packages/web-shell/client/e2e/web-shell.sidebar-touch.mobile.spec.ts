@@ -60,7 +60,7 @@ test('tablet grip spans the divider without covering session menus @smoke', asyn
   await expect(grip).toBeHidden();
 });
 
-test('supports touch single-trigger Action Sheet, details, group subpage, dialog rename, long press, and workspace menu @smoke', async ({
+test('supports touch single-trigger Action Sheet, details, group subpage, dialog rename, long press, and workspace menu', async ({
   page,
 }, testInfo) => {
   const renamedRequests: Array<{ sessionId: string; displayName: string }> = [];
@@ -294,7 +294,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await expect(sidebar).not.toHaveAttribute('role', 'dialog');
 });
 
-test('branches the current chat and dismisses the mobile sidebar @smoke', async ({
+test('branches the current chat and dismisses the mobile sidebar', async ({
   page,
 }, testInfo) => {
   const sessionId = 'mobile-branch-source';

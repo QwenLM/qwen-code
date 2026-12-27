@@ -26,6 +26,7 @@ import {
 } from './managed-runtime-tool-executor.js';
 import { CONFINEMENT_DENIED } from './managed-private-root.js';
 import { ManagedMcpError } from './managed-mcp-control.js';
+import { MANAGED_RUNTIME_FENCE_ROUTE } from './managed-runtime-route-definitions.js';
 
 const REFERENCE_KEYS = Object.freeze([
   'argsDigest',
@@ -287,6 +288,44 @@ export function registerManagedRuntimeToolRoutes(
         }
         throw error;
       }
+    },
+    handleManagedRuntimeJsonError,
+  );
+}
+
+/**
+ * Mounts the Broker's request to give up a call of a previous process.
+ * `evidence` resolves to an identity once nothing of the previous processes
+ * can still run, and to undefined when that is not proven.
+ */
+export function registerManagedRuntimeFenceRoute(
+  app: Application,
+  identity: ManagedRuntimeRequestIdentity &
+    Pick<ManagedRuntimeAttestationIdentity, 'runtimeIncarnation'>,
+  executor: ManagedToolExecutor,
+  evidence: Promise<string | undefined>,
+): void {
+  app.post(
+    MANAGED_RUNTIME_FENCE_ROUTE.path,
+    managedRuntimeNoStore,
+    authorizeManagedRuntime(identity),
+    nameManagedRuntimeIncarnation(identity),
+    managedRuntimeJsonBody(MANAGED_RUNTIME_FENCE_ROUTE.requestBodyLimitBytes),
+    async (req: express.Request, res: express.Response) => {
+      const body = parseClosedBody(req.body, ['protocolVersion', 'reference']);
+      const reference = body && parseReference(body['reference']);
+      if (!body || !reference) {
+        invalid(res);
+        return;
+      }
+      const evidenceId = await evidence;
+      res
+        .status(200)
+        .json(
+          evidenceId !== undefined && executor.fence(reference.callId)
+            ? { protocolVersion: 2, state: 'lost', evidenceId }
+            : { protocolVersion: 2, state: 'unknown' },
+        );
     },
     handleManagedRuntimeJsonError,
   );

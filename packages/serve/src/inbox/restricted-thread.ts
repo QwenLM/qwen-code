@@ -219,6 +219,7 @@ async function connectRestrictedThreadImpl(
       });
       let closed = false;
       let active = false;
+      let locked = false;
       let finished = false;
       let spawnError: Error | undefined;
       let resolveSpawn!: () => void;
@@ -332,7 +333,6 @@ async function connectRestrictedThreadImpl(
       );
       guard();
       check(client);
-      const activeClient = client;
       slot.publish(sourceId, stat.birthtime.toISOString(), () => active);
       return {
         close: stop,
@@ -340,13 +340,29 @@ async function connectRestrictedThreadImpl(
         isBusy: () => active,
         isClosed: () => closed,
         async run<T>(operation: (client: ClientSideConnection) => Promise<T>) {
-          check(!closed && !active && child.connected);
-          active = true;
+          check(!closed && !locked && !active && child.connected);
+          locked = true;
           slot.markActivityChanged();
+          const guardedClient = new Proxy(client, {
+            get(target, prop, receiver) {
+              if (prop === 'extMethod') {
+                return (method: string, params: Record<string, unknown>) => {
+                  // Only expose busy state once pre-flight assertCurrent() checks
+                  // have passed and the worker RPC is actually dispatched.
+                  active = true;
+                  slot.markActivityChanged();
+                  return target.extMethod(method, params);
+                };
+              }
+              const value = Reflect.get(target, prop, receiver);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
           try {
-            return await operation(activeClient);
+            return await operation(guardedClient);
           } finally {
             active = false;
+            locked = false;
             slot.markActivityChanged();
           }
         },

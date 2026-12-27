@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Application, Request, RequestHandler } from 'express';
+import type { Application, RequestHandler } from 'express';
+import { hasUnparsedBody } from '../server/request-helpers.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import {
@@ -77,20 +78,6 @@ function parseCleanupRequestBody(body: unknown): ParsedCleanupRequest {
     categories = parsed;
   }
   return { ok: true, dryRun, ...(categories ? { categories } : {}) };
-}
-
-// Express 5 leaves `req.body` undefined when the JSON parser skips a non-JSON
-// content type. A request that CARRIES a body but was not parsed must not be
-// read as "no parameters" — that would turn an explicit `dryRun: true` sent as
-// form-encoded into a real, forced, all-category destructive sweep. Distinguish
-// "no body" (a real run) from "body present but unparsed" (reject).
-function hasUnparsedBody(req: Request): boolean {
-  if (req.body !== undefined) return false;
-  const length = req.headers['content-length'];
-  const transferEncoding = req.headers['transfer-encoding'];
-  return (
-    (length !== undefined && length !== '0') || transferEncoding !== undefined
-  );
 }
 
 /**

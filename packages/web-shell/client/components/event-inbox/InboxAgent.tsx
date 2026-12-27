@@ -299,6 +299,8 @@ export function InboxAgent({
   onDismissBriefing,
   onRetryDecisions,
   onRefreshSessions,
+  onOpenSession,
+  resolveOpenSessionCwd,
   onSelectedCaseChange,
   onViewContextChange,
   onStatusChange,
@@ -319,6 +321,8 @@ export function InboxAgent({
   onDismissBriefing?: () => void;
   onRetryDecisions?: () => void;
   onRefreshSessions?: () => void;
+  onOpenSession?: (workspaceId: string, sessionId: string) => void;
+  resolveOpenSessionCwd?: (workspaceId: string) => string | undefined;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
@@ -868,6 +872,7 @@ export function InboxAgent({
         </header>
         <InboxScheduler
           client={client}
+          models={initial.models}
           decisions={decisions}
           start={start}
           attention={attention}
@@ -876,6 +881,8 @@ export function InboxAgent({
           onDismissBriefing={onDismissBriefing}
           onRetryDecisions={onRetryDecisions}
           onRefreshSessions={onRefreshSessions}
+          onOpenSession={onOpenSession}
+          resolveOpenSessionCwd={resolveOpenSessionCwd}
           onSelectedCaseChange={onSelectedCaseChange}
           onViewContextChange={onViewContextChange}
           onStatusChange={onStatusChange}
