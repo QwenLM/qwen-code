@@ -179,27 +179,16 @@ export function trimTrailingUrlPunctuation(
 
 // ── Markdown link regex shared between the React and ANSI renderers ──────
 
-/**
- * Inline link pattern allowing one level of balanced parens in the URL
- * group so `[wiki](https://en.wikipedia.org/wiki/Foo_(bar))` isn't truncated
- * at the inner `)`, and one level of balanced brackets or CommonMark
- * backslash escapes (`\[`/`\]`) inside the label. An odd run of backslashes
- * before `[` marks an escaped bracket (inert in CommonMark), so the opening
- * bracket is skipped via negative lookbehind — also avoiding O(n²) rescans
- * on unclosed `\[…` runs. Exposed for both the React markdown renderer and
- * the ANSI table renderer to keep them in lockstep.
- */
 const BACKTICK = String.fromCharCode(96);
+// CommonMark: backslash escapes do not apply inside code spans.
 const MD_LINK_CODE_SPAN =
-  String.raw`(?:` +
-  BACKTICK +
-  String.raw`(?:[^` +
-  BACKTICK +
-  String.raw`\\]|\\.)*` +
-  BACKTICK +
-  String.raw`)`;
+  '(?:' + BACKTICK + '[^' + BACKTICK + ']*' + BACKTICK + ')';
 const MD_LINK_LABEL_BODY =
-  String.raw`(?:\\.|[^[\]\\]|` + MD_LINK_CODE_SPAN + String.raw`)`;
+  String.raw`(?:\\.|[^[\]\\` +
+  BACKTICK +
+  String.raw`]|` +
+  MD_LINK_CODE_SPAN +
+  String.raw`)`;
 const MD_LINK_URL_BODY = String.raw`(?:[^()]|\([^()]*\))*`;
 
 /**

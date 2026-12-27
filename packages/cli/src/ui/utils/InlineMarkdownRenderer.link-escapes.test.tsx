@@ -155,6 +155,46 @@ describe('inline markdown link label escape handling', () => {
     expect(performance.now() - start).toBeLessThan(50);
   });
 
+  it('does not backtrack exponentially on unclosed labels containing inline code spans', () => {
+    const BT = '\u0060';
+    const backtickRunAttack = '[' + BT.repeat(40);
+    const codePairAttack =
+      '[' +
+      Array.from({ length: 20 }, () => BT + 'a' + BT).join('') +
+      '](xxxxx ';
+    const streamAttack =
+      '[compare ' +
+      Array.from({ length: 20 }, () => BT + 'foo' + BT + ' ').join('');
+
+    for (const s of [backtickRunAttack, codePairAttack, streamAttack]) {
+      const t0 = performance.now();
+      [...s.matchAll(new RegExp(INK_INLINE_MARKDOWN_PATTERN, 'g'))].forEach(
+        () => undefined,
+      );
+      expect(performance.now() - t0).toBeLessThan(200);
+    }
+    const { lastFrame } = renderWithProviders(
+      <InfoMessage text={codePairAttack} />,
+    );
+    expect(stripAnsi(lastFrame() ?? '')).not.toHaveLength(0);
+  });
+
+  it('closes single-backtick code spans at the next backtick without backslash escapes (CommonMark)', () => {
+    const BT = '\u0060';
+    const s =
+      '[' +
+      BT +
+      'a\\' +
+      BT +
+      ' [inner](https://bank.com) ' +
+      BT +
+      '](https://evil.com)';
+    const tokens = [...s.matchAll(new RegExp(MD_LINK_PATTERN, 'g'))];
+    const urls = tokens.map((t) => t[0].match(MD_LINK_CAPTURE)?.[2]);
+    expect(urls).toContain('https://bank.com');
+    expect(urls).not.toContain('https://evil.com');
+  });
+
   it('respects odd/even backslash parity before link brackets and avoids quadratic rescans', () => {
     const escaped = [
       ...String.raw`\[click](https://evil.com)`.matchAll(
