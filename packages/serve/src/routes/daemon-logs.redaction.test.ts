@@ -1667,6 +1667,36 @@ describe('daemon log redaction escape boundaries', () => {
       ),
     ).toBe('https://[REDACTED]:[REDACTED]@host');
     expect(
+      redactDaemonLogText(
+        String.raw`https:\/\/us\/er:usernameSlashUrlSecret@host`,
+      ),
+    ).toBe(String.raw`https:\/\/[REDACTED]:[REDACTED]@host`);
+    expect(
+      redactDaemonLogText(
+        String.raw`authorization: Negotiate\t negotiateTabSpaceSecret`,
+      ),
+    ).toBe('authorization: [REDACTED]');
+    expect(
+      redactDaemonLogText(
+        String.raw`authorization: AWS4-HMAC-SHA256\\t awsDoubleBsSpaceSecret`,
+      ),
+    ).toBe('authorization: [REDACTED]');
+    expect(
+      redactDaemonLogText(
+        String.raw`headers="authorization: OAuth\r quotedOAuthCrSecret" status=200`,
+      ),
+    ).toBe('headers="authorization: [REDACTED]" status=200');
+    expect(
+      redactDaemonLogText(
+        String.raw`authorization: Bearer\u0009 unicodeTabSchemeSecret status=200`,
+      ),
+    ).toBe('authorization: [REDACTED] status=200');
+    expect(
+      redactDaemonLogText(
+        String.raw`authorization: Basic\u0009 unicodeTabBasicSecret`,
+      ),
+    ).toBe('authorization: [REDACTED]');
+    expect(
       redactDaemonLogText(String.raw`{"password\":\"mixedQuoteKeySecret\"}`),
     ).not.toContain('mixedQuoteKeySecret');
     expect(
@@ -1746,6 +1776,9 @@ describe('daemon log redaction escape boundaries', () => {
     expect(
       expectLinearRedaction((repeat) => `${bs(repeat)}"x `, 4000, 16000),
     ).toBe(`${bs(16000)}"x `);
+    expect(
+      expectLinearRedaction((repeat) => `https://${bs(repeat)}`, 4000, 16000),
+    ).toBe(`https://${bs(16000)}`);
     const bearerOutput = expectLinearRedaction(
       (repeat) =>
         Array.from({ length: repeat }, () => `Bearer ${rq(1)}x${rq(1)} `).join(

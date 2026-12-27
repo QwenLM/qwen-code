@@ -62,7 +62,7 @@ const BEARER_UNQUOTED_TOKEN_RE = /[A-Za-z0-9._~+/=:-]+/y;
 // allows '@', so both userinfo fields stay linear and an embedded '@' in the
 // password closes at the last '@' before the host path/whitespace, not the first.
 const URL_USERINFO_RE =
-  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}(?:\\*:|\\+u003a)(?:\\*\/|\\+u002f)(?:\\*\/|\\+u002f))((?:\\+\/|[^:/\s])*)(?::((?:\\+\/|[^/\s])*))?@/gi;
+  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}(?:\\*:|\\+u003a)(?:\\*\/|\\+u002f)(?:\\*\/|\\+u002f))((?:\\.|[^:/\\\s])*)(?::((?:\\.|[^/\\\s])*))?@/gi;
 const AUTH_HEADER_QUOTED_PREFIX_RE =
   /["']?(?:proxy-)?authorization["']?\s*(?:\\*[:=]|\\+u003[ad])\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/gi;
 
@@ -156,7 +156,8 @@ const DIGEST_AUTH_RE = new RegExp(
   `${AUTH_HEADER_PREFIX_SRC}Digest\\s+[^\\r\\n]*`,
   'gi',
 );
-const AUTH_SCHEME_SEP_SRC = '(?:[ \\t]|\\\\+[tnrf])+';
+const AUTH_SCHEME_SEP_SRC =
+  '(?:[ \\t]|\\\\+[tnrf]|\\\\+u000[9aAdD]|\\\\+u0020)+';
 const AUTH_HEADER_UNQUOTED_RE = new RegExp(
   `${AUTH_HEADER_PREFIX_SRC}(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]|(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC}(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?(?=\\S)`,
   'gi',
@@ -165,7 +166,7 @@ const AUTH_HEADER_UNQUOTED_RE = new RegExp(
 // `SCRAM-SHA-256`, …) carry credentials after the scheme word; the known
 // scheme branch above stops at whitespace, so consume through end of line.
 const AUTH_HEADER_UNKNOWN_SCHEME_RE = new RegExp(
-  `${AUTH_HEADER_PREFIX_SRC}(?!(?:Bearer|Basic|Token|Digest)\\b)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])([A-Za-z0-9!#$%&'*+.^_\`|~-]+[ \\t]+)([^\\r\\n]+?)`,
+  `${AUTH_HEADER_PREFIX_SRC}(?!(?:Bearer|Basic|Token|Digest)\\b)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])([A-Za-z0-9!#$%&'*+.^_\`|~-]+${AUTH_SCHEME_SEP_SRC})([^\\r\\n]+?)`,
   'gi',
 );
 // Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)

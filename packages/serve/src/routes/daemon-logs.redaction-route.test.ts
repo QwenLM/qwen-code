@@ -714,6 +714,11 @@ describe('daemon log route redaction matrix', () => {
       String.raw`Cookie\: sid=routeCookieEscapedColonSecret status=200`,
       String.raw`url https\://user:routeEscapedSchemeUrlSecret@host`,
       String.raw`url https:\/\/user:routeEscapedSlashUrlSecret@host`,
+      String.raw`url https:\/\/us\/er:routeUsernameSlashUrlSecret@host`,
+      String.raw`authorization: Negotiate\t routeNegotiateTabSpaceSecret status=200`,
+      String.raw`authorization: AWS4-HMAC-SHA256\\t routeAwsDoubleBsSpaceSecret`,
+      String.raw`authorization: Bearer\u0009 routeBearerUnicodeTabSpaceSecret status=200`,
+      String.raw`headers="authorization: OAuth\r routeQuotedOAuthCrSecret" status=200`,
     ];
     await fs.writeFile(
       logPath,
@@ -752,6 +757,11 @@ describe('daemon log route redaction matrix', () => {
       'routeCookieEscapedColonSecret',
       'routeEscapedSchemeUrlSecret',
       'routeEscapedSlashUrlSecret',
+      'routeUsernameSlashUrlSecret',
+      'routeNegotiateTabSpaceSecret',
+      'routeAwsDoubleBsSpaceSecret',
+      'routeBearerUnicodeTabSpaceSecret',
+      'routeQuotedOAuthCrSecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probe = await fetch(
