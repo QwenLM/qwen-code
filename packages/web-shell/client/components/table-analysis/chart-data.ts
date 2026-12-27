@@ -39,35 +39,66 @@ export function sameSample(a: ChartSample, b: ChartSample) {
         return (
           c.index === next.index &&
           c.name === next.name &&
-          c.cells.every((cell, j) => cell === next.cells[j])
+          c.values.every((value, j) => value === next.values[j])
         );
       }))
   );
 }
 
+export const MAX_SAMPLE_ROWS = 100;
+export const MAX_SAMPLE_COLUMNS = 20;
+
 export function chartSample(selection: TableSelection) {
   const rows = Array.from(
-    { length: Math.min(100, selection.rowCount) },
+    { length: Math.min(MAX_SAMPLE_ROWS, selection.rowCount) },
     (_, i) => selection.sourceRow(i),
   );
-  const columns = selection.columns.slice(0, 20).map((index) => {
-    const cells = rows.map((_, i) => selection.value(i, index));
-    const numbers = cells.map(chartNumber);
-    const letter = excelColumnLabel(index);
-    const name = selection.heading(index);
-    return {
-      index,
-      letter,
-      name,
-      label: name && name !== letter ? `${letter} · ${name}` : letter,
-      cells,
-      numbers,
-      count: numbers.filter((n) => n !== null).length,
-    };
-  });
+  const columns = selection.columns
+    .slice(0, MAX_SAMPLE_COLUMNS)
+    .map((index) => {
+      const values = rows.map((_, i) => selection.value(i, index));
+      const cells = values.map((value) => String(value ?? 'NULL'));
+      const numbers = values.map((value) =>
+        typeof value === 'number'
+          ? value
+          : typeof value === 'string'
+            ? chartNumber(value)
+            : null,
+      );
+      const letter = excelColumnLabel(index);
+      const name = selection.heading(index);
+      return {
+        index,
+        letter,
+        name,
+        label: name && name !== letter ? `${letter} · ${name}` : letter,
+        values,
+        cells,
+        numbers,
+        count: numbers.filter((n) => n !== null).length,
+      };
+    });
   const measures = columns.filter((column) => column.count > 0);
   const best = Math.max(0, ...measures.map((column) => column.count));
   return {
+    scope: {
+      totalRows: selection.totalRows,
+      returnedRows: selection.result?.returnedRows ?? selection.returnedRows,
+      filteredRows: selection.filteredRows,
+      previewTruncated: selection.previewTruncated,
+      input:
+        selection.source === 'data-result/v1'
+          ? ('result' as const)
+          : selection.filtered
+            ? ('filtered' as const)
+            : ('selection' as const),
+      inputRows: selection.rowCount,
+      inputColumns: selection.columns.length,
+      sampleRows: rows.length,
+      sampleColumns: columns.length,
+      omittedRows: selection.rowCount - rows.length,
+      omittedColumns: selection.columns.length - columns.length,
+    },
     rows,
     columns,
     measures,

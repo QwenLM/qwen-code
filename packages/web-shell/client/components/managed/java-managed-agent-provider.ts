@@ -1897,6 +1897,9 @@ function toSessionSummary(
       ...(session.capabilities?.clientFiles === true
         ? { clientFiles: true }
         : {}),
+      ...(typeof session.capabilities?.foregroundShell === 'boolean'
+        ? { foregroundShell: session.capabilities.foregroundShell }
+        : {}),
       canSend:
         sessionActive &&
         !active &&
@@ -2043,6 +2046,9 @@ function toPendingAction(action: JavaAgentAction): ManagedAgentPendingAction[] {
       policyRevision: action.policyRevision,
       createdAt: action.createdAt,
       expiresAt: action.expiresAt,
+      ...(action.responseFailureCode
+        ? { responseFailureCode: action.responseFailureCode }
+        : {}),
       ...(action.kind === 'question'
         ? { kind: 'question' as const, questions: action.questions }
         : {
