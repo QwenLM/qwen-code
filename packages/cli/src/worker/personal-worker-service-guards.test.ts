@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
@@ -253,6 +254,128 @@ describe('personal-worker-service install, status, and log guards', () => {
       } finally {
         open.mockRestore();
         warn.mockRestore();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'warns and continues when closing the trim handle fails',
+    async () => {
+      const home = await makeTempDir('qwen-svc-close-fail-');
+      const runCommand = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
+      const env: PersonalWorkerServiceEnv = {
+        platform: 'darwin',
+        homedir: home,
+        uid: 501,
+        runCommand,
+      };
+      const target = getPersonalWorkerServiceTarget(env);
+      await fs.mkdir(path.dirname(target.servicePath), { recursive: true });
+      await fs.writeFile(target.servicePath, '<plist/>');
+      await fs.mkdir(target.logDir!, { recursive: true });
+      const cap = 2 * 1024 * 1024;
+      await fs.writeFile(target.stderrLogPath!, Buffer.alloc(cap + 1));
+      const realOpen = fs.open;
+      const handles: FileHandle[] = [];
+      const open = vi
+        .spyOn(fs, 'open')
+        .mockImplementation(async (file, flags, mode) => {
+          const handle = await realOpen(file, flags, mode);
+          if (file === target.stderrLogPath) {
+            handles.push(handle);
+            const realClose = handle.close.bind(handle);
+            let failed = false;
+            Object.assign(handle, {
+              close: async () => {
+                if (!failed) {
+                  failed = true;
+                  throw Object.assign(new Error('close failed'), {
+                    code: 'EIO',
+                  });
+                }
+                return realClose();
+              },
+            });
+          }
+          return handle;
+        });
+      const warn = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await restartPersonalWorkerService({ env });
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('could not trim'),
+        );
+        expect(runCommand).toHaveBeenCalledOnce();
+        expect((await fs.stat(target.stderrLogPath!)).size).toBe(cap);
+      } finally {
+        open.mockRestore();
+        warn.mockRestore();
+        for (const handle of handles) {
+          await handle.close().catch(() => {});
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'writes the retained tail at offset 0 before truncating, so live followers never see a replay',
+    async () => {
+      const home = await makeTempDir('qwen-svc-trim-order-');
+      const runCommand = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
+      const env: PersonalWorkerServiceEnv = {
+        platform: 'darwin',
+        homedir: home,
+        uid: 501,
+        runCommand,
+      };
+      const target = getPersonalWorkerServiceTarget(env);
+      await fs.mkdir(path.dirname(target.servicePath), { recursive: true });
+      await fs.writeFile(target.servicePath, '<plist/>');
+      await fs.mkdir(target.logDir!, { recursive: true });
+      const cap = 2 * 1024 * 1024;
+      const original = Buffer.alloc(cap + 4096);
+      for (let i = 0; i < original.length; i++) original[i] = i % 251;
+      await fs.writeFile(target.stderrLogPath!, original);
+      // Witness the mutation order on the real handle: the first mutation
+      // must be the full tail write while the file still has its original
+      // size, and truncate(cap) may only follow it. A truncate-first
+      // refactor keeps the final bytes/inode/mode assertions green but
+      // replays the tail to attached `tail -f` readers.
+      const events: Array<{ op: 'write' | 'truncate'; size: number }> = [];
+      const realOpen = fs.open;
+      const open = vi
+        .spyOn(fs, 'open')
+        .mockImplementation(async (file, flags, mode) => {
+          const handle = await realOpen(file, flags, mode);
+          if (file === target.stderrLogPath) {
+            const write = handle.writeFile.bind(handle);
+            const truncate = handle.truncate.bind(handle);
+            Object.assign(handle, {
+              writeFile: async (data: Uint8Array) => {
+                events.push({ op: 'write', size: (await handle.stat()).size });
+                return write(data);
+              },
+              truncate: async (len?: number) => {
+                events.push({
+                  op: 'truncate',
+                  size: (await handle.stat()).size,
+                });
+                return truncate(len);
+              },
+            });
+          }
+          return handle;
+        });
+      try {
+        await restartPersonalWorkerService({ env });
+        expect(events).toEqual([
+          { op: 'write', size: original.length },
+          { op: 'truncate', size: original.length },
+        ]);
+        const trimmed = await fs.readFile(target.stderrLogPath!);
+        expect(trimmed.equals(original.subarray(-cap))).toBe(true);
+      } finally {
+        open.mockRestore();
       }
     },
   );

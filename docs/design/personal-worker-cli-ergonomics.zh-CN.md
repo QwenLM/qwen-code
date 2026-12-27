@@ -33,7 +33,7 @@
 - **策略加固（`packages/cli/src/worker/personal-worker-policy.ts`）**：
   - 扩展 `isUnsafeRoot`，默认拒绝文件系统根目录、`os.homedir()` 及其祖先目录（如 `/Users`、`/home`、`C:\Users`）、`~/.qwen`（含其子目录及软链 `~/.qwen` 的父级目录）以及 `QWEN_HOME`（若设置，含其子目录与祖先目录），除非显式传入 `--allow-unsafe-root`。此外 `canonicalizeAllowedRoots` 支持可选 `configPath`，同时校验配置文件的词法路径、解析父目录后保留文件名的路径和完整的物理目标，拒绝任何包含其中之一的根路径，避免自定义 `--config` 位于 `~/.qwen` 之外或软链被原子重命名替换时泄露 `deviceToken`；该校验同时覆盖 `worker connect`、`worker start --root` 覆盖参数与 `worker roots add`。
   - 扩展 `canonicalizeAllowedRoots`，支持 `{ allowUnsafeRoot?, requireAbsolute?, configPath? }` 选项对象（同时兼容原有布尔参数），使根目录变更命令强制要求显式绝对路径。
-  - 通过 `resolveExplicitConfigPath` 拒绝空 `--config ""`，并与 `personal-worker-service.ts` 复用原子 `0o600` 写入（`writeFileAtomic`）与 `resolveCanonicalMaybe`。CLI 配置路径解析（`connect` 安装失败提示、`status`、`disconnect`、`roots list`、`removePersonalWorkerRoots` 以及经 `resolveServiceConfigPath` 的 `service install`/`service status`）统一复用 `resolvePersonalWorkerConfigPath`（`resolveExplicitConfigPath` 校验 + `QWEN_PERSONAL_WORKER_CONFIG`/`~/.qwen` 默认回退 + `resolvePhysicalConfigPath`），将物理路径语义集中在单一入口。
+  - 通过 `resolveExplicitConfigPath` 拒绝空 `--config ""`，并与 `personal-worker-service.ts` 复用原子 `0o600` 写入（`writeFileAtomic`）与 `resolveCanonicalMaybe`。CLI 配置路径解析（`connect` 安装失败提示、`status`、`disconnect`、`roots list`、`removePersonalWorkerRoots` 以及经 `resolveServiceConfigPath` 的 `service install`/`service status`）统一复用 `resolvePersonalWorkerConfigPath`，它由 `resolvePhysicalConfigPath` 组合 `resolveRawConfigPath` 构成——后者是唯一的「显式路径优先于默认路径」决策入口（`resolveExplicitConfigPath` 校验 + `QWEN_PERSONAL_WORKER_CONFIG`/`~/.qwen` 默认回退）。`connect`、`start --root` 覆盖参数与 `roots add` 复用 `resolveRawConfigPath` 取得配置包含性校验所需的物理化前原始路径，将物理路径语义集中在单一入口。
   - 新增 `addPersonalWorkerRoots` 与 `removePersonalWorkerRoots`：
     - 要求已存在有效的 `personal-worker.json`（支持 `--config`）。
     - `add` 通过 `canonicalizeAllowedRoots(..., { allowUnsafeRoot, requireAbsolute: true })` 校验所有输入路径、规范化符号链接并去重；有新增时以 `0o600` 原子写回，完整保留 `deviceToken`、`nodeId`、`serverUrl`、`displayName`、`allowShell` 和 `allowInsecureHttp`。
@@ -44,12 +44,12 @@
   - `qwen worker roots remove <dirs..> [--config <path>] [--restart]`
   - 清晰汇报新增/已存在或移除/未配置目录以及当前 `allowedRoots`，绝不打印 `deviceToken`。
   - 仅当服务使用相同的配置文件且显式传入 `--restart` 时才重启。未安装服务时提示手动重启，配置不匹配或无法识别时给出警告。
-  - `qwen worker disconnect [--config <path>]` 在配置锁内检查已安装的服务。若服务使用该配置或无法识别服务定义，命令会保留文件并提示先执行 `qwen worker service uninstall`。安装服务从校验配置到激活或回滚完成都持有同一把锁。两个操作都先获取配置锁，再获取服务定义锁，以免服务切换配置失败时，断开命令读到回滚前的临时定义。
+  - `qwen worker disconnect [--config <path>]` 在配置锁内检查已安装的服务。若服务使用该配置或无法识别服务定义——包括已安装的服务定义因 `ENOENT` 以外的任何错误读取失败——命令会保留文件并提示先执行 `qwen worker service uninstall`。只有定义缺失（`ENOENT`）才视为未安装；已安装但不可读的定义绝不会被当作未安装。比较前会先对已安装服务的配置路径与断开目标路径分别做物理化规范化，因此同一文件的不同软链写法同样会被拒绝删除。安装服务从校验配置到激活或回滚完成都持有同一把锁。两个操作都先获取配置锁，再获取服务定义锁，以免服务切换配置失败时，断开命令读到回滚前的临时定义。
 
 ### 2. 后台服务管理（`qwen worker service`）
 
 - **服务管理模块（`packages/cli/src/worker/personal-worker-service.ts`）**：
-  - 仅在 `ENOENT` 时视为首次安装。无法读取旧服务文件时，在改动服务前退出。状态查询从已安装的启动命令识别配置路径，分别报告配置错误和服务管理器错误。
+  - 仅在 `ENOENT` 时视为首次安装。无法读取旧服务文件时，在改动服务前退出。配置归属识别（状态查询、断开连接门禁、roots 重启提示）同样将 `ENOENT` 以外的读取失败报告为「已安装但无法识别」，绝不视为未安装。状态查询从已安装的启动命令识别配置路径，分别报告配置错误和服务管理器错误。
   - **macOS（`launchd`）**：
     - Label：`com.qwen.personal-worker`
     - Plist 路径：`~/Library/LaunchAgents/com.qwen.personal-worker.plist`（权限 `0o600`）
@@ -92,7 +92,7 @@
 
 ## 约束与风险
 
-- **macOS 日志**：`launchd` 在任务运行期间不自动轮换日志。安装和重启时跳过链接文件，发现日志在裁剪时增长则不截短文件。裁剪失败时提示警告，继续启动服务。长期运行的 worker 仍需运维人员配置轮换。非 follow 读取每个文件上限为 2 MiB，且因窗口截断无法给足请求行数时会给出提示。
+- **macOS 日志**：`launchd` 在任务运行期间不自动轮换日志。安装和重启时跳过链接文件，发现日志在裁剪时增长则不截短文件；保留的尾部先以偏移 0 写入、再就地截短，确保已附着的 `tail -f` 读者不会看到尾部重放。裁剪失败——包括关闭裁剪句柄失败——时提示警告，继续启动服务。长期运行的 worker 仍需运维人员配置轮换。非 follow 读取每个文件上限为 2 MiB，且因窗口截断无法给足请求行数时会给出提示。
 
 - **Linux 无头环境**：未开启 `loginctl enable-linger` 时，`systemd --user` 会在用户退出登录后停止用户服务；`service install` 会明确提示该命令。
 - **CLI 入口路径变更**：服务定义优先使用稳定的 `QWEN_CODE_CLI` 启动器（可在托管 npm 版本清理后继续生效）或在 `isCompiledBun()` 场景下直接使用独立编译的 Bun 二进制，仅在解释执行的 Node 环境下回退记录 `[nodeExecPath, cliEntry]`；若迁移 Node 或 Qwen Code 安装位置，重新执行 `qwen worker service install` 即可刷新。
@@ -101,8 +101,8 @@
 ## 验证计划
 
 1. **策略与根目录单测（`packages/cli/src/worker/personal-worker-policy.test.ts`）**：覆盖 `~/.qwen` 拒绝、`requireAbsolute`、原子 `0o600` 写入、符号链接规范化、已删除目录移除、`allowedRoots` 非空不变量及凭据保留。
-2. **后台服务单测（`packages/cli/src/worker/personal-worker-service.test.ts` 与 `personal-worker-service-guards.test.ts`）**：使用 Mock 命令执行器与临时目录（不改动宿主机真实 `launchd`/`systemd`）覆盖 XML/INI 转义、控制字符拦截、零凭据约束、`PATH` 构造、macOS `bootout` 等待 + `bootstrap` 竞态重试与回滚、Linux `daemon-reload`/`enable`/`restart`/回滚、配置锁、安装和状态查询的探测一致性、`restart` 回退、日志按字节裁剪与实时跟踪及不支持平台报错。
-3. **CLI 路由单测（`packages/cli/src/commands/worker-ergonomics.test.ts`）**：覆盖 `worker roots`、`worker service` 及 `worker connect --install-service`（含与 `--start` 互斥及无凭据泄露）的 yargs 参数解析与输出。
+2. **后台服务单测（`packages/cli/src/worker/personal-worker-service.test.ts` 与 `personal-worker-service-guards.test.ts`）**：使用 Mock 命令执行器与临时目录（不改动宿主机真实 `launchd`/`systemd`）覆盖 XML/INI 转义、控制字符拦截、零凭据约束、`PATH` 构造、macOS `bootout` 等待 + `bootstrap` 竞态重试与回滚、Linux `daemon-reload`/`enable`/`restart`/回滚、配置锁、安装和状态查询的探测一致性、`restart` 回退、日志按字节裁剪与实时跟踪（含「偏移 0 写入尾部先于截短」的操作顺序见证及关闭句柄失败时警告并继续）、不可读定义的归属识别及不支持平台报错。
+3. **CLI 路由单测（`packages/cli/src/commands/worker-ergonomics.test.ts` 与 `worker-ergonomics-signals.test.ts`）**：覆盖 `worker roots`、`worker service` 及 `worker connect --install-service`（含与 `--start` 互斥及无凭据泄露）的 yargs 参数解析与输出、不可读定义及同一配置不同软链写法时的断开拒绝，以及在缓慢的真实管理器命令执行期间投递真实 SIGINT/SIGTERM（退出码 130/143、不打印安装摘要），钉死管理器命令的异步执行机制。
 4. **Web Shell 单测与组件测试（`worker-gateway-client.test.ts`、`WorkerPairingDialog.ergonomics.test.tsx`、`RemoteComputeNodesCard.test.tsx`、`managed-local-ops-dialog-integration.test.tsx`）**：覆盖 `--token-stdin` 命令生成（POSIX + Windows + MSVC 解析）、回环 SSH 反向隧道提示的显隐与复制、中英文文案及窄屏换行样式。
 5. **仓库级检查**：执行 `npm run build`、`npm run typecheck`、`npm run format`、`npm run lint`。
 

@@ -6,6 +6,7 @@
 
 import { execFile, spawn } from 'node:child_process';
 import { constants, existsSync, promises as fs } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isUnusableScriptEntry } from '@qwen-code/qwen-code-core/services/shellContextEnv.js';
@@ -418,9 +419,14 @@ export async function getInstalledWorkerConfigPath(
   const platform = env.platform ?? process.platform;
   if (platform !== 'darwin' && platform !== 'linux') return undefined;
   const target = getPersonalWorkerServiceTarget(env);
-  const definition = await readServiceDefinition(target.servicePath).catch(
-    () => undefined,
-  );
+  let definition: string | null;
+  try {
+    definition = await readServiceDefinition(target.servicePath);
+  } catch {
+    // Installed but unreadable: report unidentifiable, never "absent", so
+    // disconnect refuses instead of deleting a config the supervisor needs.
+    return null;
+  }
   if (definition === null) return undefined;
   if (!definition) return null;
   let config: string | undefined;
@@ -487,7 +493,7 @@ async function restoreOrRemove(
 }
 
 async function capDarwinLogFile(filePath: string): Promise<void> {
-  let handle;
+  let handle: FileHandle | undefined;
   try {
     const stat = await fs.lstat(filePath);
     if (!stat.isFile() || stat.size <= MAX_LOG_TAIL_BYTES) return;
@@ -515,7 +521,11 @@ async function capDarwinLogFile(filePath: string): Promise<void> {
       );
     }
   } finally {
-    await handle?.close();
+    await handle?.close().catch((error: unknown) => {
+      process.stderr.write(
+        `Warning: could not trim ${filePath}: ${String(error)}\n`,
+      );
+    });
   }
 }
 
