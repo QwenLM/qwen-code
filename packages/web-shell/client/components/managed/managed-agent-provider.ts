@@ -593,6 +593,8 @@ interface ManagedAgentActionIdentity {
   policyRevision: string;
   createdAt?: number;
   expiresAt: number;
+  /** Terminal failure code of the latest response operation while still requested. */
+  responseFailureCode?: string;
 }
 
 export interface ManagedAgentPendingPermissionAction
