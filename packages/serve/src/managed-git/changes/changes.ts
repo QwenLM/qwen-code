@@ -89,15 +89,20 @@ function debugFlags(raw: Buffer) {
     const nul = raw.indexOf(0, pos);
     if (nul < 0) unavailable();
     pos = nul + 1;
-    for (const prefix of ['  ctime: ', '  mtime: ', '  dev: ', '  uid: ']) {
+    for (const pattern of [
+      /^ {2}ctime: /,
+      /^ {2}mtime: /,
+      /^ {2}dev: /,
+      /^ {2}uid: /,
+    ]) {
       const end = raw.indexOf(10, pos);
-      if (end < 0 || !raw.toString('utf8', pos, end).startsWith(prefix))
+      if (end < 0 || !pattern.test(raw.toString('utf8', pos, end)))
         unavailable();
       pos = end + 1;
     }
     const end = raw.indexOf(10, pos);
     if (end < 0) unavailable();
-    const match = /^  size: \d+\tflags: ([0-9a-f]+)$/.exec(
+    const match = /^ {2}size: \d+\tflags: ([0-9a-f]+)$/.exec(
       raw.toString('utf8', pos, end),
     );
     if (!match) unavailable();
