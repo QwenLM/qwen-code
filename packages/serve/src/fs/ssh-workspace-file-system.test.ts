@@ -191,6 +191,30 @@ describe('SSH workspace filesystem boundary', () => {
     }
   });
 
+  it('suppresses the denial audit only for audit:false resolves', async () => {
+    const fs = setup();
+    await expect(
+      fs.resolve('../escape', 'read', { audit: false }),
+    ).rejects.toMatchObject({ kind: 'path_outside_workspace' });
+    expect(
+      emit.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.type === 'fs.denied'),
+    ).toEqual([]);
+
+    await expect(fs.resolve('../escape', 'read')).rejects.toMatchObject({
+      kind: 'path_outside_workspace',
+    });
+    const denied = emit.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.type === 'fs.denied');
+    expect(denied).toHaveLength(1);
+    expect(denied[0].data).toMatchObject({
+      errorKind: 'path_outside_workspace',
+      intent: 'read',
+    });
+  });
+
   it('audits a nested edit failure once using the same path as its read', async () => {
     const fs = setup();
     const p = await fs.resolve('a', 'write');

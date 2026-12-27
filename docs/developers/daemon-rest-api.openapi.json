@@ -2917,7 +2917,7 @@
         "operationId": "globWorkspace",
         "tags": ["Workspace reads"],
         "summary": "Match workspace paths",
-        "description": "Runs a bounded glob inside the primary workspace and returns workspace-relative paths. For a trusted local workspace, cwd may instead name a configured extra directory; patterns stay workspace-relative and matches under it return absolute canonical POSIX paths.",
+        "description": "Runs a bounded glob inside the primary workspace and returns workspace-relative paths. For a trusted local workspace, cwd may instead name a configured extra directory; patterns stay workspace-relative and matches outside the primary workspace return absolute canonical POSIX paths, while matches inside the primary stay workspace-relative even under an extra root that contains it.",
         "externalDocs": {
           "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#get-glob"
         },
@@ -2958,7 +2958,7 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "Directory to search from. For a trusted local workspace this may be the absolute path of a configured extra directory; matches under it return absolute canonical POSIX paths."
+            "description": "Directory to search from. For a trusted local workspace this may be the absolute path of a configured extra directory; matches outside the primary workspace return absolute canonical POSIX paths, while matches inside the primary stay workspace-relative even under an extra root that contains it."
           },
           {
             "name": "maxResults",

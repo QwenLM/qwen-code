@@ -76,6 +76,11 @@ describe('WorkspaceFileSystem - extra roots', () => {
     await fsp.writeFile(path.join(extra, 'plan.md'), 'plan\n');
     const factory = makeFactory();
 
+    // A primary-contained entry alone admits nothing: the base
+    // factory comes back unchanged rather than a derived one with
+    // the nested directory as an extra root.
+    expect(factory.forAdditionalRoots!([insidePrimary])).toBe(factory);
+
     const fs = factory.forAdditionalRoots!([
       path.join(scratch, 'missing'),
       fileEntry,

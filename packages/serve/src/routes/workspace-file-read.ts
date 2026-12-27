@@ -419,6 +419,75 @@ async function resolveReadPath(
   }
 }
 
+/**
+ * The pattern's leading literal path segments, or `undefined` when it
+ * starts with magic, `..`, or an absolute prefix. Only this prefix is
+ * a real path the widening logic may judge; the pattern as a whole is
+ * a glob expression, and escape-shaped patterns (`../**`) must reach
+ * `fs.glob`'s parse error without first paying a settings read.
+ */
+function globStaticPrefix(pattern: string): string | undefined {
+  const segments: string[] = [];
+  for (const segment of pattern.split(/[\\/]/)) {
+    if (
+      segment === '' ||
+      segment === '..' ||
+      /^[A-Za-z]:$/.test(segment) ||
+      /[*?[\]{}]/.test(segment) ||
+      /[!+@]\(/.test(segment)
+    ) {
+      break;
+    }
+    segments.push(segment);
+  }
+  return segments.length > 0 ? segments.join('/') : undefined;
+}
+
+/**
+ * Pick the filesystem for a `cwd`-less glob whose pattern spells a
+ * configured extra directory through a symlink in the primary root
+ * (`notes-link/*.md`): probe the static prefix unaudited, and on
+ * `symlink_escape` retry through the widened factory, mirroring
+ * `resolveReadPath`. The walk stays pinned to the primary root —
+ * a widened factory with no `cwd` would also search the extra roots,
+ * changing what a `cwd`-less pattern means. Any other probe outcome
+ * keeps the base factory, so `fs.glob` itself produces the canonical
+ * result and the single audit record.
+ */
+async function globFsForStaticPrefix(
+  selection: FsFactorySelection,
+  clientId: string | undefined,
+  route: string,
+  prefix: string,
+): Promise<{ fs: WorkspaceFileSystem; cwd?: ResolvedPath }> {
+  const fs = selection.factory.forRequest({
+    originatorClientId: clientId,
+    route,
+  });
+  if (!selection.widenOnSymlinkEscape) return { fs };
+  try {
+    await fs.resolve(prefix, 'glob', { audit: false });
+    return { fs };
+  } catch (err) {
+    if (!isFsError(err) || err.kind !== 'symlink_escape') return { fs };
+    const widened = selection.widenOnSymlinkEscape();
+    if (!widened || widened === selection.factory) return { fs };
+    const widenedFs = widened.forRequest({
+      originatorClientId: clientId,
+      route,
+    });
+    try {
+      await widenedFs.resolve(prefix, 'glob', { audit: false });
+      return {
+        fs: widenedFs,
+        cwd: await widenedFs.resolve('.', 'list', { audit: false }),
+      };
+    } catch {
+      return { fs };
+    }
+  }
+}
+
 interface RegisterDeps {
   /**
    * Pulls the daemon-stamped client identity off the request. Re-used
@@ -700,7 +769,8 @@ async function handleGetGlob(
   const cwdRaw = req.query['cwd'];
   const cwdString =
     typeof cwdRaw === 'string' && cwdRaw.length > 0 ? cwdRaw : undefined;
-  const selection = getFsFactory(req, res, cwdString ?? pattern);
+  const staticPrefix = cwdString ? undefined : globStaticPrefix(pattern);
+  const selection = getFsFactory(req, res, cwdString ?? staticPrefix);
   if (!selection) return;
   const start = performance.now();
   try {
@@ -723,13 +793,23 @@ async function handleGetGlob(
           'list',
         )
       : undefined;
+    const prefixSelection =
+      !cwdString && staticPrefix
+        ? await globFsForStaticPrefix(
+            selection,
+            clientId ?? undefined,
+            ROUTE,
+            staticPrefix,
+          )
+        : undefined;
     const fs =
       cwdSelection?.fs ??
+      prefixSelection?.fs ??
       selection.factory.forRequest({
         originatorClientId: clientId ?? undefined,
         route: ROUTE,
       });
-    const cwdResolved = cwdSelection?.resolved;
+    const cwdResolved = cwdSelection?.resolved ?? prefixSelection?.cwd;
     // Probe with `cap + 1` so `truncated` reflects whether the
     // boundary actually had more results to give. Inferring
     // truncation purely from `length === cap` false-positives when
@@ -801,7 +881,7 @@ export function workspaceRelative(req: Request, resolved: string): string {
   }
   if (isOutsideWorkspaceRelative(rel)) {
     // A path inside a configured extra directory has no primary-
-    // relative form a client could re-resolve, so return the absolute
+    // relative spelling a client could derive, so return the absolute
     // canonical path (the directories route already exposes these
     // roots). Anything else outside stays rejected.
     const extra = extraRootsByRequest.get(req) ?? [];

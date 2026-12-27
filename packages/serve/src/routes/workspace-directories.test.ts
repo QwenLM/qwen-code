@@ -357,6 +357,20 @@ describe('DELETE /workspaces/:workspace/directories', () => {
 });
 
 describe('readEffectiveWorkspaceDirectories', () => {
+  function isolatedEnvironment(
+    overrides: Record<string, string> = {},
+  ): NodeJS.ProcessEnv {
+    return {
+      QWEN_HOME: path.join(scratch, 'qwen-home'),
+      QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(scratch, 'system.json'),
+      QWEN_CODE_SYSTEM_DEFAULTS_PATH: path.join(
+        scratch,
+        'system-defaults.json',
+      ),
+      ...overrides,
+    };
+  }
+
   it('memoizes until a settings file changes', async () => {
     const first = path.join(scratch, 'aaaa');
     const second = path.join(scratch, 'bbbb');
@@ -367,9 +381,10 @@ describe('readEffectiveWorkspaceDirectories', () => {
     const stampTime = new Date('2026-01-01T00:00:00.000Z');
     await fsp.utimes(settingsFile, stampTime, stampTime);
     const before = await fsp.stat(settingsFile);
-    // A fresh environment object per test keeps the per-environment
-    // cache from leaking across cases.
-    const environment = { ...process.env };
+    // A fresh isolated environment per test keeps the per-environment
+    // cache from leaking across cases and keeps operator-configured
+    // system settings out of the exact-equality assertions.
+    const environment = isolatedEnvironment();
 
     expect(
       readEffectiveWorkspaceDirectories(workspace, environment, true),
@@ -390,20 +405,6 @@ describe('readEffectiveWorkspaceDirectories', () => {
       readEffectiveWorkspaceDirectories(workspace, environment, true),
     ).toEqual([second]);
   });
-
-  function isolatedEnvironment(
-    overrides: Record<string, string> = {},
-  ): NodeJS.ProcessEnv {
-    return {
-      QWEN_HOME: path.join(scratch, 'qwen-home'),
-      QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(scratch, 'system.json'),
-      QWEN_CODE_SYSTEM_DEFAULTS_PATH: path.join(
-        scratch,
-        'system-defaults.json',
-      ),
-      ...overrides,
-    };
-  }
 
   async function writeSettingsFile(
     file: string,

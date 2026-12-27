@@ -395,7 +395,7 @@ mutation route.
 
 When `workspace_qualified_rest_core` is advertised, the same file surface is also available at `/workspaces/:workspace/file`, `/workspaces/:workspace/file/bytes`, `/workspaces/:workspace/stat`, `/workspaces/:workspace/list`, `/workspaces/:workspace/glob`, `/workspaces/:workspace/file/write`, `/workspaces/:workspace/file/edit`, `/workspaces/:workspace/file/upload`, and `/workspaces/:workspace/file/delete` (the last route additionally requires `workspace_file_delete`).
 
-For a trusted local workspace, the read routes — qualified (`/workspaces/:workspace/file`, `file/bytes`, `stat`, `list`, `glob`), legacy primary (`/file`, `/file/bytes`, `/stat`, `/list`, `/glob`), and the session file-scope routes when the scope is the primary workspace — also accept absolute paths inside the extra directories from the merged `context.includeDirectories` settings (system defaults, user, workspace, and system scope — the same value agent tools use; `--include-directories` session arguments are not visible to the daemon and are not covered). Only entries that exist as directories take effect; stale or non-directory entries are skipped and logged, an entry inside the primary root is already covered by it, and an entry containing the primary root is admitted as an extra root, while `GET /workspaces/:workspace/directories` still lists the persisted workspace-scope entries unchanged. Responses for extra-directory paths carry the absolute canonical path (POSIX separators) instead of a workspace-relative one, so clients can pass it back unchanged; primary paths keep workspace-relative responses, including under an extra root that contains the primary root. `glob` patterns stay workspace-relative — name an extra directory through `cwd`, and its matches return absolute paths. Paths outside the primary root and every effective extra directory are still rejected, symlink escapes included, checkout metadata (`.git`, `.qwen-session`) stays off-limits under extra roots, untrusted and SSH workspaces get no extension, worktree file scopes are unchanged, and the write routes stay primary-only.
+For a trusted local workspace, the read routes — qualified (`/workspaces/:workspace/file`, `file/bytes`, `stat`, `list`, `glob`), legacy primary (`/file`, `/file/bytes`, `/stat`, `/list`, `/glob`), and the session file-scope routes when the scope is the primary workspace — also accept absolute paths inside the extra directories from the merged `context.includeDirectories` settings (system defaults, user, workspace, and system scope — the same value agent tools use; `--include-directories` session arguments are not visible to the daemon and are not covered). Only entries that exist as directories take effect; stale or non-directory entries are skipped and logged, an entry inside the primary root is already covered by it, and an entry containing the primary root is admitted as an extra root, while `GET /workspaces/:workspace/directories` still lists the persisted workspace-scope entries unchanged. Responses for extra-directory paths carry the absolute canonical path (POSIX separators) instead of a workspace-relative one, so clients can pass it back unchanged; primary paths keep workspace-relative responses, including under an extra root that contains the primary root. `glob` patterns stay workspace-relative — name an extra directory through `cwd`, and matches outside the primary workspace return absolute paths, while matches inside the primary stay workspace-relative even under an extra root that contains it. Paths outside the primary root and every effective extra directory are still rejected, symlink escapes included, checkout metadata (`.git`, `.qwen-session`) stays off-limits under extra roots, untrusted and SSH workspaces get no extension, worktree file scopes are unchanged, and the write routes stay primary-only.
 
 `workspace_directory_create` and `workspace_directory_delete` independently advertise `POST /workspaces/:workspace/directory/create` and `POST /workspaces/:workspace/directory/delete`. Preflight the operation's tag alongside `workspace_qualified_rest_core`; older qualified daemons may lack these routes. Both are strict mutations owned by the trusted active selected local runtime, with no primary fallback or legacy-primary counterpart. Creation is exclusive under an existing parent; deletion is permanent and recursive.
 
@@ -2946,8 +2946,8 @@ CLI or GraphQL failures. Responses carry `Cache-Control: no-store` and
 Legacy file routes resolve paths through the primary workspace; `/workspaces/:workspace/...` routes resolve paths through the selected runtime's workspace. Responses use
 workspace-relative paths, with one exception: for a trusted local workspace,
 a path inside a configured extra directory (merged
-`context.includeDirectories`) returns its absolute canonical path, because no
-workspace-relative form could re-resolve to it. No other absolute filesystem
+`context.includeDirectories`) returns its absolute canonical path, since an
+extra directory has no workspace-relative spelling a client could derive. No other absolute filesystem
 path is returned for normal success cases. Successful file responses include:
 
 ```http
@@ -3126,8 +3126,13 @@ includes ignored paths, and `maxResults` is an integer from 1 to 50,000
 }
 ```
 
-Matches are workspace-relative, except matches under an extra-directory
-`cwd`, which return absolute canonical POSIX paths. Invalid query values return
+Matches are workspace-relative, except matches outside the primary
+workspace under an extra-directory `cwd`, which return absolute canonical
+POSIX paths; matches inside the primary stay workspace-relative even when
+`cwd` is an extra root that contains it. A pattern whose static leading
+directory spells a configured extra directory through a symlink in the
+primary workspace (for example `notes-link/*.md`) is likewise served, with
+those matches returning absolute canonical POSIX paths. Invalid query values return
 `400`; workspace
 trust, containment, missing-path, and unexpected failures use the common
 filesystem error envelope. The TypeScript SDK method is `glob()`.
