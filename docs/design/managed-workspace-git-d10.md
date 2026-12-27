@@ -4,7 +4,7 @@
 
 ## Scope and decision
 
-D4 provides a standalone view. Add it to the existing Git dialog, not to workspace navigation or a new menu. Keep the G5 provider opt-in unchanged. Require an inspection method and the target summary’s explicit `gitInspect: true` on a ready worktree matching session, workspace and relative directory. The server certifies LOCAL eligibility; the browser cannot infer it from a path. Older servers omit the flag. Do not change generated contracts, credentials, mutations or backend code.
+D4 provides a standalone view. Add it to the existing Git dialog, not to workspace navigation or a new menu. Require an inspection method and a ready worktree matching the session, workspace and relative directory. Embedded opt-in requires explicit `gitInspect: true` in the summary. Discovery requires a positive D13 grant for the exact worktree ID and revision. Its summaries need no capability flag: an explicit denial or conflicting list entry cancels inspection, but a positive row cannot grant it. The server certifies LOCAL eligibility; the browser cannot infer it from a path. Do not change generated contracts, credentials, mutations or backend code.
 
 ## Data and lifecycle
 

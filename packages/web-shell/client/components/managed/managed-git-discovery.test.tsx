@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it, vi } from 'vitest';
+import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
+import { makeManagedSessionSummary } from './managed-sessions-page.test-helpers';
+import { useManagedGitDialog } from './use-managed-git-dialog';
+
+const workspace = { workspaceId: 'ws', cwdRelative: 'src' };
+const session = { ...workspace, sessionId: 's' };
+const tree = { ...session, worktreeId: 't', worktreeRevision: 2 };
+const data = { ...tree, v: 1, gitRead: true, gitInspect: true };
+const reply = (payload: unknown) =>
+  Response.json({ operation: 'capabilities', data: payload });
+function host(fetch: typeof globalThis.fetch) {
+  return createJavaManagedAgentProvider({
+    baseUrl: 'https://managed.test',
+    discoverWorkspaceGit: true,
+    fetch,
+  });
+}
+
+it.each([
+  { v: 2 },
+  { v: '1' },
+  { gitRead: false },
+  { gitRead: 1 },
+  { gitInspect: undefined },
+  { gitInspect: 'true' },
+  { workspaceId: 'other' },
+  { cwdRelative: '.' },
+  { sessionId: 'other' },
+  { sessionId: undefined },
+  { worktreeId: 'other' },
+  { worktreeId: undefined },
+  { worktreeRevision: '2' },
+  { worktreeRevision: 3 },
+])('rejects a mismatched discovery response %#', async (patch) => {
+  const client = host(async () => reply({ ...data, ...patch })).gitDiscovery!;
+  await expect(
+    client.capabilities(tree, new AbortController().signal),
+  ).rejects.toThrow();
+});
+
+it.each([workspace, session, tree])(
+  'sends only the selected locator and does not infer inspect %#',
+  async (target) => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        reply({ ...target, v: 1, gitRead: true, gitInspect: false }),
+      )
+      .mockResolvedValueOnce(
+        reply({ ...target, v: 1, gitRead: true, gitInspect: true }),
+      );
+    const client = host(fetch).gitDiscovery!;
+    const signal = new AbortController().signal;
+    expect(await client.capabilities(target, signal)).toEqual({
+      gitInspect: false,
+    });
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe(
+      'https://managed.test/api/agent/web-shell/v1/workspaces/git/read',
+    );
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      operation: 'capabilities',
+      ...('sessionId' in target ? { sessionId: 's' } : workspace),
+    });
+    if ('worktreeId' in target)
+      expect(await client.capabilities(target, signal)).toEqual({
+        gitInspect: true,
+      });
+    else await expect(client.capabilities(target, signal)).rejects.toThrow();
+  },
+);
+
+it('drops late grants and removes access on focus revalidation or worktree changes', async () => {
+  const late = Promise.withResolvers<Response>();
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce(reply({ ...data, worktreeRevision: 3 }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  const provider = host(fetch);
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe({ revision }: { revision: number }) {
+    const summary = makeManagedSessionSummary('s', {
+      workspace,
+      worktree: {
+        ...session,
+        id: 't',
+        revision,
+        state: 'ready',
+        branch: 'test',
+        baseCommit: 'abc',
+        operationId: 'op',
+      },
+    });
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    return (
+      <div>
+        {git.access?.gitInspect ? git.access.scope.worktreeRevision : 'off'}
+      </div>
+    );
+  }
+  const view = (revision: number) =>
+    act(async () => {
+      root.render(<Probe revision={revision} />);
+    });
+  try {
+    await view(2);
+    await view(3);
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    await act(async () => late.resolve(reply(data)));
+    expect(container.textContent).toBe('3');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toBe('off');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

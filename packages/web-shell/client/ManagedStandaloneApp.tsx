@@ -380,6 +380,7 @@ export function ManagedStandaloneApp({
             productScope: boot.productScope,
             agentId: boot.agentId,
             enableWorkspaceBinding: true,
+            discoverWorkspaceGit: true,
             ...('localTelemetryAvailable' in boot &&
             boot.localTelemetryAvailable === true
               ? { enableLocalTelemetry: true }

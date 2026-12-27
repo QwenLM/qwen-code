@@ -65,8 +65,10 @@ export function ManagedWorkspaceNavigation({
   onOpenArtifactLibrary,
   onOpenGitHubPrs,
   onOpenGit,
+  gitWorkspace,
   renderSessionActions,
 }: {
+  gitWorkspace?: { workspaceId: string; cwdRelative: string };
   provider: ManagedAgentProvider;
   clientId: string;
   sessions: ManagedAgentSessionSummary[];
@@ -259,7 +261,18 @@ export function ManagedWorkspaceNavigation({
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={onOpenArtifactLibrary}
-            onOpenGit={group.workspace ? onOpenGit : undefined}
+            gitDirectory={gitWorkspace?.cwdRelative}
+            onOpenGit={
+              group.workspace &&
+              (!provider.gitDiscovery ||
+                (supported &&
+                  !loading &&
+                  !error &&
+                  group.workspace.state === 'active' &&
+                  gitWorkspace?.workspaceId === id))
+                ? onOpenGit
+                : undefined
+            }
             onOpenGitHubPrs={provider.githubPrs ? onOpenGitHubPrs : undefined}
             renderSessionActions={renderSessionActions}
           />
@@ -286,6 +299,7 @@ function ManagedWorkspaceGroup({
   label,
   workerMeta,
   showExecutionBadge,
+  gitDirectory,
   cwdRelative,
   sessions,
   sessionId,
@@ -305,6 +319,7 @@ function ManagedWorkspaceGroup({
   label: string;
   workerMeta?: PersonalWorkerWorkspaceMeta;
   showExecutionBadge: boolean;
+  gitDirectory?: string;
   cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
@@ -428,7 +443,7 @@ function ManagedWorkspaceGroup({
                       onOpenGit(
                         {
                           workspaceId,
-                          cwdRelative: cwdRelative ?? '.',
+                          cwdRelative: gitDirectory ?? cwdRelative ?? '.',
                         },
                         gitTrigger.current,
                       );
@@ -436,17 +451,19 @@ function ManagedWorkspaceGroup({
                   >
                     {t('branchPicker.label')}
                   </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      gitMenu.beginHandoff();
-                      onOpenGit(
-                        { credentialsFor: workspaceId },
-                        gitTrigger.current,
-                      );
-                    }}
-                  >
-                    {t('managed.githubPrs.credential.title')}
-                  </DropdownMenuItem>
+                  {gitDirectory === undefined && (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        gitMenu.beginHandoff();
+                        onOpenGit(
+                          { credentialsFor: workspaceId },
+                          gitTrigger.current,
+                        );
+                      }}
+                    >
+                      {t('managed.githubPrs.credential.title')}
+                    </DropdownMenuItem>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}

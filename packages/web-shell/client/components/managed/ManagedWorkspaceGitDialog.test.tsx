@@ -966,6 +966,12 @@ describe('Managed workspace Git', () => {
     expect(requests()).toEqual([{ ...session, operation: 'status' }]);
   });
   it.each([
+    Response.json({ error: { code: 'forbidden' } }, { status: 403 }),
+    Response.json({ error: { code: 'session_not_found' } }, { status: 404 }),
+    Response.json(
+      { error: { code: 'workspace_git_unsupported' } },
+      { status: 409 },
+    ),
     Response.json(
       {
         error: {

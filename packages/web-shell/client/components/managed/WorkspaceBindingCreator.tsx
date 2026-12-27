@@ -296,6 +296,7 @@ export function WorkspaceBindingCreator({
   onCreated,
   onAbandoned,
   workspaceId: explicitWorkspaceId,
+  onGitSelection,
   onSelectWorkspace,
   onWorkspaceCreated,
   interactive = true,
@@ -323,6 +324,10 @@ export function WorkspaceBindingCreator({
   onCreated: (sessionId: string, workspaceId: string) => void;
   onAbandoned?: () => void;
   workspaceId?: string;
+  onGitSelection?: (target?: {
+    workspaceId: string;
+    cwdRelative: string;
+  }) => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onWorkspaceCreated?: (workspaceId: string) => void;
   interactive?: boolean;
@@ -556,6 +561,24 @@ export function WorkspaceBindingCreator({
   const [nextCursor, setNextCursor] = useState<string>();
   const [supported, setSupported] = useState(false);
   const [loading, setLoading] = useState(true);
+  const gitSelected =
+    supported &&
+    !loading &&
+    !creationOnly &&
+    items.some(
+      (item) => item.workspaceId === selected && item.state === 'active',
+    );
+  useEffect(() => {
+    if (!onGitSelection || !gitSelected) return;
+    const publish = () =>
+      onGitSelection({ workspaceId: selected, cwdRelative });
+    if (!cwdEdited.current) publish();
+    const timer = cwdEdited.current ? setTimeout(publish, 300) : undefined;
+    return () => {
+      clearTimeout(timer);
+      onGitSelection();
+    };
+  }, [onGitSelection, gitSelected, selected, cwdRelative]);
   const [busy, setBusy] = useState(true);
   // True only while a creation request is in flight. Neither `busy` (also set
   // by the pending-restore window) nor `workspaceCreating` (the add-workspace

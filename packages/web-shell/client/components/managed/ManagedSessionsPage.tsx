@@ -801,7 +801,10 @@ function ManagedSessionsContent({
   );
   const recordGitPage = useCallback(
     (rows: ManagedAgentSessionSummary[]) => {
-      if (!provider.workspaceGit?.inspectWorkspaceGit) return;
+      if (
+        !(provider.gitDiscovery ?? provider.workspaceGit)?.inspectWorkspaceGit
+      )
+        return;
       setGitCatalog((previous) => {
         const next = new Map(previous);
         for (const row of rows) next.set(row.sessionId, row);
@@ -1249,11 +1252,18 @@ function ManagedSessionsContent({
     ],
     [archivedSummaries, navigationSummaries],
   );
-  const { openGit, gitDialog } = useManagedGitDialog({
+  const git = useManagedGitDialog({
     provider,
     workspaceId,
     sessionId,
     interactive,
+    summary:
+      sessionEnded ||
+      detail.signals?.session ||
+      detail.stoppedLeg ||
+      Object.values(detail.signals ?? {}).some((signal) => signal.authFailure)
+        ? undefined
+        : summary,
     findSession: (id) => {
       const target =
         lifecycleSummaries.find((s) => s.sessionId === id) ??
@@ -1271,7 +1281,9 @@ function ManagedSessionsContent({
         tree.cwdRelative !== detail.cwdRelative ||
         tree.baseCommit !== detail.baseCommit ||
         tree.revision !== detail.revision ||
-        detail.gitInspect !== true ||
+        (provider.gitDiscovery
+          ? detail.gitInspect === false
+          : detail.gitInspect !== true) ||
         detail.state !== 'ready' ||
         target.workspace?.workspaceId !== tree.workspaceId ||
         target.workspace.cwdRelative !== tree.cwdRelative ||
@@ -1369,11 +1381,7 @@ function ManagedSessionsContent({
       onHooks={
         provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
       }
-      onGit={
-        openGit && session.workspace
-          ? (trigger) => openGit({ sessionId: session.sessionId }, trigger)
-          : undefined
-      }
+      onGit={git.sessionAction(session)}
       {...githubPrs.sessionActions(session)}
       onExport={
         provider.exportSnapshot
@@ -3315,7 +3323,8 @@ function ManagedSessionsContent({
                   setArtifactLibraryWorkspace({ workspaceId, label })
               : undefined
           }
-          onOpenGit={openGit}
+          onOpenGit={git.openGit}
+          gitWorkspace={git.gitWorkspace}
           onOpenGitHubPrs={githubPrs.openWorkspace}
         />
       ) : (
@@ -3620,7 +3629,7 @@ function ManagedSessionsContent({
           }}
         />
       )}
-      {gitDialog}
+      {git.gitDialog}
       {hooksOwner?.provider === provider && provider.hooks && (
         <ManagedSessionHooksDialog
           key={hooksOwner.session.sessionId}
@@ -4012,6 +4021,7 @@ function ManagedSessionsContent({
                 daemonWorkspaces={daemonWorkspaces}
                 onSelectDaemonWorkspace={onSelectDaemonWorkspace}
                 creationOnly={Boolean(sessionId)}
+                onGitSelection={git.onGitSelection}
                 clientId={clientId}
                 workspaceId={workspaceId}
                 onSelectWorkspace={

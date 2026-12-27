@@ -35,7 +35,16 @@ it('requires explicit server support before exposing Managed Git', () => {
   ).toBeTypeOf('function');
 });
 
-it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
+const cases = [
+  'workspace',
+  'session',
+  'credentials',
+  'claimed',
+  'unsupported',
+  'selected',
+  'selected-session',
+];
+it.each(cases)(
   'respects Git capability, routing and focus: %s',
   async (kind) => {
     stubMatchMedia(true);
@@ -47,6 +56,16 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
       title: 'Task',
       workspace,
     });
+    const discovery = kind.startsWith('selected');
+    const selectedWorkspace = {
+      workspaceId: 'ws',
+      displayName: 'Project',
+      state: 'active',
+      defaultCwdRelative: 'src',
+      canCreateSession: true,
+    };
+    const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+    const read = vi.fn().mockRejectedValue(new Error('Denied'));
     const provider: ManagedAgentProvider = {
       storageKey: 'git-menu',
       canCancel: false,
@@ -61,6 +80,7 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
         agentId: 'agent',
         list: vi.fn().mockResolvedValue({
           data: [{ ...workspace, displayName: 'Project', state: 'active' }],
+          defaultWorkspace: discovery ? selectedWorkspace : undefined,
           supported: true,
         }),
         get: vi.fn(),
@@ -92,12 +112,18 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
         root.render(
           <I18nProvider language="en">
             <ManagedSessionsPage
-              sessionId="s1"
+              sessionId={kind === 'selected' ? undefined : 's1'}
               onSelectSession={vi.fn()}
               managedAgentProvider={
-                kind === 'unsupported'
-                  ? { ...provider, workspaceGit: undefined }
-                  : provider
+                discovery
+                  ? {
+                      ...provider,
+                      workspaceGit: undefined,
+                      gitDiscovery: { capabilities, readWorkspaceGit: read },
+                    }
+                  : kind === 'unsupported'
+                    ? { ...provider, workspaceGit: undefined }
+                    : provider
               }
               navigationTarget={slot}
             />
@@ -113,8 +139,9 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
         ).toBeNull();
         return;
       }
-      const label =
-        kind === 'session' ? 'Session actions: Task' : 'Git: Project';
+      const label = kind.endsWith('session')
+        ? 'Session actions: Task'
+        : 'Git: Project';
       const trigger = slot.querySelector<HTMLButtonElement>(
         `[aria-label="${label}"]`,
       )!;
@@ -126,6 +153,32 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
           el.textContent ===
           (kind === 'credentials' ? 'Git HTTPS credentials' : 'Git'),
       )!;
+      if (discovery) {
+        expect(capabilities).toHaveBeenCalledOnce();
+        expect(document.body.textContent).not.toContain(
+          'Git HTTPS credentials',
+        );
+        expect(
+          slot.querySelector(
+            kind === 'selected'
+              ? '[aria-label="Session actions: Task"]'
+              : '[aria-label="Git: Project"]',
+          ),
+        ).toBeNull();
+        await press(item, 'Enter');
+        expect(read).toHaveBeenCalledOnce();
+        expect(read).toHaveBeenCalledWith(
+          {
+            operation: 'status',
+            ...(kind === 'selected'
+              ? { workspaceId: 'ws', cwdRelative: 'src' }
+              : { sessionId: 's1' }),
+          },
+          expect.any(AbortSignal),
+        );
+        expect(slot.querySelector(`[aria-label="${label}"]`)).toBeNull();
+        return;
+      }
       await press(item, 'Enter');
       expect(item.isConnected).toBe(false);
       const git = provider.workspaceGit!;

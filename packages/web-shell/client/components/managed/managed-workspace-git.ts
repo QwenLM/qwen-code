@@ -13,6 +13,14 @@ export type Locator =
   | { sessionId: string }
   | { workspaceId: string; cwdRelative: string };
 
+export interface GitScope {
+  workspaceId: string;
+  cwdRelative: string;
+  sessionId?: string;
+  worktreeId?: string;
+  worktreeRevision?: number;
+}
+
 export type Query =
   | { operation: 'status' }
   | { operation: 'diff' }

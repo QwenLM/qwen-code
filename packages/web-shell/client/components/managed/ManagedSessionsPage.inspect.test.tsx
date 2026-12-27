@@ -59,11 +59,28 @@ async function open(
   supported = true,
   list?: Promise<{ sessions: ReturnType<typeof makeManagedSessionSummary>[] }>,
   selected = 's1',
+  grant?: boolean,
 ) {
   stubMatchMedia(true);
   root = createRoot(document.body.appendChild(container));
+  fetch.mockReset();
+  if (grant !== undefined) {
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        operation: 'capabilities',
+        data: {
+          ...workspace,
+          v: 1,
+          gitRead: true,
+          gitInspect: grant,
+          sessionId: 's1',
+          worktreeId: ready.id,
+          worktreeRevision: ready.revision,
+        },
+      }),
+    );
+  }
   fetch
-    .mockReset()
     .mockResolvedValueOnce(
       Response.json({
         operation: 'status',
@@ -82,19 +99,31 @@ async function open(
     .mockResolvedValueOnce(
       Response.json({
         operation: 'diff',
-        data: { v: 1, available: true, filesCount: 0, files: [] },
+        data: {
+          v: 1,
+          available: true,
+          filesCount: 0,
+          files: [],
+          linesAdded: 0,
+          linesRemoved: 0,
+          hiddenCount: 0,
+        },
       }),
     );
   const summary = makeManagedSessionSummary('s1', { workspace, worktree });
-  const git = createJavaManagedAgentProvider({
+  const { workspaceGit, gitDiscovery } = createJavaManagedAgentProvider({
     baseUrl: 'https://managed.test',
-    enableWorkspaceGit: true,
+    enableWorkspaceGit: grant === undefined,
+    discoverWorkspaceGit: grant !== undefined,
     fetch,
-  }).workspaceGit!;
+  });
   const provider: ManagedAgentProvider = {
     storageKey: 'git',
     canCancel: false,
-    workspaceGit: supported ? git : { ...git, inspectWorkspaceGit: undefined },
+    gitDiscovery,
+    workspaceGit: supported
+      ? workspaceGit
+      : { ...workspaceGit!, inspectWorkspaceGit: undefined },
     listSessions: vi.fn().mockResolvedValue(list ?? { sessions: [summary] }),
     getSession: vi
       .fn()
@@ -136,8 +165,27 @@ async function open(
   ].find((item) => item.textContent === 'Git')!;
   await act(async () => gitItem.click());
   expect(button('History')).toBeTruthy();
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(grant === undefined ? 2 : 3);
 }
+const unflagged = { ...ready, gitInspect: undefined };
+it('uses discovery rather than a positive list flag to authorize inspection', async () => {
+  await open(ready, true, undefined, 's1', false);
+  expect(button('Session changes')).toBeUndefined();
+});
+it('opens inspection with a scoped grant and no summary flags', async () => {
+  await open(unflagged, true, undefined, 's1', true);
+  fetch.mockResolvedValueOnce(Response.json(changes));
+  await click('Session changes');
+  expect(button('Download patch')).toBeTruthy();
+  expect(
+    fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+  ).toEqual([
+    { operation: 'capabilities', sessionId: 's1' },
+    { operation: 'status', sessionId: 's1' },
+    { operation: 'diff', sessionId: 's1' },
+    { operation: 'changes', sessionId: 's1' },
+  ]);
+});
 it('uses the menu target and displayed snapshot, requiring refresh after a stale patch', async () => {
   await open(ready, true, undefined, 's2');
   fetch
@@ -173,23 +221,30 @@ it('uses the menu target and displayed snapshot, requiring refresh after a stale
   ]);
 });
 it.each([
-  { ...ready, revision: 2, gitInspect: false },
-  { ...ready, gitInspect: undefined },
-  { ...ready, cwdRelative: 'different' },
+  { worktree: { ...ready, revision: 2, gitInspect: false } },
+  { worktree: unflagged },
+  { worktree: { ...ready, cwdRelative: 'different' } },
+  { grant: true, worktree: { ...unflagged, revision: 2 } },
+  { grant: true, worktree: { ...unflagged, id: 'other' } },
+  { grant: true, worktree: { ...unflagged, baseCommit: 'c'.repeat(40) } },
+  { grant: true, worktree: { ...unflagged, gitInspect: false } },
+  { grant: true, worktree: null },
 ])(
   'cancels pending export when the list invalidates old detail %j',
-  async (worktree) => {
+  async ({ worktree, grant }) => {
     const revoked = makeManagedSessionSummary('s1', {
       workspace,
       worktree,
     });
     let resolve!: (page: { sessions: (typeof revoked)[] }) => void;
     await open(
-      ready,
+      grant ? unflagged : ready,
       true,
       new Promise((done) => {
         resolve = done;
       }),
+      's1',
+      grant,
     );
     let finish!: (response: Response) => void;
     fetch.mockResolvedValueOnce(Response.json(changes)).mockImplementationOnce(
@@ -200,7 +255,13 @@ it.each([
     );
     await click('Session changes');
     await click('Download patch');
-    const signal = fetch.mock.calls[3][1]?.signal;
+    const [, request] = fetch.mock.calls.at(-1)!;
+    expect(JSON.parse(String(request?.body))).toEqual({
+      operation: 'patch',
+      sessionId: 's1',
+      snapshot: changes.data.snapshot,
+    });
+    const signal = request?.signal;
     expect(signal?.aborted).toBe(false);
     await act(async () => resolve({ sessions: [revoked] }));
     expect(signal?.aborted).toBe(true);
