@@ -213,6 +213,147 @@ it('returns focus to the active filter when the focused card leaves that filter'
   expect(filterButtons[1]?.getAttribute('aria-pressed')).toBe('true');
 });
 
+it('does not pull focus to the filter after a disabled-card blur when the card remains visible', async () => {
+  const stop = vi.fn().mockResolvedValue(undefined);
+  const makeInstances = (extra?: string) => ({
+    a: {
+      name: 'a',
+      runtime: { state: 'connected' },
+      config: { type: 'github' },
+      startsWithServe: false,
+    },
+    b: {
+      name: 'b',
+      runtime: { state: 'connected' },
+      config: { type: 'github' },
+      startsWithServe: false,
+    },
+    ...(extra
+      ? {
+          [extra]: {
+            name: extra,
+            runtime: { state: 'stopped' },
+            config: { type: 'github' },
+            startsWithServe: false,
+          },
+        }
+      : {}),
+  });
+  channels.mockReturnValue({
+    channels: makeInstances(),
+    catalog: [],
+    snapshot: { revision: '1' },
+    setStartup: startup,
+    stop,
+  });
+  render();
+  const firstCard = host
+    .querySelector('[data-runtime-state="connected"]')!
+    .closest('[data-slot="card"]')!;
+  const stopButton = Array.from(
+    firstCard.querySelectorAll<HTMLButtonElement>('button'),
+  ).find((button) => button.textContent === 'Stop')!;
+  stopButton.focus();
+  await act(async () => {
+    stopButton.click();
+  });
+  act(() => {
+    stopButton.disabled = true;
+    stopButton.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  });
+  channels.mockReturnValue({
+    channels: makeInstances('c'),
+    catalog: [],
+    snapshot: { revision: '2' },
+    setStartup: startup,
+    stop,
+  });
+  const activeElementSpy = vi
+    .spyOn(document, 'activeElement', 'get')
+    .mockReturnValue(document.body);
+  try {
+    render();
+  } finally {
+    activeElementSpy.mockRestore();
+  }
+  const filters = Array.from(
+    host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'),
+  );
+  expect(document.activeElement).not.toBe(filters[0]);
+});
+
+it('returns focus to All when the last matching card clears the active filter', async () => {
+  const restart = vi.fn().mockResolvedValue(undefined);
+  const makeInstances = (state: 'error' | 'connected') => ({
+    a: {
+      name: 'a',
+      runtime: { state },
+      config: { type: 'github' },
+      startsWithServe: false,
+    },
+    b: {
+      name: 'b',
+      runtime: { state: 'stopped' },
+      config: { type: 'github' },
+      startsWithServe: false,
+    },
+  });
+  channels.mockReturnValue({
+    channels: makeInstances('error'),
+    catalog: [],
+    snapshot: { revision: '1' },
+    setStartup: startup,
+    restart,
+  });
+  render();
+  act(() => {
+    Array.from(host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'))
+      .find((button) => button.textContent?.startsWith('Error'))
+      ?.click();
+  });
+  expect(host.querySelectorAll('[data-runtime-state="error"]')).toHaveLength(1);
+  const card = host
+    .querySelector('[data-runtime-state="error"]')!
+    .closest('[data-slot="card"]')!;
+  const retryButton = Array.from(
+    card.querySelectorAll<HTMLButtonElement>('button'),
+  ).find((button) => button.textContent === 'Retry')!;
+  retryButton.focus();
+  await act(async () => {
+    retryButton.click();
+  });
+  expect(restart).toHaveBeenCalledWith('a');
+  act(() => {
+    retryButton.disabled = true;
+    retryButton.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  });
+  channels.mockReturnValue({
+    channels: makeInstances('connected'),
+    catalog: [],
+    snapshot: { revision: '2' },
+    setStartup: startup,
+    restart,
+  });
+  const activeElementSpy = vi
+    .spyOn(document, 'activeElement', 'get')
+    .mockReturnValue(document.body);
+  try {
+    render();
+  } finally {
+    activeElementSpy.mockRestore();
+  }
+  const filters = Array.from(
+    host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'),
+  );
+  expect(filters.map((button) => button.textContent)).toEqual([
+    'All 2',
+    'Connected 1',
+    'Stopped 1',
+  ]);
+  expect(document.activeElement).toBe(filters[0]);
+  expect(filters[0]?.getAttribute('aria-pressed')).toBe('true');
+});
+
 it('shares one bounded journal and displays only the newest qualifying times per instance', () => {
   const at = '2026-10-01T11:00:00.000Z';
   const later = '2026-10-01T12:00:00.000Z';
@@ -863,6 +1004,7 @@ it('clears a failed card action only after success and without crossing workspac
   await triggerStartupFailure('/a/b', 'nested workspace conflict');
   await triggerStartupFailure('/a', 'root workspace conflict');
   expect(setStartup).toHaveBeenCalledTimes(2);
+  expect(host.textContent).not.toContain('nested workspace conflict');
   const refresh = () =>
     Array.from(host.querySelectorAll('button')).find(
       (button) => button.textContent === 'Refresh',

@@ -217,6 +217,10 @@ export function ChannelsManagerPage({
   const cardsRef = useRef<HTMLDivElement>(null);
   const filterGroupRef = useRef<HTMLDivElement>(null);
   const focusWasInCardsRef = useRef(false);
+  const lastFocusedCardRef = useRef<HTMLElement | null>(null);
+  const previousFilterRef = useRef<
+    DaemonChannelRuntimeState['state'] | undefined
+  >(undefined);
   const [filter, setFilter] = useState<DaemonChannelRuntimeState['state']>();
   const connection = useConnection();
   const workspace = useWorkspace();
@@ -449,17 +453,26 @@ export function ChannelsManagerPage({
   if (filter && !activeFilter) setFilter(undefined);
 
   useEffect(() => {
+    const filterChanged = previousFilterRef.current !== activeFilter;
+    previousFilterRef.current = activeFilter;
     if (!focusWasInCardsRef.current) return;
     if (document.activeElement && document.activeElement !== document.body) {
       if (!cardsRef.current?.contains(document.activeElement)) {
         focusWasInCardsRef.current = false;
+        lastFocusedCardRef.current = null;
       }
       return;
     }
-    filterGroupRef.current
-      ?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
-      ?.focus();
+    const lastFocused = lastFocusedCardRef.current;
+    const cardLeft = Boolean(lastFocused && !lastFocused.isConnected);
+    const filterDropped = filterChanged && activeFilter === undefined;
+    if (cardLeft || filterDropped) {
+      filterGroupRef.current
+        ?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
+        ?.focus();
+    }
     focusWasInCardsRef.current = false;
+    lastFocusedCardRef.current = null;
   }, [activeFilter, instances]);
 
   const showActivity =
@@ -837,8 +850,14 @@ export function ChannelsManagerPage({
             <div
               className={styles.channelGrid}
               ref={cardsRef}
-              onFocus={() => {
+              onFocus={(event: FocusEvent<HTMLDivElement>) => {
                 focusWasInCardsRef.current = true;
+                const target = event.target as HTMLElement;
+                lastFocusedCardRef.current =
+                  target instanceof HTMLElement &&
+                  target.closest('[data-slot="card"]')
+                    ? target
+                    : null;
               }}
               onBlur={(event: FocusEvent<HTMLDivElement>) => {
                 const related = event.relatedTarget as Node | null;
@@ -852,6 +871,7 @@ export function ChannelsManagerPage({
                 }
                 if (!event.currentTarget.contains(related)) {
                   focusWasInCardsRef.current = false;
+                  lastFocusedCardRef.current = null;
                 }
               }}
             >
