@@ -7,21 +7,43 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { DaemonConnectionState } from '../daemon/session/types.js';
 
-type QueuedPick = { sessionId: string; id: string; modelId: string };
+type QueuedPick = {
+  sessionId: string;
+  id: string;
+  modelId: string;
+  revision: number;
+  epoch?: string;
+};
 const PENDING_CONFIRM_GRACE_MS = 60_000;
 
 function readBoundary(
   result: unknown,
-): { id: string; modelId?: string } | undefined {
+):
+  | { id: string; modelId?: string; revision: number; epoch?: string }
+  | undefined {
   if (typeof result !== 'object' || result === null) return undefined;
   const meta = (result as { _meta?: unknown })._meta;
   if (!meta || typeof meta !== 'object') return undefined;
   const boundary = (meta as { modelBoundary?: unknown }).modelBoundary;
   if (!boundary || typeof boundary !== 'object') return undefined;
-  const { id, modelId } = boundary as { id?: unknown; modelId?: unknown };
-  if (typeof id !== 'string' || id.length === 0) return undefined;
+  const { id, modelId, revision, epoch } = boundary as {
+    id?: unknown;
+    modelId?: unknown;
+    revision?: unknown;
+    epoch?: unknown;
+  };
+  if (
+    typeof id !== 'string' ||
+    id.length === 0 ||
+    typeof revision !== 'number' ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0
+  )
+    return undefined;
   return {
     id,
+    revision,
+    ...(typeof epoch === 'string' && epoch.length > 0 ? { epoch } : {}),
     ...(typeof modelId === 'string' && modelId.length > 0 ? { modelId } : {}),
   };
 }
@@ -51,16 +73,6 @@ export function useQueuedModelConfirmation(
     }
   }, []);
 
-  const cancelQueued = useCallback(
-    (sessionId: string | undefined, id: string) => {
-      const queued = queuedRef.current;
-      if (queued && queued.sessionId === sessionId && queued.id === id) {
-        clearQueued();
-      }
-    },
-    [clearQueued],
-  );
-
   const resolve = useCallback(
     (
       sessionId: string | undefined,
@@ -69,7 +81,6 @@ export function useQueuedModelConfirmation(
       modelId: string,
     ): boolean => {
       if (sessionId && selection?.cancelPending !== undefined) {
-        cancelQueued(sessionId, selection.cancelPending);
         return false;
       }
       const boundary = readBoundary(result);
@@ -93,10 +104,12 @@ export function useQueuedModelConfirmation(
         sessionId,
         id: boundary.id,
         modelId: targetModelId,
+        revision: boundary.revision,
+        ...(boundary.epoch !== undefined ? { epoch: boundary.epoch } : {}),
       };
       return true;
     },
-    [cancelQueued, clearQueued],
+    [clearQueued],
   );
 
   useEffect(
@@ -127,25 +140,22 @@ export function useQueuedModelConfirmation(
       return;
     }
     const boundary = connection.modelBoundary;
-    if (
-      boundary &&
-      boundary.sessionId === queued.sessionId &&
-      boundary.id === queued.id
-    ) {
-      if (clearTimerRef.current !== undefined) {
-        clearTimeout(clearTimerRef.current);
-        clearTimerRef.current = undefined;
+    if (boundary && boundary.sessionId === queued.sessionId) {
+      if (boundary.id === queued.id) {
+        if (clearTimerRef.current !== undefined) {
+          clearTimeout(clearTimerRef.current);
+          clearTimerRef.current = undefined;
+        }
+        return;
       }
-      return;
-    }
-    if (
-      boundary &&
-      boundary.sessionId === queued.sessionId &&
-      boundary.id &&
-      boundary.id !== queued.id
-    ) {
-      clearQueued();
-      return;
+      if (
+        boundary.id &&
+        boundary.id !== queued.id &&
+        (boundary.epoch !== queued.epoch || boundary.revision > queued.revision)
+      ) {
+        clearQueued();
+        return;
+      }
     }
     if (
       (!boundary || boundary.sessionId === queued.sessionId) &&

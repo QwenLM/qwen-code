@@ -82,8 +82,29 @@ describe('useQueuedModelConfirmation', () => {
     expect(
       result.current.resolve('session-1', cancelSelection, clearedResult, ''),
     ).toBe(false);
+    rerender({ conn: withBoundary(2, { currentModel: 'gamma' }) });
     rerender({ conn: withBoundary(3, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale boundaries and confirms a cancel raced with apply', () => {
+    const { result, rerender, onConfirmed, track } = setup();
+    track();
+    expect(
+      result.current.resolve('session-1', cancelSelection, clearedResult, ''),
+    ).toBe(false);
+    rerender({
+      conn: connection({
+        modelBoundary: {
+          sessionId: 'session-1',
+          revision: 0,
+          id: 'stale',
+          modelId: 'old',
+        },
+      }),
+    });
+    rerender({ conn: withBoundary(2, { currentModel: 'beta' }) });
+    expect(onConfirmed).toHaveBeenCalledExactlyOnceWith('beta');
   });
 
   it('confirms an immediate non-queued selection', () => {

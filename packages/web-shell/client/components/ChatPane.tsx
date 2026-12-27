@@ -2423,6 +2423,7 @@ export function ChatPane({
       recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
     },
   );
+  const modelActionTokenRef = useRef(0);
   const handleSelectModel = useCallback(
     async (
       modelId: string,
@@ -2430,9 +2431,11 @@ export function ChatPane({
     ) => {
       if (!connectionRef.current.sessionId) return false;
       const owner = sessionOwnerGuard.capture();
+      const token = ++modelActionTokenRef.current;
       try {
         const result = await actions.setModel(modelId, selection ?? {});
-        if (!owner.isCurrent()) return false;
+        if (!owner.isCurrent() || token !== modelActionTokenRef.current)
+          return false;
         const queued = resolveModelPick(
           connectionRef.current.sessionId,
           selection,

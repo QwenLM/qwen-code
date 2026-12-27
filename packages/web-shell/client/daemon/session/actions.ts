@@ -2928,6 +2928,15 @@ export function createDaemonSessionActions({
               ...(context
                 ? applyConfigOptions(current, context.state.configOptions ?? [])
                 : { workflowModeStatus: 'unknown' as const }),
+              ...(context
+                ? {
+                    modelBoundary: readModelBoundary(
+                      session.sessionId,
+                      context.state['modelBoundary'],
+                      current.modelBoundary,
+                    ),
+                  }
+                : {}),
               currentModel: modelId,
               context: context
                 ? {
