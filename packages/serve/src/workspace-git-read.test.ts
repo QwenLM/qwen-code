@@ -656,25 +656,30 @@ it('hides nested managed-prefixed directories from diff rows consistently with d
   ).rejects.toMatchObject({ code: 'invalid_request' });
 });
 
-it('detects same-length edits made right after commit when read one second later', async () => {
-  write('a', 'one\n');
+it('detects equal-size edits sharing the original index timestamp', async () => {
+  git('config', 'core.trustctime', 'false');
+  const time = Math.floor(Date.now() / 1000) - 60;
+  const file = join(root, 'a');
+  const index = join(root, '.git/index');
+  write('a', 'old\n');
+  utimesSync(file, time, time);
   commit();
-  write('a', 'two\n');
-  await new Promise((resolve) => setTimeout(resolve, 1150));
-  const indexPath = join(root, '.git/index');
-  const beforeBytes = readFileSync(indexPath);
-  const beforeMtime = statSync(indexPath).mtimeMs;
+  write('a', 'new\n');
+  utimesSync(file, time, time);
+  utimesSync(index, time, time);
+  const before = snapshot();
+  expect(git('--no-optional-locks', 'status', '--porcelain')).toBe('M a');
   expect(await read({ operation: 'status' })).toMatchObject({ unstaged: 1 });
   expect(await read({ operation: 'diff' })).toMatchObject({
     filesCount: 1,
-    files: [expect.objectContaining({ path: 'a', added: 1, removed: 1 })],
+    linesAdded: 1,
+    linesRemoved: 1,
   });
   expect(await read({ operation: 'diffFile', path: 'a' })).toMatchObject({
-    available: true,
-    hunks: [{ lines: expect.arrayContaining(['-one', '+two']) }],
+    hunks: [{ lines: ['-old', '+new'] }],
   });
-  expect(statSync(indexPath).mtimeMs).toBe(beforeMtime);
-  expect(readFileSync(indexPath)).toEqual(beforeBytes);
+  expect(snapshot()).toEqual(before);
+  expect(statSync(index).mtimeMs).toBe(time * 1000);
 });
 
 it('leaves split-index shared files and index untouched across all four operations', async () => {
@@ -717,43 +722,34 @@ it('leaves split-index shared files and index untouched across all four operatio
 });
 
 it.each([
-  ['file-to-dir', false],
-  ['file-to-dir', true],
-  ['dir-to-file', false],
-  ['dir-to-file', true],
-] as const)(
-  'serves hunks for listed rows across D/F transitions (%s, staged=%s)',
-  async (kind, staged) => {
-    if (kind === 'file-to-dir') {
-      write('item', 'old line\n');
-      commit();
-      git('rm', '--cached', '-q', 'item');
-      rmSync(join(root, 'item'));
-      mkdirSync(join(root, 'item'));
-      write('item/new.txt', 'inside\n');
-    } else {
-      mkdirSync(join(root, 'item'));
-      write('item/old.txt', 'inside\n');
-      commit();
-      rmSync(join(root, 'item/old.txt'));
-      rmSync(join(root, 'item'), { recursive: true });
-      write('item', 'new content\n');
-    }
+  ['item', 'item/new.txt'],
+  ['item/old.txt', 'item'],
+])('reads both sides of a replacement from %s to %s', async (from, to) => {
+  const item = join(root, 'item');
+  if (from !== 'item') mkdirSync(item);
+  write(from, 'old\n');
+  commit();
+  rmSync(item, { recursive: true });
+  if (to !== 'item') mkdirSync(item);
+  write(to, 'new\n');
+  for (const staged of [false, true]) {
     if (staged) git('add', '-A');
-    const diff = await read({ operation: 'diff' });
-    if (!('files' in diff)) throw new Error('Expected files');
-    expect(diff.files.length).toBeGreaterThan(0);
-    for (const f of diff.files) {
-      const r = await readWorkspaceGit(root, {
-        operation: 'diffFile',
-        path: f.path,
-      });
-      if (r.operation !== 'diffFile') throw new Error('unexpected operation');
-      const daemon = await fetchGitDiffHunksForFile(root, f.path);
-      expect(r.data.hunks).toEqual(daemon?.hunks ?? []);
-    }
-  },
-);
+    expect(await read({ operation: 'diff' })).toMatchObject({
+      filesCount: 2,
+      hiddenCount: 0,
+      files: expect.arrayContaining([
+        expect.objectContaining({ path: from, removed: 1, isDeleted: true }),
+        expect.objectContaining({ path: to, added: 1, isUntracked: !staged }),
+      ]),
+    });
+    expect(await read({ operation: 'diffFile', path: from })).toMatchObject({
+      hunks: [{ lines: ['-old'] }],
+    });
+    expect(await read({ operation: 'diffFile', path: to })).toMatchObject({
+      hunks: [{ lines: ['+new'] }],
+    });
+  }
+});
 
 it('keeps the tracked deletion row when the same path is recreated untracked', async () => {
   write('a', 'old\n');
@@ -777,6 +773,59 @@ it('keeps the tracked deletion row when the same path is recreated untracked', a
   expect(await read({ operation: 'diffFile', path: 'a' })).toMatchObject({
     available: true,
     hunks: [{ lines: ['-old'] }],
+  });
+});
+
+it('shows the untracked replacement at the source of a rename', async () => {
+  write('old', 'before\n');
+  commit();
+  git('mv', 'old', 'new');
+  write('old', 'replacement\n');
+  expect(await read({ operation: 'diff' })).toMatchObject({
+    files: [
+      { path: 'new', oldPath: 'old' },
+      { path: 'old', isUntracked: true, added: 1 },
+    ],
+  });
+  expect(await read({ operation: 'diffFile', path: 'old' })).toMatchObject({
+    hunks: [{ lines: ['+replacement'] }],
+  });
+});
+
+it('keeps accessible rows when another path cannot be opened', async () => {
+  const dir = join(root, 'sub');
+  mkdirSync(dir);
+  write('sub/a', 'before\n');
+  write('b', 'before\n');
+  commit();
+  write('sub/a', 'after\n');
+  git('add', 'sub/a');
+  write('b', 'after\n');
+  symlinkSync('b', join(root, 'link'));
+  chmodSync(dir, 0o000);
+  try {
+    expect(await read({ operation: 'diff' })).toMatchObject({
+      filesCount: 3,
+      hiddenCount: 2,
+      files: [{ path: 'b' }],
+    });
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+});
+
+it('isolates rename hunks from large additions under the former path', async () => {
+  const text = 'one\ntwo\nthree\nfour\nfive\nsix\n';
+  write('old', text);
+  commit();
+  git('mv', 'old', 'new');
+  write('new', text.replace('three', 'THREE'));
+  mkdirSync(join(root, 'old'));
+  write('old/large', 'x'.repeat(1_010_000));
+  git('add', 'old/large');
+  expect(await read({ operation: 'diffFile', path: 'new' })).toMatchObject({
+    available: true,
+    hunks: [{ lines: expect.arrayContaining(['-three', '+THREE']) }],
   });
 });
 

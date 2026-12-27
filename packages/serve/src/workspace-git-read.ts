@@ -6,11 +6,24 @@
 
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { copyFile, lstat, mkdtemp, open, rm, utimes } from 'node:fs/promises';
+import {
+  copyFile,
+  lstat,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rm,
+  utimes,
+} from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import {
+  analyzeIndexStatBaseline,
+  readIndexFingerprint,
+} from '@qwen-code/qwen-code-core/services/git-shadow-index-cache.js';
 import {
   DEFAULT_LOG_LIMIT,
   MAX_DIFF_SIZE_BYTES,
@@ -110,6 +123,8 @@ function reader(root: string, deadline: number, indexFile?: string): Git {
         '-c',
         'core.untrackedCache=false',
         '-c',
+        'core.splitIndex=false',
+        '-c',
         'color.ui=false',
         ...args,
       ],
@@ -149,8 +164,9 @@ async function stat(path: string) {
   });
 }
 
-function scopeSegments(path: string): boolean {
+function validRenameSource(path: string): boolean {
   return (
+    !/^[a-z]:/i.test(path) &&
     !path.startsWith('/') &&
     !path.includes('\0') &&
     path.split('/').every((s, i) => {
@@ -182,55 +198,42 @@ function validQueryPath(path: string): boolean {
     );
 }
 
-async function checkFile(root: string, path: string) {
-  if (!validQueryPath(path)) throw new ReadError('invalid_request');
+async function canDiffFile(root: string, path: string) {
+  if (!validQueryPath(path)) return false;
   let current = root;
   for (const segment of path.split('/')) {
     current = join(current, segment);
     const info = await stat(current);
-    if (!info) break;
-    if (info.isSymbolicLink()) throw new ReadError('invalid_request');
+    // A deleted HEAD path can now be a directory or have a file as its parent.
+    if (!info || info.isFile()) break;
+    if (!info.isDirectory()) return false;
+  }
+  return true;
+}
+
+async function copyIndex(dir: string, target: string) {
+  const source = join(dir, 'index');
+  const info = await stat(source);
+  if (!info) return;
+  if (!info.isFile()) throw new ReadError();
+  await copyFile(source, target);
+  // Git uses the index timestamp to decide when to recheck equal-size edits.
+  const seconds = Math.floor(info.mtimeMs / 1000);
+  await utimes(target, seconds, seconds);
+
+  // Git refreshes shared indexes even with optional locks off. Check the
+  // copy because stale shared files can outlive a switch back to a full index.
+  if ((await readdir(dir)).some((name) => /^sharedindex\./i.test(name))) {
+    if (!(await readIndexFingerprint(target))) throw new ReadError();
+    const bytes = await readFile(target);
+    if (
+      !analyzeIndexStatBaseline(bytes, 20) &&
+      !analyzeIndexStatBaseline(bytes, 32)
+    )
+      throw new ReadError();
   }
 }
 
-async function hasSplitIndex(indexPath: string): Promise<boolean> {
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    handle = await open(indexPath, constants.O_RDONLY | constants.O_NOFOLLOW);
-    const buf = await handle.readFile();
-    if (buf.length < 12 || buf.toString('latin1', 0, 4) !== 'DIRC')
-      return false;
-    const version = buf.readUInt32BE(4);
-    if (version < 2 || version > 4) return true;
-    const count = buf.readUInt32BE(8);
-    let pos = 12;
-    for (let i = 0; i < count; i++) {
-      if (pos + 62 > buf.length) return true;
-      const flags = buf.readUInt16BE(pos + 60);
-      const fixed = flags & 0x4000 ? 64 : 62;
-      let p = pos + fixed;
-      if (version === 4) {
-        while (p < buf.length && buf[p]! & 0x80) p++;
-        p++;
-      }
-      const nul = p >= buf.length ? -1 : buf.indexOf(0, p);
-      if (nul < 0) return true;
-      pos = version === 4 ? nul + 1 : pos + Math.ceil((nul - pos + 1) / 8) * 8;
-    }
-    while (pos + 8 <= buf.length) {
-      const size = buf.readUInt32BE(pos + 4);
-      if (pos + 8 + size > buf.length) break;
-      if (buf.toString('latin1', pos, pos + 4) === 'link') return true;
-      pos += 8 + size;
-    }
-    return false;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    return true;
-  } finally {
-    await handle?.close().catch(() => {});
-  }
-}
 function records(output: string) {
   if (!output) return [];
   if (!output.endsWith('\0')) throw new ReadError();
@@ -315,8 +318,9 @@ async function summary(
   const files: Public<DaemonWorkspaceGitDiff>['files'] = [];
   for (const [path, row] of perFileStats) {
     // Keep files.length + hiddenCount == filesCount and emit only rows diffFile can serve.
-    if (!validQueryPath(path)) continue;
     const { oldPath, ...rest } = row;
+    if (oldPath && !validRenameSource(oldPath)) continue;
+    if (!(await canDiffFile(root, path).catch(() => false))) continue;
     files.push({
       path,
       ...(oldPath !== undefined && validQueryPath(oldPath) ? { oldPath } : {}),
@@ -360,34 +364,40 @@ async function fileDiff(
     ),
   );
   const literal = `:(top,literal)${path}`;
-  const paths = [literal];
+  // A literal path also matches descendants when a file replaces a directory.
+  const excludeChildren = `:(top,exclude,literal)${path}/`;
+  let oldPath: string | undefined;
+  let renamedAway = false;
   for (let i = 0; i < renames.length; i += 3) {
+    if (renames[i + 1] === path) {
+      // Any untracked replacement at the source is a separate addition.
+      renamedAway = true;
+      break;
+    }
     if (renames[i + 2] !== path) continue;
-    const oldPath = renames[i + 1];
-    if (!scopeSegments(oldPath) || /^[a-z]:/i.test(oldPath))
-      throw new ReadError();
-    paths.unshift(`:(top,literal)${oldPath}`);
+    oldPath = renames[i + 1];
+    if (!validRenameSource(oldPath)) return result;
     break;
   }
-  const patch = await git(
-    ...diff,
-    '--src-prefix=a/',
-    '--dst-prefix=b/',
-    'HEAD',
-    '--',
-    ...paths,
-  );
+  const patch = renamedAway
+    ? ''
+    : await git(
+        ...diff,
+        ...(oldPath ? ['--diff-filter=R'] : []),
+        '--src-prefix=a/',
+        '--dst-prefix=b/',
+        'HEAD',
+        '--',
+        literal,
+        oldPath ? `:(top,literal)${oldPath}` : excludeChildren,
+      );
   if (Buffer.byteLength(patch) > MAX_DIFF_SIZE_BYTES) throw new ReadError();
   const truncated = new Set<string>();
-  const parsed = parseGitDiff(patch, truncated);
-  const firstKey = parsed.keys().next().value;
-  if (firstKey !== undefined) {
-    result.hunks = parsed.get(firstKey) ?? [];
-    if (truncated.has(firstKey)) result.truncated = true;
-  }
+  result.hunks = parseGitDiff(patch, truncated).get(path) ?? [];
+  if (truncated.has(path)) result.truncated = true;
   if (
-    !result.hunks.length &&
-    (await git(...others, '--', literal)) === `${path}\0`
+    !patch &&
+    (await git(...others, '--', literal, excludeChildren)) === `${path}\0`
   ) {
     const file = await untracked(root, path, true);
     if (file?.bytes?.length) {
@@ -468,7 +478,8 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
     const query = querySchema.parse(raw);
     const { operation } = query;
     if (!isAbsolute(root)) throw new ReadError('invalid_request');
-    if (operation === 'diffFile') await checkFile(root, query.path);
+    if (operation === 'diffFile' && !(await canDiffFile(root, query.path)))
+      throw new ReadError('invalid_request');
     const marker = await stat(join(root, '.git'));
     if (!marker) throw new ReadError('workspace_git_not_repository');
     if (!marker.isFile() && !marker.isDirectory()) throw new ReadError();
@@ -490,15 +501,10 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
         throw new ReadError();
     }
     const dir = (await scanGit('rev-parse', '--absolute-git-dir')).trimEnd();
-    // Git updates real sharedindex mtimes on read even via a temp index copy.
-    if (await hasSplitIndex(join(dir, 'index'))) throw new ReadError();
+    // git diff can rewrite stat-dirty index entries even with optional locks off.
     indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
     const indexFile = join(indexTemp, 'index');
-    const sourceIndex = await stat(join(dir, 'index'));
-    if (sourceIndex) {
-      await copyFile(join(dir, 'index'), indexFile);
-      await utimes(indexFile, sourceIndex.atime, sourceIndex.mtime);
-    }
+    await copyIndex(dir, indexFile);
     const git = reader(root, deadline, indexFile);
     const [header, ...tokens] = records(
       await git(
