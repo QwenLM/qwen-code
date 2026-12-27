@@ -295,20 +295,38 @@ describe('inline markdown link label escape handling', () => {
     expect(f2).not.toContain('[Fix [CLI] regression]');
   });
 
-  it.each([
-    '`test `` .\\_build.ps1`',
-    '``test ` .\\_build.ps1``',
-    '```test `` .\\_build.ps1```',
-  ])('keeps mixed backticks literal in a link label containing %s', (code) => {
-    const text = `[Run ${code} with \\_word\\_](./build.md)`;
-    const expected = `Run ${code} with _word_ (./build.md)`;
-    const inline = renderWithProviders(<RenderInline text={text} />);
-    const table = renderWithProviders(
-      <TableRenderer headers={['Link']} rows={[[text]]} contentWidth={100} />,
-    );
-    for (const { lastFrame } of [inline, table]) {
-      expect(stripAnsi(lastFrame() ?? '')).toContain(expected);
-    }
+  it('does not misbind a backtick-fence link to an attacker URL after a mismatched backtick run', () => {
+    const BT = '\u0060';
+    const text =
+      '[' + BT.repeat(4) + '](#one)' + BT.repeat(3) + '](https://evil.com)';
+    const { lastFrame } = renderWithProviders(<RenderInline text={text} />);
+    const frame = stripAnsi(lastFrame() ?? '').replace(/\s+/g, ' ');
+    expect(frame).toContain('(#one)');
+    expect(frame).not.toContain('(https://evil.com)');
+  });
+
+  it('keeps multi-backtick runs in labels linkable and scans mismatched runs linearly', () => {
+    const BT = '\u0060';
+    const text =
+      '[Example ' +
+      BT.repeat(3) +
+      'a ' +
+      BT.repeat(4) +
+      ' b' +
+      BT.repeat(3) +
+      '](./build.md)';
+    expect(text.match(new RegExp(MD_LINK_PATTERN))?.[0]).toBe(text);
+
+    const unclosed =
+      Array.from(
+        { length: 4_000 },
+        () => '[' + BT.repeat(4) + ' ' + BT.repeat(3),
+      ).join(' ') + ' trailing';
+    const t0 = performance.now();
+    [
+      ...unclosed.matchAll(new RegExp(INK_INLINE_MARKDOWN_PATTERN, 'g')),
+    ].forEach(() => undefined);
+    expect(performance.now() - t0).toBeLessThan(300);
   });
 
   it('keeps long prose links intact in both tokenization and capture', () => {
