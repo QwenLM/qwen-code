@@ -282,6 +282,29 @@ describe('check-flyway-open-prs', () => {
     );
   });
 
+  it('treats a sibling of a watched location as outside it', async () => {
+    // The location prefix keeps its trailing slash, so a directory whose name
+    // merely extends a watched location is outside it, while a subdirectory of
+    // the location is inside it — Flyway scans those too.
+    const { byPr } = await check([
+      pr(20001, [
+        sql('V59__sibling.sql').replace(
+          '/managed-schema/',
+          '/managed-schema-new/',
+        ),
+      ]),
+      pr(20002, [sql('archive/V60__nested.sql')]),
+    ]);
+    expect(byPr[20001]).toMatchObject({
+      state: 'failure',
+      description: 'Migration outside db/managed-schema: V59__sibling.sql',
+    });
+    expect(byPr[20002]).toMatchObject({
+      state: 'success',
+      description: 'No collision with main',
+    });
+  });
+
   it('clears a previous misplaced-migration failure once the stray file is removed', async () => {
     const { byPr } = await check([
       pr(20001, [[retiredSql('V54__legacy.sql'), 'DELETED']], {

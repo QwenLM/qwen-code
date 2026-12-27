@@ -262,6 +262,27 @@ describe('check-flyway-migrations', () => {
     expect(javaOnlyResult.output).not.toContain('all versions unique');
   });
 
+  it('reports strays from several source roots as one line per module', () => {
+    // The consumer derives one issue identity per module from this line, so
+    // strays spread over every probed source root must still be aggregated
+    // into exactly one ::error:: line naming all of them.
+    const dir = module('managed-agent-server', {
+      persistenceSql: ['V1__managed_schema.sql'],
+      persistenceRetiredSql: ['V2__legacy.sql'],
+      persistenceRetiredJava: ['V3__legacy.java'],
+      retiredSql: ['V4__legacy.sql'],
+    });
+    const result = check(dir);
+    expect(result.status).toBe(1);
+    expect(errorLinesOf(result.output)).toHaveLength(1);
+    expect(result.output).toContain(
+      'found migration files outside persistence/src/main/resources/db/managed-schema',
+    );
+    expect(result.output).toContain('V2__legacy.sql');
+    expect(result.output).toContain('V3__legacy.java');
+    expect(result.output).toContain('V4__legacy.sql');
+  });
+
   it('scans subdirectories, which Flyway scans too', () => {
     const dir = module('server', {
       sql: ['V1__core.sql', join('backfill', 'V1__again.sql')],
