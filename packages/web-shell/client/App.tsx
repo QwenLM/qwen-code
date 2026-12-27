@@ -10554,6 +10554,11 @@ export function App({
       failedPromptRetryIsCurrent &&
       (!failedPromptRetry.admitted || failedPromptRetry.settled),
   );
+  const transcriptIsResponding =
+    Boolean(activePendingWelcomePrompt) ||
+    (streamingState !== 'idle' && !suppressFailedPromptRetryStreaming);
+  const transcriptIsRespondingRef = useRef(transcriptIsResponding);
+  transcriptIsRespondingRef.current = transcriptIsResponding;
   const streamingStateRef = useRef<DaemonStreamingState>(streamingState);
   streamingStateRef.current = streamingState;
   // Cleared in three places: the session-switch effect, the drain loop, and
@@ -23927,7 +23932,16 @@ export function App({
           }
           if (cmd === 'copy') {
             const copyArg = text.slice(match[0].length).trim();
-            copyFromLastAssistantMessage(messagesRef.current, copyArg)
+            copyFromLastAssistantMessage(
+              messagesRef.current,
+              copyArg,
+              undefined,
+              {
+                isResponding: transcriptIsRespondingRef.current,
+                isMessageSettled: (message) =>
+                  messageListRef.current?.isMessageSettled?.(message.id),
+              },
+            )
               .then((result) => {
                 store.dispatch([
                   {
@@ -31626,11 +31640,7 @@ export function App({
                                     ? reloadTranscript
                                     : undefined
                                 }
-                                isResponding={
-                                  Boolean(activePendingWelcomePrompt) ||
-                                  (streamingState !== 'idle' &&
-                                    !suppressFailedPromptRetryStreaming)
-                                }
+                                isResponding={transcriptIsResponding}
                                 transcriptReloadPaused={
                                   streamingState !== 'idle'
                                 }

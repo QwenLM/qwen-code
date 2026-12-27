@@ -1219,6 +1219,9 @@ const {
       capturedAssistantFeedback: undefined as
         | WebShellAssistantFeedbackOptions
         | undefined,
+      messageListIsMessageSettled: undefined as
+        | ((messageId: string) => boolean | undefined)
+        | undefined,
       latestMessageListProps: null as {
         sessionViewportComponent?: unknown;
         onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
@@ -2329,6 +2332,8 @@ vi.mock('../components/TranscriptViewport', async () => {
       React.useImperativeHandle(ref, () => ({
         scrollToBottom: notificationScrollToBottom,
         scrollToMessage: messageListScrollToMessage,
+        isMessageSettled: (messageId: string) =>
+          testState.messageListIsMessageSettled?.(messageId),
       }));
       return React.createElement(
         'div',
@@ -5013,6 +5018,7 @@ beforeEach(() => {
   testState.daemonStatusCards = undefined;
   testState.capturedHostOwnsArtifactPreview = undefined;
   testState.capturedAssistantFeedback = undefined;
+  testState.messageListIsMessageSettled = undefined;
   testState.latestBtwMessageProps = null;
   testState.latestAddWorkspaceDialogProps = null;
   testState.latestSessionOverviewProps = null;
