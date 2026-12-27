@@ -28,7 +28,6 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
     (gate === 'failed' ||
       gate === 'blocked' ||
       !run ||
-      run.sessionDispatchFailed ||
       activity?.kind !== 'run');
   const runGate =
     run?.gate === 'failed'

@@ -118,6 +118,24 @@ it('lets a newer quiet gate check supersede an older failed or blocked run', () 
   expect(quietAfterBlocked.querySelector(`.${styles.warning}`)).toBeNull();
 });
 
+it('lets a newer run supersede an older informational gate status', () => {
+  for (const outcome of ['quiet', 'delivered'] as const) {
+    const failed = status([{ at: 5, sessionDispatchFailed: true }], outcome);
+    expect(failed.textContent).toContain('Dispatch failed · no session');
+    expect(failed.textContent).not.toContain('Gate ');
+
+    const withheld = status([{ at: 1, withheld: true }], outcome);
+    expect(withheld.textContent).toContain('Gate ');
+    expect(withheld.textContent).not.toContain('Skipped');
+  }
+  const deliveredAfterFailure = status(
+    [{ at: 1, gate: 'failed' }],
+    'delivered',
+  );
+  expect(deliveredAfterFailure.textContent).toBe('Gate delivered');
+  expect(deliveredAfterFailure.querySelector(`.${styles.warning}`)).toBeNull();
+});
+
 it('ignores leftover gateStatus when no gate is configured', () => {
   const card = status([], 'failed', null);
   expect(card.textContent).toBe('No trigger recorded');
