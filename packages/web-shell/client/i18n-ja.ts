@@ -2423,9 +2423,53 @@ ${v.url}`
   'scheduledTasks.never': '未実行',
   'scheduledTasks.repeats': '繰り返し回数',
   'scheduledTasks.runsOnce': '1回実行',
+  'scheduledTasks.list.search': '名前、プロンプト、ワークスペース、#PR',
+  'scheduledTasks.list.filters': '絞り込み',
+  'scheduledTasks.list.clear': '絞り込みを解除',
+  'scheduledTasks.list.empty': '一致するタスクがありません',
+  'scheduledTasks.list.all': 'すべて',
+  'scheduledTasks.list.enabled': '有効',
+  'scheduledTasks.list.paused': '一時停止',
+  'scheduledTasks.list.attention': '要確認',
+  'scheduledTasks.list.mode': 'セッションモード',
+  'scheduledTasks.list.feature': '機能',
+  'scheduledTasks.list.gate': 'ゲート',
+  'scheduledTasks.list.webhook': 'Webhook',
+  'scheduledTasks.list.watch': 'PR 監視',
+  'scheduledTasks.list.created': '新しい順',
+  'scheduledTasks.list.next': '次回実行',
+  'scheduledTasks.list.recent': '最近のトリガー',
+  'scheduledTasks.list.first': '要確認を優先',
   'scheduledTasks.lastFired': (v) => `前回の実行: ${v?.when ?? ''}`,
   'scheduledTasks.lastChecked': (v) => `最終チェック: ${v?.when ?? ''}`,
   'scheduledTasks.runNow': '今すぐ実行',
+  'scheduledTasks.more': 'その他のタスク操作',
+  'scheduledTasks.triggered': 'トリガー済み',
+  'scheduledTasks.noTrigger': 'トリガー記録なし',
+  'scheduledTasks.dispatchFailed': '送信失敗 · セッションなし',
+  'scheduledTasks.fallback': 'タスクのセッションにフォールバック',
+  'scheduledTasks.quiet': 'ゲート静音 · プロンプト未送信',
+  'scheduledTasks.delivered': 'ゲートから送信済み',
+  'scheduledTasks.runDiag.withheld':
+    'スキップしました。前提条件を確認してください。',
+  'scheduledTasks.runDiag.gateFailed':
+    'ゲート失敗。コマンドと依存関係を確認してください。',
+  'scheduledTasks.runDiag.gateBlocked':
+    'ゲートがブロックされました。ワークスペースの信頼設定とコマンドの権限を確認してください。',
+  'scheduledTasks.summary': '設定の概要',
+  'scheduledTasks.advanced': '詳細設定',
+  'scheduledTasks.sessionModel': 'セッションのモデルを使用',
+  'scheduledTasks.oneShotSchedule': (v) =>
+    `次に条件に一致したときに1回だけ実行（${v?.schedule}）`,
+  'scheduledTasks.previousCheck': (v) => `前回のチェック · ${v?.result}`,
+  'scheduledTasks.confirmOneShot': (v) =>
+    `「${v?.name}」を今すぐ実行しますか？一度限りの実行なので、予定時刻には実行されません。`,
+  'scheduledTasks.nextRunLocal': (v) =>
+    `次回の実行: ${v?.when}（ブラウザーの現地時間）`,
+  'scheduledTasks.dailyTriggers': (v) =>
+    `1 日（24 時間）あたりの理論上のトリガー回数は ${v?.count} 回です。`,
+  'scheduledTasks.gateTip':
+    'ゲートコマンドで変化がないときの実行をスキップできます。',
   'scheduledTasks.enable': '有効化',
   'scheduledTasks.disable': '無効化',
   'scheduledTasks.delete': '削除',
@@ -2465,9 +2509,9 @@ ${v.url}`
   'scheduledTasks.runKind.manual': '手動',
   'scheduledTasks.runKind.withheld': 'スキップ済み',
   'scheduledTasks.runKind.sessionDispatchFailed':
-    '新しいセッションの作成に失敗し、実行されませんでした',
+    '新規セッションを作成できず未送信です。モデルとグループを確認して再試行してください。',
   'scheduledTasks.runKind.sessionDispatchFallback':
-    '新しいセッションの作成に失敗し、タスクセッションで実行しました',
+    '新規セッションを作成できずタスクセッションに切り替えました。再試行前に会話を確認してください。',
   'scheduledTasks.openRunSession': 'この実行セッションを開く',
   'scheduledTasks.runContext.title': 'スケジュールタスクの実行',
   'scheduledTasks.runContext.taskId': 'タスク ID',
@@ -2479,7 +2523,6 @@ ${v.url}`
   'scheduledTasks.error.oneShotConsumedButFailed':
     'タスクは削除されましたが、プロンプトを配信できませんでした — 実行されていません。再試行するには作成し直してください。',
   'scheduledTasks.dueNow': '期限到来',
-  'scheduledTasks.nextRunTooltip': (v) => `次回の実行: ${v?.when ?? ''}`,
   'scheduledTasks.dur.d': 'd',
   'scheduledTasks.dur.h': 'h',
   'scheduledTasks.dur.m': 'm',
