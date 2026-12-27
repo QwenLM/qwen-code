@@ -3577,7 +3577,9 @@ export class CoreToolScheduler {
             ) {
               const count = recordBatchRetryableToolError(
                 reqInfo.name,
-                bridgeError.message,
+                bridgeError.cause instanceof Error
+                  ? bridgeError.cause.message
+                  : bridgeError.message,
               );
               if (count >= VALIDATION_RETRY_LOOP_THRESHOLD) {
                 bridgeError = new Error(

@@ -58,8 +58,10 @@ export const DEFERRED_TOOL_CALL_REFUSAL_PREFIX = '[tool_call bridge refused] ';
 export const DEFERRED_TOOL_CALL_CANCELLATION_PREFIX =
   '[tool_call bridge cancelled] ';
 
-function bridgeRefusal(message: string): Error {
-  return new Error(`${DEFERRED_TOOL_CALL_REFUSAL_PREFIX}${message}`);
+function bridgeRefusal(message: string, cause?: unknown): Error {
+  return new Error(`${DEFERRED_TOOL_CALL_REFUSAL_PREFIX}${message}`, {
+    cause,
+  });
 }
 
 /**
@@ -105,14 +107,21 @@ export async function resolveDeferredToolCall(
       ToolCallParams,
       ToolResult
     >;
-  } catch {
-    const receivedKeys =
-      typeof envelope === 'object' && envelope !== null
-        ? Object.keys(envelope)
-        : [];
+  } catch (error) {
+    const isRecord =
+      typeof envelope === 'object' &&
+      envelope !== null &&
+      !Array.isArray(envelope);
+    const received = Array.isArray(envelope)
+      ? 'a JSON array instead of the {name, arguments} object'
+      : `top-level keys: [${isRecord ? Object.keys(envelope).join(', ') : []}]`;
+    const reason = (error instanceof Error ? error.message : String(error))
+      .replace(/\bparams\b/g, 'the tool_call envelope')
+      .replace(/\.$/, '');
     return {
       error: bridgeRefusal(
-        `tool_call rejected its envelope. Pass "name" (the deferred tool's exact name) and "arguments" (an object containing its parameters) as the only top-level fields of the tool_call invocation; received top-level keys: [${receivedKeys.join(', ')}].`,
+        `tool_call rejected its envelope. Pass "name" (the deferred tool's exact name) and "arguments" (an object containing its parameters) as the only top-level fields of the tool_call invocation; received ${received}. Reason: ${reason}.`,
+        error,
       ),
       errorType: ToolErrorType.INVALID_TOOL_PARAMS,
     };

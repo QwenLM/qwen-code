@@ -1962,39 +1962,49 @@ describe('CoreToolScheduler', () => {
     },
   );
 
-  it('applies the retry-loop directive to repeated invalid tool_call envelopes', async () => {
+  it('applies retry-loop directives by the underlying validation reason', async () => {
     const { scheduler, onAllToolCallsComplete } =
       createSchedulerForLegacyToolTests({
-        toolsByName: toolMap(new MockTool({ name: ToolNames.TOOL_CALL })),
+        toolsByName: toolMap(
+          new MockTool({
+            name: ToolNames.TOOL_CALL,
+            params: new ToolCallTool().schema.parametersJsonSchema as object,
+          }),
+        ),
       });
-    // A recursive bridge target is rejected during resolution with
-    // INVALID_TOOL_PARAMS — a stable error to drive the retry counter.
-    const scheduleInvalidEnvelope = (callId: string) =>
-      completeBridgeCall(
-        scheduler,
-        onAllToolCallsComplete,
-        callId,
-        ToolNames.TOOL_CALL,
-        'prompt-bridge-retry',
+    const attempts = [
+      { name: '', arguments: {} },
+      { name: 'deferred_target', arguments: [] },
+      { name: '', arguments: {} },
+      { name: 'deferred_target', arguments: {}, foo: {} },
+      { name: 'deferred_target', arguments: {}, bar: {} },
+      { name: 'deferred_target', arguments: {}, baz: {} },
+    ];
+    const messages: string[] = [];
+    for (const [index, args] of attempts.entries()) {
+      await scheduler.schedule(
+        toolRequest(
+          `envelope-retry-${index}`,
+          ToolNames.TOOL_CALL,
+          args,
+          'prompt-envelope-retry',
+        ),
+        new AbortController().signal,
       );
-
-    const first = await scheduleInvalidEnvelope('bridge-retry-1');
-    const second = await scheduleInvalidEnvelope('bridge-retry-2');
-    const third = await scheduleInvalidEnvelope('bridge-retry-3');
-
-    for (const completed of [first, second]) {
+      await vi.waitFor(() =>
+        expect(onAllToolCallsComplete).toHaveBeenCalledTimes(index + 1),
+      );
+      const completed = lastBatch(onAllToolCallsComplete)![0];
       expectStatus(completed, 'error');
       expect(completed.response.errorType).toBe(
         ToolErrorType.INVALID_TOOL_PARAMS,
       );
-      expect(completed.response.error?.message).not.toContain(
-        'RETRY LOOP DETECTED',
-      );
+      messages.push(completed.response.error?.message ?? '');
     }
-    expectStatus(third, 'error');
-    expect(third.response.errorType).toBe(ToolErrorType.INVALID_TOOL_PARAMS);
-    expect(third.response.error?.message).toContain('RETRY LOOP DETECTED');
-    expect(functionResponseOf(third)?.name).toBe(ToolNames.TOOL_CALL);
+    expect(messages.slice(0, 5).join('\n')).not.toContain(
+      'RETRY LOOP DETECTED',
+    );
+    expect(messages[5]).toContain('RETRY LOOP DETECTED');
   });
 
   it('names the target when a bridged call fails its own validation (#12889)', async () => {

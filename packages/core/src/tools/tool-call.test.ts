@@ -172,7 +172,8 @@ describe('ToolCallTool', () => {
           arguments: { prompt: 'private prompt' },
         },
       },
-      keys: '[arguments]',
+      received: 'top-level keys: [arguments]',
+      validation: "must have required property 'name'",
     },
     {
       reason: 'extra top-level field',
@@ -181,7 +182,8 @@ describe('ToolCallTool', () => {
         arguments: { prompt: 'private prompt' },
         unexpected: 'private top-level value',
       },
-      keys: '[name, arguments, unexpected]',
+      received: 'top-level keys: [name, arguments, unexpected]',
+      validation: 'must NOT have additional properties',
     },
     {
       reason: 'serialized nested envelope',
@@ -189,16 +191,48 @@ describe('ToolCallTool', () => {
         arguments:
           '{"name":"deferred_target","arguments":{"prompt":"private prompt"}}',
       },
-      keys: '[arguments]',
+      received: 'top-level keys: [arguments]',
+      validation: "must have required property 'name'",
     },
     {
-      reason: 'non-object envelope',
+      reason: 'null envelope',
       envelope: null as unknown as Record<string, unknown>,
-      keys: '[]',
+      received: 'top-level keys: []',
+      validation: 'must be an object',
+    },
+    {
+      reason: 'string envelope',
+      envelope:
+        '{"name":"deferred_target","arguments":{}}' as unknown as Record<
+          string,
+          unknown
+        >,
+      received: 'top-level keys: []',
+      validation: 'must be an object',
+    },
+    {
+      reason: 'array envelope',
+      envelope: [
+        { name: 'deferred_target', arguments: { prompt: 'private prompt' } },
+      ] as unknown as Record<string, unknown>,
+      received: 'a JSON array instead of the {name, arguments} object',
+      validation: 'must be object',
+    },
+    {
+      reason: 'object-shaped name',
+      envelope: { name: { value: 42 }, arguments: {} },
+      received: 'top-level keys: [name, arguments]',
+      validation: 'must be string',
+    },
+    {
+      reason: 'empty name',
+      envelope: { name: '', arguments: {} },
+      received: 'top-level keys: [name, arguments]',
+      validation: 'must NOT have fewer than 1 characters',
     },
   ])(
     'attributes a $reason refusal to the tool_call envelope',
-    async ({ envelope, keys }) => {
+    async ({ envelope, received, validation }) => {
       const result = await resolveDeferredToolCall(makeRegistry(), envelope);
 
       expect(result).toMatchObject(
@@ -211,7 +245,11 @@ describe('ToolCallTool', () => {
         expect(result.error.message).toContain('"arguments"');
         expect(result.error.message).toContain('only top-level fields');
         expect(result.error.message).toContain(
-          `received top-level keys: ${keys}`,
+          `received ${received}. Reason: `,
+        );
+        expect(result.error.message).toContain(validation);
+        expect(result.error.message).not.toContain(
+          'received top-level keys: [0]',
         );
         expect(result.error.message).not.toContain('params must');
         expect(result.error.message).not.toContain('deferred_target');
