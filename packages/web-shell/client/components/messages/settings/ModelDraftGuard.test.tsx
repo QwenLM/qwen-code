@@ -2,7 +2,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { useModelDraftLeaveGuard } from './ModelDraftGuard';
-
 function renderGuard(initialProps = { dirty: true, saving: false }) {
   const discard = vi.fn();
   const hook = renderHook(
@@ -12,7 +11,6 @@ function renderGuard(initialProps = { dirty: true, saving: false }) {
   );
   return { discard, ...hook };
 }
-
 describe('useModelDraftLeaveGuard', () => {
   it('runs pending dispose cleanup on unmount without running actions or cancels', () => {
     const { result, unmount, discard } = renderGuard();
@@ -27,7 +25,6 @@ describe('useModelDraftLeaveGuard', () => {
     expect(cancel).not.toHaveBeenCalled();
     expect(discard).not.toHaveBeenCalled();
   });
-
   it('does not run dispose on explicit cancel or confirm', () => {
     const { result, discard } = renderGuard();
     const cancel = vi.fn();
@@ -36,7 +33,6 @@ describe('useModelDraftLeaveGuard', () => {
     act(() => result.current.cancelDiscard());
     expect(cancel).toHaveBeenCalledOnce();
     expect(dispose).not.toHaveBeenCalled();
-
     const action = vi.fn();
     const confirmCancel = vi.fn();
     act(() => result.current.guardNavigation(action, confirmCancel, dispose));
@@ -46,7 +42,6 @@ describe('useModelDraftLeaveGuard', () => {
     expect(confirmCancel).not.toHaveBeenCalled();
     expect(dispose).not.toHaveBeenCalled();
   });
-
   it('does not discard fresh edits after a reload flushes a deferred discard', () => {
     const { result, rerender, discard } = renderGuard({
       dirty: true,
