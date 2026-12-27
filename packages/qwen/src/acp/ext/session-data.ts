@@ -125,7 +125,6 @@ interface ActiveStreamTiming {
 
 interface SessionRuntimeStatsState {
   sessionStartTimeMs: number;
-  sessionRef?: unknown;
   activeCommandUuid?: string;
   lastMainModel?: string;
   readonly activeStreams: Map<string, ActiveStreamTiming>;
@@ -152,17 +151,9 @@ export interface SessionStatsThreadEvent {
 export class SessionRuntimeStatsTracker {
   private readonly bySession = new Map<string, SessionRuntimeStatsState>();
 
-  markOpened(sessionId: string, now = Date.now(), sessionRef?: unknown): void {
+  markOpened(sessionId: string, now = Date.now()): void {
     const key = normalizeSessionId(sessionId);
-    this.bySession.set(key, createRuntimeStatsState(now, sessionRef));
-  }
-
-  matchesSession(sessionId: string, sessionRef: unknown): boolean {
-    if (sessionRef === undefined) return false;
-    return (
-      this.bySession.get(normalizeSessionId(sessionId))?.sessionRef ===
-      sessionRef
-    );
+    this.bySession.set(key, createRuntimeStatsState(now));
   }
 
   onThreadEvent(
@@ -376,13 +367,9 @@ export class SessionRuntimeStatsTracker {
   }
 }
 
-function createRuntimeStatsState(
-  now: number,
-  sessionRef?: unknown,
-): SessionRuntimeStatsState {
+function createRuntimeStatsState(now: number): SessionRuntimeStatsState {
   return {
     sessionStartTimeMs: now,
-    ...(sessionRef !== undefined ? { sessionRef } : {}),
     activeStreams: new Map(),
     recordedApiWindowByStream: new Map(),
     apiLatencyMsByModel: new Map(),
@@ -556,7 +543,20 @@ function parseRawJsonlEntries(text: string): unknown[] {
   return entries;
 }
 
+const MAX_WORKSPACE_HMAC_KEYS = 64;
 const workspaceHmacKeys = new Map<string, Buffer>();
+
+function cacheWorkspaceHmacKey(keyPath: string, key: Buffer): void {
+  if (workspaceHmacKeys.has(keyPath)) {
+    workspaceHmacKeys.delete(keyPath);
+  } else if (workspaceHmacKeys.size >= MAX_WORKSPACE_HMAC_KEYS) {
+    const oldestKey = workspaceHmacKeys.keys().next().value;
+    if (oldestKey !== undefined) {
+      workspaceHmacKeys.delete(oldestKey);
+    }
+  }
+  workspaceHmacKeys.set(keyPath, key);
+}
 
 function readWorkspaceHmacKey(keyPath: string): Buffer | undefined {
   try {
@@ -568,18 +568,28 @@ function readWorkspaceHmacKey(keyPath: string): Buffer | undefined {
   }
 }
 
+function getExistingWorkspaceHmacKey(dirPath: string): Buffer | undefined {
+  const keyPath = path.join(dirPath, CURSOR_HMAC_KEY_FILENAME);
+  const cached = workspaceHmacKeys.get(keyPath);
+  if (cached) {
+    cacheWorkspaceHmacKey(keyPath, cached);
+    return cached;
+  }
+  const existing = readWorkspaceHmacKey(keyPath);
+  if (existing) {
+    cacheWorkspaceHmacKey(keyPath, existing);
+    return existing;
+  }
+  return undefined;
+}
+
 function getOrCreateWorkspaceHmacKey(
   dirPath: string,
   fallbackSecret: Buffer,
 ): Buffer {
+  const existing = getExistingWorkspaceHmacKey(dirPath);
+  if (existing) return existing;
   const keyPath = path.join(dirPath, CURSOR_HMAC_KEY_FILENAME);
-  const cached = workspaceHmacKeys.get(keyPath);
-  if (cached) return cached;
-  const existing = readWorkspaceHmacKey(keyPath);
-  if (existing) {
-    workspaceHmacKeys.set(keyPath, existing);
-    return existing;
-  }
   const fresh = randomBytes(CURSOR_HMAC_KEY_BYTES);
   try {
     mkdirSync(dirPath, { recursive: true, mode: 0o700 });
@@ -591,17 +601,17 @@ function getOrCreateWorkspaceHmacKey(
       } finally {
         closeSync(fd);
       }
-      workspaceHmacKeys.set(keyPath, fresh);
+      cacheWorkspaceHmacKey(keyPath, fresh);
       return fresh;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
         const raced = readWorkspaceHmacKey(keyPath);
         if (raced) {
-          workspaceHmacKeys.set(keyPath, raced);
+          cacheWorkspaceHmacKey(keyPath, raced);
           return raced;
         }
         writeFileSync(keyPath, encoded, { encoding: 'utf8', mode: 0o600 });
-        workspaceHmacKeys.set(keyPath, fresh);
+        cacheWorkspaceHmacKey(keyPath, fresh);
         return fresh;
       }
       return fallbackSecret;
@@ -630,14 +640,16 @@ function resolveSigningSecret(
   requestedCwd: string | undefined,
   host: SessionDataHost,
   fallbackSecret: Buffer,
+  options: { readonly createIfMissing: boolean },
 ): Buffer {
   if (host.tokenSecret) return host.tokenSecret;
   const projectRoot = resolveProjectRoot(sessionId, requestedCwd, host);
   const transcriptPath = host.getSessionTranscriptPath(projectRoot, sessionId);
-  return getOrCreateWorkspaceHmacKey(
-    path.dirname(transcriptPath),
-    fallbackSecret,
-  );
+  const dirPath = path.dirname(transcriptPath);
+  if (!options.createIfMissing) {
+    return getExistingWorkspaceHmacKey(dirPath) ?? fallbackSecret;
+  }
+  return getOrCreateWorkspaceHmacKey(dirPath, fallbackSecret);
 }
 
 function isSessionBusy(host: SessionDataHost, sessionId: string): boolean {
@@ -705,6 +717,10 @@ export function clearDiskTranscriptCacheForTest(): void {
 
 export function getDiskTranscriptCacheBytesForTest(): number {
   return diskTranscriptCacheBytes;
+}
+
+export function getDiskTranscriptCacheSizeForTest(): number {
+  return diskTranscriptCache.size;
 }
 
 function linkInMemoryMessages(
@@ -1005,18 +1021,78 @@ export interface PrecomputedToolCallIds {
  * all records so paginated slices never re-issue an ID emitted on an earlier
  * page when a provider reuses raw call IDs (e.g. `call_0`).
  */
+function boundToolInputValue(
+  value: unknown,
+  perStringMaxBytes: number,
+): unknown {
+  if (typeof value === 'string') {
+    return boundToolResultDisplayText(value, perStringMaxBytes);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => boundToolInputValue(item, perStringMaxBytes));
+  }
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      defineOwnProp(out, k, boundToolInputValue(v, perStringMaxBytes));
+    }
+    return out;
+  }
+  return value;
+}
+
+function boundToolInput(
+  rawInput: Record<string, unknown>,
+  maxBytes = ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
+): Record<string, unknown> {
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(rawInput);
+  } catch {
+    return { _truncated: true };
+  }
+  if (Buffer.byteLength(serialized, 'utf8') <= maxBytes) {
+    return rawInput;
+  }
+  const bounded = boundToolInputValue(
+    rawInput,
+    Math.min(maxBytes, 16_384),
+  ) as Record<string, unknown>;
+  if (Buffer.byteLength(JSON.stringify(bounded), 'utf8') <= maxBytes) {
+    return bounded;
+  }
+  const previewBudget = Math.max(256, maxBytes - 64);
+  return {
+    _truncated: true,
+    preview: boundToolResultDisplayText(serialized, previewBudget),
+  };
+}
+
 export function allocateToolCallIdsForRecords(
   records: readonly ProjectedChatRecord[],
 ): PrecomputedToolCallIds {
   const usedCallIds = new Set<string>();
-  const activeAllocatedByRawId = new Map<string, string[]>();
+  const activeAllocatedByRawId = new Map<
+    string,
+    Array<{ readonly allocated: string; readonly record: ProjectedChatRecord }>
+  >();
+  const unmatchedByRecord = new Map<
+    ProjectedChatRecord,
+    Map<string, string[]>
+  >();
+  const recordByUuid = new Map<string, ProjectedChatRecord>();
   const callIdsByRecord = new Map<ProjectedChatRecord, Map<number, string>>();
   const resultCallIdByRecord = new Map<ProjectedChatRecord, string>();
 
   for (const record of records) {
+    if (record.uuid) {
+      recordByUuid.set(record.uuid, record);
+    }
+
     if (record.type === 'assistant') {
       const parts = record.message?.parts ?? [];
       let byPart: Map<number, string> | undefined;
+      let unmatchedForRecord: Map<string, string[]> | undefined;
       for (let partIdx = 0; partIdx < parts.length; partIdx++) {
         const part = parts[partIdx]!;
         if (!part.functionCall) continue;
@@ -1026,8 +1102,17 @@ export function allocateToolCallIdsForRecords(
         const allocated = allocateUniqueToolCallId(candidate, usedCallIds);
         if (rawCallId) {
           const queue = activeAllocatedByRawId.get(rawCallId);
-          if (queue) queue.push(allocated);
-          else activeAllocatedByRawId.set(rawCallId, [allocated]);
+          const entry = { allocated, record };
+          if (queue) queue.push(entry);
+          else activeAllocatedByRawId.set(rawCallId, [entry]);
+
+          if (!unmatchedForRecord) {
+            unmatchedForRecord = new Map();
+            unmatchedByRecord.set(record, unmatchedForRecord);
+          }
+          const recQueue = unmatchedForRecord.get(rawCallId);
+          if (recQueue) recQueue.push(allocated);
+          else unmatchedForRecord.set(rawCallId, [allocated]);
         }
         if (!byPart) {
           byPart = new Map();
@@ -1044,11 +1129,50 @@ export function allocateToolCallIdsForRecords(
       )?.functionResponse;
       const rawCallId = record.toolCallResult?.callId ?? fnResp?.id;
       if (!rawCallId) continue;
-      const queue = activeAllocatedByRawId.get(rawCallId);
-      const allocated = queue?.shift() ?? rawCallId;
-      if (queue && queue.length === 0) {
-        activeAllocatedByRawId.delete(rawCallId);
+
+      let allocated: string | undefined;
+      let curUuid = record.parentUuid;
+      const visited = new Set<string>();
+      while (typeof curUuid === 'string' && !visited.has(curUuid)) {
+        visited.add(curUuid);
+        const ancestor = recordByUuid.get(curUuid);
+        if (!ancestor) break;
+        const ancestorQueue = unmatchedByRecord.get(ancestor)?.get(rawCallId);
+        if (ancestorQueue && ancestorQueue.length > 0) {
+          allocated = ancestorQueue.shift()!;
+          const globalQueue = activeAllocatedByRawId.get(rawCallId);
+          if (globalQueue) {
+            const idx = globalQueue.findIndex(
+              (item) => item.allocated === allocated,
+            );
+            if (idx >= 0) globalQueue.splice(idx, 1);
+            if (globalQueue.length === 0) {
+              activeAllocatedByRawId.delete(rawCallId);
+            }
+          }
+          break;
+        }
+        curUuid = ancestor.parentUuid;
       }
+
+      if (allocated === undefined) {
+        const queue = activeAllocatedByRawId.get(rawCallId);
+        const entry = queue?.shift();
+        if (queue && queue.length === 0) {
+          activeAllocatedByRawId.delete(rawCallId);
+        }
+        if (entry) {
+          allocated = entry.allocated;
+          const recQueue = unmatchedByRecord.get(entry.record)?.get(rawCallId);
+          if (recQueue) {
+            const idx = recQueue.indexOf(allocated);
+            if (idx >= 0) recQueue.splice(idx, 1);
+          }
+        } else {
+          allocated = allocateUniqueToolCallId(rawCallId, usedCallIds);
+        }
+      }
+
       resultCallIdByRecord.set(record, allocated);
     }
   }
@@ -1094,7 +1218,6 @@ export function projectRecordsToSessionUpdates(
   const pendingTools = new Map<
     string,
     {
-      readonly rawCallId?: string;
       readonly toolName: string;
       readonly record: ProjectedChatRecord;
     }
@@ -1182,7 +1305,6 @@ export function projectRecordsToSessionUpdates(
             `${record.uuid}:${part.functionCall.name}:${partIdx}`;
           const toolName = part.functionCall.name;
           pendingTools.set(callId, {
-            ...(rawCallId ? { rawCallId } : {}),
             toolName,
             record,
           });
@@ -1196,7 +1318,7 @@ export function projectRecordsToSessionUpdates(
                 content: [],
                 locations: [],
                 kind: inferToolKind(toolName),
-                rawInput: part.functionCall.args ?? {},
+                rawInput: boundToolInput(part.functionCall.args ?? {}),
               },
               record,
               { toolName },
@@ -1275,12 +1397,7 @@ export function projectRecordsToSessionUpdates(
 
   if (options.finalizeDangling) {
     for (const [callId, pending] of pendingTools) {
-      if (
-        options.resolvedCallIds?.has(callId) ||
-        (!options.precomputedCallIds &&
-          pending.rawCallId &&
-          options.resolvedCallIds?.has(pending.rawCallId))
-      ) {
+      if (options.resolvedCallIds?.has(callId)) {
         continue;
       }
       updates.push(
@@ -1577,35 +1694,38 @@ export async function handleSessionTranscript(
     return { v: STATUS_SCHEMA_VERSION, sessionId, events: [], hasMore: false };
   }
 
-  const signingSecret = resolveSigningSecret(
-    sessionId,
-    parsed.cwd,
-    host,
-    secret,
-  );
-
   let decodedCursor: CursorTokenPayload | undefined;
-  if (parsed.cursor !== undefined) {
-    const token = decodeSignedToken(parsed.cursor, signingSecret);
-    if (!token || token.k !== 'cursor' || token.s !== sessionId) {
-      throw invalidCursorError('Invalid transcript cursor');
-    }
-    decodedCursor = token;
-  }
-
   let decodedSnapshot: SnapshotTokenPayload | undefined;
-  if (parsed.snapshot !== undefined) {
-    const token = decodeSignedToken(parsed.snapshot, signingSecret);
-    if (!token || token.k !== 'snapshot' || token.s !== sessionId) {
-      throw invalidCursorError('Invalid transcript snapshot');
+  if (parsed.cursor !== undefined || parsed.snapshot !== undefined) {
+    const verifySecret = resolveSigningSecret(
+      sessionId,
+      parsed.cwd,
+      host,
+      secret,
+      { createIfMissing: false },
+    );
+    if (parsed.cursor !== undefined) {
+      const token = decodeSignedToken(parsed.cursor, verifySecret);
+      if (!token || token.k !== 'cursor' || token.s !== sessionId) {
+        throw invalidCursorError('Invalid transcript cursor');
+      }
+      decodedCursor = token;
     }
-    decodedSnapshot = token;
+    if (parsed.snapshot !== undefined) {
+      const token = decodeSignedToken(parsed.snapshot, verifySecret);
+      if (!token || token.k !== 'snapshot' || token.s !== sessionId) {
+        throw invalidCursorError('Invalid transcript snapshot');
+      }
+      decodedSnapshot = token;
+    }
   }
 
   const busyBeforeRead = isSessionBusy(host, sessionId);
   const loaded = await loadProjectedTranscript(sessionId, parsed.cwd, host, {
     flushLive:
-      parsed.direction === 'backward' || parsed.beforeRecordId !== undefined,
+      parsed.direction === 'backward' ||
+      parsed.beforeRecordId !== undefined ||
+      parsed.atRecordId !== undefined,
   });
   if (!loaded) {
     if (parsed.cursor !== undefined || parsed.snapshot !== undefined) {
@@ -1763,7 +1883,9 @@ export async function handleSessionTranscript(
           d: nextDirection,
           i: nextDirection === 'backward' ? slice.start : slice.end,
         },
-        signingSecret,
+        resolveSigningSecret(sessionId, parsed.cwd, host, secret, {
+          createIfMissing: true,
+        }),
       )
     : undefined;
 
@@ -1940,11 +2062,12 @@ export async function handleSessionTurnIndex(
       ? params['cwd'].trim()
       : undefined;
 
-  const signingSecret = resolveSigningSecret(sessionId, cwd, host, secret);
-
   let decodedSnapshot: SnapshotTokenPayload | undefined;
   if (rawSnapshot !== undefined) {
-    const token = decodeSignedToken(rawSnapshot, signingSecret);
+    const verifySecret = resolveSigningSecret(sessionId, cwd, host, secret, {
+      createIfMissing: false,
+    });
+    const token = decodeSignedToken(rawSnapshot, verifySecret);
     if (!token || token.k !== 'snapshot' || token.s !== sessionId) {
       throw invalidCursorError('Invalid transcript snapshot');
     }
@@ -1994,7 +2117,9 @@ export async function handleSessionTurnIndex(
         s: sessionId,
         g: loaded.snapshotSignature,
       },
-      signingSecret,
+      resolveSigningSecret(sessionId, cwd, host, secret, {
+        createIfMissing: true,
+      }),
     );
 
   return {
@@ -2250,6 +2375,12 @@ export function buildSessionStatsFromMessages(params: {
   readonly now?: number;
 }): Record<string, unknown> {
   const now = params.now ?? Date.now();
+  const hasActiveLeaf = params.messages.some(
+    (entry) => isPlainObject(entry) && entry['type'] === 'active-leaf',
+  );
+  const messages = hasActiveLeaf
+    ? resolveActiveDiskEntries(params.messages)
+    : params.messages;
   const models: Record<string, MutableModelStats> = {};
   const toolsByName: Record<string, MutableToolStats> = {};
   const skillsByName: Record<string, MutableSkillStats> = {};
@@ -2285,8 +2416,14 @@ export function buildSessionStatsFromMessages(params: {
   >();
 
   let fallbackRealModel: string | undefined;
-  for (const raw of params.messages) {
-    if (!isPlainObject(raw) || raw['type'] !== 'assistant') continue;
+  for (const raw of messages) {
+    if (
+      !isPlainObject(raw) ||
+      raw['type'] !== 'assistant' ||
+      raw['isSidechain'] === true
+    ) {
+      continue;
+    }
     const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
     const candidate = nonEmptyString(inner?.['model']);
     if (candidate && candidate !== SYNTHETIC_MODEL) {
@@ -2315,9 +2452,9 @@ export function buildSessionStatsFromMessages(params: {
   const persistedErrorIds = new Set<string>();
   const runtimeErrorModelById = params.runtimeStats.apiErrorModelById;
 
-  for (let i = 0; i < params.messages.length; i++) {
-    const raw = params.messages[i];
-    if (!isPlainObject(raw)) continue;
+  for (let i = 0; i < messages.length; i++) {
+    const raw = messages[i];
+    if (!isPlainObject(raw) || raw['isSidechain'] === true) continue;
 
     const ts = toEpochMs(nonEmptyString(raw['timestamp']));
     if (
@@ -2623,24 +2760,173 @@ export function buildSessionStatsFromMessages(params: {
   };
 }
 
+function resolveActiveDiskEntries(rawEntries: readonly unknown[]): unknown[] {
+  const messageByUuid = new Map<string, Record<string, unknown>>();
+  let lastMainMessage: { uuid: string; index: number } | undefined;
+  let lastAnyMessage: { uuid: string; index: number } | undefined;
+  let lastActiveLeaf: { leafUuid: string | null; index: number } | undefined;
+  let hasChainStructure = false;
+
+  for (let i = 0; i < rawEntries.length; i++) {
+    const entry = rawEntries[i];
+    if (!isPlainObject(entry)) continue;
+    const type = entry['type'];
+    if (type === 'active-leaf') {
+      hasChainStructure = true;
+      const rawLeaf = entry['leafUuid'];
+      if (rawLeaf === null || typeof rawLeaf === 'string') {
+        lastActiveLeaf = { leafUuid: rawLeaf, index: i };
+      }
+      continue;
+    }
+    if (
+      type !== 'user' &&
+      type !== 'assistant' &&
+      type !== 'system' &&
+      type !== 'attachment'
+    ) {
+      continue;
+    }
+    const uuid = nonEmptyString(entry['uuid']);
+    if (!uuid) continue;
+    if (
+      typeof entry['parentUuid'] === 'string' ||
+      typeof entry['logicalParentUuid'] === 'string' ||
+      entry['isSidechain'] === true
+    ) {
+      hasChainStructure = true;
+    }
+    messageByUuid.set(uuid, entry);
+    const isConversationLeafCandidate =
+      type === 'user' ||
+      type === 'assistant' ||
+      (type === 'system' && entry['subtype'] === 'compact_boundary');
+    if (isConversationLeafCandidate) {
+      lastAnyMessage = { uuid, index: i };
+      if (entry['isSidechain'] !== true) {
+        lastMainMessage = { uuid, index: i };
+      }
+    }
+  }
+
+  if (messageByUuid.size === 0 || !hasChainStructure) {
+    return [...rawEntries];
+  }
+
+  const defaultLeaf = lastMainMessage ?? lastAnyMessage;
+  let resolvedLeafUuid: string | null | undefined;
+  if (lastActiveLeaf !== undefined) {
+    if (defaultLeaf && defaultLeaf.index > lastActiveLeaf.index) {
+      resolvedLeafUuid = defaultLeaf.uuid;
+    } else if (lastActiveLeaf.leafUuid === null) {
+      resolvedLeafUuid = null;
+    } else if (messageByUuid.has(lastActiveLeaf.leafUuid)) {
+      resolvedLeafUuid = lastActiveLeaf.leafUuid;
+    } else {
+      resolvedLeafUuid = defaultLeaf?.uuid;
+    }
+  } else {
+    resolvedLeafUuid = defaultLeaf?.uuid;
+  }
+
+  const reversedChain: Array<Record<string, unknown>> = [];
+  if (typeof resolvedLeafUuid === 'string') {
+    const visited = new Set<string>();
+    let currentUuid: string | null | undefined = resolvedLeafUuid;
+    while (typeof currentUuid === 'string' && !visited.has(currentUuid)) {
+      visited.add(currentUuid);
+      const entry = messageByUuid.get(currentUuid);
+      if (!entry) break;
+      reversedChain.push(entry);
+
+      const parentUuid = entry['parentUuid'];
+      if (typeof parentUuid === 'string' && messageByUuid.has(parentUuid)) {
+        currentUuid = parentUuid;
+        continue;
+      }
+      const logicalParentUuid = entry['logicalParentUuid'];
+      if (
+        entry['type'] === 'system' &&
+        entry['subtype'] === 'compact_boundary' &&
+        typeof logicalParentUuid === 'string' &&
+        messageByUuid.has(logicalParentUuid)
+      ) {
+        currentUuid = logicalParentUuid;
+        continue;
+      }
+      break;
+    }
+  }
+  return reversedChain.reverse();
+}
+
+function mergeDiskAndLiveEntry(
+  disk: Record<string, unknown>,
+  live: Record<string, unknown>,
+): Record<string, unknown> {
+  const diskMsg = isPlainObject(disk['message']) ? disk['message'] : undefined;
+  const liveMsg = isPlainObject(live['message']) ? live['message'] : undefined;
+  let mergedMessage: unknown = live['message'] ?? disk['message'];
+  if (diskMsg && liveMsg) {
+    mergedMessage = {
+      ...diskMsg,
+      ...liveMsg,
+      ...(liveMsg['usage'] !== undefined
+        ? { usage: liveMsg['usage'] }
+        : diskMsg['usage'] !== undefined
+          ? { usage: diskMsg['usage'] }
+          : {}),
+    };
+  }
+  return {
+    ...disk,
+    ...live,
+    ...(nonEmptyString(live['timestamp'])
+      ? { timestamp: live['timestamp'] }
+      : nonEmptyString(disk['timestamp'])
+        ? { timestamp: disk['timestamp'] }
+        : {}),
+    ...(mergedMessage !== undefined ? { message: mergedMessage } : {}),
+    ...(live['toolUseResult'] !== undefined
+      ? { toolUseResult: live['toolUseResult'] }
+      : {}),
+  };
+}
+
 function mergeDiskAndLiveMessages(
   diskEntries: readonly unknown[] | undefined,
   liveMessages: readonly unknown[],
 ): readonly unknown[] {
   if (!diskEntries || diskEntries.length === 0) return liveMessages;
   if (liveMessages.length === 0) return diskEntries;
-  const seenUuids = new Set<string>();
-  for (const entry of diskEntries) {
-    if (!isPlainObject(entry)) continue;
-    const uuid = nonEmptyString(entry['uuid']);
-    if (uuid) seenUuids.add(uuid);
-  }
-  const merged: unknown[] = [...diskEntries];
+  const liveByUuid = new Map<string, Record<string, unknown>>();
   for (const msg of liveMessages) {
     if (!isPlainObject(msg)) continue;
     const uuid = nonEmptyString(msg['uuid']);
-    if (uuid && seenUuids.has(uuid)) continue;
-    if (uuid) seenUuids.add(uuid);
+    if (uuid) liveByUuid.set(uuid, msg);
+  }
+  const mergedUuids = new Set<string>();
+  const merged: unknown[] = [];
+  for (const entry of diskEntries) {
+    if (!isPlainObject(entry)) {
+      merged.push(entry);
+      continue;
+    }
+    const uuid = nonEmptyString(entry['uuid']);
+    const liveMatch = uuid ? liveByUuid.get(uuid) : undefined;
+    if (uuid && liveMatch) {
+      merged.push(mergeDiskAndLiveEntry(entry, liveMatch));
+      mergedUuids.add(uuid);
+    } else {
+      merged.push(entry);
+      if (uuid) mergedUuids.add(uuid);
+    }
+  }
+  for (const msg of liveMessages) {
+    if (!isPlainObject(msg)) continue;
+    const uuid = nonEmptyString(msg['uuid']);
+    if (uuid && mergedUuids.has(uuid)) continue;
+    if (uuid) mergedUuids.add(uuid);
     merged.push(msg);
   }
   return merged;
@@ -2671,8 +2957,11 @@ export async function handleSessionStats(
     filePath,
     workspaceCwd,
   );
+  const activeDiskEntries = diskLoaded?.rawEntries
+    ? resolveActiveDiskEntries(diskLoaded.rawEntries)
+    : undefined;
   const messages = mergeDiskAndLiveMessages(
-    diskLoaded?.rawEntries,
+    activeDiskEntries,
     host.getLiveMessages(sessionId),
   );
   return buildSessionStatsFromMessages({
@@ -2835,7 +3124,15 @@ function isHumanUserPromptMessage(
   raw: unknown,
 ): raw is Record<string, unknown> {
   if (!isPlainObject(raw) || raw['type'] !== 'user') return false;
-  if (raw['isCompactSummary'] === true || raw['toolUseResult'] !== undefined) {
+  if (
+    raw['isCompactSummary'] === true ||
+    raw['toolUseResult'] !== undefined ||
+    raw['isSidechain'] === true ||
+    raw['isVirtual'] === true ||
+    nonEmptyString(raw['parent_tool_use_id']) !== undefined ||
+    nonEmptyString(raw['agentId']) !== undefined ||
+    nonEmptyString(raw['teamName']) !== undefined
+  ) {
     return false;
   }
   const origin = isPlainObject(raw['origin']) ? raw['origin'] : undefined;
@@ -2848,6 +3145,13 @@ function isHumanUserPromptMessage(
   }
   const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
   if (!inner) return false;
+  if (
+    nonEmptyString(inner['parent_tool_use_id']) !== undefined ||
+    nonEmptyString(inner['agentId']) !== undefined ||
+    nonEmptyString(inner['teamName']) !== undefined
+  ) {
+    return false;
+  }
   if (
     isHiddenUserMessageInDefaultHistory({
       isMeta: raw['isMeta'] === true,
