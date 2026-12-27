@@ -26,7 +26,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Read-only preview. Open the full list for all filters and actions.',
   'managed.prPreviewExpired': 'Preview expired. Refresh to try again.',
   'managed.prPreviewError':
-    'Unable to load the preview right now. Refresh and try again.',
+    'Preview unavailable. A local workspace, a public github.com repository and a workspace token are required. Open the full list to check credentials.',
   'managed.prPreviewAll': 'All',
   'managed.prPreviewDraft': 'Draft',
   'managed.prPreviewNone': 'No checks',
@@ -239,7 +239,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managed.prPreviewExpired':
     'プレビューの有効期限が切れました。更新してください。',
   'managed.prPreviewError':
-    '現在プレビューを読み込めません。更新してからもう一度お試しください。',
+    'プレビューを利用できません。ローカルワークスペース、github.com の公開リポジトリ、ワークスペーストークンが必要です。「全件表示」で認証情報を確認してください。',
   'managed.prPreviewAll': 'すべて',
   'managed.prPreviewDraft': '下書き',
   'managed.prPreviewNone': 'チェックなし',
@@ -453,7 +453,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managed.prPreviewLimit': '仅显示最近 30 条，完整筛选和操作请打开完整列表',
   'managed.prPreviewNotice': '只读预览，完整筛选和操作请打开完整列表',
   'managed.prPreviewExpired': '预览已过期，请刷新',
-  'managed.prPreviewError': '暂时无法加载预览，请刷新后重试',
+  'managed.prPreviewError':
+    '预览不可用。预览需要本地工作区、github.com 公开仓库和工作区令牌。请打开完整列表检查凭据。',
   'managed.prPreviewAll': '全部',
   'managed.prPreviewDraft': '草稿',
   'managed.prPreviewNone': '无检查',
@@ -658,7 +659,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managed.prPreviewLimit': '僅顯示最近 30 筆，完整篩選和操作請開啟完整清單',
   'managed.prPreviewNotice': '唯讀預覽，完整篩選和操作請開啟完整清單',
   'managed.prPreviewExpired': '預覽已過期，請重新整理',
-  'managed.prPreviewError': '暫時無法載入預覽，請重新整理後再試',
+  'managed.prPreviewError':
+    '無法使用預覽。預覽需要本機工作區、github.com 公開儲存庫和工作區權杖。請開啟完整清單檢查認證資訊。',
   'managed.prPreviewAll': '全部',
   'managed.prPreviewDraft': '草稿',
   'managed.prPreviewNone': '無檢查',
@@ -867,7 +869,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Только просмотр. Откройте полный список для доступа ко всем фильтрам и действиям.',
   'managed.prPreviewExpired': 'Срок просмотра истёк. Обновите данные.',
   'managed.prPreviewError':
-    'Сейчас не удаётся загрузить предпросмотр. Обновите данные и повторите попытку.',
+    'Предпросмотр недоступен. Требуются локальное рабочее пространство, публичный репозиторий на github.com и токен рабочего пространства. Откройте полный список, чтобы проверить учётные данные.',
   'managed.prPreviewAll': 'Все',
   'managed.prPreviewDraft': 'Черновики',
   'managed.prPreviewNone': 'Нет проверок',
@@ -1085,7 +1087,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     'معاينة للقراءة فقط. افتح القائمة الكاملة لاستخدام جميع عوامل التصفية والإجراءات.',
   'managed.prPreviewExpired': 'انتهت صلاحية المعاينة. يرجى التحديث.',
   'managed.prPreviewError':
-    'يتعذّر تحميل المعاينة حاليًا. حدّث الصفحة ثم أعد المحاولة.',
+    'المعاينة غير متاحة. تتطلب المعاينة مساحة عمل محلية ومستودعًا عامًا على github.com ورمز وصول لمساحة العمل. افتح القائمة الكاملة للتحقق من بيانات الاعتماد.',
   'managed.prPreviewAll': 'الكل',
   'managed.prPreviewDraft': 'مسودات',
   'managed.prPreviewNone': 'لا توجد فحوصات',

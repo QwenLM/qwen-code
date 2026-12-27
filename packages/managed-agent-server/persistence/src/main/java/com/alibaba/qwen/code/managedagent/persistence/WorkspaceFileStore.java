@@ -372,9 +372,10 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             Map<String, Object> request, Supplier<WorkspaceToken> credentials) {
         Locator locator = new Locator(null, selection.workspaceId(), selection.cwdRelative());
         Scope before = readScope(tenant, actor, locator, true);
-        if (!"LOCAL".equals(before.kind()) || !githubReads.tryAcquire()) {
+        if (!"LOCAL".equals(before.kind())) {
             throw LocalWorkspaceFiles.unsupported();
         }
+        acquireGitHubRead();
         try {
             var root = guard.fileRoot(before.binding());
             String key = previewIdentity(root, before);
@@ -423,6 +424,12 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         throw changed();
     }
 
+    private void acquireGitHubRead() {
+        if (!githubReads.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "GitHub access is busy; try again.");
+        }
+    }
+
     public Map<String, Object> github(String tenant, String actor, Locator locator, Map<String, Object> github) {
         if ("preview".equals(github.get("operation")) || "previewChecks".equals(github.get("operation"))) {
             throw LocalWorkspaceFiles.unsupported();
@@ -432,9 +439,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         if ("listIdentity".equals(github.get("operation")) && (!allowWorkspaceReader || !"LOCAL".equals(before.kind()))) {
             throw LocalWorkspaceFiles.unsupported();
         }
-        if (!githubReads.tryAcquire()) {
-            throw new ManagedAgentException(503, "workspace_files_busy", "GitHub access is busy; try again.");
-        }
+        acquireGitHubRead();
         try {
             Map<String, Object> result;
             if ("SSH_LOCAL".equals(before.kind())) {

@@ -40,7 +40,9 @@ const checks = {
 function mount(response: unknown = page) {
   const fetch = vi
     .fn<typeof globalThis.fetch>()
-    .mockImplementationOnce(async () => Response.json(await response));
+    .mockImplementationOnce(async () =>
+      response instanceof Response ? response : Response.json(await response),
+    );
   const provider = createJavaManagedAgentProvider({
     baseUrl: 'https://host.example',
     fetch,
@@ -189,6 +191,16 @@ it('keeps the row only on an explicit bound retry response', async () => {
   fireEvent.click(screen.getByText('Retry CI'));
   await screen.findByRole('alert');
   expect(screen.queryByRole('link')).toBeNull();
+});
+it('explains eligibility after a rejected preview without fetching the full list', async () => {
+  const { fetch, full } = mount(new Response(null, { status: 409 }));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toMatch(
+    /local workspace.*public github\.com.*workspace token.*check credentials/i,
+  );
+  expect(fetch).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByText('Open full list'));
+  expect(full).toHaveBeenCalledOnce();
 });
 it('does not reapply a late check from another workspace', async () => {
   const { fetch, switchWorkspace } = mount();

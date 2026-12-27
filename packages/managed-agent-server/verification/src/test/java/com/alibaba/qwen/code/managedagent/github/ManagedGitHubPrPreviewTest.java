@@ -41,6 +41,7 @@ class ManagedGitHubPrPreviewTest {
     private final Map<String, Object> reply = new HashMap<>(proof);
     private Map<String, Object> sent;
     private int calls;
+    private boolean atCapacity;
 
     @BeforeEach
     void setup() {
@@ -49,9 +50,16 @@ class ManagedGitHubPrPreviewTest {
         when(executor.supportsPreview()).thenReturn(true);
         when(executor.preview(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             calls++;
+            requireCapacity();
             sent = call.getArgument(4);
             return new PreviewResult(new PreviewScope("revision", "git", "generation"), reply);
         });
+    }
+
+    private void requireCapacity() {
+        if (atCapacity) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "Busy");
+        }
     }
 
     private Map<String, Object> read(boolean detail) {
@@ -138,6 +146,30 @@ class ManagedGitHubPrPreviewTest {
     }
 
     @Test
+    void busySummaryDoesNotRevokeAnotherTabsPreviewForTheSameClient() {
+        var summary = Map.copyOf(request);
+        open();
+        atCapacity = true;
+        assertThatThrownBy(() -> service.read("tenant", "actor", summary, false))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(409));
+        atCapacity = false;
+        assertThat(read(true)).containsEntry("kind", "previewChecks");
+    }
+
+    @Test
+    void busyDetailRevokesOnlyItsOwnPreview() {
+        var first = read(false);
+        open();
+        atCapacity = true;
+        assertThatThrownBy(() -> read(true)).isInstanceOf(ManagedAgentException.class);
+        atCapacity = false;
+        assertThatThrownBy(() -> read(true)).isInstanceOf(ManagedAgentException.class);
+        request.put("previewId", first.get("previewId"));
+        assertThat(read(true)).containsEntry("kind", "previewChecks");
+        assertThat(calls).isEqualTo(4);
+    }
+
+    @Test
     void observedRevocationDiscardsTheHandleEvenAfterAccessReturns() {
         open();
         service.revoke("tenant", "actor", "ws");
@@ -152,6 +184,7 @@ class ManagedGitHubPrPreviewTest {
         var original = Map.copyOf(request);
         var scope = new PreviewScope("revision", "git", "generation");
         doAnswer(call -> {
+            requireCapacity();
             sent = call.getArgument(4);
             var result = new PreviewResult(scope, Map.copyOf(reply));
             if (first.getAndSet(false)) {
@@ -175,6 +208,15 @@ class ManagedGitHubPrPreviewTest {
             }
             return pending.get(5, TimeUnit.SECONDS);
         }
+    }
+
+    @Test
+    void busySummaryDoesNotCancelAnEarlierInFlightSummary() throws Exception {
+        var first = overlap(false, false, () -> {
+            atCapacity = true;
+            assertThatThrownBy(() -> read(false)).isInstanceOf(ManagedAgentException.class);
+        });
+        assertThat(first).containsEntry("kind", "preview");
     }
 
     @Test

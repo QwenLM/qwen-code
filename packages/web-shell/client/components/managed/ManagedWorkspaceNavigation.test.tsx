@@ -401,7 +401,10 @@ describe('Managed workspace navigation', () => {
     };
     const page = {
       supported: true,
-      data: [{ ...workspace, defaultCwdRelative: 'src' }],
+      data: [
+        { ...workspace, defaultCwdRelative: 'src' },
+        { ...workspace, workspaceId: 'pw_0011223344556677' },
+      ],
       nextCursor: 'next',
     };
     const preview = () =>
@@ -429,6 +432,13 @@ describe('Managed workspace navigation', () => {
     expect(
       group('unpaged').querySelector('button[aria-label^="PR quick preview:"]'),
     ).toBeNull();
+    const remote = group('pw_0011223344556677');
+    expect(
+      remote.querySelector('[aria-label^="PR quick preview:"]'),
+    ).toBeNull();
+    expect(
+      remote.querySelector('[aria-label^="Pull requests:"]'),
+    ).not.toBeNull();
     await act(async () => preview()!.click());
     expect(open).toHaveBeenCalledWith('a', 'Project', 'src', preview());
     list.mockResolvedValue({ data: [], supported: true });

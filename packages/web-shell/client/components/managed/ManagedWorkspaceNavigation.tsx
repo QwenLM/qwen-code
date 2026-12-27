@@ -268,7 +268,7 @@ export function ManagedWorkspaceNavigation({
             sessionId={sessionId}
             active={active}
             searchActive={Boolean(query)}
-            canPreview={canPreview && Boolean(group.workspace)}
+            canPreview={canPreview && Boolean(group.workspace) && !workerMeta}
             canCreate={supported && group.workspace?.canCreateSession === true}
             canOpenLibrary={
               artifactLibrary &&
