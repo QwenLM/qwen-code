@@ -2,9 +2,10 @@
 
 [English](2026-10-19-automation-publication-fault-gates.md) | [简体中文](2026-10-19-automation-publication-fault-gates.zh-CN.md)
 
-状态：第 1 片已交付。三条进程内故障臂——`fail-before-write`、
-`drop-ack-after-write`、`timeout`——均已在打包栈上实跑绿。
-第 2 片（发布者死亡）在此定界，尚未触碰。
+状态：第 1 片与第 2 片均已交付。三条进程内故障臂——`fail-before-write`、
+`drop-ack-after-write`、`timeout`——在 `HostedAutomationFaultGatesIT` 中打包实跑绿；
+两条 `publisher-death` 臂（`after-write` 对账与 `before-write` 拒绝）在
+`HostedAutomationSpringCrashIT` 中打包实跑绿。
 
 Issue：#14446，FG11 tracker。tracker 的 gate 表把 FG11f 列为本轮欠的两片之一。
 FG11c 已交付；本设计是剩余部分。
@@ -70,8 +71,26 @@ bean。故障打在 `OSS` 客户端上，真实的 `AliyunToolPublicationObjectS
 重提靠读取它完成对账，断言钉的是最终 `RETURNED`，而不是「对象可读」就算过。
 只注入一种形态会漏掉对账路径的另一半。
 
-`publisher-death` 需要进程在 capture 中途死亡，因此使用子 JVM 夹具
-（`HostedAutomationCrashFixtureMain`）而不是进程内类。第 1 片覆盖前三个臂。
+`publisher-death` 需要发布者进程在 capture 中途死亡且不连带拆掉 Harness
+或 Runtime Broker，因此落在 `HostedAutomationSpringCrashIT` 中：主控制面通过
+`tool-publication.service-base-url` 指向独立的可杀发布者子 JVM
+（`HostedAutomationCrashFixtureMain`，`FG11F_ROLE=publisher`），跨 SIGKILL
+与重启共享同一目录支撑的 OSS 桩。两条臂均在首个 `OBJECT_PUT` 的 SQL 行处于
+`IN_FLIGHT` 时扣住 put，SIGKILL 发布者 JVM，并在同一端口与 OSS 目录重启新发布者
+JVM：
+
+- `after-write`（`fg11f2PublisherDeathAfterWriteReconcilesOnMySql`）：对象在扣住
+  前已原子写入持久化 OSS 目录；重启后 worker 重提分段上传，
+  `ToolPublicationRetentionStore.put` 通过回读原对象将 `IN_FLIGHT` 的
+  `OBJECT_PUT` 调和为 `RETURNED`（`proof: "original_object"`），不发生第二次物理
+  `putObject`，2 MiB 载荷完整落盘，run 从 journal 恰好结算一次（`turn.settled` +
+  `settleRun`），Shell 只执行一次，wake turn 的 Workspace lease 被释放。
+- `before-write`（`fg11f2PublisherDeathBeforeWriteRefusesOnMySql`）：发布者在写
+  对象前被扣住；重启后对账读不到对象并以 `409 tool_output_put_unresolved` 拒绝，
+  被扣住的 `segment:stdout:0` `OBJECT_PUT` 行保持 `IN_FLIGHT` 且不重写、无任何
+  segment 载荷落盘，健康的重启发布者如实记录失败的 `terminal`/`admission` 封套，
+  run 从 journal 恰好结算一次，Shell 只执行一次，wake turn 的 Workspace lease
+  被释放。
 
 ## 断言
 
@@ -125,6 +144,7 @@ bean。故障打在 `OSS` 客户端上，真实的 `AliyunToolPublicationObjectS
 
 - 每片在 JDK 21 + 真实 MySQL 8 上全绿，用 `-Phosted-automation-gates` 选择。
 - 移除某个故障臂时，对应断言在其命名位置变红。
-- 若该类运行时长变化，重组 `scripts/tests/hosted-process-ci.test.js` 的预算；
-  第 1 片的类清单不变。
+- 若该类运行时长变化，同步重钉 `packages/managed-agent-server/verification/pom.xml`、
+  `.github/workflows/sdk-java.yml` 与 `scripts/tests/hosted-process-ci.test.js` 的预算
+  （第 2 片按实测 119.7 s 的 2 倍增加 240 s；类清单与分片表保持不变）。
 - 中英双语交付，结构一致。

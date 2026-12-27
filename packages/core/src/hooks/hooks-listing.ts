@@ -90,7 +90,7 @@ export interface HooksListingRow {
   description?: string;
   timeout?: number;
   statusMessage?: string;
-  /** HTTP hooks: `once`. */
+  /** HTTP hooks and skill hooks: `once`. */
   runsOnce?: boolean;
   /** Command hooks: `async`. */
   runsInBackground?: boolean;
@@ -214,6 +214,7 @@ interface RowPlacement {
   agentScope?: string;
   hookId?: string;
   skillRoot?: string;
+  runsOnce?: boolean;
 }
 
 /** The session-wide switches a row's enabled state depends on. */
@@ -276,7 +277,9 @@ function toRow(
   const commandText = commandTextFor(config);
   const runsInBackground =
     config.type === HookType.Command && config.async === true;
-  const runsOnce = config.type === HookType.Http && config.once === true;
+  const runsOnce =
+    placement.runsOnce === true ||
+    (config.type === HookType.Http && config.once === true);
   const condition =
     config.type === HookType.Function ? undefined : config.if || undefined;
   return {
@@ -594,6 +597,7 @@ export function buildHooksListing(
             trustGated: entry.trustGated,
             hookId: entry.hookId,
             skillRoot: entry.skillRoot,
+            runsOnce: entry.once,
           },
           entry.trustGated
             ? { ...gates, trustedFolder: config.isExplicitlyTrustedFolder() }

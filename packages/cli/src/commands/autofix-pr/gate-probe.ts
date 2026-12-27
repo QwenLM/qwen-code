@@ -13,8 +13,9 @@
 // Stage 1 (lightweight probe): sends a 1-point GraphQL header/watermark query
 // covering PR state, mergeability, check-run/status-context state counts,
 // check suites, legacy commit statuses, review threads (up to 100), latest
-// review, and latest issue comment. Matches against the canonical fingerprint
-// computed from the last complete read to skip full `PR_QUERY` + pagination.
+// review, and issue comment revisions (up to 100). Matches against the
+// canonical fingerprint computed from the last complete read to skip full
+// `PR_QUERY` + pagination.
 
 import { createHash } from 'node:crypto';
 import { gh } from '../review/lib/gh.js';
@@ -92,7 +93,8 @@ export interface GateProbeData {
   };
   comments: {
     totalCount?: number;
-    nodes: Array<{ id: string }>;
+    pageInfo?: { hasPreviousPage?: boolean };
+    nodes: Array<{ id: string; updatedAt?: string }>;
   };
 }
 
@@ -142,9 +144,10 @@ export const GATE_PROBE_QUERY = `query($owner: String!, $name: String!, $number:
         totalCount
         nodes { id state }
       }
-      comments(last: 1) {
+      comments(last: 100) {
         totalCount
-        nodes { id }
+        pageInfo { hasPreviousPage }
+        nodes { id updatedAt }
       }
     }
   }
@@ -193,6 +196,12 @@ export function gateDeferredSig(
  * and immediately resets idle backoff.
  */
 export function gateStateSig(state: AutofixPrState): string {
+  const revisionsSig = state.commentRevisions
+    ? Object.entries(state.commentRevisions)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([id, rev]) => `${id}=${rev}`)
+        .join(',')
+    : '';
   return [
     state.watch?.task ?? '',
     state.watch?.every ?? DEFAULT_EVERY,
@@ -203,6 +212,7 @@ export function gateStateSig(state: AutofixPrState): string {
     state.needsHuman?.length ?? 0,
     state.handledConflictSha ?? '',
     gateDeferredSig(state),
+    revisionsSig,
   ].join('\0');
 }
 
@@ -225,6 +235,7 @@ export function buildProbeFingerprint(
   if (typeof data.reviewThreads.totalCount !== 'number') return undefined;
   if (typeof data.reviews.totalCount !== 'number') return undefined;
   if (typeof data.comments.totalCount !== 'number') return undefined;
+  if (data.comments.pageInfo?.hasPreviousPage === true) return undefined;
 
   const commit = data.commits.nodes[0]?.commit ?? null;
   let commitPayload: unknown = null;
@@ -332,9 +343,11 @@ export function buildProbeFingerprint(
   threads.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 
   const lastReview = data.reviews.nodes.at(-1);
-  const lastComment = data.comments.nodes.at(-1);
+  const commentRevisions = data.comments.nodes
+    .map((comment) => `${comment.id}:${comment.updatedAt ?? ''}`)
+    .sort();
   const canonical = JSON.stringify({
-    v: 1,
+    v: 2,
     state: data.state,
     updatedAt: data.updatedAt,
     headRefOid: data.headRefOid,
@@ -346,7 +359,7 @@ export function buildProbeFingerprint(
       lastReview?.id ?? null,
       lastReview?.state ?? null,
     ],
-    comments: [data.comments.totalCount, lastComment?.id ?? null],
+    comments: [data.comments.totalCount, commentRevisions],
     deferredKey,
   });
   const digest = createHash('sha256').update(canonical).digest('hex');

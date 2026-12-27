@@ -108,17 +108,23 @@ function run(file, args) {
     });
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => {
-      if (child.pid) {
-        try {
-          process.kill(-child.pid, 'SIGKILL');
-        } catch (error) {
-          if (error.code !== 'ESRCH')
-            console.error('Upgrade group kill failed');
-        }
+    // One implementation for both abort paths: the spawn is detached, so
+    // -child.pid is the child's own process group, not just the leader.
+    function killGroup() {
+      if (!child.pid) return;
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') console.error('Upgrade group kill failed');
       }
+    }
+    function teardown() {
       child.stdout?.destroy();
       child.stderr.destroy();
+    }
+    const timer = setTimeout(() => {
+      killGroup();
+      teardown();
       fail('timed out');
     }, commandTimeoutMs);
     function fail(detail) {
@@ -139,9 +145,12 @@ function run(file, args) {
       if (stdout.length > 1024 * 1024) return;
       stdout += chunk;
       // Abort while the command is still streaming, not after it buffered
-      // everything: a runaway check must not OOM the upgrade unit.
+      // everything: a runaway check must not OOM the upgrade unit. Kill the
+      // group too — fail() disarms the timeout, so a child that stops
+      // writing but keeps computing would otherwise linger detached.
       if (stdout.length > 1024 * 1024) {
-        child.stdout.destroy();
+        killGroup();
+        teardown();
         fail('check report too large');
       }
     });

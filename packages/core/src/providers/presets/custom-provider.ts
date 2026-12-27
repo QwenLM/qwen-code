@@ -70,9 +70,10 @@ function stripTrailingSlashes(value: string): string {
   return value.slice(0, end);
 }
 
-export function generateCustomEnvKey(
+function customEnvKey(
   protocol: AuthType,
   baseUrl: string,
+  legacy: boolean,
 ): string {
   // Strip trailing slashes before hashing so callers that differ only in
   // that (e.g. .../v1 vs .../v1/) still resolve to the same env-var bucket,
@@ -84,9 +85,32 @@ export function generateCustomEnvKey(
     .slice(0, 12)
     .toUpperCase();
 
-  return `${CUSTOM_API_KEY_ENV_PREFIX}${normalizeEnvSegment(
-    protocol,
-  )}_${normalizeEnvSegment(baseUrl)}_${suffix}`;
+  // Reserve space for the full endpoint hash and the longest purpose suffix.
+  const prefix = `${CUSTOM_API_KEY_ENV_PREFIX}${normalizeEnvSegment(protocol)}_${normalizeEnvSegment(baseUrl)}`;
+  const limit = 128 - '_AUXILIARY'.length - suffix.length - 1;
+  return `${legacy ? prefix : prefix.slice(0, limit)}_${suffix}`;
+}
+
+export function generateCustomEnvKey(
+  protocol: AuthType,
+  baseUrl: string,
+): string {
+  return customEnvKey(protocol, baseUrl, false);
+}
+
+export function matchesCustomEnvKey(
+  protocol: AuthType,
+  baseUrl: string,
+  derived: string,
+  envKey: string,
+): boolean {
+  const key = envKey.replace(/_(IMAGE|VIDEO|VOICE|AUXILIARY)$/, '');
+  // Older installations kept the full readable prefix.
+  return (
+    key === derived ||
+    (key.length > derived.length &&
+      key === customEnvKey(protocol, baseUrl, true))
+  );
 }
 
 export const customProvider: ProviderConfig = {
@@ -113,5 +137,7 @@ export const customProvider: ProviderConfig = {
     typeof model.envKey === 'string' &&
     model.envKey.startsWith(CUSTOM_API_KEY_ENV_PREFIX),
   mergeModelsByIdentity: true,
+  documentationUrl:
+    'https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/',
   uiGroup: 'custom',
 };

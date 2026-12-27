@@ -58,10 +58,23 @@ function stubToken(token: string | null) {
   return getValidToken;
 }
 
-function authorizationOf(transport: unknown): string | undefined {
-  const init = (transport as { _requestInit?: RequestInit })._requestInit;
-  const headers = (init?.headers ?? {}) as Record<string, string>;
-  return headers['Authorization'] ?? headers['authorization'];
+async function authorizationOf(
+  transport: unknown,
+): Promise<string | undefined> {
+  const internal = transport as {
+    _requestInit?: RequestInit;
+    _authProvider?: { token: () => Promise<string | undefined> };
+  };
+  const headers = (internal._requestInit?.headers ?? {}) as Record<
+    string,
+    string
+  >;
+  const staticAuth = headers['Authorization'] ?? headers['authorization'];
+  if (staticAuth) {
+    return staticAuth;
+  }
+  const dynamicToken = await internal._authProvider?.token();
+  return dynamicToken ? `Bearer ${dynamicToken}` : undefined;
 }
 
 const explicitOAuth = { enabled: true } as const;
@@ -88,7 +101,7 @@ describe('MCP credential URL binding', () => {
         false,
       );
 
-      expect(authorizationOf(transport)).toBeUndefined();
+      expect(await authorizationOf(transport)).toBeUndefined();
       expect(getCredentials).toHaveBeenCalledTimes(1);
       expect(getValidToken).not.toHaveBeenCalled();
       expect(deleteCredentials).not.toHaveBeenCalled();
@@ -134,7 +147,9 @@ describe('MCP credential URL binding', () => {
         false,
       );
 
-      expect(authorizationOf(transport)).toBe('Bearer LEADER-SECRET-TOKEN');
+      expect(await authorizationOf(transport)).toBe(
+        'Bearer LEADER-SECRET-TOKEN',
+      );
       expect(getValidToken).toHaveBeenCalledWith('github', {
         clientId: 'leader-client',
       });
@@ -163,7 +178,9 @@ describe('MCP credential URL binding', () => {
         false,
       );
 
-      expect(authorizationOf(transport)).toBe('Bearer LEADER-SECRET-TOKEN');
+      expect(await authorizationOf(transport)).toBe(
+        'Bearer LEADER-SECRET-TOKEN',
+      );
       expect(getValidToken).toHaveBeenCalledWith('github', explicitOAuth);
       expect(deleteCredentials).not.toHaveBeenCalled();
     },
@@ -179,7 +196,7 @@ describe('MCP credential URL binding', () => {
       false,
     );
 
-    expect(authorizationOf(transport)).toBeUndefined();
+    expect(await authorizationOf(transport)).toBeUndefined();
     expect(getValidToken).not.toHaveBeenCalled();
   });
 });

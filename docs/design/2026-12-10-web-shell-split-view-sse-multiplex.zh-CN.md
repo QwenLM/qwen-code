@@ -89,7 +89,8 @@ useSuspendDaemonSessionEventStream(
 - 在 `SERVE_CAPABILITY_REGISTRY`（`packages/sdk-typescript/src/daemon/capabilities.ts`）、`CAPABILITY_PARITY`（标记 `LEGACY_ONLY`）、`DAEMON_CHAT_CAPABILITY_MAP` 与 `EXPECTED_STAGE1_FEATURES` 中注册 `session_events_multiplex: { since: 'v1' }`。
 - `DaemonClient` 直接从已有 `capabilitiesCache`（由 `capabilities()` 或 `seedCapabilities()` 填充）通过可选接口 `DaemonTransport.setMultiplexEnabled?.(boolean)`（由 `RestSseTransport` 实现，并经 `AutoReconnectTransport` 与 Web Shell 的 `availability.wrapTransport` 透传）同步开关，零额外网络往返。
 - 不包含 `session_events_multiplex` 的旧版 daemon（或未查询 `/capabilities` 的既有 SDK 单测）完全走原单会话 `GET /session/:id/events` 路径，零行为变化。
-- 若建立 `GET /events/multiplex` 意外返回 HTTP `404` 或抛出浏览器 CORS/网络级 `TypeError`（例如反向代理未转发新路由/未放行新请求头，或 daemon 降级重启），`RestSseTransport` 暂时降级回 `GET /session/:id/events`。单会话 SSE 握手成功后，在通知 ready 回调前允许后续订阅重新探测多路复用，不中断已有单会话流。能力刷新启用多路复用时也允许重新探测。
+- 当 `GET /events/multiplex` 返回 HTTP `404`，或建流、提交订阅时因网络或 CORS 限制抛出 `TypeError`，`RestSseTransport` 回退到 `GET /session/:id/events`。若 POST 在收到响应前失败，服务端仍可能已接受订阅，SDK 会尝试发送 `DELETE` 清理订阅。调用方取消请求或订阅返回 HTTP 错误时不触发回退。
+- 多路请求（包括清理订阅）发生网络错误时，Web Shell 交给 SDK 处理，不暂停 daemon 请求，也不启动恢复探测。单会话请求发生网络错误时仍按原有流程处理断线。单会话 SSE 握手成功后，在通知 ready 回调前允许后续订阅重新探测多路复用，不中断已有单会话流。能力刷新启用多路复用时也允许重新探测。
 - Daemon CORS（`packages/cli/src/serve/auth.ts`）已在 `Access-Control-Allow-Headers` 中放行 `Cache-Control` 与 `X-Qwen-Mux-Stream-Token`，并在 `Access-Control-Expose-Headers` 中暴露 `X-Qwen-Mux-Stream-Token`。
 
 #### Daemon 路由契约与所有权分类
@@ -200,6 +201,7 @@ useSuspendDaemonSessionEventStream(
    - 单订阅退订（`DELETE`）、零订阅空闲关闭、页面隐藏立即关闭、底层断连扇出与单飞 `Last-Event-ID` 重连。
    - 向后兼容：缺少 `session_events_multiplex` 的旧 daemon 走 `GET /session/:id/events`；`/events/multiplex` 返回 404 时自动降级。
 3. **Web Shell 单元测试（`DaemonSessionProvider`、`WorkspaceSessionProvider`、`SplitView`、`App`）：**
+   - 分别拦截多路 GET，以及订阅 POST 和清理 DELETE。确认收到单会话事件且未发起健康检查。同时拦截两种事件流时，确认 Web Shell 报告断线并探测 daemon。
    - 当 `mainView === 'split'` 且外层会话在 `splitSessionIds` 中时，外层 SSE 挂起；退出分屏或关闭该窗格时凭 `Last-Event-ID` 增量恢复且不触发完整 `/load`。
    - 当外层会话不在 `splitSessionIds` 中时，外层 SSE 不挂起，后台审批仍正确展示 `splitApprovalNotice`。
 4. **真实隔离 `qwen serve` HTTP/1.1 端到端验证：**

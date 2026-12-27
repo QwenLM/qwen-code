@@ -259,7 +259,6 @@ describe('linter directories', () => {
         rmSync(root, { recursive: true, force: true });
       }
     },
-    15_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -316,7 +315,6 @@ describe('linter directories', () => {
         rmSync(root, { recursive: true, force: true });
       }
     },
-    15_000,
   );
 
   // curl resolves `--continue-at -` against a missing file to offset 0 and
@@ -380,7 +378,6 @@ describe('linter directories', () => {
         rmSync(root, { recursive: true, force: true });
       }
     },
-    15_000,
   );
 
   // Raising the attempt cap from 3 to 99 also left the suite green, so the
@@ -448,7 +445,6 @@ describe('linter directories', () => {
         rmSync(root, { recursive: true, force: true });
       }
     },
-    15_000,
   );
 });
 
@@ -957,8 +953,16 @@ describe('prettier lane', () => {
       "PRETTIER_CACHE_LOCATION =\n  'node_modules/.cache/prettier-cli-cache.json'",
     );
     expect(lintSource).toContain(
-      'prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION}',
+      'prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION} --parallel-workers ${PRETTIER_WORKERS}',
     );
+  });
+
+  it('bounds Prettier workers to avoid host-CPU OOMs inside cgroup containers', async () => {
+    const { prettierWorkers } = await import('../lint.js');
+    expect(prettierWorkers(64)).toBe(8);
+    expect(prettierWorkers(4)).toBe(4);
+    expect(prettierWorkers(1)).toBe(1);
+    expect(prettierWorkers(0)).toBe(1);
   });
 });
 
@@ -1028,6 +1032,5 @@ describe('setupLinters CI linter archive notice', () => {
         rmSync(root, { recursive: true, force: true });
       }
     },
-    15_000,
   );
 });

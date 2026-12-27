@@ -1,18 +1,21 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import javax.sql.DataSource;
 
+@Execution(ExecutionMode.SAME_THREAD)
 class ManagedSessionPhysicalFenceMySqlIT extends ManagedSessionPhysicalFenceTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource dataSource() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
-        return database.source();
+        return database.initializedSource();
     }
 
     @Test
@@ -40,12 +43,5 @@ class ManagedSessionPhysicalFenceMySqlIT extends ManagedSessionPhysicalFenceTest
                                 Integer.class,
                                 "unicode-tenant"))
                 .isZero();
-    }
-
-    @AfterEach
-    void cleanup() {
-        if (database != null) {
-            database.close();
-        }
     }
 }

@@ -2,7 +2,11 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { I18nProvider, getTranslator } from '../../i18n';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import {
@@ -21,6 +25,19 @@ import {
   readSessionTreeExpanded,
   writeSessionTreeExpanded,
 } from './sessionTree';
+
+function ws(cwd: string, trusted = true): DaemonWorkspaceCapability {
+  return { id: cwd, cwd, primary: false, trusted };
+}
+
+/** Scope facts of an advertised daemon, exactly as the app passes them. */
+function advertised(workspaces: readonly DaemonWorkspaceCapability[]) {
+  return {
+    workspaces,
+    workspaceCatalogAdvertised: true,
+    primaryWorkspaceCwd: '/ws-a',
+  };
+}
 
 function makeSession(
   sessionId: string,
@@ -226,10 +243,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-b',
       client,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: [
-        { cwd: '/ws-a', trusted: true },
-        { cwd: '/ws-b', trusted: true },
-      ],
+      ...advertised([ws('/ws-a'), ws('/ws-b')]),
       t,
       onOpen,
     });
@@ -248,10 +262,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-a',
       client,
       lockedWorkspaceCwd: '/ws-a',
-      ordinaryWorkspaces: [
-        { cwd: '/ws-a', trusted: true },
-        { cwd: '/ws-b', trusted: true },
-      ],
+      ...advertised([ws('/ws-a'), ws('/ws-b')]),
       t,
       onOpen: onOpenLockedSame,
     });
@@ -268,10 +279,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-b',
       client,
       lockedWorkspaceCwd: '/ws-b',
-      ordinaryWorkspaces: [
-        { cwd: '/ws-a', trusted: true },
-        { cwd: '/ws-b', trusted: true },
-      ],
+      ...advertised([ws('/ws-a'), ws('/ws-b')]),
       t,
       onOpen,
     });
@@ -290,10 +298,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-b',
       client,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: [
-        { cwd: '/ws-a', trusted: false },
-        { cwd: '/ws-b', trusted: true },
-      ],
+      ...advertised([ws('/ws-a', false), ws('/ws-b')]),
       t,
       onOpen,
     });
@@ -318,7 +323,7 @@ describe('resolveHeaderParentSession', () => {
           workspaceCwd: '/ws-b',
           client,
           lockedWorkspaceCwd: undefined,
-          ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+          ...advertised([ws('/ws-a')]),
           t,
           onOpen,
         }),
@@ -334,10 +339,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-b',
       client,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: [
-        { cwd: '/ws-a', trusted: true },
-        { cwd: '/ws-b', trusted: true },
-      ],
+      ...advertised([ws('/ws-a'), ws('/ws-b')]),
       t,
       onOpen,
     });
@@ -359,7 +361,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-a',
       client: undefined,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+      ...advertised([ws('/ws-a')]),
       t,
       onOpen,
     });
@@ -383,7 +385,7 @@ describe('resolveHeaderParentSession', () => {
         workspaceCwd: '/ws-a',
         client: undefined,
         lockedWorkspaceCwd: undefined,
-        ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+        ...advertised([ws('/ws-a')]),
         t,
         onOpen: vi.fn(),
       }),
@@ -425,7 +427,7 @@ describe('resolveHeaderParentSession', () => {
             client,
             lockedWorkspaceCwd: undefined,
             // /ws-unknown is absent from the advertised catalog.
-            ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+            ...advertised([ws('/ws-a')]),
             t,
             onOpen: vi.fn(),
           }),
@@ -453,7 +455,9 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-a',
       client: undefined,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: [],
+      workspaces: [],
+      workspaceCatalogAdvertised: false,
+      primaryWorkspaceCwd: '/ws-a',
       t,
       onOpen,
     });
@@ -793,7 +797,7 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
     | undefined;
   const stableConnectionA = { sessionId: 'child-a', workspaceCwd: '/ws-a' };
   const stableConnectionB = { sessionId: 'child-b', workspaceCwd: '/ws-a' };
-  const stableWorkspaces = [{ cwd: '/ws-a', trusted: true }];
+  const stableWorkspaces = [ws('/ws-a')];
 
   function HeaderHarness({
     connection = stableConnectionA,
@@ -818,7 +822,7 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
       currentSessionSummary: summary,
       client,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: stableWorkspaces,
+      ...advertised(stableWorkspaces),
       onOpen,
       onError,
     });
@@ -898,6 +902,54 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
     expect(first).not.toHaveBeenCalled();
   });
 
+  it('invalidates raw-context navigation when workspace catalog trust changes', async () => {
+    const onOpen = vi.fn();
+    const connection = { sessionId: 'child-a', workspaceCwd: '/ws-a' };
+    const workspace = { capabilities: { workspaces: [] } };
+    function CatalogHarness({
+      workspaces,
+    }: {
+      workspaces: readonly DaemonWorkspaceCapability[];
+    }) {
+      latest = useHeaderParentSession({
+        enabled: true,
+        connection,
+        currentSessionSummary: childA,
+        client: undefined,
+        workspace,
+        workspaces,
+        lockedWorkspaceCwd: undefined,
+        onOpen,
+      });
+      return <span>{latest?.label}</span>;
+    }
+
+    mount(<CatalogHarness workspaces={[ws('/ws-a', false)]} />);
+    expect(latest?.onOpen).toBeUndefined();
+    const first = latest;
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <CatalogHarness workspaces={[ws('/ws-a', true)]} />
+        </I18nProvider>,
+      );
+    });
+    expect(latest).not.toBe(first);
+    act(() => latest!.onOpen?.());
+    await Promise.resolve();
+    expect(onOpen).toHaveBeenCalledWith('parent-a', '/ws-a', undefined);
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <CatalogHarness workspaces={[ws('/ws-a', false)]} />
+        </I18nProvider>,
+      );
+    });
+    expect(latest?.onOpen).toBeUndefined();
+  });
+
   it('routes rejected parent navigation through onError instead of leaking an unhandled rejection', async () => {
     const boom = new Error('parent session removed');
     const onError = vi.fn();
@@ -911,5 +963,50 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
     });
     expect(onOpen).toHaveBeenCalledWith('parent-a', '/ws-a', undefined);
     expect(onError).toHaveBeenCalledWith(boom);
+  });
+});
+
+describe('SessionTreeToggleButton collapsed status indicator', () => {
+  it('renders the dual-track running ring svg for collapsed running children and a plain dot for other statuses', () => {
+    mount(
+      <>
+        <SessionTreeToggleButton
+          tree={{
+            depth: 0,
+            isLastChild: false,
+            childCount: 2,
+            expanded: false,
+            childStatus: 'running',
+            onToggle: () => {},
+          }}
+          className="toggle"
+          dotClassName="dot"
+        />
+        <SessionTreeToggleButton
+          tree={{
+            depth: 0,
+            isLastChild: false,
+            childCount: 1,
+            expanded: false,
+            childStatus: 'error',
+            onToggle: () => {},
+          }}
+          className="toggle"
+          dotClassName="dot"
+        />
+      </>,
+    );
+
+    const runningDot = container!.querySelector(
+      '[data-child-status="running"] .dot',
+    );
+    expect(runningDot?.querySelector('svg circle')).not.toBeNull();
+    expect(runningDot?.querySelector('svg path')).not.toBeNull();
+
+    const errorDot = container!.querySelector(
+      '[data-child-status="error"] .dot',
+    );
+    expect(errorDot).not.toBeNull();
+    expect(errorDot?.querySelector('svg')).toBeNull();
   });
 });

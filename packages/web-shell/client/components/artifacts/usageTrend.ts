@@ -4,15 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonSessionStatsModelMetrics } from '@qwen-code/web-shell/daemon-react-sdk';
-import { tokensPerSecond } from './tokenUsageTotals';
+import {
+  LEGACY_MIN_GENERATION_WINDOW_MS,
+  tokensPerSecond,
+  type SessionUsageFailures,
+  type SessionUsageTimingSample,
+} from './tokenUsageTotals';
 
-type TimingSample = NonNullable<
-  DaemonSessionStatsModelMetrics['timingSamples']
->[number];
-type Failure = NonNullable<
-  DaemonSessionStatsModelMetrics['failures']
->['recent'][number];
+type TimingSample = SessionUsageTimingSample;
+type Failure = SessionUsageFailures['recent'][number];
 export interface TrendSeries {
   key: string;
   label: string;
@@ -48,7 +48,8 @@ export function formatChange(change: number | undefined): string {
 }
 
 export function sampleSpeed(sample: TimingSample, legacy = false) {
-  if (legacy && sample.generationMs < 100) return undefined;
+  if (legacy && sample.generationMs < LEGACY_MIN_GENERATION_WINDOW_MS)
+    return undefined;
   return tokensPerSecond(
     sample.outputTokens,
     sample.generationMs + (legacy ? 0 : sample.ttftMs),
@@ -80,7 +81,8 @@ function measure(samples: Observation[], metric: Metric) {
         sample.generationMs + (metric === 'effective' ? sample.ttftMs : 0);
       if (
         sample.legacy &&
-        (metric === 'effective' || sample.generationMs < 100)
+        (metric === 'effective' ||
+          sample.generationMs < LEGACY_MIN_GENERATION_WINDOW_MS)
       )
         continue;
       const rate = tokensPerSecond(sample.outputTokens, ms);

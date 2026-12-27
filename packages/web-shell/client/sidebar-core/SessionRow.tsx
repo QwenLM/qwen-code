@@ -7,6 +7,7 @@ interface SessionRowProps extends HTMLAttributes<HTMLDivElement> {
   running: boolean;
   status: ReactNode;
   scrollTitle?: boolean;
+  pending?: boolean;
 }
 
 export const SessionRow = forwardRef<HTMLDivElement, SessionRowProps>(
@@ -15,7 +16,8 @@ export const SessionRow = forwardRef<HTMLDivElement, SessionRowProps>(
       active,
       running,
       status,
-      scrollTitle = true,
+      pending = false,
+      scrollTitle = !pending,
       className,
       children,
       onMouseEnter,
@@ -28,8 +30,9 @@ export const SessionRow = forwardRef<HTMLDivElement, SessionRowProps>(
       <div
         {...props}
         ref={ref}
-        role="button"
-        tabIndex={0}
+        role={pending ? 'status' : 'button'}
+        aria-disabled={pending || props['aria-disabled']}
+        tabIndex={pending ? undefined : 0}
         aria-current={active ? 'page' : undefined}
         className={[
           styles.sessionRow,

@@ -12,6 +12,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import {
+  getComposerDraftStorageKey,
   useComposerCore,
   type UseComposerCoreOptions,
   type UseComposerCoreReturn,
@@ -22,6 +23,8 @@ import type { SkillInfo } from '../completions/slashCompletion';
 import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
 import { ArrowKeyHistoryContext } from '../WebShellContexts';
 import { createFakeIndexedDB } from '../test/fake-indexeddb';
+import { createReplyQuote } from '../utils/reply-quote';
+import { saveReplyQuoteDraft } from '../components/composer/composer-reply-quotes';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -319,8 +322,16 @@ afterEach(() => {
       key?.startsWith('qwen-web-shell-session-draft:') ||
       key?.startsWith('qwen-web-shell-pending-task-draft:')
     ) {
+      saveReplyQuoteDraft(key, []);
       localStorage.removeItem(key);
     }
+  }
+  for (const key of [
+    `qwen-web-shell-pending-task-draft:${encodeURIComponent('/work/a')}`,
+    `qwen-web-shell-pending-task-draft:${encodeURIComponent('/work/b')}`,
+    'qwen-web-shell-session-draft:session-first',
+  ]) {
+    saveReplyQuoteDraft(key, []);
   }
   document.getElementById('web-shell-tooltip-styles')?.remove();
   root = null;
@@ -344,6 +355,49 @@ afterEach(() => {
 describe('mobile pending draft handoff across workspace switches', () => {
   const pendingKey = (scope: string) =>
     `qwen-web-shell-pending-task-draft:${encodeURIComponent(scope)}`;
+
+  it('migrates new-task draft quotes into the first created session', async () => {
+    mockTouchDevice();
+    const quote = createReplyQuote({
+      messageId: 'assistant-first-session',
+      text: 'First session quote',
+    })!;
+    const oldKey = getComposerDraftStorageKey(undefined, '/work')!;
+    const newKey = getComposerDraftStorageKey('session-first', '/work')!;
+    const onSubmit = vi.fn();
+    const mounted = await mount({ atWorkspaceCwd: '/work', onSubmit });
+    act(() => {
+      latest!.handle.addReplyQuote?.(quote);
+      latest!.handle.setText('why?');
+    });
+    act(() => latest!.handle.submit({ preserveDraft: true }));
+    const metadata = onSubmit.mock.calls[0]![4] as {
+      isCurrentDraft?: (options?: {
+        allowSessionAssignment?: boolean;
+      }) => boolean;
+      retainDraftDuringSessionCreation: (
+        operation: (onAllocated: (id: string) => void) => Promise<unknown>,
+      ) => Promise<unknown>;
+    };
+    await metadata.retainDraftDuringSessionCreation(
+      async (onSessionAllocated) => {
+        onSessionAllocated('session-first');
+        mounted.switchSession('session-first', '/work');
+      },
+    );
+
+    expect(
+      JSON.parse(localStorage.getItem(`${newKey}:reply-quotes`) ?? 'null'),
+    ).toEqual([quote]);
+    expect(localStorage.getItem(`${oldKey}:reply-quotes`)).toBeNull();
+    expect(metadata.isCurrentDraft?.({ allowSessionAssignment: true })).toBe(
+      true,
+    );
+
+    mounted.switchSession(undefined, '/work');
+    expect(latest!.handle.getReplyQuotes?.()).toEqual([]);
+    expect(latest!.getText()).toBe('');
+  });
 
   it('carries an unsent mobile draft to an empty target workspace and clears the old slot', async () => {
     mockTouchDevice();
@@ -479,6 +533,65 @@ describe('mobile pending draft handoff across workspace switches', () => {
       'survive same-scope rerender',
     );
     expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
+  });
+
+  it('carries a quote-only draft to an empty target workspace and clears the source quotes', async () => {
+    mockTouchDevice();
+    const quote = createReplyQuote({
+      messageId: 'assistant-workspace-carry',
+      text: 'Workspace carry quote',
+    })!;
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    act(() => latest!.handle.addReplyQuote?.(quote));
+    expect(
+      JSON.parse(
+        localStorage.getItem(`${pendingKey('/work/a')}:reply-quotes`) ?? 'null',
+      ),
+    ).toEqual([quote]);
+
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/b');
+    });
+    mounted.switchSession(undefined, '/work/b');
+
+    expect(latest!.getText()).toBe('');
+    expect(latest!.handle.getReplyQuotes?.()).toEqual([quote]);
+    expect(
+      JSON.parse(
+        localStorage.getItem(`${pendingKey('/work/b')}:reply-quotes`) ?? 'null',
+      ),
+    ).toEqual([quote]);
+    expect(
+      localStorage.getItem(`${pendingKey('/work/a')}:reply-quotes`),
+    ).toBeNull();
+  });
+
+  it('does not overwrite a target workspace draft that only holds quotes', async () => {
+    mockTouchDevice();
+    const quote = createReplyQuote({
+      messageId: 'assistant-target-quote-only',
+      text: 'Target quote-only draft',
+    })!;
+    localStorage.setItem(
+      `${pendingKey('/work/b')}:reply-quotes`,
+      JSON.stringify([quote]),
+    );
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    typeText('draft from a');
+
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/b');
+    });
+    mounted.switchSession(undefined, '/work/b');
+
+    expect(latest!.getText()).toBe('');
+    expect(latest!.handle.getReplyQuotes?.()).toEqual([quote]);
+    expect(
+      JSON.parse(
+        localStorage.getItem(`${pendingKey('/work/b')}:reply-quotes`) ?? 'null',
+      ),
+    ).toEqual([quote]);
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBe('draft from a');
   });
 
   it('carries an attachment-only draft to the target workspace and clears the source attachment record', async () => {

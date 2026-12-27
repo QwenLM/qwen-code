@@ -4,12 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/** Reading and checking the `mcpServers` of the user settings file. */
+/** Reading the `mcpServers` of the user settings file. */
 
 import { createHash } from 'node:crypto';
-import { isRecord, resolveMcpTransportType } from '@qwen-code/core';
+import { isRecord } from '@qwen-code/core';
 import type { LoadedSettings } from '../../../config/settings.js';
-import { skipInvalidMcpServerConfigs } from '../../../config/settingsCompatibility.js';
 import { DaemonMcpError } from './errors.js';
 
 /** Throws when the user settings file could not be read. */
@@ -51,23 +50,4 @@ export function canonicalJson(value: unknown): string {
       .join(',')}}`;
   }
   return JSON.stringify(value ?? null);
-}
-
-/**
- * Why an entry cannot be saved or loaded, one line per problem; empty when it
- * can. The settings loader's rules, plus a transport settings can hold.
- */
-export function configIssues(configKey: string, config: unknown): string[] {
-  if (!isRecord(config)) return ['config must be an object.'];
-  const probe = { mcpServers: { [configKey]: structuredClone(config) } };
-  const skipped = skipInvalidMcpServerConfigs(probe);
-  if (skipped.length > 0) return skipped.map((entry) => entry.reason);
-  const transport = resolveMcpTransportType(config);
-  if (transport === undefined) {
-    return ['config needs a command (stdio) or a url.'];
-  }
-  if (transport === 'sdk-hosted') {
-    return ['SDK-hosted servers cannot be saved to settings.'];
-  }
-  return [];
 }

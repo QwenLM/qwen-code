@@ -127,7 +127,7 @@ Add a dedicated script `scripts/publish-export-renderer-oss.js` (reusing the ret
 
 ### 4. Release Workflow Orchestration
 
-#### `.github/workflows/release.yml` (`publish` job)
+#### `.github/workflows/release.yml` (`publish` / `publish_renderer` jobs)
 
 Run `Publish export renderer to Aliyun OSS` after the final build and **before** `Publish npm packages`. Run it only for actual releases from refs that contain the OSS renderer publisher. Older refs still emit unpkg URLs; migrated refs must have a valid manifest.
 
@@ -137,6 +137,8 @@ Steps:
 2. Authenticate via `aliyun/configure-aliyun-credentials-action` using `vars.ALIYUN_OIDC_PROVIDER_ARN` and `vars.ALIYUN_OSS_ROLE_ARN` (the `publish` job already has `environment: production-release` and `id-token: write`).
 3. Configure `ossutil` with STS credentials, clear the exported credentials for later steps, and execute the publisher pinned to the workflow SHA. The selected release ref supplies the renderer files and manifest, not the publisher code.
 4. Clean up the temporary `.ossutilconfig` file immediately via `trap`.
+
+When `vars.ECS_RELEASE_HOST_RUNNER_ENABLED` is `true`, the same steps run in a dedicated `publish_renderer` job on the `ecs-qwen-release-host` pool, the renderer reaches it as a workflow artifact, and `publish` waits for that job and re-verifies the live manifest before npm publication. With the switch off they stay inline in `publish`.
 
 Assets must be live and verified before npm users can install the version or the GitHub Release triggers `release-vscode-companion.yml`.
 
@@ -155,7 +157,7 @@ Use fast OSS verification for releases from migrated refs:
 | :----------------------------------- | :--------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | URL key                              | `sha384-<hex32>` derived from SRI                                                  | Mathematically binds the OSS URL to SRI for locally-built published assets; delegated builds keep the version-keyed unpkg URL; deduplicates unchanged CSS across releases; safe for `immutable` 1-year browser caching. |
 | Release host                         | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer`            | One fixed host across the build, publisher, preview, and CSP.                                                                                                                                                           |
-| Upload placement                     | `release.yml` `publish` job, before npm publication                                | Keeps both npm and GitHub users from receiving a release before the renderer is available.                                                                                                                              |
+| Upload placement                     | `release.yml`, `publish` or `publish_renderer`, before npm publication             | Keeps both npm and GitHub users from receiving a release before the renderer is available.                                                                                                                              |
 | Verification placement               | Keep in `release-vscode-companion.yml` `prepare`                                   | With 0s propagation delay, verification finishes in ~2s; keeping it in `prepare` fails fast before launching 5 build runners.                                                                                           |
 | npm tarball contents                 | Keep `export-transcript-document.{js,css}` during transition; removed in PR #19568 | Avoided breaking existing scripts, mirrors, or tests during the transition; `v0.29.7` was the last npm version carrying both assets.                                                                                    |
 | `EXPORT_TRANSCRIPT_RENDERER_VERSION` | Keep `<semver>+<16-hex-build-id>`                                                  | Preserves envelope schema, `document-main.tsx` version guard, and `export-artifact-contract.test.ts` without churn.                                                                                                     |

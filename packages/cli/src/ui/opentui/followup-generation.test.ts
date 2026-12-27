@@ -13,7 +13,7 @@
 
 import { act, renderHook } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 
 const mocks = vi.hoisted(() => ({
@@ -22,15 +22,12 @@ const mocks = vi.hoisted(() => ({
   getHistoryTail: vi.fn((): unknown[] => []),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    generatePromptSuggestion: mocks.generate,
-    logPromptSuggestion: mocks.log,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/followup/suggestionGenerator.js', () => ({
+  generatePromptSuggestion: mocks.generate,
+}));
+vi.mock('@qwen-code/qwen-code-core/telemetry/loggers.js', () => ({
+  logPromptSuggestion: mocks.log,
+}));
 
 import type { LoadedSettings } from '../../config/settings.js';
 import type { LiveHistoryItem } from './live-session-model.js';

@@ -50,12 +50,92 @@
         "../core/src/subagent-runtime.ts"
       ],
       "@qwen-code/qwen-code-core/*": ["../core/src/*"],
+      "@qwen-code/acp-protocol/*": ["../acp-protocol/src/*"],
       "@qwen-code/acp-bridge": ["../acp-bridge/src/index.ts"],
-      "@qwen-code/acp-bridge/transcriptReplay": [
-        "../acp-bridge/src/transcript-replay.ts"
+      "@qwen-code/acp-bridge/channel": ["../acp-bridge/src/channel/channel.ts"],
+      "@qwen-code/acp-bridge/channelControlTimeouts": [
+        "../acp-bridge/src/channel/channel-control-timeouts.ts"
+      ],
+      "@qwen-code/acp-bridge/channelSharding": [
+        "../acp-bridge/src/channel/channel-sharding.ts"
+      ],
+      "@qwen-code/acp-bridge/childHeapPolicy": [
+        "../acp-bridge/src/channel/child-heap-policy.ts"
+      ],
+      "@qwen-code/acp-bridge/compactionEngine": [
+        "../acp-bridge/src/replay/compactionEngine.ts"
       ],
       "@qwen-code/acp-bridge/daemonMemoryBudget": [
-        "../acp-bridge/src/daemon-memory-budget.ts"
+        "../acp-bridge/src/channel/daemon-memory-budget.ts"
+      ],
+      "@qwen-code/acp-bridge/externalToolGuard": [
+        "../acp-bridge/src/permission/externalToolGuard.ts"
+      ],
+      "@qwen-code/acp-bridge/inMemoryChannel": [
+        "../acp-bridge/src/channel/inMemoryChannel.ts"
+      ],
+      "@qwen-code/acp-bridge/logRedaction": [
+        "../acp-bridge/src/utils/logRedaction.ts"
+      ],
+      "@qwen-code/acp-bridge/mcpTimeouts": [
+        "../acp-bridge/src/utils/mcpTimeouts.ts"
+      ],
+      "@qwen-code/acp-bridge/ndJsonStream": [
+        "../acp-bridge/src/channel/ndJsonStream.ts"
+      ],
+      "@qwen-code/acp-bridge/permission": [
+        "../acp-bridge/src/permission/permission.ts"
+      ],
+      "@qwen-code/acp-bridge/processRegistry": [
+        "../acp-bridge/src/channel/process-registry.ts"
+      ],
+      "@qwen-code/acp-bridge/promptLedger": [
+        "../acp-bridge/src/replay/prompt-ledger.ts"
+      ],
+      "@qwen-code/acp-bridge/replayWindowLimits": [
+        "../acp-bridge/src/replay/replayWindowLimits.ts"
+      ],
+      "@qwen-code/acp-bridge/sameHostStaging": [
+        "../acp-bridge/src/utils/same-host-staging.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionArtifacts": [
+        "../acp-bridge/src/session/sessionArtifacts.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionAttachments": [
+        "../acp-bridge/src/session/sessionAttachments.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionAttachTuning": [
+        "../acp-bridge/src/session/session-attach-tuning.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionRestoreTimeout": [
+        "../acp-bridge/src/session/session-restore-timeout.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionSource": [
+        "../acp-bridge/src/session/session-source.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionStartupConfig": [
+        "../acp-bridge/src/session/session-startup-config.ts"
+      ],
+      "@qwen-code/acp-bridge/sharedSessionReaper": [
+        "../acp-bridge/src/session/shared-session-reaper.ts"
+      ],
+      "@qwen-code/acp-bridge/spawnChannel": [
+        "../acp-bridge/src/channel/spawnChannel.ts"
+      ],
+      "@qwen-code/acp-bridge/standbyChannelPool": [
+        "../acp-bridge/src/channel/standby-channel-pool.ts"
+      ],
+      "@qwen-code/acp-bridge/transcriptReplay": [
+        "../acp-bridge/src/replay/transcript-replay.ts"
+      ],
+      "@qwen-code/acp-bridge/workflowAncestorTrust": [
+        "../acp-bridge/src/session/workflow-ancestor-trust.ts"
+      ],
+      "@qwen-code/acp-bridge/workflowHistory": [
+        "../acp-bridge/src/session/workflow-history.ts"
+      ],
+      "@qwen-code/acp-bridge/workspacePaths": [
+        "../acp-bridge/src/utils/workspacePaths.ts"
       ],
       "@qwen-code/acp-bridge/*": ["../acp-bridge/src/*"],
       "@qwen-code/audio-capture": ["../audio-capture/src/index.ts"],
@@ -98,8 +178,6 @@
     "src/nonInteractiveCli.test.ts",
     "src/services/FileCommandLoader.test.ts",
     "src/services/prompt-processors/argumentProcessor.test.ts",
-    "src/serve/auth.test.ts",
-    "src/serve/server.test.ts",
     "src/utils/cleanup.test.ts",
     "src/ui/handleAutoUpdate.test.ts",
     "src/utils/startupWarnings.test.ts",
@@ -154,6 +232,7 @@
   ],
   "references": [
     { "path": "../core" },
+    { "path": "../acp-protocol" },
     { "path": "../acp-bridge" },
     { "path": "../audio-capture" },
     { "path": "../sdk-typescript/tsconfig.reference.json" },

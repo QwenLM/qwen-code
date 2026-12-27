@@ -294,7 +294,11 @@ export async function readBoundedTranscript(
         },
       },
     );
-    if (!historical) await assertSnapshot(filePath, handle, snapshot);
+    const willReadPassTwo =
+      !historical && !(held !== undefined && !indexed);
+    if (willReadPassTwo) {
+      await assertDescriptorSnapshot(handle, snapshot);
+    }
     let safe = historical
       ? undefined
       : selectSafeBoundary(
@@ -395,6 +399,7 @@ export async function readBoundedTranscript(
     structure.commits.clear();
     selectedUuids.clear();
 
+    let didReadPassTwo = false;
     if (held && start === 0) {
       // 没有出现候选起点，首遍的解码结果都还在：直接复用。
       // order/line 来自首遍，天然处于全文件域。
@@ -403,31 +408,16 @@ export async function readBoundedTranscript(
     } else if (!historical) {
       // 正文已经释放：按位置补读边界前的必要记录，再读所选起点之后的全部记录。
       // 没有确认出读取起点时起点为 0，即完整读取。
+      didReadPassTwo = true;
       held = undefined;
-      // 只合并相邻记录，避免为每条元数据重新分配扫描缓冲、发起 read。
-      // 保留全文件 order；不能将范围内局部序号用于 compact 提交判定。
-      for (let first = 0; first < prefix.length; ) {
-        let end = first + 1;
-        let endOffset = prefix[first].byteOffset + prefix[first].byteLength + 1;
-        while (end < prefix.length && prefix[end].byteOffset === endOffset) {
-          attempt.check();
-          endOffset += prefix[end].byteLength + 1;
-          end++;
-        }
-        let current = first;
-        await scanner.consume(
-          filePath,
-          (line) => retain({ ...line, ...prefix[current++] }),
-          {
-            attempt,
-            handle,
-            snapshot,
-            startOffset: prefix[first].byteOffset,
-            endOffset: Math.min(snapshot.size, endOffset),
-          },
-        );
-        first = end;
-      }
+      await readPrefixPositions(prefix, {
+        filePath,
+        scanner,
+        attempt,
+        handle,
+        snapshot,
+        retain,
+      });
       await scanner.consume(
         filePath,
         (line) => {
@@ -443,7 +433,9 @@ export async function readBoundedTranscript(
       );
     }
     prefix.length = 0;
-    await assertSnapshot(filePath, handle, snapshot);
+    if (didReadPassTwo) {
+      await assertDescriptorSnapshot(handle, snapshot);
+    }
     await yieldToEventLoop();
     attempt.check();
     const buildIndex = () =>
@@ -616,6 +608,134 @@ function noteMessage(
   if (message.sessionId !== sessionId) structure.mixedSession = true;
 }
 
+const PREFIX_COALESCE_GAP_BYTES = 16 * 1024;
+const PREFIX_COALESCE_TOTAL_GAP_BUDGET_BYTES = 48 * 1024;
+const PREFIX_COALESCE_MAX_SPAN_BYTES = 48 * 1024;
+const PREFIX_READ_CONCURRENCY = 8;
+
+interface CoalescedPrefixSpan {
+  readonly first: number;
+  readonly end: number;
+  readonly startOffset: number;
+  readonly endOffset: number;
+}
+
+function buildPrefixSpans(
+  prefix: readonly Position[],
+  fileSize: number,
+  attempt: ResumeReadAttempt,
+): CoalescedPrefixSpan[] {
+  const spans: CoalescedPrefixSpan[] = [];
+  let usedGapBytes = 0;
+  for (let first = 0; first < prefix.length; ) {
+    attempt.check();
+    const startOffset = prefix[first].byteOffset;
+    let endOffset = Math.min(
+      fileSize,
+      startOffset + prefix[first].byteLength + 1,
+    );
+    let end = first + 1;
+    while (end < prefix.length) {
+      attempt.check();
+      const nextStart = prefix[end].byteOffset;
+      const nextEnd = Math.min(fileSize, nextStart + prefix[end].byteLength + 1);
+      const gap = nextStart - endOffset;
+      const nextSpanBytes = nextEnd - startOffset;
+      // 物理紧邻的保留记录始终合并，不消耗间隙预算。
+      if (gap <= 0) {
+        endOffset = Math.max(endOffset, nextEnd);
+        end++;
+        continue;
+      }
+      if (
+        gap <= PREFIX_COALESCE_GAP_BYTES &&
+        usedGapBytes + gap <= PREFIX_COALESCE_TOTAL_GAP_BUDGET_BYTES &&
+        nextSpanBytes <= PREFIX_COALESCE_MAX_SPAN_BYTES
+      ) {
+        usedGapBytes += gap;
+        endOffset = nextEnd;
+        end++;
+        continue;
+      }
+      break;
+    }
+    spans.push({ first, end, startOffset, endOffset });
+    first = end;
+  }
+  return spans;
+}
+
+/**
+ * 合并邻近元数据区间并按有界并发调用 `scanner.consume`（底层基于位置读 pread），
+ * 仅挑出 `prefix` 中命中的偏移记录并按全文件 order 递增留存，大幅收敛离散元数据的串行读盘轮次。
+ */
+async function readPrefixPositions(
+  prefix: readonly Position[],
+  context: {
+    filePath: string;
+    scanner: EntryScanner;
+    attempt: ResumeReadAttempt;
+    handle: FileHandle;
+    snapshot: TranscriptFileSnapshot;
+    retain: (line: ScannedTranscriptLine) => void;
+  },
+): Promise<void> {
+  if (prefix.length === 0) return;
+  const { filePath, scanner, attempt, handle, snapshot, retain } = context;
+  const spans = buildPrefixSpans(prefix, snapshot.size, attempt);
+
+  for (
+    let batchStart = 0;
+    batchStart < spans.length;
+    batchStart += PREFIX_READ_CONCURRENCY
+  ) {
+    attempt.check();
+    const batch = spans.slice(batchStart, batchStart + PREFIX_READ_CONCURRENCY);
+    const batchLines = await Promise.all(
+      batch.map(async (span) => {
+        const matched: ScannedTranscriptLine[] = [];
+        let current = span.first;
+        await scanner.consume(
+          filePath,
+          (line) => {
+            while (
+              current < span.end &&
+              prefix[current].byteOffset < line.byteOffset
+            ) {
+              current++;
+            }
+            if (
+              current < span.end &&
+              prefix[current].byteOffset === line.byteOffset
+            ) {
+              matched.push({ ...line, ...prefix[current++] });
+            }
+          },
+          {
+            attempt,
+            handle,
+            snapshot,
+            startOffset: span.startOffset,
+            endOffset: span.endOffset,
+          },
+        );
+        if (matched.length !== span.end - span.first) {
+          throw new ResumeReadError('snapshot');
+        }
+        return matched;
+      }),
+    );
+
+    for (const spanLines of batchLines) {
+      for (const line of spanLines) {
+        retain(line);
+      }
+    }
+    await yieldToEventLoop();
+    attempt.check();
+  }
+}
+
 /** 只确认首遍未解码的行；已解码的行在首遍就校验过了。 */
 async function decodeAsMessages(
   uuids: readonly string[],
@@ -629,28 +749,48 @@ async function decodeAsMessages(
   },
 ): Promise<boolean> {
   const { filePath, scanner, ...read } = source;
-  for (const uuid of uuids) {
-    const row = structure.messages.get(uuid);
-    if (!row?.skimmed) continue;
-    let valid = false;
+  const rows = [...new Set(uuids)]
+    .map((uuid) => {
+      const row = structure.messages.get(uuid);
+      return row?.skimmed ? { uuid, row } : undefined;
+    })
+    .filter(
+      (item): item is { uuid: string; row: MessageDescriptor } =>
+        item !== undefined,
+    )
+    .sort((left, right) => left.row.byteOffset - right.row.byteOffset);
+  for (let first = 0; first < rows.length; ) {
+    let end = first + 1;
+    let endOffset =
+      rows[first].row.byteOffset + rows[first].row.byteLength + 1;
+    while (end < rows.length && rows[end].row.byteOffset === endOffset) {
+      read.attempt.check();
+      endOffset += rows[end].row.byteLength + 1;
+      end++;
+    }
+    let current = first;
+    let allValid = true;
     await scanner.consume(
       filePath,
       ({ decoded }) => {
-        valid =
-          decoded.kind === 'entry' &&
-          isTranscriptMessage(decoded.entry) &&
-          decoded.entry.uuid === uuid;
+        const expected = rows[current++];
+        if (
+          !expected ||
+          decoded.kind !== 'entry' ||
+          !isTranscriptMessage(decoded.entry) ||
+          decoded.entry.uuid !== expected.uuid
+        ) {
+          allValid = false;
+        }
       },
       {
         ...read,
-        startOffset: row.byteOffset,
-        endOffset: Math.min(
-          read.snapshot.size,
-          row.byteOffset + row.byteLength + 1,
-        ),
+        startOffset: rows[first].row.byteOffset,
+        endOffset: Math.min(read.snapshot.size, endOffset),
       },
     );
-    if (!valid) return false;
+    if (!allValid || current !== end) return false;
+    first = end;
   }
   return true;
 }
@@ -823,15 +963,22 @@ function selectExternalParents(
   return parents;
 }
 
+async function assertDescriptorSnapshot(
+  handle: FileHandle,
+  snapshot: TranscriptFileSnapshot,
+): Promise<void> {
+  if (!sameTranscriptSnapshot(snapshot, await handle.stat())) {
+    throw new ResumeReadError('snapshot');
+  }
+}
+
 async function assertSnapshot(
   filePath: string,
   handle: FileHandle,
   snapshot: TranscriptFileSnapshot,
 ): Promise<void> {
-  if (
-    !sameTranscriptSnapshot(snapshot, await handle.stat()) ||
-    !(await matchesTranscriptSnapshot(filePath, snapshot))
-  ) {
+  await assertDescriptorSnapshot(handle, snapshot);
+  if (!(await matchesTranscriptSnapshot(filePath, snapshot))) {
     throw new ResumeReadError('snapshot');
   }
 }

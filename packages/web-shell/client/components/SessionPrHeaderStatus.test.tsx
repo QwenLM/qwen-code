@@ -143,7 +143,7 @@ describe('SessionPrHeaderStatus', () => {
     expect(trigger.hasAttribute('data-pr-summary-terminal')).toBe(false);
     expect(trigger.textContent).toContain('#200 +1');
     expect(trigger.textContent).toContain('Merge conflict');
-    expect(trigger.getAttribute('aria-label')).toContain('CI failing (1)');
+    expect(trigger.getAttribute('aria-label')).toContain('Checks failing (1)');
     expect(trigger.getAttribute('aria-label')).toContain('Changes requested');
 
     act(() => trigger.click());

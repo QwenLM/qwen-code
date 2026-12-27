@@ -17,7 +17,9 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.UserPrincipal;
 import java.nio.file.attribute.UserPrincipalNotFoundException;
+import java.util.Base64;
 import java.util.List;
+import java.util.stream.Stream;
 import java.util.Set;
 
 public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory {
@@ -35,6 +37,11 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
         require(broker.getWorkerEntry(), "Runtime worker entry");
         if (!broker.getEnvironment().isEmpty()) {
             throw new IllegalStateException("Merged local Runtime provisioner does not accept extra environment");
+        }
+        int warmPoolSize = broker.getLocalWarmPoolSize();
+        if (warmPoolSize < 0 || warmPoolSize > LocalWarmWorkerPool.MAX_POOL_SIZE) {
+            throw new IllegalStateException("Runtime Broker local-warm-pool-size must be between 0 and "
+                    + LocalWarmWorkerPool.MAX_POOL_SIZE);
         }
         String cgroupRoot = broker.getProviderOptions().get(CGROUP_ROOT);
         if (StringUtils.isNotBlank(cgroupRoot)
@@ -86,9 +93,21 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
                         broker.privateRootfs() == null ? null : Path.of(broker.privateRootfs()))
                 : new LocalProcessRuntimeProvisioner(command, stateDirectory, http(transport));
         try {
+            provider.withDefaultNodeHeapLimit(true);
             if (settings.getManagedExtensions().isEnabled()) {
                 provider.withManagedExtensionCacheDirectory(settings.getManagedExtensions().getCacheDirectory(),
                         settings.getManagedExtensions().getCgroupRoot());
+            }
+            if (broker.isDurableLocalProcess() && StringUtils.isNotBlank(broker.getCredentialKey())) {
+                // Also allow draining bindings created before pooling was disabled.
+                provider.withPoolRecoveryKeys(Stream.concat(Stream.of(broker.getCredentialKey()),
+                        broker.getPreviousCredentialKeys().values().stream()).map(Base64.getDecoder()::decode).toList());
+            }
+            if (broker.isPhysicalWorkerPoolEnabled()) {
+                provider.withPhysicalWorkerPool(true);
+            }
+            if (!broker.isDurableLocalProcess() && broker.getLocalWarmPoolSize() > 0) {
+                provider.withWarmPoolSize(broker.getLocalWarmPoolSize());
             }
             return provider;
         } catch (RuntimeException | Error error) {

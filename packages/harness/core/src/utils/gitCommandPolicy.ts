@@ -11,6 +11,8 @@ export function internalGitConfig(
 ): string[] {
   return [
     'core.fsmonitor=false',
+    'gc.auto=0',
+    'maintenance.auto=false',
     // Hook installation must discover the real active path without executing hooks.
     ...(options.inspectHooksPath
       ? []
@@ -27,9 +29,13 @@ export function internalGitArgs(
   return internalGitConfig(options).flatMap((value) => ['-c', value]);
 }
 
-/** Avoid background index refreshes; this does not suppress required writes. */
+/** Avoid background index refreshes and interactive prompts without suppressing required writes. */
 export function internalGitEnv(
   source: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  return { ...source, GIT_OPTIONAL_LOCKS: '0' };
+  return {
+    ...source,
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_TERMINAL_PROMPT: '0',
+  };
 }

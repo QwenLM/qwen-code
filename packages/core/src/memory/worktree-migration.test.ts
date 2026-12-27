@@ -314,6 +314,8 @@ describe('worktree memory migration', () => {
     'project/../../escape.md',
     'project/MeMoRy.md',
     'PiNnEd/locked.md',
+    'archive/retired.md',
+    'ArChIvE/retired.md',
   ])('refuses the invalid proposed destination %s', async (filename) => {
     generateJson.mockResolvedValue({
       topics: [{ ...topic, filename }],

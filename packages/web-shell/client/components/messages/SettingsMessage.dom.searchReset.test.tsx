@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useEffect, useState } from 'react';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   cleanupMounted,
@@ -151,6 +151,15 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     setSearchValue(container, 'chatWidth');
     expect(container.textContent).toContain('Chat width');
     expect(container.textContent).toContain('This browser');
+
+    // Match by browser-local font-size setting (English & Chinese search terms).
+    setSearchValue(container, 'font size');
+    expect(container.textContent).toContain('Font size');
+    expect(
+      container.querySelector('[data-web-shell-font-scale-preview]'),
+    ).not.toBeNull();
+    setSearchValue(container, '字号');
+    expect(container.textContent).toContain('Font size');
 
     // Match by theme option label when ui.theme is present.
     const themeContainer = renderPanel(
@@ -937,5 +946,175 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     expect(
       container.querySelectorAll('section [data-slot="field"]').length,
     ).toBe(1);
+  });
+
+  it('searches workspace Codex diagnostics and hides the action on the User tab', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: () => Promise.resolve(JSON.stringify({ active: false })),
+      }),
+    );
+    try {
+      const container = renderPanel(
+        makeState(multiCategorySettings(), vi.fn()),
+        {
+          initialCategory: 'Daemon',
+          codexDiagnostics: (
+            <div data-testid="codex-diagnostics">Codex diagnostics fixture</div>
+          ),
+        },
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const card = () =>
+        container.querySelector('[data-testid="codex-diagnostics"]');
+      const slot = () =>
+        container.querySelector('[data-codex-diagnostics-slot]');
+      const cardVisible = () => {
+        const element = slot();
+        return !!element && !!card() && !element.classList.contains('hidden');
+      };
+      const section = container.querySelector('section');
+      expect(cardVisible()).toBe(true);
+
+      setSearchValue(container, 'Codex CLI');
+      expect(section?.querySelector('[role="status"]')?.textContent).toBe(
+        '1 matching setting',
+      );
+      expect(cardVisible()).toBe(true);
+
+      setSearchValue(container, 'Test connection');
+      expect(cardVisible()).toBe(true);
+
+      setSearchValue(container, 'zzzz');
+      expect(card()).not.toBeNull();
+      expect(cardVisible()).toBe(false);
+      expect(section?.textContent).toContain('No settings match');
+
+      setSearchValue(container, '');
+      clickUserTab(container);
+      expect(slot()).toBeNull();
+      expect(card()).toBeNull();
+      setSearchValue(container, 'Codex CLI');
+      expect(card()).toBeNull();
+      expect(section?.querySelector('[role="status"]')?.textContent).toBe(
+        '0 matching settings',
+      );
+      expect(section?.textContent).toContain('No settings match');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps a running Codex diagnostics probe mounted when search clears', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: () => Promise.resolve(JSON.stringify({ active: false })),
+      }),
+    );
+    try {
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      let mounts = 0;
+      function StatefulProbe() {
+        const [status, setStatus] = useState<'idle' | 'busy' | 'done'>('idle');
+        useEffect(() => {
+          mounts += 1;
+        }, []);
+        return (
+          <div>
+            <span data-testid="codex-probe-state">{status}</span>
+            <button
+              type="button"
+              disabled={status === 'busy'}
+              onClick={() => {
+                setStatus('busy');
+                void pending.then(() => setStatus('done'));
+              }}
+            >
+              Test connection
+            </button>
+          </div>
+        );
+      }
+      const container = renderPanel(
+        makeState(multiCategorySettings(), vi.fn()),
+        {
+          initialCategory: 'Daemon',
+          codexDiagnostics: <StatefulProbe />,
+        },
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      setSearchValue(container, 'Codex CLI');
+      const probeButton = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('button'),
+        ).find((el) => el.textContent === 'Test connection')!;
+      const probeState = () =>
+        container.querySelector('[data-testid="codex-probe-state"]')
+          ?.textContent;
+      const probeVisible = () => {
+        const slot = container.querySelector('[data-codex-diagnostics-slot]');
+        return !!slot && !slot.classList.contains('hidden');
+      };
+      const toggleModifiedOnly = () => {
+        const toggle = container.querySelector<HTMLButtonElement>(
+          '[data-filter-modified-only]',
+        );
+        expect(toggle).not.toBeNull();
+        act(() => toggle!.click());
+      };
+
+      expect(probeState()).toBe('idle');
+      expect(probeVisible()).toBe(true);
+      act(() => probeButton().click());
+      expect(probeState()).toBe('busy');
+      expect(probeButton().disabled).toBe(true);
+
+      setSearchValue(container, 'zzzz');
+      expect(probeVisible()).toBe(false);
+      expect(probeState()).toBe('busy');
+      expect(probeButton().disabled).toBe(true);
+      expect(mounts).toBe(1);
+
+      setSearchValue(container, 'Codex CLI');
+      expect(probeVisible()).toBe(true);
+      expect(probeState()).toBe('busy');
+      setSearchValue(container, '');
+      expect(probeVisible()).toBe(true);
+      expect(probeState()).toBe('busy');
+      toggleModifiedOnly();
+      expect(probeVisible()).toBe(false);
+      expect(probeState()).toBe('busy');
+      expect(mounts).toBe(1);
+      toggleModifiedOnly();
+      expect(probeVisible()).toBe(true);
+      expect(probeState()).toBe('busy');
+      expect(mounts).toBe(1);
+
+      await act(async () => {
+        finish();
+        await pending;
+        await Promise.resolve();
+      });
+      expect(probeState()).toBe('done');
+      expect(probeButton().disabled).toBe(false);
+      expect(mounts).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

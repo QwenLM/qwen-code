@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   BYPASS_LABEL,
+  EXEMPT_PACKAGE_PREFIXES,
   HARD_LIMIT_LINES,
   HARD_MAX_NET_GROWTH,
   SOFT_LIMIT_LINES,
@@ -35,11 +36,13 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 test('isTrackedTestFile matches test and spec files across packages and scripts', () => {
   for (const path of [
     'packages/core/src/ide/ide-client.test.ts',
-    'packages/cli/src/serve/server.test.ts',
+    'packages/serve/src/server.test.ts',
     'packages/acp-bridge/src/bridge.test.ts',
     'packages/channels/base/src/ChannelBase.test.ts',
     'packages/web-shell/client/App.test.tsx',
     'packages/sdk-typescript/test/unit/DaemonClient.spec.ts',
+    'packages/qwen-extra/src/index.test.ts',
+    'packages/harness-extra/src/index.test.ts',
     'integration-tests/cli/smoke.test.ts',
     'scripts/tests/ts-file-size-ratchet.test.js',
     '.github/scripts/check-test-file-size.test.mjs',
@@ -49,16 +52,24 @@ test('isTrackedTestFile matches test and spec files across packages and scripts'
 
   for (const path of [
     'packages/core/src/ide/ide-client.ts',
-    'packages/cli/src/serve/server.test-helpers.ts',
-    'packages/cli/src/serve/__snapshots__/server.test.ts.snap',
+    'packages/serve/src/server.test-helpers.ts',
+    'packages/serve/src/__snapshots__/server.test.ts.snap',
     'packages/cli/dist/serve/server.test.js',
     'packages/cli/node_modules/pkg/foo.test.js',
     'packages/cli/src/foo.generated.ts',
     'packages/cli/src/foo.test.d.ts',
+    'packages/harness/cli/src/acp/acpServer.hooks.test.ts',
+    'packages\\harness\\cli\\src\\acp\\acpServer.spec.ts',
+    'packages/qwen/e2e/serve.e2e.test.ts',
+    'packages\\qwen\\src\\acp\\daemon.test.ts',
     'README.md',
   ]) {
     assert.equal(isTrackedTestFile(path), false, path);
   }
+  assert.deepEqual(EXEMPT_PACKAGE_PREFIXES, [
+    'packages/harness/',
+    'packages/qwen/',
+  ]);
 });
 
 test('countLogicalLines handles empty, trailing-newline, and non-terminated content', () => {
@@ -79,7 +90,7 @@ test('parseNameStatus extracts status letters and unquoted non-ASCII paths from 
 
 test('suggestedSplitName inserts a <topic> segment before test/spec suffix', () => {
   assert.equal(
-    suggestedSplitName('packages/cli/src/serve/server.test.ts'),
+    suggestedSplitName('packages/serve/src/server.test.ts'),
     'server.<topic>.test.ts',
   );
   assert.equal(
@@ -136,7 +147,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
     },
     // Green: existing oversized file with small assertion tweak (<= +30 net)
     {
-      path: 'packages/cli/src/serve/server.test.ts',
+      path: 'packages/serve/src/server.test.ts',
       status: 'M',
       headLines: 57472,
       added: HARD_MAX_NET_GROWTH + 5,
@@ -166,6 +177,21 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
       added: HARD_MAX_NET_GROWTH + 5,
       deleted: 0,
     },
+    // Ignored: exempt packages/harness and packages/qwen test files
+    {
+      path: 'packages/harness/cli/src/acp/acpServer.test.ts',
+      status: 'A',
+      headLines: 5000,
+      added: 5000,
+      deleted: 0,
+    },
+    {
+      path: 'packages/qwen/e2e/serve.e2e.test.ts',
+      status: 'A',
+      headLines: 3000,
+      added: 3000,
+      deleted: 0,
+    },
     // Ignored: deleted test file and non-test production file
     {
       path: 'packages/cli/src/deleted.test.ts',
@@ -175,7 +201,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
       deleted: 3000,
     },
     {
-      path: 'packages/cli/src/serve/server.ts',
+      path: 'packages/serve/src/server.ts',
       status: 'M',
       headLines: 4000,
       added: 500,
@@ -203,7 +229,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
     [
       'packages/core/src/small-new.test.ts',
       'packages/cli/src/mid-small-edit.test.ts',
-      'packages/cli/src/serve/server.test.ts',
+      'packages/serve/src/server.test.ts',
       'packages/acp-bridge/src/bridge.test.ts',
     ],
   );
@@ -212,7 +238,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
 test('renderAnnotations and renderSummary reflect blocking, advisory, and bypassed states', () => {
   const result = evaluateTestFileSizes([
     {
-      path: 'packages/cli/src/serve/server.test.ts',
+      path: 'packages/serve/src/server.test.ts',
       status: 'M',
       headLines: 57500,
       added: 60,
@@ -231,7 +257,7 @@ test('renderAnnotations and renderSummary reflect blocking, advisory, and bypass
   assert.equal(blocking.length, 2);
   assert.match(
     blocking[0],
-    /^::error file=packages\/cli\/src\/serve\/server\.test\.ts,line=1,title=Test file size limit::.*server\.<topic>\.test\.ts/,
+    /^::error file=packages\/serve\/src\/server\.test\.ts,line=1,title=Test file size limit::.*server\.<topic>\.test\.ts/,
   );
   assert.match(
     blocking[1],
@@ -241,13 +267,13 @@ test('renderAnnotations and renderSummary reflect blocking, advisory, and bypass
   const bypassed = renderAnnotations(result, { bypassed: true });
   assert.match(
     bypassed[0],
-    /^::warning file=packages\/cli\/src\/serve\/server\.test\.ts,line=1,title=Test file size limit \(bypassed\)::.*large-test-approved/,
+    /^::warning file=packages\/serve\/src\/server\.test\.ts,line=1,title=Test file size limit \(bypassed\)::.*large-test-approved/,
   );
 
   const summary = renderSummary(result);
   assert.match(
     summary,
-    /\| Blocked \| `packages\/cli\/src\/serve\/server\.test\.ts` \|/,
+    /\| Blocked \| `packages\/serve\/src\/server\.test\.ts` \|/,
   );
   assert.match(
     summary,
@@ -274,9 +300,9 @@ test('measure fetches merge base with partial clone, cleans up filter, and evalu
       if (args.includes('--name-status')) {
         return [
           'M',
-          'packages/cli/src/serve/server.test.ts',
+          'packages/serve/src/server.test.ts',
           'M',
-          'packages/cli/src/serve/server.ts',
+          'packages/serve/src/server.ts',
           'D',
           'packages/cli/src/old.test.ts',
           '',
@@ -284,8 +310,8 @@ test('measure fetches merge base with partial clone, cleans up filter, and evalu
       }
       if (args.includes('--numstat')) {
         return [
-          '90\t10\tpackages/cli/src/serve/server.test.ts',
-          '500\t0\tpackages/cli/src/serve/server.ts',
+          '90\t10\tpackages/serve/src/server.test.ts',
+          '500\t0\tpackages/serve/src/server.ts',
           '0\t1200\tpackages/cli/src/old.test.ts',
           '',
         ].join('\0');
@@ -302,7 +328,7 @@ test('measure fetches merge base with partial clone, cleans up filter, and evalu
   });
 
   assert.equal(resolved, mergeBase);
-  assert.deepEqual(readCalls, ['packages/cli/src/serve/server.test.ts']);
+  assert.deepEqual(readCalls, ['packages/serve/src/server.test.ts']);
   assert.equal(result.red.length, 1);
   assert.equal(result.red[0].netDelta, 80);
   assert.equal(result.red[0].baseLines, 2920);
@@ -478,6 +504,38 @@ test('measure succeeds on real git repo left in blobless state by prior step', a
   }
 });
 
+test('measure reads headLines from headSha rather than a trial-merged working tree', async () => {
+  const mergeBase = '12345678'.repeat(5);
+  const headSha = 'abcdef01'.repeat(5);
+  const { result } = await measure({
+    fetchJson: async () => ({ merge_base_commit: { sha: mergeBase } }),
+    runGit: async (...args) => {
+      if (args[0] === 'cat-file') return '';
+      if (args.includes('--name-status')) {
+        return 'M\0scripts/tests/example.test.js\0';
+      }
+      if (args.includes('--numstat')) {
+        return '10\t2\tscripts/tests/example.test.js\0';
+      }
+      if (
+        args[0] === 'show' &&
+        args[1] === `${headSha}:scripts/tests/example.test.js`
+      ) {
+        return 'line\n'.repeat(42);
+      }
+      throw new Error(`unexpected git call: ${args.join(' ')}`);
+    },
+    repo: 'QwenLM/qwen-code',
+    baseSha: 'base',
+    headSha,
+  });
+
+  assert.equal(result.red.length, 0);
+  assert.equal(result.green.length, 1);
+  assert.equal(result.green[0].headLines, 42);
+  assert.equal(result.green[0].netDelta, 8);
+});
+
 test('measure detects non-ASCII test filenames via NUL-delimited diffs', async () => {
   const execFileAsync = promisify(execFile);
   const dir = mkdtempSync(join(tmpdir(), 'test-file-size-unicode-'));
@@ -610,6 +668,197 @@ test('main fails closed when measurement throws', async () => {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
+  }
+});
+
+test('main supports offline --base/--head mode using git merge-base without GITHUB_TOKEN', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-offline-'));
+  const gitSync = (cwd, ...args) =>
+    execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+    }).trim();
+
+  try {
+    const work = join(dir, 'work');
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    gitSync(work, 'init', '--initial-branch=main');
+    writeFileSync(
+      join(work, 'packages/core/src/big.test.ts'),
+      'line\n'.repeat(2600),
+    );
+    gitSync(work, 'add', '.');
+    gitSync(work, 'commit', '-m', 'base');
+    const baseSha = gitSync(work, 'rev-parse', 'HEAD');
+
+    gitSync(work, 'checkout', '-b', 'feat/offline');
+    writeFileSync(
+      join(work, 'packages/core/src/big.test.ts'),
+      'line\n'.repeat(2640),
+    );
+    gitSync(work, 'commit', '-am', 'grow oversized test');
+    const badHead = gitSync(work, 'rev-parse', 'HEAD');
+
+    // Shrink in working tree to verify --head measures the committed blob, not disk.
+    writeFileSync(
+      join(work, 'packages/core/src/big.test.ts'),
+      'line\n'.repeat(10),
+    );
+
+    const scriptPath = join(
+      repoRoot,
+      '.github/scripts/check-test-file-size.mjs',
+    );
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.GITHUB_TOKEN;
+    delete cleanEnv.GITHUB_REPOSITORY;
+    delete cleanEnv.BASE_SHA;
+    delete cleanEnv.HEAD_SHA;
+
+    let failed = null;
+    try {
+      execFileSync(
+        process.execPath,
+        [scriptPath, '--base', baseSha, '--head', badHead, '--json'],
+        { cwd: work, encoding: 'utf8', env: cleanEnv },
+      );
+    } catch (error) {
+      failed = error;
+    }
+    assert.ok(failed, 'expected oversized test growth to exit non-zero');
+    assert.equal(failed.status, 1);
+    const parsed = JSON.parse(failed.stdout);
+    assert.equal(parsed.red.length, 1);
+    assert.equal(parsed.red[0].path, 'packages/core/src/big.test.ts');
+    assert.equal(parsed.red[0].headLines, 2640);
+    assert.equal(parsed.red[0].netDelta, 40);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('offline --base/--head mode fails closed instead of fetching a missing object', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-offline-nonet-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const gitSync = (cwd, ...args) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();
+  // Probe with the transport blocked, or the probe itself fetches the object.
+  const blobMissing = (cwd, blob) => {
+    try {
+      execFileSync('git', ['cat-file', '-e', blob], {
+        cwd,
+        stdio: 'ignore',
+        env: {
+          ...process.env,
+          GIT_NO_LAZY_FETCH: '1',
+          GIT_ALLOW_PROTOCOL: 'none',
+        },
+      });
+      return false;
+    } catch {
+      return true;
+    }
+  };
+
+  try {
+    const origin = join(dir, 'origin.git');
+    const work = join(dir, 'work');
+    mkdirSync(origin);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    gitSync(origin, 'init', '--bare', '--initial-branch=main');
+    gitSync(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+
+    gitSync(work, 'init', '--initial-branch=main');
+    // Keeps the base blob loose so it can be removed below.
+    gitSync(work, 'config', 'gc.auto', '0');
+    gitSync(work, 'remote', 'add', 'origin', origin);
+    writeFileSync(
+      join(work, 'packages/core/src/big.test.ts'),
+      'line\n'.repeat(2600),
+    );
+    gitSync(work, 'add', '.');
+    gitSync(work, 'commit', '-m', 'base');
+    const baseSha = gitSync(work, 'rev-parse', 'HEAD');
+    const baseBlob = gitSync(
+      work,
+      'rev-parse',
+      'HEAD:packages/core/src/big.test.ts',
+    );
+
+    writeFileSync(
+      join(work, 'packages/core/src/big.test.ts'),
+      'line\n'.repeat(2640),
+    );
+    gitSync(work, 'commit', '-am', 'grow oversized test');
+    const headSha = gitSync(work, 'rev-parse', 'HEAD');
+    gitSync(work, 'push', 'origin', 'HEAD:refs/heads/main');
+
+    // Blobless-clone shape without `--filter`: the base blob is gone locally
+    // and `origin` is the promisor remote able to serve it.
+    rmSync(
+      join(work, '.git', 'objects', baseBlob.slice(0, 2), baseBlob.slice(2)),
+    );
+    gitSync(work, 'config', 'core.repositoryformatversion', '1');
+    gitSync(work, 'config', 'extensions.partialClone', 'origin');
+    gitSync(work, 'config', 'remote.origin.promisor', 'true');
+    assert.ok(blobMissing(work, baseBlob), 'fixture must start blobless');
+
+    const scriptPath = join(
+      repoRoot,
+      '.github/scripts/check-test-file-size.mjs',
+    );
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.GITHUB_TOKEN;
+    delete cleanEnv.GITHUB_REPOSITORY;
+    delete cleanEnv.BASE_SHA;
+    delete cleanEnv.HEAD_SHA;
+
+    let failed = null;
+    try {
+      execFileSync(
+        process.execPath,
+        [scriptPath, '--base', baseSha, '--head', headSha, '--json'],
+        { cwd: work, encoding: 'utf8', env: cleanEnv },
+      );
+    } catch (error) {
+      failed = error;
+    }
+    assert.ok(failed, 'expected offline mode to fail closed on a missing blob');
+    assert.equal(failed.status, 1);
+    assert.ok(
+      blobMissing(work, baseBlob),
+      'offline mode must not fetch the missing blob',
+    );
+    assert.match(failed.stdout, /could not run/);
+
+    // Positive control: unclamped, the same blob is one lazy fetch away, so the
+    // assertions above cannot pass on a fixture with nothing to fetch.
+    gitSync(
+      work,
+      'diff',
+      '--numstat',
+      '--no-renames',
+      baseSha,
+      headSha,
+      '--',
+      'packages/core/src/big.test.ts',
+    );
+    assert.equal(blobMissing(work, baseBlob), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

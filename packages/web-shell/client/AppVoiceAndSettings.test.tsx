@@ -439,7 +439,7 @@ describe('App session callbacks', () => {
     },
   );
 
-  it('closes the panel, sends /model --fast, and reloads settings on fast-model pick', async () => {
+  it('saves fastModel in-place via REST, stays inside Settings, and reloads settings', async () => {
     const { container } = renderApp();
     await flush();
     testState.prompt = '/settings';
@@ -465,18 +465,15 @@ describe('App session callbacks', () => {
     });
     await flush();
 
-    expect(
-      mockSessionActions.sendPrompt.mock.calls.some(
-        // Workspace tab → the command carries the --project scope flag so the
-        // fast-model choice persists to workspace settings, not the default.
-        (c) => c[0] === '/model --fast fast-model-x --project',
-      ),
-    ).toBe(true);
-    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
-      '/model --fast fast-model-x --project',
-      expect.objectContaining({ suppressInputHistory: true }),
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'fast-model-x',
     );
-    expect(container.querySelector('[data-testid="inline-panel"]')).toBeNull();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="inline-panel"]'),
+    ).not.toBeNull();
     expect(settingsReload).toHaveBeenCalled();
   });
 
@@ -657,61 +654,61 @@ describe('App session callbacks', () => {
     },
   );
 
-  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
-    'shows the Goal-specific rejection for a blocked %s',
-    async (_label, actions) => {
-      const onToast = vi.fn();
-      mockConnection.goalState = activeGoalSnapshot('keep working');
-      const { container } = renderApp({ onToast });
-      await flush();
-      testState.prompt = '/settings';
-      await clickSubmit(container);
-      await flush();
+  it('allows Settings fast-model selection via REST while a Goal owns the session', async () => {
+    const onToast = vi.fn();
+    mockConnection.goalState = activeGoalSnapshot('keep working');
+    const { container } = renderApp({ onToast });
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
 
-      for (const action of actions) {
-        await act(async () => {
-          container
-            .querySelector<HTMLButtonElement>(`[data-testid="${action}"]`)
-            ?.click();
-          await Promise.resolve();
-        });
-      }
+    for (const action of ['open-fast-model', 'model-select']) {
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-testid="${action}"]`)
+          ?.click();
+        await Promise.resolve();
+      });
+    }
+    await flush();
 
-      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
-      expect(onToast).toHaveBeenCalledWith(
-        'error',
-        'Slash commands are unavailable while a Goal owns the session or its state is loading.',
-      );
-    },
-  );
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'fast-model-x',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+  });
 
-  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
-    'blocks %s before the first stream event reaches the client',
-    async (_label, actions) => {
-      const onToast = vi.fn();
-      testState.sessionHasActivePrompt = true;
-      const { container } = renderApp({ onToast });
-      await flush();
-      testState.prompt = '/settings';
-      await clickSubmit(container);
-      await flush();
+  it('allows Settings fast-model selection via REST before the first stream event reaches the client', async () => {
+    const onToast = vi.fn();
+    testState.sessionHasActivePrompt = true;
+    const { container } = renderApp({ onToast });
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
 
-      for (const action of actions) {
-        await act(async () => {
-          container
-            .querySelector<HTMLButtonElement>(`[data-testid="${action}"]`)
-            ?.click();
-          await Promise.resolve();
-        });
-      }
+    for (const action of ['open-fast-model', 'model-select']) {
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-testid="${action}"]`)
+          ?.click();
+        await Promise.resolve();
+      });
+    }
+    await flush();
 
-      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
-      expect(onToast).toHaveBeenCalledWith(
-        'error',
-        "Slash commands can't be queued while a turn is running.",
-      );
-    },
-  );
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'fast-model-x',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+  });
 
   it.each(['default(openai)', 'qwen-route:v1:opaque-route'])(
     'preserves the selected model route and display name after switching %s',
@@ -730,8 +727,9 @@ describe('App session callbacks', () => {
       renderApp();
       await flush();
 
-      act(() => testState.latestChatEditorProps?.onSelectModel?.(modelId));
-      await flush();
+      await act(async () => {
+        await testState.latestChatEditorProps?.onSelectModel?.(modelId);
+      });
 
       expect(mockSessionActions.setModel).toHaveBeenCalledWith(modelId);
       expect.soft(testState.latestChatEditorProps?.currentModel).toBe(modelId);
@@ -757,10 +755,9 @@ describe('App session callbacks', () => {
     renderApp();
     await flush();
 
-    act(() =>
-      testState.latestChatEditorProps?.onSelectModel?.('default(openai)'),
-    );
-    await flush();
+    await act(async () => {
+      await testState.latestChatEditorProps?.onSelectModel?.('default(openai)');
+    });
 
     expect(mockSessionActions.setModel).toHaveBeenCalledWith('default(openai)');
     expect(testState.latestChatEditorProps?.currentModel).toBe(
@@ -778,7 +775,9 @@ describe('App session callbacks', () => {
     await clickSubmit(container);
     await flush();
 
-    act(() => testState.latestModelManagement?.onSelectModel?.('qwen-next'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('qwen-next');
+    });
     expect(testState.latestModelManagement?.busy).toBe(true);
 
     act(() => {
@@ -804,7 +803,9 @@ describe('App session callbacks', () => {
     testState.prompt = '/settings';
     await clickSubmit(container);
     await flush();
-    act(() => testState.latestModelManagement?.onSelectModel?.('model-a'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('model-a');
+    });
 
     act(() => {
       testState.ownerVersion += 1;
@@ -822,7 +823,9 @@ describe('App session callbacks', () => {
     testState.prompt = '/settings';
     await clickSubmit(container);
     await flush();
-    act(() => testState.latestModelManagement?.onSelectModel?.('model-b'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('model-b');
+    });
     expect(testState.latestModelManagement?.busy).toBe(true);
 
     await act(async () => {
@@ -874,7 +877,9 @@ describe('App session callbacks', () => {
     testState.prompt = '/settings';
     await clickSubmit(container);
     await flush();
-    act(() => testState.latestModelManagement?.onSelectModel?.('model-b'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('model-b');
+    });
     expect(testState.latestModelManagement?.busy).toBe(true);
 
     await act(async () => {
@@ -1012,7 +1017,7 @@ describe('App session callbacks', () => {
     consoleError.mockRestore();
   });
 
-  it('sends /model --fast with --global when the fast-model picker is opened from the User tab', async () => {
+  it('persists fastModel at user scope via REST when opened from the User tab', async () => {
     const { container } = renderApp();
     await flush();
     testState.prompt = '/settings';
@@ -1035,11 +1040,12 @@ describe('App session callbacks', () => {
     });
     await flush();
 
-    expect(
-      mockSessionActions.sendPrompt.mock.calls.some(
-        (c) => c[0] === '/model --fast fast-model-x --global',
-      ),
-    ).toBe(true);
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'user',
+      'fastModel',
+      'fast-model-x',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
   });
 
   it('keeps a secondary Voice user-scope write on the shared legacy setting route', async () => {
@@ -1645,11 +1651,11 @@ describe('App session callbacks', () => {
   });
 
   it.each([
-    ['open-fast-model', '--project'],
-    ['open-fast-model-user', '--global'],
+    ['open-fast-model', 'workspace'],
+    ['open-fast-model-user', 'user'],
   ] as const)(
-    'does not name a session created by a fast-model change (%s)',
-    async (openTestId, scopeFlag) => {
+    'persists fast-model changes via REST without creating a session (%s)',
+    async (openTestId, scope) => {
       mockConnection.sessionId = undefined;
       mockConnection.displayName = undefined;
       const { container } = renderApp();
@@ -1670,15 +1676,15 @@ describe('App session callbacks', () => {
           ?.click();
         await Promise.resolve();
       });
-      await vi.waitFor(() => {
-        expect(
-          mockSessionActions.sendPrompt.mock.calls.some(
-            (c) => c[0] === `/model --fast fast-model-x ${scopeFlag}`,
-          ),
-        ).toBe(true);
-      });
+      await flush();
 
-      expect(mockSessionActions.createSession).toHaveBeenCalled();
+      expect(settingsSetValue).toHaveBeenCalledWith(
+        scope,
+        'fastModel',
+        'fast-model-x',
+      );
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(mockSessionActions.createSession).not.toHaveBeenCalled();
       expect(mockSessionActions.renameSession).not.toHaveBeenCalled();
     },
   );
@@ -2017,6 +2023,13 @@ describe('App session callbacks', () => {
   });
 
   it('allows ordinary shell commands in a standalone chat', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
     mockConnection.sessionContext = { kind: 'standalone' };
     mockConnection.workspaceCwd = '';
     renderApp();

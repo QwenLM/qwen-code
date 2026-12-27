@@ -152,17 +152,24 @@ describe('ArtifactDetail workspace download bar', () => {
         '[data-web-shell-workspace-download-frame]',
       ),
     ).toHaveLength(1);
-    await act(async () => {
-      htmlContainer
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Download index.html"]',
-        )
-        ?.click();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(downloads).toEqual(['index.html']);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        htmlContainer
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="Download index.html"]',
+          )
+          ?.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(downloads).toEqual(['index.html']);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:artifact-detail');
+    } finally {
+      vi.useRealTimers();
+    }
 
     const mdContainer = await renderDetail(
       {
@@ -253,5 +260,44 @@ describe('ArtifactDetail workspace download bar', () => {
     expect(
       imageContainer.querySelector('[data-web-shell-workspace-download-frame]'),
     ).toBeNull();
+  });
+
+  it('renders CSV workspace artifacts as DelimitedTablePreview inside one download bar and preserves switching to source', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(
+      function (this: HTMLElement) {
+        return this.tagName === 'TR' ? 29 : 600;
+      },
+    );
+    const csvContainer = await renderDetail(
+      {
+        ...baseArtifact,
+        id: 'dl-csv',
+        kind: 'document',
+        title: 'sales.csv',
+        workspacePath: 'reports/sales.csv',
+        mimeType: 'text/csv',
+      },
+      'Name,Revenue\nAlice,1200\nBob,3400',
+    );
+    expect(
+      csvContainer.querySelectorAll(
+        '[data-web-shell-workspace-download-frame]',
+      ),
+    ).toHaveLength(1);
+    expect(
+      csvContainer.querySelector('[data-web-shell-delimited-preview]'),
+    ).not.toBeNull();
+    expect(csvContainer.textContent).toContain('Alice');
+
+    const sourceBtn = [...csvContainer.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Source'),
+    )!;
+    act(() => sourceBtn.click());
+    expect(
+      csvContainer.querySelectorAll(
+        '[data-web-shell-workspace-download-frame]',
+      ),
+    ).toHaveLength(1);
+    expect(csvContainer.querySelector('table')).toBeNull();
   });
 });

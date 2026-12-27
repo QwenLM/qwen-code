@@ -21,6 +21,7 @@ export function projectJavaAgentEvent(
     data: normalizeData(type, {
       ...event.data,
       ...(event.itemId ? { itemId: event.itemId } : {}),
+      ...(event.contentPartId ? { contentPartId: event.contentPartId } : {}),
     }),
   };
 }
@@ -31,6 +32,14 @@ export function projectJavaAgentItem(
   if (item.type === 'user_shell') {
     return [
       projectedItemEvent(item, item.firstSequence, 'user_shell', {
+        ...item.attributes,
+        itemId: item.itemId,
+      }),
+    ];
+  }
+  if (item.type === 'context_compaction') {
+    return [
+      projectedItemEvent(item, item.firstSequence, 'context_compacted', {
         ...item.attributes,
         itemId: item.itemId,
       }),
@@ -58,7 +67,11 @@ export function projectJavaAgentItem(
           item,
           part.firstSequence,
           part.type === 'reasoning' ? 'assistant_thought' : 'assistant_delta',
-          { itemId: item.itemId, text: part.text },
+          {
+            itemId: item.itemId,
+            ...(part.partId ? { contentPartId: part.partId } : {}),
+            text: part.text,
+          },
         ),
       );
   }
@@ -116,6 +129,8 @@ function eventType(
   switch (type) {
     case 'user_shell.completed':
       return 'user_shell';
+    case 'context.compacted':
+      return 'context_compacted';
     case 'turn.accepted':
     case 'item.input.added':
       return 'accepted';
@@ -147,6 +162,10 @@ function eventType(
       return 'stream_gap';
     case 'action.updated':
       return 'action_updated';
+    case 'artifact.created':
+    case 'artifact.updated':
+    case 'artifact.removed':
+      return 'artifact_changed';
     case 'session.context.changed':
     case 'session.approval.changed':
     case 'session.updated':
@@ -180,10 +199,12 @@ function normalizeData(
       'tool_result_updated',
     ].includes(type)
   ) {
+    const toolCallId = value['toolCallId'] ?? value['callId'];
     return {
       ...value,
-      toolCallId: value['toolCallId'] ?? value['callId'],
-      toolName: value['toolName'] ?? value['name'] ?? value['title'],
+      toolCallId:
+        typeof toolCallId === 'string' ? toolCallId.trim() : toolCallId,
+      toolName: value['toolName'] ?? value['name'],
       failed:
         value['failed'] === true ||
         ['failed', 'cancelled'].includes(String(value['status']).toLowerCase()),

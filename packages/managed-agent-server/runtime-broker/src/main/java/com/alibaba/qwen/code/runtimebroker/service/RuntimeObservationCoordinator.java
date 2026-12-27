@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
-import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -57,6 +56,10 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.u
  */
 final class RuntimeObservationCoordinator {
     private static final int DEFAULT_MAX_ENTRIES = 64;
+
+    private enum SessionLookup {
+        OBSERVATION, REQUEST, CLAIMED_MOUNT
+    }
 
     private final HarnessSessionResolver sessionResolver;
     private final RuntimeBindingRegistry bindingRegistry;
@@ -174,16 +177,22 @@ final class RuntimeObservationCoordinator {
 
     CompletionStage<SessionContext> requireOrAdoptReadySession(
             String harnessSessionId, String runtimeSessionId) {
-        return resolveReadySession(harnessSessionId, runtimeSessionId, true);
+        return resolveReadySession(harnessSessionId, runtimeSessionId, SessionLookup.OBSERVATION);
     }
 
     CompletionStage<SessionContext> requireRequestSession(
             String harnessSessionId, String runtimeSessionId) {
-        return resolveReadySession(harnessSessionId, runtimeSessionId, false);
+        return resolveReadySession(harnessSessionId, runtimeSessionId, SessionLookup.REQUEST);
+    }
+
+    CompletionStage<SessionContext> requireOrAdoptClaimedMount(
+            String harnessSessionId, String runtimeSessionId) {
+        return resolveReadySession(harnessSessionId, runtimeSessionId, SessionLookup.CLAIMED_MOUNT);
     }
 
     private CompletionStage<SessionContext> resolveReadySession(
-            String harnessSessionId, String runtimeSessionId, boolean observation) {
+            String harnessSessionId, String runtimeSessionId, SessionLookup lookup) {
+        boolean observation = lookup != SessionLookup.REQUEST;
         String harnessId = BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId");
         String runtimeId = BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId");
         if (bindingRegistry.session(runtimeId) != null) {
@@ -198,6 +207,10 @@ final class RuntimeObservationCoordinator {
                                 "Runtime Session is not active in this Broker process");
                     }
                     if (saved.getState() != RuntimeSessionRecord.State.READY) {
+                        // A lost terminal release reply can leave a mount handback owed by the old caller.
+                        if (lookup == SessionLookup.CLAIMED_MOUNT && saved.getState() == RuntimeSessionRecord.State.RELEASED) {
+                            throw unavailable("runtime_reconciliation_required", "Original Runtime Session was already released");
+                        }
                         throw conflict("runtime_session_not_ready", "Runtime Session is not ready");
                     }
                     if (binding == null || binding.getGeneration() != saved.getRuntimeGeneration()
@@ -618,31 +631,45 @@ final class RuntimeObservationCoordinator {
     }
 
     /**
-     * One worker poll, as a root span linked to the admission of the run it pulls: the
-     * puller has no caller, and each poll's worker call would otherwise be a trace alone.
+     * Pulls background observations from the worker. Idle empty polls,
+     * empty final acks, and attached/missing/superseded cooldown ticks emit no
+     * spans so long-lived background processes do not flood the trace backend;
+     * meaningful polls (entries delivered or pull failure) emit a single root
+     * span linked back to the originating execution's admission trace.
      */
     private CompletionStage<Map<String, Object>> pull(RuntimeLease lease, PullableRun run,
             long afterSeq, long ackThrough, int waitMs, int maxEntries) {
-        ManagedTracer.SpanHandle span = bindingProvisioning.tracing().tracer()
-                .spanBuilder("managed_agent.runtime.observation_pull")
-                .root()
-                .link(run.trace())
-                .attribute("managed_agent.runtime.binding_id", run.bindingId())
-                .attribute("managed_agent.runtime.generation", run.runtimeGeneration())
-                .attribute("managed_agent.execution_call_id", run.executionCallId())
-                .startDetached();
-        CompletionStage<Map<String, Object>> pulled;
-        try (var ignored = span.makeCurrent()) {
-            pulled = safeStage(() -> transport.pullObservations(
-                    lease, run.executionCallId(), afterSeq, ackThrough, waitMs, maxEntries));
-        }
+        long startedAt = System.nanoTime();
+        CompletionStage<Map<String, Object>> pulled = safeStage(() -> transport.pullObservations(
+                lease, run.executionCallId(), afterSeq, ackThrough, waitMs, maxEntries));
         return pulled.whenComplete((response, error) -> {
-            if (error != null) {
-                span.setError(unwrap(error).getClass().getSimpleName(), null);
-            } else if (response != null && response.get("entries") instanceof List<?> entries) {
-                span.setAttribute("managed_agent.observation.entry_count", entries.size());
+            int entryCount = response != null && response.get("entries") instanceof List<?> entries
+                    ? entries.size() : 0;
+            if (error == null && entryCount == 0) {
+                return;
             }
-            span.end();
+            long durationMs = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
+            String status = response != null && response.get("status") instanceof String s ? s : null;
+            var builder = bindingProvisioning.tracing().tracer()
+                    .spanBuilder("managed_agent.runtime.observation_pull")
+                    .root()
+                    .link(run.trace())
+                    .attribute("managed_agent.tenant_id", run.tenantId())
+                    .attribute("session.id", run.harnessSessionId())
+                    .attribute("managed_agent.runtime.binding_id", run.bindingId())
+                    .attribute("managed_agent.runtime.generation", run.runtimeGeneration())
+                    .attribute("managed_agent.execution_call_id", run.executionCallId())
+                    .attribute("managed_agent.observation.entry_count", entryCount)
+                    .attribute("managed_agent.observation.duration_ms", durationMs)
+                    .attribute("http.route", "/internal/managed-runtime/v3/observations/pull");
+            if (status != null) {
+                builder.attribute("managed_agent.observation.status", status);
+            }
+            try (var span = builder.start()) {
+                if (error != null) {
+                    span.recordSafeError(error);
+                }
+            }
         });
     }
 

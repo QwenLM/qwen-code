@@ -47,6 +47,7 @@ describe('java managed agent event projector', () => {
       eventId: 'accepted',
       sessionId: 's',
       turnId: 't',
+      itemId: 'user-file',
       type: 'turn.accepted',
       createdAt: 1,
       terminal: false,
@@ -103,6 +104,65 @@ describe('java managed agent event projector', () => {
       { role: 'assistant', content: 'hello world', isStreaming: true },
     ]);
   });
+  it('projects context compaction items and live events into one event type', () => {
+    const contextCompression = {
+      phase: 'done',
+      originalTokenCount: 200,
+      newTokenCount: 80,
+      originalTokenCountIsEstimated: false,
+      newTokenCountIsEstimated: true,
+    };
+    const item: JavaAgentItem = {
+      itemId: 'context_compaction_7',
+      sessionId: 's1',
+      turnId: '',
+      type: 'context_compaction',
+      role: 'system',
+      status: 'completed',
+      content: [],
+      attributes: {
+        compactionRevision: 42,
+        contextCompression,
+      },
+      firstSequence: 7,
+      lastSequence: 7,
+      createdAt: 5,
+      updatedAt: 5,
+    };
+    expect(projectJavaAgentItem(item)).toMatchObject([
+      {
+        id: 7,
+        type: 'context_compacted',
+        turnId: '',
+        assembledFromItem: true,
+        data: {
+          itemId: 'context_compaction_7',
+          compactionRevision: 42,
+          contextCompression,
+        },
+      },
+    ]);
+    expect(
+      projectJavaAgentEvent({
+        sequence: 7,
+        eventId: 'event-compaction',
+        sessionId: 's1',
+        type: 'context.compacted',
+        createdAt: 5,
+        terminal: false,
+        data: { compactionRevision: 42, contextCompression },
+      }),
+    ).toMatchObject({
+      id: 7,
+      type: 'context_compacted',
+      turnId: '',
+      data: { compactionRevision: 42, contextCompression },
+    });
+    expect(
+      managedEventsToMessages(projectJavaAgentItem(item), '[truncated]'),
+    ).toEqual([]);
+  });
+
   it('recovers the same tool from real Java publication, snapshot and event responses', () => {
     // Exported by ManagedArtifactApiIntegrationTest after publication/receipt and SQL projection.
     const live = javaFixture.events.flatMap((event) => {
@@ -130,6 +190,46 @@ describe('java managed agent event projector', () => {
     expect(
       javaFixture.toolResult.result.artifacts.map((entry) => entry.byte_length),
     ).toEqual([3, 0]);
+  });
+
+  it('trims padded tool call ids on live events and materialized tool items', () => {
+    const live = projectJavaAgentEvent({
+      sequence: 1,
+      eventId: 'event-tool',
+      sessionId: 's',
+      turnId: 't',
+      itemId: 'item-tool',
+      type: 'item.tool_call.updated',
+      createdAt: 10,
+      terminal: false,
+      data: {
+        toolCallId: '  model-call  ',
+        toolName: 'read_file',
+        status: 'in_progress',
+      },
+    });
+    expect(live?.data['toolCallId']).toBe('model-call');
+
+    const replay = projectJavaAgentItem({
+      itemId: 'item-tool',
+      sessionId: 's',
+      turnId: 't',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: ' call-2 ',
+        toolName: 'read_file',
+        status: 'completed',
+      },
+      firstSequence: 2,
+      lastSequence: 2,
+      createdAt: 20,
+      updatedAt: 20,
+    });
+    expect(replay).toHaveLength(1);
+    expect(replay[0]?.data['toolCallId']).toBe('call-2');
   });
 
   it('renders the same canonical result from a live event and a settled snapshot', () => {
@@ -458,7 +558,11 @@ describe('java managed agent event projector', () => {
       expect.objectContaining({
         id: 2,
         type: 'assistant_delta',
-        data: { itemId: 'item-1', text: 'hello world' },
+        data: {
+          itemId: 'item-1',
+          contentPartId: 'part-1',
+          text: 'hello world',
+        },
       }),
     ]);
   });
@@ -627,4 +731,70 @@ it('restores a committed Todo snapshot from live events and materialized Items',
       managedEventsToMessages([live, stale], '[truncated]'),
     ),
   ).toEqual(todos);
+});
+
+it('preserves authoritative contentPartId across live events and materialized assistant parts', () => {
+  const live = projectJavaAgentEvent({
+    sequence: 10,
+    eventId: 'evt-10',
+    sessionId: 's',
+    turnId: 't1',
+    itemId: 'item_t1_assistant',
+    contentPartId: 'part_t1_output_text_10',
+    type: 'item.output_text.delta',
+    createdAt: 10,
+    terminal: false,
+    data: {
+      itemId: 'item_t1_assistant',
+      contentPartId: 'part_t1_output_text',
+      text: 'before tool',
+    },
+  });
+  expect(live?.data).toMatchObject({
+    itemId: 'item_t1_assistant',
+    contentPartId: 'part_t1_output_text_10',
+    text: 'before tool',
+  });
+
+  const replay = projectJavaAgentItem({
+    itemId: 'item_t1_assistant',
+    sessionId: 's',
+    turnId: 't1',
+    type: 'message',
+    role: 'assistant',
+    status: 'completed',
+    content: [
+      {
+        partId: 'part_t1_output_text_10',
+        type: 'output_text',
+        text: 'before tool',
+        firstSequence: 10,
+        lastSequence: 10,
+      },
+      {
+        partId: 'part_t1_output_text_12',
+        type: 'output_text',
+        text: 'after tool',
+        firstSequence: 12,
+        lastSequence: 12,
+      },
+    ],
+    attributes: {},
+    firstSequence: 10,
+    lastSequence: 12,
+    createdAt: 10,
+    updatedAt: 12,
+  });
+  expect(replay.map((entry) => entry.data)).toEqual([
+    {
+      itemId: 'item_t1_assistant',
+      contentPartId: 'part_t1_output_text_10',
+      text: 'before tool',
+    },
+    {
+      itemId: 'item_t1_assistant',
+      contentPartId: 'part_t1_output_text_12',
+      text: 'after tool',
+    },
+  ]);
 });

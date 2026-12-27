@@ -343,13 +343,16 @@ vi.mock('./hooks/useLogger.js');
 vi.mock('../services/prompt-stash.js');
 
 // Mock external utilities
-vi.mock('../utils/events.js');
+vi.mock('@qwen-code/serve/support/utils/events.js');
 vi.mock('./handleAutoUpdate.js');
 vi.mock('../utils/cleanup.js');
 
 const mockLoadHierarchicalMemory = vi.hoisted(() => vi.fn());
-vi.mock('../config/config.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../config/config.js')>();
+vi.mock('@qwen-code/serve/support/config/config.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/config/config.js')
+    >();
   return {
     ...actual,
     loadHierarchicalMemory: mockLoadHierarchicalMemory,
@@ -384,9 +387,18 @@ import { useTerminalSize } from './hooks/useTerminalSize.js';
 import { useKeypress, type Key } from './hooks/useKeypress.js';
 import { ShellExecutionService } from '@qwen-code/qwen-code-core';
 import { clearCiEnv } from '../test-utils/ci-env.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 import { restorePromptStash } from '../services/prompt-stash.js';
 
 describe('AppContainer State Management', () => {
+  // One test below runs the real config.initialize(), which warms the tool
+  // registry; under heavy parallel CI load that can exceed the default
+  // timeout without any real hang. Vitest reads each test's timeout when it
+  // registers, so this must precede the first test.
+  const timeoutMs =
+    isSlowTestHost() || process.env['RUNNER_OS'] === 'macOS' ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
+
   it('hands the delete command the session logger, so the log purge is live', async () => {
     deleteCommandOptions.length = 0;
     const { unmount } = render(
@@ -407,11 +419,6 @@ describe('AppContainer State Management', () => {
     ).toBeInstanceOf(Function);
     unmount();
   });
-
-  // One test below runs the real config.initialize(), which warms the tool
-  // registry; under heavy parallel CI load that can exceed the default
-  // timeout without any real hang.
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
 
   // That same initialize() creates a real ExtensionStore under the resolved
   // QWEN_HOME (~/.qwen when unset); some runners — including the
@@ -1383,9 +1390,11 @@ describe('AppContainer State Management', () => {
       { promptId: 'prompt-3' },
     ];
     const getSnapshots = vi.fn(() => snapshots);
+    const retainSnapshots = vi.fn();
     vi.spyOn(mockConfig, 'getFileHistoryService').mockReturnValue({
       rewind,
       getSnapshots,
+      retainSnapshots,
     } as unknown as ReturnType<Config['getFileHistoryService']>);
 
     const rewindRecording = vi.fn();
@@ -1433,6 +1442,7 @@ describe('AppContainer State Management', () => {
       truncateHistory,
       rewindRecording,
       getRewindTurnIndex,
+      retainSnapshots,
       snapshots,
     };
   };
@@ -3855,6 +3865,35 @@ describe('AppContainer State Management', () => {
       );
     });
 
+    it('uses displayText for one-shot reminders when provenance is unavailable', () => {
+      const queue = vi.fn();
+      vi.spyOn(
+        mockConfig,
+        'consumePendingRecoveredAgentsNotice',
+      ).mockReturnValueOnce('Notice.');
+      mockedUseMessageQueue.mockReturnValue({
+        ...mockedUseMessageQueue(),
+        addMessage: queue,
+      });
+      render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+      capturedUIActions.invalidateSubmittedPromptProvenance();
+      capturedUIActions.handleFinalSubmit('go', { submittedPrompt: 'go' });
+      expect(queue).toHaveBeenCalledWith(
+        '<system-reminder>\nNotice.\n</system-reminder>\n\ngo',
+        false,
+        undefined,
+        false,
+        { displayText: 'go', humanInput: undefined },
+      );
+    });
+
     it.each([
       ['a shell-mode submission', true, false],
       ['an ordinary prompt', false, true],
@@ -5095,6 +5134,7 @@ describe('AppContainer State Management', () => {
       } | null;
       canUndoLastLoggedUserMessage: boolean;
       turnProducedMeaningfulContent: boolean;
+      hasPendingToolWork?: boolean;
       wasGoalTurn?: boolean;
       wasModPromptTurn?: boolean;
     }) => void;
@@ -5535,7 +5575,7 @@ describe('AppContainer State Management', () => {
       );
     });
 
-    it('auto-restores the just-submitted prompt when cancelling before any meaningful output', async () => {
+    it('auto-restores the submitted prompt only before output or tool work', async () => {
       // claude-code parity: ESC immediately after submit (model produced
       // nothing) rewinds the user item + trailing INFO and pulls the prompt
       // text back into the input box. Up-arrow history is implicitly cleaned
@@ -5604,6 +5644,15 @@ describe('AppContainer State Management', () => {
 
       await Promise.resolve();
       await Promise.resolve();
+
+      triggerCancel({
+        ...cancelInfoFor('what time is it?'),
+        hasPendingToolWork: true,
+      });
+      expect(mockTruncateToItem).not.toHaveBeenCalled();
+      expect(mockSetText).not.toHaveBeenCalled();
+      expect(mockStripOrphans).not.toHaveBeenCalled();
+      expect(mockRemoveLastUserMessage).not.toHaveBeenCalled();
 
       triggerCancel(cancelInfoFor('what time is it?'));
 
@@ -7555,6 +7604,7 @@ describe('AppContainer State Management', () => {
         customTitle: string,
         source: string,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void;
       let titleRecordedCallback: TitleRecordedCallback | undefined;
       let registeredTitleRecordedCallback: TitleRecordedCallback | undefined;
@@ -7658,6 +7708,7 @@ describe('AppContainer State Management', () => {
         customTitle: string,
         source: string,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void;
       let titleRecordedCallback: TitleRecordedCallback | undefined;
       const setTitleRecordedCallback = vi.fn(
@@ -7722,6 +7773,20 @@ describe('AppContainer State Management', () => {
         'Stale title',
         'auto',
         'old-session-id',
+      );
+      await act(async () => {
+        titleRecordedCallback!(
+          'Explicit auto title',
+          'auto',
+          currentSessionId,
+          true,
+        );
+      });
+      expect(existingCallback).toHaveBeenLastCalledWith(
+        'Explicit auto title',
+        'auto',
+        currentSessionId,
+        true,
       );
 
       unmount();
@@ -9927,6 +9992,9 @@ describe('AppContainer State Management', () => {
       await runRewind(harness.target, 'conversation');
 
       expect(harness.rewind).not.toHaveBeenCalled();
+      expect(harness.retainSnapshots).toHaveBeenCalledExactlyOnceWith(
+        harness.snapshots.slice(0, 2),
+      );
       expect(harness.truncateHistory).toHaveBeenCalledWith(2);
       expect(harness.loadHistory).toHaveBeenCalledWith([
         rewindUserItem(1, 'first prompt', 'prompt-1'),

@@ -27,6 +27,11 @@ import {
   isTerminalBackgroundAgentStatus,
   projectTerminalBackgroundAgentTool,
 } from '../adapters/toolClassification';
+import { publishBackgroundAgentResolutions } from './background-agent-resolutions.js';
+import {
+  recordMessageProjectionDelta,
+  type MessageProjectionDelta,
+} from '../utils/modelSwitchMessages';
 
 // Re-exported for existing callers. The projection itself lives in a leaf module
 // so the read-only transcript entry does not pull this file's daemon imports —
@@ -143,11 +148,16 @@ function isStandaloneAppendableUserBlock(
   );
 }
 
-export function projectAppendedTailMessages(
+export interface TailProjectionResult {
+  readonly messages: Message[];
+  readonly delta?: MessageProjectionDelta;
+}
+
+export function projectAppendedTailResult(
   previous: MessageProjection | undefined,
   blocks: readonly DaemonTranscriptBlock[],
   t: Translator,
-): Message[] | undefined {
+): TailProjectionResult | undefined {
   if (!previous || previous.t !== t) return undefined;
   const previousLength = previous.blocks.length;
   if (previousLength === 0 || blocks.length <= previousLength) {
@@ -174,8 +184,15 @@ export function projectAppendedTailMessages(
     appendedBlocks,
     t,
   );
-  if (appendedMessages.length === 0) return previous.messages;
-  return [...previous.messages, ...appendedMessages];
+  if (appendedMessages.length === 0) return { messages: previous.messages };
+  return {
+    messages: [...previous.messages, ...appendedMessages],
+    delta: {
+      kind: 'append-tail',
+      previous: previous.messages,
+      appendedStartIndex: previous.messages.length,
+    },
+  };
 }
 
 export function reuseUnchangedProjectedPrefix(
@@ -228,12 +245,12 @@ export function reuseUnchangedProjectedPrefix(
   return stabilized;
 }
 
-export function projectStreamingTailMessages(
+export function projectStreamingTailResult(
   previous: MessageProjection | undefined,
   blocks: readonly DaemonTranscriptBlock[],
   t: Translator,
   blockChangeSummary?: DaemonTranscriptBlockChangeSummary,
-): Message[] | undefined {
+): TailProjectionResult | undefined {
   if (
     !previous ||
     previous.t !== t ||
@@ -321,7 +338,7 @@ export function projectStreamingTailMessages(
       }
       messages[i] = previous.messages[i];
     }
-    return messages;
+    return { messages };
   }
 
   if (
@@ -344,7 +361,14 @@ export function projectStreamingTailMessages(
       ? { timestamp: after.serverTimestamp ?? after.clientReceivedAt }
       : {}),
   };
-  return messages;
+  return {
+    messages,
+    delta: {
+      kind: 'replace-one',
+      previous: previous.messages,
+      index: messageIndex,
+    },
+  };
 }
 
 function getRecord(value: unknown): Record<string, unknown> | undefined {
@@ -490,14 +514,15 @@ export function useMessagesFromBlocks(
   );
   const projection = useMemo(() => {
     const previous = previousProjectionRef.current;
-    const fastTailMessages =
-      projectStreamingTailMessages(previous, blocks, t, blockChangeSummary) ??
-      projectAppendedTailMessages(previous, blocks, t);
+    const fastTail =
+      projectStreamingTailResult(previous, blocks, t, blockChangeSummary) ??
+      projectAppendedTailResult(previous, blocks, t);
     return {
       previous,
-      reusedTailProjection: fastTailMessages !== undefined,
+      reusedTailProjection: fastTail !== undefined,
+      delta: fastTail?.delta,
       messages:
-        fastTailMessages ?? transcriptBlocksToLocalizedMessages(blocks, t),
+        fastTail?.messages ?? transcriptBlocksToLocalizedMessages(blocks, t),
     };
   }, [blockChangeSummary, blocks, t]);
   const messages = projection.messages;
@@ -510,6 +535,9 @@ export function useMessagesFromBlocks(
       previous.resolutionSessionId === resolutionSnapshot?.sessionId &&
       previous.resolutions === resolutionSnapshot?.resolutions
     ) {
+      if (projection.delta) {
+        recordMessageProjectionDelta(messages, projection.delta);
+      }
       return messages;
     }
     const reconciled =
@@ -554,6 +582,16 @@ export function useMessagesFromBlocks(
     resolutionSnapshot,
     t,
   ]);
+  // Root surfaces read the transcript through a sparse summary that does not
+  // mount this probe, so share the overlay with them; without it a probe-resolved
+  // agent keeps the root's task-activity flag set for the session lifetime.
+  useEffect(() => {
+    if (!resolutionSnapshot) return;
+    publishBackgroundAgentResolutions(
+      resolutionSnapshot.sessionId,
+      resolutionSnapshot.resolutions,
+    );
+  }, [resolutionSnapshot]);
   const reconciliationKeysRef = useRef<
     | {
         source?: object;

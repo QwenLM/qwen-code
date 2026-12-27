@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import type {
   DaemonClient,
   DaemonSessionPrInfo,
@@ -138,4 +138,91 @@ export function useSessionPrRefreshFactory<
       }),
     [resolveScope, features, client, refreshWorkspace],
   );
+}
+
+export interface HostSessionPrRefreshHost {
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  workspaceCapabilities?: {
+    workspaceCwd?: string;
+    workspaces?: readonly DaemonWorkspaceCapability[];
+  };
+  connectionCapabilities?: {
+    workspaceCwd?: string;
+    workspaces?: readonly DaemonWorkspaceCapability[];
+  };
+  connectionWorkspaceCwd?: string;
+  lockedWorkspaceCwd?: string;
+}
+
+export function resolveHostSessionPrWorkspaceScope(
+  options: HostSessionPrRefreshHost & { sessionWorkspaceCwd?: string },
+): SessionPrWorkspaceScope {
+  const {
+    sessionWorkspaceCwd,
+    workspaces,
+    workspaceCapabilities,
+    connectionCapabilities,
+    connectionWorkspaceCwd,
+    lockedWorkspaceCwd,
+  } = options;
+  return resolveSessionPrWorkspaceScope({
+    sessionWorkspaceCwd,
+    workspaces,
+    workspaceCatalogAdvertised:
+      (workspaces?.length ?? 0) > 0 ||
+      workspaceCapabilities?.workspaces !== undefined ||
+      connectionCapabilities?.workspaces !== undefined,
+    primaryWorkspaceCwd:
+      workspaces?.find((entry) => entry.primary)?.cwd ??
+      workspaceCapabilities?.workspaceCwd ??
+      connectionWorkspaceCwd ??
+      connectionCapabilities?.workspaceCwd,
+    lockedWorkspaceCwd,
+    allowImplicitPrimaryFallback: true,
+  });
+}
+
+export function useHostSessionPrRefreshFactory<
+  TSession extends { sessionId: string; workspaceCwd?: string },
+>(
+  options: HostSessionPrRefreshHost & {
+    features?: readonly string[];
+    client: Pick<DaemonClient, 'workspaceByCwd'>;
+    refreshWorkspace: (cwd: string) => Promise<void> | void;
+  },
+) {
+  const {
+    workspaces,
+    workspaceCapabilities,
+    connectionCapabilities,
+    connectionWorkspaceCwd,
+    lockedWorkspaceCwd,
+    features,
+    client,
+    refreshWorkspace,
+  } = options;
+  const resolveScope = useCallback(
+    (session: TSession): SessionPrWorkspaceScope =>
+      resolveHostSessionPrWorkspaceScope({
+        sessionWorkspaceCwd: session.workspaceCwd,
+        workspaces,
+        workspaceCapabilities,
+        connectionCapabilities,
+        connectionWorkspaceCwd,
+        lockedWorkspaceCwd,
+      }),
+    [
+      connectionCapabilities,
+      connectionWorkspaceCwd,
+      lockedWorkspaceCwd,
+      workspaceCapabilities,
+      workspaces,
+    ],
+  );
+  return useSessionPrRefreshFactory<TSession>({
+    resolveScope,
+    features,
+    client,
+    refreshWorkspace,
+  });
 }

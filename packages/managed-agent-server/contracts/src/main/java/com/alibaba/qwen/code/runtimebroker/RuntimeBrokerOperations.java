@@ -25,11 +25,33 @@ public interface RuntimeBrokerOperations {
     public RuntimeBindingRecord findLatestBindingByHarnessSessionAnyState(
             String tenantId, String harnessSessionId);
 
+    /**
+     * Read-only lookup of a Session's live READY binding across both
+     * session-isolated and workspace-isolated scopes without warming.
+     */
+    public default CompletionStage<RuntimeBindingRecord> findBindingForHarnessSession(
+            String tenantId, String harnessSessionId) {
+        return CompletableFuture.completedFuture(
+                findLatestBindingByHarnessSession(tenantId, harnessSessionId));
+    }
+
+    /** Looks up the original Turn member. Only a unique Session-private binding may stand in for a missing member. */
+    RuntimeBindingRecord findChildDispatchBinding(String tenantId, String harnessSessionId, String promptId,
+            boolean turnDispatched, boolean historical, boolean soleTurn);
+
+    RuntimeBindingRecord recordedChildDispatchBinding(String tenant, String bindingId, long generation);
+
     public boolean supportsDrainedStop();
 
     public void requestHarnessDrain(String tenantId, String harnessSessionId);
 
     public CompletionStage<Void> drainHarnessSession(String tenantId, String harnessSessionId);
+
+    /** Read-only receipts of this session-isolated binding family, never a latest binding fallback. */
+    public default CompletionStage<List<RuntimeDrainReceipt>> drainHarnessReceipts(String tenantId, String harnessSessionId) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
+                "runtime_drain_receipt_unsupported", "Drain receipts are unavailable", false));
+    }
 
     public CompletionStage<Void> drainHarnessResources(String tenantId, String harnessSessionId,
             RuntimeLifecycleAuthority authority, boolean stoppedOnly);
@@ -42,6 +64,18 @@ public interface RuntimeBrokerOperations {
 
     public CompletionStage<RuntimeBindingRecord> warm(
             String harnessSessionId);
+
+    /**
+     * Provisions or confirms a shared external Workspace Runtime without an
+     * owning Harness Session, reusing the exact Workspace-isolated binding
+     * that subsequent Sessions acquire.
+     */
+    public default CompletionStage<RuntimeBindingRecord> warmExternalWorkspace(
+            String tenantId, String workspaceId, long workspaceGeneration, String actorId) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
+                "runtime_external_workspace_warm_unsupported",
+                "External Workspace warm is unavailable.", false));
+    }
 
     public CompletionStage<RuntimeScope> capabilities(
             String harnessSessionId, RuntimeLifecycleAuthority authority);
@@ -172,6 +206,9 @@ public interface RuntimeBrokerOperations {
 
     public CompletionStage<Boolean> release(String harnessSessionId,
             String runtimeSessionId, boolean drain, RuntimeLifecycleAuthority authority);
+
+    public CompletionStage<Boolean> drain(String harnessSessionId,
+            String runtimeSessionId, String mountClaimId, RuntimeLifecycleAuthority authority);
 
     public CompletionStage<Boolean> releaseMount(String harnessSessionId,
             String runtimeSessionId, String mountClaimId,

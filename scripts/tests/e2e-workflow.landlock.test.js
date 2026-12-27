@@ -35,6 +35,9 @@ describe('Landlock workflow and the settings package', () => {
     expect(files).toContain(
       join('packages/settings', 'src/utils/write-with-backup.windows.test.ts'),
     );
+    expect(files).toContain(
+      join('packages/cli', 'src/utils/flush-output.test.ts'),
+    );
     for (const file of files) expect(existsSync(file), file).toBe(true);
   });
 });

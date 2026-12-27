@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { acquireImeEscapeMask } from '../components/overlays/overlay-stack';
 
 /**
  * Keeps a composition-cancelling Escape from dismissing an open overlay.
@@ -13,30 +14,6 @@ import { useEffect } from 'react';
 export function usePreserveImeEscape(active: boolean): void {
   useEffect(() => {
     if (!active) return;
-    const preserveImeEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        (!event.isComposing && event.keyCode !== 229)
-      ) {
-        return;
-      }
-      Object.defineProperty(event, 'key', {
-        configurable: true,
-        value: 'Process',
-      });
-      document.addEventListener(
-        'keydown',
-        (currentEvent) => {
-          if (currentEvent === event) Reflect.deleteProperty(event, 'key');
-        },
-        { capture: true, once: true },
-      );
-    };
-    window.addEventListener('keydown', preserveImeEscape, { capture: true });
-    return () => {
-      window.removeEventListener('keydown', preserveImeEscape, {
-        capture: true,
-      });
-    };
+    return acquireImeEscapeMask();
   }, [active]);
 }

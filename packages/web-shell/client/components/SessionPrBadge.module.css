@@ -63,6 +63,21 @@
   color: var(--foreground);
 }
 
+.sessionPrBadgeWatchIconOnly
+  .watchSignal:not([data-autofix-pr-badge-state='needsHuman'])
+  > span {
+  display: none;
+}
+
+.sessionPrBadgeWatchIconOnly .watchSignal {
+  color: var(--muted-foreground);
+}
+
+.sessionPrBadgeWatchIconOnly
+  .watchSignal[data-autofix-pr-badge-state='fixing'] {
+  color: var(--agent-blue-500);
+}
+
 .watchSignal[data-autofix-pr-badge-state='needsHuman'],
 .watchSignal[data-autofix-pr-badge-state='retrying'],
 .watchSignal[data-autofix-pr-badge-state='overdue'] {
@@ -209,6 +224,14 @@
   font-size: 12px;
   line-height: 1.4;
   color: var(--popover-foreground);
+}
+
+.attentionDetailRowMuted {
+  color: var(--muted-foreground);
+}
+
+.attentionDetailRowMuted .attentionDetailLabel {
+  font-weight: 400;
 }
 
 .attentionDetailIcon {

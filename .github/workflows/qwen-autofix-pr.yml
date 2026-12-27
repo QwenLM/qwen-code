@@ -1,0 +1,22 @@
+name: 'Qwen Autofix PR'
+
+# Finalize watches this caller so it sees the last PR completion without
+# starting on every comment, review, issue, dispatch or scheduled scan.
+on:
+  pull_request:
+    types: ['labeled', 'unlabeled']
+
+permissions:
+  contents: 'read'
+
+jobs:
+  autofix:
+    name: 'autofix'
+    # Job-level permissions replace the workflow default rather than adding to
+    # it, so contents stays listed: qwen-autofix.yml needs all three.
+    permissions:
+      contents: 'read'
+      issues: 'read'
+      pull-requests: 'read'
+    uses: './.github/workflows/qwen-autofix.yml'
+    secrets: 'inherit'

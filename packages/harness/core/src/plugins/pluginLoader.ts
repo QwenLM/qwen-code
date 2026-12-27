@@ -42,6 +42,7 @@ export const PLUGIN_META_DIRS = [BRAND_PLUGIN_META_DIR, '.claude-plugin'] as con
 export const PLUGIN_CONVENTION_ENTRIES = [
   { path: 'commands', label: 'commands/', checkType: 'dir' as const },
   { path: 'skills', label: 'skills/', checkType: 'dir' as const },
+  { path: 'rules', label: 'rules/', checkType: 'dir' as const },
   { path: 'agents', label: 'agents/', checkType: 'dir' as const },
   {
     path: 'hooks/hooks.json',
@@ -213,6 +214,7 @@ export async function loadPluginFromDirectory(
     hasCommandsDir,
     hasAgentsDir,
     hasSkillsDir,
+    hasRulesDir,
     hasOutputStylesDir,
     hasWorkflowsDir,
     hooksResult,
@@ -226,6 +228,9 @@ export async function loadPluginFromDirectory(
       : Promise.resolve(false),
     !manifest.skills
       ? isDirectory(join(pluginDir, 'skills'))
+      : Promise.resolve(false),
+    !manifest.rules
+      ? isDirectory(join(pluginDir, 'rules'))
       : Promise.resolve(false),
     !manifest.outputStyles
       ? isDirectory(join(pluginDir, 'output-styles'))
@@ -244,6 +249,7 @@ export async function loadPluginFromDirectory(
     commandsPaths,
     agentsPaths,
     skillsPaths,
+    rulesPaths,
     outputStylesPaths,
     workflowsPaths,
   ] = await Promise.all([
@@ -266,6 +272,13 @@ export async function loadPluginFromDirectory(
       manifest.name,
       manifest.skills,
       'skills',
+      warnings,
+    ),
+    resolveAndValidateManifestPaths(
+      pluginDir,
+      manifest.name,
+      manifest.rules,
+      'rules',
       warnings,
     ),
     resolveAndValidateManifestPaths(
@@ -327,6 +340,7 @@ export async function loadPluginFromDirectory(
     commandsPath: hasCommandsDir ? join(pluginDir, 'commands') : undefined,
     agentsPath: hasAgentsDir ? join(pluginDir, 'agents') : undefined,
     skillsPath: hasSkillsDir ? join(pluginDir, 'skills') : undefined,
+    rulesPath: hasRulesDir ? join(pluginDir, 'rules') : undefined,
     outputStylesPath: hasOutputStylesDir
       ? join(pluginDir, 'output-styles')
       : undefined,
@@ -337,6 +351,7 @@ export async function loadPluginFromDirectory(
     commandsPaths: commandsPaths?.length ? commandsPaths : undefined,
     agentsPaths: agentsPaths?.length ? agentsPaths : undefined,
     skillsPaths: skillsPaths?.length ? skillsPaths : undefined,
+    rulesPaths: rulesPaths?.length ? rulesPaths : undefined,
     outputStylesPaths: outputStylesPaths?.length
       ? outputStylesPaths
       : undefined,

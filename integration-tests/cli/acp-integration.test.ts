@@ -123,9 +123,8 @@ function setupAcpTest(
     options?.useNewFlag !== false ? '--acp' : '--experimental-acp';
 
   // Isolate this agent's GLOBAL (User-scope) qwen config dir via QWEN_HOME.
-  // `globalSetup` does not sandbox HOME, so every integration test shares the
-  // real `$HOME/.qwen`, and `vitest.config.ts` runs test files with
-  // `fileParallelism: true` (up to 4 at once). The ACP `authenticate` /
+  // `globalSetup` isolates each run, but agents in the same run may share
+  // a user config directory. The ACP `authenticate` /
   // `setModel` handlers persist `security.auth.selectedType` (and `model.name`)
   // to User scope, so a concurrent test (e.g. `system-control`'s
   // `setModel('qwen3-...')`) can clobber the persisted auth type in the window

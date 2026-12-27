@@ -7,6 +7,7 @@
 import { EventEmitter } from 'node:events';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getErrorMessage } from '../utils/errors.js';
 import {
   addMCPStatusChangeListener,
   MCPServerStatus,
@@ -17,6 +18,10 @@ import {
   updateMCPServerStatus,
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
+import {
+  recordMCPServerLastError,
+  redactMcpServerError,
+} from './mcp-status.js';
 import {
   connectionIdOf,
   mcpTransportOf,
@@ -91,13 +96,16 @@ export function defaultPoolEntryOptions(
 }
 
 /**
- * Handle returned to acquirers. Holds a session reference and the
- * subscription seat; callers `release()` to detach. Emits the same
+ * Handle returned to acquirers: one lease on the entry per acquire. Leases
+ * are independent, also when one session holds several on the same entry;
+ * callers `release()` theirs to detach. Emits the same
  * `PoolEvent` discriminated union as the parent entry, but scoped
  * to the acquiring session (subscribers only see events from this
  * entry, not other pool entries).
  */
 export interface PooledConnection {
+  /** Available only for resource reads on a transport whose catalog failed. */
+  readonly catalogFailure?: { error: unknown };
   readonly id: ConnectionId;
   /** Stable transport identity; unlike `id`, this is stable for unpooled handles. */
   readonly transportId: ConnectionId;
@@ -112,10 +120,43 @@ export interface PooledConnection {
   readonly resourcesSnapshot: readonly DiscoveredMCPResource[];
   /** Re-project per-session metadata against the current snapshots. */
   updateConfig(cfg: MCPServerConfig): void;
+  /**
+   * Register this connection's tools, prompts and resources in the session,
+   * and keep them current from then on. Acquiring registers nothing: the
+   * holder calls this once it knows the connection is still the one it wants.
+   * Calling it again registers the current snapshots again.
+   */
+  project(): void;
   on(event: 'event', listener: (e: PoolEvent) => void): this;
   off(event: 'event', listener: (e: PoolEvent) => void): this;
   /** Release this session's reference; pool starts drain when refs=0. */
   release(): void;
+}
+
+/**
+ * The connection a tool call is sent on: an entry between two connects. An
+ * entry keeps its SDK client when it reconnects, so a call that fails late
+ * has to know which connection it used, or it would end the newer one.
+ */
+export class McpCallConnection {
+  constructor(readonly entry: PoolEntry) {}
+
+  get transportId(): ConnectionId {
+    return this.entry.transportId;
+  }
+
+  get transportKind(): McpTransportKind {
+    return this.entry.transportKind;
+  }
+
+  /** It is down or closed, or the entry has a newer one. */
+  get lost(): boolean {
+    return (
+      this.entry.isTerminated() ||
+      this.entry.connection !== this ||
+      this.entry.client.getStatus() !== MCPServerStatus.CONNECTED
+    );
+  }
 }
 
 /**
@@ -160,12 +201,13 @@ interface SweepResult {
  * cycle, bumping `generation` and re-emitting snapshots.
  */
 export class PoolEntry {
+  catalogFailure?: { error: unknown };
+  /** What calls are sent on now; replaced as soon as a restart connects. */
+  connection = new McpCallConnection(this);
   private localStatus: MCPServerStatus = MCPServerStatus.CONNECTING;
   private state: PoolEntryState = 'spawning';
   private _generation = 0;
-  readonly refs = new Set<string>();
-  private subscribers = new Map<string, SessionMcpView>();
-  private subscriberHandles = new Map<string, PooledConnectionImpl>();
+  private readonly leases = new Set<PooledConnectionImpl>();
   toolsSnapshot: DiscoveredMCPTool[] = [];
   promptsSnapshot: DiscoveredMCPPrompt[] = [];
   resourcesSnapshot: DiscoveredMCPResource[] = [];
@@ -208,6 +250,7 @@ export class PoolEntry {
   private statusChangeListener?: Parameters<
     typeof addMCPStatusChangeListener
   >[0];
+  private unsubscribeTransportStatus?: () => void;
 
   /**
    * Re-entry guard: when our own `updateGlobalStatus` writes to the
@@ -256,6 +299,12 @@ export class PoolEntry {
     private readonly opts: PoolEntryOptions,
     private readonly onClosed: (id: ConnectionId) => void,
     private readonly aggregateStatusByName: (name: string) => MCPServerStatus,
+    /**
+     * True only when this entry was registered by the bundled
+     * generated-ui provider. Session-injected same-name servers leave
+     * this false so workspace status does not mislabel them as bundled.
+     */
+    readonly bundledGeneratedUi: boolean = false,
   ) {
     // Capture rather than recompute from the caller-owned config object: a
     // later in-place mutation must not make an old transport appear current.
@@ -280,22 +329,9 @@ export class PoolEntry {
     // even though B's transport is healthy. Cross-check the incoming
     // `status` against `this.client.getStatus()` (per-entry truth)
     // so a sibling's status write doesn't bleed into our state.
-    this.statusChangeListener = (name, status) => {
-      if (name !== this.serverName) return;
-      if (status === undefined) return;
-      if (this.suppressNextStatusEcho) {
-        this.suppressNextStatusEcho = false;
-        return;
-      }
-      if (this.client.getStatus() !== status) return;
+    const handleStatusChange = (status: MCPServerStatus) => {
       if (status === this.localStatus) return;
       this.localStatus = status;
-      // Do NOT call updateGlobalStatus here — it would loop back via
-      // the listener. McpClient already wrote the authoritative
-      // status to the module-level map; our job is to mirror it
-      // into localStatus only.
-      //
-      //
       // transition the entry to terminal state when localStatus flips
       // to DISCONNECTED on a currently-active entry. Pre-fix the
       // transport could die silently (server crash, EPIPE, network
@@ -310,9 +346,8 @@ export class PoolEntry {
       // no health monitor (`mcp-client-manager.ts:1383-1386`) so
       // there was no auto-recovery — operator had to manually
       // `POST /workspace/mcp/<name>/restart`. Now: emit `failed`
-      // synchronously so the manager-side `onFailed` listener
-      // (`mcp-client-manager.ts:1531-1538`) evicts the dead handle
-      // from `pooledConnections`, AND set `state='failed'` so the
+      // synchronously so each session's binding lets go of the dead
+      // lease, AND set `state='failed'` so the
       // next fast-path `acquire` short-circuits to a fresh spawn via
       // `attach`'s state guard. `localStatus = DISCONNECTED` was
       // already set above; mirrors the sync ordering invariant.
@@ -369,23 +404,19 @@ export class PoolEntry {
         // Detach the status listener now that we're terminal
         // mirrors the cleanup symmetry in forceShutdown / doRestart
         // catch (otherwise the listener leaks across entry recreation).
-        if (this.statusChangeListener) {
-          removeMCPStatusChangeListener(this.statusChangeListener);
-          this.statusChangeListener = undefined;
-        }
+        this.detachStatusListeners();
         //
         // log the silent drop so operators tailing `--debug` see
         // which server / when / what state, mirroring the doRestart
         // catch path's `debugLogger.error`. Pre-fix the only signal
-        // was the `'failed'` event itself; manager-side `onFailed`
-        // silently deletes from `pooledConnections` without logging
-        // a cause.
+        // was the `'failed'` event itself; the sessions' bindings let
+        // go of the lease without logging a cause.
         debugLogger.error(
           `PoolEntry ${this.id} silent transport drop ` +
             `(prev state='${wasDraining ? 'draining' : 'active'}', ` +
             `localStatus→DISCONNECTED). ` +
-            `Transitioning to 'failed'; evicting from pool.entries + ` +
-            `pooledConnections (W122 R20).`,
+            `Transitioning to 'failed'; evicting from pool.entries and ` +
+            `the sessions' bindings (W122 R20).`,
         );
         // Emit BEFORE subscriber detach so subscribers receive the
         // 'failed' event and can route any pending callTool promises
@@ -408,14 +439,10 @@ export class PoolEntry {
           serverName: this.serverName,
           generation: this._generation,
           lastError: upstreamError
-            ? `transport disconnected (silent transport drop): ${upstreamError.message}`
+            ? `transport disconnected (silent transport drop): ${redactMcpServerError(this.serverName, upstreamError.message)}`
             : 'transport disconnected (silent transport drop)',
         });
-        // Detach all subscriber views. Snapshot keys
-        // because detach mutates `subscribers`.
-        for (const [sid] of [...this.subscribers]) {
-          this.detach(sid);
-        }
+        this.releaseAllLeases();
         // Ordering fix: chain `updateGlobalStatus` AFTER
         // `sweepAndDisconnect` resolves. Pre-fix the followup
         // called `updateGlobalStatus` synchronously BEFORE the void
@@ -506,7 +533,25 @@ export class PoolEntry {
         this.onClosed(this.id);
       }
     };
+    this.statusChangeListener = (name, status) => {
+      if (name !== this.serverName || status === undefined) return;
+      if (this.suppressNextStatusEcho) {
+        this.suppressNextStatusEcho = false;
+        return;
+      }
+      if (this.client.getStatus() !== status) return;
+      handleStatusChange(status);
+    };
     addMCPStatusChangeListener(this.statusChangeListener);
+    // While it connects, the pool writes the status of the name: the client
+    // does not know of another connection that works.
+    this.client.muteStatus?.(true);
+    // An idle client still needs to notify the pool when its transport dies.
+    this.unsubscribeTransportStatus = this.client.onTransportStatusChange?.(
+      (status) => {
+        if (this.idle) handleStatusChange(status);
+      },
+    );
   }
 
   get generation(): number {
@@ -515,6 +560,54 @@ export class PoolEntry {
 
   get currentState(): PoolEntryState {
     return this.state;
+  }
+
+  get restarting(): boolean {
+    return this.restartInProgress;
+  }
+
+  private retired = false;
+  /** No session holds the entry; it waits to be used again or closed. */
+  private idle = false;
+
+  /**
+   * Whether this entry counts in the process-wide status of its server
+   * name. An entry nobody holds does not: the name may by then belong to
+   * another connection, in the pool or a session's own.
+   */
+  get speaksForName(): boolean {
+    return !this.retired && !this.idle;
+  }
+
+  /**
+   * The pool has given this entry up, closed or still closing: from now on
+   * neither it nor its client writes the process-wide status of the server
+   * name. Returns whether it counted in that status until now.
+   */
+  retire(): boolean {
+    const spoke = this.speaksForName;
+    this.retired = true;
+    this.client.muteStatus?.(true);
+    this.detachStatusListeners();
+    return spoke;
+  }
+
+  private detachStatusListeners(): void {
+    this.unsubscribeTransportStatus?.();
+    this.unsubscribeTransportStatus = undefined;
+    if (this.statusChangeListener) {
+      removeMCPStatusChangeListener(this.statusChangeListener);
+      this.statusChangeListener = undefined;
+    }
+  }
+
+  /** Session ids that hold at least one lease. */
+  get refs(): ReadonlySet<string> {
+    return new Set([...this.leases].map((lease) => lease.sessionId));
+  }
+
+  get leaseCount(): number {
+    return this.leases.size;
   }
 
   /**
@@ -563,127 +656,149 @@ export class PoolEntry {
     this.resourcesSnapshot = initialResources;
     this.state = 'active';
     this.localStatus = MCPServerStatus.CONNECTED;
+    this.client.muteStatus?.(false);
     this.updateGlobalStatus();
+    this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
+  }
+
+  /** Keep why connecting failed, which the muted client does not record. */
+  recordError(error: unknown): void {
+    if (this.speaksForName) {
+      recordMCPServerLastError(
+        this.serverName,
+        getErrorMessage(this.client.getLastTransportError() ?? error),
+      );
+    }
+  }
+
+  /** A new listing after the server reported a change to its tools. */
+  private applyListedTools(tools: DiscoveredMCPTool[]): void {
+    this.toolsSnapshot = tools;
+    for (const lease of this.leases) {
+      if (!lease.projected) continue;
+      try {
+        lease.view.refreshTools(tools);
+      } catch (err) {
+        debugLogger.error(
+          `Tool refresh fan-out to view ${lease.sessionId}/${this.serverName} failed: ${redactMcpServerError(this.serverName, String(err))}`,
+        );
+      }
+    }
+    this.emit({
+      kind: 'toolsChanged',
+      serverName: this.serverName,
+      snapshot: this.toolsSnapshot,
+      generation: this._generation,
+    });
   }
 
   /**
-   * Attach a session subscriber. Returns the `PooledConnection`
-   * handle for the caller to interact with (events, release).
-   *
-   * Snapshot replay : immediately invokes
-   * `view.applyTools` / `view.applyPrompts` with the current
-   * snapshots so the new subscriber doesn't miss state captured
-   * between in-flight discover completion and this attach.
+   * Add a lease for `sessionId`. Nothing is registered in the session until
+   * the holder calls `project()` on the returned handle.
    *
    * Cancels drain timer (entry is no longer idle).
    */
   attach(
     sessionId: string,
     view: SessionMcpView,
-    opts?: { skipReplay?: boolean; release?: () => void },
+    opts?: { release?: () => void },
   ): PooledConnection {
     if (this.state === 'closed' || this.state === 'failed') {
       throw new Error(
         `Cannot attach to PoolEntry ${this.id} in state ${this.state}`,
       );
     }
-    const previousState = this.state;
-    const hadRef = this.refs.has(sessionId);
-    const previousView = this.subscribers.get(sessionId);
-    const previousHandle = this.subscriberHandles.get(sessionId);
-    this.refs.add(sessionId);
-    this.subscribers.set(sessionId, view);
+    const lease = new PooledConnectionImpl(
+      this,
+      sessionId,
+      view,
+      opts?.release,
+    );
+    this.leases.add(lease);
     this.cancelDrainTimer();
     if (this.state === 'draining') this.state = 'active';
-
-    // Snapshot replay: synchronously apply current state so the new
-    // view doesn't see a transient empty state.
-    //
-    // `skipReplay` is reserved for callers that have already projected the
-    // snapshot into their registries. Current pooled and unpooled acquisition
-    // paths both replay here so SessionMcpView remains authoritative.
-    if (this.state === 'active' && opts?.skipReplay !== true) {
-      try {
-        view.applyTools(this.toolsSnapshot);
-        view.applyPrompts(this.promptsSnapshot);
-        view.applyResources(this.resourcesSnapshot);
-      } catch (err) {
-        if (!hadRef) {
-          this.refs.delete(sessionId);
-          this.subscribers.delete(sessionId);
-          this.subscriberHandles.delete(sessionId);
-          try {
-            view.teardown();
-          } catch {
-            /* best effort rollback */
-          }
-        } else if (previousView) {
-          this.subscribers.set(sessionId, previousView);
-          if (previousHandle) {
-            this.subscriberHandles.set(sessionId, previousHandle);
-          }
-        }
-        if (previousState === 'draining' && this.refs.size === 0) {
-          this.startDrainTimer(this.opts.drainDelayMs);
-        } else {
-          this.state = previousState;
-        }
-        debugLogger.error(
-          `Snapshot replay failed for ${sessionId}/${this.serverName}: ${String(err)}`,
-        );
-        throw err;
-      }
+    if (this.idle) {
+      this.idle = false;
+      this.client.muteStatus?.(this.restarting);
+      this.updateGlobalStatus();
     }
+    return lease;
+  }
 
-    const handle = new PooledConnectionImpl(this, sessionId, opts?.release);
-    this.subscriberHandles.set(sessionId, handle);
-    return handle;
+  /** Apply the current snapshots through `lease`'s view. */
+  projectLease(lease: PooledConnectionImpl): void {
+    if (!this.leases.has(lease)) {
+      throw new Error(`Cannot project released MCP connection ${this.id}`);
+    }
+    lease.projected = true;
+    if (this.state !== 'active') return;
+    try {
+      lease.view.applyTools(this.toolsSnapshot);
+      lease.view.applyPrompts(this.promptsSnapshot);
+      lease.view.applyResources(this.resourcesSnapshot);
+    } catch (err) {
+      lease.projected = false;
+      try {
+        lease.view.teardown();
+      } catch {
+        /* best effort rollback */
+      }
+      debugLogger.error(
+        `Snapshot replay failed for ${lease.sessionId}/${this.serverName}: ${redactMcpServerError(this.serverName, String(err))}`,
+      );
+      throw err;
+    }
   }
 
   /**
-   * Refresh one attached session's metadata without reconnecting the shared
+   * Refresh one lease's per-session metadata without reconnecting the shared
    * transport. The view owns filtering and per-session tool decoration; the
    * entry remains the single source of truth for discovery snapshots.
    */
-  updateSessionConfig(sessionId: string, cfg: MCPServerConfig): void {
+  updateLeaseConfig(lease: PooledConnectionImpl, cfg: MCPServerConfig): void {
     if (this.isTerminated()) {
       throw new Error(
         `Cannot update config on PoolEntry ${this.id} in state ${this.state}`,
       );
     }
-    const view = this.subscribers.get(sessionId);
-    if (!view) {
+    if (!this.leases.has(lease)) {
       throw new Error(
-        `Cannot update config for detached session ${sessionId} on PoolEntry ${this.id}`,
+        `Cannot update config for detached session ${lease.sessionId} on PoolEntry ${this.id}`,
       );
     }
-    if (!view.updateConfig(cfg)) return;
-    if (this.state === 'active') {
-      view.applyTools(this.toolsSnapshot);
-      view.applyPrompts(this.promptsSnapshot);
-      view.applyResources(this.resourcesSnapshot);
+    if (!lease.view.updateConfig(cfg)) return;
+    if (lease.projected && this.state === 'active') {
+      lease.view.applyTools(this.toolsSnapshot);
+      lease.view.applyPrompts(this.promptsSnapshot);
+      lease.view.applyResources(this.resourcesSnapshot);
     }
   }
 
   /**
-   * Detach a session subscriber. Tears down the subscriber's
-   * registrations via `view.teardown()` and removes the ref.
-   * Caller (pool) starts the drain timer when `refs.size === 0`.
+   * Remove one lease. Only a projected lease has registrations to remove.
+   * The pool starts the drain timer when no lease is left.
    */
-  detach(sessionId: string): void {
-    const view = this.subscribers.get(sessionId);
-    if (view) {
-      try {
-        view.teardown();
-      } catch (err) {
-        debugLogger.error(
-          `View teardown failed for ${sessionId}/${this.serverName}: ${String(err)}`,
-        );
-      }
+  detachLease(lease: PooledConnectionImpl): void {
+    if (!this.leases.delete(lease) || !lease.projected) return;
+    lease.projected = false;
+    try {
+      lease.view.teardown();
+    } catch (err) {
+      debugLogger.error(
+        `View teardown failed for ${lease.sessionId}/${this.serverName}: ${redactMcpServerError(this.serverName, String(err))}`,
+      );
     }
-    this.subscribers.delete(sessionId);
-    this.subscriberHandles.delete(sessionId);
-    this.refs.delete(sessionId);
+  }
+
+  /** Release every lease of `sessionId` on this entry. */
+  detach(sessionId: string): void {
+    for (const lease of [...this.leases]) {
+      if (lease.sessionId === sessionId) lease.release();
+    }
+  }
+
+  private releaseAllLeases(): void {
+    for (const lease of [...this.leases]) lease.release();
   }
 
   /**
@@ -693,6 +808,14 @@ export class PoolEntry {
   startDrainTimer(delayMs: number): void {
     this.cancelDrainTimer();
     this.state = 'draining';
+    if (this.speaksForName) {
+      this.idle = true;
+      this.client.muteStatus?.(true);
+      updateMCPServerStatus(
+        this.serverName,
+        this.aggregateStatusByName(this.serverName),
+      );
+    }
     // Track first-idle time for the hard MAX_IDLE cap; only set if
     // not already idle (don't reset on flap).
     if (this.firstIdleAt === undefined) {
@@ -775,6 +898,9 @@ export class PoolEntry {
     // entry mid-teardown (zombie connection). Now any concurrent
     // attach sees 'closed' immediately and rejects.
     this.state = 'closed';
+    // From here on the status of the name is the aggregate the pool writes,
+    // not this client's own "disconnected".
+    this.client.muteStatus?.(true);
     // missed sibling of
     // C4 fix. Pre-fix `localStatus = DISCONNECTED` happened AFTER
     // `await sweepAndDisconnect` — during that async yield,
@@ -793,10 +919,7 @@ export class PoolEntry {
     // Detach the module-level status listener now that this entry
     // is terminal — leaving it attached would leak across entry
     // recreation.
-    if (this.statusChangeListener) {
-      removeMCPStatusChangeListener(this.statusChangeListener);
-      this.statusChangeListener = undefined;
-    }
+    this.detachStatusListeners();
     // Notify any remaining subscribers BEFORE disconnecting so
     // pending callTool promises can route to MCPCallInterruptedError.
     this.emit({
@@ -805,11 +928,7 @@ export class PoolEntry {
       generation: this._generation,
       reason: 'transport_closed',
     });
-    // Tear down all subscriber views in case the pool didn't
-    // releaseSession explicitly (defense in depth).
-    for (const [sid] of this.subscribers) {
-      this.detach(sid);
-    }
+    this.releaseAllLeases();
     // SIGTERM descendant
     // processes + disconnect via the shared `sweepAndDisconnect`
     // helper. Wrapper processes (`npx`, `uvx`, `pnpm dlx`) spawn the
@@ -876,9 +995,7 @@ export class PoolEntry {
       result.pidSweepError =
         err instanceof Error ? err : new Error(String(err));
       debugLogger.warn(
-        `Descendant pid sweep failed for ${this.id} (${reason}): ${String(
-          err,
-        )}. Proceeding with disconnect.`,
+        `Descendant pid sweep failed for ${this.id} (${reason}): ${redactMcpServerError(this.serverName, String(err))}. Proceeding with disconnect.`,
       );
     }
     try {
@@ -893,7 +1010,7 @@ export class PoolEntry {
       // Note: was previously stored on `SweepResult.disconnectError`
       // but had no reader — removed as dead data.
       debugLogger.error(
-        `client.disconnect failed for ${this.id} (${reason}): ${String(err)}`,
+        `client.disconnect failed for ${this.id} (${reason}): ${redactMcpServerError(this.serverName, String(err))}`,
       );
     }
     return result;
@@ -963,6 +1080,10 @@ export class PoolEntry {
     }
     const oldGen = this._generation;
     this._generation += 1;
+    this.client.muteStatus?.(true);
+    this.localStatus = MCPServerStatus.CONNECTING;
+    this.suppressNextStatusEcho = this.speaksForName;
+    this.updateGlobalStatus();
     this.emit({
       kind: 'disconnected',
       serverName: this.serverName,
@@ -1002,16 +1123,19 @@ export class PoolEntry {
       // and the HTTP restart-route handler never returned. The
       // timeout falls through to the existing catch (which sweeps
       // descendants and transitions to `'failed'`).
+      const discoveryStartedAt = Date.now();
       const timeoutMs = discoveryTimeoutFor(this.cfg);
       snap = await runWithTimeout(
         (async () => {
           await this.client.connect();
+          this.connection = new McpCallConnection(this);
           // pool
           // restart path opts out of applyConfigFilters; per-session
           // SessionMcpView is the authoritative filter (mirrors the
           // pool spawn path in mcp-transport-pool.ts).
           return this.client.discoverAndReturn(this.cliConfig, {
             applyConfigFilters: false,
+            discoveryStartedAt,
           });
         })(),
         timeoutMs,
@@ -1020,7 +1144,7 @@ export class PoolEntry {
       );
     } catch (err) {
       debugLogger.error(
-        `Restart of ${this.id} failed at connect/discover: ${String(err)}. Transitioning to 'failed'.`,
+        `Restart of ${this.id} failed at connect/discover: ${redactMcpServerError(this.serverName, String(err))}. Transitioning to 'failed'.`,
       );
       // the failure
       // catch previously skipped the descendant pid sweep, leaving
@@ -1030,28 +1154,27 @@ export class PoolEntry {
       // targets the NEW transport's pid (the OLD transport was
       // already disconnected pre-attempt). Best-effort; per-pid
       // failures tolerated by sigtermPids inside the helper.
+      this.recordError(err);
       await this.sweepAndDisconnect('restart_failed');
       this.state = 'failed';
       this.localStatus = MCPServerStatus.DISCONNECTED;
       this.suppressNextStatusEcho = true;
       this.updateGlobalStatus();
       // Detach the status listener — terminal state mirrors forceShutdown.
-      if (this.statusChangeListener) {
-        removeMCPStatusChangeListener(this.statusChangeListener);
-        this.statusChangeListener = undefined;
-      }
+      this.detachStatusListeners();
       this.emit({
         kind: 'failed',
         serverName: this.serverName,
         generation: this._generation,
-        lastError: err instanceof Error ? err.message : String(err),
+        lastError: redactMcpServerError(
+          this.serverName,
+          err instanceof Error ? err.message : String(err),
+        ),
       });
       // Detach all subscribers since the entry is terminal — they'll
       // get the `failed` event above and remove this server's tools
       // from their session registries via SessionMcpView.teardown.
-      for (const [sid] of this.subscribers) {
-        this.detach(sid);
-      }
+      this.releaseAllLeases();
       this.onClosed(this.id);
       throw err;
     }
@@ -1142,26 +1265,27 @@ export class PoolEntry {
     // promptsChanged alone leaves session ToolRegistry instances
     // holding stale pre-restart registrations. Latent until commit 5
     // landed the restart HTTP route — now it's a correctness bug.
-    // Iterate `this.subscribers` directly and re-apply the fresh
+    // Iterate the projected leases directly and re-apply the fresh
     // snapshots so each session's registry gets the new tools/prompts/
     // resources (SessionMcpView.applyTools handles the
     // remove-old-then-register-new contract internally).
-    for (const [sid, view] of this.subscribers) {
+    for (const lease of this.leases) {
+      if (!lease.projected) continue;
       try {
-        view.applyTools(this.toolsSnapshot);
-        view.applyPrompts(this.promptsSnapshot);
-        view.applyResources(this.resourcesSnapshot);
+        lease.view.applyTools(this.toolsSnapshot);
+        lease.view.applyPrompts(this.promptsSnapshot);
+        lease.view.applyResources(this.resourcesSnapshot);
       } catch (err) {
         debugLogger.error(
-          `Restart fan-out to view ${sid}/${this.serverName} failed: ${String(
-            err,
-          )}`,
+          `Restart fan-out to view ${lease.sessionId}/${this.serverName} failed: ${redactMcpServerError(this.serverName, String(err))}`,
         );
       }
     }
     this.localStatus = MCPServerStatus.CONNECTED;
+    this.client.muteStatus?.(!this.speaksForName);
     this.suppressNextStatusEcho = true;
     this.updateGlobalStatus();
+    this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
     this.emit({
       kind: 'reconnected',
       serverName: this.serverName,
@@ -1221,9 +1345,10 @@ export class PoolEntry {
       } catch (err) {
         debugLogger.error(
           `PoolEntry listener error for ${this.id} ` +
-            `(event.kind=${event.kind}): ${
-              err instanceof Error ? err.message : String(err)
-            }`,
+            `(event.kind=${event.kind}): ${redactMcpServerError(
+              this.serverName,
+              err instanceof Error ? err.message : String(err),
+            )}`,
         );
       }
     }
@@ -1244,6 +1369,7 @@ export class PoolEntry {
    * because only the pool can see sibling entries.
    */
   private updateGlobalStatus(): void {
+    if (!this.speaksForName) return;
     const aggregated = this.aggregateStatusByName(this.serverName);
     updateMCPServerStatus(this.serverName, aggregated);
   }
@@ -1255,30 +1381,23 @@ export class PoolEntry {
 }
 
 /**
- * Public-facing connection handle. Wraps an entry-scoped event
- * listener so subscribers can `release()` cleanly without leaking
- * listeners.
+ * Public-facing connection handle: one lease on an entry. Wraps an
+ * entry-scoped event listener so holders can `release()` cleanly without
+ * leaking listeners.
  */
 class PooledConnectionImpl implements PooledConnection {
   private readonly listeners = new Set<(e: PoolEvent) => void>();
   private released = false;
+  /** Whether this lease's view has registered into the session. */
+  projected = false;
 
   constructor(
     private readonly entry: PoolEntry,
     readonly sessionId: string,
-    // the `_view`
-    // parameter was accepted but never stored or referenced. The
-    // underscore prefix signaled intent ("kept for parity / future
-    // use") but the deferred-need never materialized; per-subscriber
-    // filters live on `SessionMcpView` itself, not on the connection
-    // handle. Removed entirely to drop the dead parameter from the
-    // constructor signature and unblock callers from passing through
-    // a redundant arg (the pool's `attach` already wires the view to
-    // the entry's subscriber map at line ~410).
-    // Pool-supplied release callback. Wired by `pool.acquire` to call
-    // `pool.release(id, sessionId)` so subscribers can `handle.release()`
-    // without needing a pool reference.
-    private readonly releaseCallback?: () => void,
+    readonly view: SessionMcpView,
+    // Pool-supplied: runs once when the lease ends, whether its holder
+    // released it or the entry closed under it.
+    private readonly onReleased?: () => void,
   ) {}
 
   get id(): ConnectionId {
@@ -1286,6 +1405,9 @@ class PooledConnectionImpl implements PooledConnection {
   }
   get transportId(): ConnectionId {
     return this.entry.transportId;
+  }
+  get catalogFailure(): { error: unknown } | undefined {
+    return this.entry.catalogFailure;
   }
   get serverName(): string {
     return this.entry.serverName;
@@ -1312,7 +1434,11 @@ class PooledConnectionImpl implements PooledConnection {
         `Cannot update config on released MCP connection ${this.id}`,
       );
     }
-    this.entry.updateSessionConfig(this.sessionId, cfg);
+    this.entry.updateLeaseConfig(this, cfg);
+  }
+
+  project(): void {
+    this.entry.projectLease(this);
   }
 
   on(event: 'event', listener: (e: PoolEvent) => void): this {
@@ -1350,11 +1476,7 @@ class PooledConnectionImpl implements PooledConnection {
       this.entry.internalOff(l);
     }
     this.listeners.clear();
-    // Invoke the pool-supplied release callback so refs are properly
-    // dropped and the drain timer can start at refs=0. Commit-2
-    // review P1 #1 fix: prior to wiring this callback, calling
-    // handle.release() was a no-op and leaked refs until the
-    // session's `releaseSession` bulk-cleanup fired.
-    this.releaseCallback?.();
+    this.entry.detachLease(this);
+    this.onReleased?.();
   }
 }

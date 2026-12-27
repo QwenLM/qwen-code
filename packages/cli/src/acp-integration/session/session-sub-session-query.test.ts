@@ -31,7 +31,7 @@ describe('Session — sub-session query and deferred tool registration', () => {
     );
   });
 
-  it('binds queries to the current caller, aborts immediately, and avoids unhandled rejection on late daemon error', async () => {
+  it('binds queries to the current caller, aborts immediately, and cancels the daemon wait', async () => {
     const query = vi.mocked(mockConfig.setSubSessionQuerier).mock.calls[0][0];
     const controller = new AbortController();
     const ext = vi.mocked(mockClient.extMethod);
@@ -72,7 +72,8 @@ describe('Session — sub-session query and deferred tool registration', () => {
           requestId,
         },
       );
-      // Simulate the bridge responding with an abort error after our local race settled.
+      // A late daemon rejection stays handled by the race itself; asserted as
+      // a property, not as a witness for any particular guard.
       rejectQuery(new Error('Aborted on daemon'));
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(unhandled).toEqual([]);

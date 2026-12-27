@@ -7,6 +7,7 @@
 import { defineConfig } from 'vitest/config';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { caseTimings } from './case-timings.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const timeoutMinutes = Number(process.env['TB_TIMEOUT_MINUTES'] || '5');
@@ -79,7 +80,7 @@ export default defineConfig({
     // fails at the ceiling the suite already enforces.
     hookTimeout: testTimeoutMs,
     globalSetup: './globalSetup.ts',
-    reporters: ['default'],
+    reporters: ['default', ...caseTimings(process.env['QWEN_E2E_TIMINGS'])],
     include: ['**/*.test.ts'],
     exclude: [
       '**/installed/**',
@@ -137,6 +138,9 @@ export default defineConfig({
         __dirname,
         '../packages/sdk-typescript/dist/index.mjs',
       ),
+      // The serve package's subpaths, as its exports map resolves them, so
+      // that a test here can mock a serve module by its package path.
+      '@qwen-code/serve': resolve(__dirname, '../packages/serve/dist'),
     },
   },
 });

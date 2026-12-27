@@ -17,12 +17,22 @@ import globals from 'globals';
 import checkFile from 'eslint-plugin-check-file';
 import noCoreRootBarrelImport, {
   CORE_BARREL_SPECIFIERS,
+  noCoreRootBarrelTypeSideEffect,
 } from './eslint-rules/no-core-root-barrel-import.js';
 import noUtilsUpwardImport from './eslint-rules/no-utils-upward-import.js';
 import noCoreUtilsUpwardImport from './eslint-rules/no-core-utils-upward-import.js';
 import { legacyFilenames } from './eslint.legacy-filenames.mjs';
 import { legacyCoreBarrelImports } from './eslint.legacy-core-barrel-imports.mjs';
 import noConfigObjectCreate from './eslint-rules/no-config-object-create.js';
+
+const architecturePlugin = {
+  rules: {
+    'no-utils-upward-import': noUtilsUpwardImport,
+    'no-core-root-barrel-import': noCoreRootBarrelImport,
+    'no-core-utils-upward-import': noCoreUtilsUpwardImport,
+    'no-core-root-barrel-type-side-effect': noCoreRootBarrelTypeSideEffect,
+  },
+};
 
 // General syntax restrictions applied to every TS/TSX source file. Hoisted so
 // surface-specific overrides (flat config keeps only the last
@@ -48,11 +58,20 @@ const extraneousDependencyTestFiles = [
   '**/test/**',
   '**/tests/**',
 ];
+
 const extraneousDependencyOptions = {
   devDependencies: true,
   optionalDependencies: true,
   peerDependencies: true,
 };
+
+// Shared by the two core-barrel guards below: the value-import rule exempts
+// tests and legacy entries, the inline-type rule does not.
+const cliServeSettingsSources = [
+  'packages/cli/src/**/*.{ts,tsx}',
+  'packages/serve/src/**/*.{ts,tsx}',
+  'packages/settings/src/**/*.{ts,tsx}',
+];
 
 const oxlintConfigs = oxlint.buildFromOxlintConfigFile(
   `${import.meta.dirname}/.oxlintrc.json`,
@@ -203,11 +222,7 @@ export default tseslint.config(
     // cycle. See #9146.
     files: ['packages/cli/src/utils/**/*.{ts,tsx}'],
     plugins: {
-      architecture: {
-        rules: {
-          'no-utils-upward-import': noUtilsUpwardImport,
-        },
-      },
+      architecture: architecturePlugin,
     },
     rules: {
       'architecture/no-utils-upward-import': 'error',
@@ -278,6 +293,11 @@ export default tseslint.config(
             'yargs/**',
             'msw/node',
             '**/generated/**',
+            // The single-file executable of packages/qwen needs two kernel
+            // modules that no entry point exports. An inline exemption would
+            // be reported as unused where harness is not built, as in CI.
+            '@qwen-code/core/dist/src/bootstrap/bunNativesBootstrap.js',
+            '@qwen-code/core/dist/src/services/terminal/terminalPtyProcess.js',
             './styles/tailwind.css',
             './styles/App.css',
             './styles/style.css'
@@ -349,12 +369,7 @@ export default tseslint.config(
     // share this block without redefining the architecture plugin.
     files: ['packages/core/src/**/*.{ts,tsx}'],
     plugins: {
-      architecture: {
-        rules: {
-          'no-core-root-barrel-import': noCoreRootBarrelImport,
-          'no-core-utils-upward-import': noCoreUtilsUpwardImport,
-        },
-      },
+      architecture: architecturePlugin,
     },
     rules: {
       'architecture/no-core-root-barrel-import': 'error',
@@ -362,16 +377,25 @@ export default tseslint.config(
     },
   },
   {
+    // Under verbatimModuleSyntax an inline `{ type X }` from the core package
+    // root is not erased: it emits a bare side-effect import that evaluates all
+    // of core in every test graph reaching the file (#10908). Tests are where
+    // that cost lands, so no file class is exempt here.
+    files: cliServeSettingsSources,
+    plugins: {
+      architecture: architecturePlugin,
+    },
+    rules: {
+      'architecture/no-core-root-barrel-type-side-effect': 'error',
+    },
+  },
+  {
     // Importing a value from core's package root evaluates all of core in
     // every test whose import graph reaches the importing file, which is
-    // where most cli test time goes (#10908). Type-only imports are erased
-    // and stay allowed. Files that predate this rule are listed in
+    // where most cli test time goes (#10908). Declaration-level `import type`
+    // is erased and stays allowed. Files that predate this rule are listed in
     // eslint.legacy-core-barrel-imports.mjs; drop an entry when migrating it.
-    files: [
-      'packages/cli/src/**/*.{ts,tsx}',
-      'packages/serve/src/**/*.{ts,tsx}',
-      'packages/settings/src/**/*.{ts,tsx}',
-    ],
+    files: cliServeSettingsSources,
     ignores: [
       '**/*.{test,spec}.{ts,tsx}',
       '**/__tests__/**',
@@ -388,6 +412,41 @@ export default tseslint.config(
             message:
               "Import from the core module that defines the symbol, e.g. '@qwen-code/qwen-code-core/utils/debugLogger.js'. The package root evaluates all of core in every test that reaches this file (#10908).",
           })),
+        },
+      ],
+    },
+  },
+  {
+    // The protocol package must stay usable without the old core, and in a
+    // browser. The hoisted node_modules resolves every workspace package, so an
+    // import the manifest does not declare would still work here.
+    files: ['packages/acp-protocol/src/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: String.raw`^(?!\.{1,2}/|@agentclientprotocol/sdk$)`,
+              message:
+                'acp-protocol may import only its own modules and types from @agentclientprotocol/sdk.',
+            },
+            {
+              regex: '^@agentclientprotocol/sdk$',
+              allowTypeImports: true,
+              message:
+                'acp-protocol may import only types from @agentclientprotocol/sdk.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...generalRestrictedSyntaxSelectors,
+        {
+          selector: 'ImportExpression, TSImportType',
+          message: 'Use a static import, which the rule above can check.',
         },
       ],
     },
@@ -522,6 +581,7 @@ export default tseslint.config(
       'packages/cli/src/**/*.ts',
       'packages/serve/src/**/*.ts',
       'packages/settings/src/**/*.ts',
+      'packages/acp-protocol/src/**/*.ts',
     ],
     ignores: legacyFilenames.flatMap((name) => [
       `**/${name}.ts`,
@@ -577,6 +637,8 @@ export default tseslint.config(
       'packages/*/scripts/**/*.mjs',
       'packages/*/build.mjs',
       'packages/managed-agent-server/verification/src/test/resources/**/*.mjs',
+      // The example E2E suite's harness scripts also run directly with `node`.
+      'packages/managed-agent-server/verification/example-e2e/**/*.mjs',
       // The same CSI fixtures cold-archived under sdk-java keep the node globals.
       'packages/sdk-java/managed-kubernetes-archive/verification/src/test/resources/**/*.mjs',
       // Cold-archived Kubernetes deployment scripts and their tests (#17427).
@@ -587,7 +649,7 @@ export default tseslint.config(
       // Verification reproducer scripts under docs/ also run with `node`.
       'docs/**/*.mjs',
       // Plan C CDP-tunnel acceptance harness (issue #5626) runs with `node`.
-      'packages/cli/src/serve/cdp-tunnel/acceptance/**/*.mjs',
+      'packages/serve/src/cdp-tunnel/acceptance/**/*.mjs',
       // Desktop skill helper scripts also run with `node`.
       'packages/desktop/.agents/skills/**/scripts/**/*.mjs',
     ],
@@ -705,7 +767,7 @@ export default tseslint.config(
   {
     files: [
       'packages/cli/src/acp-integration/acpAgent.ts',      // console infrastructure for ACP mode
-      'packages/cli/src/utils/stdioHelpers.ts',            // wraps console.clear()
+      'packages/serve/src/support/utils/stdioHelpers.ts',  // wraps console.clear()
     ],
     rules: { 'no-console': 'off' },
   },

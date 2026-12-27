@@ -33,7 +33,8 @@ const debugLogger = createDebugLogger('SKILL_HOOKS');
  *
  * Hooks are registered as session-scoped hooks that persist for the duration
  * of the session. If a hook has `once: true` in its configuration, it will be
- * automatically removed after its first successful execution.
+ * automatically removed after its first successful execution, and the next
+ * invocation of the skill registers it again.
  *
  * @param sessionHooksManager - The session hooks manager instance
  * @param sessionId - The current session ID
@@ -57,6 +58,7 @@ export function registerSkillHooks(
     const matchers = hooksSettings[eventName];
     if (!matchers) continue;
 
+    const precedingHookIds = new Set<string>();
     for (const matcher of matchers) {
       const matcherPattern = matcher.matcher || '';
 
@@ -69,9 +71,13 @@ export function registerSkillHooks(
           continue;
         }
 
-        // Register the hook with skillRoot for environment variable
+        // `once` stays off the runtime config: the HTTP runner would apply
+        // its own per-URL `once`, which a failed run also uses up.
+        const { once, ...declared } = hook as
+          | CommandHookConfig
+          | HttpHookConfig;
         const hookConfig = prepareHookConfig(
-          hook as CommandHookConfig | HttpHookConfig,
+          declared as CommandHookConfig | HttpHookConfig,
           skill.skillRoot,
         );
         const configKey = getSkillHookConfigKey(hookConfig, eventName);
@@ -89,30 +95,48 @@ export function registerSkillHooks(
             : Object.values(HookEventName).flatMap((event) =>
                 sessionHooksManager.getHooksForEvent(sessionId, event),
               );
-        const alreadyRegistered = registeredHooks.some(
+        const skillHooks = registeredHooks.filter(
           (entry) =>
             entry.eventName === eventName &&
+            entry.skillRoot === skill.skillRoot,
+        );
+        const existing = skillHooks.find(
+          (entry) =>
             entry.matcher === matcherPattern &&
-            entry.skillRoot === skill.skillRoot &&
+            (entry.once === true) === (once === true) &&
             getSkillHookConfigKey(entry.config, eventName) === configKey,
         );
-        if (alreadyRegistered) {
+        if (existing) {
+          precedingHookIds.add(existing.hookId);
           debugLogger.debug(
             `Hook for ${eventName} with matcher '${matcherPattern}' from skill '${skill.name}' already registered; skipping duplicate`,
           );
           continue;
         }
 
+        // Restore a consumed hook before the next surviving declaration.
+        // Later hooks take precedence when several replace the tool input.
+        const next =
+          once === true
+            ? skillHooks.find((entry) => !precedingHookIds.has(entry.hookId))
+            : undefined;
+
         // A project skill's hooks are repo-supplied: they register only
         // while the folder is trusted (the caller's gate) and fire only
         // while it still is (the event handler re-checks at fire time).
-        sessionHooksManager.addSessionHook(
+        const hookId = sessionHooksManager.addSessionHook(
           sessionId,
           eventName,
           matcherPattern,
           hookConfig,
-          { skillRoot: skill.skillRoot, trustGated: skill.level === 'project' },
+          {
+            skillRoot: skill.skillRoot,
+            trustGated: skill.level === 'project',
+            once: once === true,
+            beforeHookId: next?.hookId,
+          },
         );
+        precedingHookIds.add(hookId);
 
         const ifProblem = hookIfProblem(hookConfig.if, eventName);
         if (ifProblem === 'invalid') {

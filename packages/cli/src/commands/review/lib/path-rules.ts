@@ -34,6 +34,7 @@
 // that does not earn its tokens on the median matching diff is not a rule.
 
 import { pathTool } from '../script-lint.js';
+import { inertPath } from './paths.js';
 
 export interface PathRule {
   /** Named in the brief, so an agent can say which rule it applied. */
@@ -130,7 +131,7 @@ const SHELL_LANES: PathRule = {
 
 **The fix to suggest: probe the capability, not the platform.** \`skipIf(process.platform === 'darwin')\` is wrong in both directions — it skips a Mac that has coreutils on \`PATH\`, and stays green on a busybox lane that lacks the flag too. \`spawnSync('realpath', ['-m', '--', '/'], { stdio: 'ignore' }).status === 0\` gates on the thing that actually decides the outcome and keeps the coverage wherever the capability exists. Where the production code is genuinely single-platform, say so in the finding: the fix is to gate the **test**, not to weaken the script.
 
-**A finding here needs the lane and the mechanism.** "This may not work on macOS" is a worry; "\`test_macos\` is \`merge_group\`-only and runs \`npm run test:ci\` → \`test:scripts\`, Darwin's \`realpath(1)\` exits 1 on \`-m\`, so the \`|| printf\` fallback keeps the path raw and the assertion at line 2902 fails" is a finding. If you cannot name the lane, you do not have one. **Favour precision over recall here** — a portability guess is the easiest kind for an author to dismiss, and one dismissal teaches them to skip the rest of the review.`,
+**A finding here needs the lane and the mechanism.** For example, "The \`scripts\` group of \`test_macos_shards\` runs on \`merge_group\`, \`schedule\`, and \`workflow_dispatch\`. It invokes \`node scripts/run-macos-ci-group.js\`, which runs \`npm run test:scripts:unit\`. Darwin’s \`realpath(1)\` rejects \`-m\`, so the \`|| printf\` fallback keeps the path raw and the assertion at line 2902 fails." Check the actual workflow and group command in the repository under review. If you cannot name the lane, you do not have one. **Favour precision over recall here** — a portability guess is the easiest kind for an author to dismiss, and one dismissal teaches them to skip the rest of the review.`,
 };
 
 const JAVA: PathRule = {
@@ -314,12 +315,71 @@ That prose is also the only place in the PR where the contract appears in falsif
 **Favour precision over recall here.** A documentation finding is the cheapest kind for an author to dismiss, and the second dismissal teaches them to skim the rest of the review. Every finding names the exact sentence, the exact code path or observation that contradicts it, and what the sentence should say instead — a finding that reports a mismatch without saying which side is wrong is not actionable, and on this rule the answer is often that the **code** is right and the sentence is what has to change.`,
 };
 
+const UI_FILE_EXT = /\.(?:[tj]sx|vue|svelte|astro|css|s[ac]ss|less)$/i;
+const UI_OUTPUT_ROOT = /^(?:build|out)\//i;
+const UI_NESTED_OUTPUT_ROOT =
+  /^(?:packages|apps|libs?|services?|examples?|tools?|android|ios)\/(?:[^/]+\/)(?:(?!src\/|lib\/|source\/)[^/]+\/)?(?:build|out)\//i;
+const UI_NON_PROD_DIR =
+  /(?:^|\/)(?:__tests__|__mocks__|__stories__|stories|__snapshots__|\.storybook|storybook-static|\.next|\.nuxt|\.svelte-kit|\.output|test[-_]?(?:utils|helpers)|e2e[-_]?tests?|testing|tests?|e2e|cypress|playwright|dist|coverage|generated)\//i;
+const UI_NON_PROD_FILE =
+  /(?:^|[./-])(?:test|spec|test(?:[-_]?(?:utils|helpers))?|stories|story|e2e|cy|mocks?|generated|min)\.(?:[tj]sx|vue|svelte|astro|css|s[ac]ss|less)$/i;
+
+const UI_USABILITY: PathRule = {
+  title: 'User interfaces — usability and accessibility',
+  // Matches production view templates and stylesheets across stacks while
+  // staying silent on plain `.ts`/`.js`, `.html` (often static docs, coverage,
+  // or email templates), test/story/fixture trees, `.github/` helper scripts,
+  // and vendored or generated bundles. Every guard is end- or segment-anchored
+  // with no nested quantifiers so matcher cost stays linear on attacker-shaped
+  // PR paths.
+  matches: (p) => {
+    if (!UI_FILE_EXT.test(p)) return false;
+    if (/^\.github\//i.test(p)) return false;
+    if (UI_OUTPUT_ROOT.test(p)) return false;
+    if (UI_NESTED_OUTPUT_ROOT.test(p)) return false;
+    if (NOT_OURS.test(p)) return false;
+    if (UI_NON_PROD_DIR.test(p)) return false;
+    if (UI_NON_PROD_FILE.test(p)) return false;
+    return true;
+  },
+  checklist: `A UI component can pass typecheck and unit tests while locking out keyboard or touch users, breaking in another theme, or stranding the user on an error or empty state. The general dimensions look for logic bugs and security holes; none of them routinely checks whether a real person can reach, read, and operate the control this diff added or changed.
+
+**You are reviewing this diff, not auditing this file.** Pre-existing usability or styling weaknesses on lines this change does not touch are out of scope — the same rule as everywhere else. What is in scope: UI, interactions, and styles this diff **adds or changes**, and safeguards (accessibility attributes, keyboard/touch handlers, theme tokens, empty/error states, responsive rules) this diff **removes**.
+
+**Prove every finding from the code — do not guess rendered layout from CSS.** You do not have a browser renderer here. Report only defects established by the markup, event handlers, state branches, or style declarations in the diff and its callers (for example, an action wired solely to \`:hover\`/\`onMouseEnter\` with no click/focus/touch path, or a fixed width/overflow rule that demonstrably clips content). Do not apply DOM/HTML-only requirements (such as ARIA attributes or CSS \`:hover\` rules) to non-DOM targets such as terminal UI (e.g. Ink) components.
+
+**Blockers (Critical) — the user cannot reach, read, or safely complete the flow:**
+
+- **Reachability gated on a single unsupported input mode.** A primary action or decision-critical state on a touch- or keyboard-capable UI that is reachable only via \`:hover\` / \`onMouseEnter\` (no click, tap, or focus path), or a clickable non-semantic element (\`<div onClick>\`, \`<span onClick>\`) added without keyboard focusability and activation (\`Enter\`/\`Space\`) or native button/link semantics.
+- **Unlabeled interactive controls or broken dialog/overlay focus.** In DOM/browser UIs, a new icon-only button or input with no accessible name (\`aria-label\`, visible label, or \`aria-labelledby\`), or a new/changed modal, drawer, or popover that leaves keyboard focus unreachable or unrecoverable on open/close, cannot be dismissed with \`Escape\`, or bypasses the project's shared portal/layering root so it renders clipped or unstyled.
+- **Broken non-happy states on a newly added or changed flow.** A data-driven view or async action this diff introduces or alters that breaks on empty, loading, error, disabled, or extreme-length input — leaving raw \`undefined\`/\`NaN\`, an unguarded double-submit, a button stuck disabled after an error, or a dead end with no recovery path.
+- **Theme or contrast breakage.** In a project that uses semantic design tokens, CSS custom properties, or light/dark theme palettes, newly added hard-coded raw colors (or removed theme tokens) that make text, borders, or focus indicators unreadable in another supported theme.
+- **Destructive action bypassing confirmation or silently dropping user input.** A new or changed delete/reset/overwrite control that bypasses the codebase's confirmation or undo pattern, or wipes unsaved user input without warning.
+
+**Recommendations (Suggestion) — anchored to this codebase's own primitives or concrete user cost:**
+
+- **Reinventing an existing shared UI primitive or design token.** When the diff hand-rolls a button, modal, dropdown, tooltip, portal, or raw color/spacing set alongside a shared component or token system already present in the repository, name the exact existing primitive or token and the concrete divergence it causes (focus handling, theme drift, portal clipping). Verify the primitive exists in the repo — never invent one.
+- **Persistent chrome or redundant surface without an idle/empty collapse path.** When the diff adds a new always-visible banner, status bar, card, or menu entry that duplicates an existing control in the same region or stays rendered with nothing actionable (zero counts, empty state, or an action the system already performs automatically), report the concrete duplication or persistent screen-space cost for the maintainer to weigh — as a Suggestion, never Critical unless it actually obscures or breaks the primary workflow.
+- **Avoidable interaction friction.** E.g. resetting scroll, filter, or form input on an unrelated update, or splitting a tightly coupled step into extra clicks when neighboring controls handle it inline.
+
+**Not a finding, ever:**
+
+- Subjective aesthetic preferences: alternative colors, border radii, shadows, icon choices, micro-spacing tweaks, or copy/wording polish when the label is already clear and accurate.
+- Asking to add unrequested UI chrome (extra banners, explanatory helper cards, decorative borders, badges, or tooltips) where a minimal surface is already clear — adding UI is a cost, not a default improvement.
+- Asking to restyle, modernize, or "unify" untouched neighboring components or stable stylesheets outside the diff.
+- Speculative visual claims that cannot be established from code alone ("might look cramped on mobile" with no explicit fixed-width, non-wrapping, or overflow-clipping cause in the diff).
+- Applying DOM/browser-only rules to terminal UI (Ink) or other non-DOM view code.
+
+**Favour precision over recall here.** A subjective UI nit is the fastest way to make an author stop reading the entire review. Every finding needs a concrete user-facing failure scenario — the user action or state, the broken or costly outcome, and the exact code path or existing repository primitive that anchors it.`,
+};
+
 /** Every rule, in the order their checklists are appended. */
 export const PATH_RULES: PathRule[] = [
   GITHUB_ACTIONS,
   SHELL_LANES,
   JAVA,
   CONTRACT_DOCS,
+  UI_USABILITY,
 ];
 
 function isOutOfScope(p: string): boolean {
@@ -353,10 +413,10 @@ function describePaths(rule: PathRule, which: readonly string[]): string {
   const prod = which.filter((p) => !demoted(p));
   const rest = which.filter((p) => demoted(p));
   const ordered = [...prod, ...rest];
-  if (ordered.length <= CAP) {
-    return ordered.join(', ');
-  }
-  return `${ordered.slice(0, CAP).join(', ')}, …and ${ordered.length - CAP} more`;
+  const shown = ordered.slice(0, CAP).map(inertPath).join(', ');
+  return ordered.length <= CAP
+    ? shown
+    : `${shown}, …and ${ordered.length - CAP} more`;
 }
 
 /**

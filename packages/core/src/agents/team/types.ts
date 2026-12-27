@@ -179,6 +179,24 @@ export interface TeammateIdentity {
 /** Maximum number of teammates allowed per team. */
 export const MAX_TEAMMATES = 10;
 
+/**
+ * Default per-message turn ceiling for a team teammate when its agent
+ * definition omits `maxTurns` / `runConfig.max_turns`.
+ */
+export const DEFAULT_TEAMMATE_MAX_TURNS = 50;
+
+/**
+ * Default per-message wall-clock ceiling (in minutes) for a team teammate
+ * when its agent definition omits `runConfig.max_time_minutes`.
+ */
+export const DEFAULT_TEAMMATE_MAX_TIME_MINUTES = 10;
+
+/**
+ * Grace window (in ms) before a pending `requestShutdown` force-stops an
+ * unresponsive teammate that never approves or rejects the request.
+ */
+export const DEFAULT_SHUTDOWN_FORCE_TIMEOUT_MS = 30_000;
+
 /** Reserved name for the team leader (case-insensitive in messaging). */
 export const LEADER_NAME = 'leader';
 

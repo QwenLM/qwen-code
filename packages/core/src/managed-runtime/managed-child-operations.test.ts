@@ -39,23 +39,13 @@ import {
   encodeWorkflowLaunchEnvelope,
   workflowLaunchBody,
 } from './managed-child-operations.js';
-import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import { ref } from './managed-child-operations.test-helper.js';
 
 const DEFINITION = {
   definitionId: 'agent-main',
   definitionRevision: 3,
   definitionDigest: 'f'.repeat(64),
 };
-
-function ref(kind: string, id: string): ManagedSessionDurableRef {
-  return Object.freeze({
-    resourceId: id,
-    kind,
-    schemaVersion: 1,
-    byteLength: 2,
-    digest: 'c'.repeat(64),
-  });
-}
 
 const INPUT = ref('managed-input', 'input-1');
 const RESULT = ref('managed-child-result', 'result-1');

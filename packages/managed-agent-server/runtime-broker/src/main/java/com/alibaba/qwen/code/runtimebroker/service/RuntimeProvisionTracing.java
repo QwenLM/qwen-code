@@ -13,7 +13,6 @@ import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
-import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
 
 /** Brackets Runtime Broker lifecycle operations with their spans. */
 final class RuntimeProvisionTracing {
@@ -46,7 +45,7 @@ final class RuntimeProvisionTracing {
                 .startDetached();
         return run(span, inParent, provision, (ignored, error) -> {
             if (error != null) {
-                span.setError(unwrap(error).getClass().getSimpleName(), null);
+                span.recordSafeError(error);
             }
             metrics.recordRuntimeProvision(provisionerKind, error == null ? "ok" : "error",
                     Math.max(0L, System.nanoTime() - startedAt));
@@ -60,7 +59,7 @@ final class RuntimeProvisionTracing {
                 .startDetached();
         return run(span, inParent, work, (ignored, error) -> {
             if (error != null) {
-                span.setError(unwrap(error).getClass().getSimpleName(), null);
+                span.recordSafeError(error);
             }
         });
     }
@@ -75,7 +74,7 @@ final class RuntimeProvisionTracing {
                 .startDetached();
         return run(span, inCaller, work, (reclaimed, error) -> {
             if (error != null) {
-                span.setError(unwrap(error).getClass().getSimpleName(), null);
+                span.recordSafeError(error);
             } else {
                 span.setAttribute("managed_agent.runtime.reclaimed", Boolean.TRUE.equals(reclaimed));
             }

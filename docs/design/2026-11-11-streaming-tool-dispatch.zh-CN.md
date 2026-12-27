@@ -68,7 +68,7 @@ main 把一个模型轮跑完、收集其工具调用，然后作为一批执行
 
 **入口。** 内核在轮次开始前创建 headless 的默认执行器，headless 可以基于它接入。AgentCore 也在轮次开始前提供执行器。启用前，执行器须改用传入的尝试 signal，并将直接发布的 `TOOL_CALL` 和 `TOOL_RESULT` 事件留到批次接纳调用后再发。这两个事件会进入 AgentCore 的会话记录。Ink TUI 和 OpenTUI 在 `onRoundEnd` 中交出 scheduler，ACP 分开运行模型轮和工具批。这些入口须先能在轮次开始时提供执行器。
 
-**设置与验收测试。** `experimental.streamingToolDispatch` 默认关闭，只在内核上读取（`experimental.eventBusAgentLoop`）。对照开关两种状态，验证符合条件的调用前缀、启动钩子的调用次数和结果顺序。验证只读后台 shell、`AUTO` 模式下须经分类的 shell，以及 AgentCore 未声明或禁止执行的工具都不会提前启动。覆盖 headless 的有限预算（含零）、完整读取结果被丢弃后再次读取同一文件，以及调用被跳过时 AgentCore 会话记录的一致性。验证重试复用尚在执行的调用 ID、有提前调用在执行时中止，以及运行 signal 尚未中止、执行器忽略取消时的请求抛错。检查原始错误仍可返回，且清理在截止时间内完成。
+**设置与验收测试。** `experimental.streamingToolDispatch` 默认关闭，只在内核上读取。对照开关两种状态，验证符合条件的调用前缀、启动钩子的调用次数和结果顺序。验证只读后台 shell、`AUTO` 模式下须经分类的 shell，以及 AgentCore 未声明或禁止执行的工具都不会提前启动。覆盖 headless 的有限预算（含零）、完整读取结果被丢弃后再次读取同一文件，以及调用被跳过时 AgentCore 会话记录的一致性。验证重试复用尚在执行的调用 ID、有提前调用在执行时中止，以及运行 signal 尚未中止、执行器忽略取消时的请求抛错。检查原始错误仍可返回，且清理在截止时间内完成。
 
 ## 2026-11-11 的建议
 

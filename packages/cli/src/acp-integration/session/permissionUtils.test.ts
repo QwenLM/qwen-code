@@ -6,9 +6,11 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { RequestError } from '@agentclientprotocol/sdk';
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
+  permissionFailureHint,
   requestPermissionWithAbort,
   resolvePermissionOutcome,
   toPermissionOptions,
@@ -337,7 +339,36 @@ describe('permissionUtils', () => {
     });
   });
 
-  it('places classifier fallback guidance before other content', () => {
+  it('tags only the AUTO guidance and keeps plain text for older clients', () => {
+    const message =
+      'Auto mode reached its session denial limit (reason). Review it manually.';
+    const content = buildPermissionRequestContent({
+      type: 'exec',
+      title: 'Run',
+      command: 'test',
+      rootCommand: 'test',
+      warnings: [message],
+      autoModeFallback: { reason: 'total_denial', message, detail: 'reason' },
+      onConfirm: async () => undefined,
+    });
+    expect(content).toEqual([
+      {
+        type: 'content',
+        content: {
+          type: 'text',
+          text: message,
+          _meta: {
+            autoModeFallback: { reason: 'total_denial', detail: 'reason' },
+          },
+        },
+      },
+      { type: 'content', content: { type: 'text', text: message } },
+    ]);
+  });
+
+  it('keeps legacy classifier guidance untagged before other content', () => {
+    const message =
+      'Auto mode reached its session denial limit (timeout). Review it manually.';
     const content = buildPermissionRequestContent({
       type: 'edit',
       title: 'Confirm edit',
@@ -347,10 +378,7 @@ describe('permissionUtils', () => {
       originalContent: 'a',
       newContent: 'b',
       warnings: ['Existing warning'],
-      autoModeFallback: {
-        reason: 'classifier_unavailable',
-        message: 'Classifier unavailable. Default Mode is recommended.',
-      },
+      autoModeFallback: { reason: 'total_denial', message },
       onConfirm: async () => undefined,
     });
 
@@ -359,22 +387,22 @@ describe('permissionUtils', () => {
       'content',
       'diff',
     ]);
-    expect(content[0]).toMatchObject({
-      content: {
-        text: 'Classifier unavailable. Default Mode is recommended.',
-      },
+    expect(content[0]).toEqual({
+      type: 'content',
+      content: { type: 'text', text: message },
     });
   });
 
   it('accepts only an option that was actually offered', () => {
-    const options = toPermissionOptions({
-      type: 'exec',
+    const details = {
+      type: 'exec' as const,
       title: 'Confirm shell',
       command: 'python script.py',
       rootCommand: 'python',
       hideAlwaysAllow: true,
       onConfirm: async () => undefined,
-    });
+    };
+    const options = toPermissionOptions(details);
     expect(
       resolvePermissionOutcome(
         {
@@ -384,8 +412,9 @@ describe('permissionUtils', () => {
           },
         },
         options,
+        details,
       ),
-    ).toBe(ToolConfirmationOutcome.ProceedOnce);
+    ).toMatchObject({ outcome: ToolConfirmationOutcome.ProceedOnce });
     expect(() =>
       resolvePermissionOutcome(
         {
@@ -395,6 +424,7 @@ describe('permissionUtils', () => {
           },
         },
         options,
+        details,
       ),
     ).toThrow('unoffered option');
   });
@@ -418,5 +448,33 @@ describe('permissionUtils', () => {
     controller.abort();
     await expect(request).rejects.toThrow('aborted');
     resolveRequest?.({} as never);
+  });
+
+  describe('permissionFailureHint', () => {
+    const reason = 'Workspace is already registered as "Saved Name".';
+    const data = { errorKind: 'desktop_project_request', hint: reason };
+
+    it('reads back the reason the log-safe channel kept in data.hint', () => {
+      expect(
+        permissionFailureHint(new RequestError(-32602, 'Invalid params', data)),
+      ).toBe(`: ${reason}`);
+    });
+
+    it('does not repeat a reason an unguarded channel left in the message', () => {
+      expect(
+        permissionFailureHint(RequestError.invalidParams(data, reason)),
+      ).toBe('');
+    });
+
+    it('adds nothing when the rejection carries no safe hint', () => {
+      expect(permissionFailureHint(new Error('ACP host disconnected'))).toBe(
+        '',
+      );
+      expect(permissionFailureHint({ data: { hint: '' } })).toBe('');
+      expect(permissionFailureHint({ data: { hint: 42 } })).toBe('');
+      expect(permissionFailureHint({})).toBe('');
+      expect(permissionFailureHint('disconnected')).toBe('');
+      expect(permissionFailureHint(null)).toBe('');
+    });
   });
 });

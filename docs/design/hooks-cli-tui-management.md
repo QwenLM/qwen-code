@@ -2,7 +2,7 @@
 
 [English](hooks-cli-tui-management.md) | [简体中文](hooks-cli-tui-management.zh-CN.md)
 
-Status: implemented in this change (PR 3 of the hooks management split).
+Status: landed in main via #19965 (squash `f6aeb5b4db6e`, 2026-12-13); PR 3 of the hooks management split.
 Date: 2026-12-11.
 
 ## Problem statement

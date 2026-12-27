@@ -2,7 +2,7 @@
 
 [English](rust-native-restore-and-page-select.md) | [简体中文](rust-native-restore-and-page-select.zh-CN.md)
 
-状态：已实现，待跨平台验证（2026-12-13）。
+状态：已随 #20210 合入（2026-12-13）。attribution sidecar 优先级、helper 分段边界（helper segment bounds）与其余评审项由 #20287 承载；Windows 原生运行尚无覆盖，macOS 仅由 CI 的 arm64-darwin runner 原生覆盖。
 
 ## 问题与范围
 

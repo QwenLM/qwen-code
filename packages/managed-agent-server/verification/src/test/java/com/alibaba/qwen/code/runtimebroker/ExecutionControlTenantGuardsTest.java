@@ -63,7 +63,7 @@ class ExecutionControlTenantGuardsTest {
             JdbcRuntimeBindingRepository.lockPlacementDomain(connection, sentinel);
             try (var statement = connection.prepareStatement(
                     "SELECT tenant_id FROM ma_tenant_guard"
-                            + " WHERE guard_domain = 'runtime_placement' AND tenant_id = ?")) {
+                            + " WHERE guard_domain = 'placement' AND tenant_id = ?")) {
                 statement.setString(1, sentinel);
                 try (var rows = statement.executeQuery()) {
                     assertTrue(rows.next());
@@ -287,13 +287,13 @@ class ExecutionControlTenantGuardsTest {
                         JdbcRuntimeBindingRepository.lockPlacementDomain(connection, tenant);
                     }
                     try (var insert = connection.prepareStatement("INSERT INTO ma_tenant_guard (tenant_id,"
-                            + " guard_domain) VALUES (?, 'output_publication') ON DUPLICATE KEY UPDATE"
+                            + " guard_domain) VALUES (?, 'publication') ON DUPLICATE KEY UPDATE"
                             + " tenant_id = tenant_id")) {
                         insert.setString(1, tenant);
                         insert.executeUpdate();
                     }
                     try (var lock = connection.prepareStatement("SELECT tenant_id FROM ma_tenant_guard WHERE"
-                            + " guard_domain = 'output_publication' AND tenant_id = ? FOR UPDATE")) {
+                            + " guard_domain = 'publication' AND tenant_id = ? FOR UPDATE")) {
                         lock.setString(1, tenant);
                         lock.executeQuery().close();
                     }

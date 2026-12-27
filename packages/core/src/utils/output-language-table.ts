@@ -74,6 +74,12 @@ export const OUTPUT_LANGUAGE_TABLE: readonly OutputLanguageEntry[] = [
     nativeName: '日本語',
   },
   {
+    code: 'ko',
+    id: 'ko-KR',
+    fullName: 'Korean',
+    nativeName: '한국어',
+  },
+  {
     code: 'pt',
     id: 'pt-BR',
     fullName: 'Portuguese',
@@ -84,6 +90,12 @@ export const OUTPUT_LANGUAGE_TABLE: readonly OutputLanguageEntry[] = [
     id: 'fr-FR',
     fullName: 'French',
     nativeName: 'Français',
+  },
+  {
+    code: 'es',
+    id: 'es-ES',
+    fullName: 'Spanish',
+    nativeName: 'Español',
   },
   {
     code: 'ca',

@@ -174,6 +174,25 @@ class HostedProcessCrashIT {
         return jdbc;
     }
 
+    static ObjectNode outOfOrderSuffix(ObjectNode batch) {
+        long after = batch.path("afterSequence").asLong();
+        var events = batch.path("events");
+        // Ephemeral text can share the current cursor. Omit a committed event as well to create a real gap.
+        for (int i = 0; i + 1 < events.size(); i++) {
+            long id = events.get(i).path("id").asLong();
+            if (id > after) {
+                var early = batch.deepCopy();
+                early.put("afterSequence", id);
+                var suffix = early.putArray("events");
+                for (int j = i + 1; j < events.size(); j++) {
+                    suffix.add(events.get(j));
+                }
+                return early;
+            }
+        }
+        return null;
+    }
+
     private final class CoordinatorRestartFixture implements AutoCloseable {
         private final JdbcTemplate jdbc;
         private final Path root;
@@ -250,15 +269,11 @@ class HostedProcessCrashIT {
                         return true;
                     }
                     var batch = (ObjectNode) JSON.readTree(request.body());
-                    var events = batch.path("events");
-                    if (events.size() < 2) {
+                    var early = outOfOrderSuffix(batch);
+                    if (early == null) {
                         return true;
                     }
                     long after = batch.path("afterSequence").asLong();
-                    // Send a real suffix from the committed journal ahead of the batch that fills its gap.
-                    var early = batch.deepCopy();
-                    early.put("afterSequence", events.get(0).path("id").asLong());
-                    early.withArray("events").remove(0);
                     HttpResponse<String> reply = sendIngest(receiver, request, early);
                     assertThat(reply.statusCode()).as("out-of-order suffix: %s", reply.body()).isEqualTo(409);
                     JsonNode error = JSON.readTree(reply.body()).path("error");

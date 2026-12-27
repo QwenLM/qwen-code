@@ -4,7 +4,7 @@
 
 ## Behavior
 
-`WebShell` and `WebShellWithProviders` accept an optional `composerGlowEnabled` prop. Omitting it keeps the current focus glow and typing pulse. Passing `false` hides both glow layers and skips their animation listeners.
+`WebShell` and `WebShellWithProviders` accept an optional `composerGlowEnabled` prop. It defaults to `false`, hiding both glow layers and skipping their animation listeners. Passing `true` enables the focus glow and typing pulse.
 
 ## Implementation
 
@@ -12,4 +12,4 @@ The shared composer customization carries the prop to the main chat, split panes
 
 ## Verification
 
-Focus the desktop composer and type to confirm the default glow and pulse. Switch the prop to `false` while focused and verify that the glow layers disappear immediately and further keystrokes still edit the draft. Switch back to `true` and verify that typing triggers the pulse again.
+Focus the desktop composer with the default prop and confirm both glow layers are absent and typing does not pulse. Switch the prop to `true` and verify the focus glow and typing pulse appear. Switch the prop to `false` while focused and verify that the glow layers disappear immediately and further keystrokes still edit the draft. Switch back to `true` and verify that typing triggers the pulse again.

@@ -31,7 +31,7 @@ MQ2 列出的每一行都是对着单个应用跑的：H2 数据库，Harness �
 - **拓扑。** 每个节点都加入共享的唤醒 bootstrap 组，订阅唯一的 bootstrap lite topic；也都加入共享的 owner 组，订阅自己 Harness 写入的每个 Session 的 lite topic。监听器在完成 SQL 检查与认领之后返回（客户端随即确认），加载则排进一个小线程池。
 - **生产者。** 两条线都异步发送，并捕获一切失败。唯一的重试是客户端自带的（总共三次尝试，请求超时三秒）；没有应用层重试，也没有故障期缓冲。journal 的交接在提交线程上执行；公开事件的交接把批次复制进一个 1024 批的队列，同样在提交线程上。
 - **启动。** 能力探针、发送探针、owner 消费者和 bootstrap 订阅原先只要 broker 不可达就会让 Spring 上下文启动失败；此后已在 [2026-12-12-managed-agent-event-transport-soft-degrade](2026-12-12-managed-agent-event-transport-soft-degrade.zh-CN.md)（#14249）改为 broker 不可达时软降级启动并在后台重跑两项能力探针后自动重连，而有应答但拒绝 LiteTopic、LITE 主题类型或必需 LITE 消费组的 broker 仍保持启动快速失败。
-- **时钟。** 唤醒判断与 journal writer 租约读数据库时钟。Turn 调度租约与各 relay 账本的租约用 JVM 时钟打时间戳。Turn 调度租约此后已改用数据库时间（[2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.zh-CN.md)）。
+- **时钟。** 唤醒判断与 journal writer 租约读数据库时钟。Turn 调度租约与各 relay 账本的租约用 JVM 时钟打时间戳。两者此后都已改用数据库时间（[2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.zh-CN.md)、[2026-12-22-managed-claim-database-clock](2026-12-22-managed-claim-database-clock.zh-CN.md)）。
 - **围栏。** 唤醒不携带 epoch。在每个唤醒都要过的检查（Session 存在、workspace 与 journal 一致、序号已提交、Session 与 journal 未终结）之后，过期唤醒只会被活着的 writer 或认领水位拒绝。
 
 ## 设计：门禁
@@ -61,8 +61,8 @@ MQ2 列出的每一行都是对着单个应用跑的：H2 数据库，Harness �
 
 发现 1–3、5 与 6 是现有实现与 §8 文字不一致的地方；4 与 7 是各行所依赖的现有特性。
 
-1. **节点在处理唤醒时崩溃，会让 bootstrap 通道停顿约两分钟。** LiteTopic 只有在 broker 让死掉的客户端过期（它的连接过期时限，默认两分钟）之后，才把崩溃成员未确认的消息交给另一个成员，而该 lite topic 后续的消息都按顺序排在它后面。本机用同组两个成员的探针实测：被占住的消息 124 秒后才到达另一个成员，崩溃 5 秒后发出的消息与它一起到达；门禁两条崩溃行的各次本机运行中，唤醒在 121–129 秒后转移。在共享的 bootstrap 通道上，这意味着全集群所有 Session 的唤醒。没有消息丢失——每个唤醒只是晚到——也没有任何输入账本依赖这条通道。被杀时手上没有未确认消息的节点不会占住通道：下一个唤醒在该行的等待时限内就到达了另一个节点。（§8：「broker 再投递；Session 被晚唤醒」——属实，但晚是以分钟计，而且是所有 Session。）
-2. **没有生产者重试缓冲。** 面对挂住的 proxy（用 SIGSTOP 冻结），客户端自带的尝试（每次三秒）能扛过几秒钟的停顿——本机的短时故障运行中（冻结持续一个 Turn）一条都没丢——但 proxy 离开更久时发出的信封会被丢弃，并打一条注明事件的 `WARN`，之后也不会补发（本机一次长时故障行的运行中丢了 13 条 journal 信封和 4 条公开信封）。提交路径不受影响：冻结期间，提交线程上的两种交接都只有个位数毫秒。（§8：「生产者以有界缓冲重试」——未实现；故障期间丢失的唤醒靠它的账本恢复。）
+1. **节点在处理唤醒时崩溃，会让 bootstrap 通道停顿约两分钟。** LiteTopic 只有在 broker 让死掉的客户端过期（它的连接过期时限，默认两分钟）之后，才把崩溃成员未确认的消息交给另一个成员，而该 lite topic 后续的消息都按顺序排在它后面。本机用同组两个成员的探针实测：被占住的消息 124 秒后才到达另一个成员，崩溃 5 秒后发出的消息与它一起到达；门禁两条崩溃行的各次本机运行中，唤醒在 121–129 秒后转移。在共享的 bootstrap 通道上，这意味着全集群所有 Session 的唤醒。没有消息丢失——每个唤醒只是晚到——也没有任何输入账本依赖这条通道。被杀时手上没有未确认消息的节点不会占住通道：下一个唤醒在该行的等待时限内就到达了另一个节点。（§8：「broker 再投递；Session 被晚唤醒」——属实，但晚是以分钟计，而且是所有 Session。）此后已在 [2026-12-14-managed-agent-event-transport-wake-sharding](2026-12-14-managed-agent-event-transport-wake-sharding.zh-CN.md)（#14251）修复：共享唤醒引导通道按 Session id 拆分为固定分片（默认 `16`、可配 `1..256`），崩溃节点未确认的唤醒仅延迟其所在分片，其他分片的无关 Session 在存活节点上立即激活。
+2. **没有生产者重试缓冲。** 面对挂住的 proxy（用 SIGSTOP 冻结），客户端自带的尝试（每次三秒）能扛过几秒钟的停顿——本机的短时故障运行中（冻结持续一个 Turn）一条都没丢——但 proxy 离开更久时发出的信封会被丢弃，并打一条注明事件的 `WARN`，之后也不会补发（本机一次长时故障行的运行中丢了 13 条 journal 信封和 4 条公开信封）。提交路径不受影响：冻结期间，提交线程上的两种交接都只有个位数毫秒。（§8：「生产者以有界缓冲重试」——最初未实现；故障期间丢失的唤醒靠它的账本恢复。）此后已在 [2026-12-14-managed-agent-event-transport-producer-retry](2026-12-14-managed-agent-event-transport-producer-retry.zh-CN.md)（#14250）修复：新增共享的非阻塞有界内存重试缓冲（默认 `1024`、可配 `0..65536`），在断连与降级启动期间缓冲待发信封，并在 broker 恢复后按单条探测指数退避异步排空。
 3. **启动依赖 broker。** 原先 broker 不可用时重启的节点会在能力探针上拒绝启动，报错开头讲的是 LITE group 与 topic 的要求，端点配置项只在最后才提到。此后已在 [2026-12-12-managed-agent-event-transport-soft-degrade](2026-12-12-managed-agent-event-transport-soft-degrade.zh-CN.md)（#14249）修复：broker 不可达时改为软降级启动并在后台重跑能力探针后自动重连，长时故障行也已相应反转；配置错误的 broker 仍保持启动快速失败。
 4. **认领从不回滚。** 认领之后崩溃会烧掉这条通知。对于符合条件的已提交唤醒，原来源账本兜底已由 [Hosted SQL 扫描](2026-10-18-hosted-wake-recovery.zh-CN.md)取代；历史 MQ3 门禁不证明新扫描在开启 MQ 时的验收。
 5. **没有 epoch 围栏。** 过期唤醒被活 writer 或水位拒绝；落在空闲 Session 上且序号更高时会加载它——无害，因为唤醒泵只执行 journal 里已有的内容。

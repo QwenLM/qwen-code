@@ -1,6 +1,9 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.persistence.SessionOssResourceCollection.ExternalResource;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -20,14 +23,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /**
- * Collects unreferenced immutable SQL resources of permanently retired Sessions; every page commits
- * atomically because no object store is involved.
+ * Collects unreferenced immutable SQL resources and deliverable objects of permanently retired
+ * Sessions; every deletion checks claim, blocker, and in-flight recovery guards under lock before
+ * removing uncopied bytes or metadata rows.
  */
 public final class SessionResourceCollectionCollector {
     private static final Logger LOG = LoggerFactory.getLogger(SessionResourceCollectionCollector.class);
@@ -37,22 +42,13 @@ public final class SessionResourceCollectionCollector {
     private static final long PROTECTED_RECHECK_MILLIS = Duration.ofHours(24).toMillis();
     private static final int PAGE_ROWS = 100;
     private static final long PAGE_BYTES = 32L * 1024 * 1024;
-    private static final String RESOURCE_PAGE =
-            "SELECT resource_id, byte_length, CASE WHEN state IN ('PUBLISHED', 'REFERENCED') AND"
-                + " storage_kind = 'MYSQL_INLINE' AND publication_id IS NULL AND object_key IS NULL"
-                + " AND object_version_id IS NULL AND encryption_key_id IS NULL AND"
-                + " deletion_operation_ref IS NULL AND NOT EXISTS (SELECT 1 FROM ma_resource_ref f"
-                + " WHERE f.resource_id = ma_resource.resource_id AND f.tenant_id = ma_resource.tenant_id"
-                + " AND f.session_id = ma_resource.session_id) THEN 1 ELSE 0 END AS"
-                + " collectible FROM ma_resource /*! FORCE INDEX (uk_ma_resource_id) */ WHERE"
-                + " tenant_id = ? AND session_id = ? AND resource_id > ? ORDER BY resource_id LIMIT "
-                    + (PAGE_ROWS + 1);
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final ManagedProjectionResourceCollector projections;
     private final ManagedAgentSettings properties;
     private final LongSupplier clock;
     private final boolean mysqlOnly;
+    private final ToolPublicationObjectStore objects;
     private final String owner = UUID.randomUUID().toString();
     private final ReentrantLock runLock = new ReentrantLock();
     private long lastLedgerScanNanos;
@@ -61,28 +57,34 @@ public final class SessionResourceCollectionCollector {
 
     public SessionResourceCollectionCollector(JdbcTemplate jdbc, PlatformTransactionManager manager,
             ManagedAgentSettings properties) {
-        this(jdbc, manager, properties, System::nanoTime);
+        this(jdbc, manager, properties, System::nanoTime, false, null);
+    }
+
+    public SessionResourceCollectionCollector(JdbcTemplate jdbc, PlatformTransactionManager manager,
+            ManagedAgentSettings properties, ToolPublicationObjectStore objects) {
+        this(jdbc, manager, properties, System::nanoTime, false, objects);
     }
 
     SessionResourceCollectionCollector(JdbcTemplate jdbc, PlatformTransactionManager manager,
             ManagedAgentSettings properties, LongSupplier clock) {
-        this(jdbc, manager, properties, clock, false);
+        this(jdbc, manager, properties, clock, false, null);
     }
 
     public static SessionResourceCollectionCollector mysqlOnly(JdbcTemplate jdbc,
             PlatformTransactionManager manager, ManagedAgentSettings properties) {
-        return new SessionResourceCollectionCollector(jdbc, manager, properties, System::nanoTime, true);
+        return new SessionResourceCollectionCollector(jdbc, manager, properties, System::nanoTime, true, null);
     }
 
     private SessionResourceCollectionCollector(JdbcTemplate jdbc, PlatformTransactionManager manager,
-            ManagedAgentSettings properties, LongSupplier clock, boolean mysqlOnly) {
+            ManagedAgentSettings properties, LongSupplier clock, boolean mysqlOnly,
+            ToolPublicationObjectStore objects) {
         Duration grace = properties.getToolPublication().getDeletionGrace();
         if (grace == null || grace.isNegative()) {
             throw new IllegalStateException("Tool output deletion grace must be nonnegative");
         }
         this.jdbc = jdbc;
         this.transactions = new TransactionTemplate(manager);
-        this.projections = new ManagedProjectionResourceCollector(jdbc, manager);
+        this.projections = new ManagedProjectionResourceCollector(jdbc, manager, objects);
         // The page-time recovery re-check fences a registration through InnoDB gap locks, which
         // exist
         // only under REPEATABLE READ; pin it rather than inherit the server default.
@@ -90,6 +92,7 @@ public final class SessionResourceCollectionCollector {
         this.properties = properties;
         this.clock = clock;
         this.mysqlOnly = mysqlOnly;
+        this.objects = objects;
     }
 
     @Scheduled(fixedDelay = 1000, scheduler = "managedToolOutputScheduler")
@@ -107,7 +110,7 @@ public final class SessionResourceCollectionCollector {
             if (!mysqlOnly && !properties.getToolPublication().isGcEnabled()) {
                 return false;
             }
-            boolean projectionChanged = !mysqlOnly && projections.runOnce();
+            boolean projectionChanged = projections.runOnce();
             // Bounded reconciliation pages run at a coarse cadence; claim-time re-evaluation is authoritative.
             // The cadence reads a monotonic clock: a wall-clock step back (NTP, VM resume) would
             // otherwise keep the difference negative and silently stall ledger creation for the step.
@@ -149,11 +152,25 @@ public final class SessionResourceCollectionCollector {
     // Package-private so a test can interleave a recovery registration in the claim→page gap.
     boolean collect(Claim claim) {
         try {
-            boolean confirmed = Boolean.TRUE.equals(transactions.execute(status -> page(claim)));
-            if (!confirmed) {
+            PageOutcome outcome = transactions.execute(status -> page(claim));
+            if (outcome == null || !outcome.confirmed()) {
                 defer(claim);
+                return false;
             }
-            return confirmed;
+            if (!outcome.deliverableObjects().isEmpty()) {
+                for (DeliverableObject item : outcome.deliverableObjects()) {
+                    boolean canContinue = Boolean.TRUE.equals(transactions.execute(
+                            status -> deleteDeliverableObject(claim, item)));
+                    if (!canContinue) {
+                        defer(claim);
+                        return false;
+                    }
+                }
+            }
+            if (!outcome.externalResources().isEmpty()) {
+                return deleteExternalResources(claim, outcome);
+            }
+            return true;
         } catch (RuntimeException error) {
             try {
                 defer(claim);
@@ -195,7 +212,7 @@ public final class SessionResourceCollectionCollector {
                     + " AND o.tenant_id = s.tenant_id AND o.session_id = s.session_id"
                     + " LIMIT 1) THEN 1 ELSE 0 END AS needs_ledger FROM"
                     + " (SELECT id, tenant_id, session_id, retired_at"
-                    + " FROM ma_session /*! FORCE INDEX (uk_ma_session_id) */"
+                    + " FROM ma_session /*! FORCE INDEX (PRIMARY) */"
                     + " WHERE id > ? AND id <= ? ORDER BY id LIMIT " + SCAN_ROWS + ") s ORDER BY s.id",
                 (row, index) -> ManagedSchemaRows.read(row), due, ledgerScanId, ledgerScanRoundEnd);
         for (var row : page) {
@@ -303,6 +320,10 @@ public final class SessionResourceCollectionCollector {
     }
 
     private String blocker(String tenant, String session, long now, Map<String, Object> head) {
+        return blocker(tenant, session, now, head, false);
+    }
+
+    private String blocker(String tenant, String session, long now, Map<String, Object> head, boolean lockRecovery) {
         var roots =
                 jdbc.query(
                         "SELECT retired_at, is_recovery_protected FROM ma_session WHERE tenant_id = ?"
@@ -327,6 +348,13 @@ public final class SessionResourceCollectionCollector {
         }
         if (mysqlOnly && hasExternalStorage(tenant, session)) {
             return "external_storage_present";
+        }
+        if (!mysqlOnly && objects == null && hasDeliverableObjects(tenant, session)) {
+            return "deliverable_object_store_unavailable";
+        }
+        if (!mysqlOnly && objects == null
+                && SessionOssResourceCollection.hasExternalResourceObjects(jdbc, tenant, session)) {
+            return "session_resource_object_store_unavailable";
         }
         long leases =
                 jdbc.queryForObject(
@@ -358,7 +386,7 @@ public final class SessionResourceCollectionCollector {
         // A recovery capture or verification reads a retired Session's bytes through
         // WorkspaceRecoveryReader without a read lease, so only a live operation state can
         // observe that reader; the session rows are never deleted and cannot key the check.
-        return recoveryInFlight(tenant, session, false) ? "recovery_active" : null;
+        return recoveryInFlight(tenant, session, lockRecovery) ? "recovery_active" : null;
     }
 
     private boolean hasExternalStorage(String tenant, String session) {
@@ -368,8 +396,17 @@ public final class SessionResourceCollectionCollector {
                         + " OR object_version_id IS NOT NULL OR encryption_key_id IS NOT NULL"
                         + " OR capture_object_key IS NOT NULL OR publication_id IS NOT NULL))"
                         + " OR EXISTS (SELECT 1 FROM ma_output_capture WHERE tenant_id = ? AND session_id = ?)"
-                        + " OR EXISTS (SELECT 1 FROM ma_journal_pack WHERE tenant_id = ? AND session_id = ?)",
-                Boolean.class, tenant, session, tenant, session, tenant, session));
+                        + " OR EXISTS (SELECT 1 FROM ma_journal_pack WHERE tenant_id = ? AND session_id = ?)"
+                        + " OR EXISTS (SELECT 1 FROM ma_session_deliverable WHERE tenant_id = ?"
+                        + " AND session_id = ? AND object_key IS NOT NULL)",
+                Boolean.class, tenant, session, tenant, session, tenant, session, tenant, session));
+    }
+
+    private boolean hasDeliverableObjects(String tenant, String session) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM ma_session_deliverable WHERE tenant_id = ?"
+                        + " AND session_id = ? AND object_key IS NOT NULL)",
+                Boolean.class, tenant, session));
     }
 
     private boolean recoveryInFlight(String tenant, String session, boolean locking) {
@@ -378,11 +415,11 @@ public final class SessionResourceCollectionCollector {
                             + " o.operation_ref = w.operation_ref WHERE w.tenant_id = ? AND"
                             + " w.session_id = ? AND w.work_kind = 'SESSION' AND o.operation_kind ="
                             + " 'WORKSPACE_RECOVERY' AND o.state IN ('CAPTURING', 'VERIFYING')"
-                            + " LIMIT 1" + (locking ? " FOR UPDATE" : ""),
+                            + " LIMIT 1" + (locking ? JdbcLockClauses.share(jdbc) : ""),
                 (row, index) -> row.getString(1), tenant, session).isEmpty();
     }
 
-    private Boolean page(Claim claim) {
+    private PageOutcome page(Claim claim) {
         // Session locks precede the ledger row lock, matching claim()'s order.
         var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
                 jdbc, claim.tenant(), claim.session());
@@ -400,93 +437,257 @@ public final class SessionResourceCollectionCollector {
                 || (row.get("claim_until") == null
                         || ((Number) row.get("claim_until_epoch")).longValue() <= now)
                 || !claim.cursor().equals(progress(row).path("cursor").asText(""))) {
-            return false;
+            return PageOutcome.rejected();
         }
         // blocker() ran in claim()'s already-committed transaction; a recovery registered in the
         // claim→page gap is invisible to a plain re-read under REPEATABLE READ, so re-check with a
         // locking read before dropping bytes that have no other copy.
-        if (blocker(claim.tenant(), claim.session(), now, head) != null
-                || recoveryInFlight(claim.tenant(), claim.session(), true)) {
-            return false;
+        if (blocker(claim.tenant(), claim.session(), now, head, true) != null) {
+            return PageOutcome.rejected();
         }
         if (ManagedSessionRetirementStore.deleteOwnerBatch(jdbc, claim.tenant(), claim.session(), PAGE_ROWS)
-                || deleteArtifactBatch(claim.tenant(), claim.session())) {
+                || deleteArtifactBatch(claim.tenant(), claim.session())
+                || deleteDeliverableTurnBatch(claim.tenant(), claim.session())) {
             jdbc.update(
                     "UPDATE ma_operation SET phase = 'RELEASING_OWNERS', claim_until = ?, gmt_modified = ? WHERE operation_ref = ? AND claim_generation = ?",
                     now + CLAIM_MILLIS, now, operationKey(claim.tenant(), claim.scope()), claim.generation());
-            return true;
+            return PageOutcome.confirmedOnly();
         }
-        var rows = jdbc.query(RESOURCE_PAGE, (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), claim.tenant(),
-                claim.session(), claim.cursor());
-        long bytes = 0;
-        var ids = new ArrayList<String>(PAGE_ROWS);
-        String cursor = claim.cursor();
-        boolean more = rows.size() > PAGE_ROWS;
-        for (var candidate : rows.subList(0, Math.min(rows.size(), PAGE_ROWS))) {
-            boolean collectible = ToolPublicationRetentionStore.flag(candidate, "collectible");
-            long length =
-                    collectible
-                            ? ToolPublicationRetentionStore.number(candidate, "byte_length")
-                            : 0;
-            if (!ids.isEmpty() && bytes + length > PAGE_BYTES) {
-                // The row that did not fit stays eligible, so another page exists.
-                more = true;
-                break;
-            }
-            String resource = (String) candidate.get("resource_id");
-            if (collectible) {
-                ids.add(resource);
-                bytes += length;
-            }
-            cursor = resource;
+        DeliverableBatch deliverables = prepareDeliverableBatch(claim.tenant(), claim.session());
+        if (deliverables.missingObjectStore()) {
+            return PageOutcome.rejected();
         }
-        long freed = 0;
-        if (!ids.isEmpty()) {
-            var args = new ArrayList<Object>(ids.size() + 2);
-            args.add(claim.tenant());
-            args.add(claim.session());
-            args.addAll(ids);
-            String in = String.join(", ", Collections.nCopies(ids.size(), "?"));
-            // Retirement fences new references; only this operation can collect these SQL bodies.
+        if (deliverables.worked()) {
             jdbc.update(
-                    "UPDATE ma_resource SET state = 'COLLECTED', inline_bytes = NULL,"
-                        + " retention_until = NULL WHERE tenant_id = ? AND session_id = ? AND inline_bytes IS"
-                        + " NOT NULL AND resource_id IN ("
-                            + in + ")",
-                    args.toArray());
-            freed = jdbc.queryForObject(
-                            "SELECT COALESCE(SUM(byte_length), 0) FROM ma_resource WHERE"
-                                + " tenant_id = ? AND session_id = ? AND state = 'COLLECTED' AND resource_id"
-                                + " IN ("
-                                    + in + ")",
-                    Long.class, args.toArray());
+                    "UPDATE ma_operation SET phase = 'RELEASING_OWNERS', claim_until = ?, gmt_modified = ? WHERE operation_ref = ? AND claim_generation = ?",
+                    now + CLAIM_MILLIS, now, operationKey(claim.tenant(), claim.scope()), claim.generation());
+            return PageOutcome.withDeliverableObjects(deliverables.objects());
         }
+        String opKey = operationKey(claim.tenant(), claim.scope());
+        var batch = SessionOssResourceCollection.selectPage(
+                jdbc, claim.tenant(), claim.session(), claim.cursor(), opKey, PAGE_ROWS, PAGE_BYTES);
+        if (!batch.externalResources().isEmpty() && objects == null) {
+            return PageOutcome.rejected();
+        }
+        long freed = SessionOssResourceCollection.collectInline(
+                jdbc, claim.tenant(), claim.session(), batch.inlineIds());
         long total = Math.addExact(progress(row).path("collectedBytes").asLong(), freed);
+        if (!batch.externalResources().isEmpty()) {
+            SessionOssResourceCollection.stampExternalDeletionIntent(
+                    jdbc, claim.tenant(), claim.session(), opKey, batch.externalResources());
+            String intermediate = JSON.createObjectNode().put("version", 1)
+                    .put("cursor", claim.cursor()).put("collectedBytes", total).toString();
+            jdbc.update(
+                    "UPDATE ma_operation SET result_json = ?, claim_until = ?, gmt_modified = ?"
+                            + " WHERE operation_ref = ? AND claim_generation = ?",
+                    intermediate, now + CLAIM_MILLIS, now, opKey, claim.generation());
+            return PageOutcome.withExternalResources(batch.externalResources(), batch.cursor(), batch.more());
+        }
+        settlePage(claim, opKey, batch.cursor(), total, batch.more(), now);
+        return PageOutcome.confirmedOnly();
+    }
+
+    private void settlePage(Claim claim, String opKey, String cursor, long total, boolean more, long now) {
         String result = JSON.createObjectNode().put("version", 1).put("cursor", cursor)
                 .put("collectedBytes", total).toString();
         if (more) {
             jdbc.update(
                     "UPDATE ma_operation SET result_json = ?, claim_until = ?, gmt_modified = ? WHERE operation_ref = ? AND claim_generation = ?",
-                    result, now + CLAIM_MILLIS, now, operationKey(claim.tenant(), claim.scope()), claim.generation());
+                    result, now + CLAIM_MILLIS, now, opKey, claim.generation());
         } else if (ManagedSessionRetirementStore.hasJournalPacks(jdbc, claim.tenant(), claim.session())) {
             jdbc.update("UPDATE ma_operation SET result_json = ?, state = 'PENDING', phase = 'WAITING_JOURNAL_PACKS',"
                             + " claim_owner = NULL, claim_until = NULL, available_at = ?, failure_code = NULL, gmt_modified = ?"
                             + " WHERE operation_ref = ? AND claim_generation = ?",
-                    result, now + CLAIM_MILLIS, now, operationKey(claim.tenant(), claim.scope()), claim.generation());
+                    result, now + CLAIM_MILLIS, now, opKey, claim.generation());
         } else {
             jdbc.update(
                     "UPDATE ma_operation SET result_json = ?, state = 'SUCCEEDED', completed_at = ?, claim_owner = NULL, claim_until = NULL, available_at = "
                             + ManagedSchemaTime.NEVER_DUE_MILLIS
                             + ", failure_code = NULL, gmt_modified = ? WHERE operation_ref = ? AND claim_generation = ?",
-                    result, now, now, operationKey(claim.tenant(), claim.scope()), claim.generation());
-            ManagedSessionRetirementStore.markCollectionCompleted(jdbc, claim.tenant(), claim.session(),
-                    operationKey(claim.tenant(), claim.scope()));
+                    result, now, now, opKey, claim.generation());
+            ManagedSessionRetirementStore.markCollectionCompleted(jdbc, claim.tenant(), claim.session(), opKey);
             jdbc.update(
                     "DELETE FROM ma_read_lease WHERE tenant_id = ? AND session_id = ? AND"
                             + " expires_at <= ?",
                     claim.tenant(), claim.session(), now);
             LOG.info("Stream capture collection completed scope={} bytes={}", claim.scope(), total);
         }
+    }
+
+    private boolean deleteExternalResources(Claim claim, PageOutcome outcome) {
+        for (ExternalResource item : outcome.externalResources()) {
+            if (!renewClaim(claim)) {
+                defer(claim);
+                return false;
+            }
+            // Delete OSS bytes outside any database transaction; durable deletion_operation_ref
+            // intent was committed under session and recovery locks in page().
+            objects.deleteIfPresent(item.objectKey());
+        }
+        boolean settled = Boolean.TRUE.equals(transactions.execute(
+                status -> confirmExternalResources(claim, outcome)));
+        if (!settled) {
+            defer(claim);
+        }
+        return settled;
+    }
+
+    private boolean renewClaim(Claim claim) {
+        return Boolean.TRUE.equals(transactions.execute(status -> {
+            long now = ToolPublicationRetentionStore.now(jdbc);
+            return jdbc.update(
+                    "UPDATE ma_operation SET claim_until = ?, gmt_modified = ?"
+                            + " WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC'"
+                            + " AND state = 'LEASED' AND claim_owner = ? AND claim_generation = ?"
+                            + " AND claim_until > ?",
+                    now + CLAIM_MILLIS, now, operationKey(claim.tenant(), claim.scope()),
+                    owner, claim.generation(), now) == 1;
+        }));
+    }
+
+    private Boolean confirmExternalResources(Claim claim, PageOutcome outcome) {
+        String opKey = operationKey(claim.tenant(), claim.scope());
+        var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
+                jdbc, claim.tenant(), claim.session());
+        var rows = jdbc.query(
+                "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                        + ", claim_until AS claim_until_epoch FROM ma_operation"
+                        + " WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC' FOR UPDATE",
+                (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), opKey);
+        if (rows.isEmpty()) {
+            return false;
+        }
+        var row = rows.getFirst();
+        long now = ToolPublicationRetentionStore.now(jdbc);
+        if ("SUCCEEDED".equals(row.get("state"))
+                || !owner.equals(row.get("claim_owner"))
+                || ToolPublicationRetentionStore.number(row, "claim_generation") != claim.generation()
+                || row.get("claim_until") == null
+                || ((Number) row.get("claim_until_epoch")).longValue() <= now
+                || !claim.cursor().equals(progress(row).path("cursor").asText(""))) {
+            return false;
+        }
+        long freed = SessionOssResourceCollection.markExternalCollected(
+                jdbc, claim.tenant(), claim.session(), opKey, outcome.externalResources());
+        long total = Math.addExact(progress(row).path("collectedBytes").asLong(), freed);
+        if (!outcome.more()
+                && !ManagedSessionRetirementStore.hasJournalPacks(jdbc, claim.tenant(), claim.session())
+                && blocker(claim.tenant(), claim.session(), now, head, true) != null) {
+            String advanced = JSON.createObjectNode().put("version", 1)
+                    .put("cursor", outcome.nextCursor()).put("collectedBytes", total).toString();
+            jdbc.update(
+                    "UPDATE ma_operation SET result_json = ?, gmt_modified = ?"
+                            + " WHERE operation_ref = ? AND claim_generation = ?",
+                    advanced, now, opKey, claim.generation());
+            return false;
+        }
+        settlePage(claim, opKey, outcome.nextCursor(), total, outcome.more(), now);
+        return true;
+    }
+
+    private boolean deleteDeliverableTurnBatch(String tenant, String session) {
+        List<Long> ids = jdbc.queryForList(
+                "SELECT id FROM ma_session_deliverable_turn"
+                        + " WHERE tenant_id = ? AND session_id = ?"
+                        + " ORDER BY deliverable_id, turn_id LIMIT ?",
+                Long.class, tenant, session, PAGE_ROWS);
+        if (ids.isEmpty()) {
+            return false;
+        }
+        String placeholders = String.join(", ", Collections.nCopies(ids.size(), "?"));
+        List<Object> args = new ArrayList<>(ids.size() + 2);
+        args.add(tenant);
+        args.add(session);
+        args.addAll(ids);
+        jdbc.update(
+                "DELETE FROM ma_session_deliverable_turn WHERE tenant_id = ?"
+                        + " AND session_id = ? AND id IN (" + placeholders + ")",
+                args.toArray());
+        return true;
+    }
+
+    private DeliverableBatch prepareDeliverableBatch(String tenant, String session) {
+        var rows = jdbc.query(
+                "SELECT deliverable_id, object_key FROM ma_session_deliverable"
+                        + " WHERE tenant_id = ? AND session_id = ?"
+                        + " ORDER BY deliverable_id LIMIT ?",
+                (row, index) -> new DeliverableObject(row.getString(1), row.getString(2)),
+                tenant, session, PAGE_ROWS);
+        if (rows.isEmpty()) {
+            return new DeliverableBatch(false, false, List.of());
+        }
+        var inlineIds = new ArrayList<String>();
+        var withObjects = new ArrayList<DeliverableObject>();
+        for (DeliverableObject item : rows) {
+            if (item.objectKey() == null) {
+                inlineIds.add(item.deliverableId());
+            } else {
+                withObjects.add(item);
+            }
+        }
+        if (!inlineIds.isEmpty()) {
+            String placeholders = String.join(", ", Collections.nCopies(inlineIds.size(), "?"));
+            List<Object> args = new ArrayList<>(inlineIds.size() + 2);
+            args.add(tenant);
+            args.add(session);
+            args.addAll(inlineIds);
+            jdbc.update(
+                    "DELETE FROM ma_session_deliverable WHERE tenant_id = ?"
+                            + " AND session_id = ? AND deliverable_id IN (" + placeholders + ")"
+                            + " AND object_key IS NULL",
+                    args.toArray());
+        }
+        if (!withObjects.isEmpty() && objects == null) {
+            return new DeliverableBatch(true, true, List.of());
+        }
+        return new DeliverableBatch(!inlineIds.isEmpty() || !withObjects.isEmpty(),
+                false, List.copyOf(withObjects));
+    }
+
+    private Boolean deleteDeliverableObject(Claim claim, DeliverableObject item) {
+        var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
+                jdbc, claim.tenant(), claim.session());
+        var rows = jdbc.query(
+                "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                        + ", claim_until AS claim_until_epoch FROM ma_operation"
+                        + " WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC' FOR UPDATE",
+                (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+                operationKey(claim.tenant(), claim.scope()));
+        if (rows.isEmpty()) {
+            return false;
+        }
+        var row = rows.getFirst();
+        long now = ToolPublicationRetentionStore.now(jdbc);
+        if ("SUCCEEDED".equals(row.get("state"))
+                || !owner.equals(row.get("claim_owner"))
+                || ToolPublicationRetentionStore.number(row, "claim_generation")
+                        != claim.generation()
+                || (row.get("claim_until") == null
+                        || ((Number) row.get("claim_until_epoch")).longValue() <= now)
+                || blocker(claim.tenant(), claim.session(), now, head, true) != null) {
+            return false;
+        }
+        List<String> present = jdbc.queryForList(
+                "SELECT object_key FROM ma_session_deliverable WHERE tenant_id = ?"
+                        + " AND session_id = ? AND deliverable_id = ? AND object_key = ? FOR UPDATE",
+                String.class, claim.tenant(), claim.session(),
+                item.deliverableId(), item.objectKey());
+        if (!present.isEmpty()) {
+            // Delete uncopied object bytes while holding the session head, GC operation, and
+            // deliverable row locks so a concurrent WORKSPACE_RECOVERY cannot start capturing
+            // this deliverable before its metadata row is removed in the same transaction.
+            // If this fails transiently, the transaction rolls back and the row stays intact.
+            objects.deleteIfPresent(item.objectKey());
+            jdbc.update(
+                    "DELETE FROM ma_session_deliverable WHERE tenant_id = ?"
+                            + " AND session_id = ? AND deliverable_id = ? AND object_key = ?",
+                    claim.tenant(), claim.session(), item.deliverableId(), item.objectKey());
+        }
+        jdbc.update(
+                "UPDATE ma_operation SET claim_until = ?, gmt_modified = ?"
+                        + " WHERE operation_ref = ? AND claim_generation = ?",
+                now + CLAIM_MILLIS, now, operationKey(claim.tenant(), claim.scope()),
+                claim.generation());
         return true;
     }
 
@@ -525,4 +726,28 @@ public final class SessionResourceCollectionCollector {
     }
 
     record Claim(String scope, String tenant, String session, long generation, String cursor) {}
+
+    private record DeliverableObject(String deliverableId, String objectKey) {}
+
+    private record DeliverableBatch(boolean worked, boolean missingObjectStore,
+            List<DeliverableObject> objects) {}
+
+    private record PageOutcome(boolean confirmed, List<DeliverableObject> deliverableObjects,
+            List<ExternalResource> externalResources, String nextCursor, boolean more) {
+        static PageOutcome rejected() {
+            return new PageOutcome(false, List.of(), List.of(), "", false);
+        }
+
+        static PageOutcome confirmedOnly() {
+            return new PageOutcome(true, List.of(), List.of(), "", false);
+        }
+
+        static PageOutcome withDeliverableObjects(List<DeliverableObject> objects) {
+            return new PageOutcome(true, objects, List.of(), "", false);
+        }
+
+        static PageOutcome withExternalResources(List<ExternalResource> resources, String nextCursor, boolean more) {
+            return new PageOutcome(true, List.of(), resources, nextCursor, more);
+        }
+    }
 }

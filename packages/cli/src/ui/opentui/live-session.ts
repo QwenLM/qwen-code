@@ -20,11 +20,13 @@
  * feature parity + regression are complete.
  */
 
+import { publishCliArtifacts } from '../hooks/video-task-host.js';
 import {
   completeRestoreToolResponse,
   type RestoreToolResponseBinding,
 } from '../utils/restore-tool-response.js';
 import { observeInteractiveModTool } from '../../services/interactive-mod-tool-observer.js';
+import { SessionReferenceScope } from '../../runtime/session-references.js';
 import { t } from '../../i18n/index.js';
 import { goalToolResultProvenance } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
 import {
@@ -51,6 +53,10 @@ import {
   endInteractionSpan,
   getActiveInteractionSpan,
 } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import {
+  finishTurnTiming,
+  getActiveTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import { canonicalToolName } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { clearLoadedSkillTracking } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 import { FILE_PATH_TOOLS } from '@qwen-code/qwen-code-core/services/microcompaction/microcompact.js';
@@ -133,7 +139,6 @@ import {
   type IndividualToolCallDisplay,
 } from '../types.js';
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
-import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import type { OpenTuiInputSubmission } from './input-submission.js';
 
 const checkpointLogger = createDebugLogger('OPENTUI_CHECKPOINT');
@@ -145,6 +150,7 @@ export interface OpenTuiSteeringSubmission extends OpenTuiInputSubmission {
 }
 
 export interface PreparedLiveRequest {
+  sessionReferenceIds?: readonly string[];
   content: PartListUnion;
   modelOverride?: string;
   inlineModelOverride: boolean;
@@ -222,6 +228,7 @@ export interface LivePromptOptions {
    * the sidecar sees its text rather than the frame the model reads.
    */
   modPrompt?: ModQueuedPrompt;
+  recordedVideoTaskId?: string;
   /**
    * PromptId minted by the backend (`nextLivePromptId`) at submit time so
    * the user item and this request share the checkpoint key. Omitted → one
@@ -899,6 +906,35 @@ export async function* livePromptEvents(
   signal?: AbortSignal,
   options?: LivePromptOptions,
 ): AsyncGenerator<OpenTuiStreamEvent> {
+  const abort = signal ?? new AbortController().signal;
+  const promptId = options?.promptId ?? nextLivePromptId(config);
+  const references = new SessionReferenceScope(
+    config,
+    promptId,
+    () => options?.isCurrentTurn?.() !== false && !abort.aborted,
+  );
+  try {
+    yield* runLivePromptEvents(
+      config,
+      prompt,
+      abort,
+      promptId,
+      references,
+      options,
+    );
+  } finally {
+    await references.close();
+  }
+}
+
+async function* runLivePromptEvents(
+  config: Config,
+  prompt: PartListUnion,
+  abort: AbortSignal,
+  promptId: string,
+  references: SessionReferenceScope,
+  options?: LivePromptOptions,
+): AsyncGenerator<OpenTuiStreamEvent> {
   await ensureConfigInitialized(config);
   const client = config.getGeminiClient();
   // `Config.initialize()` flips its own guard before the work runs, so the
@@ -917,14 +953,14 @@ export async function* livePromptEvents(
   const chatReady = () =>
     client.isInitialized() &&
     client.getChat().getGenerationConfig().tools !== undefined;
-  while (!chatReady() && Date.now() < chatDeadline && !signal?.aborted) {
+  while (!chatReady() && Date.now() < chatDeadline && !abort.aborted) {
     await new Promise((resolve) => setTimeout(resolve, STARTUP_CHAT_POLL_MS));
   }
   // An abort before the send must reach runTurn's catch, not the send path:
   // nothing between here and `sendMessageStream` re-checks the signal for
   // text-only input, so a cancelled prompt would still fire its
   // UserPromptSubmit hooks and leave an entry in the session history.
-  signal?.throwIfAborted();
+  abort.throwIfAborted();
   // Expiry with a chat assigned but not ready — the flight is still inside,
   // or died inside, the hook or `setTools()` stage — must not fall through:
   // the send would answer the whole turn with zero tool declarations and no
@@ -939,8 +975,6 @@ export async function* livePromptEvents(
   const isCurrentSession = () =>
     current() && config.getSessionId() === sessionId;
   const dualOutput = options?.dualOutput;
-  const promptId = options?.promptId ?? nextLivePromptId(config);
-  const abort = signal ?? new AbortController().signal;
   // Read per boundary rather than once: the vision bridge can pick a full-turn
   // model mid-turn, and the rest of the turn then stays on it (ink parity).
   const turnModel: TurnModelOverride = {
@@ -977,17 +1011,17 @@ export async function* livePromptEvents(
   // loop here so tools actually run under OpenTUI (drain -> schedule ->
   // submit results -> drain again).
   let nextPrompt: PartListUnion = options?.retry?.content ?? prompt;
-  // Provenance marks user-typed text: the composer submit and the follow-on
-  // turn built from the mid-turn queue both carry it. A slash command's
-  // generated `submit_prompt` payload does not, and ink never expands that
-  // one (processQuery returns it before its own isAtCommand check).
+  // Composer submissions (fresh or recalled) expand `@path` mentions, while a
+  // slash command's generated `submit_prompt` payload does not, matching ink's
+  // `processQuery` order.
   const typedText =
     typeof prompt === 'string' ? prompt : collectText(normalizeParts(prompt));
   if (
     !options?.toolCall &&
     !options?.retry &&
     !options?.modPrompt &&
-    options?.submittedPrompt !== undefined &&
+    (options?.submittedPrompt !== undefined ||
+      options?.workflowModeEligible === true) &&
     isAtCommand(typedText)
   ) {
     const expanded = await expandAtMentions(config, typedText, abort);
@@ -1016,7 +1050,13 @@ export async function* livePromptEvents(
       yield imageFormatWarningEvent();
     }
   }
+  const firstReferences = await references.prepare(
+    nextPrompt,
+    options?.retry?.sessionReferenceIds,
+  );
+  nextPrompt = firstReferences?.parts ?? nextPrompt;
   if (!current() || abort.aborted) return;
+  const videoTaskId = options?.recordedVideoTaskId;
   if (options?.modPrompt) {
     // As in a headless run: the Mod's text, then which Mod submitted it; a
     // retry of it (Ctrl+Y) reads the same, not as the frame the person typed.
@@ -1024,7 +1064,7 @@ export async function* livePromptEvents(
     dualOutput?.emitSystemMessage('mod_prompt', {
       mod: options.modPrompt.plugin,
     });
-  } else if (!options?.toolCall || options.retry)
+  } else if (!videoTaskId && (!options?.toolCall || options.retry))
     dualOutput?.emitUserMessage(normalizeParts(nextPrompt));
   // Core settles this carrier at its request-local history push. Neither a
   // stream event nor a normal empty stream proves that this input was pushed.
@@ -1046,13 +1086,16 @@ export async function* livePromptEvents(
       content: nextPrompt,
       modelOverride: turnModel.current,
       inlineModelOverride: turnModel.inline,
+      sessionReferenceIds: references.getAuthorizedIds(),
     };
     let steerAccepted = false;
     const carrier: SteerInput | undefined = steerInput && {
       parts: steerInput.parts,
+      onAdmitted: steerInput.onAdmitted,
       accept: () => {
         steerAccepted = true;
         steerInput.accept();
+        prepared.sessionReferenceIds = references.getAuthorizedIds();
       },
       restore: () => {
         steerInput.restore();
@@ -1071,12 +1114,25 @@ export async function* livePromptEvents(
       ? {
           type: options?.retry
             ? SendMessageType.Retry
-            : SendMessageType.UserQuery,
+            : videoTaskId
+              ? SendMessageType.Notification
+              : SendMessageType.UserQuery,
+          ...(videoTaskId ? { userTurn: { promptId } } : {}),
           ...(!options?.retry && options?.workflowModeEligible === true
             ? { workflowModeEligible: true }
             : {}),
-          ...(options?.onPromptAdmitted
-            ? { onPromptAdmitted: options.onPromptAdmitted }
+          ...(options?.onPromptAdmitted || firstReferences || videoTaskId
+            ? {
+                onPromptAdmitted: () => {
+                  firstReferences?.accept();
+                  prepared.sessionReferenceIds = references.getAuthorizedIds();
+                  if (videoTaskId)
+                    config
+                      .getChatRecordingService()
+                      ?.recordBackgroundNotificationDelivery(videoTaskId, true);
+                  options?.onPromptAdmitted?.();
+                },
+              }
             : {}),
           ...(!options?.retry && options?.humanInput
             ? { humanInput: options.humanInput }
@@ -1147,17 +1203,14 @@ export async function* livePromptEvents(
       // before then closes the shared round.
       let roundRead = false;
       try {
-        // The round and its batch run in one `runAgentLoop` call on the
-        // shared agent loop.
-        logAgentLoopEntry(config, 'opentui');
         // Seeded before the turn's first round is sent, so the calls it
         // makes are not taken for replays.
         const roundDuplicates = (duplicates ??= {
           handled: new Map(client.getHistoryToolCallFingerprints()),
           responded: new Set<string>(),
         });
-        const useEventBus =
-          config.isEventBusAgentLoopEnabled?.('opentui') === true;
+        // The round and its batch run in one `runAgentLoop` call on the
+        // shared agent loop.
         sharedRound = sharedModelRound(
           client,
           { parts: nextPrompt, promptId, options: sendOptions },
@@ -1165,7 +1218,6 @@ export async function* livePromptEvents(
           {
             config,
             duplicates: roundDuplicates,
-            useEventBus,
             streamingToolDispatch:
               !getInteractiveModSession(config)?.hasToolHooks,
             beforeBatch: () => {
@@ -1260,10 +1312,20 @@ export async function* livePromptEvents(
     const interactionOwner = sharedRound
       ? getActiveInteractionSpan(promptId)
       : undefined;
+    const turnTimingOwner = sharedRound
+      ? getActiveTurnTiming(promptId)
+      : undefined;
     const endBatchInteraction = (
       status: 'ok' | 'cancelled' | 'error',
       failure?: { errorMessage: string; errorType: string },
     ) => {
+      const resolvedStatus =
+        abort.aborted || !isCurrentSession() ? 'cancelled' : status;
+      if (turnTimingOwner) {
+        finishTurnTiming(promptId, resolvedStatus, {
+          expectedOwner: turnTimingOwner,
+        });
+      }
       if (
         !interactionOwner ||
         getActiveInteractionSpan(promptId) !== interactionOwner
@@ -1562,6 +1624,9 @@ export async function* livePromptEvents(
             id: callId,
             tool: c.request.name,
             title: c.confirmationDetails.title,
+            ...(c.confirmationDetails.type !== undefined
+              ? { confirmType: c.confirmationDetails.type }
+              : {}),
           });
           options?.onWaitingCall?.({
             callId,
@@ -1986,6 +2051,7 @@ export async function* livePromptEvents(
         for (const response of shared.responses ?? []) response.record?.();
       }
     }
+    if (isCurrentSession()) await publishCliArtifacts(config, completed);
     // Client-initiated slash tools finish locally in Ink. Leave queued user
     // input for its own turn rather than attaching it to tool responses.
     if (initialTool) {
@@ -2124,6 +2190,10 @@ export async function* livePromptEvents(
           abort,
           turnModel,
         );
+        const preparedSteer = await references.prepare(steered.parts);
+        const steerParts = preparedSteer
+          ? normalizeParts(preparedSteer.parts)
+          : steered.parts;
         // Abort check hoisted above the restore branch (R6-5):
         // resolveSteeredPromptParts returns restore() only on an aborted
         // signal, so this covers both windows — an abort inside the @-read
@@ -2143,7 +2213,8 @@ export async function* livePromptEvents(
         yield* steered.declinedEvents;
         let settled = false;
         pendingSteer = {
-          parts: steered.parts,
+          parts: steerParts,
+          onAdmitted: preparedSteer?.accept,
           accept: () => {
             if (settled) return;
             settled = true;
@@ -2171,7 +2242,7 @@ export async function* livePromptEvents(
         };
         // An attached carrier settles content already in the request; core
         // does not append its parts a second time.
-        responseParts.push(...steered.parts);
+        responseParts.push(...steerParts);
       }
     }
     // Context-file write check (ink useGeminiStream parity): a slash command

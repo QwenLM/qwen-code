@@ -21,7 +21,10 @@ import type {
   ToolConfirmationPayload,
 } from '../tools/tools.js';
 import { ToolConfirmationOutcome } from '../tools/tools.js';
-import { buildPermissionRules } from '../permissions/rule-parser.js';
+import {
+  buildPermissionRules,
+  normalizeDomainHostname,
+} from '../permissions/rule-parser.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('PERMISSIONS');
@@ -77,7 +80,10 @@ export function buildPermissionCheckContext(
   let domain: string | undefined;
   if (typeof toolParams['url'] === 'string') {
     try {
-      domain = new URL(toolParams['url']).hostname;
+      const normalizedDomain = normalizeDomainHostname(
+        new URL(toolParams['url']).hostname,
+      );
+      domain = normalizedDomain || undefined;
     } catch {
       // malformed URL — leave domain undefined
     }
@@ -121,6 +127,11 @@ export interface PermissionEvalResult {
    * higher-priority ask rule.
    */
   pmForcedAsk: boolean;
+  /**
+   * `true` when an explicit `allow` rule matched in PermissionManager (as
+   * opposed to a tool's intrinsic or read-only default `'allow'`).
+   */
+  pmExplicitAllow?: boolean;
 }
 
 /**
@@ -136,6 +147,7 @@ export async function evaluatePermissionRules(
 ): Promise<PermissionEvalResult> {
   let finalPermission = defaultPermission;
   let pmForcedAsk = false;
+  let pmExplicitAllow = false;
 
   if (pm && defaultPermission !== 'deny') {
     if (pm.hasRelevantRules(pmCtx)) {
@@ -146,12 +158,19 @@ export async function evaluatePermissionRules(
         // because ask has higher priority. Hide "Always allow" options.
         if (pmDecision === 'ask' && pm.hasMatchingAskRule(pmCtx)) {
           pmForcedAsk = true;
+        } else if (
+          pmDecision === 'allow' &&
+          (await pm.hasMatchingAllowRule?.(pmCtx))
+        ) {
+          pmExplicitAllow = true;
         }
       }
     }
   }
 
-  return { finalPermission, pmForcedAsk };
+  return pmExplicitAllow
+    ? { finalPermission, pmForcedAsk, pmExplicitAllow: true }
+    : { finalPermission, pmForcedAsk };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

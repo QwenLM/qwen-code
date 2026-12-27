@@ -14,6 +14,7 @@ import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
 import { createFakeIndexedDB } from '../test/fake-indexeddb';
+import { createInputAnnotationsFromComposerTags } from '../utils/composerTag';
 import { publishSidechannelRemotePrompt } from '../daemon/remotePromptSidechannel';
 import type {
   DaemonInputHistoryResult,
@@ -34,6 +35,7 @@ let currentWorkspace:
       workspaceCwd?: string;
       capabilities?: {
         features?: string[];
+        shell?: 'bash' | 'powershell' | 'cmd';
         workspaces?: Array<{
           id: string;
           cwd: string;
@@ -226,6 +228,156 @@ describe('useComposerCore cross-device input history sync', () => {
     await mount({ ...options, atWorkspaceCwd: '/repo/primary' });
     await act(async () => latest!.searchState.openHistorySearch());
     expect(latest!.searchState.searchMatches).toEqual([]);
+  });
+
+  it.each(['tag', 'restored range'])(
+    'keeps only the question across remote revisions after a table send with a %s',
+    async (mode) => {
+      const onSubmit = vi.fn();
+      let revision = 0;
+      const loadInputHistory = vi.fn(async () => ({
+        notModified: false,
+        kind: 'prompt',
+        entries: [],
+        revision: `rev${++revision}`,
+      }));
+      currentWorkspace = {
+        workspaceCwd: '/repo/primary',
+        capabilities: { features: ['workspace_input_history'] },
+        actions: { loadInputHistory },
+        client: makeFakeClient(),
+      };
+      await mount({ onSubmit });
+      const tag = {
+        id: 'table-selection:a',
+        kind: 'table-selection',
+        serialized: 'PREVIEW',
+      };
+      const text = 'PREVIEW\n\ncompare';
+      act(() => {
+        if (mode === 'tag') {
+          latest!.handle.setText('compare');
+          latest!.handle.addTags([tag]);
+        } else {
+          latest!.handle.setText(text);
+          latest!.handle.restoreInputAnnotations?.(
+            createInputAnnotationsFromComposerTags(text, [tag]),
+          );
+        }
+      });
+      await act(async () => latest!.submitText());
+      expect(onSubmit.mock.calls[0][0]).toBe(text);
+      for (let i = 0; i < 3; i++) {
+        await act(async () => latest!.searchState.openHistorySearch());
+        expect(latest!.searchState.searchMatches).toEqual(['compare']);
+        act(() => latest!.searchState.closeSearch(true));
+      }
+      expect(loadInputHistory).toHaveBeenCalledTimes(4);
+    },
+  );
+
+  it('stashes a shell-mode draft into shell history before editing a command', async () => {
+    const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+    const loadInputHistory = vi.fn(async ({ kind }: { kind?: string }) => ({
+      notModified: false,
+      kind: kind ?? 'prompt',
+      entries: [],
+      revision: 'rev1',
+    }));
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        features: ['workspace_input_history', 'workspace_qualified_rest_core'],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      actions: { loadInputHistory, recordInputHistory },
+      client: makeFakeClient(),
+    };
+    await mount({ atWorkspaceCwd: '/repo/a', shellModeEnabled: true });
+    await act(async () => {
+      latest!.setShellMode(true);
+    });
+    await act(async () => {
+      latest!.handle.setText('unsent shell');
+      latest!.handle.addTags([{ id: 'file:@a', kind: 'file', value: '@a' }]);
+    });
+    expect(latest!.composerTags).toHaveLength(1);
+
+    await act(async () => {
+      latest!.handle.editShellCommand('make test');
+      await Promise.resolve();
+    });
+
+    expect(latest!.handle.getText()).toBe('make test');
+    expect(latest!.shellMode).toBe(true);
+    expect(latest!.composerTags).toEqual([]);
+    expect(recordInputHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'shell',
+        entry: 'unsent shell',
+      }),
+    );
+    expect(recordInputHistory).not.toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'prompt' }),
+    );
+
+    await act(async () => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMatches).toContain('unsent shell');
+  });
+
+  it('prefixes an edited shell command when shell mode is disabled', async () => {
+    await mount({ shellModeEnabled: false });
+    await act(async () => {
+      latest!.handle.editShellCommand('make test');
+      await Promise.resolve();
+    });
+    expect(latest!.shellMode).toBe(false);
+    expect(latest!.handle.getText()).toBe('!make test');
+  });
+
+  it('clears prompt tags and saves the prompt draft when editing a command in prompt mode', async () => {
+    const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        features: ['workspace_input_history', 'workspace_qualified_rest_core'],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      actions: {
+        loadInputHistory: vi.fn().mockResolvedValue({
+          notModified: false,
+          kind: 'prompt',
+          entries: [],
+          revision: 'rev1',
+        }),
+        recordInputHistory,
+      },
+      client: makeFakeClient(),
+    };
+    await mount({ atWorkspaceCwd: '/repo/a', shellModeEnabled: true });
+    await act(async () => {
+      latest!.handle.setText('unsent prompt');
+      latest!.handle.addTags([{ id: 'file:@a', kind: 'file', value: '@a' }]);
+    });
+
+    await act(async () => {
+      latest!.handle.editShellCommand('make test');
+      await Promise.resolve();
+    });
+
+    expect(latest!.shellMode).toBe(true);
+    expect(latest!.handle.getText()).toBe('make test');
+    expect(latest!.composerTags).toEqual([]);
+    expect(recordInputHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'prompt',
+        entry: 'unsent prompt',
+      }),
+    );
   });
 
   it('shows desktop history in mobile Input history panel and live-updates while open', async () => {
@@ -493,6 +645,12 @@ describe('useComposerCore cross-device input history sync', () => {
       kind: 'shell',
       workspaceId: undefined,
     });
+    await waitFor(() => {
+      expect(latest!.shellHistoryQuickItems).toEqual([
+        'npm test',
+        'git status',
+      ]);
+    });
 
     act(() => latest!.searchState.openHistorySearch());
     expect(latest!.searchState.searchMatches).toEqual([
@@ -510,6 +668,92 @@ describe('useComposerCore cross-device input history sync', () => {
     };
     await mount({ atWorkspaceCwd: '/repo/a', shellModeEnabled: true });
     expect(loadInputHistory).not.toHaveBeenCalled();
+  });
+
+  it('saves a shell-mode draft to shell history and remote sync as kind shell', async () => {
+    const loadInputHistory = vi.fn().mockResolvedValue({
+      notModified: false,
+      kind: 'shell',
+      entries: [],
+      revision: 'rev-shell',
+    });
+    const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        features: ['workspace_input_history'],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      actions: { loadInputHistory, recordInputHistory },
+      client: makeFakeClient(),
+    };
+    await mount({ atWorkspaceCwd: '/repo/a', shellModeEnabled: true });
+    await act(async () => {
+      latest!.setShellMode(true);
+      await Promise.resolve();
+    });
+    act(() => {
+      latest!.handle.setText('  git push --force-with-lease  ');
+      latest!.handle.saveCurrentDraftToHistory();
+    });
+    await waitFor(() => {
+      expect(recordInputHistory).toHaveBeenCalledWith({
+        kind: 'shell',
+        workspaceId: undefined,
+        entry: 'git push --force-with-lease',
+        recordUsage: false,
+      });
+    });
+    act(() => latest!.handle.setText(''));
+    await waitFor(() => {
+      expect(latest!.shellHistoryQuickItems).toContain(
+        'git push --force-with-lease',
+      );
+    });
+  });
+
+  it('quotes shell-mode @ paths for the daemon shell kind from capabilities', async () => {
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        shell: 'cmd',
+        features: [],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      client: makeFakeClient(),
+    };
+    const globWorkspace = vi
+      .fn()
+      .mockResolvedValue({ matches: ["src/it's a note.md"] });
+    await mount({
+      atWorkspaceCwd: '/repo/a',
+      shellModeEnabled: true,
+      fileReferenceActions: { globWorkspace },
+    });
+    await act(async () => {
+      latest!.setShellMode(true);
+    });
+    const textarea = document.querySelector('textarea')!;
+    act(() => latest!.pressEditingKey('at'));
+    act(() => {
+      latest!.mobileComposer!.onChange({
+        target: Object.assign(textarea, {
+          value: '@it',
+          selectionStart: 3,
+          selectionEnd: 3,
+        }),
+      } as React.ChangeEvent<HTMLTextAreaElement>);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    });
+    expect(latest!.atMenu?.items).toHaveLength(1);
+    act(() => expect(latest!.acceptAtCompletion(0)).toBe(true));
+    expect(latest!.getText()).toBe(`"src/it's a note.md" `);
   });
 
   it('does not refetch on workspace context re-render and queues a follow-up when SSE arrives mid-flight', async () => {

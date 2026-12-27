@@ -18,7 +18,7 @@ const script = fileURLToPath(new URL('./review-pr-trust.mjs', import.meta.url));
  * Run the oracle. The planted `gh` ignores nothing: it records its argv, so a
  * wrong lookup target fails here instead of being answered (R3-8).
  */
-function run({ event, pr = {}, ghFails = false }) {
+function run({ event, pr = {}, ghFails = false, env: extraEnv = {} }) {
   const dir = mkdtempSync(join(tmpdir(), 'review-pr-trust-'));
   try {
     writeFileSync(
@@ -42,6 +42,8 @@ function run({ event, pr = {}, ghFails = false }) {
         GITHUB_OUTPUT: output,
         GH_ARGV: argvLog,
         PR_JSON: JSON.stringify(pr),
+        VERIFIED_WRITE_PERMISSION: '',
+        ...extraEnv,
       },
       encoding: 'utf8',
     });
@@ -107,6 +109,63 @@ test('a failed PR lookup fails the job instead of ending all-green', () => {
   assert.notEqual(status, 0);
   // The unrelated-comment control above stays exit 0 with the same outputs.
   assert.equal(argv, 'api repos/QwenLM/qwen-code/pulls/7\n');
+});
+
+test('trusts API-verified write-permission authors on their own fork only', () => {
+  const ownForkPr = {
+    ...basePr,
+    user: { login: 'Maintainer' },
+    head: {
+      ...basePr.head,
+      repo: {
+        full_name: 'maintainer/qwen-code',
+        owner: { login: 'maintainer' },
+      },
+    },
+  };
+  assert.deepEqual(
+    run({
+      event: { pull_request: ownForkPr },
+      env: { VERIFIED_WRITE_PERMISSION: 'true' },
+    }),
+    {
+      status: 0,
+      output: `untrusted=false\npr_number=7\nhead_sha=${basePr.head.sha}\n`,
+      argv: '',
+    },
+  );
+  assert.deepEqual(
+    run({
+      event: { pull_request: ownForkPr },
+      env: { VERIFIED_WRITE_PERMISSION: 'false' },
+    }),
+    {
+      status: 0,
+      output: `untrusted=true\npr_number=7\nhead_sha=${basePr.head.sha}\n`,
+      argv: '',
+    },
+  );
+  const thirdPartyForkPr = {
+    ...ownForkPr,
+    head: {
+      ...basePr.head,
+      repo: {
+        full_name: 'stranger/qwen-code',
+        owner: { login: 'stranger' },
+      },
+    },
+  };
+  assert.deepEqual(
+    run({
+      event: { pull_request: thirdPartyForkPr },
+      env: { VERIFIED_WRITE_PERMISSION: 'true' },
+    }),
+    {
+      status: 0,
+      output: `untrusted=true\npr_number=7\nhead_sha=${basePr.head.sha}\n`,
+      argv: '',
+    },
+  );
 });
 
 test('a dispatched review reads the pr_number input', () => {

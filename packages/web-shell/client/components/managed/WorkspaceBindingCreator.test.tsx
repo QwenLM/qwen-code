@@ -2056,6 +2056,7 @@ describe('WorkspaceBindingCreator', () => {
       });
       await flush();
     });
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith('session-a', 'ws-a');
   });
 
   it('reports a read-back-only retry as processing and running', async () => {
@@ -2124,6 +2125,7 @@ describe('WorkspaceBindingCreator', () => {
     expect(
       document.querySelector('[data-testid="footer-running"]')?.textContent,
     ).toBe('false');
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith('session-a', 'ws-a');
   });
 
   it('does not report workspace creation as a running prompt', async () => {
@@ -2154,6 +2156,7 @@ describe('WorkspaceBindingCreator', () => {
     await nameWorkspace('Created');
     await click('Create workspace');
 
+    expect(createWorkspace).toHaveBeenCalledOnce();
     expect(editorMocks.props!.placeholderText).toBe('Idle hint');
     expect(
       document.querySelector('[data-testid="footer-running"]')?.textContent,
@@ -3113,19 +3116,45 @@ describe('WorkspaceBindingCreator', () => {
     expect(onCreated).toHaveBeenCalledExactlyOnceWith('session-a', 'ws-a');
   });
 
-  it('hands the resolved model id to host welcome renderers on the creation screen', async () => {
-    directCreation();
+  it('hands resolved model, workspace cwd, and approval mode to host welcome renderers on the creation screen', async () => {
+    approvalSelection();
+    const alpha = { ...workspace, defaultCwdRelative: 'apps/alpha' };
+    const beta = {
+      ...workspace,
+      workspaceId: 'ws-b',
+      displayName: 'B',
+      defaultCwdRelative: 'services/beta',
+    };
     provider.workspaceBinding = {
       ...provider.workspaceBinding!,
       modelPresets: [{ agentId: 'agent-a', modelId: 'model-x', label: 'X' }],
+      list: vi.fn().mockResolvedValue({
+        data: [alpha, beta],
+        defaultWorkspace: alpha,
+        supported: true,
+        supportsApprovalModeSelection: true,
+      }),
     };
     const renderWelcomeHeader = vi.fn(() => null);
-    await render(true, false, undefined, { renderWelcomeHeader });
-    // The welcome renderer receives the same model id the composer footer
-    // shows — not the agent id the preset also carries.
-    expect(renderWelcomeHeader).toHaveBeenCalledWith(
-      expect.objectContaining({ currentModel: 'model-x' }),
-    );
+    const renderWelcomeFooter = vi.fn(() => null);
+    await render(true, false, undefined, {
+      renderWelcomeHeader,
+      renderWelcomeFooter,
+    });
+    const expectWelcome = (cwd: string, currentMode: string) => {
+      const expected = {
+        version: '',
+        cwd,
+        currentModel: 'model-x',
+        currentMode,
+      };
+      expect(renderWelcomeHeader).toHaveBeenLastCalledWith(expected);
+      expect(renderWelcomeFooter).toHaveBeenLastCalledWith(expected);
+    };
+    expectWelcome('apps/alpha', 'default');
+    await act(async () => editorMocks.props!.onSelectWorkspace!('ws-b'));
+    await act(async () => editorMocks.props!.onSelectMode!('auto-edit'));
+    expectWelcome('services/beta', 'auto-edit');
   });
 
   it('renders the host composer footer on the creation screen', async () => {

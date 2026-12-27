@@ -36,7 +36,7 @@ import {
   type ForkedAgentCompletion,
 } from '../core/forkedAgent.js';
 import type { CacheSafeQuerySnapshot } from '../core/cache-safe-query-snapshot.js';
-import { buildForkContextMessages } from '../utils/forkContextUtils.js';
+import { buildForkContextWithInstructionBudget } from '../utils/forkContextUtils.js';
 import { directoryPermissionPattern } from '../tools/filesystem-permissions/pathRules.js';
 import { buildModelProjectionOptions } from '../utils/modelProjectionOptions.js';
 import { runLogger } from '../utils/runLogger.js';
@@ -97,6 +97,8 @@ export interface AutoMemoryTurnContext {
   parentBusinessInfo?: Readonly<
     import('../qoder/business-info.js').BusinessInfo
   >;
+  /** Local cadence override. If unset, use the current QCS policy. */
+  extractionEveryNTurns?: number;
   /** The SDK host callback already made the final cadence decision. */
   skipExtractionIntervalGate?: boolean;
 }
@@ -634,14 +636,17 @@ export class AutoMemoryExtractionService {
    * matching the existing extraction behavior.
    */
   private shouldRunForTurnCompleteInterval(
-    ctx: Pick<AutoMemoryTurnContext, 'skipExtractionIntervalGate'>,
+    ctx: Pick<
+      AutoMemoryTurnContext,
+      'extractionEveryNTurns' | 'skipExtractionIntervalGate'
+    >,
     isTrailingRun: boolean,
   ): boolean {
     if (!isTrailingRun && !ctx.skipExtractionIntervalGate) {
       this.turnsSinceLastExtraction += 1;
-      if (
-        this.turnsSinceLastExtraction < getAutoMemoryExtractionEveryNTurns()
-      ) {
+      const interval =
+        ctx.extractionEveryNTurns ?? getAutoMemoryExtractionEveryNTurns();
+      if (this.turnsSinceLastExtraction < interval) {
         return false;
       }
     }
@@ -973,13 +978,17 @@ export class AutoMemoryExtractionService {
       // Prefer the completed parent request's exact API-ready prefix. The
       // legacy reconstruction remains for session owners that have not wired
       // cache-safe snapshots yet.
-      const forkContextMessages =
-        parentSnapshot?.forkContextMessages ??
-        buildForkContextMessages(
-          ctx.messages,
-          this.config.getMemoryContextManager?.()?.getUserContext(),
-          buildModelProjectionOptions(this.config, extractionModel),
-        );
+      const forkContext = parentSnapshot
+        ? {
+            forkContextMessages: parentSnapshot.forkContextMessages,
+            projectInstructionRemainingBytes:
+              parentSnapshot.projectInstructionRemainingBytes,
+          }
+        : buildForkContextWithInstructionBudget(
+            ctx.messages,
+            this.config.getMemoryContextManager?.()?.getUserContext(),
+            buildModelProjectionOptions(this.config, extractionModel),
+          );
 
       const forkFailureByToolUseId = new Map<string, AutoMemoryWriteFailure>();
       const onMemoryWriteFinished = (call: CompletedToolCall) => {
@@ -1041,7 +1050,7 @@ export class AutoMemoryExtractionService {
           systemPrompt: parentSnapshot
             ? parentSnapshot.systemPrompt
             : ctx.systemPrompt,
-          forkContextMessages,
+          ...forkContext,
           forkLabel: 'memory-fork',
           maxTurns: 5,
           ...(parentSnapshot

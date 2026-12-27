@@ -18,6 +18,8 @@ import {
 } from '../agents/agent-tool-result.js';
 import { runLocalAgentInvocation } from '../agents/local-agent-runner.js';
 import {
+  AgentTerminateMode,
+  DEFAULT_LOCAL_SUBAGENT_MAX_TURNS,
   isSubagentProgress,
   type LocalAgentDefinition,
   type SubagentActivityItem,
@@ -388,7 +390,10 @@ function withWorkflowAgentPrompt(
 function normalizeAgentResult(result: ToolResult): WorkflowAgentResult {
   const structured = result.toolUseResult;
   if (isAgentToolCompletionResult(structured)) {
-    if (structured.state === 'error') {
+    if (
+      structured.state === 'error' ||
+      structured.terminateReason === AgentTerminateMode.MAX_TURNS
+    ) {
       if (structured.apiError) {
         return {
           content: structured.content,
@@ -401,7 +406,14 @@ function normalizeAgentResult(result: ToolResult): WorkflowAgentResult {
           rawResult: structured,
         };
       }
-      throw new Error(structured.content);
+      const maxTurns =
+        structured.terminationDetails?.maxTurns ??
+        DEFAULT_LOCAL_SUBAGENT_MAX_TURNS;
+      const maxTurnsError =
+        structured.terminateReason === AgentTerminateMode.MAX_TURNS
+          ? `Reached the maximum turn limit (${maxTurns}); workflow agent did not finish.`
+          : undefined;
+      throw new Error(maxTurnsError ?? structured.content);
     }
     return {
       content: structured.content,

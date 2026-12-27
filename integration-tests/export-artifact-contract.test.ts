@@ -29,27 +29,22 @@ import type { ToolArtifact } from '@qwen-code/qwen-code-core';
 // session log or the formatters — those are replaced, while the descriptor
 // construction, path canonicalization, validation, and emission all run for
 // real.
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    SessionService: class {
-      constructor(_cwd: string) {}
-      async loadSession(_sessionId: string) {
-        return {
-          conversation: {
-            sessionId: 'contract-session',
-            startTime: '2026-09-18T00:00:00.000Z',
-            messages: [],
-          },
-        };
-      }
-    },
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/services/sessionService.js', () => ({
+  SessionService: class {
+    constructor(_cwd: string) {}
+    async loadSession(_sessionId: string) {
+      return {
+        conversation: {
+          sessionId: 'contract-session',
+          startTime: '2026-09-18T00:00:00.000Z',
+          messages: [],
+        },
+      };
+    }
+  },
+}));
 
-vi.mock('../packages/cli/src/ui/utils/export/index.js', () => ({
+vi.mock('@qwen-code/serve/support/ui/utils/export/index.js', () => ({
   collectSessionData: vi.fn(async () => ({
     sessionId: 'contract-session',
     startTime: '2026-09-18T00:00:00.000Z',

@@ -384,7 +384,7 @@ describe('ExportTranscriptDocument browser gate', () => {
       readFileSync(
         resolve(
           repoRoot,
-          'packages/cli/src/ui/utils/export/export-transcript-document-v1.schema.json',
+          'packages/serve/src/support/ui/utils/export/export-transcript-document-v1.schema.json',
         ),
         'utf8',
       ),

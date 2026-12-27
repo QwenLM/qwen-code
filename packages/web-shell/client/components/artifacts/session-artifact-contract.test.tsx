@@ -341,8 +341,8 @@ describe('TurnOutputs pure-data host hooks & non-byte degradation', () => {
         }),
       ),
     ).toEqual([
-      { label: 'Turn', value: 'turn-3' },
-      { label: 'Revision', value: 'v4' },
+      { key: 'turn', label: 'Turn', value: 'turn-3' },
+      { key: 'revision', label: 'Revision', value: 'v4' },
     ]);
     expect(
       getDeliverableDetailFields(
@@ -351,14 +351,46 @@ describe('TurnOutputs pure-data host hooks & non-byte degradation', () => {
           contentStatus: 'oversized',
         }),
       ),
-    ).toEqual([{ label: 'Content', value: 'oversized' }]);
+    ).toEqual([{ key: 'content', label: 'Content', value: 'Oversized' }]);
     expect(
       getDeliverableDetailFields(
         makeArtifact({
           contentStatus: 'unavailable',
         }),
       ),
-    ).toEqual([{ label: 'Content', value: 'unavailable' }]);
+    ).toEqual([{ key: 'content', label: 'Content', value: 'Unavailable' }]);
+
+    const zhTranslator = (key: string) =>
+      ({
+        'artifact.field.turn': '轮次',
+        'artifact.field.revision': '版本',
+        'artifact.field.content': '内容',
+        'turnOutputs.artifactOversized': '文件过大',
+        'turnOutputs.artifactContentUnavailable': '内容不可用',
+      })[key] ?? key;
+
+    expect(
+      getDeliverableDetailFields(
+        makeArtifact({
+          turnId: 'turn-5',
+          revision: 2,
+          contentStatus: 'oversized',
+        }),
+        zhTranslator,
+      ),
+    ).toEqual([
+      { key: 'turn', label: '轮次', value: 'turn-5' },
+      { key: 'revision', label: '版本', value: 'v2' },
+      { key: 'content', label: '内容', value: '文件过大' },
+    ]);
+    expect(
+      getDeliverableDetailFields(
+        makeArtifact({
+          contentStatus: 'unavailable',
+        }),
+        zhTranslator,
+      ),
+    ).toEqual([{ key: 'content', label: '内容', value: '内容不可用' }]);
   });
 
   it('accepts only http and https artifact URLs', () => {

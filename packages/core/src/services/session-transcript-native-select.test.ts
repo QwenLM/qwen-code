@@ -640,6 +640,22 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
       );
       expect(fwd1.rust).toStrictEqual(fwd1.legacy);
       expect(fwd1.rust.nextCursorState).toBeDefined();
+
+      resetSessionTranscriptIndexCacheForTest();
+      const validateFirstRecord = vi.fn(() => true);
+      await reader.readPage(sid, { limit: 3, validateFirstRecord });
+      expect(validateFirstRecord).toHaveBeenCalledOnce();
+
+      resetSessionTranscriptIndexCacheForTest();
+      const withCurrentCursor = await reader.readPage(sid, {
+        limit: 3,
+        includeCurrentCursor: true,
+      });
+      expect(withCurrentCursor.currentCursorState).toMatchObject({
+        sessionId: sid,
+        position: 0,
+      });
+
       const fwdCursor = encodeSessionTranscriptCursor(
         fwd1.rust.nextCursorState!,
         workspaceDir,

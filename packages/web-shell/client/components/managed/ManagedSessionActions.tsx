@@ -1,10 +1,11 @@
 import { MoreHorizontalIcon } from 'lucide-react';
-import { useContext, useState } from 'react';
+import { useContext, useRef, useState } from 'react';
 import {
   SidebarActionSheet,
   type SidebarSheetAction,
 } from '../../sidebar-core/SidebarActionSheet';
 import { ManagedSheetContext } from './ManagedStandaloneSidebar';
+import { useManagedGitMenu } from './use-managed-git-menu';
 import { useI18n } from '../../i18n';
 import { SessionMenuTrigger } from '../../sidebar-core/SessionActions';
 import { Button } from '../ui/button';
@@ -57,6 +58,10 @@ export function ManagedSessionActions({
   onExport,
   onConfirm,
   onRename,
+  onHooks,
+  onGit,
+  onBindPr,
+  onRefreshPrs,
 }: {
   session: ManagedAgentSessionSummary;
   sidebar?: boolean;
@@ -70,14 +75,30 @@ export function ManagedSessionActions({
   onExport?: (sessionId: string, format: 'html' | 'md') => void;
   onConfirm: (sessionId: string) => void;
   onRename?: () => void;
+  onHooks?: () => void;
+  onGit?: (trigger: HTMLButtonElement | null) => void;
+  onBindPr?: (trigger: HTMLButtonElement | null) => void;
+  onRefreshPrs?: () => void;
 }) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const gitMenu = useManagedGitMenu();
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
   const canManage = Object.entries(session.capabilities).some(
     ([key, value]) => key.startsWith('session') && value === true,
   );
   const sheet = useContext(ManagedSheetContext);
-  if (!actions.length && !onExport && !state && !onRename) return null;
+  if (
+    !actions.length &&
+    !onExport &&
+    !state &&
+    !onRename &&
+    !onHooks &&
+    !onGit &&
+    !onBindPr &&
+    !onRefreshPrs
+  )
+    return null;
   const disabled = Boolean(state?.canConfirm || state?.busy);
   const confirm =
     state?.canConfirm && !state.busy && (canManage || state.status !== 'failed')
@@ -97,6 +118,37 @@ export function ManagedSessionActions({
         disabled,
         opensDialog: true,
         onSelect: onRename,
+      });
+    if (onHooks)
+      items.push({
+        id: 'hooks',
+        icon: null,
+        label: t('workspaceHooks.title'),
+        opensDialog: true,
+        onSelect: onHooks,
+      });
+    if (onGit)
+      items.push({
+        id: 'git',
+        icon: null,
+        label: t('branchPicker.label'),
+        opensDialog: true,
+        onSelect: () => onGit(triggerRef.current),
+      });
+    if (onBindPr)
+      items.push({
+        id: 'bind-pr',
+        icon: null,
+        label: t('sessionsOverview.bindPr'),
+        opensDialog: true,
+        onSelect: () => onBindPr(triggerRef.current),
+      });
+    if (onRefreshPrs)
+      items.push({
+        id: 'refresh-prs',
+        icon: null,
+        label: t('githubPrs.refresh'),
+        onSelect: onRefreshPrs,
       });
     if (confirm)
       items.push({
@@ -129,6 +181,7 @@ export function ManagedSessionActions({
     return (
       <ManagedTouchActions
         key={session.sessionId}
+        triggerRef={triggerRef}
         session={session}
         items={items}
       >
@@ -139,7 +192,7 @@ export function ManagedSessionActions({
   }
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+      <DropdownMenuTrigger asChild ref={triggerRef}>
         {sidebar ? (
           <SessionMenuTrigger
             aria-label={`${t('managed.sessionActions')}: ${session.title}`}
@@ -159,10 +212,36 @@ export function ManagedSessionActions({
       <DropdownMenuContent
         align="end"
         className={onExport ? 'w-72 max-w-[calc(100vw-1rem)]' : undefined}
+        {...(onGit && gitMenu.menuProps)}
       >
         {onRename && (
           <DropdownMenuItem disabled={disabled} onSelect={onRename}>
             {t('sidebar.rename')}
+          </DropdownMenuItem>
+        )}
+        {onHooks && (
+          <DropdownMenuItem onSelect={onHooks}>
+            {t('workspaceHooks.title')}
+          </DropdownMenuItem>
+        )}
+        {onGit && (
+          <DropdownMenuItem
+            onSelect={() => {
+              gitMenu.beginHandoff();
+              onGit(triggerRef.current);
+            }}
+          >
+            {t('branchPicker.label')}
+          </DropdownMenuItem>
+        )}
+        {onBindPr && (
+          <DropdownMenuItem onSelect={() => onBindPr(triggerRef.current)}>
+            {t('sessionsOverview.bindPr')}
+          </DropdownMenuItem>
+        )}
+        {onRefreshPrs && (
+          <DropdownMenuItem onSelect={onRefreshPrs}>
+            {t('githubPrs.refresh')}
           </DropdownMenuItem>
         )}
         {exporting && (
@@ -217,10 +296,12 @@ export function ManagedSessionActions({
 }
 
 function ManagedTouchActions({
+  triggerRef,
   session,
   items,
   children,
 }: {
+  triggerRef: React.Ref<HTMLButtonElement>;
   session: ManagedAgentSessionSummary;
   items: SidebarSheetAction[];
   children: React.ReactNode;
@@ -230,6 +311,7 @@ function ManagedTouchActions({
   return (
     <>
       <SessionMenuTrigger
+        ref={triggerRef}
         aria-label={`${t('managed.sessionActions')}: ${session.title}`}
         title={t('sidebar.moreActions')}
         aria-haspopup="dialog"

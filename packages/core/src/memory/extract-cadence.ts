@@ -18,9 +18,10 @@ export const EXTRACT_NOOP_SKIP_TURNS_ENV =
 export const MAX_EXTRACT_NOOP_SKIP_TURNS = 3;
 
 /**
- * The extractor reads the last 40 curated history entries captured after the
- * turn (`captureCacheSafeParams`), not the cursor's unprocessed slice. Named
- * once here so the capture site and the cadence gates cannot drift apart.
+ * The extractor reads the last 40 curated history entries of the snapshot
+ * captured after the turn (`captureCacheSafeParams`), not the cursor's
+ * unprocessed slice. Named once here so the extractor and the cadence gates
+ * cannot drift apart.
  */
 export const EXTRACT_TAIL_ENTRIES = 40;
 
@@ -35,6 +36,11 @@ export const EXTRACT_TAIL_ENTRIES = 40;
  * remain visible — once, not twice.
  */
 export const EXTRACT_CADENCE_MAX_PENDING_ENTRIES = EXTRACT_TAIL_ENTRIES / 2;
+
+// 未配置时沿用提取器的两分钟预算。显式设置 0 表示不设期限，调用方仍可取消。
+export function getExtractTimeoutMs(minutes = 2): number | undefined {
+  return minutes === 0 ? undefined : Math.ceil(minutes * 60_000);
+}
 
 export function getExtractNoopSkipTurns(): number {
   const raw = process.env[EXTRACT_NOOP_SKIP_TURNS_ENV]?.trim();

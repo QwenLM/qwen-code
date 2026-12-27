@@ -51,6 +51,8 @@ export interface SessionHookEntry {
    * restart, and a trust granted again lets it fire.
    */
   trustGated?: boolean;
+  /** Removed after its first successful run (skill frontmatter `once`). */
+  once?: boolean;
 }
 
 /**
@@ -170,6 +172,8 @@ export class SessionHooksManager {
       sequential?: boolean;
       skillRoot?: string;
       trustGated?: boolean;
+      once?: boolean;
+      beforeHookId?: string;
     },
   ): string {
     const hookId = generateHookId();
@@ -182,11 +186,18 @@ export class SessionHooksManager {
       sequential: options?.sequential,
       skillRoot: options?.skillRoot,
       ...(options?.trustGated ? { trustGated: true } : {}),
+      ...(options?.once ? { once: true } : {}),
     };
 
     const storage = this.getSessionStorage(sessionId);
     const eventHooks = storage.hooks.get(event) || [];
-    eventHooks.push(entry);
+    const before = options?.beforeHookId;
+    const index =
+      before === undefined
+        ? -1
+        : eventHooks.findIndex((hook) => hook.hookId === before);
+    if (index === -1) eventHooks.push(entry);
+    else eventHooks.splice(index, 0, entry);
     storage.hooks.set(event, eventHooks);
     this.onHooksChanged?.(sessionId);
 

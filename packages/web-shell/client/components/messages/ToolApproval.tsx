@@ -108,14 +108,28 @@ export function parseTitle(title?: string): {
   return { toolName: title, description: '' };
 }
 
-function extractContentText(request: PermissionRequest): string {
+function extractContentText(
+  request: PermissionRequest,
+  t: ReturnType<typeof useI18n>['t'],
+) {
   const parts: string[] = [];
+  let hasLocalizedGuidance = false;
   for (const block of request.content) {
     if (block.type === 'text' && block.text) {
+      if (block.autoModeFallback) {
+        const { reason, detail } = block.autoModeFallback;
+        const key = `approval.autoMode.${reason}`;
+        const translated = t(key, { detail: detail ? ` (${detail})` : '' });
+        if (translated !== key) {
+          hasLocalizedGuidance = true;
+          parts.push(translated);
+          continue;
+        }
+      }
       parts.push(block.text);
     }
   }
-  return parts.join('\n');
+  return { contentText: parts.join('\n'), hasLocalizedGuidance };
 }
 
 function isExecKind(request: PermissionRequest): boolean {
@@ -492,7 +506,7 @@ export function ToolApproval({
         descriptionText,
         workspaceCwd,
       ));
-  const contentText = extractContentText(request);
+  const { contentText, hasLocalizedGuidance } = extractContentText(request, t);
   const goalObjective =
     typeof request.rawInput?.objective === 'string'
       ? request.rawInput.objective
@@ -723,6 +737,25 @@ export function ToolApproval({
             }),
     [request.content, hostOwnsEditDiffPreview],
   );
+  const filePath = diffs.length === 1 ? diffs[0].path : undefined;
+  const separator = filePath?.startsWith('/') ? '/' : '\\';
+  const fileName = filePath?.split(separator).at(-1) ?? '';
+  // Compare the original strings, not display paths: different directories
+  // can share a basename. The full path stays visible in the diff header.
+  const duplicateWriteTitle = Boolean(
+    fileName &&
+      filePath &&
+      /^(?:\/|[A-Za-z]:\\)/.test(filePath) &&
+      request.toolName === 'write_file' &&
+      descriptionIsMachine &&
+      !request.rawInput?.description &&
+      request.rawInput?.file_path === filePath &&
+      (descriptionText === `Writing to ${filePath}` ||
+        (workspaceCwd &&
+          filePath.startsWith(`${workspaceCwd}${separator}`) &&
+          descriptionText ===
+            `Writing to ${filePath.slice(workspaceCwd.length + 1)}`)),
+  );
   const command = getCommandFromRawInput(request);
   // `rawInput.command` is model-supplied and reaches this block verbatim, so
   // neutralise the invisible controls `sanitizeControlChars` covers — C0/ANSI,
@@ -859,11 +892,17 @@ export function ToolApproval({
         </span>
         <span className={styles.name} id={headingId}>
           {toolName}
+          {duplicateWriteTitle && (
+            <strong>
+              {' '}
+              <MachineText>{sanitizeControlChars(fileName)}</MachineText>
+            </strong>
+          )}
         </span>
         {showBrowserNotifications && <BrowserNotificationControl />}
       </div>
 
-      {descriptionText && (
+      {descriptionText && !duplicateWriteTitle && (
         <div className={styles.desc} id={descId} title={descriptionDisplay}>
           {descriptionIsMachine ? (
             <MachineText>{descriptionDisplay}</MachineText>
@@ -894,7 +933,7 @@ export function ToolApproval({
           {execWarningsText && (
             <pre
               className={styles.content}
-              dir="ltr"
+              dir={hasLocalizedGuidance ? 'auto' : 'ltr'}
               id={contentId}
               title={execWarningsDisplay}
             >
@@ -922,7 +961,11 @@ export function ToolApproval({
         <div className={styles.content} data-plan-interactive>
           {diffs.map((block, index) => (
             <div key={index}>
-              <div>{sanitizeControlChars(block.path ?? '')}</div>
+              <div id={duplicateWriteTitle ? descId : undefined}>
+                <MachineText>
+                  {sanitizeControlChars(block.path ?? '')}
+                </MachineText>
+              </div>
               <DiffView
                 diff={block.diff}
                 fillScrollRegion={variant === 'floating'}
@@ -1014,12 +1057,13 @@ export function ToolApproval({
                 <DropdownMenuContent
                   align="end"
                   side="top"
-                  className={styles.approvalMenu}
+                  className={`w-max ${styles.approvalMenu}`}
                   data-approval-shortcuts-ignore
                 >
                   {menuOptions.map((option) => (
                     <DropdownMenuItem
                       key={option.id}
+                      className={`px-2 py-1.5 text-xs font-medium ${styles.approvalMenuItem}`}
                       data-web-shell-permission-option
                       data-option-id={option.id}
                       disabled={actionsDisabled}

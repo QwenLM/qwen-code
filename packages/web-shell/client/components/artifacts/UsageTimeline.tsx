@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from 'react';
-import type { DaemonSessionStatsStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { formatDuration } from '../messages/StatsMessage';
 import { Button } from '../ui/button';
+import type { SessionUsagePanelSnapshot } from './tokenUsageTotals';
 import { UsageSection } from './UsageSection';
 
 type Status = Pick<
-  DaemonSessionStatsStatus,
+  SessionUsagePanelSnapshot,
   'sessionId' | 'executionSpans' | 'executionSpansTruncated'
 >;
 type Span = NonNullable<Status['executionSpans']>[number];

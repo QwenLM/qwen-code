@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore;
 import org.junit.jupiter.api.Test;
 
@@ -15,7 +16,9 @@ class UserMessageDispatcherTest {
     void readsReadySessionsEveryTickAndRunsTheRetirementRoundEveryTenth() {
         var messages = mock(ManagedUserMessageStore.class);
         when(messages.readySessions()).thenReturn(List.of());
-        var dispatcher = new UserMessageDispatcher(messages, mock(ManagedAgentService.class));
+        var harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        var dispatcher = new UserMessageDispatcher(messages, mock(ManagedAgentService.class), harness);
 
         for (int tick = 0; tick < 21; tick++) {
             dispatcher.dispatch();

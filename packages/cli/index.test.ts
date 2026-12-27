@@ -17,17 +17,21 @@ import path from 'node:path';
 import { transformSync } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-const wrapper = transformSync(
-  readFileSync(new URL('./index.ts', import.meta.url), 'utf8'),
-  { loader: 'ts', format: 'esm' },
-).code;
+const compile = (file: string) =>
+  transformSync(readFileSync(new URL(file, import.meta.url), 'utf8'), {
+    loader: 'ts',
+    format: 'esm',
+  }).code;
+const wrapper = compile('./index.ts');
+const workerRoles = compile('../serve/src/worker-roles.ts');
+const SERVE = 'node_modules/@qwen-code/serve';
 
 describe.each([
   { label: 'CLI', args: [], module: 'src/cli.js', entry: 'runCliEntryPoint' },
   {
     label: 'worker',
     args: ['--workspace-recovery-worker'],
-    module: 'src/serve/workspace-recovery-worker.js',
+    module: `${SERVE}/workspace-recovery-worker.js`,
     entry: 'runWorkspaceRecoveryWorker',
   },
 ])('$label wrapper startup', ({ label, args, module, entry }) => {
@@ -35,9 +39,16 @@ describe.each([
 
   beforeEach(() => {
     directory = mkdtempSync(path.join(tmpdir(), 'qwen-wrapper-startup-'));
-    mkdirSync(path.join(directory, 'src', 'serve'), { recursive: true });
+    mkdirSync(path.dirname(path.join(directory, module)), { recursive: true });
     writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
     writeFileSync(path.join(directory, 'index.js'), wrapper);
+    mkdirSync(path.join(directory, 'src'), { recursive: true });
+    writeFileSync(
+      path.join(directory, 'src/serve-host.js'),
+      'export function installCliServeHost() {}',
+    );
+    mkdirSync(path.join(directory, SERVE), { recursive: true });
+    writeFileSync(path.join(directory, SERVE, 'worker-roles.js'), workerRoles);
   });
 
   afterEach(() => rmSync(directory, { recursive: true, force: true }));
@@ -50,7 +61,10 @@ describe.each([
         [`--unhandled-rejections=${mode}`, 'index.js', ...args],
         {
           cwd: directory,
-          env: { ...process.env, NODE_OPTIONS: '' },
+          env: {
+            ...process.env,
+            NODE_OPTIONS: '--disable-warning=UNDICI-EHPA',
+          },
           encoding: 'utf8',
           timeout: 5000,
         },
@@ -74,7 +88,10 @@ describe.each([
         [`--unhandled-rejections=${mode}`, 'index.js', ...args],
         {
           cwd: directory,
-          env: { ...process.env, NODE_OPTIONS: '' },
+          env: {
+            ...process.env,
+            NODE_OPTIONS: '--disable-warning=UNDICI-EHPA',
+          },
           encoding: 'utf8',
           timeout: 5000,
         },
@@ -93,7 +110,10 @@ describe.each([
     );
     const result = spawnSync(process.execPath, ['index.js', ...args], {
       cwd: directory,
-      env: { ...process.env, NODE_OPTIONS: '' },
+      env: {
+        ...process.env,
+        NODE_OPTIONS: '--disable-warning=UNDICI-EHPA',
+      },
       encoding: 'utf8',
       timeout: 5000,
     });
@@ -110,7 +130,10 @@ describe.each([
     );
     const result = spawnSync(process.execPath, ['index.js', ...args], {
       cwd: directory,
-      env: { ...process.env, NODE_OPTIONS: '' },
+      env: {
+        ...process.env,
+        NODE_OPTIONS: '--disable-warning=UNDICI-EHPA',
+      },
       encoding: 'utf8',
       timeout: 5000,
     });

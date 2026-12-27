@@ -65,6 +65,7 @@ import {
   logStartSession,
   logSessionEnd,
   logUserPrompt,
+  logPromptSuggestion,
   logToolCall,
   logLoopDetected,
   logFlashFallback,
@@ -97,6 +98,7 @@ import { apiActivityTracker } from './api-activity-tracker.js';
 import { QwenLogger } from './qwen-logger/qwen-logger.js';
 import * as sdk from './sdk.js';
 import * as tokenUsageService from '../services/tokenUsageService.js';
+import * as usageErrorLedger from '../services/usage-error-ledger.js';
 import { ToolCallDecision } from './tool-call-decision.js';
 import {
   ApiRequestEvent,
@@ -106,6 +108,7 @@ import {
   StartSessionEvent,
   ToolCallEvent,
   UserPromptEvent,
+  PromptSuggestionEvent,
   RipgrepFallbackEvent,
   RipgrepRuntimeRecoveryEvent,
   SkillLaunchEvent,
@@ -160,12 +163,32 @@ describe('loggers', () => {
     vi.spyOn(uiTelemetry.uiTelemetryService, 'addEvent').mockImplementation(
       mockUiEvent.addEvent,
     );
+    vi.spyOn(
+      usageErrorLedger,
+      'recordApiErrorFromEventBestEffort',
+    ).mockImplementation(() => undefined);
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2025-01-01T00:00:00.000Z'));
   });
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('exports generated counts and zero-duration measurements', () => {
+    logPromptSuggestion(
+      makeFakeConfig({ sessionId: 'test-session-id' }),
+      new PromptSuggestionEvent({
+        outcome: 'generated',
+        generation_ms: 0,
+        generated_count: 2,
+      }),
+    );
+    expect(mockLogger.emit.mock.lastCall?.[0].attributes).toMatchObject({
+      outcome: 'generated',
+      generation_ms: 0,
+      generated_count: 2,
+    });
   });
 
   const TS = '2025-01-01T00:00:00.000Z';

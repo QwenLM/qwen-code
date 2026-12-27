@@ -5,8 +5,6 @@
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:child_process', () => ({
@@ -15,23 +13,16 @@ vi.mock('node:child_process', () => ({
 
 import { execFile } from 'node:child_process';
 import { fetchGitHubPullRequestViewsBatch } from './github-prs.js';
+import {
+  batchPrUrls,
+  fakeGhOnPath,
+  getFieldArg,
+  graphqlOk,
+  makeGhBatchTmpDir,
+  type GhExecCallback,
+} from '../test-utils/github-prs-batch-fixtures.js';
 
 const mockExecFile = vi.mocked(execFile);
-
-type ExecCallback = (err: Error | null, stdout: string, stderr: string) => void;
-
-function makeTmpDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'github-prs-pages-test-'));
-}
-
-function fakeGhOnPath(dir: string): Record<string, string> {
-  const bin = path.join(dir, 'bin');
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 0\n', {
-    mode: 0o755,
-  });
-  return { PATH: bin };
-}
 
 function checkRun(
   name: string,
@@ -118,28 +109,12 @@ function ghPrViewJson(number: number, overrides: Record<string, unknown> = {}) {
   });
 }
 
-function getFieldArg(args: string[], key: string): string | undefined {
-  const field = args.find((arg) => arg.startsWith(`${key}=`));
-  return field?.slice(key.length + 1);
-}
-
-function graphqlOk(repoObj: Record<string, unknown>): string {
-  return JSON.stringify({ data: { repository: repoObj } });
-}
-
-function prUrls(count: number): string[] {
-  return Array.from(
-    { length: count },
-    (_, i) => `https://github.com/o/r/pull/${i + 1}`,
-  );
-}
-
 describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
   let tmpDir: string;
   let baseEnv: Record<string, string>;
 
   beforeEach(() => {
-    tmpDir = makeTmpDir();
+    tmpDir = makeGhBatchTmpDir('github-prs-pages-test-');
     baseEnv = fakeGhOnPath(tmpDir);
     mockExecFile.mockReset();
   });
@@ -156,7 +131,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
       const args = rawArgs as string[];
       if (args[0] === 'pr' && args[1] === 'view') {
         const num = Number(args[2]!.split('/').pop());
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           ghPrViewJson(num, {
             headRefOid: `fallback-sha-${num}`,
@@ -167,7 +142,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
         return {} as ReturnType<typeof execFile>;
       }
       if (callNum === 1) {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           graphqlOk({
             pr0: graphqlPrNode(1, {
@@ -195,7 +170,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
         expect(getFieldArg(args, 'c0')).toBe('c1-p1');
         expect(getFieldArg(args, 'c1')).toBe('c2-p1');
         expect(getFieldArg(args, 'c2')).toBe('c3-loop');
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           graphqlOk({
             pr0: rollupPageNode(
@@ -212,7 +187,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
         return {} as ReturnType<typeof execFile>;
       }
       expect(getFieldArg(args, 'c0')).toBe('c1-p2');
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         graphqlOk({
           pr0: rollupPageNode(
@@ -258,7 +233,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
       if (args[0] === 'pr' && args[1] === 'view') {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           ghPrViewJson(1, { title: 'Past Cap Fallback' }),
           '',
@@ -266,7 +241,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
         return {} as ReturnType<typeof execFile>;
       }
       pageCounter += 1;
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         graphqlOk(
           pageCounter === 1
@@ -302,7 +277,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
       const args = rawArgs as string[];
       if (args[0] === 'pr' && args[1] === 'view') {
         const num = Number(args[2]!.split('/').pop());
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           ghPrViewJson(num, { title: `Shape Fallback #${num}` }),
           '',
@@ -314,7 +289,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
       // would persist a truncated rollup and lose later-page failures.
       drifted.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo =
         {} as never;
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         graphqlOk({ pr0: drifted, pr1: graphqlPrNode(2) }),
         '',
@@ -322,7 +297,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
       return {} as ReturnType<typeof execFile>;
     });
 
-    const urls = prUrls(2);
+    const urls = batchPrUrls(2);
     const results = await fetchGitHubPullRequestViewsBatch(
       urls,
       tmpDir,
@@ -344,7 +319,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
       const bare = graphqlPrNode(1);
       bare.commits.nodes[0].commit.statusCheckRollup = null as never;
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         graphqlOk({ pr0: bare, pr1: graphqlPrNode(2) }),
         '',
@@ -352,7 +327,7 @@ describe('fetchGitHubPullRequestViewsBatch pagination and rollup shape', () => {
       return {} as ReturnType<typeof execFile>;
     });
 
-    const urls = prUrls(2);
+    const urls = batchPrUrls(2);
     const results = await fetchGitHubPullRequestViewsBatch(
       urls,
       tmpDir,

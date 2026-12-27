@@ -109,8 +109,30 @@ export function selectCandidateTargets(prs, options = {}) {
   return targets.sort((a, b) => timeMs(b.completedAt) - timeMs(a.completedAt));
 }
 
-function markerFor(target, action, count) {
+export function markerFor(target, action, count) {
   return `<!-- ${MARKER} v=5 pr=${target.prNumber} head=${target.headSha} run=${target.runId} attempt=${target.runAttempt} workflow=${encodeURIComponent(target.workflowName)} check=${encodeURIComponent(target.checkName)} action=${action} key=${target.failureKey} count=${count} -->`;
+}
+
+export function formatPatrolNotice(action, reasonEn, reasonZh, marker) {
+  if (action === 'rerun') {
+    return bilingualComment(
+      `CI Failure Patrol: this failure looks transient, not a PR regression: ${safeReason(reasonEn)}\n\nFailed jobs were re-run on the same commit. No Update Branch is needed — if the rerun passes, the failure was a flake.`,
+      `CI 失败巡逻：此失败疑似瞬时问题，而非 PR 引入的回归：${safeReason(reasonZh)}\n\n已在同一 commit 上重跑失败的 job，无需 Update Branch；重跑通过即为 flake。`,
+      marker,
+    );
+  }
+  if (action === 'comment') {
+    return bilingualComment(
+      `CI is failing because: ${safeReason(reasonEn)}`,
+      safeReason(reasonZh),
+      marker,
+    );
+  }
+  return bilingualComment(
+    `CI Failure Patrol: this failure could not be confidently classified: ${safeReason(reasonEn)}\n\nNo automatic action was taken. Inspect the failed job before rerunning or updating the branch.`,
+    `CI 失败巡逻：无法确信归类此失败：${safeReason(reasonZh)}\n\n未采取自动动作。请先人工查看失败 job，再决定重跑或更新分支。`,
+    marker,
+  );
 }
 
 function parseMarker(comment) {
@@ -624,9 +646,10 @@ export async function actOnDecision(client, target, decision) {
     // clicked Update Branch — advancing the head and dismissing approvals.
     await client.comment(
       target.prNumber,
-      bilingualComment(
-        `CI Failure Patrol: this failure looks transient, not a PR regression: ${safeReason(decision.reason_en)}\n\nFailed jobs were re-run on the same commit. No Update Branch is needed — if the rerun passes, the failure was a flake.`,
-        `CI 失败巡逻：此失败疑似瞬时问题，而非 PR 引入的回归：${safeReason(decision.reason_zh)}\n\n已在同一 commit 上重跑失败的 job，无需 Update Branch；重跑通过即为 flake。`,
+      formatPatrolNotice(
+        'rerun',
+        decision.reason_en,
+        decision.reason_zh,
         marker,
       ),
     );
@@ -645,18 +668,20 @@ export async function actOnDecision(client, target, decision) {
   } else if (decision.action === 'comment') {
     await client.comment(
       target.prNumber,
-      bilingualComment(
-        `CI is failing because: ${safeReason(decision.reason_en)}`,
-        safeReason(decision.reason_zh),
+      formatPatrolNotice(
+        'comment',
+        decision.reason_en,
+        decision.reason_zh,
         marker,
       ),
     );
   } else {
     await client.comment(
       target.prNumber,
-      bilingualComment(
-        `CI Failure Patrol: this failure could not be confidently classified: ${safeReason(decision.reason_en)}\n\nNo automatic action was taken. Inspect the failed job before rerunning or updating the branch.`,
-        `CI 失败巡逻：无法确信归类此失败：${safeReason(decision.reason_zh)}\n\n未采取自动动作。请先人工查看失败 job，再决定重跑或更新分支。`,
+      formatPatrolNotice(
+        'no_action',
+        decision.reason_en,
+        decision.reason_zh,
         marker,
       ),
     );

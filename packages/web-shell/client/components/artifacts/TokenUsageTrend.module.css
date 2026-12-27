@@ -28,7 +28,10 @@
   border-radius: 6px;
   background: transparent;
   color: var(--trend-ink);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.6;
   cursor: pointer;
 }
@@ -83,7 +86,10 @@
 }
 .stat,
 .chart {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   margin-block: 8px;
@@ -116,7 +122,10 @@
   border-radius: 8px;
   background: var(--muted);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   line-height: 1.45;
   overflow-wrap: anywhere;
@@ -132,17 +141,26 @@
   border: 1px dashed var(--border);
   border-radius: 8px;
   color: var(--trend-ink);
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-align: center;
 }
 .tipHeader {
   margin-bottom: 4px;
   color: var(--trend-ink);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 .tipEmpty {
   color: var(--trend-ink);
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 .tipModel + .tipModel {
   margin-top: 6px;
@@ -159,7 +177,10 @@
 .tipFailure {
   padding-inline-start: 15px;
   color: var(--trend-ink);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 .tipFailure {
   color: var(--trend-failure);
@@ -170,7 +191,10 @@
   gap: 6px;
   margin-top: 6px;
   color: var(--trend-ink);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .swatch {
@@ -202,7 +226,10 @@
   border: none;
   background: none;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 .legend button[aria-pressed='false'] {
@@ -218,7 +245,10 @@
 .note {
   margin: 6px 0 0;
   color: var(--trend-ink);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -276,7 +306,10 @@
   overflow: hidden;
   color: var(--trend-ink);
   font-family: ui-monospace, monospace;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-overflow: ellipsis;
   white-space: nowrap;
 }

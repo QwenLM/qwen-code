@@ -23,7 +23,6 @@ import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -63,20 +62,22 @@ class ManagedArtifactApiIntegrationTest {
     JsonNode stderr;
     String itemId;
 
-    @BeforeEach
     void setup() {
-        var source = dataSource();
-        fixture = source == null ? ToolPublicationStoreTest.apiFixture() : ToolPublicationStoreTest.apiFixture(source);
-        configureApi();
+        setupApi(ToolPublicationStoreTest.apiFixture(dataSource()));
         var artifacts = fixture.results().listArtifacts("tenant-1", "session-1", null, null, null, 100).artifacts();
         stdout = artifacts.stream().filter(a -> "stdout".equals(a.streamId())).findFirst().orElseThrow().descriptor();
         stderr = artifacts.stream().filter(a -> "stderr".equals(a.streamId())).findFirst().orElseThrow().descriptor();
+    }
+
+    private void setupApi(ToolPublicationStoreTest.ApiFixture selected) {
+        fixture = selected;
+        configureApi();
         itemId = fixture.sessions().findMessagePage("tenant-1", "session-1", null, 100, false)
                 .items().getFirst().itemId();
     }
 
     protected javax.sql.DataSource dataSource() {
-        return null;
+        return ToolPublicationStoreTest.h2PublicationDataSource();
     }
 
     void configureApi() {
@@ -132,8 +133,8 @@ class ManagedArtifactApiIntegrationTest {
     void readsCommittedFileErrorsWithoutAnArtifactPublication() throws Exception {
         savedDetails("read_file", "error", "Path must be relative to the Workspace.",
                 JSON.createObjectNode().put("file_path", "/tmp/pr-14599.diff").put("offset", 10).put("limit", 100));
-        fixture.jdbc().update("DELETE FROM ma_artifact");
-        fixture.jdbc().update("DELETE FROM ma_output_capture");
+        assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM ma_artifact", Long.class)).isZero();
+        assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM ma_output_capture", Long.class)).isZero();
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.input.file_path").value("/tmp/pr-14599.diff"))
                 .andExpect(jsonPath("$.input.offset").doesNotExist())
@@ -151,7 +152,6 @@ class ManagedArtifactApiIntegrationTest {
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.input.command").value("printf sentinel"))
                 .andExpect(jsonPath("$.output").value(text));
-        fixture.jdbc().update("DELETE FROM ma_resource WHERE resource_id IN (?, ?)", "details-call", "details-result");
         savedDetails("run_shell_command", "output", "");
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.output").value(""));
@@ -178,7 +178,6 @@ class ManagedArtifactApiIntegrationTest {
             mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                     .andExpect(jsonPath("$.output").value("short preview"))
                     .andExpect(jsonPath("$.truncated").value(true));
-            fixture.jdbc().update("DELETE FROM ma_resource WHERE resource_id IN (?, ?)", "details-call", "details-result");
         }
     }
 
@@ -275,7 +274,6 @@ class ManagedArtifactApiIntegrationTest {
     }
 
     private void assertShellDisplayFallback(String tool, JsonNode display, String callId) throws Exception {
-        fixture.jdbc().update("DELETE FROM ma_resource WHERE resource_id IN (?, ?)", "details-call", "details-result");
         savedDetails(tool, JSON.createObjectNode(), JSON.createObjectNode().put("output", "legacy text"), display, callId);
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.output").value("legacy text"))
@@ -414,7 +412,6 @@ class ManagedArtifactApiIntegrationTest {
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.output").value("folded child result"))
                 .andExpect(jsonPath("$.truncated").value(true));
-        fixture.jdbc().update("DELETE FROM ma_resource WHERE resource_id IN (?, ?)", "details-call", "details-result");
         savedDetails("glob", JSON.createObjectNode().put("pattern", "**/*.md"),
                 JSON.createObjectNode().put("error", "界".repeat(4000)));
         String body = mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
@@ -597,6 +594,11 @@ class ManagedArtifactApiIntegrationTest {
 
     private void savedDetails(String tool, JsonNode input, JsonNode result, JsonNode display, String displayCallId,
             JsonNode mediaParts) throws Exception {
+        if (fixture == null) {
+            setupApi(ToolPublicationStoreTest.toolDetailsFixture(dataSource()));
+        } else {
+            fixture.jdbc().update("DELETE FROM ma_resource WHERE resource_id IN (?, ?)", "details-call", "details-result");
+        }
         String prompt = fixture.jdbc().queryForObject("SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
                 String.class, "tenant-1", "session-1");
         var attributes = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(fixture.jdbc().queryForObject(
@@ -656,6 +658,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void unboundReadableSessionHasNoArtifactCapabilityOrRoutes() throws Exception {
+        setup();
         fixture.jdbc().update("UPDATE ma_session SET workspace_id=NULL, workspace_generation=NULL, workspace_storage_id=NULL, cwd_relative=NULL, context_config_ref=NULL, context_revision=NULL, workspace_config_ref=NULL, workspace_policy_ref=NULL");
         assertThat(sessions.getPublicSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isFalse();
         assertThat(sessions.getWebShellSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isFalse();
@@ -679,6 +682,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void contentAdmissionChecksCatalogOnceAndChunkGuardsStillRun() throws Exception {
+        setup();
         var reader = org.mockito.Mockito.spy(fixture.reader());
         var policy = org.mockito.Mockito.spy(fixture.policy());
         var service = new ManagedArtifactService(sessions, fixture.results(), reader, policy, fixture.properties(),
@@ -693,6 +697,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void advertisesConfiguredArtifactReadsUntilSessionDeletion() {
+        setup();
         assertThat(sessions.getPublicSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isTrue();
         assertThat(sessions.getWebShellSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isTrue();
         assertThat(sessions.getPublicSession("tenant-1", "reader", "session-1").capabilities().sessionClose()).isFalse();
@@ -704,6 +709,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void exposesOriginalCommittedBytesAfterWriterSealAndSessionClose() throws Exception {
+        setup();
         new TransactionTemplate(fixture.manager()).executeWithoutResult(ignored ->
                 com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc()).sealWriter("tenant-1", "session-1", "a".repeat(32),
                         new SealWriterRequest("workspace-1", "writer-1", 1)));
@@ -776,6 +782,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void distinguishesTrustedActorWorkspaceGrantAndOriginalContentPolicy() throws Exception {
+        setup();
         mvc.perform(bytes(stdout).header(TenantContextFilter.HEADER, "tenant-1"))
                 .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error.code").value("actor_required"));
         mvc.perform(asActor(bytes(stdout), "tenant-1", "no-grant"))
@@ -800,6 +807,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void webShellRoutesUseTheSameStoredResultsAndBoundedCursor() throws Exception {
+        setup();
         mvc.perform(asReader(post("/api/agent/web-shell/v1/tool-results/get"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(JSON.writeValueAsString(java.util.Map.of("sessionId", "session-1", "itemId", itemId))))
@@ -839,8 +847,9 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void quarantineBeforeFirstProjectionPreservesExecutionFactsWithoutContent() throws Exception {
-        fixture = ToolPublicationStoreTest.quarantinedApiFixture();
-        configureApi();
+        var source = dataSource();
+        setupApi(ToolPublicationStoreTest.apiFixture(source, true));
+        assertThat(fixture.jdbc().getDataSource()).isSameAs(source);
         mvc.perform(asReader(get(ROOT + "/items/" + itemId + "/tool-result")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.execution_status").value("success"))
@@ -857,6 +866,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void deletionAndQuarantineHideContentWithoutChangingExecutionFacts() throws Exception {
+        setup();
         fixture.jdbc().update("UPDATE ma_output_capture SET is_quarantined = TRUE WHERE publication_id = 'pub-1'");
         mvc.perform(asReader(get(ROOT + "/artifacts/" + stdout.path("id").asText())))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.artifact.availability").value("unavailable"))
@@ -871,6 +881,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void rejectsInvalidCursorLimitsAndRangesWithStableCodes() throws Exception {
+        setup();
         for (String limit : new String[] {"0", "101"}) {
             mvc.perform(asReader(get(ROOT + "/artifacts").param("limit", limit)))
                     .andExpect(status().isBadRequest())
@@ -909,6 +920,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void ifRangeUsesTheWholeRepresentationWhenItsValidatorDoesNotMatch() throws Exception {
+        setup();
         mvc.perform(
                         asReader(bytes(stdout))
                                 .header("Range", "bytes=1-2")
@@ -927,6 +939,7 @@ class ManagedArtifactApiIntegrationTest {
     @Test
     void hidesMetadataFromActorsWithoutGrantsAndAllWebBodyRoutesFromForeignTenants()
             throws Exception {
+        setup();
         for (String path :
                 new String[] {
                     ROOT + "/items/" + itemId + "/tool-result",
@@ -959,6 +972,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void contractRejectsUnknownCaptureScopesAndReasons() throws Exception {
+        setup();
         var result = fixture.results().findResult("tenant-1", "session-1", itemId).orElseThrow();
         var contract = OpenApiContract.load();
         for (String field : new String[] {"capture_scope", "reason_code"}) {
@@ -970,6 +984,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void deletionDuringLeaseAdmissionPreservesPublicNotFound() {
+        setup();
         var reader = org.mockito.Mockito.spy(fixture.reader());
         org.mockito.Mockito.doAnswer(call -> {
             fixture.jdbc().update("UPDATE ma_session SET status = 'DELETED' WHERE session_id = 'session-1'");

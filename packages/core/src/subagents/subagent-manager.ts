@@ -47,6 +47,7 @@ import type {
 } from '../agents/runtime/agent-events.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { APPROVAL_MODES, deriveConfig } from '../config/config.js';
+import { exposeAgentMcpServers } from '../config/config-agent-mcp.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import type { ReasoningEffort } from '../core/reasoning-effort.js';
@@ -90,6 +91,7 @@ import {
 } from '../tools/agent/agent.js';
 import { toolConfigAllowsSkill } from '../agents/runtime/subagent-plan-tool-policy.js';
 import { ToolMode } from '../tools/code-mode.js';
+import { filterExtensionMcpServers } from '../extension/extension-manager-helpers.js';
 
 const AGENT_CONFIG_DIR = 'agents';
 
@@ -1349,6 +1351,11 @@ export class SubagentManager {
         `Skipping per-agent MCP servers for subagent "${config.name}": safe mode disables agent-declared MCP servers`,
       );
     }
+    exposeAgentMcpServers(
+      subagentContext,
+      runtimeContext,
+      (config.mcpServers ?? {}) as Record<string, MCPServerConfig>,
+    );
     if (hasAgentMcpServers) {
       const sessionServers = runtimeContext.getMcpServers() ?? {};
       // Cast: per-frontmatter specs share the same record-of-records shape as
@@ -2266,12 +2273,19 @@ function parseSubagentContent(
     // mcpServers: record-of-records shape (CC `gS8` shallow validation).
     // Strict per-spec union is deferred to the runtime MCP loader.
     const mcpServersRaw = frontmatter['mcpServers'];
-    const mcpServers = parseAgentMcpServers(mcpServersRaw);
-    if (mcpServersRaw !== undefined && mcpServers === undefined) {
+    const parsedMcpServers = parseAgentMcpServers(mcpServersRaw);
+    if (mcpServersRaw !== undefined && parsedMcpServers === undefined) {
       debugLogger.warn(
         `Agent file ${filePath} has invalid mcpServers (expected an object of server-name → spec). Dropping field.`,
       );
     }
+    const mcpServers =
+      parsedMcpServers && level === 'extension'
+        ? filterExtensionMcpServers(
+            parsedMcpServers as Record<string, MCPServerConfig>,
+            { nullPrototype: true },
+          )
+        : parsedMcpServers;
 
     // hooks: record-of-arrays shape (CC `TKO` shallow validation).
     // Strict per-matcher union is deferred to the runtime hook subsystem.

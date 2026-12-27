@@ -111,6 +111,10 @@ test('refreshes an open mobile history from another desktop client @smoke', asyn
   browser,
   baseURL,
 }) => {
+  test.skip(
+    process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1',
+    'Mock ACP child omits forwarded methods; covered in dev-mode E2E',
+  );
   const client = await DaemonSessionClient.createOrAttach(
     new DaemonClient({ baseUrl: daemon.base, token }),
     { workspaceCwd: workspace },
@@ -215,7 +219,7 @@ test('refreshes an open mobile history from another desktop client @smoke', asyn
   }
 });
 
-test('ranks frequent prompts, syncs pin/delete across devices, and supports one-tap send @smoke', async ({
+test('ranks frequent prompts, syncs pin/delete across devices, and supports one-tap send', async ({
   browser,
   baseURL,
 }) => {
@@ -377,14 +381,14 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
     ).toHaveText('check build output');
 
     // One-tap send on mobile submits the frequent prompt directly and increments count to ×3.
-    const frequentRowMobile = mobilePanel
-      .locator('[data-web-shell-history-row]')
+    const frequentEntryMobile = mobilePanel
+      .locator('[data-web-shell-history-item]')
       .filter({ hasText: '处理 CI 报错和评论' });
     const sentPrompt = mobile.waitForResponse(
       (res) =>
         res.request().method() === 'POST' && res.url().endsWith('/prompt'),
     );
-    await frequentRowMobile.locator('[data-web-shell-history-send]').click();
+    await frequentEntryMobile.locator('[data-web-shell-history-send]').tap();
     expect([200, 202]).toContain((await sentPrompt).status());
     await expect(mobilePanel).toHaveCount(0);
 
@@ -393,15 +397,19 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
     await expect(
       mobilePanel.locator('[data-web-shell-history-count]').first(),
     ).toHaveText('×3');
-    const pinnedRowMobile = mobilePanel
-      .locator('[data-web-shell-history-row]')
+    const pinnedEntryMobile = mobilePanel
+      .locator('[data-web-shell-history-item]')
       .filter({ hasText: 'check build output' });
     const deletedRes = mobile.waitForResponse(
       (res) =>
         res.request().method() === 'DELETE' &&
         res.url().includes('/input-history'),
     );
-    await pinnedRowMobile.locator('[data-web-shell-history-delete]').click();
+    await pinnedEntryMobile.locator('[data-web-shell-history-more]').click();
+    await pinnedEntryMobile.locator('[data-web-shell-history-delete]').click();
+    await pinnedEntryMobile
+      .locator('[data-web-shell-history-delete-confirm]')
+      .click();
     expect((await deletedRes).status()).toBe(200);
     await expect(mobilePanel).not.toContainText('check build output');
 
@@ -424,7 +432,7 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
   }
 });
 
-test('keeps usage counts for a prompt named __proto__ across a real page reload @smoke', async ({
+test('keeps usage counts for a prompt named __proto__ across a real page reload', async ({
   browser,
   baseURL,
 }) => {

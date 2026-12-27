@@ -7,35 +7,51 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
-import { createDebugLogger } from '../utils/debugLogger.js';
-import {
-  parseLineTolerantWithIntegrity,
-  read as readJsonl,
-} from '../utils/jsonl-utils.js';
-import {
-  isUnverifiableIdentityError,
-  openNoFollow,
-  openNoFollowWrite,
-} from '../utils/no-follow-open.js';
+import { openNoFollow, openNoFollowWrite } from '../utils/no-follow-open.js';
 import {
   buildTranscriptSummaryFromRustData,
+  computeExcludedRequestIdsKey,
   usesReadlineUnicodeSeparators,
   type RustUsageTranscriptData,
 } from './usage-scanner.js';
+import {
+  loadPersistedUsageHistoryIncremental,
+  resetPersistedUsageHistoryIncrementalCacheForTesting,
+} from './usage-record-incremental-cache.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
-
-const debugLogger = createDebugLogger('USAGE_HISTORY');
 
 const version = 2;
 const filename = `usage-summary.v${version}.json`;
 const maxBytes = 64 * 1024 * 1024;
-const defaultLimits = { maxEntries: 10_000, maxEntryBytes: 4 * 1024 * 1024 };
-let limits = defaultLimits;
+export interface UsageSummaryCacheLimits {
+  maxEntries: number;
+  maxEntryBytes: number;
+  historyMaxEntries: number;
+  historyMaxBytes: number;
+}
+export const DEFAULT_USAGE_SUMMARY_CACHE_LIMITS: Readonly<UsageSummaryCacheLimits> =
+  Object.freeze({
+    maxEntries: 10_000,
+    maxEntryBytes: 4 * 1024 * 1024,
+    historyMaxEntries: 50_000,
+    historyMaxBytes: 256 * 1024 * 1024,
+  });
+let limits: UsageSummaryCacheLimits = { ...DEFAULT_USAGE_SUMMARY_CACHE_LIMITS };
 export function setUsageSummaryCacheLimitsForTest(
-  overrides?: Partial<typeof defaultLimits>,
+  overrides?: Partial<UsageSummaryCacheLimits>,
 ): void {
-  limits = { ...defaultLimits, ...overrides };
+  if (!overrides) {
+    limits = { ...DEFAULT_USAGE_SUMMARY_CACHE_LIMITS };
+    return;
+  }
+  limits = {
+    ...DEFAULT_USAGE_SUMMARY_CACHE_LIMITS,
+    ...overrides,
+    historyMaxEntries:
+      overrides.historyMaxEntries ??
+      overrides.maxEntries ??
+      DEFAULT_USAGE_SUMMARY_CACHE_LIMITS.historyMaxEntries,
+  };
 }
 
 type JsonObject = Record<string, unknown>;
@@ -172,6 +188,15 @@ const RAW_KEYS = new Set([
   'fpMtimeNanos',
   'floatInputAbs',
 ]);
+const SIDECAR_STAMP_KEYS = new Set([
+  'size',
+  'dev',
+  'ino',
+  'mtimeSecs',
+  'mtimeNanos',
+  'mtimeMs',
+  'ctimeNs',
+]);
 const DISK_ENTRY_KEYS = new Set([
   'ctime',
   'size',
@@ -180,6 +205,7 @@ const DISK_ENTRY_KEYS = new Set([
   'nativeMtimeNanos',
   'dev',
   'ino',
+  'sidecarStamp',
   'projectKey',
   'beforeMs',
   'afterMs',
@@ -384,6 +410,23 @@ function isRawRustData(v: unknown): boolean {
   );
 }
 
+function isSidecarStamp(v: unknown): v is UsageFileStamp {
+  if (!isObj(v) || !onlyKeys(v, SIDECAR_STAMP_KEYS)) return false;
+  const hasNativeMtime = isInt(v['mtimeSecs']) && isInt(v['mtimeNanos']);
+  if (!hasNativeMtime && !isNum(v['mtimeMs'])) return false;
+  return (
+    isInt(v['size']) &&
+    v['size'] >= 0 &&
+    isId(v['dev']) &&
+    isId(v['ino']) &&
+    v['ino'] !== '0' &&
+    isOptInt(v['mtimeSecs']) &&
+    isOptInt(v['mtimeNanos']) &&
+    isOptNum(v['mtimeMs']) &&
+    isOptStr(v['ctimeNs'])
+  );
+}
+
 interface DiskUsageSummaryCacheEntry {
   ctime?: string;
   size: number;
@@ -392,6 +435,7 @@ interface DiskUsageSummaryCacheEntry {
   nativeMtimeNanos?: number;
   dev: string;
   ino: string;
+  sidecarStamp?: UsageFileStamp;
   projectKey?: string;
   beforeMs?: number;
   afterMs?: number;
@@ -416,6 +460,7 @@ function isDiskEntry(v: unknown): v is DiskUsageSummaryCacheEntry {
     isOptInt(v['nativeMtimeNanos']) &&
     isId(v['dev']) &&
     isId(v['ino']) &&
+    (v['sidecarStamp'] === undefined || isSidecarStamp(v['sidecarStamp'])) &&
     hasValidScope(v) &&
     isOptBool(v['executionIdsOmitted']) &&
     isOptBool(v['hasRequestExecutionIds']) &&
@@ -446,6 +491,7 @@ export interface PersistedUsageSummaryCacheEntry {
   nativeMtimeNanos?: number;
   dev?: string;
   ino?: string;
+  sidecarStamp?: UsageFileStamp;
   projectKey?: string;
   beforeMs?: number;
   afterMs?: number;
@@ -454,7 +500,7 @@ export interface PersistedUsageSummaryCacheEntry {
   executionIdsOmitted?: boolean;
   hasRequestExecutionIds?: boolean;
   lastAccessedAt?: number;
-  summarized: PersistedUsageSummary;
+  summarized?: PersistedUsageSummary;
   rawRustData?: RustUsageTranscriptData;
 }
 
@@ -612,6 +658,42 @@ async function writeAllBytes(
   }
 }
 
+const migratedLegacySnapshots = new WeakSet<
+  Map<string, PersistedUsageSummaryCacheEntry>
+>();
+
+/** True when `readPersistedUsageSummaryCache` normalized at least one legacy key. */
+export function hasMigratedLegacyCacheEntries(
+  entries: Map<string, PersistedUsageSummaryCacheEntry>,
+): boolean {
+  return migratedLegacySnapshots.has(entries);
+}
+
+/**
+ * Migrate legacy v2 cache entries whose `excludedRequestIdsKey` was stored as
+ * a sorted JSON array string into the compact `sha256:` digest on load so
+ * upgrading never invalidates existing multi-GB session checkpoints.
+ */
+function normalizeExcludedRequestIdsKey(
+  raw: string | undefined,
+): string | undefined {
+  if (raw === undefined || raw.startsWith('sha256:')) return raw;
+  if (raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (
+        Array.isArray(parsed) &&
+        parsed.every((id): id is string => typeof id === 'string')
+      ) {
+        return computeExcludedRequestIdsKey(new Set(parsed));
+      }
+    } catch {
+      // Leave non-JSON custom strings verbatim.
+    }
+  }
+  return raw;
+}
+
 /**
  * Streamed so a multi-MB snapshot never blocks the daemon event loop for the
  * whole read + hash + validate pass. Entries are committed only after the
@@ -663,6 +745,7 @@ export async function readPersistedUsageSummaryCache(
     let carry: Buffer = Buffer.alloc(0);
     let headerChecked = false;
     let headerOk = false;
+    let migratedAny = false;
     let pos = preamble.length;
     let truncated = false;
     const takeLine = (line: string): void => {
@@ -683,15 +766,38 @@ export async function readPersistedUsageSummaryCache(
       )
         return;
       if (!isDiskEntry(value)) return;
-      const entry = value;
+      const normalizedKey = normalizeExcludedRequestIdsKey(
+        value.excludedRequestIdsKey,
+      );
+      const summaryObj = value.summarized ?? null;
+      const normalizedSummaryKey = summaryObj
+        ? normalizeExcludedRequestIdsKey(summaryObj.excludedRequestIdsKey)
+        : undefined;
+      const migrated =
+        normalizedKey !== value.excludedRequestIdsKey ||
+        (summaryObj !== null &&
+          normalizedSummaryKey !== summaryObj.excludedRequestIdsKey);
+      const entry: DiskUsageSummaryCacheEntry = !migrated
+        ? value
+        : {
+            ...value,
+            excludedRequestIdsKey: normalizedKey,
+            ...(summaryObj !== null
+              ? {
+                  summarized: {
+                    ...summaryObj,
+                    excludedRequestIdsKey: normalizedSummaryKey,
+                  },
+                }
+              : {}),
+          };
       const r = entry.rawRustData;
       if (r) {
         if (
           entry.summarized !== undefined ||
+          entry.sidecarStamp !== undefined ||
           entry.projectKey !== `${r.sessionId}\0${r.cwd}` ||
-          entry.afterMs !== undefined ||
           entry.beforeMs !== undefined ||
-          entry.excludedRequestIdsKey !== undefined ||
           entry.futureOwnedRequestIdsKey !== undefined ||
           entry.executionIdsOmitted !== r.executionIdsOmitted
         )
@@ -718,11 +824,23 @@ export async function readPersistedUsageSummaryCache(
             ))
         )
           return;
-        entries.set(key, {
-          ...entry,
-          summarized: buildTranscriptSummaryFromRustData(r, entry.projectKey),
-        });
+        if (migrated) migratedAny = true;
+        if (entry.excludedRequestIdsKey !== undefined) {
+          // Excluded-ID sets are stored only as digests on disk; defer
+          // supplement filtering until replay supplies the live ID set.
+          entries.set(key, { ...entry });
+        } else {
+          entries.set(key, {
+            ...entry,
+            summarized: buildTranscriptSummaryFromRustData(
+              r,
+              entry.projectKey,
+              entry.afterMs,
+            ),
+          });
+        }
       } else if (entry.summarized !== undefined) {
+        if (migrated) migratedAny = true;
         entries.set(key, { ...entry, summarized: entry.summarized });
       }
     };
@@ -765,6 +883,9 @@ export async function readPersistedUsageSummaryCache(
     }
     if (carry.length) takeLine(carry.toString('utf8'));
     if (!headerOk) entries.clear();
+    else if (migratedAny && entries.size > 0) {
+      migratedLegacySnapshots.add(entries);
+    }
   } catch {
     entries.clear();
   } finally {
@@ -824,14 +945,23 @@ export async function writePersistedUsageSummaryCache(
     for (const [key, entry] of sorted) {
       if (lines.length > limits.maxEntries) break;
       if (!entry.dev || !entry.ino || entry.ino === '0') continue;
+      if (
+        entry.sidecarStamp !== undefined &&
+        (!entry.sidecarStamp.dev ||
+          !entry.sidecarStamp.ino ||
+          entry.sidecarStamp.ino === '0')
+      )
+        continue;
       const { rawRustData, summarized, ...meta } = entry;
       const compact =
-        rawRustData &&
-        summarized &&
+        rawRustData !== undefined &&
+        meta.sidecarStamp === undefined &&
+        summarized !== null &&
         meta.beforeMs === undefined &&
-        meta.afterMs === undefined &&
-        meta.excludedRequestIdsKey === undefined &&
-        meta.futureOwnedRequestIdsKey === undefined;
+        meta.futureOwnedRequestIdsKey === undefined &&
+        meta.projectKey === `${rawRustData.sessionId}\0${rawRustData.cwd}` &&
+        meta.executionIdsOmitted === rawRustData.executionIdsOmitted;
+      if (!compact && summarized === undefined) continue;
       const line = JSON.stringify([
         key,
         {
@@ -905,109 +1035,16 @@ export async function writePersistedUsageSummaryCache(
   }
 }
 
-const history = new Map<
-  string,
-  { stamp: string; records: UsageSummaryRecord[] }
->();
 export function resetPersistedUsageHistoryCacheForTesting(): void {
-  history.clear();
+  resetPersistedUsageHistoryIncrementalCacheForTesting();
 }
-function stamp(st: fs.BigIntStats): string {
-  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
-}
-/**
- * Freeze once at insert so every later hit can share the parsed rows. Cloning
- * per call would cost O(rows) of synchronous CPU on each dashboard read, which
- * dominates the cached-read budget at corpus size.
- */
-function deepFreeze<T>(value: T): T {
-  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const nested of Object.values(value)) deepFreeze(nested);
-  }
-  return value;
-}
+
 export async function loadPersistedUsageHistoryCached(
   file: string,
   filter: (record: UsageSummaryRecord) => boolean,
 ): Promise<UsageSummaryRecord[]> {
-  const key = path.resolve(file);
-  let handle: fs.promises.FileHandle | undefined;
-  try {
-    handle = await openNoFollow(key, { nonBlocking: true });
-    const before = await handle.stat({ bigint: true });
-    if (!before.isFile()) {
-      // Opening a directory or FIFO read-only succeeds, so this gate is reached
-      // without an error. Base logged the EISDIR here; keep that artifact.
-      debugLogger.debug(
-        `loadPersistedUsageHistoryCached: '${key}' is not a regular file; treating the history as empty`,
-      );
-      return [];
-    }
-    const signature = stamp(before);
-    const cached = history.get(key);
-    if (cached && cached.stamp === signature) return cached.records;
-    history.delete(key);
-    const records: UsageSummaryRecord[] = [];
-    let parsedBytes = 0;
-    const stream = handle.createReadStream({ autoClose: false });
-    const reader = readline.createInterface({
-      input: stream,
-      crlfDelay: Infinity,
-    });
-    for await (const line of reader) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      parsedBytes += Buffer.byteLength(trimmed);
-      for (const row of parseLineTolerantWithIntegrity<UsageSummaryRecord>(
-        trimmed,
-        key,
-      ).records) {
-        if (filter(row)) records.push(row);
-      }
-    }
-    // The ledger is append-only and never compacted, so bound what stays
-    // resident; an oversized ledger keeps the read-and-release behaviour.
-    if (
-      before.ino !== 0n &&
-      records.length <= limits.maxEntries &&
-      parsedBytes <= maxBytes &&
-      signature === stamp(await handle.stat({ bigint: true }))
-    ) {
-      if (history.size >= 16) history.delete(history.keys().next().value!);
-      history.set(key, { stamp: signature, records: deepFreeze(records) });
-    }
-    return records;
-  } catch (error) {
-    history.delete(key);
-    // The authoritative ledger's writer follows symlinks on purpose, so a
-    // stricter read policy would leave it write-only: every load would see an
-    // empty history and re-append rebuilt records to a file it cannot read.
-    if (
-      (error as NodeJS.ErrnoException)?.code === 'ELOOP' ||
-      isUnverifiableIdentityError(error)
-    ) {
-      debugLogger.debug(
-        `loadPersistedUsageHistoryCached: '${key}' refused a no-follow open (${error}); reading it the way the writer opens it`,
-      );
-      try {
-        return (await readJsonl<UsageSummaryRecord>(key)).filter(filter);
-      } catch (fallbackError) {
-        debugLogger.debug(
-          `loadPersistedUsageHistoryCached: failed to read usage file '${key}' (${
-            (fallbackError as NodeJS.ErrnoException)?.code ?? 'unknown'
-          }): ${fallbackError}`,
-        );
-        return [];
-      }
-    }
-    debugLogger.debug(
-      `loadPersistedUsageHistoryCached: failed to read usage file '${key}' (${
-        (error as NodeJS.ErrnoException)?.code ?? 'unknown'
-      }): ${error}`,
-    );
-    return [];
-  } finally {
-    await handle?.close().catch(() => {});
-  }
+  return loadPersistedUsageHistoryIncremental(file, filter, {
+    maxEntries: limits.historyMaxEntries,
+    maxBytes: limits.historyMaxBytes,
+  });
 }

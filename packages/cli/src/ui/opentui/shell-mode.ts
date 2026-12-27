@@ -20,13 +20,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  compactToolResultDisplayForHistory,
-  isBinary,
-  isSignalTermination,
-  type Config,
-  type ShellOutputEvent,
-} from '@qwen-code/qwen-code-core';
+import type { Config, ShellOutputEvent } from '@qwen-code/qwen-code-core';
+import { isSignalTermination } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
+import { isBinary } from '@qwen-code/qwen-code-core/utils/textUtils.js';
+import { compactToolResultDisplayForHistory } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import { addShellCommandToLlmHistory } from '../hooks/shellCommandProcessor.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
 

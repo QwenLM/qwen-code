@@ -12,7 +12,11 @@ import {
   TASK_NOTIFICATION_OPEN,
 } from './environmentContext.js';
 import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
-import { isApiHistoryDirectoryContext } from '../utils/api-history-metadata.js';
+import {
+  isApiHistoryDeliveredNotificationTurn,
+  isApiHistoryDirectoryContext,
+  isInheritedSideTaskPrompt,
+} from '../utils/api-history-metadata.js';
 
 /**
  * Classification of how a session's last turn ended, computed from persisted
@@ -83,12 +87,23 @@ export function recoveryHistoryBoundary(
   let prefix = getStartupContextLength(history, { includeCompressed: true });
   // A pending call is structural for rewind, but still needs recovery.
   if (history[prefix - 1]?.parts?.some((part) => part.functionCall)) prefix--;
-  return Math.max(prefix, completedToolCallBoundary(history, toolCallIds));
+  const boundary = Math.max(
+    prefix,
+    completedToolCallBoundary(history, toolCallIds),
+  );
+  // An unanswered parent prompt is context, not a turn the child can retry.
+  // Use the same boundary when detecting interruptions and stripping for retry.
+  for (let i = history.length - 1; i >= boundary; i--) {
+    const entry = history[i]!;
+    if (entry.role !== 'user') break;
+    if (isInheritedSideTaskPrompt(entry)) return i + 1;
+  }
+  return boundary;
 }
 
 // `<task-notification>`, the envelope the background registries wrap a
 // notification's `modelText` in.
-// Seven construction sites in six modules: `packages/cli/src/serve/create-sub-session.ts`,
+// Seven construction sites in six modules: `packages/serve/src/create-sub-session.ts`,
 // `packages/core/src/services/monitorRegistry.ts` (two),
 // `packages/core/src/services/backgroundShellRegistry.ts`,
 // `packages/core/src/agents/background-tasks.ts`,
@@ -166,47 +181,33 @@ function isWrappedIn(part: Part, open: string, close: string): boolean {
  * style, no active todo chain): both are single-envelope user entries, and
  * both records carry `provenance: 'system'` + `subtype: 'notification'`.
  * `backgroundTurn` cannot separate them — the `channelTask` admission branch
- * runs the turn with `backgroundTurnContext.exit(...)` — so the recorder
- * stamps the turn's own entry `deliveredTurn: true` when the `client.ts` send
- * path admits it (chatRecordingService.ts), and the projection's count
- * excludes stamped entries. Wherever that count is forwarded — today only the
- * record-derived `buildSessionRecoveryPlan` callers (the TUI's resume and
- * session-switch paths) — a failed stamped turn is left in place and
- * classifies as the textbook `interrupted_prompt` documented above. Callers
- * that hold only raw `Content[]` (headless
- * `continueInterrupted`/`continue_last_turn`, and the daemon) forward no
- * count, keep the shape-only trim, and still trim a stamped envelope: with no
- * count `authoritativeFrom` is `-Infinity`, so the trim's only bail-out is
- * unreachable and every trailing envelope-shaped entry goes. When the count IS
- * supplied, only unstamped records — cold copies persisted before any turn
- * ran — are trimmed.
+ * runs the turn with `backgroundTurnContext.exit(...)` — so:
+ *  - `LlmClient.sendMessageStream` (`client.ts`) stamps its turn's notification
+ *    record `deliveredTurn: true` and marks the live `userContent` entry with
+ *    `markApiHistoryDeliveredNotificationTurn`;
+ *  - the ACP/serve daemon (`Session.ts`) commits its delivery marker only once
+ *    the send commits (`deliveredTurn: true` on `recordNotification` for
+ *    unpersisted callback turns, or on `background_notification_delivery` for
+ *    pre-persisted `recordNotificationStrict` turns) and marks the live
+ *    `userContent` entry in `LlmChat.sendMessageStream`;
+ *  - `SessionApiHistoryAccumulator` clears the cold-notification flag and
+ *    applies `markApiHistoryDeliveredNotificationTurn` to the projected
+ *    `Content` for both record shapes.
  *
- * The stamp is written on the `LlmClient.sendMessageStream` send path — the
- * TUI and headless runtimes. The ACP/serve daemon sends its notification
- * turns through `Session.#sendMessageStreamWithAutoCompression` →
- * `LlmChat.sendMessageStream`, which records nothing; its entry is written
- * either pre-admission by `recordNotificationStrict` (no stamp parameter) or
- * post-admission at send time by `recordNotification` (the unpersisted
- * registry-callback branch) — the latter overload takes the stamp, but both
- * sites write before the send commits, so an abort or a null `responseStream`
- * afterwards would stamp a turn that never ran. A reminder-less entry the
- * daemon delivered is therefore still unmarked, still counted, still trimmed
- * and still reported `clean`. That daemon residual of #12042 shape A stays
- * open
- * (`docs/design/session-crash-recovery/session-crash-recovery-interruption-detection.md`,
- * "Not covered yet"); closing it needs a marker written after the send
- * commits or a daemon-side re-drive, not a stamp at either existing site.
- * Stamping the cold record itself is not an option: it is written before
- * `assertCanStartTurn()`, so turns later refused or deferred would carry the
- * stamp too. The `LlmClient` stamp sits after admission but still above that
- * path's own pre-send refusal gates, so it carries the same imprecision on a
- * narrower set of exits; that residual is accepted and quantified on
+ * `effectiveHistoryEnd` therefore keeps any delivered notification turn
+ * classifiable as `interrupted_prompt` on BOTH record-derived callers (via
+ * `trailingSystemNotifications`) and `Content[]`-only callers (daemon live and
+ * restored recovery, headless `continueInterrupted`), while genuinely cold
+ * records (unadmitted, pre-send cancelled, or restore-only
+ * `background_notification_delivery` without `deliveredTurn: true`) still trim
+ * to `clean`. The `LlmClient` stamp still sits above that path's pre-send
+ * refusal gates; that residual is accepted and quantified on
  * `ChatRecord.deliveredTurn` rather than restated here.
  *
  * Needed at all because the record's `subtype: 'notification'` and
- * `provenance: 'system'` cannot ride along on `Content` (that type comes from
- * `@google/genai`), so the live history tail carries no metadata to read and
- * the projection has to report it separately (`session-api-history.ts`).
+ * `provenance: 'system'` cannot ride along on serialized `Content` (that type
+ * comes from `@google/genai`), so cold records still rely on the projection's
+ * trailing count and the shape predicate as fallback.
  */
 function isSystemNotificationContent(content: Content): boolean {
   if (content.role !== 'user') return false;
@@ -267,6 +268,7 @@ export function effectiveHistoryEnd(
       continue;
     }
     if (!isSystemNotificationContent(entry)) break;
+    if (isApiHistoryDeliveredNotificationTurn(entry)) break;
     // Shape says notification, but the record's own provenance says this is
     // real user input that merely looks like an envelope. Trimming it would
     // expose the previous model turn as the tail, certify `clean` for a prompt

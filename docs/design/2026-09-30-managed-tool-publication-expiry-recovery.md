@@ -44,20 +44,24 @@ public API, object replacement, Workspace release, GC, or feature enablement.
 Every installation, scan completion, and heartbeat checks the operation row
 and current epoch before its deadline and claim. Use explicit HTTP 409 codes:
 
-| Condition                                              | Code                                         | Producer action                                                                          |
-| ------------------------------------------------------ | -------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Original effective operation deadline elapsed          | `managed_tool_publication_operation_expired` | Observe the same operation; explicitly recover EXPIRED within the existing attempt limit |
-| Current epoch's claim elapsed, operation still live    | `managed_tool_publication_claim_expired`     | Observe and retry the same request only when its status permits                          |
-| Another epoch or active operation fenced this attempt  | `managed_tool_publication_claim_lost`        | Observe the original operation; do not install through the stale attempt                 |
-| Another valid operation currently owns the publication | `managed_tool_publication_busy`              | Bounded observation or retry; no durable queue                                           |
+| Condition                                                 | Code                                                    | Producer action                                                                          |
+| --------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Original effective operation deadline elapsed             | `managed_tool_publication_operation_expired`            | Observe the same operation; explicitly recover EXPIRED within the existing attempt limit |
+| Current epoch's claim elapsed, operation still live       | `managed_tool_publication_claim_expired`                | Observe and retry the same request only when its status permits                          |
+| Another epoch or active operation fenced this attempt     | `managed_tool_publication_claim_lost`                   | Observe the original operation; do not install through the stale attempt                 |
+| Another valid operation currently owns the publication    | `managed_tool_publication_busy`                         | Bounded observation or retry; no durable queue                                           |
+| Existing publication exceeds narrowed verification budget | `managed_tool_publication_verification_budget_exceeded` | Terminal refusal; do not retry or clamp until deployment budget is restored              |
 
 SUCCEEDED returns the original receipt, PENDING is only observed, and RETRYABLE
 reposts identical request bytes under a new claim. EXPIRED enters explicit
 recovery. An explicit busy refusal (409 publication contention or 429 entry
-contention) starts no recovery attempt; wait before observing again without
-consuming the three-attempt allowance. Ambiguous transport failures still
-consume that allowance. An unrelated 4xx, including `invalid_request`, is not reclassified
-merely because status happens to say EXPIRED or RETRYABLE.
+contention) starts no recovery attempt; wait with bounded exponential backoff
+and jitter before observing again without consuming the three-attempt allowance.
+Ambiguous transport failures still consume that allowance. When the fixed
+30-minute observation window expires, the worker fails with safe final HTTP
+status/code or last state context without exposing tokens or payload bodies. An
+unrelated 4xx, including `invalid_request`, is not reclassified merely because
+status happens to say EXPIRED or RETRYABLE.
 
 All affected routes remain capture scoped and use the original publication
 token. Authorization and frozen-phase constraints still apply before installation. No Session
@@ -76,8 +80,11 @@ Deployment must explicitly configure:
   object opens, readback, hashing, and metadata traversal.
 - `qwen.managed-agent.tool-publication.max-verification-timeout`: an explicit
   upper bound greater than or equal to the base operation timeout and no more
-  than 25 minutes, leaving observation time within the existing 30-minute
-  worker limit. These settings have no production defaults.
+  than 25 minutes (`ToolPublicationDataStore.MAX_VERIFICATION_TIMEOUT`),
+  coupled with the worker's 30-minute per-operation observation window
+  (`ToolPublicationDataStore.OBSERVATION_TIMEOUT` /
+  `PUBLICATION_OBSERVATION_TIMEOUT_MS`). These settings have no production
+  defaults.
 
 For a scan, compute once:
 
@@ -85,6 +92,15 @@ For a scan, compute once:
 window = operationTimeout + ceil(catalogWorkBytes / verificationBytesPerSecond) seconds
 deadline = databaseNow + window
 ```
+
+`window` is a **maximum allowed scan duration**, not an expected or minimum
+elapsed duration, and "at most three recoveries" is an upper attempt cap inside
+one operation's fixed 30-minute observation window—not a guarantee that four
+full-window attempts fit. Sizing for worst-case full-window expirations requires
+`4 * window + observation/retry overhead <= 30 minutes`, so four full windows
+fit only when `window < 7m30s` before overhead. A larger maximum (for example
+15–25 minutes) still allows recovery when earlier attempts fail or stall early,
+but does not reserve multiple full-duration windows within 30 minutes.
 
 The result must fit the configured maximum. Startup rejects settings for which
 the maximum capture allocation plus the producer reservation cannot fit. It
@@ -121,10 +137,17 @@ Changing deployment settings does not alter a live attempt's persisted
 deadline.
 
 Existing historical rows retain their first deadlines. Their next explicit
-recovery may use the new verification policy. Prefix cannot be upgraded to a
-new query through recovery. Configurations missing the new explicit budget
-fail closed when O2 is enabled; default-disabled installations keep working.
-Both Java service and worker must be upgraded before enablement.
+recovery may use the new verification policy. Drain active publications before
+narrowing `verification-bytes-per-second` or `max-verification-timeout`. If an
+already-admitted wide publication exceeds a narrowed budget at scan or recovery
+time, the server logs a structured warning and fails closed with `409`
+`managed_tool_publication_verification_budget_exceeded` instead of retrying with
+`507` or clamping the window; original keys, identities, first deadlines, and
+charged retention stay intact and can resume once sufficient budget is restored.
+Prefix cannot be upgraded to a new query through recovery. Configurations
+missing the new explicit budget fail closed when O2 is enabled; default-disabled
+installations keep working. Both Java service and worker must be upgraded before
+enablement.
 
 The scan still streams 64 KiB buffers and verifies every object and aggregate
 digest. Page/segment metadata traversal also checks and renews the existing
@@ -162,10 +185,14 @@ general execution takeover remain separate.
 ## 7. Risks and follow-up
 
 The throughput floor is an explicit operational assumption; an optimistic
-value can still block large captures. Long verification holds an entry slot
-and retains its bounded authorization/claim checks. Status polling does not
-take over that work. More advanced resumable verification can be considered
-later if measured deployments cannot meet a bounded window.
+value can still block large captures. Asynchronous verification runs long scans
+on a separate bounded `ToolPublicationVerifier` pool so control-plane status and
+recovery admission are not blocked behind long scans, and failed finish
+predecessors fail closed with `managed_tool_publication_predecessor_failed`
+while preserving the frozen `SUCCEEDED` barrier for live or recoverable
+predecessors. Status polling does not take over scan work. More advanced
+resumable verification can be considered later if measured deployments cannot
+meet a bounded window.
 
 Measure the floor with the O2 Shell producer's 1 MiB segments, final short
 segments, and metadata/open costs. Arbitrarily fragmented legal streams can

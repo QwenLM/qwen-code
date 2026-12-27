@@ -2,8 +2,8 @@
 
 [English](rust-session-scan-persistent-worker.md) | [简体中文](rust-session-scan-persistent-worker.zh-CN.md)
 
-- **Status**: Implemented (Phase 2a of `#19608`: worker transport; native residency deferred)
-- **Date**: 2026-12-12
+- **Status**: Merged in `#20147` (squash commit `a0f0a2703b9f`, 2026-12-13). Phase 2a of `#19608`: worker transport; native residency deferred. Item R1-2 from that PR's **review thread** (not from this document) — consolidating the hand-copied frame validators — was deferred to [Shared NDJSON frame parser](session-scan-ndjson-frame-parser.md).
+- **Date**: 2026-12-12 (merged 2026-12-13)
 - **Related Issue**: `#19608` (Phase 1 Cargo crate modularization landed in `#19611`). **`#19608` is not closed by this slice.** Its measured payload half — `prune-transcript` piping 39.73 MiB of TSV and `summarize-usage` 38.71 MiB of JSON into V8, and hot indexes/caches residing in native memory — remains open: both ops are Non-Goals here and in-worker residency is deferred to the Evolution Roadmap below.
 
 ## Problem Statement
@@ -186,10 +186,19 @@ Every accepted task `id >= 1` produces **exactly one** terminal frame (`ok`,
   before `ready` share a single spawn/handshake promise, preventing spawn
   stampedes.
 - **Explicit daemon opt-in and env controls**:
-  - Long-lived hosts (`qwen serve`) call `acquireSessionScannerWorkerMode()`
-    (ref-counted so overlapping hosts in the same process do not disable each
-    other) and release + `shutdownSessionScannerWorkers()` during
-    `serveAppLifecycle.addAppDrain`.
+  - All three long-lived hosts — the interactive CLI, Managed runtime
+    attestation/CSI workers, and the `qwen serve` daemon — acquire through the
+    shared `acquireSessionScannerWorkerLifecycle()` helper
+    (`session-scanner-worker-lifecycle.ts`). It ref-counts
+    `acquireSessionScannerWorkerMode()` so overlapping hosts in one process do
+    not disable each other, and returns an idempotent cleanup that releases this
+    host's hold and calls `shutdownSessionScannerWorkers()` once
+    `hasActiveSessionScannerWorkerOwners()` is false — including when
+    `QWEN_SESSION_SCAN_WORKER=1` forces worker mode, where the env-sensitive
+    `isSessionScannerWorkerEnabled()` would still report `true`. The CLI
+    registers that cleanup via `registerCleanup` (interactive, non-Zed only),
+    Managed workers run it from `close()`, and the daemon registers it directly
+    as a `serveAppLifecycle.addAppDrain` step.
   - Opt-in override: `QWEN_SESSION_SCAN_WORKER=1`.
   - Kill switches: `QWEN_DISABLE_RUST_SESSION_SCAN=1`,
     `QWEN_SESSION_SCAN_DISABLE=1`, `QWEN_DISABLE_RUST_SESSION_SCAN_WORKER=1`,

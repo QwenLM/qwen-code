@@ -2079,7 +2079,7 @@ class ManagedAgentMySqlIT {
             var tx = new TransactionTemplate(new DataSourceTransactionManager(isolated));
             tx.setIsolationLevel(
                     org.springframework.transaction.TransactionDefinition
-                            .ISOLATION_REPEATABLE_READ);
+                            .ISOLATION_READ_COMMITTED);
             tx.setTimeout(10);
             try (var workers = java.util.concurrent.Executors.newFixedThreadPool(2)) {
                 var first =

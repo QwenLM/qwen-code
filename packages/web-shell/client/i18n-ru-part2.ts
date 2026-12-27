@@ -93,8 +93,10 @@ export const RU_PART2: Record<
   'timeline.noActivity': 'Нет активности',
   'timeline.sessionTimeline': 'Лента сессии',
   'timeline.outline': 'Оглавление беседы',
-  'turn.failedCalls': (v) => `Неудачных вызовов: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `Ход ${v?.index ?? 0}`,
+  'timeline.chapter': 'Глава беседы',
+  'timeline.chapterTurns': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'ход', 'хода', 'ходов')}`,
   'timeline.currentTurn': 'Текущий ход',
   'timeline.kind.thought': 'размышление',
   'timeline.kind.commentary': 'обновление ассистента',
@@ -129,6 +131,10 @@ export const RU_PART2: Record<
     'Не удалось открыть предпросмотр этого DOCX. Можно скачать оригинал.',
   'docx.timeout':
     'Предпросмотр документа занял слишком много времени. Скачайте оригинал или повторите попытку.',
+  'artifact.openWith': 'Открыть с помощью',
+  'artifact.openFolder': 'Открыть папку файла',
+  'artifact.saveAs': 'Сохранить как…',
+  'artifact.videoDecodeFailed': 'Браузер не смог воспроизвести видео.',
   'artifact.openLink': 'Открыть ссылку',
   'artifact.longDocument': 'Файл большой. По умолчанию показан исходник.',
   'artifact.renderFullPreview': 'Полный предпросмотр',
@@ -137,6 +143,9 @@ export const RU_PART2: Record<
   'artifact.previewFailed': (v) =>
     `Не удалось загрузить предпросмотр: ${v?.message ?? ''}`,
   'artifact.showSource': 'Показать исходник',
+  'artifact.field.turn': 'Ход',
+  'artifact.field.revision': 'Версия',
+  'artifact.field.content': 'Содержимое',
   'common.na': 'н/д',
   'common.server': 'Сервер',
   'common.agent': 'Агент',
@@ -194,6 +203,24 @@ export const RU_PART2: Record<
   'approval.explanationThinking': 'Размышление…',
   'approval.explanationFailed': 'Не удалось объяснить',
   'approval.reExplain': 'Объяснить снова',
+  'approval.autoMode.external_read':
+    'В автоматическом режиме чтение за пределами рабочей области требует ручного подтверждения.',
+  'approval.autoMode.external_write':
+    'В автоматическом режиме запись за пределами рабочей области требует ручного подтверждения.',
+  'approval.autoMode.external_directory':
+    'В автоматическом режиме выполнение команд за пределами рабочей области требует ручного подтверждения.',
+  'approval.autoMode.safety_check':
+    'В автоматическом режиме изменение коммита требует ручного подтверждения.',
+  'approval.autoMode.classifier_blocked_retry':
+    'Автоматический режим уже блокировал это действие. Проверьте его вручную.',
+  'approval.autoMode.consecutive_block': (vars) =>
+    `В автоматическом режиме достигнут лимит отказов подряд для этого действия${vars?.['detail'] ?? ''}. Проверьте его вручную.`,
+  'approval.autoMode.total_denial': (vars) =>
+    `В автоматическом режиме достигнут лимит отказов за сеанс${vars?.['detail'] ?? ''}. Проверьте действие вручную.`,
+  'approval.autoMode.consecutive_unavailable':
+    'В автоматическом режиме не удалось классифицировать несколько действий подряд. Проверьте это действие вручную.',
+  'approval.autoMode.classifier_unavailable': (vars) =>
+    `В автоматическом режиме не удалось классифицировать действие${vars?.['detail'] ?? ''}. Проверьте его вручную. Чтобы продолжить без классификатора, рекомендуем перейти в режим по умолчанию.`,
   'approval.option.allowOnce': 'Да, разрешить один раз',
   'approval.option.allowOnceAndSwitchToDefault':
     'Разрешить один раз и перейти в режим по умолчанию',
@@ -210,6 +237,34 @@ export const RU_PART2: Record<
   'assistant.copyPlainText': 'Копировать как текст',
   'assistant.copyMarkdown': 'Копировать Markdown',
   'assistant.copyMarkdownSource': 'Копировать исходник Markdown',
+  'artifact.selectionPromptPlaceholder': 'Спросить Qwen о выделенном…',
+  'artifact.selectionPromptLabel': 'Инструкция для выделенного текста',
+  'artifact.selectionMenuLabel': 'Действия с выделением',
+  'artifact.selectionAddToChat': 'Добавить в чат',
+  'artifact.selectionAddNote': 'Сохранить заметку',
+  'artifact.selectionAddNoteHint':
+    'Сначала введите заметку, чтобы сохранить её для пакетной отправки',
+  'artifact.selectionNotesCountOne': '1 заметка',
+  'artifact.selectionNotesCount': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'заметка', 'заметки', 'заметок')}`,
+  'artifact.selectionNotesShow': 'Показать заметки',
+  'artifact.selectionNotesHide': 'Скрыть заметки',
+  'artifact.selectionNotesInsertAll': 'Вставить все в чат',
+  'artifact.selectionNotesClearAll': 'Очистить все',
+  'artifact.selectionNoteOutdated': 'Устарело',
+  'artifact.selectionNoteOutdatedTitle': 'Этот фрагмент изменился в документе',
+  'artifact.selectionNoteLocate': 'Перейти к фрагменту',
+  'artifact.selectionNoteInsert': 'Вставить в чат',
+  'artifact.selectionNoteEdit': 'Редактировать заметку',
+  'artifact.selectionNoteSave': 'Сохранить',
+  'artifact.selectionNoteCancel': 'Отмена',
+  'artifact.selectionNoteDelete': 'Удалить заметку',
+  'artifact.selectionActionRemove': 'Удалить это',
+  'artifact.selectionActionRemovePrefix': 'Удали это: ',
+  'artifact.selectionActionGoDeeper': 'Подробнее',
+  'artifact.selectionActionGoDeeperPrefix': 'Раскрой подробнее: ',
+  'artifact.selectionActionRephrase': 'Перефразировать',
+  'artifact.selectionActionRephrasePrefix': 'Перефразируй это: ',
   'assistant.dissatisfied': 'Не удовлетворён',
   'assistant.satisfied': 'Удовлетворён',
   'agentMessage.status.failed': 'Ошибка',
@@ -257,6 +312,7 @@ export const RU_PART2: Record<
   'composerAdd.trigger': 'Добавить в сообщение',
   'composerMobile.expand': 'Развернуть редактор',
   'composerMobile.advancedMode': 'Перейти в расширенный режим',
+  'composerMobile.tapOrHold': 'Нажмите для ввода или удерживайте для диктовки',
   'composerMobile.simpleMode': 'Перейти в простой режим',
   'composerMobile.hideKeyboard': 'Скрыть клавиатуру',
   'composerMobile.collapseComposer': 'Скрыть поле ввода',
@@ -336,6 +392,7 @@ export const RU_PART2: Record<
   'common.add': 'добавить',
   'common.cancel': 'отмена',
   'common.close': 'закрыть',
+  'common.done': 'Готово',
   'common.fullscreen': 'На весь экран',
   'common.exitFullscreen': 'Выйти из полноэкранного режима',
   'common.continue': 'продолжить',
@@ -353,6 +410,10 @@ export const RU_PART2: Record<
   'session.recovery.degraded_history':
     'История разговора неполная. Прерванную задачу продолжить нельзя.',
   'session.recovery.continue': 'Продолжить выполнение',
+  'session.recovery.switchRetry': 'Сменить модель и повторить',
+  'session.recovery.switchContinue': 'Сменить модель и продолжить',
+  'session.recovery.switchConfirm': (v) =>
+    `Переключить на ${v?.model} только в этом сеансе? Действия могут повториться.`,
   'session.recovery.confirmContinue': 'Подтвердить и продолжить',
   'session.recovery.continuing': 'Продолжение…',
   'session.recovery.failed': 'Не удалось продолжить разговор.',
@@ -366,18 +427,28 @@ export const RU_PART2: Record<
   'restartRecovery.hide': 'Скрыть',
   'restartRecovery.continue': 'Продолжить',
   'restartRecovery.continueAll': 'Продолжить все',
+  'restartRecovery.dismiss': 'Пропустить',
+  'restartRecovery.dismissAll': 'Пропустить все',
   'restartRecovery.confirmToolTurn': 'Подтвердить и продолжить',
   'restartRecovery.toolTurnHint':
     'Задача прервана во время вызова инструмента. Продолжение сначала закроет незавершённый вызов как ошибку.',
   'restartRecovery.inFlight': 'Процесс прерван',
   'restartRecovery.daemonShutdown': 'Перезапуск daemon',
   'restartRecovery.interrupted': 'Прервано',
+  'restartRecovery.workspaceRemoved': 'Рабочая область удалена',
+  'restartRecovery.trustReconfigured':
+    'Настройки доверия к рабочей области изменены',
+  'restartRecovery.circuitBroken':
+    'Автопродолжение остановлено после серии сбоев. Проверьте задачу перед продолжением или пропуском.',
   'restartRecovery.cancellationNeedsConversation':
     'Откройте разговор, чтобы подтвердить отмену.',
   'restartRecovery.notContinuable': 'Задача больше не ждёт восстановления.',
   'restartRecovery.failed': 'Не удалось продолжить',
+  'restartRecovery.dismissFailed': 'Не удалось пропустить',
   'restartRecovery.batchStopped':
     'Нет ответа daemon. Предыдущие сессии могут уже выполняться; проверьте их состояние перед повторной попыткой.',
+  'restartRecovery.dismissBatchStopped':
+    'Нет ответа daemon. Предыдущие пропуски могли уже сохраниться; обновите список перед повторной попыткой.',
   'restartRecovery.loadFailed': 'Не удалось прочитать прерванные задачи',
   'restartRecovery.retry': 'Повторить',
   'restartRecovery.truncated':
@@ -594,6 +665,10 @@ export const RU_PART2: Record<
     `Скрыть подробности строки ${v?.index ?? ''}`,
   'markdownTable.detailsHeader': 'Подробности строки',
   'markdownTable.cellDialogTitle': 'Значение текущего поля',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column
+      ? `Значение текущего поля · ${v.column}`
+      : 'Значение текущего поля',
   'markdownTable.copyCell': 'Копировать',
   'markdownTable.close': 'Закрыть',
   'markdownTable.actions': 'Действия',
@@ -673,13 +748,14 @@ export const RU_PART2: Record<
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': 'Системный промпт',
   'contextUsage.title': 'Использование контекста',
+  'contextUsage.sampledAt': (v) => `Замер в ${v?.time}`,
+  'contextUsage.samples': (v) => `Последние замеры: ${v?.count}`,
+  'contextUsage.beforeCompression': 'До автосжатия осталось',
+  'contextUsage.composition': 'Примерная разбивка',
+  'contextUsage.ofUsed': '% от использованных токенов',
   'contextUsage.tokens': 'токены',
   'contextUsage.used': 'Использовано',
-  'contextUsage.accessibleUsage': (v) =>
-    `Использовано ${v?.used} из ${v?.total} ${ruPlural(v?.total, 'токена', 'токенов', 'токенов')}`,
   'contextUsage.viewDetails': 'Подробности',
-  'contextUsage.viewInConversation':
-    'Нажмите, чтобы открыть разбивку в разговоре.',
   'daemon.title': 'Статус daemon',
   'daemon.connection.title': 'Подключения',
   'daemon.connection.target': 'Текущая цель',
@@ -903,7 +979,7 @@ export const RU_PART2: Record<
   'daemon.usage.loading': 'Загрузка использования…',
   'daemon.usage.failed': 'Не удалось загрузить использование',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · Токены: ${v?.tokens ?? '0'} · Кэш: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · Токены: ${v?.tokens ?? '0'} · Кэш: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': 'Сегодня',
   'daemon.usage.rangeWordWeek': '7 дней',
   'daemon.usage.rangeWordMonth': '30 дней',

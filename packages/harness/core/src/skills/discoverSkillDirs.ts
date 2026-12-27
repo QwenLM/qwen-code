@@ -54,7 +54,6 @@ export async function discoverSkillDirsForPaths(
   const checkedSkillDirs = options.checkedDirs ?? new Set<string>();
   const normalizedCwd = path.resolve(cwd);
   const newSkillDirs: string[] = [];
-  const discoveredRealDirs = new Set<string>();
 
   for (const filePath of filePaths) {
     const absolutePath = path.resolve(filePath);
@@ -105,6 +104,9 @@ export async function discoverSkillDirsForPaths(
       );
 
       options.signal?.throwIfAborted();
+      // Deduplicate configured and legacy links within this scope only.
+      // Sibling projects may intentionally share the same skill directory.
+      const discoveredRealDirs = new Set<string>();
       for (const result of results) {
         if (result && !discoveredRealDirs.has(result.realDir)) {
           discoveredRealDirs.add(result.realDir);

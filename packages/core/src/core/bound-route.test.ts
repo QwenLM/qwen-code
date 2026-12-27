@@ -109,6 +109,42 @@ describe('bound-route', () => {
       retryErrorCodes: [503],
       allowPersistentRetry: true,
     });
+    const channelSnapshot = { routes: [] };
+    expect(
+      buildRequestOverrides(undefined, bound, false, channelSnapshot),
+    ).toEqual({
+      contentGenerator: gen,
+      contentGeneratorConfig: bound?.contentGeneratorConfig,
+      retryAuthType: AuthType.USE_GEMINI,
+      retryErrorCodes: [503],
+      allowPersistentRetry: true,
+      channelSnapshot,
+    });
+    const exactConfig: ContentGeneratorConfig = {
+      model: 'gemini-4-neon-xhigh',
+      authType: AuthType.USE_GEMINI,
+      baseUrl: 'https://exact.example/v1',
+      retryErrorCodes: [502],
+    };
+    expect(
+      buildRequestOverrides(
+        {
+          contentGenerator: gen,
+          contentGeneratorConfig: exactConfig,
+          retryErrorCodes: [502],
+        },
+        undefined,
+        false,
+        channelSnapshot,
+      ),
+    ).toEqual({
+      contentGenerator: gen,
+      contentGeneratorConfig: exactConfig,
+      retryAuthType: undefined,
+      retryErrorCodes: [502],
+      allowPersistentRetry: false,
+      channelSnapshot,
+    });
   });
 
   it('returns undefined when contentGenerator is not initialized yet', () => {
@@ -119,6 +155,10 @@ describe('bound-route', () => {
 
     expect(snapshotBoundRoute(config)).toBeUndefined();
     expect(buildRequestOverrides(undefined, undefined, false)).toBeUndefined();
+    const channelSnapshot = { routes: [] };
+    expect(
+      buildRequestOverrides(undefined, undefined, false, channelSnapshot),
+    ).toEqual({ allowPersistentRetry: true, channelSnapshot });
   });
 
   function makeLiveConfig(initial: {
@@ -180,7 +220,7 @@ describe('bound-route', () => {
     return { config, switchLiveModel };
   }
 
-  it('keeps outer rate-limit retry on the original generator when session model switches mid-backoff', async () => {
+  it('switches outer rate-limit retry to the new generator when the session model switches mid-backoff', async () => {
     const dashscopeGen = makeGenerator(
       vi.fn().mockImplementation(async () => makeTextStream('wrong-provider')),
     );
@@ -231,20 +271,216 @@ describe('bound-route', () => {
     );
     const events = await drain(stream);
 
-    // DashScope must never receive gemini-4-neon-xhigh.
-    expect(dashscopeGen.generateContentStream).not.toHaveBeenCalled();
-    expect(geminiGen.generateContentStream).toHaveBeenCalledTimes(2);
-    expect(geminiGen.generateContentStream).toHaveBeenNthCalledWith(
-      1,
+    expect(geminiGen.generateContentStream).toHaveBeenCalledTimes(1);
+    expect(geminiGen.generateContentStream).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'gemini-4-neon-xhigh' }),
       'prompt-rate-limit-switch',
     );
-    expect(geminiGen.generateContentStream).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ model: 'gemini-4-neon-xhigh' }),
+    expect(dashscopeGen.generateContentStream).toHaveBeenCalledTimes(1);
+    expect(dashscopeGen.generateContentStream).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'qwen4-max' }),
       'prompt-rate-limit-switch',
     );
     expect(events.some((e) => e.type === StreamEventType.RETRY)).toBe(true);
+  });
+
+  it('wakes a rate-limit backoff immediately on skipDelay and switches to the new route', async () => {
+    const dashscopeGen = makeGenerator(
+      vi.fn().mockImplementation(async () => makeTextStream('on-dashscope')),
+    );
+    const geminiGen = makeGenerator(
+      vi.fn().mockImplementation(async () => {
+        const err = new Error('Too Many Requests') as Error & {
+          status?: number;
+        };
+        err.status = 429;
+        throw err;
+      }),
+    );
+    const { config, switchLiveModel } = makeLiveConfig({
+      model: 'gemini-4-neon-xhigh',
+      generator: geminiGen,
+      generatorConfig: {
+        model: 'gemini-4-neon-xhigh',
+        authType: AuthType.USE_GEMINI,
+        baseUrl: 'http://47.77.219.17:8317',
+        maxRetries: 1,
+        retryInitialDelayMs: 60_000,
+        retryMaxDelayMs: 60_000,
+      },
+    });
+
+    const chat = new LlmChat(config, {}, []);
+    const stream = await chat.sendMessageStream(
+      'gemini-4-neon-xhigh',
+      { message: 'hello' },
+      'prompt-skip-delay',
+    );
+    let skipped = false;
+    for await (const event of stream) {
+      if (event.type === StreamEventType.RETRY && event.retryInfo && !skipped) {
+        switchLiveModel({
+          model: 'qwen4-max',
+          generator: dashscopeGen,
+          generatorConfig: {
+            model: 'qwen4-max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://dashscope.example/compatible-mode/v1',
+          },
+        });
+        expect(event.retryInfo.skipDelay).toBeTypeOf('function');
+        event.retryInfo.skipDelay?.();
+        skipped = true;
+      }
+    }
+
+    expect(skipped).toBe(true);
+    expect(geminiGen.generateContentStream).toHaveBeenCalledTimes(1);
+    expect(dashscopeGen.generateContentStream).toHaveBeenCalledTimes(1);
+    expect(dashscopeGen.generateContentStream).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'qwen4-max' }),
+      'prompt-skip-delay',
+    );
+  });
+
+  it('switches route when an inner retry re-dispatches after a model switch', async () => {
+    const dashscopeGen = makeGenerator(
+      vi.fn().mockImplementation(async () => makeTextStream('on-dashscope')),
+    );
+    const geminiGen = makeGenerator(
+      vi.fn().mockImplementation(async () => {
+        const err = new Error('Too Many Requests') as Error & {
+          status?: number;
+        };
+        err.status = 429;
+        throw err;
+      }),
+    );
+    const { config, switchLiveModel } = makeLiveConfig({
+      model: 'gemini-4-neon-xhigh',
+      generator: geminiGen,
+      generatorConfig: {
+        model: 'gemini-4-neon-xhigh',
+        authType: AuthType.USE_GEMINI,
+        baseUrl: 'http://47.77.219.17:8317',
+      },
+    });
+    mockRetryWithBackoff.mockImplementation(
+      async (fn: () => Promise<unknown>) => {
+        try {
+          return await fn();
+        } catch {
+          switchLiveModel({
+            model: 'qwen4-max',
+            generator: dashscopeGen,
+            generatorConfig: {
+              model: 'qwen4-max',
+              authType: AuthType.USE_OPENAI,
+              baseUrl: 'https://dashscope.example/compatible-mode/v1',
+            },
+          });
+          return await fn();
+        }
+      },
+    );
+
+    const chat = new LlmChat(config, {}, []);
+    const events = await drain(
+      await chat.sendMessageStream(
+        'gemini-4-neon-xhigh',
+        { message: 'hello' },
+        'prompt-inner-retry-switch',
+      ),
+    );
+
+    expect(geminiGen.generateContentStream).toHaveBeenCalledTimes(1);
+    expect(dashscopeGen.generateContentStream).toHaveBeenCalledTimes(1);
+    expect(dashscopeGen.generateContentStream).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'qwen4-max' }),
+      'prompt-inner-retry-switch',
+    );
+    expect(
+      events.some(
+        (event) =>
+          event.type === StreamEventType.CHUNK &&
+          event.value.candidates?.[0]?.content?.parts?.[0]?.text ===
+            'on-dashscope',
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps the locked exact route when the config changes mid-backoff', async () => {
+    const liveSwitch: {
+      run?: (next: {
+        model: string;
+        generator: ContentGenerator;
+        generatorConfig: ContentGeneratorConfig;
+      }) => void;
+    } = {};
+    const dashscopeGen = makeGenerator(
+      vi.fn().mockImplementation(async () => makeTextStream('wrong-route')),
+    );
+    let lockedAttempts = 0;
+    const lockedGen = makeGenerator(
+      vi.fn().mockImplementation(async () => {
+        lockedAttempts++;
+        if (lockedAttempts === 1) {
+          liveSwitch.run?.({
+            model: 'qwen4-max',
+            generator: dashscopeGen,
+            generatorConfig: {
+              model: 'qwen4-max',
+              authType: AuthType.USE_OPENAI,
+              baseUrl: 'https://dashscope.example/compatible-mode/v1',
+            },
+          });
+          const err = new Error('Too Many Requests') as Error & {
+            status?: number;
+          };
+          err.status = 429;
+          throw err;
+        }
+        return makeTextStream('recovered-on-locked');
+      }),
+    );
+    const lockedConfig: ContentGeneratorConfig = {
+      model: 'gemini-locked',
+      authType: AuthType.USE_GEMINI,
+      baseUrl: 'http://47.77.219.17:8317',
+      maxRetries: 1,
+      retryInitialDelayMs: 1,
+      retryMaxDelayMs: 1,
+    };
+    const { config, switchLiveModel } = makeLiveConfig({
+      model: 'gemini-4-neon-xhigh',
+      generator: lockedGen,
+      generatorConfig: lockedConfig,
+    });
+    liveSwitch.run = switchLiveModel;
+    const resolveForModel = vi.fn().mockResolvedValue({
+      model: 'gemini-locked',
+      contentGenerator: lockedGen,
+      contentGeneratorConfig: lockedConfig,
+    });
+    vi.mocked(config.getBaseLlmClient).mockReturnValue({
+      resolveForModel,
+    } as never);
+
+    const chat = new LlmChat(config, {}, []);
+    const stream = await chat.sendMessageStream(
+      'gemini-locked\0',
+      { message: 'hello' },
+      'prompt-locked-route',
+    );
+    await drain(stream);
+
+    expect(lockedGen.generateContentStream).toHaveBeenCalledTimes(2);
+    expect(lockedGen.generateContentStream).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ model: 'gemini-locked' }),
+      'prompt-locked-route',
+    );
+    expect(dashscopeGen.generateContentStream).not.toHaveBeenCalled();
   });
 
   it('keeps a queued sendMessageStream bound to its starting generator across previousSend await', async () => {

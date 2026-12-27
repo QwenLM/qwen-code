@@ -21,11 +21,13 @@ vi.mock('../BranchPickerPopover', async () => {
       open,
       onOpenChange,
       onBranchChanged,
+      onOpenPrs,
     }: {
       children: ReactNode;
       open: boolean;
       onOpenChange: (open: boolean) => void;
       onBranchChanged?: () => void;
+      onOpenPrs?: () => void;
     }) =>
       createElement(
         'div',
@@ -33,6 +35,7 @@ vi.mock('../BranchPickerPopover', async () => {
           'data-testid': 'branch-picker',
           'data-open': String(open),
           'data-has-branch-changed': String(Boolean(onBranchChanged)),
+          'data-has-open-prs': String(Boolean(onOpenPrs)),
         },
         cloneElement(children as ReactElement, {
           onClick: () => onOpenChange(true),
@@ -42,6 +45,13 @@ vi.mock('../BranchPickerPopover', async () => {
           'data-testid': 'branch-picker-close',
           onClick: () => onOpenChange(false),
         }),
+        onOpenPrs
+          ? createElement('button', {
+              type: 'button',
+              'data-testid': 'branch-picker-open-prs',
+              onClick: () => onOpenPrs(),
+            })
+          : null,
       ),
   };
 });
@@ -1125,5 +1135,37 @@ describe('WorkspaceDetailsTooltip interactive overview facets', () => {
 
     act(() => root.unmount());
     container.remove();
+  });
+
+  it('forwards gitActions.onOpenPrs to BranchPickerPopover', async () => {
+    const onOpenPrs = vi.fn();
+    await openDetails(
+      <WorkspaceDetailsTooltip
+        label="api"
+        cwd="/work/api"
+        branch="main"
+        overview={snapshot}
+        items={[]}
+        gitActions={{
+          workspaceCwd: '/work/api',
+          onOpenDiff: vi.fn(),
+          onOpenPrs,
+          onStatusRefreshed: vi.fn(),
+          onBranchChanged: vi.fn(),
+        }}
+      >
+        <button type="button">api</button>
+      </WorkspaceDetailsTooltip>,
+    );
+
+    const picker = document.querySelector('[data-testid="branch-picker"]');
+    expect(picker?.getAttribute('data-has-open-prs')).toBe('true');
+    const prsTrigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="branch-picker-open-prs"]',
+    );
+    await act(async () => {
+      prsTrigger!.click();
+    });
+    expect(onOpenPrs).toHaveBeenCalledTimes(1);
   });
 });

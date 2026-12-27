@@ -87,6 +87,7 @@ const {
               tokenConfigured: boolean;
               requireAuth: boolean;
               loopbackBind: boolean;
+              oauthEnabled?: boolean;
             };
           }
         | undefined,
@@ -115,6 +116,7 @@ const {
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: useConnectionMock,
+  useChannelEvents: () => ({}),
   useChannels: (options: unknown) => {
     useChannelsMock(options);
     return channelState.current;
@@ -814,9 +816,18 @@ describe('ChannelsManagerPage', () => {
   it('updates whether a Channel starts with serve', async () => {
     await renderPage();
 
-    const toggle =
-      container.querySelector<HTMLButtonElement>('[role="switch"]');
-    expect(toggle).not.toBeNull();
+    const more = container.querySelector(
+      '[aria-label="More actions for DingTalk Bot"]',
+    );
+    await act(async () => {
+      more?.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const toggle = document.querySelector<HTMLElement>(
+      '[role="menuitemcheckbox"]',
+    );
+    expect(toggle?.getAttribute('aria-checked')).toBe('false');
     await act(async () => {
       toggle?.click();
     });
@@ -1381,6 +1392,30 @@ describe('ChannelsManagerPage', () => {
     expect(channelState.current.start).toHaveBeenCalledWith('DingTalk Bot');
   });
 
+  it('allows lifecycle controls for an OAuth-authenticated remote browser without a bearer token', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      token: '',
+    };
+    statusState.current.report = {
+      security: {
+        tokenConfigured: false,
+        requireAuth: false,
+        loopbackBind: false,
+        oauthEnabled: true,
+      },
+    };
+    await renderPage();
+
+    expect(container.textContent).not.toContain(
+      'Channel management is read-only',
+    );
+    const start = Array.from(container.querySelectorAll('button')).find(
+      (item) => item.textContent?.trim() === 'Start',
+    );
+    expect(start?.disabled).toBe(false);
+  });
+
   it('disables lifecycle controls without operator authority', async () => {
     workspaceState.current = {
       ...workspaceState.current,
@@ -1505,5 +1540,48 @@ describe('ChannelsManagerPage', () => {
       enabled: true,
       workspaceCwd: '/workspace/demo',
     });
+  });
+
+  it('omits the standalone header when embedded and exposes Logs on channel cards even in read-only mode', async () => {
+    workspaceState.current.token = undefined;
+    statusState.current.report = {
+      security: {
+        oauthEnabled: false,
+        loopbackBind: true,
+        tokenConfigured: true,
+        requireAuth: true,
+      },
+    };
+    const bot = {
+      name: 'gh-bot',
+      config: { type: 'github' },
+      secrets: {},
+      startsWithServe: true,
+      runtime: { state: 'connected' as const },
+    };
+    channelState.current.snapshot = {
+      revision: '1',
+      instances: { 'gh-bot': bot },
+    };
+    channelState.current.channels = { 'gh-bot': bot };
+
+    const onInspectLogs = vi.fn();
+    await renderPage('en', {
+      embedded: true,
+      workspaceCwd: '/workspace/demo',
+      onInspectLogs,
+    });
+
+    expect(container.querySelector('h1')).toBeNull();
+    const logsButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity logs for gh-bot"]',
+    );
+    expect(logsButton).not.toBeNull();
+    expect(logsButton?.disabled).toBe(false);
+
+    await act(async () => {
+      logsButton!.click();
+    });
+    expect(onInspectLogs).toHaveBeenCalledWith('gh-bot', '/workspace/demo');
   });
 });

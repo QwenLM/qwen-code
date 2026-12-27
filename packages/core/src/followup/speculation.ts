@@ -18,10 +18,9 @@
 import { shellResultText } from '../utils/shell-result.js';
 import type { Content, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
-import { logAgentLoopEntry } from '../config/agent-loop-rollout.js';
 import { SendMessageType, type LlmClient } from '../core/client.js';
 import type { ToolArtifact } from '../tools/tools.js';
-import { StreamEventType, type LlmChat } from '../core/llm-chat.js';
+import type { LlmChat } from '../core/llm-chat.js';
 import { runModelRound, turnModelRound } from '../core/agent-loop.js';
 import { LlmEventType } from '../core/turn.js';
 import {
@@ -193,7 +192,6 @@ export async function startSpeculation(
   };
 
   // Run the speculative loop in the background
-  logAgentLoopEntry(config, 'speculation');
   runSpeculativeLoop(config, state, cacheSafe, options?.model)
     .then(async (result) => {
       if (abortController.signal.aborted) {
@@ -256,54 +254,22 @@ interface LoopResult {
 
 /**
  * One model round of the speculative loop, as the visible-text and
- * function-call parts the tool step consumes. With `unifiedAgentLoop` on, the
- * round runs on the shared loop's `Turn`-backed model round (chunks parsed in
- * `turn.ts`); off, it keeps the original raw-chunk parsing. Thought parts are
- * dropped either way. The tool step itself is unchanged.
+ * function-call parts the tool step consumes. The round runs on the shared
+ * loop's `Turn`-backed model round (chunks parsed in `turn.ts`); thought parts
+ * are dropped. The tool step itself is speculation's own.
  */
 async function runSpeculationModelRound(
-  config: Config,
   chat: LlmChat,
   model: string,
   parts: Part[],
   signal: AbortSignal | undefined,
 ): Promise<Part[]> {
   const modelParts: Part[] = [];
-  if (config.isUnifiedAgentLoopEnabled?.('speculation') !== true) {
-    const stream = await chat.sendMessageStream(
-      model,
-      { message: parts },
-      'speculation',
-    );
-    for await (const event of stream) {
-      if (signal?.aborted) break;
-      if (event.type !== StreamEventType.CHUNK) continue;
-      const response = event.value;
-      const chunkParts = response.candidates?.[0]?.content?.parts ?? [];
-      for (const part of chunkParts) {
-        // Skip thought/reasoning parts — only capture visible text + function calls
-        if (part.text && !(part as Record<string, unknown>)['thought']) {
-          modelParts.push({ text: part.text });
-        }
-        if (part.functionCall && part.functionCall.name) {
-          modelParts.push({
-            functionCall: {
-              ...(part.functionCall.id ? { id: part.functionCall.id } : {}),
-              name: part.functionCall.name,
-              args: part.functionCall.args,
-            },
-          });
-        }
-      }
-    }
-    return modelParts;
-  }
-
   await runModelRound(
     // A failed request must reject so startSpeculation's catch sets `aborted`
-    // and cleans the overlay, as the raw-chunk path does; without this the
-    // Turn would surface the failure as an Error event and the round would
-    // resolve empty, reporting `completed` (agent-core.ts uses the same option).
+    // and cleans the overlay; without this the Turn would surface the failure
+    // as an Error event and the round would resolve empty, reporting
+    // `completed` (agent-core.ts uses the same option).
     turnModelRound(chat, model, { throwErrors: true }),
     {
       parts,
@@ -329,7 +295,7 @@ async function runSpeculationModelRound(
         } else if (event.type === LlmEventType.ToolCallRequest) {
           const fc = event.functionCall;
           // Guard the raw name: the Turn fills a missing one with
-          // 'undefined_tool_name', which the raw-chunk path would have dropped.
+          // 'undefined_tool_name', which is not a call to run.
           if (!fc?.name) return;
           const id = fc.id ?? event.value.callId;
           modelParts.push({
@@ -355,7 +321,7 @@ async function runSpeculativeLoop(
   const modelSelector =
     modelOverride ?? config.getFastModel() ?? cacheSafe.model;
   return runWithForkedChatModel(config, modelSelector, async (model) => {
-    const chat = createForkedChat(config, cacheSafe);
+    const chat = createForkedChat(config, cacheSafe, { modelSelector });
     const approvalMode = config.getApprovalMode();
     const messages: Content[] = [];
 
@@ -373,7 +339,6 @@ async function runSpeculativeLoop(
       // Send user message for this turn
       const lastUserMsg = messages[messages.length - 1];
       const modelParts = await runSpeculationModelRound(
-        config,
         chat,
         model,
         lastUserMsg.parts ?? [],

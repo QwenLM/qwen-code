@@ -236,10 +236,15 @@ function findRun(id) {
 function commentNode(comment, anchor) {
   return {
     id: comment.id,
-    author: { __typename: 'User', login: comment.author },
+    author: {
+      __typename: comment.authorType ?? 'User',
+      login: comment.author,
+    },
     authorAssociation: comment.authorAssociation,
     body: comment.body,
     url: `${prUrl}#${anchor}${comment.databaseId}`,
+    updatedAt:
+      comment.updatedAt ?? world.pr.updatedAt ?? '2026-10-25T00:00:00Z',
   };
 }
 
@@ -470,12 +475,14 @@ function graphql(fields, typed) {
     fail('GraphQL: Variable $number of type Int! was provided invalid value');
   }
   const tree = selection(query);
-  const repoFields = tree.find((field) => field.key === 'repository')?.fields;
-  const commit = repoFields?.some((field) => field.key === 'object');
-  const pullRequest = repoFields?.some((field) => field.key === 'pullRequest');
+  const repoField = tree.find((field) => field.key === 'repository');
+  const commit = repoField?.fields?.some((field) => field.key === 'object');
+  const hasPullRequest = repoField?.fields?.some(
+    (field) => field.key === 'pullRequest',
+  );
   // Every list the world holds fits on one page, so no paging query is
   // answered either.
-  if (!commit && !pullRequest) {
+  if (!commit && !hasPullRequest) {
     unsupported('a query other than the PR query or the commit checks query');
   }
   if (fields.owner !== world.owner || fields.name !== world.repo) {
@@ -494,13 +501,28 @@ function graphql(fields, typed) {
   const data = {
     viewer: { login: world.viewer },
     repository: {
+      viewerPermission: world.viewerPermission ?? 'ADMIN',
+      defaultBranchRef: { name: world.defaultBranch },
       pullRequest: {
+        number: pr.number,
         state: pr.state,
-        isDraft: false,
+        isDraft: pr.isDraft ?? false,
         title: pr.title,
         url: prUrl,
         updatedAt: pr.updatedAt ?? '2026-10-25T00:00:00Z',
+        headRefName: pr.headRefName,
         headRefOid: head,
+        baseRefName: pr.baseRefName,
+        isCrossRepository: pr.isCrossRepository ?? false,
+        maintainerCanModify: pr.maintainerCanModify ?? false,
+        headRepository:
+          pr.headRepository !== undefined
+            ? pr.headRepository
+            : { name: world.repo },
+        headRepositoryOwner:
+          pr.headRepositoryOwner !== undefined
+            ? pr.headRepositoryOwner
+            : { login: world.owner },
         mergeable: pr.mergeable,
         author: { login: pr.author },
         commits: {
@@ -761,10 +783,12 @@ function api() {
     return answer({ jobs }, jq);
   }
   if ((m = /^actions\/jobs\/(\d+)\/logs$/.exec(route))) {
-    const job =
-      world.runs
-        .flatMap((run) => run.jobs)
-        .find((j) => j.id === Number(m[1])) ?? unsupported('job id');
+    const job = world.runs
+      .flatMap((run) => run.jobs)
+      .find((j) => j.id === Number(m[1]));
+    if (!job || job.status !== 'COMPLETED') {
+      fail('gh: Not Found (HTTP 404)');
+    }
     return process.stdout.write(job.log ?? '');
   }
   unsupported('path');

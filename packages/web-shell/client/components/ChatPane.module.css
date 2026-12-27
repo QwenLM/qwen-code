@@ -176,6 +176,39 @@
   color: var(--foreground);
 }
 
+.titleButton {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  margin: -5px -4px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.titleButton:active,
+.titleButton[data-state='open'] {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.titleButton:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 1px;
+}
+
+.titleText {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .headerActions {
   position: relative;
   flex: 0 0 auto;
@@ -318,6 +351,7 @@
 }
 
 .footer {
+  container-type: inline-size;
   flex: 0 0 auto;
   padding: 8px;
   position: relative;

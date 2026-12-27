@@ -486,13 +486,20 @@ pending CI）、完整 H2 套件（本地 10 分钟预算内未跑完）、SQL �
 - 「等值精确含尾随空格」不再由 collation 保证，而由准入保证；大小写敏感仍由
   `utf8mb4_bin` 保持。早期「尾随空格区分」测试改为「尾随空格拒绝」测试，大小写区分保留。
 
-### 2026-11-27 窄范围排序规则修正
+### Workspace ID 排序规则
 
-直接写入 registry 表的契约通过为 `ma_workspace.workspace_id` 使用 NO PAD 的
-`utf8mb4_0900_as_cs` 保留不同的尾随空格标识符。大小写与重音敏感不等同于字节
-等值：该 UCA 排序规则会折叠部分可忽略码点和 Unicode 规范化差异；混合 join
-仍依赖准入侧拒绝尾随空格，递归遍历使用显式 binary 谓词。对应的 MySQL 夹具
-在构造前拒绝不允许的列宽变更，不再将拒绝误当作排序规则测试通过。
+冻结的 V1 为 `ma_workspace.workspace_id` 指定了 `utf8mb4_0900_as_cs`。
+`V2__workspace_id_table_collation.sql` 让该列继承表默认的 `utf8mb4_bin`。
+唯一键仍区分大小写和租户。同一租户直接写入 `abc` 和 `abc ` 会发生唯一键冲突。
+准入层继续拒绝尾随空格。
+
+升级前检查尾随空格，按目标排序规则排查并处理 `(tenant_id, workspace_id)`
+冲突。有版本历史的 V1 库由 Flyway 升级。对于无 Flyway 历史、由外部管理的 MySQL 库，
+应先执行 V2，再启动新版 Server 或 Broker。启动校验会拒绝仍使用旧排序规则的列，
+避免记录错误的基线版本。
+
+在 MySQL 8.4 验证新建与升级，覆盖原 ID 保留、大小写区分、跨租户复用和尾随空格冲突。
+另验证文件型 H2 从 V1 升级后仍保留原有会话数据。
 
 ### actor 列
 

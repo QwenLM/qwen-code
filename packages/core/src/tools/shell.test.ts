@@ -70,11 +70,13 @@ vi.mock('../utils/github-prs.js', async (importOriginal) => ({
   fetchAttributionRepoKeys: vi.fn(),
   fetchCurrentBranchName: vi.fn(),
   fetchCurrentBranchPullRequest: vi.fn(),
+  fetchPullRequestsForHead: vi.fn(),
 }));
 
 import { isCommandAllowed, stripShellWrapper } from '../utils/shell-utils.js';
 import { SshExecutionEnvironment } from '../services/ssh-execution-environment.js';
 import {
+  SHELL_LEFTOVERS_STOPPED_NOTICE,
   SHELL_PR_BINDING_DIRECTORY_NOTICE,
   SHELL_RECORD_ARTIFACT_REMINDER,
   ShellTool,
@@ -88,6 +90,7 @@ import {
   fetchAttributionRepoKeys,
   fetchCurrentBranchName,
   fetchCurrentBranchPullRequest,
+  fetchPullRequestsForHead,
 } from '../utils/github-prs.js';
 import { ApprovalMode, type Config } from '../config/config.js';
 import {
@@ -579,6 +582,7 @@ describe('ShellTool', () => {
     );
     const fetchCurrentBranchNameMock = vi.mocked(fetchCurrentBranchName);
     const fetchAttributionRepoKeysMock = vi.mocked(fetchAttributionRepoKeys);
+    const fetchPullRequestsForHeadMock = vi.mocked(fetchPullRequestsForHead);
     const upsertSessionPrsMock = vi.mocked(upsertSessionPrs);
 
     beforeEach(() => {
@@ -617,6 +621,14 @@ describe('ShellTool', () => {
           ...branchPr(number),
           headRefName: 'main',
           ...pr,
+        });
+
+    const mockCreatedHeadPr = (number: number, headRefName: string) =>
+      fetchPullRequestsForHeadMock
+        .mockResolvedValueOnce({ status: 'ok', prs: [] })
+        .mockResolvedValueOnce({
+          status: 'ok',
+          prs: [{ ...prRecord(number), state: 'open', headRefName }],
         });
 
     /** The sidecar record for PR `number` (o/r, open). */
@@ -945,8 +957,8 @@ describe('ShellTool', () => {
       );
       fetchCurrentBranchPullRequestMock
         .mockResolvedValueOnce({ status: 'none' })
-        .mockResolvedValueOnce({ status: 'none' })
-        .mockResolvedValueOnce({ ...branchPr(77), headRefName: 'main' });
+        .mockResolvedValueOnce({ status: 'none' });
+      mockCreatedHeadPr(77, 'main');
 
       await runShell(
         'cd /other/checkout && gh pr create --repo o/r --head main --title t --body b',
@@ -969,8 +981,8 @@ describe('ShellTool', () => {
         );
         fetchCurrentBranchPullRequestMock
           .mockResolvedValueOnce({ status: 'none' })
-          .mockResolvedValueOnce({ status: 'none' })
-          .mockResolvedValueOnce({ ...branchPr(77), headRefName: 'main' });
+          .mockResolvedValueOnce({ status: 'none' });
+        mockCreatedHeadPr(77, 'main');
 
         await runShell(
           `cd /other/checkout && gh pr create ${repoArg} --head main --title t --body b`,
@@ -1305,7 +1317,10 @@ describe('ShellTool', () => {
 
       it('keeps a quoted title containing parentheses from blocking resolution', async () => {
         // The qwen-code-x4 incident shape: `fix(managed-agent)` in the title.
-        mockCreatedPr(77);
+        fetchCurrentBranchPullRequestMock.mockResolvedValueOnce({
+          status: 'none',
+        });
+        mockCreatedHeadPr(77, 'fix/x');
         await runShell(
           'cd /test/dir/.qwen/worktrees/fix-16712 && gh pr create --repo o/r --base main --head fix/x --title "fix(managed-agent): dedupe the probe case labels" --body-file /tmp/body.md 2>&1 | tail -5',
           PR_77,
@@ -4644,6 +4659,19 @@ describe('ShellTool', () => {
         }
       });
 
+      it('tells the model when leftover processes were stopped', async () => {
+        const result = await runFg('server & echo started', {
+          output: 'started',
+          exitCode: 0,
+          leftoversStopped: true,
+        });
+        expectText(
+          result.llmContent,
+          ['started', SHELL_LEFTOVERS_STOPPED_NOTICE],
+          [],
+        );
+      });
+
       it('passes an explicit low threshold to output truncation', async () => {
         setExplicitThreshold(10_000);
         const outputFile = '/tmp/qwen-temp/shell-output.txt';
@@ -6514,8 +6542,19 @@ describe('ShellTool', () => {
         'asks for backtick env-prefix substitution inside a bash wrapper',
         `FOO=\`whoami\` bash -c 'ls -la'`,
       ],
+      ['asks for a command after a bash wrapper', "bash -c 'ls' && touch x"],
+      ['asks for a command on a line after it', "bash -c 'ls'\ntouch x"],
+      ['asks for output written by a bash wrapper', "bash -c 'ls' > x"],
+      ['asks for a variable before a bash wrapper', "PATH=. bash -c 'ls'"],
+      ['asks for a shell from the workspace', "./bash -c 'ls'"],
+      ['asks for a script that writes', "bash -c 'ls && touch x'"],
     ])('%s', async (_title, command) => {
       expect(await build(command).getDefaultPermission()).toBe('ask');
+    });
+
+    it('allows a plain bash wrapper around read-only commands', async () => {
+      const invocation = build("bash -c 'ls src | head -5'");
+      expect(await invocation.getDefaultPermission()).toBe('allow');
     });
 
     it('asks for a read-only command only when its directory is outside the workspace', async () => {

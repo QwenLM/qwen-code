@@ -15,9 +15,9 @@ checks. Defer changes to the runner pool and shard count.
 
 ## Assignment and reporting
 
-Only CLI and core select the sequencer when `UNIT_TEST_SHARD` is set. With two
-shards, sort discovered files by descending historical seconds, breaking ties
-by package-relative path with the package name included. In each successive
+CLI, core and web-shell select the sequencer when `UNIT_TEST_SHARD` is set. With
+two shards, sort discovered files by descending historical seconds, breaking
+ties by package-relative path with the package name included. In each successive
 pair, give the costlier file to the lighter shard and the other file to its
 peer. An odd last file goes to the lighter shard. Pairing keeps file counts
 within one because JUnit omits collection costs. Unmeasured files have zero
@@ -36,8 +36,9 @@ update both lists and the workflow tests together.
 Use complete pairs from at least three distinct successful full Linux PR runs
 on ECS. Check both jobs' runners before downloading. The offline script reads
 each run's metadata alongside the ZIPs and rejects mismatched IDs, non-PR
-events and unsuccessful runs. The initial sample used 48967206410, 48972596238
-and 48973548381. Download while the seven-day artifacts exist.
+events, unsuccessful runs and any archive missing a tracked package report.
+The initial sample used 48967206410, 48972596238 and 48973548381. Download
+while the seven-day artifacts exist.
 
 ```bash
 dir=$(mktemp -d)
@@ -70,4 +71,4 @@ persists. Renamed files start unweighted and stale entries cannot select files.
 - Compare the slower job's median and p95, upload duration, queue time and
   failure rate on comparable full runs. Separate pushes from PRs and check
   host load throughout each run. To restore the default split, remove the
-  sequence setting and its import from both Vitest configs together.
+  sequence setting and its import from all three Vitest configs together.

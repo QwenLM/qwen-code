@@ -33,6 +33,12 @@ const mocks = vi.hoisted(() => ({
   workspace: {
     client: undefined as unknown,
     workspaceCwd: '/primary',
+    capabilities: undefined as
+      | {
+          features?: readonly string[];
+          workspaces?: readonly { cwd: string; trusted: boolean }[];
+        }
+      | undefined,
     actions: {
       deleteSession: vi.fn(),
       deleteSessions: vi.fn(),
@@ -83,6 +89,7 @@ beforeEach(() => {
   mocks.workspace.actions.deleteSessions.mockReset();
   mocks.workspace.actions.archiveSession.mockReset();
   mocks.workspace.actions.unarchiveSession.mockReset();
+  mocks.workspace.capabilities = undefined;
   mocks.workspace.client = {
     listWorkspaceSessionsPage: legacy,
     workspaceByCwd: vi.fn(() => ({
@@ -162,6 +169,7 @@ describe('session catalog hooks', () => {
         autoLoad: true,
         pageSize: 25,
         archiveState: 'active',
+        groupByParent: true,
         sourceType: 'default',
       });
       return (
@@ -180,9 +188,42 @@ describe('session catalog hooks', () => {
     expect(legacy).toHaveBeenCalledWith('/primary', {
       pageSize: 25,
       archiveState: 'active',
+      groupByParent: true,
       sourceType: 'default',
     });
     expect(container.textContent).toBe('primary:next:true:true');
+  });
+
+  it('resolves the qualified workspace route when capabilities advertise it', async () => {
+    const qualified = vi.fn().mockResolvedValue({
+      sessions: [{ sessionId: 'qualified-session' }],
+    } satisfies DaemonSessionListPage);
+    const workspaceByCwd = vi.fn(() => ({
+      listWorkspaceSessionsPage: qualified,
+    }));
+    mocks.workspace.client = {
+      listWorkspaceSessionsPage: legacy,
+      workspaceByCwd,
+    } as unknown as DaemonClient;
+    mocks.workspace.capabilities = {
+      features: ['workspace_qualified_rest_core'],
+      workspaces: [{ cwd: '/primary', trusted: true }],
+    };
+
+    function FacadeProbe() {
+      const result = useWebShellSessions({ autoLoad: true, pageSize: 25 });
+      return <span>{result.sessions[0]?.sessionId}</span>;
+    }
+
+    await act(async () => {
+      root.render(<FacadeProbe />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(legacy).not.toHaveBeenCalled();
+    expect(workspaceByCwd).toHaveBeenCalledWith('/primary');
+    expect(qualified).toHaveBeenCalledWith({ pageSize: 25 });
+    expect(container.textContent).toBe('qualified-session');
   });
 
   it('runs mutations directly and performs only the Store resynchronization', async () => {
@@ -493,6 +534,83 @@ describe('useSessionActivePromptState (#9487)', () => {
       store.applyLiveState('/work', live(true));
     });
     expect(container.textContent).toBe('true');
+  });
+
+  it('re-renders a subscribed page only when an agreeing live-state pass flips freshness', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = mocks.workspace.client as DaemonClient;
+      const store = getSessionCatalogStore(client);
+      const query: SessionCatalogQuery = {
+        routeKind: 'legacy',
+        workspaceCwd: '/work',
+        options: { pageSize: 25, archiveState: 'active' },
+      };
+      const row = {
+        sessionId: 'row',
+        workspaceCwd: '/work',
+        clientCount: 0,
+        hasActivePrompt: false,
+        isWaitingForPermission: false,
+        isWaitingForUserQuestion: false,
+      };
+      vi.setSystemTime(1_000_000);
+      legacy.mockResolvedValue({ sessions: [row] });
+      await store.loadOnce(query);
+
+      let renders = 0;
+      function RenderProbe() {
+        renders += 1;
+        const result = useSessionCatalogQuery(client, query, {});
+        return <span>{result.liveStateAppliedAt ?? 'none'}</span>;
+      }
+      await act(async () => {
+        root.render(<RenderProbe />);
+      });
+      const rendersAfterMount = renders;
+      expect(container.textContent).toBe('none');
+
+      // Agreeing pass: the stamp advances in place and the subscriber is not
+      // woken, so the DOM does not churn on every poll.
+      vi.setSystemTime(2_000_000);
+      act(() => {
+        store.applyLiveState('/work', [row]);
+      });
+      expect(renders).toBe(rendersAfterMount);
+      expect(container.textContent).toBe('none');
+      expect(store.getSnapshot(query).liveStateAppliedAt).toBe(2_000_000);
+
+      // Crossing the visible window flips the page stale->fresh and wakes
+      // the subscriber exactly once.
+      store.noteStatusSurfaceVisible(2_000_500);
+      vi.setSystemTime(2_001_000);
+      act(() => {
+        store.applyLiveState('/work', [row]);
+      });
+      expect(renders).toBe(rendersAfterMount + 1);
+      expect(container.textContent).toBe('2001000');
+
+      // Once fresh across the boundary, later agreeing passes stay silent.
+      vi.setSystemTime(2_002_000);
+      act(() => {
+        store.applyLiveState('/work', [row]);
+      });
+      expect(renders).toBe(rendersAfterMount + 1);
+      expect(container.textContent).toBe('2001000');
+      expect(store.getSnapshot(query).liveStateAppliedAt).toBe(2_002_000);
+
+      // A real row change still publishes a new snapshot and re-renders.
+      vi.setSystemTime(2_003_000);
+      await act(async () => {
+        store.applyLiveState('/work', [
+          { ...row, isWaitingForPermission: true },
+        ]);
+      });
+      expect(renders).toBe(rendersAfterMount + 2);
+      expect(container.textContent).toBe('2003000');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('publishes only authoritative live prompt state to the provider', async () => {

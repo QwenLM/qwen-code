@@ -16,7 +16,7 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 import { CommandKind } from './types.js';
 import { MessageType, type HistoryItemBtw } from '../types.js';
 
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (key: string, params?: Record<string, string>) => {
     if (params) {
       return Object.entries(params).reduce(

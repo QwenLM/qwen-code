@@ -5,12 +5,13 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import {
-  ApprovalMode,
-  InputFormat,
-  ToolConfirmationOutcome,
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import type {
+  AgentApprovalRequestEvent,
+  WorkflowApproval,
 } from '@qwen-code/qwen-code-core';
-import type { WorkflowApproval } from '@qwen-code/qwen-code-core';
 import { createMinimalSettings } from '../../../config/settings.js';
 import type { StreamJsonOutputAdapter } from '../../io/StreamJsonOutputAdapter.js';
 import type { IControlContext } from '../ControlContext.js';
@@ -639,13 +640,9 @@ describe('PermissionController', () => {
     await vi.waitFor(() => {
       expect(onConfirm).toHaveBeenCalledWith(
         ToolConfirmationOutcome.ProceedOnce,
-        expect.objectContaining({ answers }),
+        { answers },
       );
     });
-
-    // The leader path overrides the tool's in-process args with the
-    // host's sanitized updatedInput before confirming.
-    expect(toolCall.request.args).toEqual({ questions: [], answers });
   });
 
   it('forwards host input for any interaction that opts out of bare auto-approval', async () => {
@@ -691,7 +688,7 @@ describe('PermissionController', () => {
         { updatedInput: { choice: 'safe' } },
       );
     });
-    expect(toolCall.request.args).toEqual({ choice: 'safe' });
+    expect(toolCall.request.args).toEqual({ choice: 'original' });
   });
 
   it('omits answers from the payload when updatedInput has none', async () => {
@@ -783,8 +780,73 @@ describe('PermissionController', () => {
   });
 
   it.each([
-    ['updatedInput is an array', ['ls'], undefined],
-    ['updatedInput is a string', 'ls', undefined],
+    ['the same input', { command: 'ls' }],
+    ['an empty object', {}],
+    ['null', null],
+  ])('confirms the call as it is for %s', async (_label, updatedInput) => {
+    const controller = new PermissionController(
+      createContext(),
+      createRegistry(),
+      'PermissionController',
+    );
+    vi.spyOn(controller, 'sendControlRequest').mockResolvedValue({
+      subtype: 'success',
+      request_id: 'request-unchanged',
+      response: { behavior: 'allow', updatedInput },
+    });
+    const onConfirm = vi.fn();
+
+    controller.getToolCallUpdateCallback()([
+      {
+        status: 'awaiting_approval',
+        request: {
+          callId: 'tool-call-unchanged',
+          name: 'run_shell_command',
+          args: { command: 'ls', directory: undefined },
+        },
+        confirmationDetails: { type: 'exec', title: 'Run command', onConfirm },
+      },
+    ]);
+
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+    expect(onConfirm.mock.calls).toEqual([
+      [ToolConfirmationOutcome.ProceedOnce],
+    ]);
+  });
+
+  it.each([[['ls']], ['ls'], [false]])(
+    'declines the call when updatedInput is %j',
+    async (updatedInput) => {
+      const controller = new PermissionController(
+        createContext(),
+        createRegistry(),
+        'PermissionController',
+      );
+      vi.spyOn(controller, 'sendControlRequest').mockResolvedValue({
+        subtype: 'success',
+        request_id: 'request-invalid',
+        response: { behavior: 'allow', updatedInput },
+      });
+      const respond = vi.fn().mockResolvedValue(undefined);
+
+      await controller.handleTeammateApproval({
+        teammateName: 'worker',
+        toolName: 'run_shell_command',
+        toolInput: { command: 'ls' },
+        respond,
+        timestamp: 1,
+      });
+
+      expect(respond.mock.calls).toEqual([
+        [
+          ToolConfirmationOutcome.Cancel,
+          { cancelMessage: expect.stringContaining('updatedInput') },
+        ],
+      ]);
+    },
+  );
+
+  it.each([
     ['answers is an array', { questions: [], answers: ['x'] }, undefined],
     ['answers is null', { questions: [], answers: null }, undefined],
     ['answers is an empty object', { questions: [], answers: {} }, {}],
@@ -826,20 +888,7 @@ describe('PermissionController', () => {
 
       const [outcome, payload] = onConfirm.mock.calls[0];
       expect(outcome).toBe(ToolConfirmationOutcome.ProceedOnce);
-      const isPlainObject =
-        updatedInput !== null &&
-        typeof updatedInput === 'object' &&
-        !Array.isArray(updatedInput);
-      if (!isPlainObject) {
-        // A non-object updatedInput (array or primitive) is rejected
-        // wholesale — plain confirm, no payload.
-        expect(payload).toBeUndefined();
-      } else if (expectedAnswers === undefined) {
-        expect(payload).toEqual({ updatedInput });
-        expect(payload).not.toHaveProperty('answers');
-      } else {
-        expect(payload).toEqual({ updatedInput, answers: expectedAnswers });
-      }
+      expect(payload).toEqual(expectedAnswers && { answers: expectedAnswers });
     },
   );
 
@@ -960,6 +1009,170 @@ describe('PermissionController', () => {
       ToolConfirmationOutcome.ProceedOnce,
       expect.objectContaining({ answers }),
     );
+  });
+
+  describe('subagent approvals', () => {
+    function subagentEvent(respond = vi.fn().mockResolvedValue(undefined)) {
+      return {
+        subagentId: 'sub-1',
+        round: 1,
+        callId: 'call-1',
+        name: 'run_shell_command',
+        description: 'ls',
+        args: { command: 'ls' },
+        confirmationDetails: {
+          type: 'exec',
+          title: 'Run',
+          command: 'ls',
+          rootCommand: 'ls',
+        },
+        respond,
+        timestamp: 1,
+      } as unknown as AgentApprovalRequestEvent;
+    }
+
+    it.each([undefined, { command: 'ls' }])(
+      'asks the host under the id of the waiting call and accepts unchanged input (%j)',
+      async (updatedInput) => {
+        const context = createContext(120_000);
+        const controller = new PermissionController(
+          context,
+          createRegistry(),
+          'PermissionController',
+        );
+        const send = vi
+          .spyOn(controller, 'sendControlRequest')
+          .mockResolvedValue({
+            subtype: 'success',
+            request_id: 'subagent-request',
+            response: { behavior: 'allow', updatedInput },
+          });
+        const event = subagentEvent();
+
+        await controller.handleSubagentApproval(event);
+
+        expect(send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            subtype: 'can_use_tool',
+            tool_name: 'run_shell_command',
+            tool_use_id: 'call-1',
+            input: { command: 'ls' },
+          }),
+          120_000,
+          expect.any(AbortSignal),
+        );
+        expect(event.respond).toHaveBeenCalledExactlyOnceWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          undefined,
+        );
+      },
+    );
+
+    it.each([
+      {
+        updatedInput: { command: 'ls -a' },
+        answer: [
+          ToolConfirmationOutcome.ProceedOnce,
+          { updatedInput: { command: 'ls -a' } },
+        ],
+      },
+      {
+        updatedInput: [],
+        answer: [
+          ToolConfirmationOutcome.Cancel,
+          { cancelMessage: expect.stringContaining('no object') },
+        ],
+      },
+    ])(
+      'passes on a replaced input and declines one that is no object ($updatedInput)',
+      async ({ updatedInput, answer }) => {
+        const controller = new PermissionController(
+          createContext(),
+          createRegistry(),
+          'PermissionController',
+        );
+        vi.spyOn(controller, 'sendControlRequest').mockResolvedValue({
+          subtype: 'success',
+          request_id: 'subagent-request',
+          response: { behavior: 'allow', updatedInput },
+        });
+        const event = subagentEvent();
+
+        await controller.handleSubagentApproval(event);
+
+        expect(event.respond).toHaveBeenCalledExactlyOnceWith(...answer);
+      },
+    );
+
+    it.each([true, false])(
+      'takes only the answers to subagent questions (unchanged: %s)',
+      async (unchanged) => {
+        const controller = new PermissionController(
+          createContext(),
+          createRegistry(),
+          'PermissionController',
+        );
+        const args = { questions: [{ question: 'Which option?' }] };
+        const answers = { '0': 'One' };
+        const updatedInput = {
+          answers,
+          questions: [{ question: unchanged ? 'Which option?' : 'Why?' }],
+        };
+        vi.spyOn(controller, 'sendControlRequest').mockResolvedValue({
+          subtype: 'success',
+          request_id: 'subagent-request',
+          response: { behavior: 'allow', updatedInput },
+        });
+        const event = {
+          ...subagentEvent(),
+          name: 'ask_user_question',
+          args,
+        };
+
+        await controller.handleSubagentApproval(event);
+
+        expect(event.respond).toHaveBeenCalledExactlyOnceWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          { answers },
+        );
+      },
+    );
+
+    it('cancels the call when the turn is interrupted', async () => {
+      const turn = new AbortController();
+      const controller = new PermissionController(
+        { ...createContext(), getActiveTurnAbortSignal: () => turn.signal },
+        createRegistry(),
+        'PermissionController',
+      );
+      const event = subagentEvent();
+
+      const handled = controller.handleSubagentApproval(event);
+      expect(event.respond).not.toHaveBeenCalled();
+      turn.abort();
+      await handled;
+
+      expect(event.respond).toHaveBeenCalledWith(
+        ToolConfirmationOutcome.Cancel,
+        { cancelMessage: expect.stringContaining('Request aborted') },
+      );
+    });
+
+    it('cancels the call when the host does not answer in time', async () => {
+      const controller = new PermissionController(
+        createContext(5),
+        createRegistry(),
+        'PermissionController',
+      );
+      const event = subagentEvent();
+
+      await controller.handleSubagentApproval(event);
+
+      expect(event.respond).toHaveBeenCalledWith(
+        ToolConfirmationOutcome.Cancel,
+        { cancelMessage: expect.stringContaining('timeout') },
+      );
+    });
   });
 
   it('explains when a teammate approval is already aborted', async () => {

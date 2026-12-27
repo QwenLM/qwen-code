@@ -24,12 +24,14 @@ vi.mock('../BranchPickerPopover', async () => {
       onOpenChange,
       side,
       status,
+      onOpenPrs,
     }: {
       children: ReactNode;
       open: boolean;
       onOpenChange: (open: boolean) => void;
       side?: string;
       status?: { branch: string | null; operation?: string };
+      onOpenPrs?: () => void;
     }) =>
       createElement(
         'div',
@@ -39,9 +41,17 @@ vi.mock('../BranchPickerPopover', async () => {
           'data-side': side,
           'data-status-branch': status?.branch ?? undefined,
           'data-status-operation': status?.operation ?? undefined,
+          'data-has-open-prs': String(Boolean(onOpenPrs)),
           onClick: () => onOpenChange(true),
         },
         children,
+        onOpenPrs
+          ? createElement('button', {
+              type: 'button',
+              'data-testid': 'branch-picker-open-prs',
+              onClick: () => onOpenPrs(),
+            })
+          : null,
       ),
   };
 });
@@ -244,6 +254,24 @@ describe('EnvironmentPanel', () => {
     ).toBe('false');
   });
 
+  it('forwards onOpenGitPrs to the branch picker action', () => {
+    const onOpenGitPrs = vi.fn();
+    const view = mount({
+      gitWorkspaceCwd: '/work/qwen-code',
+      gitCwd: '/work/qwen-code',
+      onOpenGitPrs,
+    });
+
+    const picker = view.querySelector('[data-testid="branch-picker"]');
+    expect(picker?.getAttribute('data-has-open-prs')).toBe('true');
+    const prsButton = view.querySelector<HTMLButtonElement>(
+      '[data-testid="branch-picker-open-prs"]',
+    );
+    expect(prsButton).not.toBeNull();
+    act(() => prsButton?.click());
+    expect(onOpenGitPrs).toHaveBeenCalledTimes(1);
+  });
+
   it('filters sections through environment-panel items', () => {
     const view = mount({
       items: ['subagents'],
@@ -364,11 +392,12 @@ describe('EnvironmentPanel', () => {
       view.querySelectorAll('button[aria-expanded="true"] svg'),
     ).toHaveLength(0);
     expect(view.textContent).toContain('Explore code');
-    expect(view.textContent).toContain('npm run build');
+    expect(view.textContent).toContain('Run build');
     expect(view.textContent).toContain('Development server');
     const agentItem = Array.from(view.querySelectorAll('ul button')).find(
       (button) => button.textContent?.includes('Explore code'),
     );
+    expect(agentItem).toBeDefined();
     expect(agentItem?.firstElementChild?.querySelector('svg')).toBeNull();
     expect(
       agentItem?.querySelector(
@@ -376,14 +405,15 @@ describe('EnvironmentPanel', () => {
       ),
     ).not.toBeNull();
     const completedItem = Array.from(view.querySelectorAll('ul button')).find(
-      (button) => button.textContent?.includes('npm run build'),
+      (button) => button.textContent?.includes('Run build'),
     );
+    expect(completedItem).toBeDefined();
     expect(
       completedItem?.querySelector('svg.lucide-square-terminal'),
     ).not.toBeNull();
-    expect(
-      completedItem?.querySelector('[title="npm run build"]'),
-    ).not.toBeNull();
+    expect(completedItem?.querySelector('[title]')?.getAttribute('title')).toBe(
+      'Run build\nnpm run build',
+    );
     expect(
       completedItem?.querySelector(
         '[data-status="failed"] svg.lucide-circle-x',
@@ -392,6 +422,7 @@ describe('EnvironmentPanel', () => {
     const monitorItem = Array.from(view.querySelectorAll('ul button')).find(
       (button) => button.textContent?.includes('Development server'),
     );
+    expect(monitorItem).toBeDefined();
     expect(
       monitorItem?.querySelector('svg.lucide-square-activity'),
     ).not.toBeNull();
@@ -400,9 +431,15 @@ describe('EnvironmentPanel', () => {
         '[data-status="running"] svg.lucide-loader-circle',
       ),
     ).not.toBeNull();
-    const cancelledItem = Array.from(view.querySelectorAll('ul button')).find(
-      (button) => button.textContent?.includes('sleep 300'),
+    const settledToggle = view.querySelector<HTMLButtonElement>(
+      '[data-testid="environment-tasks-settled-toggle"]',
     );
+    expect(settledToggle).not.toBeNull();
+    act(() => settledToggle?.click());
+    const cancelledItem = Array.from(view.querySelectorAll('ul button')).find(
+      (button) => button.textContent?.includes('Wait'),
+    );
+    expect(cancelledItem).toBeDefined();
     expect(
       cancelledItem?.querySelector(
         '[data-status="cancelled"] svg.lucide-circle-stop',
