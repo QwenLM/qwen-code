@@ -587,6 +587,22 @@ export function hasWindowsEnrollShellSpecials(
   return special.test(root) || (server !== undefined && special.test(server));
 }
 
+export class WorkerEnrollCommandError extends Error {
+  readonly reason: 'token' | 'arguments';
+
+  constructor(reason: 'token' | 'arguments', message: string) {
+    super(message);
+    this.name = 'WorkerEnrollCommandError';
+    this.reason = reason;
+  }
+}
+
+export function isWorkerEnrollCommandError(
+  error: unknown,
+): error is WorkerEnrollCommandError {
+  return error instanceof WorkerEnrollCommandError;
+}
+
 export function buildWorkerEnrollCommand(
   enrollmentToken: string,
   gatewayOrigin: string,
@@ -594,12 +610,16 @@ export function buildWorkerEnrollCommand(
 ): string {
   const token = enrollmentToken.trim();
   if (!token || hasEnrollControlChars(enrollmentToken)) {
-    throw new Error(
+    throw new WorkerEnrollCommandError(
+      'token',
       'Enrollment token must be non-empty and cannot contain control characters',
     );
   }
   if (hasEnrollControlChars(gatewayOrigin) || hasEnrollControlChars(root)) {
-    throw new Error('Enrollment arguments cannot contain control characters');
+    throw new WorkerEnrollCommandError(
+      'arguments',
+      'Enrollment arguments cannot contain control characters',
+    );
   }
   const normalizedOrigin = normalizeBaseUrl(gatewayOrigin);
   const quotePosixSingle = (arg: string) => `'${arg.replaceAll("'", `'"'"'`)}'`;
@@ -607,12 +627,14 @@ export function buildWorkerEnrollCommand(
     /^[a-zA-Z0-9_./:@-]+$/.test(arg) ? arg : quotePosixSingle(arg);
   if (WINDOWS_ROOT_PATTERN.test(root)) {
     if (hasWindowsEnrollShellSpecials(root, gatewayOrigin)) {
-      throw new Error(
+      throw new WorkerEnrollCommandError(
+        'arguments',
         'Windows enrollment arguments cannot contain quotes, $, % or backtick characters',
       );
     }
     if (!WINDOWS_SAFE_TOKEN_CHARS.test(token)) {
-      throw new Error(
+      throw new WorkerEnrollCommandError(
+        'token',
         'Windows enrollment token contains unsupported shell characters',
       );
     }

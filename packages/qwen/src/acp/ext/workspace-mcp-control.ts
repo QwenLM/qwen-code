@@ -1119,7 +1119,7 @@ export async function handleWorkspaceMcpManage(
     // Harness treats pending project MCP servers as allowed under ACP and has
     // no fingerprint approval store (see thread-manager-w2-plan.md §8 #1).
     throw RequestError.methodNotFound(
-      'qwen/control/workspace/mcp/manage:approve',
+      SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
     );
   }
 
