@@ -904,6 +904,8 @@ export async function executeSshBootstrap(
   const nodeId = text(request['nodeId']);
   const stateDirectory = absolute(request['stateDirectory']);
   const operation = text(request['operation']);
+  if (request['inspect'] !== undefined && operation !== 'probe')
+    refuse('Inspect requires a probe.');
   if (operation === 'probe' || operation === 'ensure') {
     if (Number(process.versions.node.split('.')[0]) < 22) {
       throw new SshBootstrapError(
@@ -931,6 +933,58 @@ export async function executeSshBootstrap(
       (request['files'] !== undefined || request['github'] !== undefined)
     ) {
       refuse('Probe accepts only one of files, github or git.');
+    }
+    if (request['inspect'] !== undefined) {
+      if (['files', 'github', 'git'].some((key) => request[key] !== undefined))
+        refuse('Probe accepts only one of files, github, git or inspect.');
+      const qwenVersion = await getServeHost().getVersion();
+      const fail = (code: string) => ({
+        qwenVersion,
+        inspect: { protocolVersion: 1, error: { code } },
+      });
+      if (
+        nodeId !== 'local-files' ||
+        request['identity'] !== undefined ||
+        request['marker'] !== undefined
+      )
+        return fail('workspace_git_unsupported');
+      const allowed = [
+        'protocolVersion',
+        'operation',
+        'nodeId',
+        'stateDirectory',
+        'root',
+        'allowedRoots',
+        'cwdRelative',
+        'localRootIdentity',
+        'sessionFileScope',
+        'inspect',
+      ];
+      if (Object.keys(request).some((key) => !allowed.includes(key)))
+        return fail('invalid_request');
+      const { inspectSessionGit } = await import('./managed-workspace-git.js');
+      try {
+        const expected = object(request['localRootIdentity']);
+        const cwd = text(request['cwdRelative']);
+        const inspect = await inspectSessionGit(
+          root,
+          cwd,
+          request['inspect'],
+          { device: text(expected['device']), inode: text(expected['inode']) },
+          sessionWorkspaceFileScope(request['sessionFileScope'], cwd),
+        );
+        const result = { qwenVersion, inspect };
+        return Buffer.byteLength(successLine(result)) > 2 * 1024 * 1024
+          ? fail('workspace_git_too_large')
+          : result;
+      } catch (error) {
+        if (
+          error instanceof WorkspaceFileError ||
+          error instanceof SshBootstrapError
+        )
+          return fail('workspace_git_scope_invalid');
+        throw error;
+      }
     }
     if (request['files'] !== undefined) {
       const fileOperation = object(request['files'])['operation'];
@@ -1206,6 +1260,10 @@ export async function executeSshBootstrap(
 
 declare const __QWEN_GITHUB_IDENTITY_WORKER__: boolean;
 
+function successLine(result: Record<string, unknown>) {
+  return `${JSON.stringify({ protocolVersion: 1, ok: true, result })}\n`;
+}
+
 export async function runManagedRuntimeBootstrap(
   help = false,
   workspaceFileUpload = false,
@@ -1219,6 +1277,7 @@ export async function runManagedRuntimeBootstrap(
           workspaceFileUpload: 1,
           workspaceGitHub: 1,
           workspaceGit: 1,
+          workspaceGitInspect: 1,
           workspaceFileSave: 1,
           ...(typeof __QWEN_GITHUB_IDENTITY_WORKER__ !== 'undefined' &&
           __QWEN_GITHUB_IDENTITY_WORKER__
@@ -1256,11 +1315,7 @@ export async function runManagedRuntimeBootstrap(
       (upload && request['operation'] !== 'probe')
     )
       refuse('Workspace upload requires its dedicated bootstrap entry.');
-    response = {
-      protocolVersion: 1,
-      ok: true,
-      result: await executeSshBootstrap(request),
-    };
+    response = successLine(await executeSshBootstrap(request));
   } catch (error) {
     const known =
       error instanceof SshBootstrapError
@@ -1269,7 +1324,7 @@ export async function runManagedRuntimeBootstrap(
             'ssh_runtime_state_unavailable',
             'Runtime bootstrap state is unavailable.',
           );
-    response = {
+    response = `${JSON.stringify({
       protocolVersion: 1,
       ok: false,
       error: {
@@ -1277,9 +1332,9 @@ export async function runManagedRuntimeBootstrap(
         message: known.message,
         retryable: known.retryable,
       },
-    };
+    })}\n`;
   }
-  process.stdout.write(`${JSON.stringify(response)}\n`);
+  process.stdout.write(response);
 }
 
 export function sshResourcePath(record: SshRuntimeRecord): string {

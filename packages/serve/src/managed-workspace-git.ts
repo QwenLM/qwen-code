@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
+import type { Input } from './managed-git/changes/changes.js';
 import type { GitReader, Query } from './workspace-git-read.js';
 import {
   isPrivateWorkspaceSegment,
@@ -308,6 +309,111 @@ async function checkout(
   return { repo, identity: JSON.stringify(identity) };
 }
 
+function failure(code: string) {
+  return { protocolVersion: 1, error: { code } };
+}
+
+async function verifiedCheckout(
+  root: string,
+  cwdRelative: string,
+  expected: { device: string; inode: string },
+  scope: SessionWorkspaceFileScope | undefined,
+  deadline: number,
+) {
+  const dirs = await workspaceFileDirectories(
+    root,
+    cwdRelative,
+    expected,
+    scope,
+    true,
+  );
+  const before = await checkout(root, dirs.base, scope, deadline);
+  if (!before) return;
+  return {
+    repo: before.repo,
+    async verify() {
+      await dirs.verify();
+      requireScope(
+        before.identity ===
+          (await checkout(root, dirs.base, scope, deadline))?.identity,
+      );
+    },
+  };
+}
+
+export async function inspectSessionGit(
+  root: string,
+  cwdRelative: string,
+  raw: unknown,
+  expected: { device: string; inode: string },
+  scope: SessionWorkspaceFileScope | undefined,
+) {
+  if (!scope) return failure('workspace_git_scope_invalid');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    return failure('invalid_request');
+  const { protocolVersion, baseCommit, scopeVersion, ...input } = raw as Record<
+    string,
+    unknown
+  >;
+  if (
+    protocolVersion !== 1 ||
+    typeof baseCommit !== 'string' ||
+    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit) ||
+    /^0+$/.test(baseCommit) ||
+    typeof scopeVersion !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(scopeVersion)
+  )
+    return failure('invalid_request');
+  const { operation, snapshot } = input;
+  let query: Input;
+  if (operation === 'changes' && Object.keys(input).length === 1)
+    query = { operation };
+  else if (
+    operation === 'patch' &&
+    Object.keys(input).length === 2 &&
+    typeof snapshot === 'string' &&
+    /^[a-f0-9]{64}$/.test(snapshot)
+  )
+    query = { operation, snapshot };
+  else return failure('invalid_request');
+  const deadline = Date.now() + WORKER_DEADLINE_MS;
+  const signal = AbortSignal.timeout(WORKER_DEADLINE_MS);
+  try {
+    const target = await verifiedCheckout(
+      root,
+      cwdRelative,
+      expected,
+      scope,
+      deadline,
+    );
+    requireScope(target);
+    const { checkedGitDirectory } = await import('./workspace-git-read.js');
+    await checkedGitDirectory(target.repo, deadline);
+    const { run, PatchTooLarge } = await import(
+      './managed-git/changes/changes.js'
+    );
+    const result = await run(
+      { root: target.repo, baseCommit, scopeVersion, signal },
+      query,
+    ).catch((error: unknown) =>
+      failure(
+        error instanceof PatchTooLarge
+          ? 'workspace_git_too_large'
+          : 'workspace_git_conflict',
+      ),
+    );
+    await target.verify();
+    return { protocolVersion: 1, ...result };
+  } catch (error) {
+    if (
+      error instanceof MetadataLimitError ||
+      error instanceof MetadataBudgetError
+    )
+      return failure('workspace_git_unavailable');
+    return failure('workspace_git_scope_invalid');
+  }
+}
+
 export async function runManagedWorkspaceGit(
   root: string,
   cwdRelative: string,
@@ -316,19 +422,17 @@ export async function runManagedWorkspaceGit(
   sessionScope: SessionWorkspaceFileScope | undefined,
   read: GitReader,
 ): Promise<Record<string, unknown>> {
-  const failure = (code: string) => ({ protocolVersion: 1, error: { code } });
   const query = parseQuery(rawRequest);
   if (!query) return failure('invalid_request');
   const deadline = Date.now() + WORKER_DEADLINE_MS;
   try {
-    const dirs = await workspaceFileDirectories(
+    const before = await verifiedCheckout(
       root,
       cwdRelative,
       expected,
       sessionScope,
-      true,
+      deadline,
     );
-    const before = await checkout(root, dirs.base, sessionScope, deadline);
     if (!before) return failure('workspace_git_not_repository');
     if (
       query.operation === 'diffFile' &&
@@ -355,11 +459,7 @@ export async function runManagedWorkspaceGit(
           : 'workspace_git_unavailable',
       );
     }
-    await dirs.verify();
-    requireScope(
-      before.identity ===
-        (await checkout(root, dirs.base, sessionScope, deadline))?.identity,
-    );
+    await before.verify();
     if (query.operation === 'diffFile')
       requireScope(await validDiffPath(before.repo, query.path));
     return response;
