@@ -98,6 +98,27 @@ describe('command hook timeout warnings', () => {
     expect(warnings.join('\n')).not.toContain('hideWindowTitle');
   });
 
+  it('limits detailed warnings per file even in an untrusted workspace', () => {
+    const file = join(workspace, '.qwen', 'settings.json');
+    const hooks = Array.from({ length: 10 }, () => command(1500));
+    write(user, [command(3000)]);
+    write(file, [...hooks, command(999)]);
+    const exact = getSettingsWarnings(load(false));
+    expect(exact).toHaveLength(11);
+    expect(exact.join('\n')).not.toContain('Showing only');
+
+    write(file, [...hooks, command(999), ...hooks]);
+    const warnings = getSettingsWarnings(load(false));
+    expect(warnings).toHaveLength(12);
+    expect(warnings).toContainEqual(expect.stringContaining('3000 ms'));
+    expect(warnings).toContainEqual(
+      expect.stringContaining('hooks.PreToolUse[0].hooks[9].timeout'),
+    );
+    expect(warnings).toContain(
+      `Warning: Showing only the first 10 legacy command hook timeouts in ${file}.`,
+    );
+  });
+
   it('only reports migrations before a normal relaunch', () => {
     write(user, [command(1500)], { hideWindowTitle: true });
     const settings = load();

@@ -438,11 +438,10 @@ export function getHookTimeoutWarnings(file: SettingsFile): string[] {
     | undefined = file.settings.hooks;
   if (!events || file.rawJson === undefined) return [];
 
+  const maxDetails = 10; // Untrusted workspaces can supply any number of hooks.
   const warnings: string[] = [];
-  const filePath = stripAnsiAndControl(file.path).replace(
-    /[\p{Cf}\p{Zl}\p{Zp}]/gu,
-    '',
-  );
+  const cleanPath = stripAnsiAndControl(file.path);
+  const filePath = cleanPath.replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, '');
   // Only print known event names and indices. A hook's name and command
   // can contain private text or terminal controls from an untrusted repo.
   for (const event of Object.values(HookEventName)) {
@@ -470,6 +469,12 @@ export function getHookTimeoutWarnings(file: SettingsFile): string[] {
         const seconds = legacyTimeoutRewriteSeconds(timeoutMs);
         if (seconds === null) continue;
 
+        if (warnings.length === maxDetails) {
+          warnings.push(
+            `Warning: Showing only the first ${maxDetails} legacy command hook timeouts in ${filePath}.`,
+          );
+          return warnings;
+        }
         warnings.push(
           `Warning: hooks.${event}[${i}].hooks[${j}].timeout in ${filePath} would be read as ${timeoutMs} ms if this hook runs. ` +
             `Use ${seconds} ${seconds === 1 ? 'second' : 'seconds'} to keep the same timeout.`,
@@ -522,9 +527,8 @@ export function getSettingsWarnings(
   // Managed hooks also run in untrusted folders. Keep key warnings above
   // limited to the user and workspace files.
   for (const scope of Object.values(SettingScope)) {
-    for (const warning of getHookTimeoutWarnings(
-      loadedSettings.forScope(scope),
-    )) {
+    const file = loadedSettings.forScope(scope);
+    for (const warning of getHookTimeoutWarnings(file)) {
       warningSet.add(warning);
     }
   }

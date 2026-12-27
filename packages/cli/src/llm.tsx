@@ -39,6 +39,7 @@ import {
   PRIVATE_EXTERNAL_TOOL_GUARD_ENV,
   PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV,
 } from '@qwen-code/acp-bridge/externalToolGuard';
+import { createHash } from 'node:crypto';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -444,6 +445,8 @@ function installInteractiveSignalHandlers(wasRaw: boolean): () => void {
 
 export { persistRunUsageOnExit };
 
+const REPORTED_MIGRATIONS_ENV = 'QWEN_CODE_PRIVATE_REPORTED_MIGRATIONS';
+
 export async function main() {
   profileCheckpoint('main_entry');
   // First thing, before any child can be spawned: an inherited messaging
@@ -454,6 +457,10 @@ export async function main() {
   // all of them. A session that does bind one re-exports its own pair.
   clearInheritedPeerMessagingEnv();
   exitWhenSupervisorExits();
+  const reportedMigrations = new Set(
+    process.env[REPORTED_MIGRATIONS_ENV]?.split(','),
+  );
+  delete process.env[REPORTED_MIGRATIONS_ENV];
   const acpStartupProfilerEnabled = isAcpStartupProfilerEnabled();
   // Bridge core-package startup events (Config.initialize, MCP discovery,
   // LlmClient.setTools) into the cli's startup profiler. Gated on
@@ -624,6 +631,7 @@ export async function main() {
   // A user-level .env or settings reload may have reintroduced the marker;
   // the accepted value already lives in immutable local state.
   delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
+  delete process.env[REPORTED_MIGRATIONS_ENV];
 
   // Propagate corruption state to child process via env vars so
   // relaunchAppInChildProcess() doesn't lose the marker.
@@ -643,13 +651,26 @@ export async function main() {
       writeStderrLine(warning);
     }
   };
-  // A migration can rename a file before the child reads it. Leave
-  // repeatable diagnostics to the process that handles the command.
+  // A migration can rename a file before the child reads it. Pass only
+  // fingerprints so the child can still report new warnings without
+  // putting paths or other diagnostic text in its environment.
+  const migrations = getSettingsWarnings(settings, { migrationOnly: true });
+  const migrationIds = migrations.map((warning) => {
+    const id = createHash('sha256').update(warning).digest('base64url');
+    if (reportedMigrations.has(id)) emittedStartupWarnings.add(warning);
+    return id;
+  });
+  const relaunchChildEnv = migrationIds.length
+    ? {
+        ...privateAcpChildEnv,
+        [REPORTED_MIGRATIONS_ENV]: migrationIds.join(','),
+      }
+    : privateAcpChildEnv;
   const pipedInteractive = argv.promptInteractive && !process.stdin.isTTY;
   writeStartupWarnings(
-    getSettingsWarnings(settings, {
-      migrationOnly: !argv.listExtensions && !pipedInteractive,
-    }),
+    argv.listExtensions || pipedInteractive
+      ? getSettingsWarnings(settings)
+      : migrations,
   );
   // Corruption notification no longer goes through migrationWarnings —
   // check corruptedPath directly to keep stderr visible in relaunch.
@@ -741,7 +762,17 @@ export async function main() {
       );
       return shouldRelaunch ? updateCompleteExitCode : 0;
     };
-    const sandboxConfig = await loadSandboxConfig(settings.merged, argv);
+    async function withSandboxWarnings<T>(step: () => Promise<T>): Promise<T> {
+      try {
+        return await step();
+      } catch (error) {
+        writeStartupWarnings(getSettingsWarnings(settings));
+        throw error;
+      }
+    }
+    const sandboxConfig = await withSandboxWarnings(() =>
+      loadSandboxConfig(settings.merged, argv),
+    );
     const npmBunHandoff = selectNpmBunHandoff({
       interactive:
         isInteractiveInvocation(argv) && Boolean(process.stdout.isTTY),
@@ -786,29 +817,31 @@ export async function main() {
     // another way to decouple refreshAuth from requiring a config.
 
     if (sandboxConfig) {
-      const partialConfig = await loadCliConfig(
-        settings.merged,
-        argv,
-        undefined,
-        [],
-        // Pass separated hooks for proper source attribution
-        getSeparatedHookSettings(settings),
-        buildDisabledSkillNamesProvider(settings),
-        undefined,
-        undefined,
-        undefined,
-        {
-          lspDisabled: true,
-          ...(privateAcpParentCapability === undefined
-            ? {
-                workflowAncestorTrustProvider:
-                  createLocalWorkflowAncestorTrustProvider(
-                    getOperatorTrustSettings(settings),
-                  ),
-              }
-            : {}),
-        },
-        buildEnabledSkillNamesProvider(settings),
+      const partialConfig = await withSandboxWarnings(() =>
+        loadCliConfig(
+          settings.merged,
+          argv,
+          undefined,
+          [],
+          // Pass separated hooks for proper source attribution
+          getSeparatedHookSettings(settings),
+          buildDisabledSkillNamesProvider(settings),
+          undefined,
+          undefined,
+          undefined,
+          {
+            lspDisabled: true,
+            ...(privateAcpParentCapability === undefined
+              ? {
+                  workflowAncestorTrustProvider:
+                    createLocalWorkflowAncestorTrustProvider(
+                      getOperatorTrustSettings(settings),
+                    ),
+                }
+              : {}),
+          },
+          buildEnabledSkillNamesProvider(settings),
+        ),
       );
 
       if (!settings.merged.security?.auth?.useExternal) {
@@ -902,8 +935,9 @@ export async function main() {
       // The seatbelt spawn merges `{ ...process.env, ...childEnv }`, so the
       // marker must not be sitting in process.env at the handoff: auth
       // validation above re-runs the environment load, and the accepted
-      // provenance travels in `privateAcpChildEnv`, which is spread last.
+      // provenance travels in `relaunchChildEnv`, which is spread last.
       delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
+      delete process.env[REPORTED_MIGRATIONS_ENV];
 
       // The container mounts only the user settings dir and builds its env
       // passthrough from `process.env`, so a System-scope opt-out would never
@@ -932,13 +966,15 @@ export async function main() {
 
       await relaunchOnExitCode(
         () =>
-          start_sandbox(
-            sandboxConfig,
-            memoryArgs,
-            partialConfig,
-            sandboxArgs,
-            privateAcpChildEnv,
-            standbyBind ? { forwardStdin: true } : undefined,
+          withSandboxWarnings(() =>
+            start_sandbox(
+              sandboxConfig,
+              memoryArgs,
+              partialConfig,
+              sandboxArgs,
+              relaunchChildEnv,
+              standbyBind ? { forwardStdin: true } : undefined,
+            ),
           ),
         {
           onUpdateRelaunch,
@@ -967,7 +1003,7 @@ export async function main() {
         interpreter: npmBunHandoff?.interpreter,
         afterSpawn: clearCorruptionEnvVars,
         childEnv: {
-          ...privateAcpChildEnv,
+          ...relaunchChildEnv,
           ...getRelaunchEnvProvenance(),
           ...npmBunHandoff?.childEnv,
         },
