@@ -3821,6 +3821,32 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void gitReadsRequireExactlyOneLocatorAndOnlyOperationFields() throws Exception {
+        String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitRead"));
+        for (var locator : List.of(Map.of("sessionId", "s"), Map.of("workspaceId", "ws", "cwdRelative", "."))) {
+            for (String op : List.of("status", "diff", "diffFile", "log")) {
+                ObjectNode request = objectMapper.valueToTree(locator);
+                request.put("operation", op);
+                if ("diffFile".equals(op)) {
+                    assertThat(CONTRACT.validate(pointer, request)).isNotEmpty();
+                    request.put("path", "src/a.ts");
+                } else if ("log".equals(op)) {
+                    request.put("skip", 0).put("limit", 50);
+                }
+                assertThat(CONTRACT.validate(pointer, request)).as(request.toString()).isEmpty();
+                assertThat(CONTRACT.validate(pointer, request.put("auth", "extra"))).isNotEmpty();
+            }
+        }
+        for (String invalid : List.of(
+                "{\"sessionId\":\"s\",\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"operation\":\"status\"}",
+                "{\"sessionId\":\"s\",\"cwdRelative\":\".\",\"operation\":\"diff\"}",
+                "{\"workspaceId\":\"ws\",\"operation\":\"log\"}",
+                "{\"sessionId\":\"s\",\"operation\":\"status\",\"skip\":0}")) {
+            assertThat(CONTRACT.validate(pointer, json(invalid))).as(invalid).isNotEmpty();
+        }
+    }
+
+    @Test
     void webShellSubmitAcceptsTheWidenedMetadataShape() throws Exception {
         // The exact body the integration suite posts to /turns/submit for
         // the metadata widening must conform to the published

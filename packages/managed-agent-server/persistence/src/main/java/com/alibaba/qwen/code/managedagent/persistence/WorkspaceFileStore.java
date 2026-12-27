@@ -403,6 +403,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         try {
             Map<String, Object> result;
             if ("SSH_LOCAL".equals(before.kind())) {
+                verifySshGitWorktree(tenant, actor, locator, before);
                 result = ssh.git(before.binding(), before.sessionFileScope(), git);
             } else if ("LOCAL".equals(before.kind())) {
                 var root = guard.fileRoot(before.binding());
@@ -416,8 +417,12 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             } else {
                 throw WorkspaceGitProtocol.unsupported();
             }
-            if (!before.equals(gitScope(tenant, actor, locator))) {
+            Scope after = gitScope(tenant, actor, locator);
+            if (!before.equals(after)) {
                 throw changed();
+            }
+            if ("SSH_LOCAL".equals(after.kind())) {
+                verifySshGitWorktree(tenant, actor, locator, after);
             }
             return WorkspaceGitProtocol.result(git, result);
         } catch (RuntimeBrokerException failure) {
@@ -437,27 +442,8 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         Scope scope;
         try {
             scope = readScope(tenant, actor, locator, true);
-            if (scope.sessionFileScope() != null && "SSH_LOCAL".equals(scope.kind())) {
-                // The transactional descriptor checks only the saved SSH identity.
-                var row = JdbcSessionWorktreeStore.find(jdbc, tenant, locator.sessionId());
-                if (row == null || !"READY".equals(row.state()) || !row.plan().isSsh()
-                        || !row.workspaceId().equals(scope.binding().getWorkspaceId())
-                        || !row.plan().storageId().equals(scope.binding().getStorageId())
-                        || row.plan().workspaceGeneration() != scope.binding().getWorkspaceGeneration()
-                        || !row.worktreeId().equals(scope.sessionFileScope().get("worktreeId"))
-                        || !Long.valueOf(row.revision()).equals(scope.sessionFileScope().get("worktreeRevision"))) {
-                    throw WorkspaceGitProtocol.invalidScope();
-                }
-                worktreeFiles.verify(row.plan(), row.identityJson());
-                if (!scope.equals(readScope(tenant, actor, locator, true))) {
-                    throw changed();
-                }
-            }
         } catch (ManagedAgentException failure) {
-            if (failure.getCode().startsWith("worktree_") || "maintenance_stop_unverified".equals(failure.getCode())) {
-                throw WorkspaceGitProtocol.invalidScope();
-            }
-            throw failure;
+            throw gitScopeFailure(failure);
         } catch (RuntimeBrokerException failure) {
             throw WorkspaceGitProtocol.invalidScope();
         }
@@ -466,6 +452,35 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             throw WorkspaceGitProtocol.invalidScope();
         }
         return scope;
+    }
+
+    private void verifySshGitWorktree(String tenant, String actor, Locator locator, Scope scope) {
+        if (scope.sessionFileScope() == null) {
+            return;
+        }
+        // The transactional descriptor checks only the saved SSH identity.
+        var row = JdbcSessionWorktreeStore.find(jdbc, tenant, locator.sessionId());
+        if (row == null || !"READY".equals(row.state()) || !row.plan().isSsh()
+                || !row.workspaceId().equals(scope.binding().getWorkspaceId())
+                || !row.plan().storageId().equals(scope.binding().getStorageId())
+                || row.plan().workspaceGeneration() != scope.binding().getWorkspaceGeneration()
+                || !row.worktreeId().equals(scope.sessionFileScope().get("worktreeId"))
+                || !Long.valueOf(row.revision()).equals(scope.sessionFileScope().get("worktreeRevision"))) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        try {
+            worktreeFiles.verify(row.plan(), row.identityJson());
+        } catch (ManagedAgentException failure) {
+            throw gitScopeFailure(failure);
+        }
+        if (!scope.equals(gitScope(tenant, actor, locator))) {
+            throw changed();
+        }
+    }
+
+    private static ManagedAgentException gitScopeFailure(ManagedAgentException failure) {
+        return failure.getCode().startsWith("worktree_") || "maintenance_stop_unverified".equals(failure.getCode())
+                ? WorkspaceGitProtocol.invalidScope() : failure;
     }
 
     private Map<String, String> fileRootAfter(ContextBinding binding) {

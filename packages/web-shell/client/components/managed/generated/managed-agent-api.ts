@@ -3677,55 +3677,30 @@ export interface components {
             sessionId: string;
             prs: components["schemas"]["WebShellSessionPr"][];
         };
-        WebShellWorkspaceGitReadRequest: {
+        WebShellWorkspaceGitReadRequest: ({
             sessionId: string;
+        } | {
+            workspaceId: string;
+            cwdRelative: string;
+        }) & ({
             /** @enum {string} */
             operation: "status";
         } | {
-            sessionId: string;
             /** @enum {string} */
             operation: "diff";
         } | {
-            sessionId: string;
             /** @enum {string} */
             operation: "diffFile";
             /** @description Literal repository-relative file path. */
             path: string;
         } | {
-            sessionId: string;
             /** @enum {string} */
             operation: "log";
             /** @default 0 */
             skip?: number;
             /** @default 50 */
             limit?: number;
-        } | {
-            workspaceId: string;
-            cwdRelative: string;
-            /** @enum {string} */
-            operation: "status";
-        } | {
-            workspaceId: string;
-            cwdRelative: string;
-            /** @enum {string} */
-            operation: "diff";
-        } | {
-            workspaceId: string;
-            cwdRelative: string;
-            /** @enum {string} */
-            operation: "diffFile";
-            /** @description Literal repository-relative file path. */
-            path: string;
-        } | {
-            workspaceId: string;
-            cwdRelative: string;
-            /** @enum {string} */
-            operation: "log";
-            /** @default 0 */
-            skip?: number;
-            /** @default 50 */
-            limit?: number;
-        };
+        });
         WebShellWorkspaceGitReadResponse: {
             /** @enum {string} */
             operation: "status";

@@ -22027,128 +22027,79 @@
         }
       },
       "WebShellWorkspaceGitReadRequest": {
-        "oneOf": [
+        "type": "object",
+        "unevaluatedProperties": false,
+        "allOf": [
           {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["sessionId", "operation"],
-            "properties": {
-              "sessionId": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["sessionId"],
+                "properties": {
+                  "sessionId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+                  }
+                }
               },
-              "operation": { "type": "string", "enum": ["status"] }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["sessionId", "operation"],
-            "properties": {
-              "sessionId": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
-              },
-              "operation": { "type": "string", "enum": ["diff"] }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["sessionId", "operation", "path"],
-            "properties": {
-              "sessionId": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
-              },
-              "operation": { "type": "string", "enum": ["diffFile"] },
-              "path": {
-                "type": "string",
-                "minLength": 1,
-                "description": "Literal repository-relative file path."
+              {
+                "type": "object",
+                "required": ["workspaceId", "cwdRelative"],
+                "properties": {
+                  "workspaceId": { "type": "string", "minLength": 1 },
+                  "cwdRelative": { "type": "string", "minLength": 1 }
+                }
               }
-            }
+            ]
           },
           {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["sessionId", "operation"],
-            "properties": {
-              "sessionId": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["operation"],
+                "properties": {
+                  "operation": { "type": "string", "enum": ["status"] }
+                }
               },
-              "operation": { "type": "string", "enum": ["log"] },
-              "skip": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 10000,
-                "default": 0
+              {
+                "type": "object",
+                "required": ["operation"],
+                "properties": {
+                  "operation": { "type": "string", "enum": ["diff"] }
+                }
               },
-              "limit": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 200,
-                "default": 50
-              }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["workspaceId", "cwdRelative", "operation"],
-            "properties": {
-              "workspaceId": { "type": "string", "minLength": 1 },
-              "cwdRelative": { "type": "string", "minLength": 1 },
-              "operation": { "type": "string", "enum": ["status"] }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["workspaceId", "cwdRelative", "operation"],
-            "properties": {
-              "workspaceId": { "type": "string", "minLength": 1 },
-              "cwdRelative": { "type": "string", "minLength": 1 },
-              "operation": { "type": "string", "enum": ["diff"] }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["workspaceId", "cwdRelative", "operation", "path"],
-            "properties": {
-              "workspaceId": { "type": "string", "minLength": 1 },
-              "cwdRelative": { "type": "string", "minLength": 1 },
-              "operation": { "type": "string", "enum": ["diffFile"] },
-              "path": {
-                "type": "string",
-                "minLength": 1,
-                "description": "Literal repository-relative file path."
-              }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["workspaceId", "cwdRelative", "operation"],
-            "properties": {
-              "workspaceId": { "type": "string", "minLength": 1 },
-              "cwdRelative": { "type": "string", "minLength": 1 },
-              "operation": { "type": "string", "enum": ["log"] },
-              "skip": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 10000,
-                "default": 0
+              {
+                "type": "object",
+                "required": ["operation", "path"],
+                "properties": {
+                  "operation": { "type": "string", "enum": ["diffFile"] },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Literal repository-relative file path."
+                  }
+                }
               },
-              "limit": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 200,
-                "default": 50
+              {
+                "type": "object",
+                "required": ["operation"],
+                "properties": {
+                  "operation": { "type": "string", "enum": ["log"] },
+                  "skip": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "default": 0
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "default": 50
+                  }
+                }
               }
-            }
+            ]
           }
         ]
       },
