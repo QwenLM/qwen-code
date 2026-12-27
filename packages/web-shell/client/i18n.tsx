@@ -4816,6 +4816,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'stats.savingsHighlight': 'Savings Highlight:',
   'stats.successRate': 'Success Rate',
   'stats.thoughts': 'Thoughts',
+  'stats.unavailable': 'Usage is unavailable for this session.',
   'stats.title': 'Session Stats',
   'stats.tokens': 'Tokens',
   'stats.toolCalls': 'Tool Calls',

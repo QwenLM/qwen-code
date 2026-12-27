@@ -463,6 +463,7 @@ export const RU_PART5: Record<
   'stats.savingsHighlight': 'Экономия:',
   'stats.successRate': 'Доля успеха',
   'stats.thoughts': 'Размышления',
+  'stats.unavailable': 'Расход для этой сессии недоступен.',
   'stats.title': 'Статистика сессии',
   'stats.tokens': 'Токены',
   'stats.toolCalls': 'Вызовы инструментов',

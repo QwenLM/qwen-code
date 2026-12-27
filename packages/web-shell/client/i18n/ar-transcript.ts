@@ -751,6 +751,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'stats.savingsHighlight': 'أبرز الوفورات:',
   'stats.successRate': 'معدل النجاح',
   'stats.thoughts': 'الأفكار',
+  'stats.unavailable': 'بيانات الاستخدام غير متوفرة لهذه الجلسة.',
   'stats.title': 'إحصائيات الجلسة',
   'stats.tokens': 'الرموز',
   'stats.toolCalls': 'استدعاءات الأدوات',

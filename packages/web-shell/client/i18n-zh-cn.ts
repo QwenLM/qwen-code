@@ -4543,6 +4543,7 @@ export const ZH: Messages = {
   'stats.savingsHighlight': '节省亮点：',
   'stats.successRate': '成功率',
   'stats.thoughts': '思考',
+  'stats.unavailable': '当前会话无法读取用量。',
   'stats.title': '会话统计',
   'stats.tokens': 'Token',
   'stats.toolCalls': '工具调用',

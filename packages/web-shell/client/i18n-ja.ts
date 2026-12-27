@@ -4778,6 +4778,7 @@ ${v.url}`
   'stats.savingsHighlight': '節約のハイライト:',
   'stats.successRate': '成功率',
   'stats.thoughts': '思考',
+  'stats.unavailable': 'このセッションでは使用量を取得できません。',
   'stats.title': 'セッション統計',
   'stats.tokens': 'トークン',
   'stats.toolCalls': 'ツール呼び出し',

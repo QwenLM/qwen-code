@@ -4618,6 +4618,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'stats.savingsHighlight': '節省亮點：',
   'stats.successRate': '成功率',
   'stats.thoughts': '思考',
+  'stats.unavailable': '當前會話無法讀取用量。',
   'stats.title': '會話統計',
   'stats.tokens': 'Token',
   'stats.toolCalls': '工具呼叫',
