@@ -10,6 +10,7 @@ import {
   type DaemonSessionTransferOptions,
   type DaemonSessionTransferResult,
 } from '@qwen-code/sdk/daemon';
+import type { RefObject } from 'react';
 import { storageKey, type PortableWorkspace } from './portable-session';
 
 export type PendingTransfer = Omit<
@@ -22,10 +23,16 @@ export type PendingTransfer = Omit<
 export type TransferAction = {
   kind: 'transfer';
   workspace: PortableWorkspace;
+  restoreFocusRef?: RefObject<HTMLElement | null>;
 } & (
   | { session: DaemonSessionSummary; pending?: never }
   | { session?: never; pending: PendingTransfer }
 );
+
+export type OnTransferStarted = (
+  sessionId: string,
+  workspaceCwd: string,
+) => ((completed: boolean) => void) | undefined;
 
 export function transferErrorCode(err: unknown) {
   return err instanceof DaemonHttpError

@@ -6,7 +6,6 @@
 
 import {
   DaemonHttpError,
-  type DaemonSessionSummary,
   type DaemonSessionTransferResult,
   type WorkspaceDaemonClient,
 } from '@qwen-code/sdk/daemon';
@@ -25,6 +24,7 @@ import {
   pendingTransfers,
   transferErrorCode,
   updateTransfers,
+  type OnTransferStarted,
   type PendingTransfer,
   type TransferAction,
 } from './session-transfer';
@@ -37,7 +37,7 @@ type Props = Pick<
     action: TransferAction;
     available: boolean;
     canListFiles?: boolean;
-    onTransferred: (session: DaemonSessionSummary) => void;
+    onTransferStarted?: OnTransferStarted;
   };
 
 export function TransferSessionDialog(props: Props) {
@@ -54,7 +54,12 @@ export function TransferSessionDialog(props: Props) {
     typeof api.moveSessionToDaemon === 'function' &&
     typeof api.getSessionTransferStatus === 'function';
   return (
-    <DialogShell title={t('portable.transfer')} size="sm" onClose={onClose}>
+    <DialogShell
+      title={t('portable.transfer')}
+      size="sm"
+      modalRestoreFocusRef={action.restoreFocusRef}
+      onClose={onClose}
+    >
       {supported ? (
         <TransferSession {...props} api={api} />
       ) : (
@@ -72,7 +77,7 @@ function TransferSession({
   baseUrl,
   onClose,
   onRefresh,
-  onTransferred,
+  onTransferStarted,
   getTransferredSessionOpener,
   canListFiles,
 }: Props & { api: WorkspaceDaemonClient }) {
@@ -92,6 +97,8 @@ function TransferSession({
   const [error, setError] = useState<{ key: string } | { detail: string }>();
   const [busy, setBusy] = useState<'move' | 'check'>();
   const active = useRef<AbortController | undefined>(undefined);
+  const onTransferStartedRef = useRef(onTransferStarted);
+  onTransferStartedRef.current = onTransferStarted;
 
   const run = useCallback(
     async (
@@ -104,6 +111,10 @@ function TransferSession({
       active.current = controller;
       setBusy(mode === 'check' ? 'check' : 'move');
       setError(undefined);
+      let finish: ReturnType<OnTransferStarted>;
+      let completed = false;
+      const cancel = () => finish?.(false);
+      signal.addEventListener('abort', cancel, { once: true });
       try {
         const { sessionId, ...options } = item;
         if (mode === 'retry') {
@@ -124,6 +135,7 @@ function TransferSession({
           options.targetWorkspaceGeneration = ws.workspaceGeneration;
           setDestination(ws.workspaceCwd);
         }
+        finish = onTransferStartedRef.current?.(sessionId, workspace.cwd);
         const receipt =
           mode === 'check'
             ? await api.getSessionTransferStatus(item.operationId, signal)
@@ -141,6 +153,7 @@ function TransferSession({
           setError({ key: 'portable.mismatch' });
           return;
         }
+        completed = receipt.status === 'completed';
         setResult(receipt);
       } catch (err) {
         if (signal.aborted) return;
@@ -177,9 +190,11 @@ function TransferSession({
           setError({ detail: extractErrorDetail(err) });
         else setError({ key: 'portable.moveUnknown' });
       } finally {
+        signal.removeEventListener('abort', cancel);
         if (!signal.aborted) {
           active.current = undefined;
           setBusy(undefined);
+          finish?.(completed);
         }
       }
     },
@@ -198,17 +213,7 @@ function TransferSession({
     updateTransfers(baseUrl, workspace.id, { finished: result.operationId });
     refreshed.current = true;
     onRefresh(workspace.cwd);
-    if (session && !pending) onTransferred(session);
-  }, [
-    completed,
-    result,
-    baseUrl,
-    onRefresh,
-    onTransferred,
-    workspace,
-    session,
-    pending,
-  ]);
+  }, [completed, result, baseUrl, onRefresh, workspace]);
 
   const opener =
     completed &&

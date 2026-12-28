@@ -5339,6 +5339,7 @@ class QwenAgent implements Agent {
     sessionId: string,
     opts?: {
       requireFlush?: boolean;
+      skipTitleReanchor?: boolean;
       retirement?: boolean;
       drainTimeoutMs?: number;
       shutdownConfig?: boolean;
@@ -5536,7 +5537,7 @@ class QwenAgent implements Agent {
           // Session multi-agent records deferred behind the turn that just
           // settled land now, while the recorder still accepts writes.
           await session.flushDeferredExternalRecords?.();
-          recorder?.finalize();
+          if (!opts?.skipTitleReanchor) recorder?.finalize();
           let flushError: unknown;
           try {
             await recorder?.flush();
@@ -13842,6 +13843,7 @@ class QwenAgent implements Agent {
           retirement: operationId !== undefined,
           ...(cancelReason === 'user' ? { cancelReason } : {}),
           requireFlush: params['requireFlush'] === true,
+          skipTitleReanchor: params['skipTitleReanchor'] === true,
           onlyIfUnheld: params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
           ...(typeof rawDrainTimeoutMs === 'number'
             ? { drainTimeoutMs: rawDrainTimeoutMs }

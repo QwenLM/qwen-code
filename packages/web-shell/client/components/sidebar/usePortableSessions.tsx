@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import type {
   DaemonClient,
   DaemonSessionSummary,
@@ -15,6 +22,7 @@ import { PortableSessionDialog } from '../dialogs/PortableSessionDialog';
 import { TransferSessionDialog } from '../dialogs/TransferSessionDialog';
 import {
   pendingTransfers,
+  type OnTransferStarted,
   type TransferAction,
 } from '../dialogs/session-transfer';
 import {
@@ -25,6 +33,7 @@ import {
 } from '../dialogs/portable-session';
 import type { WebShellSidebarSessionActionsOptions } from './session-action-items';
 import type { SessionActionSheetItem } from './SessionActionSheet';
+import type { SidebarMoveFollowState } from './use-sidebar-bulk-move';
 
 type Action = PortableAction | TransferAction;
 
@@ -32,13 +41,19 @@ export function usePortableSessions({
   workspaces,
   allowTransfer,
   getTransferredSessionOpener,
+  moveFollowStateRef,
+  getSessionIdentity,
   onTransferred,
   ...props
 }: Omit<PortableProps, 'workspaces' | 'onClose'> &
   Pick<WebShellSidebarSessionActionsOptions, 'getTransferredSessionOpener'> & {
     workspaces: readonly DaemonWorkspaceCapability[];
     allowTransfer: boolean;
-    onTransferred: (session: DaemonSessionSummary) => void;
+    moveFollowStateRef: RefObject<
+      SidebarMoveFollowState & { disconnected: boolean }
+    >;
+    getSessionIdentity: (sessionId: string, workspaceCwd: string) => string;
+    onTransferred?: (sessionId: string, workspaceCwd: string) => void;
   }) {
   const { t } = useI18n();
   const { client, features, baseUrl } = props;
@@ -54,6 +69,25 @@ export function usePortableSessions({
   const canImport = features?.includes('workspace_session_import_v1');
   const canTransfer =
     allowTransfer && features?.includes('workspace_session_transfer_v1');
+  const onTransferStarted: OnTransferStarted = (sessionId, workspaceCwd) => {
+    const starting = moveFollowStateRef.current;
+    const identity = getSessionIdentity(sessionId, workspaceCwd);
+    if (!onTransferred || starting.currentSessionIdentity !== identity) return;
+    const release = starting.navigation?.holdSessionForMove(sessionId);
+    return (completed) => {
+      const current = moveFollowStateRef.current;
+      const follow =
+        completed &&
+        current.client === starting.client &&
+        current.navigation?.revision === starting.navigation?.revision &&
+        current.navigation?.historyRevision ===
+          starting.navigation?.historyRevision &&
+        (current.currentSessionIdentity === identity ||
+          (!current.currentSessionId && current.disconnected));
+      const held = release?.(follow) ?? true;
+      if (follow && held) onTransferred(sessionId, workspaceCwd);
+    };
+  };
   useEffect(() => {
     if (
       (!canImport && !canTransfer) ||
@@ -81,6 +115,7 @@ export function usePortableSessions({
       kind: 'export' | 'transfer',
       session: DaemonSessionSummary,
       disabled: boolean,
+      getRestoreFocusElement?: () => HTMLElement | null,
     ): SessionActionSheetItem | undefined => {
       const transfer = kind === 'transfer';
       if (
@@ -106,6 +141,9 @@ export function usePortableSessions({
                 kind: 'transfer',
                 workspace,
                 session,
+                restoreFocusRef: {
+                  current: getRestoreFocusElement?.() ?? null,
+                },
               }
             : { kind: 'export', workspace, sessionId: session.sessionId };
           setSelection({ client, actions: [action] });
@@ -151,7 +189,7 @@ export function usePortableSessions({
         )}
         onClose={onClose}
         onRefresh={props.onRefresh}
-        onTransferred={onTransferred}
+        onTransferStarted={onTransferStarted}
         getTransferredSessionOpener={getTransferredSessionOpener}
       />
     ) : (

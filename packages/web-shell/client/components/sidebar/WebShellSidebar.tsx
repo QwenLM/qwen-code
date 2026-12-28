@@ -4449,6 +4449,7 @@ export function WebShellSidebar({
     navigation: useWebShellNavigation(),
     currentSessionId,
     currentSessionIdentity,
+    disconnected: connection.status === 'disconnected',
     handleLoadSession,
     lockedWorkspaceCwd,
     client: workspace.client,
@@ -6545,10 +6546,9 @@ export function WebShellSidebar({
     allowTransfer: !lockedWorkspaceCwd && sessionActionItems.has('move'),
     getTransferredSessionOpener:
       sessionActionsOptions?.getTransferredSessionOpener,
-    onTransferred: (session) => {
-      if (isCurrentSession(session) && session.workspaceCwd)
-        onSessionArchived?.(session.sessionId, session.workspaceCwd);
-    },
+    moveFollowStateRef,
+    getSessionIdentity,
+    onTransferred: currentSessionActive ? onSessionArchived : undefined,
     onOpenSession: handleLoadSession,
     onRefresh: sessionCatalogController.refreshWorkspace,
   });
@@ -6560,7 +6560,13 @@ export function WebShellSidebar({
         recent,
         touch,
         ambiguousId,
-      }: { recent?: boolean; touch?: boolean; ambiguousId?: boolean },
+        returnFocusEl,
+      }: {
+        recent?: boolean;
+        touch?: boolean;
+        ambiguousId?: boolean;
+        returnFocusEl?: HTMLElement | null;
+      },
     ) => {
       const items: SessionActionSheetItem[] = [];
       const branchAction = !standalone && getBranchAction(session);
@@ -6776,6 +6782,8 @@ export function WebShellSidebar({
             'transfer',
             session,
             busy || running || moveSubmitting,
+            () =>
+              touch ? (returnFocusEl ?? null) : groupMenuTriggerRef.current,
           );
           if (transfer) items.push(transfer);
         }
@@ -9291,6 +9299,7 @@ export function WebShellSidebar({
       touch: true,
       recent: actionSheetTarget.recent,
       ambiguousId,
+      returnFocusEl: actionSheetTarget.returnFocusEl,
     });
     const showGroup = items.some((item) => item.id === 'group');
     const watch = describeSessionWatch(

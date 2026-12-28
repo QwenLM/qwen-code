@@ -70,10 +70,12 @@ const client = { workspaceById: vi.fn(() => api) } as unknown as DaemonClient;
 const open = vi.fn();
 const resolveOpener = vi.fn(() => open);
 const onRefresh = vi.fn();
-const onTransferred = vi.fn();
+const finishTransfer = vi.fn();
+const onTransferStarted = vi.fn(() => finishTransfer);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  onTransferStarted.mockReturnValue(finishTransfer);
   api.listSessionTransferLinks.mockResolvedValue(['team', 'other']);
   api.discoverSessionTransferTarget.mockResolvedValue(target);
   container = document.createElement('div');
@@ -97,7 +99,7 @@ async function render(
           baseUrl={baseUrl}
           onClose={vi.fn()}
           onRefresh={onRefresh}
-          onTransferred={onTransferred}
+          onTransferStarted={onTransferStarted}
           action={{ kind: 'transfer', workspace, session }}
           available
           {...props}
@@ -183,7 +185,11 @@ describe('move to another instance', () => {
     expect(api.sessionArtifactLibrary).not.toHaveBeenCalled();
     expect(button('Open session')).toBeUndefined();
     expect(onRefresh).toHaveBeenCalledWith(workspace.cwd);
-    expect(onTransferred).toHaveBeenCalledWith(session);
+    expect(onTransferStarted).toHaveBeenCalledExactlyOnceWith(
+      session.sessionId,
+      workspace.cwd,
+    );
+    expect(finishTransfer).toHaveBeenCalledExactlyOnceWith(true);
     expect(pendingTransfers(baseUrl, workspace.id)).toEqual([]);
   });
 
@@ -296,7 +302,7 @@ describe('move to another instance', () => {
       signal: expect.any(AbortSignal),
     });
     expect(onRefresh).toHaveBeenCalledWith(workspace.cwd);
-    expect(onTransferred).not.toHaveBeenCalled();
+    expect(finishTransfer.mock.calls).toEqual([[false], [true]]);
     expect(document.body.textContent).toContain('Released at source');
     expect(document.body.textContent).toContain('Kept at source');
     expect(document.body.textContent).toContain('Exclusive ownership');

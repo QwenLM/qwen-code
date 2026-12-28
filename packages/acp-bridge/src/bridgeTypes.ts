@@ -1586,6 +1586,8 @@ export interface CloseSessionOpts {
    * the close attempt ultimately fails.
    */
   requireAgentClose?: boolean;
+  /** The remote copy already includes the title from the verified transcript. */
+  skipTitleReanchor?: boolean;
   /**
    * Require a durable close acknowledgement before deleting session data.
    * A timed-out caller leaves the close running on its original channel.
