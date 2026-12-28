@@ -8,7 +8,7 @@ mod tray;
 use desktop_state::{default_window_size, restore_window, zoom_after, SettingsStore, DEFAULT_ZOOM};
 use runtime::{
     graceful_stop_runtime_handle, resolve_workspace, stop_runtime_handle, DesktopRuntime,
-    GracefulStopOutcome, SharedChild,
+    GracefulStopOutcome, RuntimeStopped, SharedChild,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -157,13 +157,6 @@ enum ZoomAction {
     In,
     Out,
     Reset,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RuntimeStopped {
-    runtime_id: u64,
-    status: String,
 }
 
 // A runtime that has spawned but may still be inside DesktopRuntime::start's
@@ -367,7 +360,12 @@ fn main() {
                 let exit_confirmed = state.exit_confirmed.load(Ordering::SeqCst);
                 let daemon_present =
                     lock(&state.runtime).is_some() || lock(&state.pending_runtime).is_some();
-                if lifecycle_gate::should_prevent_window_close(exit_confirmed, daemon_present) {
+                let stop_unconfirmed = state.stop_unconfirmed.load(Ordering::SeqCst);
+                if lifecycle_gate::should_prevent_window_close(
+                    exit_confirmed,
+                    daemon_present,
+                    stop_unconfirmed,
+                ) {
                     api.prevent_close();
                     if !exit_confirmed {
                         lifecycle_gate::request_app_exit(app_handle.clone());
@@ -389,7 +387,9 @@ fn main() {
             }
             if code.is_none()
                 && !state.exit_confirmed.load(Ordering::SeqCst)
-                && (lock(&state.runtime).is_some() || lock(&state.pending_runtime).is_some())
+                && (lock(&state.runtime).is_some()
+                    || lock(&state.pending_runtime).is_some()
+                    || state.stop_unconfirmed.load(Ordering::SeqCst))
             {
                 api.prevent_exit();
                 lifecycle_gate::request_app_exit(app_handle.clone());
@@ -442,23 +442,20 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             return;
         };
         let state = runtime_exit_handle.state::<ApplicationState>();
-        // A delayed notification must not take a replacement daemon. Check
-        // and detach the matching runtime under the same lock as finalization.
-        let serial = lock(&state.runtime_spawn_serial);
-        if lock(&state.runtime).as_ref().map(DesktopRuntime::id) != Some(stopped.runtime_id) {
-            return;
-        }
-        stop_runtime_locked(&state);
-        *lock(&state.origin) = None;
-        let failure = RuntimeFailure {
-            message: format!("Qwen Code stopped: {}", stopped.status),
-            kind: classify_failure(state.is_rosetta, false),
-        };
-        *lock(&state.last_error) = Some(failure.clone());
-        drop(serial);
-        let _ = navigate_to_bootstrap(&runtime_exit_handle);
-        let _ = runtime_exit_handle.emit("runtime-failed", failure);
-        tray::request_refresh(&runtime_exit_handle);
+        let navigate_handle = runtime_exit_handle.clone();
+        let emit_handle = runtime_exit_handle.clone();
+        let refresh_handle = runtime_exit_handle.clone();
+        apply_runtime_stopped(
+            &state,
+            stopped,
+            move || {
+                let _ = navigate_to_bootstrap(&navigate_handle);
+            },
+            move |failure| {
+                let _ = emit_handle.emit("runtime-failed", failure);
+            },
+            move || tray::request_refresh(&refresh_handle),
+        );
     });
     let (width, height) = default_window_size();
 
@@ -1109,8 +1106,10 @@ pub(crate) fn start_runtime_async(
                 }
                 // Only monitor a runtime we're committing. An early exit
                 // during navigation will be observed as soon as we register.
-                runtime.monitor(&app);
-                *runtime_slot = Some(runtime);
+                let monitor_app = app.clone();
+                commit_runtime(&mut runtime_slot, runtime, move |stopped| {
+                    let _ = monitor_app.emit("runtime-process-stopped", stopped);
+                });
                 drop(runtime_slot);
                 clear_pending_runtime(&state, generation);
                 drop(finalize_guard.take());
@@ -1255,6 +1254,46 @@ fn stop_runtime_locked(state: &ApplicationState) {
     let runtime = lock(&state.runtime).take();
     let pending = lock(&state.pending_runtime).take();
     stop_runtime_handles(&state.stop_unconfirmed, runtime, pending, None);
+}
+
+fn commit_runtime<F>(slot: &mut Option<DesktopRuntime>, runtime: DesktopRuntime, emit: F)
+where
+    F: Fn(RuntimeStopped) + Send + Sync + 'static,
+{
+    runtime.monitor_with(emit);
+    *slot = Some(runtime);
+}
+
+fn apply_runtime_stopped<FN, FE, FR>(
+    state: &ApplicationState,
+    stopped: RuntimeStopped,
+    navigate: FN,
+    emit: FE,
+    refresh: FR,
+) -> bool
+where
+    FN: FnOnce(),
+    FE: FnOnce(RuntimeFailure),
+    FR: FnOnce(),
+{
+    // A delayed notification must not take a replacement daemon. Check
+    // and detach the matching runtime under the same lock as finalization.
+    let serial = lock(&state.runtime_spawn_serial);
+    if lock(&state.runtime).as_ref().map(DesktopRuntime::id) != Some(stopped.runtime_id) {
+        return false;
+    }
+    stop_runtime_locked(state);
+    *lock(&state.origin) = None;
+    let failure = RuntimeFailure {
+        message: format!("Qwen Code stopped: {}", stopped.status),
+        kind: classify_failure(state.is_rosetta, false),
+    };
+    *lock(&state.last_error) = Some(failure.clone());
+    drop(serial);
+    navigate();
+    emit(failure);
+    refresh();
+    true
 }
 
 pub(crate) fn stop_runtime_gracefully(
@@ -1810,22 +1849,24 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        bootstrap_status, bootstrap_workspace, catch_tray_init, check_update_feeds,
-        classify_failure, configured_updater_target_from_plugins, default_workspace_override_dir,
+        apply_runtime_stopped, bootstrap_status, bootstrap_workspace, catch_tray_init,
+        check_update_feeds, classify_failure, commit_runtime,
+        configured_updater_target_from_plugins, default_workspace_override_dir,
         default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
         is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
         preview_origin_of, resolve_update_endpoints, runtime_start_block_reason,
         stop_runtime_handles, update_check_notice, update_check_notice_dialog,
-        update_web_preview_origin, updates_disabled_value, BootstrapState, ErrorKind,
-        PendingRuntime, RuntimeFailure, UpdateCheckNotice, UpdateCheckResult, BOOTSTRAP_URL,
-        DESKTOP_DOWNLOAD_URL, STOP_UNCONFIRMED_START_ERROR, UPDATE_FEED_URLS,
+        update_web_preview_origin, updates_disabled_value, ApplicationState, BootstrapState,
+        ErrorKind, PendingRuntime, RuntimeFailure, SettingsStore, UpdateCheckNotice,
+        UpdateCheckResult, BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL, STOP_UNCONFIRMED_START_ERROR,
+        UPDATE_FEED_URLS,
     };
     #[cfg(target_os = "macos")]
     use super::{
         cancel_pending_fullscreen_hide, should_restore_main_window, take_pending_fullscreen_hide,
         FULLSCREEN_HIDE_GENERATION, FULLSCREEN_HIDE_PENDING,
     };
-    use crate::runtime::{GracefulStopOutcome, SharedChild};
+    use crate::runtime::{DesktopRuntime, GracefulStopOutcome, RuntimeStopped, SharedChild};
     use serde_json::json;
     use std::collections::HashMap;
     use std::ffi::{OsStr, OsString};
@@ -1871,6 +1912,93 @@ mod tests {
         assert_eq!(bootstrap_status(false, false, true, true), "idle");
         assert_eq!(bootstrap_status(false, false, false, false), "idle");
         assert_eq!(bootstrap_status(false, false, false, true), "idle");
+    }
+
+    fn test_application_state() -> ApplicationState {
+        ApplicationState {
+            runtime: Mutex::new(None),
+            pending_runtime: Mutex::new(None),
+            settings: SettingsStore::for_test(),
+            log_path: PathBuf::from("/tmp/qwen-desktop-test.log"),
+            origin: Arc::new(Mutex::new(None)),
+            preview_origins: Arc::new(Mutex::new(HashMap::new())),
+            last_error: Mutex::new(None),
+            last_workspace: Mutex::new(None),
+            last_conversations_dir: Mutex::new(None),
+            window_dirty: AtomicBool::new(false),
+            start_generation: AtomicU64::new(0),
+            starting: AtomicU64::new(0),
+            manually_stopped: AtomicBool::new(false),
+            exit_confirmed: AtomicBool::new(false),
+            exit_prompt_open: AtomicBool::new(false),
+            update_in_progress: AtomicBool::new(false),
+            stop_unconfirmed: Arc::default(),
+            lifecycle_action: Arc::new(AtomicBool::new(false)),
+            graceful_stop_serial: Mutex::new(()),
+            runtime_spawn_serial: Mutex::new(()),
+            tray: Mutex::new(None),
+            is_rosetta: false,
+        }
+    }
+
+    #[test]
+    fn commit_runtime_arms_monitor_and_apply_runtime_stopped_handles_matching_and_stale_ids() {
+        let runtime = DesktopRuntime::for_test(7);
+        assert!(!runtime.is_monitored());
+        let mut slot = None;
+        commit_runtime(&mut slot, runtime, |_| {});
+        let stored = slot.expect("runtime stored");
+        assert_eq!(stored.id(), 7);
+        assert!(stored.is_monitored());
+
+        let state = test_application_state();
+        *super::lock(&state.runtime) = Some(DesktopRuntime::for_test(7));
+        let navigated = std::cell::Cell::new(0);
+        let emitted = std::cell::RefCell::new(None);
+        let refreshed = std::cell::Cell::new(0);
+        let matched = apply_runtime_stopped(
+            &state,
+            RuntimeStopped {
+                runtime_id: 7,
+                status: "exit status: 1".to_string(),
+            },
+            || navigated.set(navigated.get() + 1),
+            |failure| *emitted.borrow_mut() = Some(failure),
+            || refreshed.set(refreshed.get() + 1),
+        );
+        assert!(matched);
+        assert!(super::lock(&state.runtime).is_none());
+        assert!(super::lock(&state.origin).is_none());
+        assert_eq!(navigated.get(), 1);
+        assert_eq!(refreshed.get(), 1);
+        let recorded = emitted.borrow().clone().expect("runtime-failed emitted");
+        assert_eq!(recorded.message, "Qwen Code stopped: exit status: 1");
+        assert_eq!(
+            super::lock(&state.last_error)
+                .clone()
+                .expect("last error")
+                .message,
+            "Qwen Code stopped: exit status: 1"
+        );
+
+        *super::lock(&state.runtime) = Some(DesktopRuntime::for_test(9));
+        let stale_calls = std::cell::Cell::new(0);
+        let stale = apply_runtime_stopped(
+            &state,
+            RuntimeStopped {
+                runtime_id: 8,
+                status: "exit status: 2".to_string(),
+            },
+            || stale_calls.set(stale_calls.get() + 1),
+            |_| stale_calls.set(stale_calls.get() + 1),
+            || stale_calls.set(stale_calls.get() + 1),
+        );
+        assert!(!stale);
+        assert_eq!(stale_calls.get(), 0);
+        assert_eq!(
+            super::lock(&state.runtime).as_ref().map(DesktopRuntime::id),
+            Some(9)
+        );
     }
 
     #[test]

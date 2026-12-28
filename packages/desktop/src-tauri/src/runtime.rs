@@ -12,7 +12,7 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use url::Url;
 
 const LISTEN_PREFIX: &str = "qwen serve listening on ";
@@ -125,11 +125,11 @@ mod windows_job;
 #[cfg(windows)]
 use windows_job::{spawn_runtime_group, GroupChild};
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct RuntimeStopped {
-    runtime_id: u64,
-    status: String,
+pub(crate) struct RuntimeStopped {
+    pub(crate) runtime_id: u64,
+    pub(crate) status: String,
 }
 
 pub struct DesktopRuntime {
@@ -138,6 +138,7 @@ pub struct DesktopRuntime {
     token: String,
     child: SharedChild,
     stopping: Arc<AtomicBool>,
+    monitored: AtomicBool,
 }
 
 impl DesktopRuntime {
@@ -217,15 +218,37 @@ impl DesktopRuntime {
             token,
             child,
             stopping,
+            monitored: AtomicBool::new(false),
         })
     }
 
-    pub fn monitor(&self, app: &AppHandle) {
+    #[cfg(test)]
+    pub(crate) fn for_test(id: u64) -> Self {
+        Self {
+            id,
+            base_url: Url::parse("http://127.0.0.1:1/").expect("test runtime URL"),
+            token: "test-token".to_string(),
+            child: SharedChild::from_child(None, Arc::new(AtomicBool::new(false))),
+            stopping: Arc::new(AtomicBool::new(false)),
+            monitored: AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_monitored(&self) -> bool {
+        self.monitored.load(Ordering::SeqCst)
+    }
+
+    pub fn monitor_with<F>(&self, emit: F)
+    where
+        F: Fn(RuntimeStopped) + Send + Sync + 'static,
+    {
+        self.monitored.store(true, Ordering::SeqCst);
         monitor_runtime(
-            app.clone(),
             self.id,
             self.child.clone(),
             Arc::clone(&self.stopping),
+            emit,
         );
     }
 
@@ -587,7 +610,10 @@ fn monitor_exit_signal(stopping: bool, exit: Option<String>) -> Option<String> {
     }
 }
 
-fn monitor_runtime(app: AppHandle, id: u64, child: SharedChild, stopping: Arc<AtomicBool>) {
+fn monitor_runtime<F>(id: u64, child: SharedChild, stopping: Arc<AtomicBool>, emit: F)
+where
+    F: Fn(RuntimeStopped) + Send + Sync + 'static,
+{
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(250));
         if stopping.load(Ordering::SeqCst) {
@@ -608,13 +634,10 @@ fn monitor_runtime(app: AppHandle, id: u64, child: SharedChild, stopping: Arc<At
             let _ = stop_runtime_handle(&child);
             if let Some(status) = monitor_exit_signal(stopping.load(Ordering::SeqCst), Some(status))
             {
-                let _ = app.emit(
-                    "runtime-process-stopped",
-                    RuntimeStopped {
-                        runtime_id: id,
-                        status,
-                    },
-                );
+                emit(RuntimeStopped {
+                    runtime_id: id,
+                    status,
+                });
             }
             return;
         }
@@ -856,8 +879,8 @@ mod tests {
     };
     #[cfg(unix)]
     use super::{
-        graceful_stop_runtime_handle, is_pid_alive, process_group_alive, stop_outcome,
-        wait_for_listening,
+        graceful_stop_runtime_handle, is_pid_alive, process_group_alive, spawn_runtime_group,
+        stop_outcome, wait_for_listening,
     };
     #[cfg(windows)]
     use super::{layout_from_root, spawn_runtime_group, stop_runtime_child_gracefully};
@@ -990,6 +1013,7 @@ mod tests {
             token: "secret-token".to_string(),
             child: super::SharedChild::empty(),
             stopping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            monitored: std::sync::atomic::AtomicBool::new(false),
         };
         assert_eq!(
             runtime.authenticated_web_url().as_str(),
@@ -1560,6 +1584,34 @@ mod tests {
         );
         assert_eq!(monitor_exit_signal(false, None), None);
         assert_eq!(monitor_exit_signal(true, None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitor_with_emits_when_a_committed_runtime_exits_naturally() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "sleep 0.3"]);
+        let child = spawn_runtime_group(&mut command).expect("spawn monitor child");
+        let runtime = DesktopRuntime {
+            id: 99,
+            base_url: url::Url::parse("http://127.0.0.1:1/").expect("runtime URL"),
+            token: "test-token".to_string(),
+            child: SharedChild::from_child(Some(child), Arc::new(AtomicBool::new(false))),
+            stopping: Arc::new(AtomicBool::new(false)),
+            monitored: AtomicBool::new(false),
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        runtime.monitor_with(move |stopped| {
+            let _ = sender.send(stopped);
+        });
+        assert!(runtime.is_monitored());
+        let stopped = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("natural exit notification");
+        assert_eq!(stopped.runtime_id, 99);
+        assert!(!stopped.status.is_empty());
     }
 
     #[test]

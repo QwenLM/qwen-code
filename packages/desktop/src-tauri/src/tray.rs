@@ -15,7 +15,8 @@ use crate::lifecycle_gate::{
     compute_active_task_count, confirm_daemon_action, format_task_count, is_session_active,
     probe_daemon_snapshot, request_app_exit, session_display_title, session_recency_key,
     session_urgency_rank, truncate_chars, try_begin_lifecycle_action, ActiveWorkSummary,
-    CatalogSessionEntry, DaemonHealthSnapshot, UpdateInstallOutcome, DAEMON_GRACEFUL_STOP_TIMEOUT,
+    CatalogSessionEntry, DaemonHealthSnapshot, DaemonProbeSnapshot, UpdateInstallOutcome,
+    DAEMON_GRACEFUL_STOP_TIMEOUT,
 };
 use crate::{
     check_for_update, focus_main_window, initial_workspace, is_same_origin, lock,
@@ -386,7 +387,19 @@ fn collect_snapshot(
         );
     };
 
-    let Ok(probe) = probe_daemon_snapshot(&base_url, &token, true) else {
+    snapshot_from_probe(
+        probe_daemon_snapshot(&base_url, &token, true).map_err(|_| ()),
+        available_update,
+        update_checking,
+    )
+}
+
+fn snapshot_from_probe(
+    probe: Result<DaemonProbeSnapshot, ()>,
+    available_update: Option<String>,
+    update_checking: bool,
+) -> (TraySnapshot, CachedActiveUpdate) {
+    let Ok(probe) = probe else {
         // The daemon is still registered but the probe could not be read:
         // render unknown instead of freezing a stale snapshot, while leaving
         // the last cached active hint to expire on its own TTL.
@@ -1360,10 +1373,10 @@ mod tests {
     use super::{
         build_new_session_script, build_open_session_script, build_tray_snapshot, cache_update_for,
         escape_menu_label, format_macos_title, format_session_menu_label, format_status_header,
-        format_tooltip, is_cached_active_fresh, running_unknown_snapshot, to_tray_session_item,
-        tray_menu_plan, CachedActiveUpdate, SnapshotCacheFlow, TrayActiveMenuPlan,
-        TrayDaemonMenuAction, TrayDaemonStatus, TrayMenuPlan, TraySessionItem, TraySessionKind,
-        TraySnapshot, TrayUpdateMenuPlan, CACHE_FRESHNESS, MAX_ACTIVE_SESSIONS,
+        format_tooltip, is_cached_active_fresh, running_unknown_snapshot, snapshot_from_probe,
+        to_tray_session_item, tray_menu_plan, CachedActiveUpdate, SnapshotCacheFlow,
+        TrayActiveMenuPlan, TrayDaemonMenuAction, TrayDaemonStatus, TrayMenuPlan, TraySessionItem,
+        TraySessionKind, TraySnapshot, TrayUpdateMenuPlan, CACHE_FRESHNESS, MAX_ACTIVE_SESSIONS,
         MAX_MENU_TITLE_CHARS, MAX_RECENT_SESSIONS, MENU_SESSION_ACTIVE_PREFIX,
         MENU_SESSION_RECENT_PREFIX,
     };
@@ -2103,5 +2116,27 @@ mod tests {
         assert!(!is_cached_active_fresh(
             CACHE_FRESHNESS + Duration::from_millis(1)
         ));
+
+        let failed = snapshot_from_probe(Err(()), None, false);
+        assert_eq!(failed.1, CachedActiveUpdate::Keep);
+        assert_eq!(
+            failed.0.status,
+            TrayDaemonStatus::RunningUnknown { active_count: 0 }
+        );
+        let probed = snapshot_from_probe(
+            Ok(crate::lifecycle_gate::DaemonProbeSnapshot {
+                health: DaemonHealthSnapshot {
+                    status: "ok".to_string(),
+                    active_work_reporting: Some("full".to_string()),
+                    ..DaemonHealthSnapshot::default()
+                },
+                sessions: Vec::new(),
+                incomplete: false,
+            }),
+            None,
+            false,
+        );
+        assert_eq!(probed.0.status, TrayDaemonStatus::RunningIdle);
+        assert!(matches!(probed.1, CachedActiveUpdate::Set(_)));
     }
 }

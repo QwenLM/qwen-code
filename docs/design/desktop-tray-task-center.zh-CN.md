@@ -76,7 +76,7 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 - **Windows** 以挂起状态创建 daemon，将它加入关闭时会终止所有成员的 Job Object，再恢复执行。这样最早启动的工作进程也会加入同一个 Job。即使主进程已经退出，停止时仍会终止整个 Job，最多轮询 `QueryInformationJobObject` 2 秒，直到确认 `ActiveProcesses == 0`。
 - 每个子进程通过 `OnceLock` 向所有调用方返回首次停止的结果。如果结果为 `Unverified`，清理逻辑会在唤醒等待方之前设置应用级 `stop_unconfirmed` 标记。即使启动清理已经移除了待启动句柄、停止操作返回 `NoChild`，安装程序也会在停止后再次检查这个标记。
 - `stop_runtime_gracefully` 合并 runtime 与 pending 的停止观测（`Unverified` 优先），串行化并发优雅停止，并在启动任务的 spawn/pending 登记及 finalize 阶段共享 `graceful_stop_serial` + `runtime_spawn_serial`，避免 spawn 期间误报 `NoChild`、避免优雅停止进行中又启动新 daemon，也避免旧启动任务覆盖新状态的 origin/导航。它会在释放停止闸门前将 `Unverified` 写入 `stop_unconfirmed`。
-- 更新安装、托盘 Stop/Restart 及退出均要求已验证结果；遇到 `Unverified` 时更新取消，托盘 Stop/Restart 弹出错误并拒绝启动第二个 daemon，退出则取消并报错而不是可能遗留仍在运行的 daemon。`mark_stop_unconfirmed` 会置位进程级 `stop_unconfirmed`，在用户检查残留进程并重启应用前拒绝后续托盘/bootstrap/Web Shell 启动及更新安装。
+- 更新安装、托盘 Stop/Restart 及退出均要求已验证结果；遇到 `Unverified` 时更新取消，托盘 Stop/Restart 弹出错误并拒绝启动第二个 daemon，退出则取消并报错而不是可能遗留仍在运行的 daemon。`mark_stop_unconfirmed` 会置位进程级 `stop_unconfirmed`，在用户检查残留进程并重启应用前拒绝后续托盘/bootstrap/Web Shell 启动及更新安装。标记置位后，所有退出入口（托盘/菜单 Quit、`ExitRequested`、非 macOS 关窗）都会被闸门拦住，并要求用户在明确看到可能残留 daemon 的警告后选择 `Quit Anyway`；随后的已验证停止观测可允许退出，不再永久锁死退出入口。
 
 #### 更新安装保护闸门
 
@@ -92,7 +92,8 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 由 `exit_confirmed`（已确认或更新重启直接放行）与 `exit_prompt_open`（防重复弹窗）共同保护：
 
 - 覆盖 `RunEvent::ExitRequested`、托盘 `Quit Qwen Code`、非 macOS 平台的 `WindowEvent::CloseRequested`（macOS 点红叉仍保留隐藏窗口行为），以及 macOS 自定义应用菜单中的 `Quit Qwen Code`（`CmdOrCtrl+Q`），将原先直接 terminate 的默认 Quit 项改走统一闸门。Dock 退出 / 强制退出属于系统级终止，无法取消，但 `RunEvent::Exit` 仍会执行优雅停止。
-- 非 macOS 平台上，`exit_confirmed` 置位后 `CloseRequested` 仍会被阻止，避免优雅停止期间二次关窗提前终止进程。
+- 非 macOS 平台上，`exit_confirmed` 置位后 `CloseRequested` 仍会被阻止，避免优雅停止期间二次关窗提前终止进程；`stop_unconfirmed` 置位期间 `CloseRequested` 与 `ExitRequested` 同样会被阻止并转入统一退出闸门进行显式强制退出确认。
+- 若 daemon 未运行但 `stop_unconfirmed` 已置位，闸门弹出两按钮警告（`Quit Anyway` / `Cancel`），既不会直接退出也不会永久拒绝；选择 `Quit Anyway` 后记录用户确认，要求本次停止观测为已验证，再允许退出。
 - 探测与原生对话框均在 `spawn_blocking` 中执行，避免阻塞主事件循环导致死锁。
 - 若 daemon 未运行或活跃任务数为 0：原子抢占 `exit_confirmed`（若并发更新已抢占则更新提交胜出，应用不退出），保存窗口状态，优雅停止 daemon 后 `app.exit(0)`。
 - 若存在活跃任务（或活跃状态未知）：有托盘时弹出三按钮原生警告对话框（`YesNoCancelCustom`）：

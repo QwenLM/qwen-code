@@ -249,8 +249,12 @@ pub(crate) fn update_commit_blocks_user_exit(
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
-pub(crate) fn should_prevent_window_close(exit_confirmed: bool, daemon_present: bool) -> bool {
-    exit_confirmed || daemon_present
+pub(crate) fn should_prevent_window_close(
+    exit_confirmed: bool,
+    daemon_present: bool,
+    stop_unconfirmed: bool,
+) -> bool {
+    exit_confirmed || daemon_present || stop_unconfirmed
 }
 
 pub(crate) fn update_failure_recovery(
@@ -731,14 +735,22 @@ pub(crate) fn request_app_exit(app: AppHandle) {
 
     tauri::async_runtime::spawn_blocking(move || {
         let _reset = AtomicFlagReset(&app.state::<ApplicationState>().exit_prompt_open);
+        let stop_unconfirmed = app
+            .state::<ApplicationState>()
+            .stop_unconfirmed
+            .load(Ordering::SeqCst);
         let active_work = probe_app_active_work(&app);
         let can_hide_to_tray = cfg!(target_os = "macos") || tray::is_available(&app);
         let decision = match active_work {
             Some(ref work) if work.needs_warning() && can_hide_to_tray => {
-                let message = format_active_work_warning(
+                let mut message = format_active_work_warning(
                     "Quitting will stop the local daemon and interrupt active turns. You can keep running in the system tray instead.",
                     work,
                 );
+                if stop_unconfirmed {
+                    message.push_str("\n\n");
+                    message.push_str(PREVIOUS_STOP_WARNING);
+                }
                 let result = app
                     .dialog()
                     .message(message)
@@ -753,14 +765,37 @@ pub(crate) fn request_app_exit(app: AppHandle) {
                 interpret_exit_dialog_result(&result)
             }
             Some(ref work) if work.needs_warning() => {
-                let message = format_active_work_warning(
+                let mut message = format_active_work_warning(
                     "Quitting will stop the local daemon and interrupt active turns.",
                     work,
                 );
+                if stop_unconfirmed {
+                    message.push_str("\n\n");
+                    message.push_str(PREVIOUS_STOP_WARNING);
+                }
                 let confirmed = app
                     .dialog()
                     .message(message)
                     .title("Active tasks in progress")
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::OkCancelCustom(
+                        QUIT_ANYWAY_LABEL.to_string(),
+                        CANCEL_LABEL.to_string(),
+                    ))
+                    .blocking_show();
+                if confirmed {
+                    ExitDecision::QuitAnyway
+                } else {
+                    ExitDecision::Cancel
+                }
+            }
+            _ if stop_unconfirmed => {
+                let confirmed = app
+                    .dialog()
+                    .message(format!(
+                        "{PREVIOUS_STOP_WARNING}\n\nQuit anyway and leave any lingering daemon running?"
+                    ))
+                    .title("Previous daemon may still be running")
                     .kind(MessageDialogKind::Warning)
                     .buttons(MessageDialogButtons::OkCancelCustom(
                         QUIT_ANYWAY_LABEL.to_string(),
@@ -786,12 +821,14 @@ pub(crate) fn request_app_exit(app: AppHandle) {
                 if !claim_commit(&state.exit_confirmed) {
                     return;
                 }
-                let was_unconfirmed = state.stop_unconfirmed.load(Ordering::SeqCst);
+                let quit_anyway_confirmed = stop_unconfirmed;
+                let was_unconfirmed = stop_unconfirmed;
                 save_window_state(&app);
                 let outcome = stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT);
                 if !exit_stop_verified(
                     outcome,
                     was_unconfirmed || state.stop_unconfirmed.load(Ordering::SeqCst),
+                    quit_anyway_confirmed,
                 ) {
                     state.exit_confirmed.store(false, Ordering::SeqCst);
                     crate::mark_stop_unconfirmed(&app);
@@ -874,11 +911,19 @@ fn update_stop_verified(outcome: crate::runtime::GracefulStopOutcome, unconfirme
     outcome.verified() && !unconfirmed
 }
 
-fn exit_stop_verified(outcome: crate::runtime::GracefulStopOutcome, unconfirmed: bool) -> bool {
-    // A retried quit has no runtime left to stop; only a clean observation
-    // without an earlier unconfirmed-stop latch may exit.
-    outcome.verified() && !unconfirmed
+fn exit_stop_verified(
+    outcome: crate::runtime::GracefulStopOutcome,
+    stop_unconfirmed: bool,
+    quit_anyway_confirmed: bool,
+) -> bool {
+    // A verified stop observation is required to quit. A previous unconfirmed
+    // stop no longer blocks quit forever: the user must explicitly confirm the
+    // force-quit warning on every exit entry point instead.
+    outcome.verified() && (!stop_unconfirmed || quit_anyway_confirmed)
 }
+
+pub(crate) const PREVIOUS_STOP_WARNING: &str =
+    "A previous local daemon stop could not be confirmed; Qwen Code may still be running in the background. Check for a lingering Qwen Code process before relaunching.";
 
 pub(crate) async fn confirm_and_install_update(
     app: &AppHandle,
@@ -1133,14 +1178,17 @@ mod tests {
     }
 
     #[test]
-    fn exit_requires_verified_stop_without_unconfirmed_latch() {
+    fn exit_requires_verified_stop_with_explicit_confirmation_for_prior_latch() {
         use crate::runtime::GracefulStopOutcome::{Exited, NoChild, Unverified};
-        assert!(super::exit_stop_verified(Exited, false));
-        assert!(super::exit_stop_verified(NoChild, false));
-        assert!(!super::exit_stop_verified(NoChild, true));
-        assert!(!super::exit_stop_verified(Exited, true));
-        assert!(!super::exit_stop_verified(Unverified, false));
-        assert!(!super::exit_stop_verified(Unverified, true));
+        assert!(super::exit_stop_verified(Exited, false, false));
+        assert!(super::exit_stop_verified(NoChild, false, false));
+        assert!(super::exit_stop_verified(NoChild, true, true));
+        assert!(super::exit_stop_verified(Exited, true, true));
+        assert!(!super::exit_stop_verified(NoChild, true, false));
+        assert!(!super::exit_stop_verified(Exited, true, false));
+        assert!(!super::exit_stop_verified(Unverified, false, false));
+        assert!(!super::exit_stop_verified(Unverified, false, true));
+        assert!(!super::exit_stop_verified(Unverified, true, true));
     }
 
     type RecordingMockDaemon = (
@@ -1995,9 +2043,10 @@ mod tests {
         assert!(update_commit_blocks_user_exit(true, true));
         assert!(!update_commit_blocks_user_exit(false, true));
         assert!(!update_commit_blocks_user_exit(true, false));
-        assert!(should_prevent_window_close(true, false));
-        assert!(should_prevent_window_close(false, true));
-        assert!(!should_prevent_window_close(false, false));
+        assert!(should_prevent_window_close(true, false, false));
+        assert!(should_prevent_window_close(false, true, false));
+        assert!(should_prevent_window_close(false, false, true));
+        assert!(!should_prevent_window_close(false, false, false));
 
         let incomplete = ActiveWorkSummary {
             probe_incomplete: true,
