@@ -242,11 +242,22 @@ for (const mobile of [false, true]) {
       ).toHaveText('2');
       if (mobile) {
         await badge.tap();
+        const sheet = page.locator('[data-web-shell-session-action-sheet]');
+        await expect(sheet).toContainText(/Watching/i);
+        // Escape only reaches the drawer after the sheet has closed and handed
+        // focus back to its trigger; while focus is still inside the closing
+        // sheet the drawer keeps the key.
+        await expect
+          .poll(() =>
+            sheet.evaluate((el) => el.contains(document.activeElement)),
+          )
+          .toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(sheet).toHaveCount(0);
+        await page.keyboard.press('Escape');
         await expect(
-          page.locator('[data-web-shell-session-action-sheet]'),
-        ).toContainText(/Watching/i);
-        await page.keyboard.press('Escape');
-        await page.keyboard.press('Escape');
+          page.getByRole('dialog', { name: 'Workspace sidebar' }),
+        ).toHaveCount(0);
       } else {
         await badge.hover();
         await expect(page.getByRole('tooltip')).toContainText('Watching');

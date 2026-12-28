@@ -216,7 +216,7 @@ class ManagedMcpSettingsStoreTest {
     }
 
     @Test
-    void intentWaitsForThePlanAdmissionRowLockAndReadsItsCommittedWinner() throws Exception {
+    void intentWaitsForTheSessionRowLockAndReadsItsCommittedTurnWinner() throws Exception {
         String id = UUID.randomUUID().toString();
         var journal = publicJournal(id);
         ObjectNode first = settings(1, "enabled", null);
@@ -228,8 +228,8 @@ class ManagedMcpSettingsStoreTest {
             new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
                 jdbc.queryForObject("SELECT session_id FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE",
                         String.class, "tenant", id);
-                jdbc.update("UPDATE ma_session SET is_plan_enabled=TRUE, selected_approval_mode='default', approval_revision=1"
-                        + " WHERE tenant_id=? AND session_id=?", "tenant", id);
+                jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 'turn-lock', ?, '[]', 'digest', 'ACCEPTED', 1, 1)", "tenant", id, UUID.randomUUID().toString());
                 pending.set(executor.submit(() -> {
                     started.countDown();
                     return journal.commit(request);
@@ -244,13 +244,13 @@ class ManagedMcpSettingsStoreTest {
             });
             assertThatThrownBy(() -> pending.get().get(10, TimeUnit.SECONDS)).isInstanceOfSatisfying(ExecutionException.class,
                     error -> assertThat(error.getCause()).isInstanceOfSatisfying(ManagedAgentException.class,
-                            refusal -> assertThat(refusal.getCode()).isEqualTo("unsupported_feature")));
+                            refusal -> assertThat(refusal.getCode()).isEqualTo("turn_active")));
         }
         assertThat(ManagedMcpSettings.find(jdbc, "tenant", id)).isNull();
     }
 
     @Test
-    void settingsIntentRechecksPlanAndTurnAdmissionBeforeItCommits() throws Exception {
+    void settingsIntentAdmitsIdlePlanAndRechecksTurnAdmissionBeforeItCommits() throws Exception {
         String id = UUID.randomUUID().toString();
         var journal = publicJournal(id);
         ObjectNode first = settings(1, "enabled", null);
@@ -258,10 +258,6 @@ class ManagedMcpSettingsStoreTest {
                 event -> {}, records -> records, 0);
         jdbc.update("UPDATE ma_session SET is_plan_enabled=TRUE, selected_approval_mode='default', approval_revision=1"
                 + " WHERE tenant_id=? AND session_id=?", "tenant", id);
-        assertThatThrownBy(() -> journal.commit(request)).isInstanceOfSatisfying(ManagedAgentException.class,
-                error -> assertThat(error.getCode()).isEqualTo("unsupported_feature"));
-        assertThat(ManagedMcpSettings.find(jdbc, "tenant", id)).isNull();
-        jdbc.update("UPDATE ma_session SET is_plan_enabled=FALSE WHERE tenant_id=? AND session_id=?", "tenant", id);
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'turn', ?, '[]', 'digest', 'ACCEPTED', 1, 1)", "tenant", id, UUID.randomUUID().toString());
         assertThatThrownBy(() -> journal.commit(request)).isInstanceOfSatisfying(ManagedAgentException.class,
@@ -270,6 +266,8 @@ class ManagedMcpSettingsStoreTest {
         jdbc.update("UPDATE ma_turn SET status='COMPLETED' WHERE tenant_id=? AND session_id=?", "tenant", id);
         journal.commit(request);
         assertThat(ManagedMcpSettings.find(jdbc, "tenant", id)).isEqualTo(json.readTree(first.toString()));
+        assertThat(jdbc.queryForObject("SELECT is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
+                Boolean.class, "tenant", id)).isTrue();
     }
 
     private ExtensionRecordJournal publicJournal(String id) {

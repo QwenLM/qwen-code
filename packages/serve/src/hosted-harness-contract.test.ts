@@ -68,6 +68,7 @@ describe('Hosted Harness private contract', () => {
         'public-child-agents/1',
         'external-workspace-package-children/1',
         'approval-selection/1',
+        'ask-user-question-control/1',
         'auto-approval/1',
         'permission-rules/1',
         'live-approval-selection/1',

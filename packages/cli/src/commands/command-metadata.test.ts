@@ -14,6 +14,7 @@ import { commandMetadata } from './command-metadata.js';
 // different entry points deadlock vite-node's circular-dependency check with
 // no test timeout.
 import { mcpCommand } from './mcp.js';
+import { backupCommand } from './backup.js';
 import { memoryCommand } from './memory.js';
 import { extensionsCommand } from './extensions.js';
 import { authCommand } from './auth.js';
@@ -35,6 +36,13 @@ const expected = [
     key: 'mcp',
     command: 'mcp',
     describe: 'Manage MCP servers',
+    aliases: [],
+  },
+  {
+    key: 'backup',
+    command: 'backup',
+    describe:
+      'Back up and restore Qwen data in a directory (no OSS or Managed)',
     aliases: [],
   },
   {
@@ -133,6 +141,7 @@ const expected = [
 
 const originals = [
   mcpCommand,
+  backupCommand,
   memoryCommand,
   extensionsCommand,
   authCommand,

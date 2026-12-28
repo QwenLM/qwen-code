@@ -24,6 +24,7 @@ import {
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 import {
   CARRIED_PATHS_MAX_BYTES,
   GitWorktreeService,
@@ -98,7 +99,8 @@ async function makeDirty(root: string): Promise<void> {
 const read = (p: string) => fs.readFile(p, 'utf8');
 
 describe('GitWorktreeService.createUserWorktree() — carryDirtyState', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   let repoParent: string;
   let repoRoot: string;
@@ -2043,7 +2045,8 @@ describe('GitWorktreeService.createUserWorktree() — carryDirtyState', () => {
 });
 
 describe('worktreeHasWork — carried overlay exemption (R9-6)', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   let repoParent: string;
   let repoRoot: string;
