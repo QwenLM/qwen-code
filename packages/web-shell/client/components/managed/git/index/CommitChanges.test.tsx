@@ -118,6 +118,35 @@ it.each([
   });
   await click(container.querySelector<HTMLInputElement>('[type=checkbox]')!);
   expect(button('Commit staged changes').disabled).toBe(true);
+  const inputs = container.querySelectorAll<HTMLInputElement>(
+    'label input:not([type=checkbox])',
+  );
+  const expectedNameInvalid =
+    name.length > 128 ||
+    name !== name.trim() ||
+    name.startsWith('.') ||
+    name.endsWith('.') ||
+    /["'.,:;<>\\]/.test(name[0] + name.at(-1)) ||
+    !/^[^<>\p{Cc}\p{Cs}\p{Bidi_Control}]+$/u.test(name);
+  const expectedEmailInvalid =
+    email.length > 254 ||
+    !/^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(
+      email,
+    );
+  expect(inputs[0]?.getAttribute('aria-invalid')).toBe(
+    String(expectedNameInvalid),
+  );
+  expect(inputs[1]?.getAttribute('aria-invalid')).toBe(
+    String(expectedEmailInvalid),
+  );
+  expect(message.getAttribute('aria-invalid')).toBe('false');
+  for (const input of [inputs[0], inputs[1]]) {
+    const describedBy = input?.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(
+      document.getElementById(describedBy!)?.textContent?.length,
+    ).toBeGreaterThan(20);
+  }
 });
 
 it('requires confirmation again after editing and submits only the explicit identity and message', async () => {
@@ -287,8 +316,8 @@ it('renders zh-CN labels, actions and commit form strings', async () => {
   await render(session, undefined, 'zh-CN');
   const section = container.querySelector('section');
   expect(section?.getAttribute('aria-label')).toBe('暂存与提交面板');
+  expect(section?.querySelector('strong')?.textContent).toBe('变更 · 1');
   for (const text of [
-    '变更',
     '暂存',
     '提交暂存变更',
     '作者与提交者姓名',

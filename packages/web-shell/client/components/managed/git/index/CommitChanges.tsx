@@ -52,18 +52,54 @@ type Props = {
   locator: Locator;
   gitOperations: readonly string[];
   unavailable?: boolean;
+  active?: boolean;
   call: (
     request: Request,
     signal: AbortSignal,
   ) => Promise<Result | import('../refs/BranchesRemotes').Result>;
 };
 
+function validCommitName(name: string) {
+  return (
+    name.length > 0 &&
+    name.length <= 128 &&
+    name === name.trim() &&
+    !name.startsWith('.') &&
+    !name.endsWith('.') &&
+    !/["'.,:;<>\\]/.test(name[0] + name.at(-1)) &&
+    /^[^<>\p{Cc}\p{Cs}\p{Bidi_Control}]+$/u.test(name)
+  );
+}
+
+function validCommitEmail(email: string) {
+  return (
+    email.length <= 254 &&
+    /^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(
+      email,
+    )
+  );
+}
+
+function validCommitMessage(message: string) {
+  return (
+    message.trim().length > 0 &&
+    message.length <= 8192 &&
+    !/[\0\p{Cs}]/u.test(message)
+  );
+}
+
 export function CommitChanges(props: Props) {
   if (!props.gitOperations.includes('preview')) return null;
   return <Checkout key={JSON.stringify(props.locator)} {...props} />;
 }
 
-function Checkout({ locator, call, gitOperations, unavailable }: Props) {
+function Checkout({
+  locator,
+  call,
+  gitOperations,
+  unavailable,
+  active = true,
+}: Props) {
   const { t } = useI18n();
   const [retry, setRetry] =
     useState<Exclude<Request, { operation: 'preview' }>>();
@@ -171,6 +207,19 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
       pending.current = null;
     };
   }, []);
+  const retryRef = useRef(retry);
+  retryRef.current = retry;
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (!active) {
+      wasActive.current = false;
+      return;
+    }
+    if (!wasActive.current) {
+      wasActive.current = true;
+      if (!retryRef.current) void initialLoad.current();
+    }
+  }, [active]);
   const busy = !preview && !failed;
   const canCommit =
     preview?.files.some((file) => file.staged) && !!preview.stagedPatch.trim();
@@ -259,6 +308,8 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                       <Input
                         value={name}
                         maxLength={128}
+                        aria-invalid={!validCommitName(name)}
+                        aria-describedby="git-commit-name-help"
                         onChange={(event) => {
                           setDraft({
                             name: event.target.value,
@@ -267,6 +318,12 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                           setConfirmed(false);
                         }}
                       />
+                      <p
+                        id="git-commit-name-help"
+                        className="text-xs text-muted-foreground"
+                      >
+                        {t('managed.gitIndex.nameHelp')}
+                      </p>
                     </label>
                     <label>
                       {t('managed.gitIndex.email')}
@@ -274,6 +331,8 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                         type="email"
                         value={email}
                         maxLength={254}
+                        aria-invalid={!validCommitEmail(email)}
+                        aria-describedby="git-commit-email-help"
                         onChange={(event) => {
                           setDraft({
                             name,
@@ -282,17 +341,31 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                           setConfirmed(false);
                         }}
                       />
+                      <p
+                        id="git-commit-email-help"
+                        className="text-xs text-muted-foreground"
+                      >
+                        {t('managed.gitIndex.emailHelp')}
+                      </p>
                     </label>
                     <label>
                       {t('managed.gitIndex.message')}
                       <Textarea
                         value={message}
                         maxLength={8192}
+                        aria-invalid={!validCommitMessage(message)}
+                        aria-describedby="git-commit-message-help"
                         onChange={(event) => {
                           setMessage(event.target.value);
                           setConfirmed(false);
                         }}
                       />
+                      <p
+                        id="git-commit-message-help"
+                        className="text-xs text-muted-foreground"
+                      >
+                        {t('managed.gitIndex.messageConfirmHelp')}
+                      </p>
                     </label>
                     <label>
                       <input
@@ -306,19 +379,9 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                       type="button"
                       disabled={
                         !confirmed ||
-                        !message.trim() ||
-                        message.length > 8192 ||
-                        name.length > 128 ||
-                        email.length > 254 ||
-                        /[\0\p{Cs}]/u.test(message) ||
-                        name !== name.trim() ||
-                        name.startsWith('.') ||
-                        name.endsWith('.') ||
-                        /["'.,:;<>\\]/.test(name[0] + name.at(-1)) ||
-                        !/^[^<>\p{Cc}\p{Cs}\p{Bidi_Control}]+$/u.test(name) ||
-                        !/^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(
-                          email,
-                        )
+                        !validCommitMessage(message) ||
+                        !validCommitName(name) ||
+                        !validCommitEmail(email)
                       }
                       onClick={() => {
                         refresh.current?.focus();

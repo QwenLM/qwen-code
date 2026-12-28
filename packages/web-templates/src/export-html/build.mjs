@@ -994,12 +994,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Node 26.12.1 (component CSS 2,068,155), with the forbidden-input guard
 // passing and third-party inputs unchanged. Re-track with the same 713 /
 // 1,713 margins.
-// D25 panel copy adds 42 managed.git* keys to the EN and ZH-CN i18n catalogs
-// that the document entry inlines in full. Local Node 24.18.1 build measures
-// 2,184,616 JS bytes (component CSS 2,071,484) with the forbidden-input
-// guard passing and the same third-party input mix; re-track with the
-// existing 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_184_616;
+// D25 panel copy adds 48 managed.git* keys to the EN and ZH-CN i18n catalogs
+// that the document entry inlines in full (zh-TW is stubbed there). Local
+// Node 24.18.1 build measures 2,185,996 JS bytes (component CSS 2,071,484)
+// with the forbidden-input guard passing and the same third-party input mix;
+// re-track with the existing 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_185_996;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

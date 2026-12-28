@@ -790,6 +790,17 @@ const EN: Messages = {
   'managed.gitRefs.addRemote': 'Add remote',
   'managed.gitCancel': 'Cancel',
   'managed.gitConfirm': 'Confirm',
+  'managed.gitIndex.nameHelp':
+    '1–128 characters; no leading/trailing spaces or dots, leading/trailing quotes or punctuation, angle brackets, or control/bidi characters.',
+  'managed.gitIndex.emailHelp':
+    'Valid email up to 254 characters, without display name or whitespace.',
+  'managed.gitIndex.messageConfirmHelp':
+    'Enter a non-blank message (up to 8192 characters) and select the confirmation box to commit.',
+  'managed.gitRefs.nameUnsupported':
+    'This name is outside the managed Git API grammar and cannot be changed here.',
+  'managed.gitRevoked':
+    'The server rejected permission for one of these write controls. Unpermitted controls are hidden; drafts and retry state are kept.',
+  'managed.gitRecheck': 'Re-check permission',
   'managed.gitChanges.download': 'Download patch',
   'managed.gitChanges.preparing': 'Preparing patch…',
   'managed.gitChanges.summary': (v) =>

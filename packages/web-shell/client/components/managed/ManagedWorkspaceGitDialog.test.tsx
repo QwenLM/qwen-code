@@ -203,11 +203,29 @@ describe('Managed workspace Git', () => {
       untracked: 0,
       conflicted: 0,
     };
-    await click('Refresh');
-    expect(button('Switch').disabled).toBe(false);
+    const clickRefsRefresh = async () => {
+      const b = Array.from(
+        portal.querySelectorAll<HTMLButtonElement>(
+          'section[aria-label="Branches and remotes"] button',
+        ),
+      ).find((x) => x.textContent === 'Refresh');
+      expect(b).toBeDefined();
+      await act(async () => b!.click());
+    };
+    const beforeFirstRefresh = fetch.mock.calls.length;
+    await clickRefsRefresh();
+    await vi.waitFor(() =>
+      expect(fetch.mock.calls.length).toBeGreaterThan(beforeFirstRefresh),
+    );
+    expect(
+      fetch.mock.calls
+        .slice(beforeFirstRefresh)
+        .map(([, init]) => JSON.parse(String(init?.body)).operation),
+    ).toContain('refs');
+    await vi.waitFor(() => expect(button('Switch').disabled).toBe(false));
     currentStatus = status;
-    await click('Refresh');
-    expect(button('Switch').disabled).toBe(true);
+    await clickRefsRefresh();
+    await vi.waitFor(() => expect(button('Switch').disabled).toBe(true));
     await render(workspace, []);
     expect(
       portal.querySelector('[aria-label="Branches and remotes"]'),
@@ -280,6 +298,7 @@ describe('Managed workspace Git', () => {
         ?.click();
     });
     await vi.waitFor(() => expect(statusCalls).toBeGreaterThanOrEqual(2));
+    expect(previewCalls).toBe(2);
     expect(button('Stage and commit')).toBeDefined();
     const before = statusCalls;
     allowStatus = true;
@@ -292,6 +311,7 @@ describe('Managed workspace Git', () => {
       buttons.find((b) => b.textContent === 'Refresh')!.click();
     });
     await vi.waitFor(() => expect(statusCalls).toBeGreaterThan(before));
+    expect(previewCalls).toBe(3);
   });
 
   it('keeps an open confirmation modal with focus trapped until safe close on grant removal', async () => {
@@ -620,13 +640,156 @@ describe('Managed workspace Git', () => {
     );
   });
 
-  it('revokes only the refs panel on refs 403 and preserves an index retry', async () => {
+  it.each([401, 403, 404])(
+    'revokes only the refs panel on refs %i denial and preserves index retry',
+    async (statusCode) => {
+      fetch.mockImplementation(async (_, init) => {
+        const operation = JSON.parse(String(init?.body)).operation;
+        if (operation === 'status')
+          return response({ operation, data: status });
+        if (operation === 'diff') return response({ operation, data: diff });
+        if (operation === 'refs')
+          return Response.json(
+            { error: { code: 'denied' } },
+            { status: statusCode },
+          );
+        if (operation === 'preview')
+          return Response.json({
+            operation,
+            data: {
+              v: 1,
+              head: 'a'.repeat(40),
+              target: 't',
+              previewId: 'p',
+              files: [
+                { path: 'a', version: 'v', staged: false, unstaged: true },
+              ],
+              stagedPatch: '',
+            },
+          });
+        throw new Error('write uncertain');
+      });
+      await render(workspace, ['preview', 'stage', 'refs']);
+      await click('Stage and commit');
+      await vi.waitFor(() =>
+        expect(
+          portal.querySelector('button[aria-label="Stage a"]'),
+        ).not.toBeNull(),
+      );
+      await act(async () =>
+        portal
+          .querySelector<HTMLButtonElement>('button[aria-label="Stage a"]')!
+          .click(),
+      );
+      await vi.waitFor(() => expect(button('Retry request')).toBeDefined());
+      await click('Branches and remotes');
+      await vi.waitFor(() =>
+        expect(button('Branches and remotes')).toBeUndefined(),
+      );
+      expect(button('Stage and commit')).toBeDefined();
+      expect(
+        portal
+          .querySelector('section[aria-label="Branches and remotes"]')
+          ?.closest('[hidden]'),
+      ).not.toBeNull();
+      await click('Stage and commit');
+      expect(button('Retry request').closest('[hidden]')).toBeNull();
+    },
+  );
+
+  it.each([401, 403, 404])(
+    'revokes only the index panel on index %i denial and preserves refs controls',
+    async (statusCode) => {
+      fetch.mockImplementation(async (_, init) => {
+        const operation = JSON.parse(String(init?.body)).operation;
+        if (operation === 'status')
+          return response({ operation, data: status });
+        if (operation === 'diff') return response({ operation, data: diff });
+        if (operation === 'refs')
+          return Response.json({
+            operation,
+            data: {
+              v: 1,
+              head: 'a'.repeat(40),
+              target: 't',
+              refsVersion: 'r',
+              branches: [
+                {
+                  name: 'main',
+                  oid: 'a'.repeat(40),
+                  current: true,
+                  occupied: false,
+                },
+              ],
+              remotes: [],
+            },
+          });
+        if (operation === 'preview')
+          return Response.json({
+            operation,
+            data: {
+              v: 1,
+              head: 'a'.repeat(40),
+              target: 't',
+              previewId: 'p',
+              files: [
+                { path: 'a', version: 'v', staged: false, unstaged: true },
+              ],
+              stagedPatch: '',
+            },
+          });
+        return Response.json(
+          { error: { code: 'denied' } },
+          { status: statusCode },
+        );
+      });
+      await render(workspace, ['preview', 'stage', 'refs']);
+      await click('Stage and commit');
+      await vi.waitFor(() =>
+        expect(
+          portal.querySelector('button[aria-label="Stage a"]'),
+        ).not.toBeNull(),
+      );
+      await act(async () =>
+        portal
+          .querySelector<HTMLButtonElement>('button[aria-label="Stage a"]')!
+          .click(),
+      );
+      await vi.waitFor(() =>
+        expect(button('Stage and commit')).toBeUndefined(),
+      );
+      expect(button('Branches and remotes')).toBeDefined();
+      expect(
+        portal
+          .querySelector('section[aria-label="Commit changes"]')
+          ?.closest('[hidden]'),
+      ).not.toBeNull();
+      await click('Branches and remotes');
+      await vi.waitFor(() =>
+        expect(
+          portal.querySelector(
+            'section[aria-label="Branches and remotes"]:not([hidden])',
+          ),
+        ).not.toBeNull(),
+      );
+      expect(
+        portal
+          .querySelector('section[aria-label="Branches and remotes"]')
+          ?.closest('[hidden]'),
+      ).toBeNull();
+      expect(
+        portal.querySelector('section[aria-label="Branches and remotes"]')
+          ?.textContent,
+      ).toContain('main');
+    },
+  );
+
+  it('keeps draft and retry across a 403 revocation and restores them through Re-check permission', async () => {
+    let denied = true;
     fetch.mockImplementation(async (_, init) => {
       const operation = JSON.parse(String(init?.body)).operation;
       if (operation === 'status') return response({ operation, data: status });
       if (operation === 'diff') return response({ operation, data: diff });
-      if (operation === 'refs')
-        return Response.json({ error: { code: 'forbidden' } }, { status: 403 });
       if (operation === 'preview')
         return Response.json({
           operation,
@@ -635,29 +798,177 @@ describe('Managed workspace Git', () => {
             head: 'a'.repeat(40),
             target: 't',
             previewId: 'p',
-            files: [{ path: 'a', version: 'v', staged: false, unstaged: true }],
-            stagedPatch: '',
+            files: [{ path: 'a', version: 'v', staged: true, unstaged: true }],
+            stagedPatch: '@@ -1 +1 @@',
           },
         });
-      throw new Error('write uncertain');
+      if (denied)
+        return Response.json({ error: { code: 'forbidden' } }, { status: 403 });
+      return Response.json({ operation, data: { v: 1, head: 'b'.repeat(40) } });
     });
-    await render(workspace, ['preview', 'stage', 'refs']);
+    await render(workspace, ['preview', 'stage', 'commit']);
     await click('Stage and commit');
-    await vi.waitFor(() => expect(button('Stage')).toBeDefined());
+    await vi.waitFor(() =>
+      expect(portal.querySelector('textarea')).not.toBeNull(),
+    );
+    const textarea = portal.querySelector('textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!.call(textarea, 'draft kept');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     await act(async () =>
       portal
         .querySelector<HTMLButtonElement>('button[aria-label="Stage a"]')!
         .click(),
     );
-    await vi.waitFor(() => expect(button('Retry request')).toBeDefined());
-    await click('Branches and remotes');
-    await vi.waitFor(() =>
-      expect(button('Branches and remotes')).toBeUndefined(),
-    );
-    expect(button('Stage and commit')).toBeDefined();
+    await vi.waitFor(() => expect(button('Re-check permission')).toBeDefined());
+    expect(button('Stage and commit')).toBeUndefined();
+    expect(
+      portal
+        .querySelector('section[aria-label="Commit changes"]')
+        ?.closest('[hidden]'),
+    ).not.toBeNull();
+    denied = false;
+    await click('Re-check permission');
+    await vi.waitFor(() => expect(button('Stage and commit')).toBeDefined());
     await click('Stage and commit');
-    expect(button('Retry request').closest('[hidden]')).toBeNull();
+    await vi.waitFor(() => expect(button('Retry request')).toBeDefined());
+    await click('Retry request');
+    await vi.waitFor(() =>
+      expect(portal.querySelector('textarea')?.value).toBe('draft kept'),
+    );
   });
+
+  it('renders unborn HEAD empty message exactly once', async () => {
+    fetch.mockImplementation(async (_, init) => {
+      const operation = JSON.parse(String(init?.body)).operation;
+      if (operation === 'status')
+        return response({
+          operation,
+          data: { ...status, branch: 'fresh', hasHead: false },
+        });
+      return response({ operation, data: diff });
+    });
+    await render(workspace, []);
+    expect(portal.textContent?.split('No commits yet')).toHaveLength(2);
+  });
+
+  it('reloads refs on re-show so branch switch sends post-commit HEAD and refsVersion', async () => {
+    const cleanStatus = {
+      ...status,
+      staged: 0,
+      unstaged: 0,
+      untracked: 0,
+      conflicted: 0,
+    };
+    let serverHead = 'a'.repeat(40);
+    let refsCalls = 0;
+    let switchBody: Record<string, unknown> | undefined;
+    fetch.mockImplementation(async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      const operation = body.operation;
+      if (operation === 'status')
+        return response({ operation, data: cleanStatus });
+      if (operation === 'diff') return response({ operation, data: diff });
+      if (operation === 'preview')
+        return Response.json({
+          operation,
+          data: {
+            v: 1,
+            head: serverHead,
+            target: 't',
+            previewId: 'p-' + serverHead,
+            files: [{ path: 'a', version: 'v', staged: false, unstaged: true }],
+            stagedPatch: '',
+          },
+        });
+      if (operation === 'refs') {
+        refsCalls++;
+        return Response.json({
+          operation,
+          data: {
+            v: 1,
+            head: serverHead,
+            target: 't',
+            refsVersion: 'r-' + serverHead,
+            branches: [
+              {
+                name: 'main',
+                oid: 'a'.repeat(40),
+                current: true,
+                occupied: false,
+              },
+              {
+                name: 'topic',
+                oid: 'c'.repeat(40),
+                current: false,
+                occupied: false,
+              },
+            ],
+            remotes: [],
+          },
+        });
+      }
+      if (operation === 'stage') {
+        serverHead = 'b'.repeat(40);
+        return Response.json({
+          operation,
+          data: { v: 1, head: serverHead },
+        });
+      }
+      if (operation === 'switchBranch') {
+        switchBody = body;
+        return Response.json({
+          operation,
+          data: { v: 1, head: serverHead },
+        });
+      }
+      throw new Error(operation);
+    });
+    await render(workspace, ['preview', 'stage', 'refs', 'switchBranch']);
+    await click('Branches and remotes');
+    await vi.waitFor(() => expect(refsCalls).toBeGreaterThanOrEqual(1));
+    await click('Stage and commit');
+    await vi.waitFor(() =>
+      expect(
+        portal.querySelector('button[aria-label="Stage a"]'),
+      ).not.toBeNull(),
+    );
+    const refsBefore = refsCalls;
+    await act(async () =>
+      portal
+        .querySelector<HTMLButtonElement>('button[aria-label="Stage a"]')!
+        .click(),
+    );
+    await vi.waitFor(() => expect(serverHead).toBe('b'.repeat(40)));
+    await click('Branches and remotes');
+    await vi.waitFor(() => expect(refsCalls).toBeGreaterThan(refsBefore));
+    await vi.waitFor(() =>
+      expect(
+        portal.querySelector<HTMLButtonElement>(
+          'button[aria-label="Switch to topic"]',
+        )?.disabled,
+      ).toBe(false),
+    );
+    await act(async () =>
+      portal
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Switch to topic"]',
+        )!
+        .click(),
+    );
+    await click('Confirm');
+    await vi.waitFor(() => expect(switchBody).toBeDefined());
+    expect(switchBody).toMatchObject({
+      operation: 'switchBranch',
+      expectedHead: serverHead,
+      refsVersion: 'r-' + serverHead,
+    });
+  });
+
   it.each([
     ['rejected', 'stage'],
     ['malformed', 'stage'],

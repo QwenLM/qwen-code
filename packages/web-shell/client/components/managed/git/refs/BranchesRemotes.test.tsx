@@ -352,7 +352,10 @@ it('renders zh-CN labels, controls and accessible names in the refs panel', asyn
   await render(locator, undefined, 'zh-CN');
   const section = container.querySelector('section');
   expect(section?.getAttribute('aria-label')).toBe('分支与远端');
-  for (const label of ['分支', '远端', '创建分支', '移除远端', '刷新']) {
+  expect(
+    Array.from(section?.querySelectorAll('h3') ?? []).map((h) => h.textContent),
+  ).toEqual(['分支', '远端']);
+  for (const label of ['创建分支', '移除远端', '刷新']) {
     expect(section?.textContent).toContain(label);
   }
   expect(container.querySelector('[aria-label="新分支"]')).not.toBeNull();
@@ -365,6 +368,34 @@ it('renders zh-CN labels, controls and accessible names in the refs panel', asyn
   expect(document.querySelector('[role=alertdialog]')?.textContent).toContain(
     '？',
   );
+});
+
+it('explains names that fall outside the managed server grammar instead of silently disabling', async () => {
+  call.mockResolvedValueOnce({
+    operation: 'refs',
+    data: {
+      ...data,
+      branches: [
+        {
+          ...data.branches[0],
+          name: 'fix#123',
+          current: false,
+          occupied: false,
+        },
+        data.branches[1],
+      ],
+      remotes: [{ name: 'gh.fork', url: 'https://github.com/a/b' }],
+    },
+  });
+  await render();
+  expect(container.textContent).toContain(
+    'outside the managed Git API grammar',
+  );
+  const removeButtons = Array.from(container.querySelectorAll('button')).filter(
+    (b) => b.textContent === 'Remove remote',
+  );
+  expect(removeButtons).toHaveLength(1);
+  expect(removeButtons[0]?.disabled).toBe(true);
 });
 
 function buttonIfPresent(text: string) {

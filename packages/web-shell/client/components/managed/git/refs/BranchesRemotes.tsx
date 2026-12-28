@@ -60,6 +60,7 @@ type Props = {
   gitOperations: readonly string[];
   switchDisabled?: boolean;
   unavailable?: boolean;
+  active?: boolean;
   call: (
     request: Request,
     signal: AbortSignal,
@@ -71,6 +72,7 @@ export function BranchesRemotes(props: Props) {
   return <Panel key={JSON.stringify(props.locator)} {...props} />;
 }
 
+// Matches WorkspaceGitHttp's branch mutation grammar (not POST /session's looser rule).
 function validBranch(name: string) {
   return (
     /^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,199}$/.test(name) &&
@@ -83,12 +85,17 @@ function validBranch(name: string) {
   );
 }
 
+function isValidRemoteName(name: string) {
+  return /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(name);
+}
+
 function Panel({
   locator,
   call,
   gitOperations,
   switchDisabled,
   unavailable,
+  active = true,
 }: Props) {
   const { t, language } = useI18n();
   const [retry, setRetry] = useState<Exclude<Request, { operation: 'refs' }>>();
@@ -231,6 +238,19 @@ function Panel({
       pending.current = null;
     };
   }, []);
+  const retryRef = useRef(retry);
+  retryRef.current = retry;
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (!active) {
+      wasActive.current = false;
+      return;
+    }
+    if (!wasActive.current) {
+      wasActive.current = true;
+      if (!retryRef.current) void initialLoad.current();
+    }
+  }, [active]);
 
   const writable = snapshot?.branches.some((b) => b.current);
   const existing = snapshot?.remotes.some((r) => r.name === name);
@@ -243,7 +263,7 @@ function Panel({
       (change.operation === 'createBranch' ||
       change.operation === 'switchBranch'
         ? !validBranch(change.name)
-        : !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(change.name));
+        : !isValidRemoteName(change.name));
     return (
       <AlertDialog
         open={openKey === key}
@@ -362,15 +382,24 @@ function Panel({
                     : t('managed.gitRefs.noUpstream')}
                 </p>
               </div>
-              {b.current
-                ? t('managed.gitRefs.current')
-                : b.occupied
-                  ? t('managed.gitRefs.inUse')
-                  : confirmChange(
-                      t('managed.gitRefs.switch'),
-                      { operation: 'switchBranch', name: b.name },
-                      switchDisabled || 'sessionId' in locator,
-                    )}
+              {b.current ? (
+                t('managed.gitRefs.current')
+              ) : b.occupied ? (
+                t('managed.gitRefs.inUse')
+              ) : (
+                <div className="flex flex-col gap-1">
+                  {confirmChange(
+                    t('managed.gitRefs.switch'),
+                    { operation: 'switchBranch', name: b.name },
+                    switchDisabled || 'sessionId' in locator,
+                  )}
+                  {!validBranch(b.name) && (
+                    <p className="text-xs text-muted-foreground">
+                      {t('managed.gitRefs.nameUnsupported')}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           ))}
           {gitOperations.includes('createBranch') && (
@@ -386,6 +415,11 @@ function Panel({
                 operation: 'createBranch',
                 name: branch,
               })}
+              {branch && !validBranch(branch) && (
+                <p className="w-full text-xs text-muted-foreground">
+                  {t('managed.gitRefs.nameUnsupported')}
+                </p>
+              )}
             </div>
           )}
           <h3 className="border-t pt-3 font-medium">
@@ -405,10 +439,17 @@ function Panel({
                     : t('managed.gitRefs.urlHidden')}
                 </p>
               </div>
-              {confirmChange(t('managed.gitRefs.removeRemote'), {
-                operation: 'removeRemote',
-                name: r.name,
-              })}
+              <div className="flex flex-col gap-1">
+                {confirmChange(t('managed.gitRefs.removeRemote'), {
+                  operation: 'removeRemote',
+                  name: r.name,
+                })}
+                {!isValidRemoteName(r.name) && (
+                  <p className="text-xs text-muted-foreground">
+                    {t('managed.gitRefs.nameUnsupported')}
+                  </p>
+                )}
+              </div>
             </div>
           ))}
           {(gitOperations.includes('addRemote') ||
@@ -434,6 +475,11 @@ function Panel({
                 !/^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/.test(
                   url,
                 ),
+              )}
+              {name && !isValidRemoteName(name) && (
+                <p className="w-full text-xs text-muted-foreground">
+                  {t('managed.gitRefs.nameUnsupported')}
+                </p>
               )}
             </>
           )}

@@ -382,6 +382,25 @@ function Repository({
       tabIndex={-1}
       className="min-h-0 space-y-3 overflow-y-auto [overflow-wrap:anywhere] tabular-nums"
     >
+      {(revokedScopes.index || revokedScopes.refs) && (
+        <div
+          role="alert"
+          className="rounded-lg border bg-muted/50 p-3 space-y-2"
+        >
+          <p>{t('managed.gitRevoked')}</p>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setRevokedScopes({ index: false, refs: false });
+              setStatusRetry((n) => n + 1);
+              window.dispatchEvent(new Event('focus'));
+            }}
+          >
+            {t('managed.gitRecheck')}
+          </Button>
+        </div>
+      )}
       {!status ? (
         <div className="space-y-2">
           <p role="alert">{t('gitDiff.unavailable')}</p>
@@ -452,7 +471,8 @@ function Repository({
           <CommitChanges
             locator={target}
             call={call}
-            gitOperations={indexAllowed}
+            active={activePanel === 'index'}
+            gitOperations={baseAllowed}
             unavailable={status ? !status.hasHead : false}
           />
         </div>
@@ -462,7 +482,8 @@ function Repository({
           <BranchesRemotes
             locator={target}
             call={call}
-            gitOperations={refsAllowed}
+            active={activePanel === 'refs'}
+            gitOperations={baseAllowed}
             unavailable={status ? !status.hasHead : false}
             switchDisabled={
               !status ||
@@ -480,9 +501,8 @@ function Repository({
       )}
       {activePanel !== 'index' &&
         activePanel !== 'refs' &&
-        (!status?.hasHead ? (
-          <p>{status ? t('gitLog.empty') : ''}</p>
-        ) : activePanel === 'changes' && inspect && inspectTree ? (
+        status?.hasHead &&
+        (activePanel === 'changes' && inspect && inspectTree ? (
           <SessionChanges
             key={JSON.stringify([
               inspectTree.id,
