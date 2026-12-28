@@ -7,12 +7,10 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  ACTIVE_WORK_HEARTBEAT_META_KEY,
   CHANNEL_STARTUP_PROFILE_META_KEY,
   SESSION_RETIREMENT_RECEIPT_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
-  ACTIVE_WORK_NOTIFICATION_METHOD,
   CHILD_NOTIFICATIONS,
   MID_TURN_GOAL_HANDOFF_METHOD,
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
@@ -60,7 +58,6 @@ const child: ChildUnderTest = {
   },
   unsupported: {
     capabilities: {
-      [ACTIVE_WORK_HEARTBEAT_META_KEY]: NOT_YET,
       [CHANNEL_STARTUP_PROFILE_META_KEY]: NOT_YET,
       [SESSION_RETIREMENT_RECEIPT_META_KEY]: NOT_YET,
     },
@@ -70,7 +67,6 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.sessionSource]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceChange]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceReload]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.sessionContinue]: NOT_YET,
       [RESTRICTED_TURN_METHOD]: NOT_YET,
       [SKIP_RETRY_DELAY_EXT_METHOD]: NOT_YET,
       [TURN_SKILL_LEASE_METHOD]: NOT_YET,
@@ -89,7 +85,6 @@ const child: ChildUnderTest = {
       [START_TURN_METHOD]: NOT_YET,
     },
     childToDaemonNotifications: {
-      [ACTIVE_WORK_NOTIFICATION_METHOD]: NOT_YET,
       [CHILD_NOTIFICATIONS.endTurn]: NOT_YET,
       [CHILD_NOTIFICATIONS.promptSuggestion]: NOT_YET,
       [CHILD_NOTIFICATIONS.recency]: NOT_YET,
