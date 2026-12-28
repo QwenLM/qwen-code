@@ -654,18 +654,25 @@ async function inspect(
     const keepCrlf = new Set<string>();
     const implicitAuto = autocrlf === 'true' || autocrlf === 'input';
     if ((autoText || implicitAuto) && regular.length) {
-      for (const entry of names(
-        await git(['ls-files', '--eol', '-z'], {
-          cwd: workDir,
-          gitDir: snapshotGitDir,
-          index: sourceIndex,
-        }),
-      )) {
-        if (
-          /^i\/(crlf|mixed) +w\/\S* +attr\/text=auto\b/.test(entry) ||
-          (implicitAuto && /^i\/(crlf|mixed) +w\/\S* +attr\/ +\t/.test(entry))
-        )
-          keepCrlf.add(entry.slice(entry.indexOf('\t') + 1));
+      const paths = regular.map(({ path }) => path);
+      for (let start = 0; start < paths.length; start += 200) {
+        signal.throwIfAborted();
+        const batchPaths = paths
+          .slice(start, start + 200)
+          .map((p) => `:(literal)${p}`);
+        for (const entry of names(
+          await git(['ls-files', '--eol', '-z', '--', ...batchPaths], {
+            cwd: workDir,
+            gitDir: snapshotGitDir,
+            index: sourceIndex,
+          }),
+        )) {
+          if (
+            /^i\/(crlf|mixed) +w\/\S* +attr\/text=auto\b/.test(entry) ||
+            (implicitAuto && /^i\/(crlf|mixed) +w\/\S* +attr\/ +\t/.test(entry))
+          )
+            keepCrlf.add(entry.slice(entry.indexOf('\t') + 1));
+        }
       }
     }
     for (const preserve of [false, true]) {
