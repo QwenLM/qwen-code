@@ -742,6 +742,18 @@ const EN: Messages = {
   'branchSelect.retry': 'Retry',
   'branchSelect.local': 'local',
   'gitDiff.title': 'Changes',
+  'managed.gitChanges.title': 'Session changes',
+  'managed.gitChanges.download': 'Download patch',
+  'managed.gitChanges.preparing': 'Preparing patch…',
+  'managed.gitChanges.summary': (v) =>
+    `Net changes since ${v?.base} · ${v?.count} ${v?.count === 1 ? 'file' : 'files'}`,
+  'managed.gitChanges.empty': 'No net changes',
+  'managed.gitChanges.tooLarge':
+    'The result is too large. Reduce the changes and refresh.',
+  'managed.gitChanges.binary': 'Patch unavailable for binary changes.',
+  'managed.gitChanges.error':
+    'Session changes unavailable. Refresh to try again.',
+  'managed.gitChanges.exportError': 'Patch unavailable. Refresh to try again.',
   'gitDiff.summary': (v) =>
     `${v?.count ?? 0} files · +${v?.added ?? 0} −${v?.removed ?? 0}`,
   'gitDiff.loading': 'Loading changes…',
@@ -1333,6 +1345,8 @@ const EN: Messages = {
   'approval.option.rejectOnce': 'Reject',
   'approval.option.allowAllEdits': 'Allow All Edits',
   'approval.option.allowAlwaysProject': 'Always allow in this project',
+  'approval.option.sessionWorkspace': 'Allow this workspace for this session',
+  'approval.option.sessionDirectory': 'Allow this directory for this session',
   'approval.option.allowAlwaysUser': 'Always allow for this user',
   'approval.option.allowAlwaysServer': 'Always allow for this server',
   'approval.option.allowAlwaysTool': 'Always allow for this tool',

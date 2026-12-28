@@ -107,6 +107,16 @@ import type {
   TurnSkillLeaseResult,
 } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import type {
+  BridgeSessionTranscriptPageRequest,
+  BridgeSessionTurnIndexPage,
+  BridgeSessionTurnIndexPageRequest,
+  DeleteMessageGroupsRequest,
+  DeleteMessageGroupsResponse,
+  MessageGroupsSnapshot,
+  RewindSnapshotInfo,
+  SessionTranscriptPage,
+} from '@qwen-code/acp-protocol/child/families/history.js';
+import type {
   DaemonToChildRequests,
   ParamsOf,
   ResultOf,
@@ -144,13 +154,17 @@ export {
   PROMPT_CANCEL_METHOD,
   TURN_SKILL_LEASE_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
-export interface RewindSnapshotInfo {
-  promptId: string;
-  daemonPromptId?: string;
-  turnIndex: number;
-  timestamp: string;
-  diffStats: { filesChanged: number; insertions: number; deletions: number };
-}
+
+export type {
+  BridgeSessionTranscriptPageRequest,
+  BridgeSessionTurnIndexEntry,
+  BridgeSessionTurnIndexPage,
+  BridgeSessionTurnIndexPageRequest,
+  DeleteMessageGroupsRequest,
+  DeleteMessageGroupsResponse,
+  MessageGroupsSnapshot,
+  RewindSnapshotInfo,
+} from '@qwen-code/acp-protocol/child/families/history.js';
 
 export type BridgePromptContentBlock =
   | ContentBlock
@@ -350,26 +364,6 @@ function requireManagedSessionStoreString(
 }
 
 export type { ManagedToolV2Client } from '@qwen-code/qwen-code-core';
-
-export interface MessageGroupsSnapshot {
-  snapshot: string;
-  groups: Array<{
-    id: string;
-    promptId?: string;
-    promptIds?: string[];
-    recordIds: string[];
-  }>;
-}
-
-export interface DeleteMessageGroupsRequest {
-  snapshot: string;
-  groupIds: string[];
-}
-
-export interface DeleteMessageGroupsResponse {
-  deletedGroupIds: string[];
-  deletedPromptIds: string[];
-}
 
 export interface RewindRequest {
   promptId: string;
@@ -892,63 +886,9 @@ export interface BridgeRestoredSession extends BridgeSession {
   replayDegraded?: boolean;
 }
 
-export interface BridgeSessionTranscriptPageRequest {
-  sessionId: string;
-  cursor?: string;
-  atRecordId?: string;
-  snapshot?: string;
-  beforeRecordId?: string;
-  /** Internal newest-page read used to refresh an attached session's UI. */
-  direction?: 'backward';
-  limit?: number;
-  /**
-   * Flush the child recorder without reading or replaying transcript records.
-   * Older children that do not recognize `flushOnly` ignore it and honor
-   * `limit`/`direction`.
-   */
-  flushOnly?: boolean;
-}
-
-export interface BridgeSessionTranscriptPage {
-  v: 1;
-  sessionId: string;
+export interface BridgeSessionTranscriptPage
+  extends Omit<SessionTranscriptPage, 'events'> {
   events: BridgeEvent[];
-  nextCursor?: string;
-  hasMore: boolean;
-  startTime?: string;
-  lastUpdated?: string;
-  partial?: true;
-  replayError?: string;
-  targetRecordId?: string;
-  hasOlder?: boolean;
-}
-
-export interface BridgeSessionTurnIndexPageRequest {
-  sessionId: string;
-  snapshot?: string;
-  start?: number;
-  limit?: number;
-}
-
-export interface BridgeSessionTurnIndexEntry {
-  ordinal: number;
-  turnId: string;
-  kind: 'prompt' | 'realtime' | 'scheduled';
-  promptId?: string;
-  timestamp?: string;
-  label: string;
-  detail?: string;
-}
-
-export interface BridgeSessionTurnIndexPage {
-  v: 1;
-  sessionId: string;
-  snapshot: string;
-  totalTurns: number;
-  start: number;
-  turns: BridgeSessionTurnIndexEntry[];
-  startTime?: string;
-  lastUpdated?: string;
 }
 
 export interface BridgeBranchSessionRequest {
@@ -2281,6 +2221,20 @@ export type WorkspaceCommandResult<M extends string> =
     ? ResultOf<DaemonToChildRequests, M>
     : unknown;
 
+/** The bridge adds the workspace's directory. */
+export type WorkspaceStatusParams<M extends string> =
+  M extends keyof DaemonToChildRequests
+    ? Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>
+    : Record<string, unknown>;
+
+/** What the caller's `idle` returns until the protocol types the method. */
+export type WorkspaceStatusResult<
+  M extends string,
+  T,
+> = M extends keyof DaemonToChildRequests
+  ? ResultOf<DaemonToChildRequests, M>
+  : T;
+
 export interface AcpSessionBridge extends WorkspaceEventBridge {
   retireSessionIfIdle?(
     identity: SessionRetirementIdentity,
@@ -2898,11 +2852,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
    * to forward status methods without coupling to their concrete shapes.
    */
-  queryWorkspaceStatus<T>(
-    method: string,
-    idle: () => T,
-    params?: Record<string, unknown>,
-  ): Promise<T>;
+  queryWorkspaceStatus<M extends string, T>(
+    method: M,
+    idle: () => WorkspaceStatusResult<M, T>,
+    params?: WorkspaceStatusParams<M>,
+  ): Promise<WorkspaceStatusResult<M, T>>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP
@@ -3814,6 +3768,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * workspace runtime control when it is absent.
    */
   getWorkspaceRuntimeLifecycleSnapshot?(): BridgeWorkspaceRuntimeLifecycleSnapshot;
+
+  /** Live OS PID of the workspace-control ACP child, when running. */
+  getWorkspaceControlPid?(): number | undefined;
 
   getRuntimeStopSnapshot?(): BridgeRuntimeStopSnapshot;
   /** Captured cleanup completion; may outlive a failed stop response. */

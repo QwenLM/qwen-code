@@ -4141,7 +4141,7 @@ export class Session implements SessionContext {
             this.config.getCurrentModelRegistryBaseUrl(),
           )
         : '';
-      await this.client.extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId,
@@ -11139,7 +11139,7 @@ export class Session implements SessionContext {
     if (typeof this.config.onChatRecordingFailure === 'function') {
       this.unsubscribeChatRecordingFailure = this.config.onChatRecordingFailure(
         (event) =>
-          this.client.extNotification(CHILD_NOTIFICATIONS.recordingDegraded, {
+          notifyDaemon(this.client, CHILD_NOTIFICATIONS.recordingDegraded, {
             v: 1,
             sessionId: event.sessionId,
             reason: 'write_failed',
@@ -12601,24 +12601,22 @@ export class Session implements SessionContext {
 
     // A2 (#4511): notify attached clients of an in-session mode switch.
     // Mirrors the model-update extNotification in `setModel`.
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModeId: approvalMode,
-        ...(approvalMode === ApprovalMode.PLAN
-          ? {
-              planExecutionMode:
-                this.config.getPlanExecutionMode?.() ??
-                this.config.getPrePlanMode?.(),
-            }
-          : {}),
-      })
-      .catch((error) => {
-        // Advisory only; a failed notification must not fail the mode
-        // switch. Matches the model-update extNotification in `setModel`.
-        debugLogger.debug('mode-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modeUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModeId: approvalMode,
+      ...(approvalMode === ApprovalMode.PLAN
+        ? {
+            planExecutionMode:
+              this.config.getPlanExecutionMode?.() ??
+              this.config.getPrePlanMode?.(),
+          }
+        : {}),
+    }).catch((error) => {
+      // Advisory only; a failed notification must not fail the mode
+      // switch. Matches the model-update extNotification in `setModel`.
+      debugLogger.debug('mode-update extNotification failed', error);
+    });
   }
 
   skipRetryDelay(): boolean {
@@ -12844,16 +12842,14 @@ export class Session implements SessionContext {
     // to `model_switched` and SUPPRESSES it when the bridge itself is driving
     // the change (the HTTP path also flows through this method), avoiding a
     // double publish. Fire-and-forget, matching the MCP-budget extNotification.
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModelId: currentAcpModelId,
-      })
-      .catch((error) => {
-        // Advisory only; a failed notification must not fail the model switch.
-        debugLogger.debug('model-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModelId: currentAcpModelId,
+    }).catch((error) => {
+      // Advisory only; a failed notification must not fail the model switch.
+      debugLogger.debug('model-update extNotification failed', error);
+    });
 
     if (persistDefault) {
       const persistScope = getPersistScopeForModelSelection(this.settings);
@@ -12974,15 +12970,13 @@ export class Session implements SessionContext {
         ? undefined
         : this.config.getCurrentModelRegistryBaseUrl?.(),
     );
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModelId,
-      })
-      .catch((error) => {
-        debugLogger.debug('model-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModelId,
+    }).catch((error) => {
+      debugLogger.debug('model-update extNotification failed', error);
+    });
   }
 
   restoreSessionReasoningSelection(value: unknown): void {
@@ -13203,7 +13197,7 @@ export class Session implements SessionContext {
     // legacy frame for this change, not two. `setMode` omits the flag, so
     // its dual-emit still fires (it has no `sendUpdate`).
     try {
-      await this.client.extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModeId: newModeId,

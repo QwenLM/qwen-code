@@ -94,8 +94,8 @@ describe.skip('stdin context', () => {
       expect(error).toBeInstanceOf(Error);
       const err = error as Error;
 
-      expect(err.message).toContain('Process exited with code 1');
-      expect(err.message).toContain('No input provided via stdin.');
+      expect(err.message).toContain('Process exited with code 42');
+      expect(err.message).toContain('No input provided.');
       console.log('Error message:', err.message);
     }
     const lastRequest = rig.readLastApiRequest();

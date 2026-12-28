@@ -4,10 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ContextStatusRequests } from './families/context-status.js';
+import type {
+  HistoryNotifications,
+  HistoryRequests,
+} from './families/history.js';
 import type {
   LifecycleNotifications,
   LifecycleRequests,
 } from './families/lifecycle.js';
+import type {
+  ModeModelNotifications,
+  ModeModelRequests,
+} from './families/mode-model.js';
 import type {
   TurnControlNotifications,
   TurnControlRequests,
@@ -23,11 +32,16 @@ export type MethodName = Names<(typeof methods)[keyof typeof methods]>;
 // A name is missing here until its family has types.
 export interface DaemonToChildRequests
   extends LifecycleRequests,
-    TurnControlRequests {}
+    TurnControlRequests,
+    ContextStatusRequests,
+    ModeModelRequests,
+    HistoryRequests {}
 export type ChildToDaemonRequests = TurnControlRequestsToDaemon;
 export interface ChildToDaemonNotifications
   extends LifecycleNotifications,
-    TurnControlNotifications {}
+    TurnControlNotifications,
+    ModeModelNotifications,
+    HistoryNotifications {}
 
 export type ParamsOf<Map, M extends keyof Map> = Map[M] extends {
   params: infer P;

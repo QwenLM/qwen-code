@@ -178,9 +178,7 @@ import {
   type ServeSessionAgentsStatus,
   type ServeSessionTeamStatus,
   type ServeSessionAgentTrace,
-  type ServeSessionStatsStatus,
   type ServeSessionContextStatus,
-  type ServeSessionLspStatus,
   type ServeSessionResourcesStatus,
   type ServeSessionSavedWorkflowStatus,
   type ServeSessionTaskRuntimeStatus,
@@ -202,7 +200,17 @@ import {
   META_KEYS,
   QWEN_AGENT_MESSAGE_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type {
+  DeleteMessageGroupsResponse,
+  SessionBranchParams,
+  SessionBranchResult,
+  SessionRewindResult,
+} from '@qwen-code/acp-protocol/child/families/history.js';
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  UserLanguageParams,
+  UserLanguageResult,
+} from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type {
   SessionTurnStatusResult,
   TurnResultRecordPayload,
@@ -368,6 +376,8 @@ import {
   type BridgeSessionTurnIndexPageRequest,
   type BridgeGenerationStreamEvent,
   type BridgeWorkspaceGenerationStreamEvent,
+  type WorkspaceStatusParams,
+  type WorkspaceStatusResult,
   type BridgePromptContentBlock,
   type BridgePromptRequest,
   type RuntimeMcpServerAddResult,
@@ -5300,6 +5310,7 @@ export function createSessionControlPlane(
           );
         });
       },
+      opts.resolveSessionAccess,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -6596,9 +6607,10 @@ export function createSessionControlPlane(
       let succeeded = false;
       statusCache.invalidate(entry.events, 'context');
       try {
-        const response = (await raceLongLived(
+        const response = await raceLongLived(
           withTimeout(
-            entry.connection.extMethod(
+            requestChild(
+              entry.connection,
               SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
               {
                 sessionId: entry.sessionId,
@@ -6610,11 +6622,7 @@ export function createSessionControlPlane(
             SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
           ),
           getTransportClosedReject(entry),
-        )) as {
-          previous: ApprovalMode;
-          current: ApprovalMode;
-          planExecutionMode?: ApprovalMode;
-        };
+        );
 
         if (
           typeof response.current !== 'string' ||
@@ -6632,8 +6640,9 @@ export function createSessionControlPlane(
         ) {
           throw new Error('Agent returned an invalid plan execution mode');
         }
-        const planExecutionMode =
-          response.current === 'plan' ? response.planExecutionMode : undefined;
+        const planExecutionMode = (
+          response.current === 'plan' ? response.planExecutionMode : undefined
+        ) as ApprovalMode | undefined;
 
         let persisted = false;
         if (persist) {
@@ -6680,8 +6689,8 @@ export function createSessionControlPlane(
         succeeded = true;
         return {
           sessionId: entry.sessionId,
-          mode: response.current,
-          previous: response.previous,
+          mode: response.current as ApprovalMode,
+          previous: response.previous as ApprovalMode,
           persisted,
           ...(planExecutionMode ? { planExecutionMode } : {}),
         };
@@ -7034,12 +7043,12 @@ export function createSessionControlPlane(
     return current;
   };
 
-  const requestWorkspaceStatus = async <T>(
-    method: string,
-    idle: () => T,
-    params: Record<string, unknown> = {},
+  const requestWorkspaceStatus = async <M extends string, T>(
+    method: M,
+    idle: () => WorkspaceStatusResult<M, T>,
+    params?: WorkspaceStatusParams<M>,
     managedServerNames?: ReadonlySet<string>,
-  ): Promise<T> => {
+  ): Promise<WorkspaceStatusResult<M, T>> => {
     const info = liveChannelInfo();
     if (!info) {
       if (
@@ -7049,7 +7058,7 @@ export function createSessionControlPlane(
         return {
           ...workspaceMcpStatusCache,
           source: 'cache',
-        } as T;
+        } as unknown as WorkspaceStatusResult<M, T>;
       }
       return idle();
     }
@@ -7084,7 +7093,7 @@ export function createSessionControlPlane(
       if (method === SERVE_STATUS_EXT_METHODS.workspaceMcp) {
         const rawStatus = response as unknown as ServeWorkspaceMcpStatus;
         if (!Array.isArray(rawStatus.servers)) {
-          return response as unknown as T;
+          return response as unknown as WorkspaceStatusResult<M, T>;
         }
         const rawServers = rawStatus.servers;
         const effectiveManagedServerNames = new Set([
@@ -7138,7 +7147,7 @@ export function createSessionControlPlane(
         workspaceMcpStatusCache =
           response as unknown as ServeWorkspaceMcpStatus;
       }
-      return response as unknown as T;
+      return response as unknown as WorkspaceStatusResult<M, T>;
     });
   };
 
@@ -7193,33 +7202,30 @@ export function createSessionControlPlane(
   // The last sessionless language change on a paired Bridge. A Legacy child
   // re-reads the persisted settings when it starts; a Managed channel that
   // starts later is sent this before its first session request instead.
-  let rememberedUserLanguage:
-    | { language: string; syncOutputLanguage: boolean; scope?: 'workspace' }
-    | undefined;
+  let rememberedUserLanguage: UserLanguageParams | undefined;
   const sendUserLanguage = (
     info: ChannelInfo,
-    params: {
-      language: string;
-      syncOutputLanguage: boolean;
-      scope?: 'workspace';
-      outputOnly?: boolean;
-    },
-  ): Promise<{ language: string; sessions: number; failed: number }> => {
+    params: UserLanguageParams,
+  ): Promise<UserLanguageResult> => {
     const response = statusCache.withChannelContextMutation(info, () =>
       withTimeout(
         raceLongLived(
-          info.connection.extMethod(SERVE_CONTROL_EXT_METHODS.userLanguage, {
-            language: params.language,
-            syncOutputLanguage: params.syncOutputLanguage,
-            ...(params.scope ? { scope: params.scope } : {}),
-            ...(params.outputOnly ? { outputOnly: true } : {}),
-          }),
+          requestChild(
+            info.connection,
+            SERVE_CONTROL_EXT_METHODS.userLanguage,
+            {
+              language: params.language,
+              syncOutputLanguage: params.syncOutputLanguage,
+              ...(params.scope ? { scope: params.scope } : {}),
+              ...(params.outputOnly ? { outputOnly: true } : {}),
+            },
+          ),
           getChannelClosedReject(info),
         ),
         initTimeoutMs,
         SERVE_CONTROL_EXT_METHODS.userLanguage,
       ),
-    ) as Promise<{ language: string; sessions: number; failed: number }>;
+    );
     info.userLanguageDelivery = response.then(
       () => undefined,
       () => undefined,
@@ -7570,9 +7576,10 @@ export function createSessionControlPlane(
     // flight; we re-run once after releasing the guard (see `finally`).
     let rerun = false;
     try {
-      const status = await requestSessionStatus<ServeSessionContextStatus>(
+      const status = await requestSessionStatus(
         entry.sessionId,
         SERVE_STATUS_EXT_METHODS.sessionContext,
+        {},
       );
       if (genOf() !== genBefore) {
         // A newer change published during our RPC; its own
@@ -8078,7 +8085,7 @@ export function createSessionControlPlane(
     entry.generatedUiRefreshGeneration = generation;
     setGeneratedUiStatus(entry, undefined);
     try {
-      const response = await requestSessionStatus<ServeSessionContextStatus>(
+      const response = await requestSessionStatus(
         entry.sessionId,
         SERVE_STATUS_EXT_METHODS.sessionContext,
         {},
@@ -8275,7 +8282,7 @@ export function createSessionControlPlane(
   };
 
   const restoredArtifactSnapshotFromState = (
-    state: BridgeSessionState,
+    state: Pick<BridgeSessionState, 'artifactSnapshot'>,
   ): RebuiltSessionArtifactSnapshot | undefined => {
     const candidate = state.artifactSnapshot;
     const warnings: string[] = [];
@@ -8305,7 +8312,7 @@ export function createSessionControlPlane(
   };
 
   const artifactSnapshotUnavailableReason = (
-    state: BridgeSessionState,
+    state: Pick<BridgeSessionState, 'artifactSnapshotUnavailable'>,
   ): string | undefined => {
     const reason = state.artifactSnapshotUnavailable;
     return typeof reason === 'string' && reason ? reason : undefined;
@@ -8336,10 +8343,11 @@ export function createSessionControlPlane(
     req: BridgeSessionTranscriptPageRequest,
   ): Promise<BridgeSessionTranscriptPage> {
     try {
-      const response = await withSessionReadControl(req.sessionId, (info) =>
+      return await withSessionReadControl(req.sessionId, (info) =>
         withTimeout(
           raceLongLived(
-            info.connection.extMethod(
+            requestChild(
+              info.connection,
               SERVE_STATUS_EXT_METHODS.sessionTranscript,
               { ...req, cwd: boundWorkspace },
             ),
@@ -8349,7 +8357,6 @@ export function createSessionControlPlane(
           SERVE_STATUS_EXT_METHODS.sessionTranscript,
         ),
       );
-      return response as unknown as BridgeSessionTranscriptPage;
     } catch (err) {
       if (isAcpSessionResourceNotFound(err, req.sessionId)) {
         throw new SessionNotFoundError(req.sessionId);
@@ -8369,10 +8376,11 @@ export function createSessionControlPlane(
     req: BridgeSessionTurnIndexPageRequest,
   ): Promise<BridgeSessionTurnIndexPage> {
     try {
-      const response = await withSessionReadControl(req.sessionId, (info) =>
+      return await withSessionReadControl(req.sessionId, (info) =>
         withTimeout(
           raceLongLived(
-            info.connection.extMethod(
+            requestChild(
+              info.connection,
               SERVE_STATUS_EXT_METHODS.sessionTurnIndex,
               { ...req, cwd: boundWorkspace },
             ),
@@ -8382,7 +8390,6 @@ export function createSessionControlPlane(
           SERVE_STATUS_EXT_METHODS.sessionTurnIndex,
         ),
       );
-      return response as unknown as BridgeSessionTurnIndexPage;
     } catch (err) {
       if (isAcpSessionResourceNotFound(err, req.sessionId)) {
         throw new SessionNotFoundError(req.sessionId);
@@ -11318,6 +11325,10 @@ export function createSessionControlPlane(
       return liveChannelInfos().length;
     },
 
+    getWorkspaceControlPid() {
+      return liveChannelInfo()?.channel.pid;
+    },
+
     getWorkspaceRuntimeLifecycleSnapshot() {
       const channels = liveChannelInfos();
       const runtimeLive = channels.length > 0;
@@ -13449,22 +13460,27 @@ export function createSessionControlPlane(
             // lives on A; routing through B reports session-not-found or
             // operates on the wrong runtime state. The NEW session's
             // restore below stays on the intended channel.
-            const mutation = entry.connection.extMethod(
-              isSideTask
-                ? SERVE_CONTROL_EXT_METHODS.sessionSideTask
-                : SERVE_CONTROL_EXT_METHODS.sessionBranch,
-              {
-                sessionId,
-                cwd: boundWorkspace,
-                name: req.name,
-                ...(req.atRecordId !== undefined
-                  ? { atRecordId: req.atRecordId }
-                  : {}),
-                ...(req.targetSessionId !== undefined
-                  ? { targetSessionId: req.targetSessionId }
-                  : {}),
-              },
-            );
+            const params: SessionBranchParams = {
+              sessionId,
+              cwd: boundWorkspace,
+              name: req.name,
+              ...(req.atRecordId !== undefined
+                ? { atRecordId: req.atRecordId }
+                : {}),
+              ...(req.targetSessionId !== undefined
+                ? { targetSessionId: req.targetSessionId }
+                : {}),
+            };
+            const mutation = isSideTask
+              ? (entry.connection.extMethod(
+                  SERVE_CONTROL_EXT_METHODS.sessionSideTask,
+                  params,
+                ) as Promise<unknown> as Promise<SessionBranchResult>)
+              : requestChild(
+                  entry.connection,
+                  SERVE_CONTROL_EXT_METHODS.sessionBranch,
+                  params,
+                );
             // ACP cannot cancel a branch after dispatch. Keep the queue and
             // reservation until its real outcome is known so a caller never sees
             // a timeout followed by an unobserved committed session. The
@@ -13474,16 +13490,11 @@ export function createSessionControlPlane(
             const result = await harness.withWorkspaceControl(
               sourceCi.harness,
               async () => {
-                let settled: {
-                  newSessionId: string;
-                  title?: string;
-                  displayName?: string;
-                };
                 try {
-                  settled = (await raceLongLived(
+                  return await raceLongLived(
                     mutation,
                     getTransportClosedReject(entry),
-                  )) as typeof settled;
+                  );
                 } catch (err) {
                   const data = (err as { data?: unknown })?.data;
                   if (
@@ -13499,7 +13510,6 @@ export function createSessionControlPlane(
                   }
                   throw err;
                 }
-                return settled;
               },
             );
 
@@ -15063,7 +15073,7 @@ export function createSessionControlPlane(
             typeof params?.['serverName'] === 'string'
           ) {
             invalidateWorkspaceMcpDetailCache(params['serverName']);
-            await requestWorkspaceStatus<ServeWorkspaceMcpStatus>(
+            await requestWorkspaceStatus(
               SERVE_STATUS_EXT_METHODS.workspaceMcp,
               () => {
                 throw new BridgeChannelClosedError(
@@ -15336,9 +15346,10 @@ export function createSessionControlPlane(
       return statusCache.read(sessionId, 'context', async () =>
         modelSwitch.guardedContext(
           entry,
-          await requestSessionStatus<ServeSessionContextStatus>(
+          await requestSessionStatus(
             sessionId,
             SERVE_STATUS_EXT_METHODS.sessionContext,
+            {},
           ),
         ),
       );
@@ -15349,9 +15360,10 @@ export function createSessionControlPlane(
         getEntry: (id) => byId.get(id),
         readContext: (id) =>
           statusCache.read<ServeSessionContextStatus>(id, 'context', () =>
-            requestSessionStatus<ServeSessionContextStatus>(
+            requestSessionStatus(
               id,
               SERVE_STATUS_EXT_METHODS.sessionContext,
+              {},
             ),
           ),
         invalidateContext: (entry) =>
@@ -15394,6 +15406,7 @@ export function createSessionControlPlane(
       return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionSupportedCommands,
+        {},
       );
     },
 
@@ -15457,9 +15470,10 @@ export function createSessionControlPlane(
     },
 
     async getSessionLspStatus(sessionId) {
-      return requestSessionStatus<ServeSessionLspStatus>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionLspStatus,
+        {},
       );
     },
 
@@ -15805,9 +15819,10 @@ export function createSessionControlPlane(
 
     async getSessionStatsStatus(sessionId) {
       return statusCache.read(sessionId, 'stats', () =>
-        requestSessionStatus<ServeSessionStatsStatus>(
+        requestSessionStatus(
           sessionId,
           SERVE_STATUS_EXT_METHODS.sessionStats,
+          {},
         ),
       );
     },
@@ -16113,9 +16128,10 @@ export function createSessionControlPlane(
         beginSideRequest,
         transportClosed,
         readContext: () =>
-          requestSessionStatus<ServeSessionContextStatus>(
+          requestSessionStatus(
             sessionId,
             SERVE_STATUS_EXT_METHODS.sessionContext,
+            {},
           ),
         assertOwner: () => {
           assertAttachableSessionEntry(sessionId, entry);
@@ -16216,13 +16232,14 @@ export function createSessionControlPlane(
         context?.clientId,
       );
 
-      const result = (await statusCache.withInvalidation(
+      const result = await statusCache.withInvalidation(
         entry.events,
         'context',
         () =>
           raceLongLived(
             withTimeout(
-              entry.connection.extMethod(
+              requestChild(
+                entry.connection,
                 SERVE_CONTROL_EXT_METHODS.sessionLanguage,
                 {
                   sessionId,
@@ -16235,11 +16252,7 @@ export function createSessionControlPlane(
             ),
             getTransportClosedReject(entry),
           ),
-      )) as {
-        language: string;
-        outputLanguage: string | null;
-        refreshed: boolean;
-      };
+      );
 
       try {
         entry.events.publish({
@@ -16295,11 +16308,7 @@ export function createSessionControlPlane(
       const results = await Promise.allSettled(
         channels.map((info) => sendUserLanguage(info, params)),
       );
-      const applied: Array<{
-        language: string;
-        sessions: number;
-        failed: number;
-      }> = [];
+      const applied: UserLanguageResult[] = [];
       let rejection: unknown;
       results.forEach((settled, index) => {
         if (settled.status === 'fulfilled') {
@@ -17483,7 +17492,8 @@ export function createSessionControlPlane(
         try {
           await withTimeout(
             raceLongLived(
-              entry.connection.extMethod(
+              requestChild(
+                entry.connection,
                 SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
                 { sessionId, command, output: historyOutput, exitCode },
               ),
@@ -17527,6 +17537,7 @@ export function createSessionControlPlane(
       return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionMessageGroups,
+        {},
       );
     },
 
@@ -17554,27 +17565,22 @@ export function createSessionControlPlane(
       }
       const result = entry.promptQueue.then(async () => {
         if (entry.closing) throw new SessionNotFoundError(sessionId);
-        let response: { deletedGroupIds: string[]; deletedPromptIds: string[] };
+        let response: DeleteMessageGroupsResponse;
         let contextError: unknown;
         try {
           statusCache.invalidateContextAndStats(entry.events);
-          response = (await raceLongLived(
-            entry.connection.extMethod(
+          response = await raceLongLived(
+            requestChild(
+              entry.connection,
               SERVE_CONTROL_EXT_METHODS.sessionMessagesDelete,
               { sessionId, ...req },
             ),
             getTransportClosedReject(entry),
-          )) as typeof response;
+          );
         } catch (error) {
-          const data = (
-            error as {
-              data?: {
-                errorKind?: string;
-                deletedGroupIds?: string[];
-                deletedPromptIds?: string[];
-              };
-            }
-          ).data;
+          const { data } = error as {
+            data?: { errorKind?: string } & Partial<typeof response>;
+          };
           if (data?.errorKind !== 'message_deletion_context_unavailable')
             throw error;
           contextError = error;
@@ -17596,16 +17602,12 @@ export function createSessionControlPlane(
         entry.events.resetReplay();
         const replayStartEventId = entry.events.lastEventId;
         try {
-          const replay = (await raceLongLived(
-            entry.connection.extMethod(SESSION_LOAD_UPDATES_METHOD, {
+          const replay = await raceLongLived(
+            requestChild(entry.connection, SESSION_LOAD_UPDATES_METHOD, {
               sessionId,
             }),
             getTransportClosedReject(entry),
-          )) as {
-            updates?: SessionUpdate[];
-            partial?: boolean;
-            replayError?: string;
-          };
+          );
           if (entry.events.lastEventId !== replayStartEventId)
             throw new Error(
               'Session changed while rebuilding deleted-message replay',
@@ -17646,6 +17648,7 @@ export function createSessionControlPlane(
       return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots,
+        {},
       );
     },
 
@@ -17695,9 +17698,11 @@ export function createSessionControlPlane(
         if (entry.closing) {
           throw new SessionNotFoundError(sessionId, 'The session is closing');
         }
-        const directory = await requestSessionStatus<{
-          snapshots: Array<{ promptId: string; daemonPromptId?: string }>;
-        }>(sessionId, SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots);
+        const directory = await requestSessionStatus(
+          sessionId,
+          SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots,
+          {},
+        );
         const snapshots = Array.isArray(directory.snapshots)
           ? directory.snapshots
           : [];
@@ -17842,15 +17847,16 @@ export function createSessionControlPlane(
           );
         }
         const prefix = replay.slice(0, boundaries[0]);
-        let response: Record<string, unknown>;
+        let response: SessionRewindResult;
         try {
           // ACP cannot cancel a rewind after dispatch. Keep the queue until
           // its real outcome is known so a caller never sees a timeout
           // followed by an unobserved history truncation + file restores —
           // same hazard the branch path documents.
           statusCache.invalidateContextAndStats(entry.events);
-          response = (await raceLongLived(
-            entry.connection.extMethod(
+          response = await raceLongLived(
+            requestChild(
+              entry.connection,
               SERVE_CONTROL_EXT_METHODS.sessionRewind,
               {
                 sessionId,
@@ -17859,7 +17865,7 @@ export function createSessionControlPlane(
               },
             ),
             getTransportClosedReject(entry),
-          )) as Record<string, unknown>;
+          );
         } catch (err) {
           const data = (err as { data?: unknown })?.data;
           if (data && typeof data === 'object' && 'errorKind' in data) {
@@ -17892,15 +17898,12 @@ export function createSessionControlPlane(
         entry.enrichedTerminalPromptIds.clear();
         entry.rewindGeneration += 1;
 
-        const targetTurnIndex = (response['targetTurnIndex'] as number) ?? 0;
-        const filesChanged = (response['filesChanged'] as string[]) ?? [];
-        const filesFailed = (response['filesFailed'] as string[]) ?? [];
-        const artifactSnapshot = restoredArtifactSnapshotFromState(
-          response as BridgeSessionState,
-        );
-        const artifactSnapshotUnavailable = artifactSnapshotUnavailableReason(
-          response as BridgeSessionState,
-        );
+        const targetTurnIndex = response.targetTurnIndex ?? 0;
+        const filesChanged = response.filesChanged ?? [];
+        const filesFailed = response.filesFailed ?? [];
+        const artifactSnapshot = restoredArtifactSnapshotFromState(response);
+        const artifactSnapshotUnavailable =
+          artifactSnapshotUnavailableReason(response);
         const beforeArtifacts = (await entry.artifacts.list()).artifacts;
         const shouldRestoreArtifactSnapshot =
           artifactSnapshot !== undefined &&
@@ -18087,7 +18090,7 @@ export function createSessionControlPlane(
               else runtimeMcpServerDisabled.delete(serverName);
               runtimeMcpServerConfigRevision++;
             }
-            await requestWorkspaceStatus<ServeWorkspaceMcpStatus>(
+            await requestWorkspaceStatus(
               SERVE_STATUS_EXT_METHODS.workspaceMcp,
               () => {
                 throw new BridgeChannelClosedError(
