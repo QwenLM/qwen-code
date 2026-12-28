@@ -297,6 +297,31 @@ describe('Managed approval presentation', () => {
     expect(request.contentIsInput).toBe(true);
   });
 
+  it('keeps the full command preview for other tools without a transcript', () => {
+    const preview = JSON.stringify({
+      toolName: 'run_shell_command',
+      input: {
+        command: 'npm test',
+        directory: 'packages/web-shell',
+        timeout: 5000,
+      },
+    });
+    const request = toManagedPermissionRequest(
+      {
+        ...action,
+        toolName: 'run_shell_command',
+        inputPreview: {
+          text: preview,
+          truncated: false,
+          byteLength: preview.length,
+        },
+      },
+      [],
+    );
+    expect(request.rawInput).toBeUndefined();
+    expect(request.content).toEqual([{ type: 'text', text: preview }]);
+  });
+
   it('matches a row keyed by a Java itemId through its tool call ID', () => {
     const messages = managedEventsToMessages(
       [

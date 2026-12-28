@@ -66,7 +66,8 @@ export function toManagedPermissionRequest(
           !Array.isArray(input) &&
           (action.toolName === 'exit_plan_mode'
             ? typeof (input as Record<string, unknown>)['plan'] === 'string'
-            : record['toolName'] === action.toolName)
+            : action.toolName === 'write_file' &&
+              record['toolName'] === action.toolName)
         )
           rawInput = input as Record<string, unknown>;
       }
