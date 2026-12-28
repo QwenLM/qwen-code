@@ -536,14 +536,107 @@ describe('WorkspaceGitState', () => {
   });
 
   it.each([
+    { from: 'main', to: 'feature', detached: false },
+    { from: 'a1b2c3d', to: 'e4f5a6b', detached: true },
+  ])(
+    'recovers a checkout from $from to $to without a watcher notification',
+    async ({ from, to, detached }) => {
+      resolveBranchNameMock.mockResolvedValue(from);
+      watchRepoBranchMock.mockResolvedValue(() => {});
+      // A detached checkout can change only the SHA, not the counters.
+      const initial = detached
+        ? summary({ branch: null, detached: true, staged: 2 })
+        : summary({ branch: from, hasHead: false });
+      getGitWorkingTreeStatusMock.mockResolvedValueOnce(initial);
+      const state = new WorkspaceGitState();
+      const { bridge, publishWorkspaceEvent } = bridgeWith();
+      const refresh = () =>
+        state.getStatus('/workspace', bridge, { wait: true });
+      await expect(refresh()).resolves.toMatchObject({
+        branch: from,
+        staged: initial.staged,
+      });
+      publishWorkspaceEvent.mockClear();
+
+      resolveBranchNameMock.mockResolvedValue(to);
+      getGitWorkingTreeStatusMock.mockResolvedValue(
+        summary({ branch: detached ? null : to, detached, staged: 2 }),
+      );
+      const current = await refresh();
+      expect(current).toMatchObject({ branch: to, staged: 2, hasHead: true });
+      await expect(state.getStatus('/workspace', bridge)).resolves.toEqual(
+        current,
+      );
+      await expect(refresh()).resolves.toMatchObject({ branch: to, staged: 2 });
+      expect(publishWorkspaceEvent.mock.calls).toEqual([
+        [
+          {
+            type: 'git_branch_changed',
+            data: { workspaceCwd: '/workspace', branch: to },
+          },
+        ],
+        [{ type: 'git_status_changed', data: current }],
+      ]);
+      state.dispose();
+    },
+  );
+
+  it('ignores a late watcher read after a refresh finds a newer checkout', async () => {
+    resolveBranchNameMock.mockResolvedValue('main');
+    watchRepoBranchMock.mockResolvedValue(() => {});
+    getGitWorkingTreeStatusMock.mockResolvedValueOnce(summary());
+    const state = new WorkspaceGitState();
+    const { bridge } = bridgeWith();
+    const refresh = () => state.getStatus('/workspace', bridge, { wait: true });
+    await refresh();
+    let finish!: (branch: string) => void;
+    resolveBranchNameMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const [, onChange] = watchRepoBranchMock.mock.calls[0];
+    onChange();
+    resolveBranchNameMock.mockResolvedValue('feature');
+    getGitWorkingTreeStatusMock.mockResolvedValueOnce(
+      summary({ branch: 'feature' }),
+    );
+    const current = await refresh();
+    expect(current.branch).toBe('feature');
+    finish('main');
+    await expect(state.getStatus('/workspace', bridge)).resolves.toEqual(
+      current,
+    );
+    state.dispose();
+  });
+
+  it('drops detached counts if HEAD moves during a silent refresh', async () => {
+    resolveBranchNameMock.mockResolvedValue('a1b2c3d');
+    watchRepoBranchMock.mockResolvedValue(() => {});
+    getGitWorkingTreeStatusMock.mockImplementationOnce(async () => {
+      resolveBranchNameMock.mockResolvedValue('e4f5a6b');
+      return summary({ branch: null, detached: true, staged: 3 });
+    });
+    const state = new WorkspaceGitState();
+    const { bridge, publishWorkspaceEvent } = bridgeWith();
+    await expect(
+      state.getStatus('/workspace', bridge, { wait: true }),
+    ).resolves.toEqual({ v: 2, workspaceCwd: '/workspace', branch: 'e4f5a6b' });
+    expect(publishWorkspaceEvent).toHaveBeenCalledOnce();
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'git_branch_changed',
+      data: { workspaceCwd: '/workspace', branch: 'e4f5a6b' },
+    });
+    state.dispose();
+  });
+
+  it.each([
     { head: 'main', branch: 'main', detached: false },
     { head: 'a1b2c3d', branch: null, detached: true },
   ])(
     'never relabels cached or in-flight counts from $head after checkout',
     async ({ head, branch, detached }) => {
-      resolveBranchNameMock
-        .mockResolvedValueOnce(head)
-        .mockResolvedValue('feature');
+      resolveBranchNameMock.mockResolvedValue(head);
       watchRepoBranchMock.mockResolvedValue(() => {});
       getGitWorkingTreeStatusMock.mockResolvedValueOnce(
         summary({ branch, detached, staged: 3 }),
@@ -568,6 +661,7 @@ describe('WorkspaceGitState', () => {
         expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(2),
       );
 
+      resolveBranchNameMock.mockResolvedValue('feature');
       const [, onChange] = watchRepoBranchMock.mock.calls[0];
       onChange();
       await vi.waitFor(() =>
@@ -605,14 +699,13 @@ describe('WorkspaceGitState', () => {
   );
 
   it('rechecks the branch if a checkout follows publication before the waiter resumes', async () => {
-    resolveBranchNameMock
-      .mockResolvedValueOnce('main')
-      .mockResolvedValue('feature');
+    resolveBranchNameMock.mockResolvedValue('main');
     watchRepoBranchMock.mockResolvedValue(() => {});
     getGitWorkingTreeStatusMock.mockResolvedValueOnce(summary({ staged: 3 }));
     const state = new WorkspaceGitState();
     const { bridge, publishWorkspaceEvent } = bridgeWith();
     publishWorkspaceEvent.mockImplementationOnce(() => {
+      resolveBranchNameMock.mockResolvedValue('feature');
       const [, onChange] = watchRepoBranchMock.mock.calls[0];
       onChange();
     });

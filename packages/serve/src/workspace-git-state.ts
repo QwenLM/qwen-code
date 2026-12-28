@@ -43,7 +43,7 @@ interface WorkspaceGitEntry {
   dispose: () => void;
   /** Last computed working-tree summary; served as last-known on fast paths. */
   status?: GitWorkingTreeStatus;
-  /** Cache identity includes the watcher's short SHA for a detached HEAD. */
+  /** Cache identity includes the short SHA for a detached HEAD. */
   statusBranch?: string | null;
   statusComputedAt?: number;
   /** In-flight working-tree computation, shared by all callers. */
@@ -61,13 +61,6 @@ interface WorkspaceGitEntry {
  * subprocesses.
  */
 const BACKGROUND_REFRESH_THROTTLE_MS = 2_000;
-
-function matchesBranch(
-  branch: string | undefined,
-  statusBranch: string | null | undefined,
-): boolean {
-  return branch === undefined || branch === statusBranch;
-}
 
 function sameWorkingTreeStatus(
   a: GitWorkingTreeStatus,
@@ -131,7 +124,7 @@ export class WorkspaceGitState {
     const refresh = this.startRefresh(workspaceCwd, entry, bridge, wait);
     const status = wait ? await refresh : entry.status;
     // The watcher can advance before a waiter resumes.
-    const current = matchesBranch(entry.branch, entry.statusBranch);
+    const current = entry.branch === entry.statusBranch;
     return this.materialize(workspaceCwd, entry, current ? status : undefined);
   }
 
@@ -226,22 +219,22 @@ export class WorkspaceGitState {
     ) {
       return undefined;
     }
+    const firstRefresh = entry.refreshStartedAt === undefined;
     entry.refreshStartedAt = Date.now();
-    const branchAtStart = entry.branch;
     const run = (async () => {
-      const status = await getGitWorkingTreeStatus(workspaceCwd).catch(
-        (err) => {
-          writeStderrLineSafe(
-            `qwen serve: git status failed for ${workspaceCwd}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-          return null;
-        },
-      );
+      // A reflog watcher may be missing. Detached status has no commit ID,
+      // so bracket the read with HEAD checks, reusing the initial entry read.
+      if (!firstRefresh) await this.refreshBranch(workspaceCwd, entry, bridge);
+      const branchAtStart = entry.branch;
+      const status = await getGitWorkingTreeStatus(workspaceCwd);
       if (!status) return;
+      await this.refreshBranch(workspaceCwd, entry, bridge);
       const statusBranch = status.detached ? branchAtStart : status.branch;
-      if (!matchesBranch(entry.branch, statusBranch)) return;
+      if (statusBranch == null || entry.branch !== statusBranch) return;
       const changed =
-        !entry.status || !sameWorkingTreeStatus(entry.status, status);
+        entry.statusBranch !== statusBranch ||
+        !entry.status ||
+        !sameWorkingTreeStatus(entry.status, status);
       entry.status = status;
       entry.statusBranch = statusBranch;
       entry.statusComputedAt = Date.now();
@@ -257,7 +250,12 @@ export class WorkspaceGitState {
         }
       }
       return status;
-    })();
+    })().catch((err) => {
+      writeStderrLineSafe(
+        `qwen serve: git status failed for ${workspaceCwd}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return undefined;
+    });
     entry.statusPromise = run;
     void run.finally(() => {
       if (entry.statusPromise === run) {
@@ -292,19 +290,29 @@ export class WorkspaceGitState {
       branch: await resolveBranchName(workspaceCwd),
       dispose: () => {},
     };
-    const refresh = async () => {
-      const branch = await resolveBranchName(workspaceCwd);
-      if (branch === entry.branch) return;
-      entry.branch = branch;
-      if (entry.disposed) return;
+    entry.dispose = await watchRepoBranch(workspaceCwd, () => {
+      void this.refreshBranch(workspaceCwd, entry, bridge).catch(() => {});
+    });
+    return entry;
+  }
+
+  private async refreshBranch(
+    workspaceCwd: string,
+    entry: WorkspaceGitEntry,
+    bridge: WorkspaceEventPublisher,
+  ): Promise<void> {
+    const previous = entry.branch;
+    const branch = await resolveBranchName(workspaceCwd);
+    if (entry.disposed || entry.branch !== previous || branch === previous)
+      return;
+    entry.branch = branch;
+    try {
       bridge.publishWorkspaceEvent({
         type: 'git_branch_changed',
         data: { workspaceCwd, branch: branch ?? null },
       });
-    };
-    entry.dispose = await watchRepoBranch(workspaceCwd, () => {
-      void refresh().catch(() => {});
-    });
-    return entry;
+    } catch {
+      // A failed notification must not discard a valid status read.
+    }
   }
 }
