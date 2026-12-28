@@ -562,8 +562,7 @@ public final class ManagedGitHubPrPreview {
             pending.entrySet().removeIf(e -> e.getKey() < requestGeneration
                     && e.getValue().sameWorkspace(tenant, null, workspace)
                     && (e.getValue().workspace().cwdRelative().equals(cwd)
-                    || (remoteProofRejected && ManagedGitHubPrPreviewCache.isAncestorOrDescendantCwd(
-                    cwd, e.getValue().workspace().cwdRelative()))));
+                    || (remoteProofRejected && matchRepoId == null)));
             if (previewCacheActive) {
                 cache.revokeObservedRepository(proofInvalidated, remoteProofRejected,
                         tenant, matchScopeActor, workspace, cwd,

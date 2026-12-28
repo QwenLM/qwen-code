@@ -490,16 +490,6 @@ final class ManagedGitHubPrPreviewCache {
                 && (!sameActor || observedScope.revision().equals(targetScope.revision()));
     }
 
-    static boolean isAncestorOrDescendantCwd(String first, String second) {
-        if (first == null || second == null) {
-            return false;
-        }
-        if (first.equals(second) || ".".equals(first) || ".".equals(second)) {
-            return true;
-        }
-        return first.startsWith(second + "/") || second.startsWith(first + "/");
-    }
-
     static boolean matchesObservedInvalidation(boolean proofInvalidated, boolean remoteProofRejected,
             String targetActor, String targetCwd, String targetRepoId, String targetRepoName,
             PreviewScope targetScope, long targetGeneration,
@@ -522,7 +512,6 @@ final class ManagedGitHubPrPreviewCache {
                 return true;
             }
             return remoteProofRejected && observedRepoId == null
-                    && isAncestorOrDescendantCwd(observedCwd, targetCwd)
                     && (observedScope == null
                     || observedScope.credentialGeneration().equals(targetScope.credentialGeneration()));
         }
@@ -541,8 +530,7 @@ final class ManagedGitHubPrPreviewCache {
         if (sameRepoId) {
             return true;
         }
-        return remoteProofRejected && observedRepoId == null
-                && isAncestorOrDescendantCwd(observedCwd, targetCwd);
+        return remoteProofRejected && observedRepoId == null;
     }
 
     synchronized int size() {

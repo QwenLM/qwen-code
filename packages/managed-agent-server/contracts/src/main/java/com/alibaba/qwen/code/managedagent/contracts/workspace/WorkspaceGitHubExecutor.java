@@ -11,7 +11,8 @@ public interface WorkspaceGitHubExecutor {
     record PreviewScope(String revision, String gitIdentity, String credentialGeneration) { }
 
     final class PreviewScopeChangedException extends ManagedAgentException {
-        private final PreviewScope scope;
+        private static final long serialVersionUID = 1L;
+        private final transient PreviewScope scope;
         private final boolean remoteProofRejected;
 
         public PreviewScopeChangedException(PreviewScope scope, boolean remoteProofRejected) {

@@ -377,10 +377,9 @@ class ManagedGitHubPrPreviewCacheEdgeCasesTest {
     }
 
     @Test
-    void coldPreviewScopeChangedExceptionPreservesScopeAndRevokesConcurrentSameCwdAndDescendantNotSiblingRepo()
+    void coldPreviewScopeChangedExceptionPreservesScopeAndRevokesSiblingSubdirSameCred()
             throws Exception {
         var rootScope = new PreviewScope("rev-root", GIT_A, "cred-1");
-        var subScope = new PreviewScope("rev-sub", GIT_SUB, "cred-1");
 
         // 2a. Cold R1 (gen=1, ".") races with R2 (gen=2, ".", repo-1); R1 fails with PreviewScopeChangedException
         var r1Entered = new CountDownLatch(1);
@@ -412,33 +411,58 @@ class ManagedGitHubPrPreviewCacheEdgeCasesTest {
         assertThat(service.cacheSize()).isZero();
         assertThat(service.activeHandles()).isZero();
 
-        // 2b. E_sub on "packages/sub" (gen=1), nothing on "."; cold R1 on "." throws remoteProofRejected=true ->
-        // E_sub evicted; cold failure on "repo-a" does NOT evict unrelated sibling "repo-b".
-        var svcTree = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
+        // 2b. Cold previewScopeChanged (remoteProofRejected=true, matchRepoId=null) on first-ever sibling subdir
+        // packages/a evicts cached E_b & H_b on packages/b (same cred-1) so subsequent prefer performs a live read,
+        // while preserving post-rotation cred-2 on packages/b and keeping observedRepoId!=null matching precise.
+        var svcSibling = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
+        var scopeACred1 = new PreviewScope("rev-a", GIT_A, "cred-1");
+        var scopeBCred1 = new PreviewScope("rev-b", GIT_SUB, "cred-1");
+        var scopeBCred2 = new PreviewScope("rev-b", GIT_SUB, "cred-2");
+        var bReads = new AtomicInteger();
         doAnswer(call -> {
             WorkspaceSelection sel = call.getArgument(2);
-            if ("packages/sub".equals(sel.cwdRelative())) {
-                return summaryResult(subScope, "repo-1", "owner/repo", "PUBLIC", "Sub");
+            if ("packages/b".equals(sel.cwdRelative())) {
+                bReads.incrementAndGet();
+                return summaryResult(scopeBCred1, "repo-1", "owner/repo", "PUBLIC", "SubB");
             }
-            if ("repo-b".equals(sel.cwdRelative())) {
-                return summaryResult(subScope, "repo-b", "owner/repo-b", "PUBLIC", "RepoB");
-            }
-            if (".".equals(sel.cwdRelative())) {
-                throw new PreviewScopeChangedException(rootScope, true);
-            }
-            throw new PreviewScopeChangedException(rootScope, true);
+            throw new PreviewScopeChangedException(scopeACred1, true);
         }).when(executor).preview(any(), any(), any(), any(), any(), any());
-        svcTree.read("t", "actorA", negotiated("ws", "packages/sub", "tab-sub", "prefer"), false);
-        assertThat(svcTree.cacheSize()).isOne();
-        assertThatThrownBy(() -> svcTree.read("t", "actorA", negotiated("ws", ".", "tab-root", "prefer"), false))
-                .isInstanceOf(ManagedAgentException.class);
-        assertThat(svcTree.cacheSize()).isZero();
+        var hB = svcSibling.read("t", "actorA", negotiated("ws", "packages/b", "tab-b", "prefer"), false);
+        assertThat(svcSibling.cacheSize()).isOne();
+        assertThat(svcSibling.activeHandles()).isOne();
 
-        svcTree.read("t", "actorA", negotiated("ws", "repo-b", "tab-b", "prefer"), false);
-        assertThat(svcTree.cacheSize()).isOne();
-        assertThatThrownBy(() -> svcTree.read("t", "actorA", negotiated("ws", "repo-a", "tab-a", "prefer"), false))
+        assertThatThrownBy(() -> svcSibling.read("t", "actorA", negotiated("ws", "packages/a", "tab-a", "prefer"), false))
                 .isInstanceOf(ManagedAgentException.class);
-        assertThat(svcTree.cacheSize()).isOne();
+        assertThat(svcSibling.cacheSize()).isZero();
+        assertThat(svcSibling.activeHandles()).isZero();
+        assertThatThrownBy(() -> svcSibling.read(
+                "t", "actorA", detail("ws", "packages/b", "tab-b", hB.get("previewId")), true))
+                .isInstanceOf(ManagedAgentException.class);
+        var rereadB = svcSibling.read("t", "actorA", negotiated("ws", "packages/b", "tab-b2", "prefer"), false);
+        assertThat(rereadB).containsEntry("fromCache", false);
+        assertThat(bReads).hasValue(2);
+
+        // Post-rotation cred-2 on packages/b is preserved when packages/a fails with cred-1 remoteProofRejected
+        var svcCred2 = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
+        doAnswer(call -> {
+            WorkspaceSelection sel = call.getArgument(2);
+            if ("packages/b".equals(sel.cwdRelative())) {
+                return summaryResult(scopeBCred2, "repo-1", "owner/repo", "PUBLIC", "SubBCred2");
+            }
+            throw new PreviewScopeChangedException(scopeACred1, true);
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+        doAnswer(call -> scopeBCred2).when(executor).verifyPreviewScope(any(), any(), any(), any());
+        svcCred2.read("t", "actorA", negotiated("ws", "packages/b", "tab-b", "prefer"), false);
+        assertThatThrownBy(() -> svcCred2.read("t", "actorA", negotiated("ws", "packages/a", "tab-a", "prefer"), false))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThat(svcCred2.cacheSize()).isOne();
+        assertThat(svcCred2.read("t", "actorA", negotiated("ws", "packages/b", "tab-b2", "prefer"), false))
+                .containsEntry("fromCache", true);
+
+        // When observedRepoId != null, unrelated repo-b on packages/b is NOT evicted by packages/a repo-a failure
+        assertThat(ManagedGitHubPrPreviewCache.matchesObservedInvalidation(
+                false, true, "actorA", "packages/b", "repo-b", "owner/repo-b", scopeBCred1, 1,
+                "actorA", "packages/a", "repo-a", "owner/repo-a", scopeACred1, 2)).isFalse();
     }
 
     @Test
