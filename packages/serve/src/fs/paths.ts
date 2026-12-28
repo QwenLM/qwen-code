@@ -7,6 +7,7 @@
 import { promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
+import { listGitWorktrees } from '@qwen-code/qwen-code-core/utils/git-worktrees.js';
 import { FsError, type FsErrorKind } from './errors.js';
 
 // `canonicalizeWorkspace` and `MAX_WORKSPACE_PATH_LENGTH` lifted to
@@ -78,6 +79,29 @@ const ENOENT_TOLERATING_INTENTS: ReadonlySet<Intent> = new Set([
   'write',
   'stat',
 ]);
+
+/**
+ * Read-only lookup intents that may fall back to linked git worktrees
+ * contained within the primary workspace when a relative path misses in
+ * the main checkout. Mutating intents (`'write'`, `'edit'`, `'delete'`)
+ * and `'glob'` never fall back.
+ */
+const WORKTREE_FALLBACK_INTENTS: ReadonlySet<Intent> = new Set([
+  'read',
+  'stat',
+  'list',
+]);
+
+export interface ResolveWithinWorkspaceOptions {
+  /**
+   * When `true` (default), an ENOENT miss for a relative path on a read-only
+   * lookup intent (`'read'`, `'stat'`, `'list'`) probes linked git worktrees
+   * contained within the primary workspace before failing (or returning a
+   * missing `'stat'` path). Scoped file-system instances pass `false` so
+   * they stay strictly pinned to their session worktree root.
+   */
+  readonly worktreeFallback?: boolean;
+}
 
 /**
  * Detect Windows-targeted path attack patterns that bypass naive
@@ -346,10 +370,148 @@ async function findExistingAncestor(
  * The brand on the return type is the contract that PR 19/20 routes
  * may not construct one without going through this function.
  */
+/**
+ * Cheap filesystem pre-check to avoid spawning `git worktree list` for
+ * non-git directories or repositories that have no linked worktrees.
+ */
+async function mayHaveLinkedGitWorktrees(primary: string): Promise<boolean> {
+  let current = primary;
+  for (let i = 0; i < MAX_ANCESTOR_HOPS; i++) {
+    try {
+      const dotGit = path.join(current, '.git');
+      const st = await fsp.lstat(dotGit);
+      if (st.isDirectory()) {
+        try {
+          const entries = await fsp.readdir(path.join(dotGit, 'worktrees'));
+          return entries.length > 0;
+        } catch {
+          return false;
+        }
+      }
+      if (st.isFile() || st.isSymbolicLink()) {
+        return true;
+      }
+      return false;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return false;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return false;
+}
+
+/**
+ * Return canonical paths of live linked git worktrees strictly contained
+ * inside `primary`. Worktrees outside `primary`, bare/prunable entries,
+ * and symlinks escaping `primary` are never admitted.
+ */
+async function listContainedLinkedWorktrees(
+  primary: string,
+): Promise<string[]> {
+  if (!(await mayHaveLinkedGitWorktrees(primary))) return [];
+  const entries = await listGitWorktrees(primary).catch(() => []);
+  const seen = new Set<string>();
+  const contained: string[] = [];
+  for (const entry of entries) {
+    if (entry.isMain || entry.bare || entry.prunable !== undefined) continue;
+    const canonical = await fsp.realpath(entry.path).catch(() => null);
+    if (
+      canonical === null ||
+      canonical === primary ||
+      !isWithinRoot(canonical, primary) ||
+      seen.has(canonical)
+    ) {
+      continue;
+    }
+    // Linked worktrees have a `.git` gitfile (regular file); reject missing
+    // checkouts, symlinks, or unrelated nested repositories.
+    const gitFile = await fsp
+      .lstat(path.join(canonical, '.git'))
+      .catch(() => null);
+    if (!gitFile?.isFile()) continue;
+    seen.add(canonical);
+    contained.push(canonical);
+  }
+  return contained;
+}
+
+function hasWorktreeMetadataSegment(relPath: string): boolean {
+  return relPath
+    .split(path.sep)
+    .some((part) => /^(\.git|\.qwen-session)$/i.test(part));
+}
+
+async function resolveInContainedWorktrees(
+  input: string,
+  absolute: string,
+  primary: string,
+  intent: Intent,
+): Promise<ResolvedPath | undefined> {
+  if (path.isAbsolute(input) || !WORKTREE_FALLBACK_INTENTS.has(intent)) {
+    return undefined;
+  }
+  const relFromPrimary = path.relative(primary, absolute);
+  if (relFromPrimary === '' || hasWorktreeMetadataSegment(relFromPrimary)) {
+    return undefined;
+  }
+  // Never fall back when an entry (e.g. a dangling symlink) actually exists
+  // at `absolute` in the primary checkout, or when a non-ENOENT error occurred.
+  try {
+    await fsp.lstat(absolute);
+    return undefined;
+  } catch (lstatErr) {
+    if ((lstatErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      return undefined;
+    }
+  }
+
+  const worktrees = await listContainedLinkedWorktrees(primary);
+  if (worktrees.length === 0) return undefined;
+  // If the caller explicitly targeted a path inside one of the linked
+  // worktrees and it missed, do not re-probe it under other worktrees.
+  if (worktrees.some((wt) => isWithinRoot(absolute, wt))) {
+    return undefined;
+  }
+
+  const probeIntent: Intent = intent === 'list' ? 'list' : 'read';
+  for (const worktree of worktrees) {
+    try {
+      const candidate = await resolveWithinWorkspace(
+        input,
+        [worktree],
+        probeIntent,
+        { worktreeFallback: false },
+      );
+      if (isWithinRoot(candidate, primary)) {
+        return candidate;
+      }
+    } catch (err) {
+      if (err instanceof FsError && err.kind === 'path_not_found') {
+        continue;
+      }
+      if (err instanceof FsError) {
+        throw err;
+      }
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        continue;
+      }
+      throw err;
+    }
+  }
+  return undefined;
+}
+
 export async function resolveWithinWorkspace(
   input: string,
   boundWorkspaces: string | readonly string[],
   intent: Intent,
+  options?: ResolveWithinWorkspaceOptions,
 ): Promise<ResolvedPath> {
   if (typeof input !== 'string' || input.length === 0) {
     throw new FsError('parse_error', 'path must be a non-empty string');
@@ -580,11 +742,36 @@ export async function resolveWithinWorkspace(
       if (symlinkResolvedCanonical !== null) {
         canonical = symlinkResolvedCanonical;
       } else {
+        if (intent === 'stat' && options?.worktreeFallback !== false) {
+          const worktreeMatch = await resolveInContainedWorktrees(
+            input,
+            absolute,
+            primary,
+            intent,
+          );
+          if (worktreeMatch !== undefined) {
+            return worktreeMatch;
+          }
+        }
         const { ancestor, tail } = await findExistingAncestor(absolute);
         const ancestorReal = await fsp.realpath(ancestor);
         canonical = tail ? path.join(ancestorReal, tail) : ancestorReal;
       }
     } else if (code === 'ENOENT') {
+      if (
+        options?.worktreeFallback !== false &&
+        WORKTREE_FALLBACK_INTENTS.has(intent)
+      ) {
+        const worktreeMatch = await resolveInContainedWorktrees(
+          input,
+          absolute,
+          primary,
+          intent,
+        );
+        if (worktreeMatch !== undefined) {
+          return worktreeMatch;
+        }
+      }
       throw new FsError('path_not_found', `path does not exist: ${input}`, {
         cause: err,
       });

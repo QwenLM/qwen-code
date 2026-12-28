@@ -11,6 +11,7 @@ export {
   resolveWithinWorkspace,
   type Intent,
   type ResolvedPath,
+  type ResolveWithinWorkspaceOptions,
 } from './paths.js';
 export {
   FsError,

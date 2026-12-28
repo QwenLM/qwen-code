@@ -906,6 +906,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         input,
         this.deps.workspaces.map((workspace) => workspace.path),
         intent,
+        { worktreeFallback: !this.deps.scoped },
       );
       if (
         this.deps.scoped &&

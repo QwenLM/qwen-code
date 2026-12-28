@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { promises as fsp, realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -501,5 +502,223 @@ describe('resolveWithinWorkspace', () => {
       'read',
     );
     expect(out).toBe(realpathSync.native(target));
+  });
+});
+
+describe('resolveWithinWorkspace git worktree fallback', () => {
+  let scratch: string;
+  let repo: string;
+  let worktree: string;
+
+  function git(cwd: string, ...args: string[]): void {
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.email=test@example.com',
+        '-c',
+        'user.name=Test User',
+        '-c',
+        'commit.gpgsign=false',
+        '-c',
+        `core.hooksPath=${path.join(scratch, 'empty-hooks')}`,
+        ...args,
+      ],
+      { cwd, stdio: 'pipe' },
+    );
+  }
+
+  beforeEach(async () => {
+    const id = randomBytes(6).toString('hex');
+    scratch = await fsp.mkdtemp(
+      path.join(os.tmpdir(), `qwen-fs-worktree-${id}-`),
+    );
+    repo = path.join(scratch, 'repo');
+    await fsp.mkdir(repo);
+    git(repo, 'init', '-q');
+    git(repo, 'commit', '--allow-empty', '-qm', 'init');
+    worktree = path.join(repo, '.qwen', 'worktrees', 'feat-a');
+    git(repo, 'worktree', 'add', '-q', '--detach', worktree);
+  });
+
+  afterEach(async () => {
+    await fsp.rm(scratch, { recursive: true, force: true });
+  });
+
+  it('resolves a relative path present only in a linked worktree for stat, read, and list', async () => {
+    const wtDir = path.join(worktree, 'docs', 'plans');
+    await fsp.mkdir(wtDir, { recursive: true });
+    const wtFile = path.join(wtDir, 'foo.md');
+    await fsp.writeFile(wtFile, '# plan\n');
+
+    expect(
+      await resolveWithinWorkspace('docs/plans/foo.md', repo, 'stat'),
+    ).toBe(realpathSync.native(wtFile));
+    expect(
+      await resolveWithinWorkspace('docs/plans/foo.md', repo, 'read'),
+    ).toBe(realpathSync.native(wtFile));
+    expect(await resolveWithinWorkspace('docs/plans', repo, 'list')).toBe(
+      realpathSync.native(wtDir),
+    );
+  });
+
+  it('prefers the main checkout when the same relative path exists in both main and a linked worktree', async () => {
+    await fsp.mkdir(path.join(repo, 'docs', 'plans'), { recursive: true });
+    await fsp.mkdir(path.join(worktree, 'docs', 'plans'), { recursive: true });
+    const mainFile = path.join(repo, 'docs', 'plans', 'shared.md');
+    const wtFile = path.join(worktree, 'docs', 'plans', 'shared.md');
+    await fsp.writeFile(mainFile, 'main');
+    await fsp.writeFile(wtFile, 'worktree');
+
+    expect(
+      await resolveWithinWorkspace('docs/plans/shared.md', repo, 'stat'),
+    ).toBe(realpathSync.native(mainFile));
+    expect(
+      await resolveWithinWorkspace('docs/plans/shared.md', repo, 'read'),
+    ).toBe(realpathSync.native(mainFile));
+  });
+
+  it('does not fall back to linked worktrees for write/edit/delete intents or when worktreeFallback is false', async () => {
+    const wtDir = path.join(worktree, 'docs');
+    await fsp.mkdir(wtDir, { recursive: true });
+    await fsp.writeFile(path.join(wtDir, 'only-wt.md'), 'wt');
+
+    // write targets main checkout path, not the worktree
+    expect(await resolveWithinWorkspace('docs/only-wt.md', repo, 'write')).toBe(
+      path.join(realpathSync.native(repo), 'docs', 'only-wt.md'),
+    );
+
+    const editErr = await resolveWithinWorkspace(
+      'docs/only-wt.md',
+      repo,
+      'edit',
+    ).catch((e: unknown) => e);
+    expect(isFsError(editErr)).toBe(true);
+    expect((editErr as { kind: string }).kind).toBe('path_not_found');
+
+    const delErr = await resolveWithinWorkspace(
+      'docs/only-wt.md',
+      repo,
+      'delete',
+    ).catch((e: unknown) => e);
+    expect(isFsError(delErr)).toBe(true);
+    expect((delErr as { kind: string }).kind).toBe('path_not_found');
+
+    const disabledErr = await resolveWithinWorkspace(
+      'docs/only-wt.md',
+      repo,
+      'read',
+      { worktreeFallback: false },
+    ).catch((e: unknown) => e);
+    expect(isFsError(disabledErr)).toBe(true);
+    expect((disabledErr as { kind: string }).kind).toBe('path_not_found');
+  });
+
+  it('ignores linked worktrees outside the bound workspace root', async () => {
+    const externalWorktree = path.join(scratch, 'external-wt');
+    git(repo, 'worktree', 'add', '-q', '--detach', externalWorktree);
+    await fsp.writeFile(
+      path.join(externalWorktree, 'outside-wt.txt'),
+      'secret',
+    );
+
+    const err = await resolveWithinWorkspace(
+      'outside-wt.txt',
+      repo,
+      'read',
+    ).catch((e: unknown) => e);
+    expect(isFsError(err)).toBe(true);
+    expect((err as { kind: string }).kind).toBe('path_not_found');
+  });
+
+  it('preserves path traversal and symlink escape rejections across linked worktrees', async () => {
+    const outside = path.join(scratch, 'outside.txt');
+    await fsp.writeFile(outside, 'secret');
+    await fsp.symlink(outside, path.join(worktree, 'leak.txt'), 'file');
+
+    const traversalErr = await resolveWithinWorkspace(
+      '../outside.txt',
+      repo,
+      'stat',
+    ).catch((e: unknown) => e);
+    expect(isFsError(traversalErr)).toBe(true);
+    expect((traversalErr as { kind: string }).kind).toBe(
+      'path_outside_workspace',
+    );
+
+    const symlinkErr = await resolveWithinWorkspace(
+      'leak.txt',
+      repo,
+      'stat',
+    ).catch((e: unknown) => e);
+    expect(isFsError(symlinkErr)).toBe(true);
+    expect((symlinkErr as { kind: string }).kind).toBe('symlink_escape');
+  });
+
+  it('does not fall back to worktree metadata files such as .qwen-session', async () => {
+    await fsp.writeFile(path.join(worktree, '.qwen-session'), 'session-123');
+
+    const err = await resolveWithinWorkspace(
+      '.qwen-session',
+      repo,
+      'read',
+    ).catch((e: unknown) => e);
+    expect(isFsError(err)).toBe(true);
+    expect((err as { kind: string }).kind).toBe('path_not_found');
+  });
+
+  it('does not mask a dangling symlink in the main checkout with a worktree file', async () => {
+    await fsp.writeFile(path.join(worktree, 'dangling.txt'), 'worktree copy');
+    await fsp.symlink(
+      path.join(repo, 'does-not-exist.txt'),
+      path.join(repo, 'dangling.txt'),
+      'file',
+    );
+
+    const readErr = await resolveWithinWorkspace(
+      'dangling.txt',
+      repo,
+      'read',
+    ).catch((e: unknown) => e);
+    expect(isFsError(readErr)).toBe(true);
+    expect((readErr as { kind: string }).kind).toBe('path_not_found');
+
+    expect(await resolveWithinWorkspace('dangling.txt', repo, 'stat')).toBe(
+      path.join(realpathSync.native(repo), 'does-not-exist.txt'),
+    );
+  });
+
+  it('probes multiple linked worktrees in order and does not cross-fallback explicit worktree paths', async () => {
+    const secondWorktree = path.join(repo, '.qwen', 'worktrees', 'feat-b');
+    git(repo, 'worktree', 'add', '-q', '--detach', secondWorktree);
+    await fsp.mkdir(path.join(secondWorktree, 'docs'), { recursive: true });
+    const target = path.join(secondWorktree, 'docs', 'only-second.md');
+    await fsp.writeFile(target, 'second');
+
+    expect(
+      await resolveWithinWorkspace('docs/only-second.md', repo, 'stat'),
+    ).toBe(realpathSync.native(target));
+
+    const explicitMissErr = await resolveWithinWorkspace(
+      '.qwen/worktrees/feat-a/docs/only-second.md',
+      repo,
+      'read',
+    ).catch((e: unknown) => e);
+    expect(isFsError(explicitMissErr)).toBe(true);
+    expect((explicitMissErr as { kind: string }).kind).toBe('path_not_found');
+  });
+
+  it('rejects a symlink inside a linked worktree that escapes into the main checkout', async () => {
+    const mainSecret = path.join(repo, 'main-only.txt');
+    await fsp.writeFile(mainSecret, 'main-secret');
+    await fsp.symlink(mainSecret, path.join(worktree, 'escape-to-main.txt'));
+
+    const err = await resolveWithinWorkspace(
+      'escape-to-main.txt',
+      repo,
+      'read',
+    ).catch((e: unknown) => e);
+    expect(isFsError(err)).toBe(true);
+    expect((err as { kind: string }).kind).toBe('symlink_escape');
   });
 });
