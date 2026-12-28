@@ -260,6 +260,68 @@ describe('ExitPlanModeTool', () => {
     },
   );
 
+  it('hands off only the frozen plan exactly once and ends the planner turn', async () => {
+    const spawn = vi.fn(async () => ({ sessionId: 'child' }));
+    config.getPlanExecutionMode = () => ApprovalMode.AUTO_EDIT;
+    config.getSubSessionSpawner = () => spawn;
+    const params = { plan: 'Approved plan', researchSummary: 'private notes' };
+    const invocation = tool.build(params);
+    const details = await invocation.getConfirmationDetails(newSignal());
+    expect(details).toMatchObject({ canExecuteInSubSession: true });
+    await details.onConfirm(ToolConfirmationOutcome.RestorePrevious, {
+      expectedPlanExecutionMode: ApprovalMode.AUTO_EDIT,
+      planApprovalId: 'choice',
+    });
+    params.plan = 'changed';
+    const result = await invocation.execute(newSignal());
+    await invocation.execute(newSignal());
+    expect(spawn).toHaveBeenCalledExactlyOnceWith({
+      prompt: 'Approved plan',
+      completion: 'sent',
+      planApprovalId: 'choice',
+    });
+    expect(result).toMatchObject({
+      terminateTurn: true,
+      returnDisplay: {
+        type: 'plan_summary',
+        plan: 'Approved plan',
+        childSessionId: 'child',
+        planApprovalId: 'choice',
+      },
+    });
+    expect(config.savePlan).toHaveBeenCalledWith('Approved plan');
+    expect(config.setApprovalMode).not.toHaveBeenCalled();
+  });
+
+  it.each(['cancel', 'stale', 'refused'])(
+    'never implements in the planner when child execution is %s',
+    async (reason) => {
+      const spawn = vi.fn(async () => {
+        throw new Error('launch refused');
+      });
+      config.getPlanExecutionMode = () => ApprovalMode.DEFAULT;
+      config.getSubSessionSpawner = () => spawn;
+      const invocation = tool.build({ plan: 'Approved' });
+      const details = await invocation.getConfirmationDetails(newSignal());
+      await details.onConfirm(ToolConfirmationOutcome.RestorePrevious, {
+        expectedPlanExecutionMode: ApprovalMode.DEFAULT,
+        planApprovalId: 'req',
+      });
+      if (reason === 'stale') approvalModeRevision++;
+      const result = await invocation.execute(
+        reason === 'cancel' ? AbortSignal.abort() : newSignal(),
+      );
+      if (reason === 'refused') {
+        expect(result.terminateTurn).toBe(true);
+        expect(result.llmContent).toContain('launch refused');
+      } else {
+        expect(spawn).not.toHaveBeenCalled();
+      }
+      expect(result.returnDisplay).not.toHaveProperty('childSessionId');
+      expect(config.setApprovalMode).not.toHaveBeenCalled();
+    },
+  );
+
   it('executes the snapshot belonging to the confirmation that was approved', async () => {
     const params = { plan: 'First plan' };
     const invocation = tool.build(params);

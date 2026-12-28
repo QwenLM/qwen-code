@@ -58,6 +58,7 @@ import {
 import { startManagedLocalGateway } from './managed-local-gateway.js';
 import { removeDaemonToken } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
+import { buildManagedLocalExternalShellSpringProperties } from './managed-local-external-shell.js';
 import {
   assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
@@ -230,12 +231,22 @@ export function managedLocalJavaEnvironment(
   options?: {
     internalPort?: number;
     externalWorkspaceCompanionEnabled?: boolean;
+    externalWorkspaceShellEnabled?: boolean;
   },
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const internalPort = options?.internalPort;
   const externalWorkspaceCompanionEnabled =
     options?.externalWorkspaceCompanionEnabled === true;
+  const externalWorkspaceShellEnabled =
+    options?.externalWorkspaceShellEnabled === true;
+  if (externalWorkspaceShellEnabled) {
+    if (!externalWorkspaceCompanionEnabled) {
+      throw new Error(
+        'External workspace Shell requires external workspace companion to be enabled.',
+      );
+    }
+  }
   const sessionStoreBaseUrl =
     internalPort !== undefined
       ? `http://127.0.0.1:${internalPort}`
@@ -250,6 +261,8 @@ export function managedLocalJavaEnvironment(
       const normalized = name.replace(/\./g, '_').toUpperCase();
       return (
         !JVM_LAUNCH_ENV_KEYS.has(normalized) &&
+        normalized.replace(/[-_]/g, '') !==
+          'QWENMANAGEDLOCALLOOPBACKADMISSION' &&
         !normalized.startsWith('SPRING_') &&
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
@@ -319,6 +332,9 @@ export function managedLocalJavaEnvironment(
         ? {
             'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
           }
+        : {}),
+      ...(externalWorkspaceShellEnabled
+        ? buildManagedLocalExternalShellSpringProperties(sessionStoreBaseUrl)
         : {}),
     }),
     SPRING_PROFILES_ACTIVE: 'managed-local',
@@ -415,6 +431,7 @@ async function stopChild(
 }
 
 export interface ManagedLocalServeDeps {
+  backupConfigFile?: string;
   /** Only CLI entrypoints opt into replacing their own process on update. */
   updateRestartArgv?: readonly string[];
 }
@@ -527,6 +544,42 @@ export async function runManagedLocalServe(
   const fallbackCwd = process.cwd();
   const validated = validateManagedLocalFrontDoorConfig(options, fallbackCwd);
   const { approvalMode } = validated;
+  const profileKey = 'QWEN_MANAGED_AGENT_SECURITY_PROFILE';
+  const profile = process.env[profileKey];
+  if (
+    Object.keys(process.env).some(
+      (key) =>
+        key !== profileKey &&
+        key.replace(/[._-]/g, '').toUpperCase() ===
+          'QWENMANAGEDAGENTSECURITYPROFILE',
+    )
+  ) {
+    throw new Error(
+      'Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE for Managed startup.',
+    );
+  }
+  if (profile !== undefined) {
+    if (profile === 'enterprise' || profile === 'untrusted-saas') {
+      throw new Error('Shared Managed security profiles are not supported.');
+    }
+    if (profile !== 'trusted-local') {
+      throw new Error('Unknown Managed security profile.');
+    }
+    if (
+      !['127.0.0.1', '::1', '[::1]'].includes(validated.hostname) ||
+      options.channelSelection !== undefined
+    ) {
+      throw new Error(
+        'trusted-local requires a literal loopback front door without Channels.',
+      );
+    }
+  }
+  const expectedLoopbackAddress =
+    profile === undefined
+      ? undefined
+      : validated.hostname === '[::1]'
+        ? '::1'
+        : validated.hostname;
   if (options.allowOrigins && options.allowOrigins.length > 0) {
     parseAllowOriginPatterns(options.allowOrigins);
   }
@@ -582,6 +635,9 @@ export async function runManagedLocalServe(
     { dataDirectory: dataDirectoryForPreflight },
     process.env,
   );
+  if (profile && workerGatewayPreflight.mode !== 'disabled') {
+    throw new Error('trusted-local does not support Worker Gateway.');
+  }
   if (workerGatewayPreflight.mode === 'spawn') {
     const persistedState = await readManagedLocalStateFile(
       dataDirectoryForPreflight,
@@ -1152,8 +1208,16 @@ export async function runManagedLocalServe(
       .catch(() => {});
     pendingWorkerGatewayStartup = trackedWorkerGatewayStartup;
     workerGateway = await workerGatewayStartupPromise;
-    const workerGatewayJavaEnv =
-      buildManagedLocalWorkerGatewayJavaEnv(workerGateway);
+    const externalWorkspaceShellEnabled =
+      workerGateway.enabled &&
+      workerGateway.config.mode !== 'disabled' &&
+      workerGateway.config.externalShell === true;
+    const workerGatewayJavaEnv = buildManagedLocalWorkerGatewayJavaEnv(
+      workerGateway,
+      externalWorkspaceShellEnabled
+        ? { approvalMode, publicationServiceBaseUrl: internalUrl }
+        : undefined,
+    );
     const externalWorkspaceCompanionEnabled =
       workerGatewayJavaEnv[
         'QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'
@@ -1166,7 +1230,9 @@ export async function runManagedLocalServe(
       approvalMode,
       assetManifestPaths,
       database,
-      channelInternalPort !== undefined || externalWorkspaceCompanionEnabled
+      channelInternalPort !== undefined ||
+        externalWorkspaceCompanionEnabled ||
+        externalWorkspaceShellEnabled
         ? {
             ...(channelInternalPort !== undefined
               ? { internalPort: channelInternalPort }
@@ -1174,10 +1240,20 @@ export async function runManagedLocalServe(
             ...(externalWorkspaceCompanionEnabled
               ? { externalWorkspaceCompanionEnabled: true }
               : {}),
+            ...(externalWorkspaceShellEnabled
+              ? { externalWorkspaceShellEnabled: true }
+              : {}),
           }
         : undefined,
     );
     Object.assign(javaEnv, workerGatewayJavaEnv);
+    if (profile) {
+      // A mandatory import also refuses cached servers predating admission.
+      javaEnv['SPRING_CONFIG_IMPORT'] =
+        'classpath:managed-s1-admission.properties';
+      javaEnv[profileKey] = profile;
+      javaEnv['QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION'] = 'v1';
+    }
     const aotEnabled = shouldEnableManagedLocalAot(
       runtime.serverJar,
       javaEnv,
@@ -1533,6 +1609,10 @@ export async function runManagedLocalServe(
             workerManagement: {
               publicUrl: management!.publicUrl,
               managementToken: management!.managementToken,
+              ...(workerGatewayConfig.mode === 'external' &&
+              externalWorkspaceShellEnabled
+                ? { capabilitySyncSignal: shutdownAbort.signal }
+                : {}),
               tenantId,
               actorId,
               authorized: createPrimaryRuntimeCredentialGate(frontDoorToken),
@@ -1698,6 +1778,9 @@ export async function runManagedLocalServe(
           token: frontDoorToken,
           dataDirectory: directory,
           managedLocalWeb,
+          ...(expectedLoopbackAddress
+            ? { expectedBoundAddress: expectedLoopbackAddress }
+            : {}),
           ...(tlsFiles ? { tlsFiles } : {}),
           ...(options.allowOrigins && options.allowOrigins.length > 0
             ? { allowOrigins: options.allowOrigins }
@@ -1722,7 +1805,12 @@ export async function runManagedLocalServe(
           {
             installSignalHandlers: false,
             preheatBridge: false,
+            backupConfigFile: deps.backupConfigFile,
             managedLocalWeb,
+            disableChannels: profile !== undefined,
+            ...(expectedLoopbackAddress
+              ? { expectedBoundAddress: expectedLoopbackAddress }
+              : {}),
             excludeChildEnvKey: (name) =>
               isManagedLocalDatabaseEnvKey(name, database),
             managedLocalEnvExclusions,
@@ -1737,6 +1825,16 @@ export async function runManagedLocalServe(
       typeof frontDoor.server.address === 'function'
         ? frontDoor.server.address()
         : null;
+    if (
+      expectedLoopbackAddress &&
+      (!address ||
+        typeof address !== 'object' ||
+        address.address !== expectedLoopbackAddress)
+    ) {
+      throw new Error(
+        'trusted-local could not confirm the bound loopback address.',
+      );
+    }
     if (address && typeof address === 'object' && address.port > 0) {
       resolvedFrontDoorPort = address.port;
     } else {

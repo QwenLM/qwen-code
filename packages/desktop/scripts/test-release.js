@@ -127,6 +127,11 @@ async function testBootstrapWorkspaceVisibility() {
   );
   assert.match(
     bootstrapHtml,
+    /\.pulse\.stopped\s*\{[^}]*background:\s*#8d98aa;[^}]*animation:\s*none;/,
+    'A stopped daemon must render a static dot, not the starting animation.',
+  );
+  assert.match(
+    bootstrapHtml,
     /id="download"/,
     'The bootstrap markup must keep the #download button: bootstrap.js wires its click listener at load time.',
   );
@@ -198,11 +203,114 @@ async function testBootstrapWorkspaceVisibility() {
   cancelled.listeners['runtime-failed']({ payload: 'runtime failed' });
   await cancelled.element('#choose').listeners.click();
   assert.equal(cancelled.body.dataset.state, 'idle');
+  assert.equal(cancelled.element('#retry').hidden, false);
+  await cancelled.element('#choose').listeners.click();
+  assert.equal(cancelled.element('#retry').hidden, false);
   assert.equal(cancelled.element('#workspace').hidden, false);
   assert.equal(
     cancelled.element('#workspace').textContent,
     '/Users/example/Documents/Qwen',
   );
+
+  const stopped = await createBootstrapHarness();
+  stopped.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stopped.body.dataset.state, 'stopped');
+  assert.equal(stopped.element('#title').textContent, 'Local daemon stopped');
+  assert.equal(stopped.element('#retry').hidden, false);
+  assert.equal(stopped.element('#pulse').className, 'pulse stopped');
+  await stopped.element('#choose').listeners.click();
+  assert.equal(stopped.body.dataset.state, 'stopped');
+  assert.equal(stopped.element('#title').textContent, 'Local daemon stopped');
+  assert.equal(stopped.element('#retry').hidden, false);
+  assert.equal(stopped.element('#pulse').className, 'pulse stopped');
+
+  const retryRace = await createBootstrapHarness({ deferRestart: true });
+  retryRace.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const retrying = retryRace.element('#retry').listeners.click();
+  retryRace.listeners['runtime-starting']({
+    payload: '/Users/example/Documents/Qwen',
+  });
+  retryRace.rejectRestart(
+    'Another update or local daemon action is already in progress.',
+  );
+  await retrying;
+  assert.equal(retryRace.body.dataset.state, 'starting');
+  assert.equal(retryRace.element('#title').textContent, 'Starting Qwen Code');
+  assert.equal(retryRace.element('#error').style.display, 'none');
+
+  const retryFailure = await createBootstrapHarness({ deferRestart: true });
+  retryFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const retryingFailure = retryFailure.element('#retry').listeners.click();
+  retryFailure.rejectRestart(
+    'Another update or local daemon action is already in progress.',
+  );
+  await retryingFailure;
+  assert.equal(retryFailure.body.dataset.state, 'error');
+  assert.equal(
+    retryFailure.element('#title').textContent,
+    'Qwen Code could not restart',
+  );
+  assert.equal(retryFailure.element('#retry').hidden, false);
+  assert.match(
+    retryFailure.element('#error').textContent,
+    /Another update or local daemon action is already in progress/,
+  );
+
+  for (const rejectPicker of [false, true]) {
+    for (const event of ['runtime-starting', 'runtime-failed']) {
+      const picker = await createBootstrapHarness({ rejectPicker });
+      picker.resolveBootstrapState({
+        desktopVersion: '0.2.0',
+        status: 'stopped',
+        workspace: '/Users/example/Documents/Qwen',
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const choosing = picker.element('#choose').listeners.click();
+      const starting = event === 'runtime-starting';
+      const message = 'runtime failed while choosing';
+      picker.listeners[event]({
+        payload: starting ? '/new/workspace' : message,
+      });
+      await choosing;
+      assert.equal(picker.body.dataset.state, starting ? 'starting' : 'error');
+      assert.equal(
+        picker.element('#title').textContent,
+        starting ? 'Starting Qwen Code' : 'Qwen Code could not start',
+      );
+      assert.equal(picker.element('#retry').hidden, starting);
+      assert.equal(
+        picker.element('#error').textContent,
+        starting ? '' : message,
+      );
+      if (starting) {
+        picker.listeners['runtime-failed']({ payload: message });
+        assert.equal(
+          picker.element('#workspace').textContent,
+          '/new/workspace',
+        );
+      }
+    }
+  }
+
+  const rejected = await createBootstrapHarness({ rejectPicker: true });
+  await rejected.element('#choose').listeners.click();
+  assert.equal(rejected.body.dataset.state, 'error');
+  assert.match(rejected.element('#error').textContent, /picker failed/);
 
   // When an Intel (x64) build runs under Rosetta 2 on Apple Silicon and the
   // bundled runtime fails to start, the bootstrap screen guides the user to
@@ -458,7 +566,11 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(plainUpdate.element('#update').hidden, false);
 }
 
-async function createBootstrapHarness({ rejectDownload = false } = {}) {
+async function createBootstrapHarness({
+  rejectDownload = false,
+  rejectPicker = false,
+  deferRestart = false,
+} = {}) {
   const elements = {};
   const element = (selector) => {
     elements[selector] ??= {
@@ -474,6 +586,7 @@ async function createBootstrapHarness({ rejectDownload = false } = {}) {
   const commands = [];
   const body = { dataset: {} };
   let resolveBootstrapState;
+  let rejectRestartCommand;
   const tauri = {
     core: {
       invoke: async (command) => {
@@ -492,8 +605,18 @@ async function createBootstrapHarness({ rejectDownload = false } = {}) {
           return undefined;
         }
         if (command === 'open_logs') throw new Error('no file handler');
-        if (command === 'choose_workspace') return null;
-        if (command === 'restart_runtime') return new Promise(() => {});
+        if (command === 'choose_workspace') {
+          if (rejectPicker) throw new Error('picker failed');
+          return null;
+        }
+        if (command === 'restart_runtime') {
+          if (deferRestart) {
+            return new Promise((_, reject) => {
+              rejectRestartCommand = reject;
+            });
+          }
+          return new Promise(() => {});
+        }
         throw new Error(`Unexpected desktop command: ${command}`);
       },
     },
@@ -518,6 +641,7 @@ async function createBootstrapHarness({ rejectDownload = false } = {}) {
     element,
     listeners,
     resolveBootstrapState: (state) => resolveBootstrapState(state),
+    rejectRestart: (message) => rejectRestartCommand?.(new Error(message)),
   };
 }
 

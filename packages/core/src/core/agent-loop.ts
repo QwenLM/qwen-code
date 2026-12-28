@@ -10,6 +10,7 @@ import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-contex
 import { goalToolResultProvenance } from '../goals/goal-tool-result-provenance.js';
 import { findPlanModeEntryBatchBoundaryIndex } from './plan-mode-entry-policy.js';
 import { finalizeToolResponses } from '../tools/tool-response-finalizer.js';
+import { ToolNames } from '../tools/tool-names.js';
 import type { ToolResultDisplay } from '../tools/tools.js';
 import type { LlmClient, SendMessageOptions } from './client.js';
 import {
@@ -702,11 +703,15 @@ export async function runToolBatch(
     toRun.map(({ name }) => name),
   );
   let terminateTurn = false;
+  let planHandoff = false;
   let hookStopReason: string | undefined;
   for (const [index, request] of toRun.entries()) {
     const call = completedByCallId.get(request.callId);
     if (!call || !launches.get(request.callId)) continue;
     terminateTurn ||= call.response.terminateTurn === true;
+    planHandoff ||=
+      call.response.terminateTurn === true &&
+      call.request.name === ToolNames.EXIT_PLAN_MODE;
     hookStopReason ??= call.response.hookStopReason;
     // A plan-mode entry's siblings never ran.
     if (
@@ -782,10 +787,12 @@ export async function runToolBatch(
     // The recorder is resolved when the result is written, as the surface
     // may record it later.
     const record = () => {
-      const provenance = goalToolResultProvenance(
-        executionRequest,
-        responseParts,
-      );
+      // Recovery must stop after the whole batch, even if the plan had siblings.
+      const goal = goalToolResultProvenance(executionRequest, responseParts);
+      const provenance =
+        planHandoff && index === ordered.length - 1
+          ? { ...goal, subtype: 'tool_loop_end' as const }
+          : goal;
       config.getChatRecordingService?.()?.recordToolResult?.(
         responseParts,
         {

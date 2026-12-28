@@ -165,6 +165,9 @@ export interface ChatSurfaceProps {
   // that allow queueing or inspecting the composer alongside pending actions
   // pass false.
   readonly hideComposerWhenCardActive?: boolean;
+  // Pending actions without a renderable card (for example while an exact
+  // selection is unavailable) still reserve the composer slot.
+  readonly pendingActionsActive?: boolean;
   // Composer draft scope for a new chat (no session id yet): the workspace cwd
   // and/or an explicit scope key, so the draft persists before a session exists.
   readonly atWorkspaceCwd?: string;
@@ -249,6 +252,7 @@ export function ChatSurface({
   askUserOnDraftChange,
   askUserSubmitDisabled,
   hideComposerWhenCardActive = true,
+  pendingActionsActive = false,
   atWorkspaceCwd,
   composerScopeKey,
   composerSubmitBlocked,
@@ -347,7 +351,8 @@ export function ChatSurface({
   );
   const activeQuestion = controller.pendingQuestions[0];
   const cardActive = Boolean(activeApproval || activeQuestion);
-  const hideComposer = hideComposerWhenCardActive && cardActive;
+  const hideComposer =
+    hideComposerWhenCardActive && (cardActive || pendingActionsActive);
   const canQuoteIntoComposer =
     composerVisible &&
     composerEditorVisible &&
@@ -748,7 +753,9 @@ export function ChatSurface({
                 }
                 dialogOpen={
                   hideComposerWhenCardActive
-                    ? cardActive || Boolean(composerProps?.dialogOpen)
+                    ? cardActive ||
+                      pendingActionsActive ||
+                      Boolean(composerProps?.dialogOpen)
                     : Boolean(composerProps?.dialogOpen)
                 }
                 // The deferred commit keeps the draft, so the send button would
@@ -852,6 +859,7 @@ export function ChatSurface({
         !composerVisible ||
         !composerEditorVisible ||
         cardActive ||
+        pendingActionsActive ||
         composerSubmitBlocked ||
         submitInFlight ||
         admissionLocked ||

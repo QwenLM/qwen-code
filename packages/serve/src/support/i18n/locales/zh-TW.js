@@ -9,6 +9,24 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    '在自動模式下，讀取工作區外的檔案需要手動核准。',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    '在自動模式下，寫入工作區外的檔案需要手動核准。',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    '在自動模式下，在工作區外執行命令需要手動核准。',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    '在自動模式下，改寫提交需要手動核准。',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    '自動模式先前已攔截過此操作。請手動審核。',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    '自動模式連續拒絕此操作的次數已達上限{{detail}}。請手動審核。',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    '自動模式在本次工作階段中的拒絕次數已達上限{{detail}}。請手動審核。',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    '自動模式連續多次無法判斷操作是否安全。請手動審核本次操作。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    '自動模式無法判斷此操作是否安全{{detail}}。請手動審核。如需在不使用分類器的情況下繼續，建議切換到預設模式。',
   'Media upload failed. No video generation request was sent.':
     '媒體上傳失敗，未傳送影片生成請求。',
   'Video submission timed out.': '影片提交逾時。',
@@ -377,6 +395,7 @@ export default {
   'toolDisplayName.ListSubSessions': '列出子會話',
   'toolDisplayName.WaitSubSessions': '等待子會話',
   'toolDisplayName.ListAgents': '列出 Agent',
+  'toolDisplayName.GetContextRemaining': '查詢剩餘上下文',
   'toolDisplayName.TaskCreate': '建立任務',
   'toolDisplayName.TaskUpdate': '更新任務',
   'toolDisplayName.TaskList': '任務列表',
@@ -2494,6 +2513,9 @@ export default {
   'Background agent needs approval': '背景 agent 等待審批',
   'Approve or deny the request above': '請核准或拒絕上方的請求',
   'from nested agent': '來自嵌套 agent',
+  'Requested by {{agent}}': '由 {{agent}} 發起',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '「{{agent}}」需要你審批。送出或清空輸入框後即可處理。',
   Running: '執行中',
   Pausing: '暫停中',
   Paused: '已暫停',

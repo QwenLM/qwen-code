@@ -83,7 +83,6 @@ import {
   GitPullRequestIcon,
   ListChevronsDownUpIcon,
   ListChevronsUpDownIcon,
-  Columns2Icon,
   LayoutGridIcon,
   PanelsTopLeftIcon,
   LoaderCircleIcon,
@@ -118,6 +117,7 @@ import { SidebarSessionSurface } from './SidebarSessionSurface';
 import { useSidebarActionQueue } from './use-sidebar-action-queue';
 import { type WebShellTheme } from '../../themeContext';
 import { useI18n } from '../../i18n';
+import { LanguageSwitcher } from '../LanguageSwitcher';
 import { useWebShellNavigation } from '../../navigation';
 import { resolveLiveSessionWorkspaceCwd } from '../../daemon/session/session-context';
 import {
@@ -288,7 +288,7 @@ import {
   resolveSessionAutofixPrAction,
   summarizeAutofixPrWatches,
 } from '../../utils/autofixPrWatches';
-import { hasVisibleGoal } from '../GoalStatusStrip';
+import { hasVisibleGoal } from '../../utils/goalGate';
 import { SessionGoalMarker } from '../SessionGoalMarker';
 import {
   hasWorkspaceExpansionPreference,
@@ -334,6 +334,12 @@ import {
   SidebarPrimaryNav,
   SidebarNavigationSheet,
 } from '../../sidebar-core/SidebarRail';
+import { FooterViewActions } from './FooterViewActions';
+import { DaemonResourcePills } from './DaemonResourcePills';
+import {
+  resolveSidebarSlot,
+  type WebShellSidebarFooterSlots,
+} from '../../sidebar-core/footer-slots';
 import { SidebarFooter } from '../../sidebar-core/SidebarFooter';
 import { SidebarHeader } from '../../sidebar-core/SidebarHeader';
 import { SidebarCollapseButton } from '../../sidebar-core/SidebarCollapseButton';
@@ -692,9 +698,15 @@ export interface WebShellSidebarFooterOptions {
   customItems?: readonly WebShellSidebarCustomItem[];
   /** Optional click handler overriding the built-in Settings action. */
   onOpenSettings?: () => void;
-  /** Additional custom content rendered before the built-in footer items (left side). */
+  /** Custom footer content, used as the fallback for `slots.above` in the expanded rail. */
   render?: () => ReactNode;
+  slots?: WebShellSidebarFooterSlots;
 }
+
+export type {
+  WebShellSidebarFooterSlots,
+  WebShellSidebarSlotContent,
+} from '../../sidebar-core/footer-slots';
 
 // The footer defaults and their platform-aware resolver live in a helper module
 // so this file stays under its size-ratchet ceiling; re-exported for callers
@@ -817,7 +829,7 @@ interface WebShellSidebarProps {
   /** Live daemon load-admission & host/cgroup memory snapshots for resource headroom. */
   loadAdmission?: DaemonLoadAdmissionSnapshot;
   hostMemory?: DaemonHostMemorySnapshot;
-  /** Opt-in (`ui.sidebar.showResourceStrip`) pinned headroom pills at the top of the sidebar. */
+  /** Opt-in (`ui.sidebar.showResourceStrip`) pinned resource readings. */
   showResourceStrip?: boolean;
   /** Opens disk diagnostics when the user clicks the disk warning strip. */
   onInspectDiskSpace?: () => void;
@@ -1257,12 +1269,20 @@ export function WebShellSidebar({
           ),
     [footer, primaryNavCustomItems],
   );
+  const hasFooterRender = Boolean(
+    footer && typeof footer === 'object' && footer.render,
+  );
+  const showsLanguageControl =
+    footer !== false &&
+    (footerItems.size > 0 || footerCustomItems.length > 0 || hasFooterRender) &&
+    Boolean(commandPalette?.languageAction);
   const hasBaseMoreContent =
     footer !== false &&
     ([...footerItems].some(
       (item) => item !== 'collapse' && item !== 'settings',
     ) ||
-      footerCustomItems.length > 0);
+      footerCustomItems.length > 0 ||
+      showsLanguageControl);
   const showUpdate =
     footerItems.has('update') &&
     !isDesktopShell() &&
@@ -8701,7 +8721,9 @@ export function WebShellSidebar({
     sidebarWorkspaces.length > 1 ||
     workspaceFilter !== 'all';
   const sessionActionControlsVisible =
-    !sectionView && sessionContent === undefined && (!collapsed || mobileOpen);
+    !sectionView &&
+    sessionContent === undefined &&
+    (railLayout || !collapsed || mobileOpen);
   const sessionActionButtonClassName =
     'size-8 shrink-0 cursor-pointer rounded-lg p-[7px] hover:bg-accent';
   const footerOptions =
@@ -8752,9 +8774,7 @@ export function WebShellSidebar({
   // The activity panel replaces the session list, so a query typed there
   // filters rows the panel never shows.
   const topRowSearchVisible =
-    searchEnabled &&
-    !activityOpen &&
-    (!collapsed || mobileOpen || homePreviewOpen);
+    searchEnabled && !activityOpen && (railLayout || !collapsed || mobileOpen);
   // The top row owns the search control whenever it is visible. Hosts that
   // hide the brand row, and the collapsed strip (whose session list lives in
   // a popover), fall back to the older Projects-header placement.
@@ -8989,6 +9009,9 @@ export function WebShellSidebar({
       onCollapsedChange={onCollapsedChange}
     />
   );
+  const slots = footerOptions?.slots;
+  const moreExtra =
+    railLayout && !phoneNav && resolveSidebarSlot(slots?.moreExtra);
   const settingsEntryEnabled =
     footer !== false &&
     footerItems.has('settings') &&
@@ -9020,6 +9043,19 @@ export function WebShellSidebar({
         },
       }
     : null;
+  const languageControl = showsLanguageControl &&
+    commandPalette?.languageAction && (
+      <LanguageSwitcher
+        language={language}
+        onChange={commandPalette.languageAction.change}
+        showLabel={railLayout && !phoneNav}
+        className={
+          phoneNav
+            ? 'grid size-11 shrink-0 place-items-center'
+            : styles.collapseButton
+        }
+      />
+    );
   const settingsVersion =
     phoneNav && railSettingsVisible && footerItems.has('version')
       ? versionLabel
@@ -9090,66 +9126,40 @@ export function WebShellSidebar({
         )
       }
       primaryExtra={!railLayout && footerOptions?.render?.()}
-      settingsVisible={settingsEntryEnabled}
+      settingsVisible={settingsEntryEnabled && !phoneNav}
+      settingsActive={activePage === 'settings'}
+      moreExtra={moreExtra}
       onSettingsClick={handleSettingsClick}
       themeControl={phoneNav ? null : themeControl}
       appearanceActions={
-        footerItems.has('fontScale') && (
-          <FontSizeQuickSwitcher
-            compact={!railLayout && !mobileOpen && (collapsed || footerCompact)}
-            showLabel={railLayout}
-            menuRow={railLayout && !phoneNav}
-            buttonClassName={styles.collapseButton}
-          />
-        )
+        <>
+          {!phoneNav && languageControl}
+          {footerItems.has('fontScale') && (
+            <FontSizeQuickSwitcher
+              compact={
+                !railLayout && !mobileOpen && (collapsed || footerCompact)
+              }
+              showLabel={railLayout}
+              menuRow={railLayout && !phoneNav}
+              buttonClassName={styles.collapseButton}
+            />
+          )}
+        </>
       }
       actions={
-        <>
-          {sessionsOverviewEntryVisible && (
-            <button
-              className={styles.collapseButton}
-              type="button"
-              title={t('sidebar.sessionsOverview')}
-              aria-label={t('sidebar.sessionsOverview')}
-              aria-current={
-                railLayout && activePage === 'sessions' ? 'page' : undefined
-              }
-              onClick={() => openNavigation(onOpenSessions)}
-            >
-              <LayoutGridIcon size={16} strokeWidth={1.2} />
-              {railLayout && <span>{t('sidebar.sessionsOverview')}</span>}
-            </button>
-          )}
-          {workspacesOverviewEntryVisible && (
-            <button
-              className={styles.collapseButton}
-              type="button"
-              data-testid="footer-workspaces-overview"
-              title={t('sidebar.manageWorkspaces')}
-              aria-label={t('sidebar.manageWorkspaces')}
-              aria-current={
-                railLayout && activePage === 'workspaces' ? 'page' : undefined
-              }
-              onClick={() => openNavigation(onOpenWorkspacesOverview)}
-            >
-              <FolderKanbanIcon size={16} strokeWidth={1.2} />
-              {railLayout && <span>{t('sidebar.manageWorkspaces')}</span>}
-            </button>
-          )}
-          {splitViewEntryVisible && (
-            <button
-              className={styles.collapseButton}
-              type="button"
-              title={t('sidebar.splitView')}
-              aria-label={t('sidebar.splitView')}
-              onClick={() => openNavigation(onOpenSplitView)}
-            >
-              <Columns2Icon size={16} strokeWidth={1.2} />
-              {railLayout && <span>{t('sidebar.splitView')}</span>}
-            </button>
-          )}
-          {daemonStatusEntryVisible && daemonStatus}
-        </>
+        <FooterViewActions
+          railLayout={railLayout}
+          activePage={activePage}
+          sessionsOverviewVisible={sessionsOverviewEntryVisible}
+          workspacesOverviewVisible={workspacesOverviewEntryVisible}
+          splitViewVisible={splitViewEntryVisible}
+          daemonStatus={daemonStatusEntryVisible && daemonStatus}
+          onOpenSessions={() => openNavigation(onOpenSessions)}
+          onOpenWorkspacesOverview={() =>
+            openNavigation(onOpenWorkspacesOverview)
+          }
+          onOpenSplitView={() => openNavigation(onOpenSplitView)}
+        />
       }
       customItems={customFooterItems}
       localFilesSlot={
@@ -9346,6 +9356,7 @@ export function WebShellSidebar({
     />
   ) : undefined;
   const Navigation = phoneNav ? SidebarNavigationSheet : SidebarRail;
+  const showDock = railLayout && !phoneNav && !homeHidden;
   const navigationTrigger = phoneNav && (
     <button
       ref={homeTriggerRef}
@@ -10014,12 +10025,60 @@ export function WebShellSidebar({
         )}
         {railLayout && (
           <Navigation
+            languageControl={phoneNav ? languageControl : undefined}
             themeControl={themeControl}
             versionLabel={settingsVersion}
             daemonStatus={daemonStatus}
             promoteLive={liveVoiceEnabled}
             entries={primaryNavEntries}
             mobileOpen={mobileOpen}
+            theme={theme}
+            statusLevel={
+              overloadPaused
+                ? 'critical'
+                : sidebarResources.headroom.highestLevel
+            }
+            aboveFooter={
+              !phoneNav &&
+              !homePreviewOpen &&
+              (resolveSidebarSlot(slots?.above) ?? footerOptions?.render?.())
+            }
+            expandedFooter={
+              showDock
+                ? {
+                    waterline:
+                      !sectionView &&
+                      !selectionMode &&
+                      sidebarResources.hasStrips &&
+                      renderHealthStrips(),
+                    primary: resolveSidebarSlot(slots?.primary),
+                    actions: resolveSidebarSlot(slots?.actions),
+                    versionLabel: footerItems.has('version')
+                      ? versionLabel
+                      : undefined,
+                  }
+                : undefined
+            }
+            railFooterSlot={homeHidden && resolveSidebarSlot(slots?.railFooter)}
+            collapsedHeadroom={
+              homeHidden &&
+              !homePreviewOpen &&
+              showResourceStrip &&
+              sidebarResources.headroom.hasAny && (
+                <DaemonResourcePills
+                  variant="rail"
+                  headroom={sidebarResources.headroom}
+                  language={language}
+                  onInspect={(target) =>
+                    openNavigation(
+                      (target === 'metrics'
+                        ? onInspectOverload
+                        : onInspectDiskSpace) ?? onOpenDaemonStatus,
+                    )
+                  }
+                />
+              )
+            }
             settingsActive={activePage === 'settings'}
             home={{
               statusLabel: collapsedSessionStatusLabel,
@@ -10036,22 +10095,11 @@ export function WebShellSidebar({
                 }
               },
             }}
-            healthStrips={
-              // Keep Home under the pointer while the warning moves into its preview.
-              homePreviewOpen
-                ? Array.from({ length: railHealthStripCount }, (_, index) => (
-                    <span
-                      key={index}
-                      className={cx(styles.overloadStrip, 'invisible')}
-                      aria-hidden="true"
-                    />
-                  ))
-                : renderHealthStrips(true)
-            }
+            healthStrips={!homePreviewOpen && renderHealthStrips(true)}
             overloadInRail={overloadInRail}
             diskInRail={diskInRail}
             healthStripCount={railHealthStripCount}
-            hasBaseMoreContent={hasBaseMoreContent}
+            hasBaseMoreContent={hasBaseMoreContent || Boolean(moreExtra)}
             moreActive={
               (sessionsOverviewEntryVisible && activePage === 'sessions') ||
               (workspacesOverviewEntryVisible && activePage === 'workspaces') ||
@@ -10162,59 +10210,53 @@ export function WebShellSidebar({
               leading={navigationTrigger}
               brandingRender={branding?.render}
               theme={theme}
-              showBrandName={!collapsed || mobileOpen || homePreviewOpen}
+              showBrandName={railLayout || !collapsed || Boolean(mobileOpen)}
               actions={
                 <>
-                  {activityEnabled &&
-                    (!railLayout ||
-                      !collapsed ||
-                      mobileOpen ||
-                      homePreviewOpen) && (
-                      <button
-                        type="button"
-                        className={cx(
-                          'relative rounded-lg p-2 hover:bg-accent',
-                          styles.activityToggle,
-                        )}
-                        aria-label={t(
-                          activityOpen ? 'activity.close' : 'activity.open',
-                        )}
-                        title={`${t(activityOpen ? 'activity.close' : 'activity.open')} (⌥⌘U / Ctrl+Alt+U)`}
-                        aria-pressed={activityOpen}
-                        onClick={toggleActivity}
-                      >
-                        <BellIcon size={18} strokeWidth={1.5} />
-                        {(activityOpen || activityDateMode
-                          ? activityEntries.some(
-                              (entry) =>
-                                isActivityEligible(
-                                  entry,
-                                  activityPreferences,
-                                ) && activityNeedsAttention(entry),
-                            )
-                          : priority.hasLoadedSidebarActivityAttention({
-                              sessions: primaryFirstPageSessions,
-                              secondaryActiveSnapshots,
-                              visibleSince: attentionVisibleSinceRef.current,
-                              attentionFallbackSessions: (
-                                activity.attentionFallbackSessions ?? []
-                              ).concat(
-                                primaryPinnedSessions,
-                                secondaryPinnedSessions,
-                              ),
-                              allowedWorkspaceCwds: liveStateWorkspaceCwdSet,
-                              preferences: activityPreferences,
-                              completedUnreadIds,
-                              getIdentityForSession,
-                              isCurrentSession,
-                            })) && (
-                          <span
-                            className="absolute end-1 top-1 size-1.5 rounded-full bg-primary"
-                            data-activity-attention
-                          />
-                        )}
-                      </button>
-                    )}
+                  {activityEnabled && (
+                    <button
+                      type="button"
+                      className={cx(
+                        'relative rounded-lg p-2 hover:bg-accent',
+                        styles.activityToggle,
+                      )}
+                      aria-label={t(
+                        activityOpen ? 'activity.close' : 'activity.open',
+                      )}
+                      title={`${t(activityOpen ? 'activity.close' : 'activity.open')} (⌥⌘U / Ctrl+Alt+U)`}
+                      aria-pressed={activityOpen}
+                      onClick={toggleActivity}
+                    >
+                      <BellIcon size={18} strokeWidth={1.5} />
+                      {(activityOpen || activityDateMode
+                        ? activityEntries.some(
+                            (entry) =>
+                              isActivityEligible(entry, activityPreferences) &&
+                              activityNeedsAttention(entry),
+                          )
+                        : priority.hasLoadedSidebarActivityAttention({
+                            sessions: primaryFirstPageSessions,
+                            secondaryActiveSnapshots,
+                            visibleSince: attentionVisibleSinceRef.current,
+                            attentionFallbackSessions: (
+                              activity.attentionFallbackSessions ?? []
+                            ).concat(
+                              primaryPinnedSessions,
+                              secondaryPinnedSessions,
+                            ),
+                            allowedWorkspaceCwds: liveStateWorkspaceCwdSet,
+                            preferences: activityPreferences,
+                            completedUnreadIds,
+                            getIdentityForSession,
+                            isCurrentSession,
+                          })) && (
+                        <span
+                          className="absolute end-1 top-1 size-1.5 rounded-full bg-primary"
+                          data-activity-attention
+                        />
+                      )}
+                    </button>
+                  )}
                   {topRowSearchVisible &&
                     renderSearchToggle(styles.searchToggle)}
                   {phoneDrawerClose}
@@ -10225,6 +10267,7 @@ export function WebShellSidebar({
           {!sectionView &&
             !selectionMode &&
             sidebarResources.hasStrips &&
+            !showDock &&
             (!homeHidden || homePreviewOpen) &&
             renderHealthStrips()}
           {!sectionView &&
@@ -10268,7 +10311,7 @@ export function WebShellSidebar({
                     <span className={styles.navIcon}>
                       <SquarePenIcon size={16} strokeWidth={1.2} />
                     </span>
-                    {(!collapsed || homePreviewOpen) && (
+                    {(railLayout || !collapsed) && (
                       <span>{t('sidebar.newTask')}</span>
                     )}
                   </button>
@@ -10667,6 +10710,7 @@ export function WebShellSidebar({
                           className={styles.projectsHeaderAction}
                           type="button"
                           title={t('sidebar.addWorkspace')}
+                          data-add-workspace-trigger="true"
                           aria-label={t('sidebar.addWorkspace')}
                           onClick={onOpenAddWorkspace}
                         >
@@ -11549,9 +11593,11 @@ export function WebShellSidebar({
               </button>
             </div>
           )}
-          {railLayout && footerOptions?.render && (
-            <div className={styles.homeFooter}>{footerOptions.render()}</div>
-          )}
+          {railLayout &&
+            (phoneNav || homePreviewOpen) &&
+            footerOptions?.render && (
+              <div className={styles.homeFooter}>{footerOptions.render()}</div>
+            )}
         </SidebarSessionSurface>
         {!railLayout && footerContent}
       </SidebarShell>

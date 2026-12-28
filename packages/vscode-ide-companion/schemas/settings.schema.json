@@ -369,6 +369,73 @@
               "type": "string",
               "minLength": 1
             },
+            "modelPools": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "costTier": {
+                    "type": "string",
+                    "enum": [
+                      "flash",
+                      "high"
+                    ]
+                  },
+                  "members": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "modelServiceId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "reasoningEffort": {
+                          "type": "string",
+                          "enum": [
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "modelServiceId",
+                        "enabled"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "purpose",
+                  "costTier",
+                  "members"
+                ],
+                "additionalProperties": false
+              }
+            },
             "instructions": {
               "type": "string"
             },

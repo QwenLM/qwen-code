@@ -18,8 +18,8 @@ async function expectUpdateInMore(page: Page) {
     page
       .locator('[data-web-shell-navigation-rail]')
       .getByRole('button', settings),
-  ).toBeVisible();
-  await expect(more.getByRole('button', settings)).toHaveCount(0);
+  ).toHaveCount(0);
+  await expect(more.getByRole('button', settings)).toBeVisible();
 }
 
 test('downloads silently, shows an update action in More and restarts in place @smoke', async ({
