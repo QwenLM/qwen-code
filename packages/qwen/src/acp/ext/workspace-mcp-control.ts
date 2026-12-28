@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir as osHomedir } from 'node:os';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
@@ -12,6 +13,7 @@ import {
   clearProjectMcpJsonCache,
   getProjectMcpJsonPath,
   getProjectMcpWriteOptions,
+  homedir,
   MCPOAuthTokenStorage,
   MCPServerStatus,
   Storage,
@@ -129,6 +131,40 @@ export function canonicalizeCwd(cwd: string): string {
     return realpathSync(resolved);
   } catch {
     return resolved;
+  }
+}
+
+export function isMcpUserSettingsWorkspace(workspaceCwd: string): boolean {
+  if (!path.isAbsolute(workspaceCwd)) return false;
+  try {
+    const directory = realpathSync(workspaceCwd);
+    if (!statSync(directory).isDirectory()) return false;
+
+    // Harness rejects the OS home and SettingsService skips the effective CLI home.
+    const cliHome = canonicalizeCwd(homedir());
+    const isCliHome =
+      directory === cliHome ||
+      ((process.platform === 'win32' || process.platform === 'darwin') &&
+        directory.toLowerCase() === cliHome.toLowerCase());
+    if (isCliHome || directory === canonicalizeCwd(osHomedir())) return true;
+
+    const projectSettingsPath = defaultWorkspaceSettingsPath(directory);
+    const userSettingsPath = path.resolve(defaultUserSettingsPath());
+    const sameSettingsPath =
+      process.platform === 'win32'
+        ? projectSettingsPath.toLowerCase() === userSettingsPath.toLowerCase()
+        : projectSettingsPath === userSettingsPath;
+    if (sameSettingsPath) return true;
+
+    // Match the project pool's check when the configured settings directory is an alias.
+    const userFile = canonicalizeCwd(userSettingsPath);
+    return (
+      path.basename(projectSettingsPath) === path.basename(userFile) &&
+      canonicalizeCwd(path.dirname(projectSettingsPath)) ===
+        canonicalizeCwd(path.dirname(userFile))
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -546,7 +582,7 @@ function getWorkspaceLiveSessions(
 }
 
 async function listCombinedDaemonMcpServers(
-  workspaceCwd: string,
+  projectCwd: string | undefined,
   host: WorkspaceMcpControlHost,
   target?: 'configured',
 ): Promise<DaemonMcpServerSummaryLike[]> {
@@ -561,9 +597,10 @@ async function listCombinedDaemonMcpServers(
     if (target === 'configured') throw error;
     // Ignore daemon user-list failure if project list or sessions can satisfy.
   }
+  if (projectCwd === undefined) return [...byName.values()];
   try {
     const projectList = await host.listDaemonMcpServers({
-      cwds: [workspaceCwd],
+      cwds: [projectCwd],
     });
     for (const server of projectList.servers) {
       byName.set(server.configKey, server);
@@ -673,7 +710,7 @@ export function handleWorkspaceMcpInitialize(
         syncSessionBlockedMcpServers(session.config, excluded);
       }
     }
-    if (host.loadProjectMcp) {
+    if (host.loadProjectMcp && !isMcpUserSettingsWorkspace(workspaceCwd)) {
       await host.loadProjectMcp([workspaceCwd]);
     }
     for (const session of getWorkspaceLiveSessions(
@@ -1013,16 +1050,19 @@ export async function handleWorkspaceMcpRestart(
   }
 
   // Sessionless fallback via daemon MCP pool.
-  if (host.loadProjectMcp) {
+  const projectCwd = isMcpUserSettingsWorkspace(workspaceCwd)
+    ? undefined
+    : workspaceCwd;
+  if (projectCwd !== undefined && host.loadProjectMcp) {
     try {
-      await host.loadProjectMcp([workspaceCwd]);
+      await host.loadProjectMcp([projectCwd]);
     } catch (error) {
       if (configured) throw error;
       // Best-effort project pool warm-up.
     }
   }
   const daemonServers = await listCombinedDaemonMcpServers(
-    workspaceCwd,
+    projectCwd,
     host,
     configured ? 'configured' : undefined,
   );

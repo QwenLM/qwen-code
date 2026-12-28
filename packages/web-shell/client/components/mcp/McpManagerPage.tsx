@@ -216,8 +216,21 @@ function formatServerCommand(
   return server.transport ? `(${server.transport})` : t('mcp.status.unknown');
 }
 
+function canAuthenticateWithoutSavedLogin(
+  server: DaemonWorkspaceMcpServerStatus,
+): boolean {
+  return server.mcpStatus !== 'disconnected' || server.requiresAuth === true;
+}
+
+function supportsEndpointScopedAuth(status: McpStatus): boolean {
+  return (
+    status.source === 'live' && status.supportsEndpointScopedMcpAuth === true
+  );
+}
+
 function serverActions(
   server: DaemonWorkspaceMcpServerStatus,
+  endpointScopedAuth: boolean,
   t: T,
 ): McpServerAction[] {
   const actions: McpServerAction[] = [];
@@ -246,9 +259,8 @@ function serverActions(
   if (
     !server.disabled &&
     !awaitingApproval &&
-    (server.mcpStatus !== 'disconnected' ||
-      server.requiresAuth ||
-      server.hasOAuthTokens)
+    (canAuthenticateWithoutSavedLogin(server) ||
+      (endpointScopedAuth && server.hasOAuthTokens))
   ) {
     actions.push({
       id: 'authenticate',
@@ -301,7 +313,7 @@ export function McpManagerPage({
       : undefined;
   const [status, setStatus] = useState<McpStatus>(() =>
     initialMessage
-      ? initialMessage.status
+      ? { ...initialMessage.status, supportsEndpointScopedMcpAuth: undefined }
       : {
           v: 1,
           workspaceCwd: workspaceCwd ?? '',
@@ -420,7 +432,11 @@ export function McpManagerPage({
             showProgress &&
             nextStatus.servers.length === 0 &&
             current.servers.length > 0
-              ? { ...nextStatus, servers: current.servers }
+              ? {
+                  ...nextStatus,
+                  servers: current.servers,
+                  supportsEndpointScopedMcpAuth: undefined,
+                }
               : nextStatus,
           );
         }
@@ -472,6 +488,23 @@ export function McpManagerPage({
         if (
           runtimeStatus?.runtimeEpoch === initialMessage.status.runtimeEpoch
         ) {
+          if (
+            mountedRef.current &&
+            initialMessage.status.servers?.some(
+              (server) =>
+                server.hasOAuthTokens &&
+                !canAuthenticateWithoutSavedLogin(server),
+            )
+          ) {
+            const nextStatus = await mcp.reload();
+            if (
+              mountedRef.current &&
+              nextStatus?.source === 'live' &&
+              nextStatus.runtimeEpoch === runtimeStatus.runtimeEpoch
+            ) {
+              setStatus(nextStatus);
+            }
+          }
           return;
         }
       }
@@ -880,8 +913,8 @@ export function McpManagerPage({
             : t('mcp.action.running', { action: action.label }),
         progress: true,
       });
+      let detail = '';
       try {
-        let detail = '';
         let authUrl: string | undefined;
         let pendingAuthentication = false;
         if (action.id === 'reconnect') {
@@ -946,6 +979,33 @@ export function McpManagerPage({
             return;
           }
         } else {
+          if (
+            (action.id === 'authenticate' || action.id === 'clear-auth') &&
+            !canAuthenticateWithoutSavedLogin(server)
+          ) {
+            setStatus((previous) => ({
+              ...previous,
+              supportsEndpointScopedMcpAuth: undefined,
+            }));
+            const current = await loadCurrentStatus();
+            if (!mountedRef.current) return;
+            if (current) setStatus(current);
+            const liveServer = current?.servers.find(
+              (candidate) => candidate.name === server.name,
+            );
+            if (
+              !current ||
+              !supportsEndpointScopedAuth(current) ||
+              !liveServer?.hasOAuthTokens ||
+              liveServer.disabled ||
+              liveServer.approvalState ||
+              liveServer.transport !== server.transport ||
+              (liveServer.config?.httpUrl ?? liveServer.config?.url) !==
+                (server.config?.httpUrl ?? server.config?.url)
+            ) {
+              throw new Error(t('mcp.oauth.statusFailed'));
+            }
+          }
           const result = await mcp.manageServer(server.name, action.id);
           if (!mountedRef.current) return;
           authUrl = result.authUrl;
@@ -1062,11 +1122,16 @@ export function McpManagerPage({
         if (mountedRef.current) {
           setNotice({
             serverName: server.name,
-            text: t('mcp.action.failed', {
-              error: isAcpChildCapacityError(error)
-                ? t('daemon.capacity.exhausted')
-                : extractErrorDetail(error),
-            }),
+            text: [
+              t('mcp.action.failed', {
+                error: isAcpChildCapacityError(error)
+                  ? t('daemon.capacity.exhausted')
+                  : extractErrorDetail(error),
+              }),
+              detail,
+            ]
+              .filter(Boolean)
+              .join('\n'),
             error: true,
           });
         }
@@ -1443,7 +1508,11 @@ export function McpManagerPage({
     const tools = selectedTools;
     const resources = selectedResources;
     const loadErrors = loadErrorsByServer[selectedServer.name];
-    const actions = serverActions(selectedServer, t);
+    const actions = serverActions(
+      selectedServer,
+      supportsEndpointScopedAuth(status),
+      t,
+    );
     return (
       <>
         <div className="flex w-full flex-col gap-6 pb-8">

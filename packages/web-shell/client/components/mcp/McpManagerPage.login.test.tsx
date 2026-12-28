@@ -6,10 +6,11 @@
 
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import type { SerializedMcpStatusMessage } from '../messages/McpStatusMessage';
 import { McpManagerPage } from './McpManagerPage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -32,10 +33,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
     restartServer,
     runtimeStatus: async () => ({
       runtimeLive: true,
-      runtimeEpoch: 'epoch-1',
-      capabilities: { mcp: { state: 'ready', runtimeEpoch: 'epoch-1' } },
+      runtimeEpoch: 1,
+      capabilities: { mcp: { state: 'ready', runtimeEpoch: 1 } },
     }),
-    ensureRuntime: async () => ({ runtimeEpoch: 'epoch-1' }),
+    ensureRuntime: async () => ({ runtimeEpoch: 1 }),
     loadTools: async () => ({ initialized: true, tools: [] }),
     loadResources: async () => ({ initialized: true, resources: [] }),
   }),
@@ -56,17 +57,24 @@ async function settle(action?: () => void) {
   });
 }
 
-function statusOf(server: Record<string, unknown>) {
+type McpStatus = SerializedMcpStatusMessage['status'];
+
+function statusOf(
+  server: Partial<McpStatus['servers'][number]>,
+  status: Partial<McpStatus> = {},
+): McpStatus {
   return {
     v: 1,
     workspaceCwd: '/workspace',
     initialized: true,
     discoveryState: 'completed',
     source: 'live',
-    runtimeEpoch: 'epoch-1',
+    runtimeEpoch: 1,
     servers: [
       {
+        kind: 'mcp_server',
         name: 'calendar',
+        status: 'error',
         transport: 'http',
         mcpStatus: 'disconnected',
         configOrigin: 'workspace_settings',
@@ -74,18 +82,22 @@ function statusOf(server: Record<string, unknown>) {
         ...server,
       },
     ],
+    ...status,
   };
 }
 
-/** What the menu of a disconnected server offers. */
-async function actionsOf(server: Record<string, unknown>) {
-  reload.mockResolvedValue(statusOf(server));
+async function openActions(
+  options: Pick<
+    ComponentProps<typeof McpManagerPage>,
+    'workspaceCwd' | 'message'
+  >,
+) {
   const container = document.body.appendChild(document.createElement('div'));
   root = createRoot(container);
   await settle(() =>
     root!.render(
       <I18nProvider language="en">
-        <McpManagerPage onClose={vi.fn()} workspaceCwd="/workspace" />
+        <McpManagerPage onClose={vi.fn()} {...options} />
       </I18nProvider>,
     ),
   );
@@ -106,11 +118,143 @@ async function actionsOf(server: Record<string, unknown>) {
   );
 }
 
-it('offers both another attempt and a new login when a stored login may be the cause', async () => {
-  const actions = await actionsOf({ hasOAuthTokens: true });
-  expect(actions).toEqual(
-    expect.arrayContaining(['Reconnect', 'Re-authenticate']),
+async function actionsOf(
+  server: Partial<McpStatus['servers'][number]>,
+  status: Partial<McpStatus> = {},
+  workspaceCwd: string | null = '/workspace',
+) {
+  reload.mockResolvedValue(statusOf(server, status));
+  return openActions({ workspaceCwd: workspaceCwd ?? undefined });
+}
+
+async function clickAction(action: string) {
+  await settle(() =>
+    document
+      .querySelector<HTMLElement>(
+        `[data-testid="mcp-server-action-${action}"]`,
+      )!
+      .click(),
   );
+}
+
+it.each(['/workspace', null])(
+  'exposes saved-login actions from the live capable daemon in workspace %s',
+  async (workspaceCwd) => {
+    const actions = await actionsOf(
+      { hasOAuthTokens: true },
+      { supportsEndpointScopedMcpAuth: true },
+      workspaceCwd,
+    );
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        'Reconnect',
+        'Re-authenticate',
+        'Clear Authentication',
+      ]),
+    );
+    manageServer.mockResolvedValue({ ok: true, changed: true });
+    await clickAction('clear-auth');
+    expect(manageServer).toHaveBeenCalledWith('calendar', 'clear-auth');
+  },
+);
+
+it('hides saved-login actions for a disconnected server on the old daemon', async () => {
+  const actions = await actionsOf(
+    { hasOAuthTokens: true },
+    { supportsConfiguredRestart: true },
+  );
+  expect(actions).toContain('Reconnect');
+  expect(actions.join()).not.toMatch(/authenticat/i);
+});
+
+it.each([
+  { mcpStatus: 'connected' },
+  { mcpStatus: 'connecting' },
+  { requiresAuth: true },
+] as const)('keeps the old daemon auth menu for %o', async (server) => {
+  const actions = await actionsOf({ ...server, hasOAuthTokens: true });
+  expect(actions).toEqual(
+    expect.arrayContaining(['Re-authenticate', 'Clear Authentication']),
+  );
+});
+
+it('does not trust an endpoint-scoped marker from a preloaded workspace message', async () => {
+  reload.mockRejectedValue(new Error('Status refresh failed'));
+  const actions = await openActions({
+    message: {
+      status: statusOf(
+        { hasOAuthTokens: true },
+        { supportsEndpointScopedMcpAuth: true },
+      ),
+      toolsByServer: {},
+      showDescriptions: false,
+      showSchema: false,
+      showTips: false,
+    },
+  });
+  expect(actions).toContain('Reconnect');
+  expect(actions.join()).not.toMatch(/authenticat/i);
+});
+
+it('does not reuse a live marker for cached rows retained during discovery', async () => {
+  reload.mockResolvedValue(
+    statusOf({}, { servers: [], supportsEndpointScopedMcpAuth: true }),
+  );
+  const actions = await openActions({
+    message: {
+      status: statusOf({ hasOAuthTokens: true }, { source: 'cache' }),
+      toolsByServer: {},
+      showDescriptions: false,
+      showSchema: false,
+      showTips: false,
+    },
+  });
+  expect(actions).toContain('Reconnect');
+  expect(actions.join()).not.toMatch(/authenticat/i);
+});
+
+it.each([
+  ['clear-auth', 'live'],
+  ['authenticate', 'cache'],
+] as const)(
+  'rechecks the current daemon before running %s when it returns %s status',
+  async (action, source) => {
+    const row = { hasOAuthTokens: true };
+    await actionsOf(row, { supportsEndpointScopedMcpAuth: true });
+    reload.mockResolvedValue(
+      statusOf(row, {
+        source,
+        supportsEndpointScopedMcpAuth: source === 'cache' ? true : undefined,
+      }),
+    );
+    await clickAction(action);
+    expect(manageServer).not.toHaveBeenCalled();
+    expect(document.body.textContent).toMatch(/failed to check/i);
+  },
+);
+
+const partialCompletion = 'Another workspace runner could not be updated.';
+
+it('preserves the partial Clear result when the status refresh fails', async () => {
+  manageServer.mockImplementation(async () => {
+    reload.mockRejectedValue(new Error('Status refresh failed'));
+    return { ok: true, changed: true, messages: [partialCompletion] };
+  });
+  await actionsOf({ mcpStatus: 'connected', hasOAuthTokens: true });
+  await clickAction('clear-auth');
+  expect(document.body.textContent).toContain('Status refresh failed');
+  expect(document.body.textContent).toContain(partialCompletion);
+});
+
+it('shows a partial Clear result after a successful status refresh', async () => {
+  manageServer.mockResolvedValue({
+    ok: true,
+    changed: true,
+    messages: [partialCompletion],
+  });
+  await actionsOf({ mcpStatus: 'connected', hasOAuthTokens: true });
+  await clickAction('clear-auth');
+  expect(document.body.textContent).toContain(partialCompletion);
 });
 
 it('offers no login for a disconnected server that never had one', async () => {
@@ -122,13 +266,7 @@ it('offers no login for a disconnected server that never had one', async () => {
 it('forwards the selected MCP row when reconnecting', async () => {
   restartServer.mockResolvedValue({ restarted: true });
   await actionsOf({ hasOAuthTokens: true });
-  await settle(() =>
-    document
-      .querySelector<HTMLElement>(
-        '[data-testid="mcp-server-action-reconnect"]',
-      )!
-      .click(),
-  );
+  await clickAction('reconnect');
   expect(restartServer).toHaveBeenCalledWith(
     expect.objectContaining({ name: 'calendar', transport: 'http' }),
   );

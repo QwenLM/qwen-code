@@ -343,6 +343,8 @@ export interface ServeWorkspaceMcpStatus {
   discoveryState?: ServeMcpDiscoveryState;
   /** Child support for restarting the configured HTTP or SSE endpoint. */
   configuredRestartSupportedByOwner?: true;
+  /** Saved OAuth status and mutations use the workspace owner's endpoint. */
+  endpointScopedMcpAuthSupportedByOwner?: true;
   servers: ServeWorkspaceMcpServerStatus[];
   errors?: ServeStatusCell[];
   /** The budget feature: live MCP client count (sum across all transports). */

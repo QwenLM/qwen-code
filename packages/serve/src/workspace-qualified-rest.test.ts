@@ -218,6 +218,7 @@ function makeWorkspaceService(label: string): DaemonWorkspaceService {
       runtimeEpoch: 1,
       source: 'live' as const,
       configuredRestartSupportedByOwner: true as const,
+      endpointScopedMcpAuthSupportedByOwner: true as const,
       discoveryState: 'completed' as const,
       servers: [{ name: label }],
     })),
@@ -902,10 +903,8 @@ describe('workspace-qualified core REST', () => {
         runtimeEpoch: 1,
         source: 'live',
         supportsConfiguredRestart: true,
+        supportsEndpointScopedMcpAuth: true,
       });
-      expect(runtimeMcp.body).not.toHaveProperty(
-        'configuredRestartSupportedByOwner',
-      );
 
       vi.mocked(
         h.secondaryWorkspaceService.getWorkspaceMcpStatus,

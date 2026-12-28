@@ -391,9 +391,9 @@ import {
 } from '../channel/channel-sharding.js';
 import {
   createShardBroadcastContext,
+  finishWorkspaceMcpManage,
   planWedgedShardRetry,
   reconcileCompletedMcpAuthentications,
-  reconcileWorkspaceMcpOAuth,
   WorkspaceMcpAuthentications,
   type WorkspaceMcpManageResponse,
   fanOutExtMethodToSiblingShards,
@@ -7012,6 +7012,8 @@ export function createSessionControlPlane(
         source: current.source,
         configuredRestartSupportedByOwner:
           current.configuredRestartSupportedByOwner,
+        // Retained rows may describe endpoints from the previous snapshot.
+        endpointScopedMcpAuthSupportedByOwner: undefined,
       };
       if (current.servers.length === 0) {
         return cached;
@@ -18092,11 +18094,13 @@ export function createSessionControlPlane(
                 },
               );
             }
-            const {
-              oauthAttemptId: _oauthAttemptId,
-              oauthEndpointId,
-              ...response
-            } = result;
+            const ctx = shardingEnabled ? shardBroadcastContext() : undefined;
+            const response = await finishWorkspaceMcpManage(
+              ctx,
+              info,
+              result,
+              timeout,
+            );
             invalidateWorkspaceMcpDetailCache(serverName);
             // Update desired state before fan-out (partial-failure safe).
             if (
@@ -18128,20 +18132,9 @@ export function createSessionControlPlane(
               },
               ...(originatorClientId ? { originatorClientId } : {}),
             });
-            if (action === 'clear-auth' && response.changed) {
-              await reconcileWorkspaceMcpOAuth(
-                shardingEnabled ? shardBroadcastContext() : undefined,
-                info,
-                { serverName, action, endpointId: oauthEndpointId },
-                timeout,
-              );
-            } else if (
-              shardingEnabled &&
-              action !== 'authenticate' &&
-              action !== 'clear-auth'
-            ) {
+            if (ctx && !isOAuth) {
               await fanOutExtMethodToSiblingShards(
-                shardBroadcastContext(),
+                ctx,
                 info,
                 SERVE_CONTROL_EXT_METHODS.workspaceChange,
                 {

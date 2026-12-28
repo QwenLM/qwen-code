@@ -372,6 +372,7 @@ import {
   checkMcpOAuthChange,
   McpAuthentication,
   mcpEndpointId,
+  workspaceMcpClearResponse,
 } from './mcp-authentication.js';
 import {
   aggregateMcpStatuses,
@@ -9195,7 +9196,10 @@ class QwenAgent implements Agent {
         discoveryState: this.discoveryState(config),
         servers: [...configuredServers, ...poolOnlyServers],
         ...(scope === 'workspace'
-          ? { configuredRestartSupportedByOwner: true as const }
+          ? {
+              configuredRestartSupportedByOwner: true as const,
+              endpointScopedMcpAuthSupportedByOwner: true as const,
+            }
           : {}),
         ...(clientCount !== undefined ? { clientCount } : {}),
         ...(clientBudget !== undefined ? { clientBudget } : {}),
@@ -13062,24 +13066,19 @@ class QwenAgent implements Agent {
             serverName
           ] ?? server;
         const endpointId = mcpEndpointId(oauthServer);
+        const trustedParent = this.privateParentState === 'trusted';
         const includePrivateOAuth =
-          this.privateParentState === 'trusted' &&
-          params['includePrivateOAuth'] === true;
+          trustedParent && params['includePrivateOAuth'] === true;
         if (action === 'clear-auth') {
           const result = await this.mcpAuthentication.clear(
             serverName,
             oauthServer,
             () => this.reconcileMcpOAuth(serverName, 'disconnect', endpointId),
           );
-          return {
-            serverName,
-            action,
-            ok: true,
-            changed: result.changed,
-            ...(includePrivateOAuth && result.endpointId
-              ? { oauthEndpointId: result.endpointId }
-              : {}),
-          };
+          return workspaceMcpClearResponse(serverName, result, {
+            trusted: trustedParent,
+            scoped: includePrivateOAuth,
+          });
         }
 
         const attempt = this.mcpAuthentication.start(

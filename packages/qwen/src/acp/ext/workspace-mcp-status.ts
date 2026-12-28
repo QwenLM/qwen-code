@@ -14,7 +14,10 @@ import {
   type ToolRegistry,
 } from '@qwen-code/core';
 
-import type { WorkspaceMcpDiscoveryOverride } from './workspace-mcp-control.js';
+import {
+  isMcpUserSettingsWorkspace,
+  type WorkspaceMcpDiscoveryOverride,
+} from './workspace-mcp-control.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
@@ -694,6 +697,9 @@ async function listCombinedDaemonMcp(
   const userList = await listDaemonMcpServers();
   for (const server of userList.servers) {
     byName.set(server.configKey, server);
+  }
+  if (isMcpUserSettingsWorkspace(workspaceCwd)) {
+    return { servers: [...byName.values()] };
   }
   try {
     const projectList = await listDaemonMcpServers({ cwds: [workspaceCwd] });

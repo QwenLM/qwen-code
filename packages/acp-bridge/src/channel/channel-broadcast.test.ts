@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { WorkspaceChangePartiallyAppliedError } from '../bridgeErrors.js';
 import {
   fanOutWorkspaceCommandToShards,
+  finishWorkspaceMcpManage,
   type ShardBroadcastContext,
   type ShardBroadcastTarget,
 } from './channel-broadcast.js';
@@ -38,6 +39,100 @@ function makeContext(
     ...overrides,
   };
 }
+
+describe('MCP login clear across shards', () => {
+  const response = {
+    serverName: 'docs',
+    action: 'clear-auth',
+    changed: true,
+    ok: true,
+  } as const;
+  const endpointId = 'a'.repeat(64);
+
+  it.each([
+    ['acknowledges', { v: 1, revision: 0, acknowledged: true }, true],
+    ['skips', { v: 1, revision: 0, acknowledged: true, skipped: true }, false],
+    ['rejects', undefined, false],
+  ] as const)(
+    'checks whether a sibling %s the scoped clear',
+    async (_label, ack, complete) => {
+      const primary = makeTarget('primary', async () => ({}));
+      const sibling = makeTarget('sibling', async () => ({}));
+      const retireUnacknowledged = vi.fn(async () => {});
+      const invokeChannel = vi.fn(async () => {
+        if (!ack) throw new Error('Unsupported workspace change');
+        return ack;
+      });
+      const result = await finishWorkspaceMcpManage(
+        makeContext([primary, sibling], {
+          invokeChannel,
+          retireUnacknowledged,
+        }),
+        primary,
+        { ...response, oauthEndpointId: endpointId },
+        1000,
+      );
+      expect(invokeChannel).toHaveBeenCalledExactlyOnceWith(
+        sibling,
+        SERVE_CONTROL_EXT_METHODS.workspaceChange,
+        expect.objectContaining({
+          serverName: 'docs',
+          kind: 'mcpOAuth',
+          action: 'clear-auth',
+          endpointId,
+        }),
+        1000,
+      );
+      expect(result).toEqual(
+        complete
+          ? response
+          : {
+              ...response,
+              messages: [
+                expect.stringContaining(
+                  'Other sessions may still be connected',
+                ),
+              ],
+            },
+      );
+      expect(retireUnacknowledged).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['an older owner with siblings', undefined, true, true],
+    ['an older owner without siblings', undefined, false, false],
+    ['a clear superseded by a newer login', null, true, false],
+  ] as const)(
+    'avoids a name-only mutation for %s',
+    async (_label, endpoint, hasSibling, partial) => {
+      const primary = makeTarget('primary', async () => ({}));
+      const targets = hasSibling
+        ? [primary, makeTarget('sibling', async () => ({}))]
+        : [primary];
+      const invokeChannel = vi.fn(async () => ({}));
+      const result = await finishWorkspaceMcpManage(
+        makeContext(targets, { invokeChannel }),
+        primary,
+        { ...response, oauthEndpointId: endpoint },
+        1000,
+      );
+      expect(result).toEqual(
+        partial
+          ? {
+              ...response,
+              messages: [
+                expect.stringContaining(
+                  'Other sessions may still be connected',
+                ),
+              ],
+            }
+          : response,
+      );
+      expect(invokeChannel).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('shard broadcast result merging', () => {
   it('concatenates sibling sessionsRefreshed ids for the array-valued reload shape', async () => {

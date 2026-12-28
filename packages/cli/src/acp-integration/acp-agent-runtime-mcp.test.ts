@@ -1077,12 +1077,16 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         getToolRegistry: vi.fn().mockReturnValue({ disconnectServer }),
       } as unknown as Config;
       const { agent, agentPromise } = await getAgent();
-      await expect(
-        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
-          serverName: 'docs',
-          action: 'clear-auth',
-        }),
-      ).resolves.toMatchObject({ changed, ok: true });
+      const response = await agent.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
+        { serverName: 'docs', action: 'clear-auth' },
+      );
+      expect(response).toEqual({
+        serverName: 'docs',
+        action: 'clear-auth',
+        changed,
+        ok: true,
+      });
       expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
       expect(disconnectServer.mock.calls).toEqual(changed ? [['docs']] : []);
       revoke.mockRestore();
@@ -1188,8 +1192,9 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     const clear = vi
       .spyOn(MCPOAuthProvider.prototype, 'revokeAndClearCredentialsForEndpoint')
       .mockImplementation(async () => {
+        const changed = credential !== undefined;
         credential = undefined;
-        return true;
+        return changed;
       });
     const getServers = () => ({
       docs: { httpUrl: endpoint, oauth: { enabled: true } },
@@ -1372,8 +1377,11 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       await vi.waitFor(() => expect(completeDiscovery).toBeTypeOf('function'));
       expect(await status()).toMatchObject({ authenticationState: 'pending' });
       completeRevoke();
-      await expect(oldClear).resolves.toMatchObject({ changed: true });
-      await expect(oldClear).resolves.not.toHaveProperty('oauthEndpointId');
+      await expect(oldClear).resolves.toMatchObject({
+        changed: true,
+        oauthEndpointId: null,
+      });
+      await expect(oldClear).resolves.not.toHaveProperty('messages');
       expect(disconnectServer).not.toHaveBeenCalled();
       completeDiscovery();
       await vi.waitFor(async () => {
@@ -1383,9 +1391,20 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         });
       });
       const oldParentClear = await manage('clear-auth', false);
-      expect(oldParentClear).toMatchObject({ changed: true });
+      expect(oldParentClear).toMatchObject({
+        changed: true,
+        messages: [
+          expect.stringContaining('Other sessions may still be connected'),
+        ],
+      });
       expect(oldParentClear).not.toHaveProperty('oauthEndpointId');
       expect(disconnectServer).toHaveBeenCalledOnce();
+      await expect(manage('clear-auth', false)).resolves.toEqual({
+        serverName: 'docs',
+        action: 'clear-auth',
+        changed: false,
+        ok: true,
+      });
       expect(await status()).toMatchObject({
         hasOAuthTokens: false,
         requiresAuth: true,

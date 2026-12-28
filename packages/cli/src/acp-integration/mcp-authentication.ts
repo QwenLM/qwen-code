@@ -6,7 +6,10 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import type { WorkspaceMcpOAuthOutcome } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import {
+  MCP_OAUTH_CLEAR_PARTIAL_MESSAGE,
+  type WorkspaceMcpOAuthOutcome,
+} from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import {
   MCPOAuthProvider,
   OAUTH_AUTH_URL_EVENT,
@@ -24,6 +27,25 @@ const debugLogger = createDebugLogger('ACP');
 interface McpAuthenticationStart {
   authUrl: string;
   messages: string[];
+}
+
+export function workspaceMcpClearResponse(
+  serverName: string,
+  result: { changed: boolean; endpointId?: string },
+  parent: { trusted: boolean; scoped: boolean },
+) {
+  return {
+    serverName,
+    action: 'clear-auth' as const,
+    ok: true as const,
+    changed: result.changed,
+    // Null tells the parent no sibling work is needed, for example when a
+    // newer login already replaced the grant that was cleared.
+    ...(parent.scoped ? { oauthEndpointId: result.endpointId ?? null } : {}),
+    ...(parent.trusted && !parent.scoped && result.endpointId
+      ? { messages: [MCP_OAUTH_CLEAR_PARTIAL_MESSAGE] }
+      : {}),
+  };
 }
 
 function startMcpAuthentication(serverName: string, server: MCPServerConfig) {

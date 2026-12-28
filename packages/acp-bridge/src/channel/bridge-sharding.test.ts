@@ -5,7 +5,10 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { LoadSessionResponse } from '@agentclientprotocol/sdk';
+import {
+  RequestError,
+  type LoadSessionResponse,
+} from '@agentclientprotocol/sdk';
 import {
   AcpChildCapacityExceededError,
   RestoreInProgressError,
@@ -1881,23 +1884,41 @@ describe('ACP child session sharding (single-factory)', () => {
   );
 
   it.each([
-    [true, 'a'.repeat(64), true],
-    [false, 'a'.repeat(64), false],
-    [true, undefined, false],
+    { changed: true, endpointId: 'a'.repeat(64), expectChange: true },
+    { changed: false, endpointId: 'a'.repeat(64), expectChange: false },
+    { changed: true, endpointId: undefined, expectChange: false },
+    { changed: true, endpointId: null, expectChange: false },
+    {
+      changed: true,
+      endpointId: 'a'.repeat(64),
+      expectChange: true,
+      refreshFails: true,
+    },
   ])(
-    'reconciles a changed OAuth clear only with an endpoint ID (%s, %s)',
-    async (changed, endpointId, expectChange) => {
+    'reconciles a changed OAuth clear only with an endpoint ID ($changed, $endpointId, status fails=$refreshFails)',
+    async ({ changed, endpointId, expectChange, refreshFails }) => {
+      let cleared = false;
       const ch1 = makeShardChannel('oauth-clear', {
-        extMethodImpl: (method, params) =>
-          method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage
-            ? {
-                serverName: params['serverName'],
-                action: params['action'],
-                ok: true,
-                changed,
-                oauthEndpointId: endpointId,
-              }
-            : { servers: [] },
+        extMethodImpl: (method, params) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
+            cleared = changed;
+            return {
+              serverName: params['serverName'],
+              action: params['action'],
+              ok: true,
+              changed,
+              oauthEndpointId: endpointId,
+            };
+          }
+          if (
+            cleared &&
+            refreshFails &&
+            method === SERVE_STATUS_EXT_METHODS.workspaceMcp
+          ) {
+            throw new RequestError(-32099, 'MCP status unavailable');
+          }
+          return { servers: [] };
+        },
       });
       const ch2 = makeShardChannel('older-child', {
         extMethodImpl: (method) => {
@@ -1912,12 +1933,18 @@ describe('ACP child session sharding (single-factory)', () => {
       });
       await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const result = await bridge.manageMcpServer(
-        'server-oauth',
-        'clear-auth',
-        't',
-      );
-      expect(result).not.toHaveProperty('oauthEndpointId');
+      const manage = bridge.manageMcpServer('server-oauth', 'clear-auth', 't');
+      if (refreshFails) {
+        await expect(manage).rejects.toThrow('MCP status unavailable');
+      } else {
+        const result = await manage;
+        expect(result).not.toHaveProperty('oauthEndpointId');
+        expect(result.messages).toEqual(
+          changed && endpointId !== null
+            ? [expect.stringContaining('Other sessions may still be connected')]
+            : undefined,
+        );
+      }
       const changes = ch2.agent.extMethodCalls.filter(
         (call) => call.method === SERVE_CONTROL_EXT_METHODS.workspaceChange,
       );

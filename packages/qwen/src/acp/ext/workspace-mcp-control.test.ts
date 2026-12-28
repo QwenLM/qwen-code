@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -13,7 +21,9 @@ import {
   MCPServerStatus,
   McpSettingsGate,
   ModelTransportManager,
+  Storage,
 } from '@qwen-code/core';
+import { resetConfigHomeDirCache } from '@qwen-code/core/sessions';
 import { LoadedSettings, type MergedSettings } from '@qwen-code/resource';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -34,6 +44,8 @@ import {
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  resetConfigHomeDirCache();
   while (tempDirs.length > 0) {
     await rm(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -755,9 +767,12 @@ describe('workspace MCP control handlers', () => {
     expect(reconnectMcp).not.toHaveBeenCalled();
   });
 
-  it('keeps the user MCP connection when the configured project endpoint cannot be read', async () => {
-    const { workspaceCwd, userSettingsPath, workspaceSettingsPath } =
+  it('keeps the user MCP connection when a project under home cannot be read', async () => {
+    const { root, workspaceCwd, userSettingsPath, workspaceSettingsPath } =
       await makeTempWorkspace();
+    vi.stubEnv('HOME', root);
+    vi.stubEnv('USERPROFILE', root);
+    vi.stubEnv('QWEN_CLI_HOME', root);
     const userServer = {
       serverId: 'user:docs',
       configKey: 'docs',
@@ -794,6 +809,123 @@ describe('workspace MCP control handlers', () => {
     ).rejects.toThrow('Project MCP settings unavailable');
     expect(reconnectDaemonMcpServer).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['http', 'OS home', false],
+    ['sse', 'OS home', false],
+    ['http', 'OS home', true],
+    ['sse', 'OS home', true],
+    ['http', 'CLI home', false],
+    ['sse', 'CLI home', false],
+    ['http', 'CLI home', true],
+    ['sse', 'CLI home', true],
+    ['http', 'shared settings file', false],
+    ['sse', 'shared settings file', true],
+  ] as const)(
+    'shows and reconnects the user %s MCP server from %s (link=%s) without a session',
+    async (transport, location, linked) => {
+      const { root, userSettingsPath, workspaceCwd, workspaceSettingsPath } =
+        await makeTempWorkspace();
+      const home = await realpath(path.join(root, 'home'));
+      const cliHome = path.join(root, 'cli-home');
+      await mkdir(cliHome);
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      vi.stubEnv('QWEN_CLI_HOME', cliHome);
+      const directories = {
+        'OS home': home,
+        'CLI home': cliHome,
+        'shared settings file': workspaceCwd,
+      };
+      const directory = directories[location];
+      const cwd = linked ? path.join(root, 'workspace-link') : directory;
+      if (linked) {
+        await symlink(
+          directory,
+          cwd,
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+      }
+      const configuredUserSettings =
+        location === 'shared settings file'
+          ? workspaceSettingsPath
+          : userSettingsPath;
+      vi.stubEnv('QWEN_CONFIG_DIR', path.dirname(configuredUserSettings));
+      resetConfigHomeDirCache();
+      expect(Storage.getGlobalSettingsPath()).toBe(configuredUserSettings);
+
+      const userServer: DaemonMcpServerSummaryLike = {
+        serverId: 'user:docs',
+        configKey: 'docs',
+        source: 'user',
+        writable: true,
+        transport,
+        config:
+          transport === 'http'
+            ? { httpUrl: 'https://user.example/mcp' }
+            : { url: 'https://user.example/sse' },
+        enabled: true,
+        status: MCPServerStatus.DISCONNECTED,
+        hasCredentials: false,
+      };
+      const projectError = new Error('No project MCP scope for this workspace');
+      const loadProjectMcp = vi.fn(async () => [{ error: projectError }]);
+      const listDaemonMcpServers = vi.fn(
+        async (options?: { readonly cwds?: readonly string[] }) => {
+          if (options?.cwds) throw projectError;
+          return { servers: [userServer] };
+        },
+      );
+      const reconnectDaemonMcpServer = vi.fn(async () => ({
+        ...userServer,
+        status: MCPServerStatus.CONNECTED,
+      }));
+      const discovery = createWorkspaceMcpDiscoveryTracker();
+      const host: WorkspaceMcpControlHost = {
+        getActiveSessionIds: () => [],
+        getSessionConfig: () => undefined,
+        reconnectMcp: vi.fn(),
+        toggleMcp: vi.fn(),
+        reloadMcp: vi.fn(),
+        loadProjectMcp,
+        listDaemonMcpServers,
+        reconnectDaemonMcpServer,
+        emitSessionMcpChanged: vi.fn(),
+        discovery,
+        getUserSettingsPath: () => configuredUserSettings,
+      };
+
+      expect(handleWorkspaceMcpInitialize({ cwd }, host)).toEqual({
+        accepted: true,
+      });
+      await discovery.whenIdle(cwd);
+      const status = await handleWorkspaceMcpStatus(
+        { cwd },
+        {
+          resolveSession: () => ({ workspaceCwd: cwd }),
+          getDiscoveryOverride: discovery.get,
+          listDaemonMcpServers,
+        },
+      );
+      expect(status).toMatchObject({
+        configuredRestartSupportedByOwner: true,
+        discoveryState: 'completed',
+        servers: [{ name: 'docs', transport, mcpStatus: 'disconnected' }],
+      });
+      expect(status.errors).toBeUndefined();
+      const params = { serverName: 'docs', cwd };
+      for (const entryIndex of ['configured', undefined, '*', 0]) {
+        await expect(
+          handleWorkspaceMcpRestart({ ...params, entryIndex }, host),
+        ).resolves.toMatchObject({ restarted: true });
+      }
+      expect(reconnectDaemonMcpServer.mock.calls).toEqual(
+        Array.from({ length: 4 }, () => ['user:docs']),
+      );
+      expect(loadProjectMcp).not.toHaveBeenCalled();
+      expect(listDaemonMcpServers.mock.calls).toEqual([[], [], [], [], []]);
+    },
+  );
 
   it.each([
     [

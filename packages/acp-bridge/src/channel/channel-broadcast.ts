@@ -9,7 +9,10 @@ import {
   BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS,
 } from '../status.js';
-import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import {
+  MCP_OAUTH_CLEAR_PARTIAL_MESSAGE,
+  type WorkspaceChangeParams,
+} from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
 import { WorkspaceChangePartiallyAppliedError } from '../bridgeErrors.js';
@@ -44,6 +47,15 @@ export interface ShardBroadcastContext<T extends ShardBroadcastTarget> {
   ) => Promise<Record<string, unknown>>;
   readonly onWarning: (message: string) => void;
   readonly retireUnacknowledged?: (target: T) => Promise<unknown>;
+}
+
+function liveSiblingShards<T extends ShardBroadcastTarget>(
+  ctx: ShardBroadcastContext<T>,
+  primary: T,
+): T[] {
+  return ctx
+    .liveChannels()
+    .filter((candidate) => candidate !== primary && !candidate.harness.isDying);
 }
 
 const DIRECT_FANOUT_METHODS = new Set<string>([
@@ -192,9 +204,7 @@ export async function fanOutWorkspaceCommandToShards<
   const isPermissions = method === PERMISSIONS_SET_RULES_METHOD;
   if (!isDirect && !isPermissions) return primaryResult;
 
-  const siblings = ctx
-    .liveChannels()
-    .filter((candidate) => candidate !== primary && !candidate.harness.isDying);
+  const siblings = liveSiblingShards(ctx, primary);
   if (siblings.length === 0) return primaryResult;
 
   const isDirectories =
@@ -342,11 +352,9 @@ export async function fanOutExtMethodToSiblingShards<
   params: Record<string, unknown>,
   timeoutMs: number,
   requiredChange?: { kind: string; result: unknown },
-): Promise<void> {
-  const siblings = ctx
-    .liveChannels()
-    .filter((candidate) => candidate !== primary && !candidate.harness.isDying);
-  if (siblings.length === 0) return;
+): Promise<Array<PromiseSettledResult<Record<string, unknown>>>> {
+  const siblings = liveSiblingShards(ctx, primary);
+  if (siblings.length === 0) return [];
 
   const settled = await Promise.allSettled(
     siblings.map((sibling) =>
@@ -363,7 +371,7 @@ export async function fanOutExtMethodToSiblingShards<
       requiredChange.kind,
       requiredChange.result,
     );
-    return;
+    return settled;
   }
   settled.forEach((outcome, idx) => {
     if (outcome.status === 'rejected') {
@@ -381,6 +389,7 @@ export async function fanOutExtMethodToSiblingShards<
       );
     }
   });
+  return settled;
 }
 
 /**
@@ -435,7 +444,7 @@ export type WorkspaceMcpManageResponse = {
   authUrl?: string;
   pending?: boolean;
   oauthAttemptId?: string;
-  oauthEndpointId?: string;
+  oauthEndpointId?: string | null;
 };
 
 interface WorkspaceMcpAuthenticationAttempt {
@@ -543,22 +552,23 @@ export class WorkspaceMcpAuthentications {
   }
 }
 
-export async function reconcileWorkspaceMcpOAuth<
-  T extends ShardBroadcastTarget,
->(
+async function reconcileWorkspaceMcpOAuth<T extends ShardBroadcastTarget>(
   ctx: ShardBroadcastContext<T> | undefined,
   primary: T,
   target: {
     serverName: string;
     action: 'authenticate' | 'clear-auth';
-    endpointId?: string;
+    endpointId?: string | null;
   },
   timeoutMs: number,
-): Promise<void> {
+): Promise<boolean> {
   const { serverName, action, endpointId } = target;
-  // Older ACP children reject the new kind without applying a name-only change.
-  if (!ctx || !endpointId || !/^[a-f0-9]{64}$/.test(endpointId)) return;
-  await fanOutExtMethodToSiblingShards(
+  if (!ctx || endpointId === null) return true;
+  // An older owner may not be able to prove which endpoint it cleared.
+  if (!endpointId || !/^[a-f0-9]{64}$/.test(endpointId)) {
+    return liveSiblingShards(ctx, primary).length === 0;
+  }
+  const outcomes = await fanOutExtMethodToSiblingShards(
     ctx,
     primary,
     SERVE_CONTROL_EXT_METHODS.workspaceChange,
@@ -574,6 +584,48 @@ export async function reconcileWorkspaceMcpOAuth<
     } satisfies WorkspaceChangeParams,
     timeoutMs,
   );
+  return outcomes.every(
+    (outcome) =>
+      outcome.status === 'fulfilled' &&
+      outcome.value?.['v'] === 1 &&
+      outcome.value['revision'] === 0 &&
+      outcome.value['acknowledged'] === true &&
+      outcome.value['skipped'] !== true,
+  );
+}
+
+export async function finishWorkspaceMcpManage<T extends ShardBroadcastTarget>(
+  ctx: ShardBroadcastContext<T> | undefined,
+  primary: T,
+  result: WorkspaceMcpManageResponse,
+  timeoutMs: number,
+) {
+  const {
+    oauthAttemptId: _oauthAttemptId,
+    oauthEndpointId,
+    ...response
+  } = result;
+  if (!ctx || response.action !== 'clear-auth' || !response.changed)
+    return response;
+  const complete = await reconcileWorkspaceMcpOAuth(
+    ctx,
+    primary,
+    {
+      serverName: response.serverName,
+      action: 'clear-auth',
+      endpointId: oauthEndpointId,
+    },
+    timeoutMs,
+  );
+  return complete
+    ? response
+    : {
+        ...response,
+        messages: [
+          ...(response.messages ?? []),
+          MCP_OAUTH_CLEAR_PARTIAL_MESSAGE,
+        ],
+      };
 }
 
 export async function reconcileCompletedMcpAuthentications<

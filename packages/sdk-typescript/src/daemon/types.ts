@@ -2829,6 +2829,8 @@ export interface DaemonWorkspaceMcpStatus {
   discoveryState?: DaemonMcpDiscoveryState;
   /** The status owner can restart the configured HTTP or SSE endpoint. */
   supportsConfiguredRestart?: true;
+  /** Saved OAuth status and mutations use the workspace owner's endpoint. */
+  supportsEndpointScopedMcpAuth?: true;
   servers: DaemonWorkspaceMcpServerStatus[];
   errors?: DaemonStatusCell[];
   /** Live MCP client count, all transports. Absent on older daemons. */

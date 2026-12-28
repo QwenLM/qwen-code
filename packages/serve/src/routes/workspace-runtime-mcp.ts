@@ -142,18 +142,26 @@ function registerFor(
     if (!runtime) return;
     const route = `GET ${base}/runtime/mcp`;
     try {
-      const { configuredRestartSupportedByOwner, ...status } =
-        await fallbackOnAcpMethodNotFound(
-          () =>
-            runtime.workspaceService.getWorkspaceMcpStatus(
-              createBuildWorkspaceCtx(runtime.workspaceCwd)(route),
-            ),
-          () => createIdleWorkspaceMcpStatus(runtime.workspaceCwd),
-        );
+      const {
+        configuredRestartSupportedByOwner,
+        endpointScopedMcpAuthSupportedByOwner,
+        ...status
+      } = await fallbackOnAcpMethodNotFound(
+        () =>
+          runtime.workspaceService.getWorkspaceMcpStatus(
+            createBuildWorkspaceCtx(runtime.workspaceCwd)(route),
+          ),
+        () => createIdleWorkspaceMcpStatus(runtime.workspaceCwd),
+      );
       res.status(200).json({
         ...status,
         supportsConfiguredRestart:
           status.source === 'live' && configuredRestartSupportedByOwner === true
+            ? true
+            : undefined,
+        supportsEndpointScopedMcpAuth:
+          status.source === 'live' &&
+          endpointScopedMcpAuthSupportedByOwner === true
             ? true
             : undefined,
       });

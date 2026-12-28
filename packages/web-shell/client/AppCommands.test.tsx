@@ -3161,6 +3161,7 @@ describe('App session callbacks', () => {
           configOrigin: 'workspace_settings',
           disabled: false,
           mcpStatus: 'disconnected',
+          transport: 'stdio',
           resourceCount: 1,
           removable: true,
         },
@@ -3216,7 +3217,9 @@ describe('App session callbacks', () => {
       await Promise.resolve();
     });
     await flush();
-    expect(mockMcp.restartServer).toHaveBeenCalledWith('filesystem');
+    expect(mockMcp.restartServer).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'filesystem', transport: 'stdio' }),
+    );
   });
 
   it('observes MCP config reconciliation and reports a timeout', async () => {
@@ -3486,6 +3489,7 @@ describe('App session callbacks', () => {
             ...disconnectedServer,
             mcpStatus: 'connected' as const,
             hasOAuthTokens: true,
+            requiresAuth: false,
             authenticationState: 'succeeded' as const,
           },
         ],
