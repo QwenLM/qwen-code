@@ -356,3 +356,49 @@ it('aborts in-flight focus probes on read 403 so a late reply cannot resurrect t
     container.remove();
   }
 });
+
+it('retries an initial transient 503 probe automatically without requiring focus', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'workspace_files_busy' } },
+        { status: 503 },
+      ),
+    )
+    .mockResolvedValueOnce(reply(data));
+  const provider = host(fetch);
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe() {
+    const summary = makeManagedSessionSummary('s', {
+      workspace,
+      worktree: {
+        ...session,
+        id: 't',
+        revision: 2,
+        state: 'ready',
+        branch: 'test',
+        baseCommit: 'abc',
+        operationId: 'op',
+      },
+    });
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    expect(container.textContent).toBe('off');
+    await act(async () => new Promise((done) => setTimeout(done, 2500)));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toBe('granted');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+}, 10000);

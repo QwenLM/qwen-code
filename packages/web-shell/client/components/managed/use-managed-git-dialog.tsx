@@ -118,36 +118,48 @@ export function useManagedGitDialog({
     if (!key || !discovery) return;
     const abort = new AbortController();
     probeRef.current = abort;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
+    const run = () => {
+      void discovery
+        .capabilities(JSON.parse(key) as GitScope, abort.signal)
+        .then(
+          ({ gitInspect }) => {
+            if (abort.signal.aborted) return;
+            setGrant((current) =>
+              current !== undefined &&
+              current.key === key &&
+              current.discovery === discovery &&
+              current.gitInspect === gitInspect
+                ? current
+                : { key, discovery, gitInspect },
+            );
+          },
+          (error: unknown) => {
+            if (abort.signal.aborted) return;
+            if (
+              isAccessLoss(error) ||
+              error instanceof InvalidWorkspaceGitCapabilitiesError
+            ) {
+              setGrant((current) =>
+                current !== undefined &&
+                current.key === key &&
+                current.discovery === discovery
+                  ? undefined
+                  : current,
+              );
+            } else if (attempt < 2) {
+              timer = setTimeout(run, attempt === 0 ? 2000 : 5000);
+              attempt++;
+            }
+          },
+        );
+    };
     const recheck = () => setRefresh((n) => n + 1);
     window.addEventListener('focus', recheck);
-    void discovery.capabilities(JSON.parse(key) as GitScope, abort.signal).then(
-      ({ gitInspect }) => {
-        if (abort.signal.aborted) return;
-        setGrant((current) =>
-          current !== undefined &&
-          current.key === key &&
-          current.discovery === discovery &&
-          current.gitInspect === gitInspect
-            ? current
-            : { key, discovery, gitInspect },
-        );
-      },
-      (error: unknown) => {
-        if (
-          !abort.signal.aborted &&
-          (isAccessLoss(error) ||
-            error instanceof InvalidWorkspaceGitCapabilitiesError)
-        )
-          setGrant((current) =>
-            current !== undefined &&
-            current.key === key &&
-            current.discovery === discovery
-              ? undefined
-              : current,
-          );
-      },
-    );
+    run();
     return () => {
+      clearTimeout(timer);
       if (probeRef.current === abort) probeRef.current = undefined;
       abort.abort();
       window.removeEventListener('focus', recheck);
@@ -184,13 +196,14 @@ export function useManagedGitDialog({
                     error.status === 403 ||
                     error.status === 404)
                 )
-                  setGrant((current) =>
-                    current !== undefined &&
-                    current.key === key &&
-                    current.discovery === discovery
-                      ? { ...current, gitInspect: false }
-                      : current,
-                  );
+                  probeRef.current?.abort();
+                setGrant((current) =>
+                  current !== undefined &&
+                  current.key === key &&
+                  current.discovery === discovery
+                    ? { ...current, gitInspect: false }
+                    : current,
+                );
                 throw error;
               }
             }
