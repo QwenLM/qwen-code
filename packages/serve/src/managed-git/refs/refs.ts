@@ -25,8 +25,13 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { isProxy } from 'node:util/types';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { fitsMetadata } from '../metadata.js';
 
-export type Context = { root: string; signal: AbortSignal };
+export type Context = {
+  root: string;
+  signal: AbortSignal;
+  metadataEntries?: ReadonlySet<string>;
+};
 type Mutation = { expectedHead: string; refsVersion: string; name: string } & (
   | { operation: 'createBranch' }
   | { operation: 'switchBranch' }
@@ -177,7 +182,7 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
 }
 
 async function worker(
-  { root, signal }: Context,
+  { root, signal, metadataEntries }: Context,
   raw: Input,
   phase?: Plan['operation'],
 ): Promise<Output | Plan> {
@@ -189,6 +194,15 @@ async function worker(
       (input.operation !== 'refs' && input.operation !== 'switchBranch'),
     400,
   );
+  if (
+    input.operation === 'createBranch' &&
+    phase !== 'actual' &&
+    metadataEntries
+  )
+    requireState(
+      fitsMetadata(metadataEntries, 0, `refs/heads/${input.name}`),
+      503,
+    );
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
   const gitArgs = [
     '--no-optional-locks',
