@@ -719,6 +719,7 @@ export async function handleSessionContext(
     // QwenAcpServer does not yet implement qwen/control/session/background_notification;
     // fail closed so cross-workspace launches do not target an unregistered RPC.
     canAcceptBackgroundNotifications: false,
+    recovery: { kind: 'clean', canContinue: false },
     state: {
       _meta: {
         ...(typeof authType === 'string' && authType ? { authType } : {}),

@@ -540,6 +540,7 @@ describe('handleSessionContext', () => {
       sessionId: ID,
       workspaceCwd: '/work/repo',
       canAcceptBackgroundNotifications: false,
+      recovery: { kind: 'clean', canContinue: false },
       state: {
         _meta: { authType: 'openai' },
         modes: {
