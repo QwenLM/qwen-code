@@ -143,7 +143,7 @@ export function AutofixPrActionButton({
       if (outcome.ok && !outcome.alreadyInFlight) {
         if (prKey) ctx.markLocallyStarted?.(prKey);
         onStarted?.();
-      } else if (!outcome.ok && aliveRef.current) {
+      } else if (!outcome.ok && !outcome.cancelled && aliveRef.current) {
         setActionError(
           outcome.paused
             ? t('autofixPrWatches.fleetPaused')

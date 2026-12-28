@@ -69,6 +69,8 @@ import {
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
 import {
+  createSettingsGuardCancelError,
+  isSettingsGuardCancelError,
   useSettingsLeaveGuard,
   type SettingsLeaveGuard,
 } from './hooks/use-settings-leave-guard';
@@ -11853,7 +11855,12 @@ export function App({
   // mainView/splitSessionIds before the split lands, dropping tabs whose
   // panes arrive a moment later — and the drop is written back to storage.
   useEffect(() => {
-    if (!splitViewSettled || artifactPanelRestoring) return;
+    if (
+      !splitViewSettled ||
+      artifactPanelRestoring ||
+      activePanel === 'settings'
+    )
+      return;
     if (mainView === 'split') {
       const live = new Set(splitSessionIds);
       const orphans = Array.from(
@@ -11873,6 +11880,7 @@ export function App({
       closeUsageTabs(undefined, true);
     }
   }, [
+    activePanel,
     artifactPanelRestoring,
     closeUsageTabs,
     mainView,
@@ -12957,6 +12965,7 @@ export function App({
           },
           () => {
             settlePendingSplitOpen(generation);
+            setSplitViewSettled(true);
             if (
               areSessionIdsEqual(requested, previousPaneIds) ||
               !onSplitSessionIdsChangeRef.current
@@ -19246,7 +19255,7 @@ export function App({
         return runOrBlock<Promise<boolean>>(
           () => createNewSessionDirect(...args),
           Promise.resolve(false),
-          new DOMException('New session start cancelled', 'AbortError'),
+          createSettingsGuardCancelError(),
         );
       }
       return runOrBlock<Promise<boolean>>(
@@ -19751,11 +19760,25 @@ export function App({
       ) {
         return;
       }
-      guardLeave(() => {
+      const { targetCwd, sameTarget } = resolveComposerWorkspaceTarget(
+        selectedWorkspaceCwdRef.current,
+        cwd,
+        acceptedWorkspaces,
+      );
+      const current = connectionRef.current;
+      const changesTarget = current.sessionId
+        ? Boolean(targetCwd) && current.workspaceCwd !== targetCwd
+        : !sameTarget || sessionIsStandalone;
+      const switchAction = () => {
         void switchWorkspace(cwd, acceptedWorkspaces);
-      });
+      };
+      if (!changesTarget) {
+        switchAction();
+        return;
+      }
+      guardLeave(switchAction);
     },
-    [guardLeave, switchWorkspace],
+    [guardLeave, sessionIsStandalone, switchWorkspace],
   );
   // A workspace picked on another connected host (#13727): focus that host
   // in-app (no document reload), carrying the target cwd and any typed draft
@@ -22047,6 +22070,10 @@ export function App({
       try {
         await startAutofixPrInNewSession(request);
       } catch (error) {
+        if (isSettingsGuardCancelError(error)) {
+          if (request.surfaceFailure) throw error;
+          return;
+        }
         // Match the in-session rule: only a deliberate drop is silent. An
         // "already dispatching" refusal is an AbortError too but must surface,
         // and the generic sink discards AbortErrors, so use the abort-aware sink.

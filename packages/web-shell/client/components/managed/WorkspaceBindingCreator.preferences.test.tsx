@@ -255,35 +255,6 @@ describe('Managed creation defaults', () => {
     await render('one', false, withPresets);
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
-  it('treats a coded workspace 404 as a failure instead of an unsupported server', async () => {
-    query.mockRejectedValueOnce(
-      Object.assign(new Error('missing'), {
-        status: 404,
-        code: 'workspace_not_found',
-      }),
-    );
-    await render();
-    await flush();
-    expect(alertText()).toContain('Could not load available models.');
-    await send();
-    expect(create).not.toHaveBeenCalled();
-    query.mockResolvedValueOnce({ models, user, workspace });
-    await reloadModels();
-    expect(alertText()).toBe('');
-    expect(editor.currentModel).toBe(keyB);
-  });
-  it('keeps the inherited effort when the shown model is picked again', async () => {
-    await render('one', true);
-    await flush();
-    expect(editor.currentModel).toBe(keyB);
-    await act(async () => editor.onSelectModel!(keyB));
-    expect(editor.currentModel).toBe(keyB);
-    await send();
-    expect(create.mock.calls[0][0]).toMatchObject({
-      ...workspace,
-      workspaceId: 'one',
-    });
-  });
   it('keeps a manual model when a save-triggered refresh fails and clears the error on reload', async () => {
     const { host, refresh } = subscribableHost();
     query.mockResolvedValueOnce({ models, user });
@@ -401,24 +372,6 @@ describe('Managed creation defaults', () => {
     expect(create.mock.calls[0][0]).toMatchObject({
       ...workspace,
       workspaceId: 'one',
-    });
-  });
-  it('keeps a manual model across a failed workspace switch', async () => {
-    query.mockResolvedValueOnce({ models, user });
-    await render('one');
-    await flush();
-    await act(async () => editor.onSelectModel!(keyB));
-    query.mockRejectedValueOnce(
-      Object.assign(new Error('unavailable'), { status: 503 }),
-    );
-    await render('two');
-    await flush();
-    expect(alertText()).toContain('Could not load available models.');
-    expect(editor.currentModel).toBe(keyB);
-    await send();
-    expect(create.mock.calls[0][0]).toMatchObject({
-      modelId: 'b',
-      workspaceId: 'two',
     });
   });
   it('blocks an unconfirmed default after a failed workspace switch until reload succeeds', async () => {

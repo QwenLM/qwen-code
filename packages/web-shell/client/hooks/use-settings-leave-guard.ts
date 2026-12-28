@@ -5,6 +5,21 @@ export type SettingsLeaveGuard = (
   onCancel?: () => void,
   onDispose?: () => void,
 ) => void;
+const SETTINGS_GUARD_CANCEL = 'settings_leave_guard_cancelled';
+export function createSettingsGuardCancelError(): DOMException {
+  return Object.assign(
+    new DOMException('New session start cancelled', 'AbortError'),
+    { reason: SETTINGS_GUARD_CANCEL },
+  );
+}
+export function isSettingsGuardCancelError(error: unknown): boolean {
+  return (
+    error instanceof DOMException &&
+    error.name === 'AbortError' &&
+    'reason' in error &&
+    (error as { reason?: unknown }).reason === SETTINGS_GUARD_CANCEL
+  );
+}
 
 export function useSettingsLeaveGuard(activePanel: string | null) {
   const activePanelRef = useRef(activePanel);

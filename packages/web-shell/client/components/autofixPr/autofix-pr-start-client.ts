@@ -510,6 +510,10 @@ export async function executeBatchWatchStarts(args: {
     outcome: AutofixPrStartOutcome,
   ) => {
     completed += 1;
+    if (outcome.cancelled) {
+      onProgress?.(completed, total);
+      return;
+    }
     if (outcome.ok && !outcome.alreadyInFlight) {
       started += 1;
       if (outcome.queued) queued += 1;

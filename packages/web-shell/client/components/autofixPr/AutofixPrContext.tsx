@@ -58,6 +58,7 @@ export interface AutofixPrStartOutcome {
   degraded?: boolean;
   paused?: boolean;
   alreadyInFlight?: boolean;
+  cancelled?: boolean;
   error?: string;
 }
 

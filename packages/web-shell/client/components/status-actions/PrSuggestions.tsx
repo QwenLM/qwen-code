@@ -937,6 +937,7 @@ function computePrSuggestions({
                     workspaceCwd: session.workspaceCwd,
                     fallbackPrompt: watchableDecision.prompt,
                   });
+                  if (outcome.cancelled) return undefined;
                   if (outcome.ok) {
                     if (prKey && !outcome.alreadyInFlight) {
                       watch.markLocallyStarted?.(prKey);

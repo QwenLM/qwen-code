@@ -993,11 +993,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 16,785 bytes, measuring 2,180,518 injected JS bytes on Node 22.23.4 and
 // Node 26.12.1 (component CSS 2,068,155), with the forbidden-input guard
 // passing and third-party inputs unchanged. This merged tree, with PR's two
-// settings/approval keys in the eager EN/ZH-CN catalogs, measures 2,179,024
-// injected JS bytes on Node 26.12.1 (component CSS 2,070,950, third-party
+// settings/approval keys in the eager EN/ZH-CN catalogs, measures 2,179,125
+// injected JS bytes on Node 26.12.1 (component CSS 2,071,133, third-party
 // inputs unchanged, forbidden-input guard passing). Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_179_024;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_179_125;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

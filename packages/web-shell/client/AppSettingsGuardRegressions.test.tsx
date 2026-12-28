@@ -65,6 +65,10 @@ describe('App settings leave-guard regressions', () => {
     await openSettings(container);
     const guard = captureGuard();
     await act(async () =>
+      testState.latestCommandPalette?.onSelectWorkspace?.(undefined),
+    );
+    expect(guard.action).toBeUndefined();
+    await act(async () =>
       testState.latestCommandPalette?.onSelectWorkspace?.('/work/secondary'),
     );
     expect(guard.action).toBeDefined();
@@ -222,7 +226,12 @@ describe('App settings leave-guard regressions', () => {
     );
     window.history.replaceState(null, '', '/settings?category=Model');
     try {
-      renderApp({ splitSessionIds: ['pane-session'] }, undefined, true, true);
+      const { container } = renderApp(
+        { splitSessionIds: ['pane-session'] },
+        undefined,
+        true,
+        true,
+      );
       await flush();
       const guard = captureGuard();
       await act(async () =>
@@ -251,6 +260,28 @@ describe('App settings leave-guard regressions', () => {
           (item: { id: string }) => item.id,
         ),
       ).toContain('context-usage:pane-session');
+      const leaveGuard = captureGuard();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="open-home"]')
+          ?.click(),
+      );
+      expect(leaveGuard.action).toBeDefined();
+      await act(async () => leaveGuard.action?.());
+      await flush();
+      if (leaveGuard.action) {
+        await act(async () => leaveGuard.action?.());
+        await flush();
+      }
+      const afterLeave = JSON.parse(
+        window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
+          '{}',
+      );
+      expect(
+        afterLeave['/tmp/project\0session-1'].tabs.map(
+          (item: { id: string }) => item.id,
+        ),
+      ).not.toContain('context-usage:pane-session');
     } finally {
       window.history.replaceState(null, '', '/');
     }

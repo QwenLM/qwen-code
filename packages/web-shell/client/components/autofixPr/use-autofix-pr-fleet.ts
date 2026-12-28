@@ -12,6 +12,7 @@ import {
   type AutofixPrWatchesReloadOptions,
 } from '../../hooks/useAutofixPrWatches';
 import { normalizePrUrlKey, nonEmptyCwd } from '../../utils/autofixPrWatches';
+import { isSettingsGuardCancelError } from '../../hooks/use-settings-leave-guard';
 import type {
   AutofixPrBatchStartItemResult,
   AutofixPrBatchStartSummary,
@@ -502,6 +503,13 @@ export function useAutofixPrFleet({
           degraded: false,
         };
       } catch (err) {
+        if (isSettingsGuardCancelError(err)) {
+          return {
+            ok: false,
+            transport: sessionId ? 'legacy_session' : 'legacy_new_session',
+            cancelled: true,
+          };
+        }
         const message = err instanceof Error ? err.message : String(err);
         if (!options.suppressNotice && aliveRef.current) {
           setLastNotice({ kind: 'error', message });
@@ -583,7 +591,7 @@ export function useAutofixPrFleet({
         const batchPreferences = preferencesRef.current;
         const resultByTarget = new Map<
           AutofixPrDirectStartRequest,
-          AutofixPrBatchStartItemResult
+          AutofixPrBatchStartItemResult | null
         >();
         const baseSummary = await executeBatchWatchStarts({
           targets: eligible,
@@ -598,6 +606,10 @@ export function useAutofixPrFleet({
               fromBatch: true,
               preferences: batchPreferences,
             });
+            if (outcome.cancelled) {
+              resultByTarget.set(target, null);
+              return outcome;
+            }
             const prKey = normalizePrUrlKey(target.prUrl) ?? target.prUrl;
             resultByTarget.set(
               target,
