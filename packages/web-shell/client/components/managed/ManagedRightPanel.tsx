@@ -87,6 +87,8 @@ export interface ManagedRightPanelHost {
   messages?: readonly Message[];
   /** Opens an item-scoped tool-result viewer for a catalog entry. */
   openToolResult?: (itemId: string) => void;
+  /** Host transcript readiness so the catalog suppresses premature empty copy. */
+  transcriptState?: 'loading' | 'ready' | 'error';
   /** Whether the session is running, for contribution polling cadence. */
   running: boolean;
   sessionId: string;
@@ -124,6 +126,7 @@ export interface ManagedRightPanelProps {
   provider: ManagedAgentProvider;
   capabilities?: ManagedAgentSessionSummary['capabilities'];
   messages?: readonly Message[];
+  transcriptState?: 'loading' | 'ready' | 'error';
   running: boolean;
   sessionId: string;
   clientId: string;
@@ -136,6 +139,8 @@ export interface ManagedRightPanelProps {
   openRequestId?: number;
   /** Contribution kind to open on mount; defaults to tool_results. */
   initialKind?: string;
+  /** Host opener used by the catalog so output-trigger focus tracking stays unified. */
+  onOpenResult?: (itemId: string) => void;
   onClose: () => void;
   restoreFocus?: () => void;
   /** Render as a drawer even on large screens (the wide task panel owns the dock). */
@@ -173,6 +178,7 @@ export function ManagedRightPanel({
   provider,
   capabilities,
   messages,
+  transcriptState,
   running,
   sessionId,
   clientId,
@@ -183,6 +189,7 @@ export function ManagedRightPanel({
   initialItemId,
   openRequestId,
   initialKind,
+  onOpenResult,
   onClose,
   restoreFocus,
   floating = false,
@@ -220,6 +227,30 @@ export function ManagedRightPanel({
   const [activeTabId, setActiveTabId] = useState<string | null>(
     () => persistedInitial?.activeTabId ?? null,
   );
+  const [deferredTabIds, setDeferredTabIds] = useState<Set<string>>(() => {
+    if (!persistedInitial) return new Set();
+    const activeId =
+      persistedInitial.activeTabId &&
+      persistedInitial.tabs.some(
+        (tab) => tab.id === persistedInitial.activeTabId,
+      )
+        ? persistedInitial.activeTabId
+        : persistedInitial.tabs[0]?.id;
+    return new Set(
+      persistedInitial.tabs
+        .filter((tab) => tab.id !== activeId)
+        .map((tab) => tab.id),
+    );
+  });
+  const [activeTabFocusRequest, setActiveTabFocusRequest] = useState(0);
+  const mountTab = useCallback((id: string) => {
+    setDeferredTabIds((current) => {
+      if (!current.has(id)) return current;
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+  }, []);
   // Every open tab body stays mounted (keep-alive), so bound how many a single
   // session can accumulate: past the cap, evict the least-recently-used
   // inactive tab. Daemon bounds cross-session tab state at LRU 20; this is the
@@ -300,6 +331,7 @@ export function ManagedRightPanel({
     provider,
     capabilities,
     messages,
+    transcriptState,
     running,
     sessionId,
     clientId,
@@ -364,6 +396,8 @@ export function ManagedRightPanel({
                 panelHost: ManagedRightPanelHost,
               ) => (
                 <ManagedToolResultCatalog
+                  active={panelHost.active ?? true}
+                  transcriptState={panelHost.transcriptState}
                   messages={panelHost.messages ?? []}
                   sessionId={panelHost.sessionId}
                   onOpenResult={(itemId) => panelHost.openToolResult?.(itemId)}
@@ -530,7 +564,7 @@ export function ManagedRightPanel({
   );
 
   const openTab = useCallback(
-    (kind: string, itemId?: string) => {
+    (kind: string, itemId?: string, focusTab = false) => {
       const contribution = contributions.find((entry) => entry.kind === kind);
       if (!contribution) return;
       if (contribution.kind === 'terminal') {
@@ -554,22 +588,25 @@ export function ManagedRightPanel({
       tabsRef.current = next;
       setTabs(next);
       touchTab(id);
+      mountTab(id);
       setActiveTabId(id);
+      if (focusTab) setActiveTabFocusRequest((value) => value + 1);
     },
-    [contributions, resolveTerminalId, touchTab],
+    [contributions, mountTab, resolveTerminalId, touchTab],
   );
 
   const openToolResult = useCallback(
-    (itemId: string) => openTab('tool_results', itemId),
+    (itemId: string) => openTab('tool_results', itemId, true),
     [openTab],
   );
 
   const selectTab = useCallback(
     (id: string) => {
       touchTab(id);
+      mountTab(id);
       setActiveTabId(id);
     },
-    [touchTab],
+    [mountTab, touchTab],
   );
 
   // Open on mount, when the requested scope changes, or when the host issues a
@@ -600,7 +637,7 @@ export function ManagedRightPanel({
     if (!initialKind && !initialItemId && hasRestoredVisible) {
       return;
     }
-    openTab(initialKind ?? 'tool_results', initialItemId);
+    openTab(initialKind ?? 'tool_results', initialItemId, true);
   }, [contributions, openTab, initialItemId, initialKind, openRequestId]);
 
   const closeTab = useCallback(
@@ -670,7 +707,7 @@ export function ManagedRightPanel({
       key: contribution.kind,
       icon: contribution.icon,
       label: contribution.title,
-      onSelect: () => openTab(contribution.kind),
+      onSelect: () => openTab(contribution.kind, undefined, true),
     }),
   );
   const emptyActions: RightPanelEmptyAction[] = contributions.map(
@@ -679,11 +716,15 @@ export function ManagedRightPanel({
       icon: contribution.icon,
       title: contribution.title,
       hint: contribution.hint,
-      onSelect: () => openTab(contribution.kind),
+      onSelect: () => openTab(contribution.kind, undefined, true),
     }),
   );
   const activeTab =
     visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];
+
+  useEffect(() => {
+    if (activeTab?.id) mountTab(activeTab.id);
+  }, [activeTab?.id, mountTab]);
 
   useEffect(() => {
     if (!persistSessionState || closingRef.current) return;
@@ -735,6 +776,7 @@ export function ManagedRightPanel({
       onToggleFullscreen={panelLayout.toggleFullscreen}
       tabpanelAccessibility
       onClose={closePanel}
+      focusActiveTabRequest={activeTabFocusRequest}
       resizeHandle={resizeHandle}
     >
       {tabs.map((tab) => {
@@ -743,13 +785,16 @@ export function ManagedRightPanel({
         );
         if (!contribution) return null;
         const isActive = tab.id === activeTab?.id;
+        const deferred = deferredTabIds.has(tab.id);
         return (
           <div key={tab.id} className="h-full" hidden={!isActive}>
-            {contribution.render(tab, {
-              ...host,
-              openToolResult,
-              active: interactive && isActive,
-            })}
+            {isActive || !deferred
+              ? contribution.render(tab, {
+                  ...host,
+                  openToolResult: onOpenResult ?? openToolResult,
+                  active: interactive && isActive,
+                })
+              : null}
           </div>
         );
       })}

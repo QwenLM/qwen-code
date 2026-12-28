@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type { Message } from '../../adapters/types';
 import { ManagedRightPanel } from './ManagedRightPanel';
+import { ManagedToolResultCatalog } from './ManagedToolResultCatalog';
 import {
   flushManagedPanel as flush,
   openRightPanelAddMenu,
@@ -21,7 +22,11 @@ import type {
   ManagedToolResult,
   ManagedToolResultReader,
 } from './managed-tool-result-types';
-import { artifact, result } from './managed-tool-result.test-fixtures';
+import {
+  artifact,
+  blockedResult,
+  result,
+} from './managed-tool-result.test-fixtures';
 
 function toolGroupMessage(
   toolResults: ManagedToolResult[],
@@ -48,6 +53,7 @@ describe('ManagedRightPanel session result catalog', () => {
   let onClose: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    window.localStorage.clear();
     stubMatchMedia(true);
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -73,23 +79,33 @@ describe('ManagedRightPanel session result catalog', () => {
         ),
       downloadArtifact: vi.fn().mockResolvedValue(undefined),
     };
-    provider = { toolResults: reader } as ManagedAgentProvider;
+    provider = {
+      storageKey: 'v2-host',
+      toolResults: reader,
+    } as ManagedAgentProvider;
   });
 
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   async function renderPanel({
     sessionId = 'session-1',
     messages,
     currentReader,
+    onOpenResult,
+    transcriptState,
+    persistSessionState = false,
   }: {
     sessionId?: string;
     messages: readonly Message[];
     currentReader?: ManagedToolResultReader | null;
+    onOpenResult?: (itemId: string) => void;
+    transcriptState?: 'loading' | 'ready' | 'error';
+    persistSessionState?: boolean;
   }) {
     const panelReader =
       currentReader === null ? undefined : (currentReader ?? reader);
@@ -104,7 +120,10 @@ describe('ManagedRightPanel session result catalog', () => {
             sessionId={sessionId}
             clientId="client"
             messages={messages}
+            transcriptState={transcriptState}
             initialKind="tool_result_catalog"
+            onOpenResult={onOpenResult}
+            persistSessionState={persistSessionState}
             onClose={onClose}
           />
         </I18nProvider>,
@@ -313,5 +332,169 @@ describe('ManagedRightPanel session result catalog', () => {
       document.body.querySelector('[data-testid="right-panel-empty-actions"]'),
     ).toBeTruthy();
     expectNoContentReads();
+  });
+
+  it('focuses and scrolls the opened detail tab after keyboard activation', async () => {
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    try {
+      await renderPanel({ messages: [toolGroupMessage([result])] });
+      const entry = activeTabContent().querySelector<HTMLButtonElement>(
+        '[data-managed-result-catalog-item="item-1"]',
+      )!;
+      entry.focus();
+      await act(async () => {
+        entry.click();
+        await flush();
+      });
+      const activeTab = [
+        ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ].find((tab) => tab.getAttribute('aria-selected') === 'true')!;
+      expect(activeTab.textContent).toContain('Outputs · item-1');
+      expect(document.activeElement).toBe(activeTab);
+      expect(scrollIntoView).toHaveBeenCalledWith({
+        block: 'nearest',
+        inline: 'nearest',
+      });
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+
+  it('routes catalog activation through host onOpenResult when provided', async () => {
+    const onOpenResult = vi.fn();
+    await renderPanel({
+      messages: [toolGroupMessage([result])],
+      onOpenResult,
+    });
+    await act(async () => {
+      activeTabContent()
+        .querySelector<HTMLButtonElement>(
+          '[data-managed-result-catalog-item="item-1"]',
+        )!
+        .click();
+      await flush();
+    });
+    expect(onOpenResult).toHaveBeenCalledWith('item-1');
+    expect(activeTabContent().textContent).toContain('item-1');
+  });
+
+  it('defers restored inactive detail tabs until selected without list-phase reads', async () => {
+    const messages = [toolGroupMessage([result])];
+    await renderPanel({ messages, persistSessionState: true });
+    await act(async () => {
+      activeTabContent()
+        .querySelector<HTMLButtonElement>(
+          '[data-managed-result-catalog-item="item-1"]',
+        )!
+        .click();
+      await flush();
+    });
+    expect(reader.getResult).toHaveBeenCalledTimes(1);
+    const catalogTab = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ].find((tab) => tab.textContent?.trim() === 'Session results')!;
+    await act(async () => {
+      catalogTab.click();
+      await flush();
+    });
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    vi.mocked(reader.getResult).mockClear();
+    vi.mocked(reader.getArtifact).mockClear();
+    vi.mocked(reader.readRange).mockClear();
+
+    await renderPanel({ messages, persistSessionState: true });
+    expect(activeTabContent().textContent).toContain('Run command');
+    expect(
+      [
+        ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ].map((tab) => tab.textContent?.trim()),
+    ).toEqual(['Session results', 'Outputs · item-1']);
+    expect(reader.getResult).not.toHaveBeenCalled();
+    expect(reader.getArtifact).not.toHaveBeenCalled();
+    expect(reader.readRange).not.toHaveBeenCalled();
+    expect(
+      document.body.querySelector('[data-managed-tool-result]'),
+    ).toBeNull();
+
+    const detailTab = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ].find((tab) => tab.textContent?.includes('Outputs · item-1'))!;
+    await act(async () => {
+      detailTab.click();
+      await flush();
+    });
+    expect(reader.getResult).toHaveBeenCalledTimes(1);
+    expect(reader.getArtifact).toHaveBeenCalledTimes(1);
+    expect(reader.readRange).toHaveBeenCalledTimes(1);
+    expect(
+      activeTabContent().querySelector('[data-managed-tool-result="result-1"]'),
+    ).toBeTruthy();
+  });
+
+  it('suppresses the empty catalog copy while the transcript is loading', async () => {
+    await renderPanel({ messages: [], transcriptState: 'loading' });
+    expect(activeTabContent().textContent).not.toContain('No results');
+    await renderPanel({ messages: [], transcriptState: 'ready' });
+    expect(activeTabContent().textContent).toContain('No results');
+    await renderPanel({ messages: [], transcriptState: 'error' });
+    expect(activeTabContent().textContent).toContain('No results');
+  });
+
+  it('distinguishes missing stdout markers and untitled tools', async () => {
+    await renderPanel({ messages: [toolGroupMessage([blockedResult])] });
+    const texts = [
+      ...activeTabContent().querySelectorAll<HTMLElement>('span, div'),
+    ]
+      .map((node) => node.textContent?.trim())
+      .filter((text): text is string => Boolean(text));
+    expect(texts).toContain('No stdout artifact');
+    expect(texts).not.toContain('stdout artifact');
+    expect(activeTabContent().textContent).toContain('storage_failed');
+
+    const untitled = {
+      id: 'message-untitled',
+      role: 'tool_group',
+      tools: [
+        {
+          callId: 'call-1',
+          toolName: 'run_shell_command',
+          status: 'completed',
+          toolResult: result,
+        },
+      ],
+    } as Message;
+    await renderPanel({ messages: [untitled] });
+    expect(activeTabContent().textContent).toContain('Shell');
+    expect(activeTabContent().textContent).not.toContain('Run command');
+  });
+
+  it('skips catalog projection while inactive', async () => {
+    let reads = 0;
+    const messages = new Proxy([toolGroupMessage([result])], {
+      get(target, property, receiver) {
+        reads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedToolResultCatalog
+            active={false}
+            messages={messages}
+            sessionId="session-1"
+            onOpenResult={() => {}}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    expect(reads).toBe(0);
+    expect(container.textContent).toBe('');
   });
 });

@@ -5025,6 +5025,7 @@ function ManagedSessionsContent({
               files={panelFiles}
               capabilities={panelCapabilities}
               messages={messages}
+              transcriptState={chatController.transcriptState}
               running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
@@ -5035,6 +5036,7 @@ function ManagedSessionsContent({
               initialItemId={outputTarget.itemId}
               openRequestId={outputTarget.requestId}
               initialKind={outputTarget.kind}
+              onOpenResult={openResult}
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
               interactive={interactive}

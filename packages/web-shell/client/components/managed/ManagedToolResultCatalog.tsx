@@ -20,18 +20,24 @@ export function ManagedToolResultCatalog({
   messages,
   sessionId,
   onOpenResult,
+  active = true,
+  transcriptState,
 }: {
   messages: readonly Message[];
   sessionId: string;
   onOpenResult: (itemId: string) => void;
+  active?: boolean;
+  transcriptState?: 'loading' | 'ready' | 'error';
 }) {
   const { language, t } = useI18n();
   const shelf = shelfMessages[language];
   const entries = useMemo(
-    () => projectManagedToolResultCatalog(messages, sessionId),
-    [messages, sessionId],
+    () => (active ? projectManagedToolResultCatalog(messages, sessionId) : []),
+    [active, messages, sessionId],
   );
+  if (!active) return null;
   if (entries.length === 0) {
+    if (transcriptState === 'loading') return null;
     return (
       <section className="min-w-0" aria-label={shelf.title}>
         <p className="text-sm text-muted-foreground">{shelf.empty}</p>
