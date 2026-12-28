@@ -11837,6 +11837,13 @@ export function App({
     );
     previousSplitSessionIdsRef.current = splitSessionIds;
   }, [closeUsageTabs, splitSessionIds]);
+  const externalSplitSignature = useMemo(() => {
+    const requested = Array.from(
+      new Set((externalSplitSessionIds ?? []).filter(Boolean)),
+    ).slice(0, MAX_SPLIT_PANES);
+    return requested.join('\0');
+  }, [externalSplitSessionIds]);
+  const externalSplitControlled = externalSplitSessionIds !== undefined;
   // Signature of the pane-bound usage tabs, so the sweep below re-runs when
   // restoration lands them even if no other dependency moves.
   const paneBoundUsageTabsSignature = useMemo(
@@ -11856,12 +11863,7 @@ export function App({
   // mainView/splitSessionIds before the split lands, dropping tabs whose
   // panes arrive a moment later — and the drop is written back to storage.
   useEffect(() => {
-    if (
-      !splitViewSettled ||
-      artifactPanelRestoring ||
-      activePanel === 'settings'
-    )
-      return;
+    if (!splitViewSettled || artifactPanelRestoring) return;
     if (mainView === 'split') {
       const live = new Set(splitSessionIds);
       const orphans = Array.from(
@@ -11877,6 +11879,24 @@ export function App({
         ),
       );
       if (orphans.length > 0) closeUsageTabs(orphans, true);
+    } else if (activePanel === 'settings' && externalSplitSignature) {
+      // Settings may be waiting on (or have just cancelled) a controlled
+      // split request: keep its requested panes' restored usage tabs, but
+      // still sweep orphans from other sessions.
+      const requested = new Set(externalSplitSignature.split('\0'));
+      const orphans = Array.from(
+        new Set(
+          artifactPanelTabsRef.current.flatMap((tab) =>
+            (tab.kind === 'token_usage' || tab.kind === 'context_usage') &&
+            tab.closeWithPane &&
+            tab.sessionId !== undefined &&
+            !requested.has(tab.sessionId)
+              ? [tab.sessionId]
+              : [],
+          ),
+        ),
+      );
+      if (orphans.length > 0) closeUsageTabs(orphans, true);
     } else {
       closeUsageTabs(undefined, true);
     }
@@ -11884,6 +11904,7 @@ export function App({
     activePanel,
     artifactPanelRestoring,
     closeUsageTabs,
+    externalSplitSignature,
     mainView,
     paneBoundUsageTabsSignature,
     splitSessionIds,
@@ -12812,13 +12833,6 @@ export function App({
       guardLeave(() => openSplitViewInternal(sessionIds, explicitReturnTarget)),
     [guardLeave, openSplitViewInternal],
   );
-  const externalSplitSignature = useMemo(() => {
-    const requested = Array.from(
-      new Set((externalSplitSessionIds ?? []).filter(Boolean)),
-    ).slice(0, MAX_SPLIT_PANES);
-    return requested.join('\0');
-  }, [externalSplitSessionIds]);
-  const externalSplitControlled = externalSplitSessionIds !== undefined;
   const onSplitSessionIdsChangeRef = useRef(onSplitSessionIdsChange);
   onSplitSessionIdsChangeRef.current = onSplitSessionIdsChange;
   const suppressSplitRevertGuardRef = useRef<string | undefined>(undefined);
