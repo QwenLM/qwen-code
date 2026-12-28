@@ -96,6 +96,16 @@ const entry = z.strictObject({
   eventSummary: z.string().max(2048).optional(),
   case: item,
   seen: z.array(ref).min(1),
+  proposals: z
+    .array(
+      z.strictObject({
+        id,
+        action: decision.shape.action,
+        targetSessionId: id.optional(),
+        eventRefs: z.array(ref).min(1),
+      }),
+    )
+    .optional(),
   history: z.array(
     z.strictObject({
       at: revision,
@@ -618,6 +628,54 @@ export function createInboxCaseStore(deps: Dependencies) {
           : {}),
       };
     },
+    trace(workspaceId: string, event: z.infer<typeof ref>) {
+      if (!deps.visible(workspaceId)) return [];
+      const matches = (r: z.infer<typeof ref>) =>
+        r.id === event.id && r.version === event.version;
+      return [...rows.values()].flatMap((row) => {
+        const c = row.case;
+        if (c.workspaceId !== workspaceId || !row.seen.some(matches)) return [];
+        const plans = new Map(
+          (row.proposals ?? [])
+            .filter((p) => p.eventRefs.some(matches))
+            .map((p) => [p.id, p]),
+        );
+        const ids = new Set(plans.keys());
+        if (row.seen.length === 1) {
+          if (c.decision) ids.add(c.decision.id);
+          for (const h of row.history) if (h.decisionId) ids.add(h.decisionId);
+        }
+        const decisions = [...ids].map((id) => {
+          const plan =
+            plans.get(id) ?? (c.decision?.id === id ? c.decision : undefined);
+          return {
+            id,
+            action: plan?.action,
+            targetSessionId: plan?.targetSessionId,
+          };
+        });
+        const history = row.history.filter(
+          (h) => h.decisionId && ids.has(h.decisionId),
+        );
+        const executions = row.intents
+          .filter((i) => ids.has(i.decisionId))
+          .map((i) => ({
+            decisionId: i.decisionId,
+            action: i.action,
+            sessionId: i.receipt?.sessionId ?? i.failure?.sessionId ?? i.target,
+            acknowledged: !!i.receipt,
+            failure: i.failure?.terminal,
+          }));
+        return [
+          {
+            caseId: c.id,
+            decisions,
+            history: structuredClone(history),
+            executions,
+          },
+        ];
+      });
+    },
     get(caseId: string) {
       const { case: c, history } = lookup(caseId);
       return structuredClone({ case: c, history });
@@ -703,6 +761,12 @@ export function createInboxCaseStore(deps: Dependencies) {
       if (d.action === 'dispatch_playbook') check(d.playbookId, 400);
       row.evidence = snapshot;
       row.case.decision = d;
+      (row.proposals ??= []).push({
+        id: d.id,
+        action: d.action,
+        targetSessionId: d.targetSessionId,
+        eventRefs: row.case.eventRefs,
+      });
       row.case.policyIds = policyIds;
       row.review = false;
       row.proposedMode = mode;

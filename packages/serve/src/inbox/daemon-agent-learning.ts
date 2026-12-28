@@ -43,6 +43,7 @@ import {
   createInboxEpisodeStore,
   inboxEpisodeUndoCorrelationKey,
   resolveInboxEpisodesFilePath,
+  type InboxEpisode,
   type InboxEpisodeSessionOwnership,
   type InboxEpisodeTargetKind,
 } from './episode-store.js';
@@ -92,6 +93,7 @@ export interface DaemonInboxLearningDeps {
 }
 
 export interface DaemonInboxLearningHandle {
+  listVisibleEpisodes?(workspaceId: string): InboxEpisode[];
   readPreferences?: ReturnType<
     typeof createInboxKnowledgePreferenceStore
   >['listForWorkspace'];
@@ -491,6 +493,10 @@ export function createDaemonInboxLearning(
     );
 
   return {
+    listVisibleEpisodes: (workspaceId) =>
+      isAuthorized(workspaceId)
+        ? episodeStore.list({ workspaceId, limit: 'all' }).items
+        : [],
     readPreferences: knowledgeStore.listForWorkspace,
     readActiveExperience: (workspaceId) =>
       safe(

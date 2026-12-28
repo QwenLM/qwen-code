@@ -88,6 +88,27 @@ function dispatch(action: InboxDecision['action'] = 'resume_session') {
   expect(fresh).toBe(true);
   return { ...p, key };
 }
+it('reads unambiguous legacy decisions without guessing across versions', () => {
+  const p = propose();
+  const rows = JSON.parse(readFileSync(file, 'utf8'));
+  delete rows[0].proposals;
+  writeFileSync(file, JSON.stringify(rows));
+  store = open();
+  expect(store.trace('w', signal.event)).toMatchObject([
+    { caseId: p.id, decisions: [{ id: p.decisionId }] },
+  ]);
+  expect(store.trace('other', signal.event)).toEqual([]);
+  store.decide(p.id, { choice: 'retry', revision: p.revision });
+  expect(open().trace('w', signal.event)[0]?.history.at(-1)).toMatchObject({
+    reason: 'retry',
+    decisionId: p.decisionId,
+  });
+  store.ingest(changed);
+  expect(open().trace('w', changed.event)).toMatchObject([{ decisions: [] }]);
+  visible = false;
+  expect(store.trace('w', signal.event)).toEqual([]);
+});
+
 const ciPlan = (targetSessionId: string) => ({
   action: 'dispatch_playbook' as const,
   playbookId: 'fix_ci',
