@@ -54,7 +54,9 @@ import {
   computeStandbyFingerprint,
   extractStandbyClaimCapabilities,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
+  PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV,
   type StandbyChannelPool,
+  type StandbyExtensionPin,
 } from './standby-channel-pool.js';
 
 let cachedMemoryArgs: string[] | undefined;
@@ -409,6 +411,28 @@ export function createStderrForwarder(opts: StderrForwarderOptions): {
 // SpawnChannelFactory — configurable factory-of-factories
 // ──────────────────────────────────────────────────────────────────────
 
+export interface DirectBindRequest {
+  readonly standbyOnlyLightweightBootstrap?: boolean;
+  readonly compiledIndexPath?: string;
+  readonly extensionPins?: readonly StandbyExtensionPin[];
+}
+
+function buildColdDirectBindBootstrapPayload(
+  directBind: DirectBindRequest,
+): Record<string, unknown> | undefined {
+  const payload: Record<string, unknown> = {};
+  if (directBind.standbyOnlyLightweightBootstrap) {
+    payload['standbyOnlyLightweightBootstrap'] = true;
+  }
+  if (directBind.compiledIndexPath) {
+    payload['compiledIndexPath'] = directBind.compiledIndexPath;
+  }
+  if (directBind.extensionPins && directBind.extensionPins.length > 0) {
+    payload['extensionPins'] = directBind.extensionPins;
+  }
+  return Object.keys(payload).length > 0 ? payload : undefined;
+}
+
 export interface SpawnChannelFactoryOptions {
   onDiagnosticLine?: (line: string, level?: 'info' | 'warn' | 'error') => void;
   extraArgs?: string[];
@@ -440,11 +464,9 @@ export interface SpawnChannelFactoryOptions {
    * ready standby child directly (awaiting an in-progress warmup if needed)
    * and forwards the workspace env delta.
    */
-  consumeDirectBindRequest?: (workspaceCwd: string) =>
-    | {
-        standbyOnlyLightweightBootstrap?: boolean;
-      }
-    | undefined;
+  consumeDirectBindRequest?: (
+    workspaceCwd: string,
+  ) => DirectBindRequest | undefined;
 }
 
 export interface PreparedAcpChildLaunch {
@@ -717,6 +739,13 @@ export function createSpawnChannelFactory(
               ...(directBind.standbyOnlyLightweightBootstrap
                 ? { standbyOnlyLightweightBootstrap: true }
                 : {}),
+              ...(directBind.compiledIndexPath
+                ? { compiledIndexPath: directBind.compiledIndexPath }
+                : {}),
+              ...(directBind.extensionPins &&
+              directBind.extensionPins.length > 0
+                ? { extensionPins: directBind.extensionPins }
+                : {}),
             }
           : {}),
       });
@@ -812,6 +841,17 @@ export function createSpawnChannelFactory(
           );
         }
       }
+      const coldDirectBindBootstrap = directBind
+        ? buildColdDirectBindBootstrapPayload(directBind)
+        : undefined;
+      const spawnEnv = coldDirectBindBootstrap
+        ? {
+            ...launch.childEnv,
+            [PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV]: JSON.stringify(
+              coldDirectBindBootstrap,
+            ),
+          }
+        : launch.childEnv;
       child = spawn(
         process.execPath,
         cliInvocationArgs(launch.nodeArgs, launch.cliEntry, launch.cliArgs),
@@ -820,7 +860,7 @@ export function createSpawnChannelFactory(
           stdio: ['pipe', 'pipe', 'pipe'],
           detached: process.platform !== 'win32',
           windowsHide: true,
-          env: launch.childEnv,
+          env: spawnEnv,
         },
       );
     } catch (error) {
@@ -922,6 +962,7 @@ const SCRUBBED_CHILD_ENV_KEYS: ReadonlySet<string> = new Set([
   EXTERNAL_TOOL_GUARD_TOKEN_ENV,
   'QWEN_MANAGED_RUNTIME_BROKER_TOKEN',
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
+  PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV,
 ]);
 
 /**

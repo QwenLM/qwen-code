@@ -90,7 +90,7 @@ for (const theme of THEMES) {
         .filter({ hasText: LONG_TITLE });
       await expect(title).toHaveCount(1);
       const row = title.locator('..');
-      const prBadge = row.getByRole('link', {
+      const prBadge = row.getByRole(LEGACY_BASE_LAYOUT ? 'link' : 'button', {
         name: 'Pull Request #52484',
         exact: true,
       });
@@ -138,10 +138,15 @@ for (const theme of THEMES) {
         await expect(
           row.getByRole('button', { name: 'Pin', exact: true }),
         ).toHaveCount(0);
-        await expect(prBadge).toHaveCSS('margin-left', '2px');
-        await expect(prBadge).toHaveCSS('padding-left', '2px');
-        await expect(prBadge).toHaveCSS('padding-right', '2px');
-        await expect(prBadge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(prBadge).toHaveCSS('margin-left', '0px');
+        await expect(prBadge).toHaveCSS('padding-left', '5px');
+        await expect(prBadge).toHaveCSS('padding-right', '5px');
+        await expect(prBadge).toHaveCSS('height', '36px');
+        await expect(prBadge).toHaveCSS('background-clip', 'padding-box');
+        await expect(prBadge).not.toHaveCSS(
+          'background-color',
+          'rgba(0, 0, 0, 0)',
+        );
       }
       await captureScreenshot(page, `iphone-session-list-${theme}`);
       await expect(
@@ -204,7 +209,7 @@ for (const theme of THEMES) {
     await expect(title).toHaveCount(1);
     const row = title.locator('..');
     await row.hover();
-    const prBadge = row.getByRole('link', {
+    const prBadge = row.getByRole(LEGACY_BASE_LAYOUT ? 'link' : 'button', {
       name: 'Pull Request #52484',
       exact: true,
     });
