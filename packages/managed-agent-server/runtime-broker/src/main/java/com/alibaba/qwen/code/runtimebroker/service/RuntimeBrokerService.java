@@ -53,7 +53,6 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -1103,6 +1102,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                         try {
                                             ToolExecutionRecord current = executionRepository
                                                     .findByExecutionCallId(executionId);
+                                            if (current != null && executionState.lostItsBroker(context, current)) {
+                                                executionDispatcher.resumeExternalShell(context, current,
+                                                        grant, channel instanceof String id ? id : null);
+                                                return executionRepository.findByExecutionCallId(executionId);
+                                            }
                                             if (current == null || current.isTerminal()
                                                     || current.isCancelRequested()
                                                     || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
@@ -1227,21 +1231,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             }
             return executionState.unknownWhenAdmissionClosed(
                     observationCoordinator.requireRequestSession(harnessSessionId, runtimeSessionId)
-                            .thenCompose(context -> {
-                                ToolExecutionRecord current = executionState.requireExecution(context, executionId);
-                                // Adoption may have checked while the tool was still running.
-                                if ((current.getState() == ToolExecutionRecord.State.EXECUTING
-                                        || current.getState() == ToolExecutionRecord.State.CANCEL_REQUESTED)
-                                        && current.getDispatchOwner() != null
-                                        && !brokerOwnerId.equals(current.getDispatchOwner())) {
-                                    return executionReconciler.reconcileInContext(context, current, true, true)
-                                            .thenApply(ExecutionReconciliation::getRecord)
-                                            .toCompletableFuture()
-                                            // Bound this poll without abandoning the shared Worker lookup.
-                                            .completeOnTimeout(current, 2, TimeUnit.SECONDS);
-                                }
-                                return CompletableFuture.completedFuture(current);
-                            }),
+                            .thenCompose(context -> executionReconciler.observeForeign(context,
+                                    executionState.requireExecution(context, executionId))),
                     harnessSessionId, runtimeSessionId, executionId);
         }));
     }
@@ -1784,6 +1775,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         observationCoordinator.close();
         scheduler.shutdownNow();
         renewalScheduler.shutdownNow();
+        executionDispatcher.releaseExternalShells();
         bindingRegistry.releaseObservationClaims();
         provisioner.close();
     }
@@ -1802,6 +1794,13 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private String nextExecutionId() {
         return TerminalHolds.checkedExecutionCallId(
                 executionIdSupplier.get());
+    }
+
+    /** Whether the caller has to repeat its start request, because this Broker cannot finish the call without it. */
+    public boolean isResumable(ToolExecutionRecord record) {
+        CompletableFuture<SessionContext> session = bindingRegistry.session(record.getRuntimeSessionId());
+        return session != null && session.isDone() && !session.isCompletedExceptionally()
+                && executionState.lostItsBroker(session.join(), record);
     }
 
     private boolean shouldDriveDispatch(ToolExecutionRecord record) {

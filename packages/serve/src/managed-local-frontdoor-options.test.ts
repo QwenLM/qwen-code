@@ -543,6 +543,17 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
     expect(() =>
       validateManagedLocalFlags([
         '--managed',
+        '--backup-config',
+        '/private/s.json',
+      ]),
+    ).not.toThrow();
+    expect(() =>
+      validateManagedLocalFlags(['--managed', '--no-backup-config']),
+    ).toThrow(/not supported with --managed/);
+
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
         '--managed-only',
         '--workspace=/repo/one',
         '--workspace',

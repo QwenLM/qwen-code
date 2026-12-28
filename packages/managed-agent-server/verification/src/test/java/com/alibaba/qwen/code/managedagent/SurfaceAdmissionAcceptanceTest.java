@@ -661,9 +661,12 @@ public class SurfaceAdmissionAcceptanceTest {
             }
             case WORKSPACE_FILES -> {
                 expect(entry, null, 401, "actor_required");
-                expect(entry, STRANGER, 404, entry.capabilities().contains(
-                        Capability.WORKSPACE_FILES_UPLOAD_QUERY)
-                        ? "workspace_upload_not_found" : "workspace_not_found");
+                String missing = switch (entry.capabilities().iterator().next()) {
+                    case WORKSPACE_FILES_UPLOAD_QUERY -> "workspace_upload_not_found";
+                    case WORKSPACE_GIT_INSPECT -> "session_not_found";
+                    default -> "workspace_not_found";
+                };
+                expect(entry, STRANGER, 404, missing);
             }
             case WORKSPACE_ALLOCATION -> {
                 expect(entry, null, 401, "actor_required");
@@ -2160,6 +2163,8 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_PR_UNBIND -> "{\"sessionId\":\"" + session
                     + "\",\"number\":1,\"url\":\"https://github.com/octocat/hello-world/pull/1\"}";
             case SESSION_PR_REFRESH -> "{\"sessionId\":\"" + session + "\"}";
+            case WORKSPACE_GITHUB_CREDENTIALS_SET ->
+                    "{\"workspaceId\":\"ws\",\"clear\":true}";
             case SESSION_LIST -> "{}";
             case SESSION_SEARCH -> "{\"query\":\"surface-search-probe\"}";
             case SESSION_GET -> "{\"sessionId\":\"" + session + "\"}";
@@ -2224,7 +2229,15 @@ public class SurfaceAdmissionAcceptanceTest {
             case ARTIFACT_LIST -> "{\"sessionId\":\"" + session + "\"}";
             case WORKSPACE_ARTIFACT_LIST -> "{\"workspaceId\":\"" + ARTIFACT_WORKSPACE + "\"}";
             case WORKSPACE_CREATE -> "{\"displayName\":\"New workspace\",\"idempotencyKey\":\"create-key\"}";
+            case WORKSPACE_GITHUB_PRS_PREVIEW ->
+                    "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"version\":1,\"clientId\":\"client\"}";
+            case WORKSPACE_GITHUB_PRS_PREVIEW_CHECKS -> """
+                    {"workspaceId":"workspace","cwdRelative":".","version":1,"clientId":"client",
+                     "previewId":"missing","number":1,"headSha":"%s"}
+                    """.formatted("a".repeat(40));
             case WORKSPACE_FILES_QUERY -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"directory\":\".\"}";
+            case WORKSPACE_GIT_INSPECT -> "{\"sessionId\":\"" + session + "\",\"operation\":\"changes\"}";
+            case WORKSPACE_GIT_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"operation\":\"status\"}";
             case WORKSPACE_FILES_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"path\":\"file.txt\",\"expectedScopeRevision\":\"revision\"}";
             case WORKSPACE_FILES_SAVE -> """
                     {"workspaceId":"workspace","cwdRelative":".","path":"file.txt","expectedScopeRevision":"%s",
