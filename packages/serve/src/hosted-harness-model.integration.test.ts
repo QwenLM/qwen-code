@@ -289,6 +289,9 @@ it.each([
       }),
       expect.any(AbortSignal),
       undefined,
+      undefined,
+      undefined,
+      undefined,
     );
   },
 );
