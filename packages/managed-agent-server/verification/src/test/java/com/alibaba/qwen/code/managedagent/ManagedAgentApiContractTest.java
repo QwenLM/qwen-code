@@ -4750,11 +4750,13 @@ class ManagedAgentApiContractTest {
     }
 
     private Set<String> jsonProperties(Class<?> type) {
-        return objectMapper.getSerializationConfig()
+        Set<String> names = new TreeSet<>();
+        for (Object property : objectMapper.getSerializationConfig()
                 .introspect(objectMapper.constructType(type))
-                .findProperties().stream()
-                .map(BeanPropertyDefinition::getName)
-                .collect(Collectors.toCollection(TreeSet::new));
+                .findProperties()) {
+            names.add(((BeanPropertyDefinition) property).getName());
+        }
+        return names;
     }
 
     private JsonNode json(String content) throws IOException {
