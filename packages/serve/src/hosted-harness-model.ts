@@ -95,6 +95,18 @@ import {
   isManagedLocalDisambiguatedModelId,
   matchesHostedConfiguredModel,
 } from './managed-local-models.js';
+import {
+  AuthType,
+  type ContentGeneratorConfig,
+} from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { MODEL_GENERATION_CONFIG_FIELDS } from '@qwen-code/qwen-code-core/models/constants.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
+import {
+  collectProviderModelsForProtocol,
+  getAuthTypeFromEnv,
+  resolveCliGenerationConfig,
+} from './support/utils/modelConfigUtils.js';
 
 import type { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import type { HostedSkillCatalog } from './hosted-skill-catalog.js';
@@ -226,6 +238,282 @@ export interface HostedHarnessTextDeltas {
   retract(): Promise<void>;
 }
 
+const HOST_CATALOG_GATEWAY_AUTH_TYPES = new Set<AuthType>([
+  AuthType.USE_OPENAI,
+  AuthType.USE_OPENAI_RESPONSES,
+  AuthType.USE_ANTHROPIC,
+  AuthType.USE_GEMINI,
+]);
+
+const HOST_CATALOG_ACCOUNT_AUTH_TYPES = new Set<AuthType>([
+  AuthType.QWEN_OAUTH,
+  AuthType.QWEN_SUBSCRIPTION,
+]);
+
+function inferUnambiguousEnvAuthType(
+  env: Record<string, string | undefined>,
+): AuthType | undefined {
+  const candidates: AuthType[] = [];
+  if (env['OPENAI_API_KEY']?.trim()) {
+    const wantsResponses =
+      env['OPENAI_WIRE_API']?.trim().toLowerCase() === 'responses';
+    if (env['OPENAI_BASE_URL']?.trim() || wantsResponses) {
+      candidates.push(
+        wantsResponses ? AuthType.USE_OPENAI_RESPONSES : AuthType.USE_OPENAI,
+      );
+    }
+  }
+  if (env['ANTHROPIC_API_KEY']?.trim() && env['ANTHROPIC_BASE_URL']?.trim()) {
+    candidates.push(AuthType.USE_ANTHROPIC);
+  }
+  if (env['GEMINI_API_KEY']?.trim()) {
+    candidates.push(AuthType.USE_GEMINI);
+  }
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+function tryResolveHostedDeploymentGateway(
+  settings: Settings,
+):
+  | (Omit<ContentGeneratorConfig, 'model'> & { authType: AuthType })
+  | undefined {
+  const env = process.env as Record<string, string | undefined>;
+  const selectedAuthType =
+    settings.security?.auth?.selectedType ??
+    getAuthTypeFromEnv(env) ??
+    inferUnambiguousEnvAuthType(env);
+  if (
+    !selectedAuthType ||
+    !HOST_CATALOG_GATEWAY_AUTH_TYPES.has(selectedAuthType)
+  )
+    return undefined;
+  let resolved = resolveCliGenerationConfig({
+    argv: {},
+    settings,
+    selectedAuthType,
+    deferReasoningEffort: true,
+    env,
+  });
+  if (!resolved.apiKey.trim() || !resolved.baseUrl?.trim()) {
+    const candidateProtocols: AuthType[] =
+      selectedAuthType === AuthType.USE_OPENAI ||
+      selectedAuthType === AuthType.USE_OPENAI_RESPONSES
+        ? [AuthType.USE_OPENAI, AuthType.USE_OPENAI_RESPONSES]
+        : [selectedAuthType];
+    const providers = candidateProtocols.flatMap((protocol) =>
+      collectProviderModelsForProtocol(
+        settings.modelProviders,
+        settings.providerProtocol,
+        protocol,
+      ).map((provider) => ({ protocol, provider })),
+    );
+    const distinctGateways = new Set(
+      providers.map(
+        ({ protocol, provider }) =>
+          `${protocol}\0${provider.baseUrl ?? ''}\0${provider.envKey ?? ''}`,
+      ),
+    );
+    if (providers.length > 0 && distinctGateways.size === 1) {
+      resolved = resolveCliGenerationConfig({
+        argv: { model: providers[0]!.provider.id },
+        settings,
+        selectedAuthType: providers[0]!.protocol,
+        deferReasoningEffort: true,
+        env,
+      });
+    }
+  }
+  const authType = resolved.authType;
+  if (
+    !authType ||
+    !HOST_CATALOG_GATEWAY_AUTH_TYPES.has(authType) ||
+    !resolved.apiKey.trim()
+  ) {
+    return undefined;
+  }
+  const topGen = settings.model?.generationConfig as
+    | Partial<ContentGeneratorConfig>
+    | undefined;
+  const topWindow = readExplicitSettingsContextWindow(settings);
+  const gateway: Omit<ContentGeneratorConfig, 'model'> & {
+    authType: AuthType;
+  } = {
+    authType,
+    apiKey: resolved.apiKey,
+    ...(resolved.baseUrl ? { baseUrl: resolved.baseUrl } : {}),
+    ...(resolved.generationConfig.proxy
+      ? { proxy: resolved.generationConfig.proxy }
+      : {}),
+    ...(topWindow !== undefined ? { contextWindowSize: topWindow } : {}),
+    ...(resolved.generationConfig.enableOpenAILogging !== undefined
+      ? { enableOpenAILogging: resolved.generationConfig.enableOpenAILogging }
+      : {}),
+    ...(resolved.generationConfig.openAILoggingDir !== undefined
+      ? { openAILoggingDir: resolved.generationConfig.openAILoggingDir }
+      : {}),
+  };
+  const target = gateway as Record<string, unknown>;
+  const resolvedGen = resolved.generationConfig as Record<string, unknown>;
+  const settingsGen = topGen as Record<string, unknown> | undefined;
+  for (const field of MODEL_GENERATION_CONFIG_FIELDS) {
+    if (field === 'contextWindowSize') continue;
+    const value = resolvedGen[field] ?? settingsGen?.[field];
+    if (value !== undefined) {
+      target[field] = value;
+    }
+  }
+  return gateway;
+}
+
+export function readExplicitSettingsContextWindow(
+  settings: Settings,
+): number | undefined {
+  const topWindow = (
+    settings.model?.generationConfig as
+      | Partial<ContentGeneratorConfig>
+      | undefined
+  )?.contextWindowSize;
+  return typeof topWindow === 'number' &&
+    Number.isFinite(topWindow) &&
+    topWindow > 0
+    ? topWindow
+    : undefined;
+}
+
+export function resolveHostedCatalogModelConfiguration(
+  settings: Settings,
+  modelSelection: HostedModelSelection | undefined,
+  publicChildRoute?: {
+    readonly modelId: string;
+    readonly route: PublicChildModelRoute;
+  },
+): (ContentGeneratorConfig & { authType: AuthType }) | undefined {
+  if (
+    !modelSelection?.hostCatalog &&
+    (!publicChildRoute || publicChildRoute.route.origin)
+  ) {
+    return undefined;
+  }
+  const configured = new ModelsConfig({
+    modelProvidersConfig: settings.modelProviders,
+    providerProtocolConfig: settings.providerProtocol,
+  })
+    .getAllConfiguredModels()
+    .filter((entry) => !HOST_CATALOG_ACCOUNT_AUTH_TYPES.has(entry.authType));
+  if (modelSelection?.hostCatalog) {
+    if (isManagedLocalDisambiguatedModelId(modelSelection.modelId)) {
+      throw new HostedModelUnavailableError();
+    }
+    const matches = configured.filter((entry) =>
+      matchesHostedConfiguredModel(entry, modelSelection.modelId),
+    );
+    if (matches.length > 1) throw new HostedModelUnavailableError();
+    if (matches.length === 1) return undefined;
+    const gateway = tryResolveHostedDeploymentGateway(settings);
+    if (!gateway) throw new HostedModelUnavailableError();
+    const effectiveWindow =
+      modelSelection.contextWindowSize !== undefined &&
+      gateway.contextWindowSize !== undefined
+        ? Math.min(modelSelection.contextWindowSize, gateway.contextWindowSize)
+        : (modelSelection.contextWindowSize ?? gateway.contextWindowSize);
+    return {
+      ...gateway,
+      model: modelSelection.modelId,
+      ...(effectiveWindow !== undefined
+        ? { contextWindowSize: effectiveWindow }
+        : {}),
+    };
+  }
+  if (publicChildRoute && !publicChildRoute.route.origin) {
+    if (isManagedLocalDisambiguatedModelId(publicChildRoute.modelId)) {
+      return undefined;
+    }
+    const matches = configured.filter(
+      (entry) =>
+        matchesHostedConfiguredModel(entry, publicChildRoute.modelId) &&
+        entry.authType === publicChildRoute.route.authType &&
+        createHash('sha256')
+          .update(entry.baseUrl ?? '')
+          .digest('hex') === publicChildRoute.route.endpointDigest,
+    );
+    if (matches.length > 0) return undefined;
+    const gateway = tryResolveHostedDeploymentGateway(settings);
+    if (
+      gateway &&
+      gateway.authType === publicChildRoute.route.authType &&
+      createHash('sha256')
+        .update(gateway.baseUrl ?? '')
+        .digest('hex') === publicChildRoute.route.endpointDigest
+    ) {
+      const effectiveWindow =
+        modelSelection?.contextWindowSize !== undefined &&
+        gateway.contextWindowSize !== undefined
+          ? Math.min(
+              modelSelection.contextWindowSize,
+              gateway.contextWindowSize,
+            )
+          : (modelSelection?.contextWindowSize ?? gateway.contextWindowSize);
+      return {
+        ...gateway,
+        model: publicChildRoute.modelId,
+        ...(effectiveWindow !== undefined
+          ? { contextWindowSize: effectiveWindow }
+          : {}),
+      };
+    }
+  }
+  return undefined;
+}
+
+export function prepareHostedCatalogContextWindow(
+  config: Awaited<ReturnType<typeof loadCliConfig>>,
+  catalogContextWindowSize: number | undefined,
+  explicitSettingsWindow?: number,
+): number | undefined {
+  if (catalogContextWindowSize === undefined) return undefined;
+  const sources = config.getContentGeneratorConfigSources?.();
+  const source = sources?.['contextWindowSize'];
+  const current =
+    config.getContentGeneratorConfig?.()?.contextWindowSize ??
+    config.getModelsConfig?.()?.getGenerationConfig?.()?.contextWindowSize;
+  const configExplicitLimit =
+    typeof current === 'number' &&
+    current > 0 &&
+    source !== undefined &&
+    source.kind !== 'computed' &&
+    source.kind !== 'default'
+      ? current
+      : undefined;
+  const explicitLimit =
+    configExplicitLimit !== undefined && explicitSettingsWindow !== undefined
+      ? Math.min(configExplicitLimit, explicitSettingsWindow)
+      : (configExplicitLimit ?? explicitSettingsWindow);
+  const effective =
+    explicitLimit !== undefined
+      ? Math.min(catalogContextWindowSize, explicitLimit)
+      : catalogContextWindowSize;
+  applyHostedCatalogContextWindow(config, effective);
+  return effective;
+}
+
+export function applyHostedCatalogContextWindow(
+  config: Awaited<ReturnType<typeof loadCliConfig>>,
+  effectiveContextWindowSize: number | undefined,
+): void {
+  if (effectiveContextWindowSize === undefined) return;
+  const active = config.getContentGeneratorConfig?.();
+  if (active) {
+    active.contextWindowSize = effectiveContextWindowSize;
+  }
+  const sources = config.getContentGeneratorConfigSources?.();
+  if (sources) {
+    sources['contextWindowSize'] = {
+      kind: 'programmatic',
+      detail: 'host model catalog',
+    };
+  }
+}
+
 /**
  * Applies a Session's AgentDefinition model pin to a fresh per-turn config:
  * exactly one configured, non-runtime model must match, and it is switched
@@ -237,12 +525,18 @@ export interface HostedHarnessTextDeltas {
 export async function applyHostedModelPin(
   config: Awaited<ReturnType<typeof loadCliConfig>>,
   model: HostedAgentDefinition['model'] | undefined,
+  options?: { excludeAccountAuthTypes?: boolean },
 ): Promise<void> {
   if (!model) return;
   try {
     const matches = config
       .getAllConfiguredModels()
-      .filter((entry) => matchesHostedConfiguredModel(entry, model.id));
+      .filter(
+        (entry) =>
+          (!options?.excludeAccountAuthTypes ||
+            !HOST_CATALOG_ACCOUNT_AUTH_TYPES.has(entry.authType)) &&
+          matchesHostedConfiguredModel(entry, model.id),
+      );
     if (matches.length !== 1) throw new HostedModelUnavailableError();
     const selected = matches[0]!;
     await config.switchModel(selected.authType, selected.id, {
@@ -540,6 +834,20 @@ export async function runHostedHarnessTextTurn(input: {
     throw new HostedModelUnavailableError();
   }
   const settings = loadHostedSettings(input.cwd);
+  const candidateModelId =
+    input.modelSelection?.modelId ?? input.agentDefinition?.model?.id;
+  const catalogModelConfig = !sessionModelConfig
+    ? resolveHostedCatalogModelConfiguration(
+        settings.merged,
+        input.modelSelection,
+        input.publicChildModelRoute &&
+          !input.publicChildModelRoute.origin &&
+          candidateModelId
+          ? { modelId: candidateModelId, route: input.publicChildModelRoute }
+          : undefined,
+      )
+    : undefined;
+  const effectiveModelConfig = sessionModelConfig ?? catalogModelConfig;
   // Safe mode disables locally loaded hooks, so resolve the hosted cap here.
   const stopHookBlockingCap = resolveStopHookBlockingCap(
     settings.merged.stopHookBlockingCap,
@@ -580,7 +888,9 @@ export async function runHostedHarnessTextTurn(input: {
       streamReadBatching: true,
       // No suggestion, speculation or memory extraction reads the saved copy.
       cacheSafeParamsCaptureDisabled: true,
-      ...(sessionModelConfig ? { modelConfiguration: sessionModelConfig } : {}),
+      ...(effectiveModelConfig
+        ? { modelConfiguration: effectiveModelConfig }
+        : {}),
     },
   );
   markHostedTurn('configLoaded');
@@ -601,7 +911,18 @@ export async function runHostedHarnessTextTurn(input: {
         : model,
       input.publicChildModelRoute.origin ?? input.publicChildModelRoute,
     );
-  else if (!sessionModelConfig) await applyHostedModelPin(config, model);
+  else if (!effectiveModelConfig)
+    await applyHostedModelPin(config, model, {
+      excludeAccountAuthTypes: Boolean(input.modelSelection?.hostCatalog),
+    });
+  const effectiveCatalogWindow =
+    !effectiveModelConfig && !input.publicChildModelRoute?.origin
+      ? prepareHostedCatalogContextWindow(
+          config,
+          input.modelSelection?.contextWindowSize,
+          readExplicitSettingsContextWindow(settings.merged),
+        )
+      : undefined;
   const requestedReasoningEffort = sessionModelConfig
     ? sessionModelConfig.reasoning
       ? sessionModelConfig.reasoning.effort
@@ -617,6 +938,7 @@ export async function runHostedHarnessTextTurn(input: {
         model,
         stopHookBlockingCap,
         requestedReasoningEffort,
+        effectiveCatalogWindow,
         view,
       ),
     );
@@ -627,6 +949,7 @@ export async function runHostedHarnessTextTurn(input: {
     model,
     stopHookBlockingCap,
     requestedReasoningEffort,
+    effectiveCatalogWindow,
   );
 }
 
@@ -636,6 +959,7 @@ async function runPreparedHostedHarnessTextTurn(
   model: HostedAgentDefinition['model'] | undefined,
   stopHookBlockingCap: number,
   requestedReasoningEffort?: ReasoningEffort,
+  effectiveCatalogWindow?: number,
   runtimeView?: RuntimeContentGeneratorView,
 ): Promise<HostedHarnessModelResult> {
   const modelRecords = normalizeHostedTurnRecords(
@@ -812,7 +1136,19 @@ async function runPreparedHostedHarnessTextTurn(
       if (model) throw new HostedModelUnavailableError(cause);
       throw cause;
     }
+    if (
+      effectiveCatalogWindow !== undefined &&
+      !input.publicChildModelRoute?.origin &&
+      (!input.publicChildModelRoute ||
+        llmPreparedProviderPin(config.getContentGeneratorConfig()) !==
+          input.publicChildModelRoute.providerPin)
+    ) {
+      applyHostedCatalogContextWindow(config, effectiveCatalogWindow);
+    }
     markHostedTurn('authReady');
+    const catalogSelection = input.modelConfig
+      ? undefined
+      : input.modelSelection;
     const origin = input.publicChildModelRoute?.origin;
     if (origin) {
       if (
@@ -848,6 +1184,7 @@ async function runPreparedHostedHarnessTextTurn(
             config,
             resolved.contentGeneratorConfig,
             requestedReasoningEffort,
+            catalogSelection,
           )
         ) {
           throw new HostedReasoningEffortUnsupportedError();
@@ -868,7 +1205,11 @@ async function runPreparedHostedHarnessTextTurn(
       });
       await config.getLlmClient().initialize(undefined, input.signal);
     } else if (requestedReasoningEffort !== undefined) {
-      applyHostedReasoningEffort(config, requestedReasoningEffort);
+      applyHostedReasoningEffort(
+        config,
+        requestedReasoningEffort,
+        catalogSelection,
+      );
     }
     if (
       input.publicChildModelRoute &&
