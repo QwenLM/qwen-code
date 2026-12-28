@@ -113,22 +113,21 @@ export function ManagedPendingInbox({
     if (entries.length === 0) return;
     const delay =
       Math.min(...entries.map((entry) => entry.expiresAt)) - Date.now();
-    if (!Number.isFinite(delay) || delay > 2147483646) return;
+    if (!Number.isFinite(delay)) return;
     const timer = setTimeout(
       () => {
         setRetryAnswers((current) => {
           let changed = false;
-          const next = { ...current };
+          const next: typeof current = {};
           for (const [locator, entry] of Object.entries(current)) {
-            if (entry.expiresAt <= Date.now()) {
-              delete next[locator];
-              changed = true;
-            }
+            if (entry.expiresAt > Date.now()) next[locator] = entry;
+            else changed = true;
           }
-          return changed ? next : current;
+          // A fresh object reschedules after a clock rollback or a capped timeout.
+          return changed ? next : { ...current };
         });
       },
-      Math.max(0, delay) + 1,
+      Math.min(2147483647, Math.max(0, delay) + 1),
     );
     return () => clearTimeout(timer);
   }, [retryAnswers]);
