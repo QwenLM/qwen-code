@@ -353,6 +353,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/turn-bookmarks-messages.transcript-stub.ts',
     ],
     [
+      './client/utils/reply-quote-messages.ts',
+      './client/utils/reply-quote-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/MessageBookmarkButton.tsx',
       './client/components/MessageBookmarkButton.transcript-stub.tsx',
     ],
@@ -486,6 +490,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
     ],
     [
+      './client/components/pr/pr-discussion-messages.ts',
+      './client/components/pr/pr-discussion-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/sidebar/session-stack-lifecycle-messages.ts',
       './client/components/sidebar/session-stack-lifecycle-messages.transcript-stub.ts',
     ],
@@ -588,6 +596,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/workspace-prs-s4-messages.ts',
       './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/scheduled-task-webhook-messages.ts',
+      './client/components/dialogs/scheduled-task-webhook-messages.transcript-stub.ts',
     ],
     [
       './client/components/pr-panel/pr-panel-messages.ts',
@@ -809,6 +821,8 @@ export default defineConfig(({ mode }) => ({
           'remark-cjk-friendly',
           /^remark-cjk-friendly\//,
           'remark-gfm',
+          'remark-parse',
+          'unified',
           'hast-util-from-html-isomorphic',
           'katex',
           /^katex\/(?!dist\/katex\.min\.css$)/,

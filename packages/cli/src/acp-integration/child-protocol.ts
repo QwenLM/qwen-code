@@ -4,13 +4,33 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import {
+  RequestError,
+  type AgentSideConnection,
+} from '@agentclientprotocol/sdk';
 import type {
   ChildToDaemonNotifications,
+  ChildToDaemonRequests,
   DaemonToChildRequests,
   ParamsOf,
   ResultOf,
 } from '@qwen-code/acp-protocol/child/contract.js';
+
+/** The session that a private request is about. */
+export function sessionIdOf(
+  params: Record<string, unknown>,
+  pattern?: RegExp,
+): string {
+  const sessionId = params['sessionId'];
+  if (
+    typeof sessionId !== 'string' ||
+    sessionId.length === 0 ||
+    pattern?.test(sessionId) === false
+  ) {
+    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
+  }
+  return sessionId;
+}
 
 /** Checks what a private request answers against the protocol. */
 export function childResult<M extends keyof DaemonToChildRequests>(
@@ -29,4 +49,19 @@ export function notifyDaemon<M extends keyof ChildToDaemonNotifications>(
     method,
     params as unknown as Record<string, unknown>,
   );
+}
+
+/**
+ * Sends one of the protocol's private requests. As with the daemon's requests,
+ * the result type is what the protocol promises, not something checked here.
+ */
+export function requestDaemon<M extends keyof ChildToDaemonRequests>(
+  connection: Pick<AgentSideConnection, 'extMethod'>,
+  method: M,
+  params: ParamsOf<ChildToDaemonRequests, M>,
+): Promise<ResultOf<ChildToDaemonRequests, M>> {
+  return connection.extMethod(
+    method,
+    params as unknown as Record<string, unknown>,
+  ) as Promise<ResultOf<ChildToDaemonRequests, M>>;
 }

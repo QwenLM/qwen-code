@@ -204,8 +204,12 @@ describe('subscribeQualifiedWorkspaceHead', () => {
     const staged = await store.stageWorkspaceRefresh('/w');
     expect(staged.complete).toBe(true);
     expect(received).toHaveLength(0);
+    const scope = new Set(['/w']);
+    expect(store.getPendingHeadSequences(scope)).toEqual([expectedSequence]);
+    expect(store.getPendingHeadSequences(new Set(['/other']))).toEqual([]);
 
     expect(store.commitWorkspaceRefresh(staged)).toBe(true);
+    expect(store.getPendingHeadSequences(scope)).toEqual([]);
     expect(received).toEqual([{ sequence: expectedSequence, ids: ['rev-2'] }]);
 
     stop();

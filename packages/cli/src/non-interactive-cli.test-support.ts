@@ -152,14 +152,14 @@ export async function createNonInteractiveCliTestFixture() {
   const mockBackgroundTaskRegistry: {
     setNotificationCallback: ReturnType<typeof vi.fn>;
     setRegisterCallback: ReturnType<typeof vi.fn>;
-    setInlineApprovalCallback: ReturnType<typeof vi.fn>;
+    onInlineApproval: ReturnType<typeof vi.fn>;
     getAll: ReturnType<typeof vi.fn>;
     hasUnfinalizedTasks: ReturnType<typeof vi.fn>;
     abortAll: ReturnType<typeof vi.fn>;
   } = {
     setNotificationCallback: vi.fn(),
     setRegisterCallback: vi.fn(),
-    setInlineApprovalCallback: vi.fn(),
+    onInlineApproval: vi.fn().mockReturnValue(vi.fn()),
     getAll: vi.fn().mockReturnValue([]),
     hasUnfinalizedTasks: vi.fn().mockReturnValue(false),
     abortAll: vi.fn(),
@@ -238,7 +238,7 @@ export async function createNonInteractiveCliTestFixture() {
       finalize: vi.fn().mockResolvedValue(undefined),
     }),
     getToolRegistry: vi.fn().mockReturnValue(mockToolRegistry),
-    getMaxSessionTurns: vi.fn().mockReturnValue(10),
+    getMaxSessionTurns: vi.fn().mockReturnValue(-1),
     getMaxWallTimeSeconds: vi.fn().mockReturnValue(-1),
     getMaxToolCalls: vi.fn().mockReturnValue(-1),
     getProjectRoot: vi.fn().mockReturnValue('/test/project'),

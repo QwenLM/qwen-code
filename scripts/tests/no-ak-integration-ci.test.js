@@ -267,6 +267,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/headless-managed-memory-write.test.ts',
       './cli/headless-unattended-write.test.ts',
       './cli/headless-subagents-and-skills.test.ts',
+      './cli/one-shot-run-end.test.ts',
       './cli/agent-loop-parity.test.ts',
       './cli/acp-agent-loop-parity.test.ts',
       './cli/hosted-harness-process.test.ts',
@@ -448,6 +449,7 @@ describe('no-AK integration CI wiring', () => {
         'Opt-in Chromium replay; runtime budget',
       'globalSetup.test.ts': 'Runtime budget',
       'helpers/hosted-relay-headers.test.ts': 'Runtime budget',
+      'helpers/hosted-worker-status-proxy.test.ts': 'Runtime budget',
       'helpers/wire-rows.test.ts': 'Runtime budget',
       'interactive/command-output-visibility.test.ts': 'Runtime budget',
       'interactive/context-compress-interactive.test.ts': 'Runtime budget',
@@ -468,6 +470,8 @@ describe('no-AK integration CI wiring', () => {
       'interactive/tui-dialog-bounds.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-extension-acquisition.test.ts':
         'Dedicated TUI parity gate',
+      'interactive/opentui-agent-approvals.test.ts':
+        'Runs in the OpenTUI E2E job',
       'interactive/tui-foreground-shell.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-dual-output.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-memory-manager.test.ts': 'Dedicated TUI parity gate',

@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RetryStatusNotification } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { RETRY_STATUS_NOTIFICATION_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
+import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { redactSensitiveText } from '../../ui/utils/textUtils.js';
+import { notifyDaemon } from '../child-protocol.js';
 
 export { RETRY_STATUS_NOTIFICATION_METHOD };
 
@@ -18,25 +21,6 @@ export interface RetryInfoLike {
   statusCode?: number;
   phase?: string;
   skipDelay?: () => void;
-}
-
-export interface RetryStatusNotificationPayload {
-  v: 1;
-  sessionId: string;
-  active: true;
-  attempt: number;
-  maxRetries: number;
-  delayMs: number;
-  retryAt: number;
-  statusCode?: number;
-  phase?: 'http' | 'rate_limit';
-  errorMessage?: string;
-}
-
-export interface RetryStatusClearPayload {
-  v: 1;
-  sessionId: string;
-  active: false;
 }
 
 const MAX_ERROR_MESSAGE_LENGTH = 160;
@@ -83,7 +67,7 @@ export function buildRetryStatusNotification(
   sessionId: string,
   retryInfo: RetryInfoLike,
   now: number = Date.now(),
-): RetryStatusNotificationPayload {
+): Extract<RetryStatusNotification, { active: true }> {
   const rawMessage =
     typeof retryInfo.message === 'string'
       ? retryInfo.message
@@ -115,17 +99,12 @@ export function buildRetryStatusNotification(
 
 export function createSessionRetryNotifier(
   sessionId: string,
-  client: {
-    extNotification: (
-      method: string,
-      params: Record<string, unknown>,
-    ) => Promise<void>;
-  },
+  client: Pick<AgentSideConnection, 'extNotification'>,
 ): RetryStatusNotifier {
   return new RetryStatusNotifier({
     sessionId,
     notify: (method, payload) => {
-      void client.extNotification(method, payload).catch(() => undefined);
+      void notifyDaemon(client, method, payload).catch(() => undefined);
     },
   });
 }
@@ -138,7 +117,10 @@ export class RetryStatusNotifier {
   constructor(
     private readonly options: {
       sessionId: string;
-      notify: (method: string, payload: Record<string, unknown>) => void;
+      notify: (
+        method: typeof RETRY_STATUS_NOTIFICATION_METHOD,
+        payload: RetryStatusNotification,
+      ) => void;
       now?: () => number;
     },
   ) {}
@@ -195,10 +177,7 @@ export class RetryStatusNotifier {
       this.options.now?.() ?? Date.now(),
     );
     this.active = true;
-    this.options.notify(
-      RETRY_STATUS_NOTIFICATION_METHOD,
-      payload as unknown as Record<string, unknown>,
-    );
+    this.options.notify(RETRY_STATUS_NOTIFICATION_METHOD, payload);
   }
 
   skipRetryDelay(): boolean {
@@ -214,14 +193,10 @@ export class RetryStatusNotifier {
     this.activeSkipDelay = undefined;
     if (!this.active) return;
     this.active = false;
-    const payload: RetryStatusClearPayload = {
+    this.options.notify(RETRY_STATUS_NOTIFICATION_METHOD, {
       v: 1,
       sessionId: this.options.sessionId,
       active: false,
-    };
-    this.options.notify(
-      RETRY_STATUS_NOTIFICATION_METHOD,
-      payload as unknown as Record<string, unknown>,
-    );
+    });
   }
 }

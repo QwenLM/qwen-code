@@ -67,6 +67,7 @@ export interface HostHandoff {
   displayName?: string;
   /** Composer text to restore on the new host (attachments cannot carry). */
   draftText?: string;
+  suppressSessionSuggestion?: boolean;
 }
 
 export interface DaemonTargetController {

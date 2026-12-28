@@ -24,8 +24,16 @@ export interface DaemonWorkspaceCapability {
   /** Whether persistent Agent collaboration is enabled for this workspace. */
   agentCollaborationEnabled?: boolean;
   codexDiagnostics?: boolean;
+  /** Whether this local client can use the workspace's local Codex routes. */
+  localCodex?: boolean;
   /** Whether new sessions in this workspace can use Workflow. */
   workflowsEnabled?: boolean;
+  /**
+   * False when this active workspace structurally cannot use Generated UI.
+   * Absent when the workspace is available, inactive, or the daemon predates
+   * this field.
+   */
+  generatedUiAvailable?: boolean;
   /** Whether this runtime can be removed without restarting the daemon. */
   removable?: boolean;
   /**

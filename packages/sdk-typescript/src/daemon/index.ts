@@ -95,6 +95,18 @@ export type {
   DaemonInboxSessionOwnership,
 } from './inbox-learning.js';
 export type {
+  DaemonInboxKnowledgeDraft,
+  DaemonInboxKnowledgeListRequest,
+  DaemonInboxKnowledgeListResponse,
+  DaemonInboxKnowledgePreference,
+  DaemonInboxKnowledgeRevokeRequest,
+  DaemonInboxKnowledgeRevokeResponse,
+  DaemonInboxKnowledgeSaveRequest,
+  DaemonInboxKnowledgeSaveResponse,
+  DaemonInboxKnowledgePreviewRequest,
+  DaemonInboxKnowledgePreviewResponse,
+} from './inbox-knowledge-client.js';
+export type {
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
@@ -121,6 +133,18 @@ export type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
+export type {
+  DaemonGitConflictPreflightOptions,
+  DaemonGitConflictPreflightResult,
+  DaemonGitConflictPreflightStatus,
+  DaemonGitConflictPreflightUnavailableReason,
+} from './git-conflict-preflight.js';
+export type {
+  DaemonSessionCompactOptions,
+  DaemonSessionCompactResult,
+  DaemonSessionCompactStatus,
+  DaemonWorkspaceSessionCompactOptions,
+} from './session-compact.js';
 export type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionReason,
@@ -855,6 +879,7 @@ export type {
   DaemonWorktreeBranchResult,
   DaemonWorktreeHandoffResult,
   DaemonSessionMoveResult,
+  DaemonSessionMoveWorktreeOutcome,
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
@@ -1061,6 +1086,14 @@ export type {
   DaemonUsageSkillCall,
   DaemonUsageDailyPoint,
   DaemonUsageHeatmapDay,
+  DaemonUsageFailureReason,
+  DaemonUsageErrorReason,
+  DaemonUsageErrorDay,
+  DaemonUsageErrorModel,
+  DaemonUsageErrors,
+  DaemonUsageQuotaWindowStatus,
+  DaemonUsageQuotaWindowSource,
+  DaemonUsageQuotaWindow,
   DaemonSkillLevel,
   DaemonPreflightCell,
   DaemonPreflightKind,
@@ -1347,6 +1380,7 @@ export type {
 export {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
+  SCHEDULED_TASK_WEBHOOKS_CAPABILITY,
   SESSION_PR_ACTIONS_CAPABILITY,
   SESSION_PR_MERGE_CAPABILITY,
   SESSION_PR_REFRESH_CAPABILITY,
@@ -1359,6 +1393,32 @@ export {
   WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
   WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
 } from './capabilities.js';
+export {
+  SCHEDULED_TASK_WEBHOOK_MAX_CONDITIONS,
+  SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
+  SCHEDULED_TASK_WEBHOOK_MAX_EVENT_TYPES,
+  SCHEDULED_TASK_WEBHOOK_OPERATORS,
+  buildScheduledTaskWebhookPath,
+  deleteScheduledTaskWebhook,
+  getScheduledTaskWebhook,
+  listScheduledTaskWebhookDeliveries,
+  rotateScheduledTaskWebhookSecret,
+  upsertScheduledTaskWebhook,
+  type DaemonScheduledTaskWebhookAuthMode,
+  type DaemonScheduledTaskWebhookClient,
+  type DaemonScheduledTaskWebhookConfig,
+  type DaemonScheduledTaskWebhookDeliveriesOptions,
+  type DaemonScheduledTaskWebhookDeliveriesResponse,
+  type DaemonScheduledTaskWebhookDelivery,
+  type DaemonScheduledTaskWebhookDeliveryStatus,
+  type DaemonScheduledTaskWebhookFilter,
+  type DaemonScheduledTaskWebhookFilterMode,
+  type DaemonScheduledTaskWebhookPayloadCondition,
+  type DaemonScheduledTaskWebhookPayloadOperator,
+  type DaemonScheduledTaskWebhookSummary,
+  type DaemonScheduledTaskWebhookTargetOptions,
+  type DaemonScheduledTaskWebhookUpsertRequest,
+} from './scheduled-task-webhooks.js';
 export {
   isDaemonPrAutomationReport,
   type DaemonPrAutomationFindingSeverity,
@@ -1492,6 +1552,32 @@ export type {
   ServeProtocolVersion,
   ServeProtocolVersions,
 } from './capabilities.js';
+
+export {
+  DAEMON_GITHUB_PR_DISCUSSION_REVIEW_DECISIONS,
+  DAEMON_GITHUB_PR_DISCUSSION_STATES,
+  DAEMON_GITHUB_PR_RECENT_COMMENT_KINDS,
+  DAEMON_GITHUB_PR_THREAD_SEVERITIES,
+  DAEMON_GITHUB_PR_VERIFICATION_REASONS,
+  DAEMON_GITHUB_PR_VERIFICATION_STATUSES,
+  isDaemonGitHubPullRequestDiscussion,
+  parseGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion-summary.js';
+export type {
+  DaemonGitHubPrDiscussionReviewDecision,
+  DaemonGitHubPrDiscussionState,
+  DaemonGitHubPrSummaryRecentComment,
+  DaemonGitHubPrRecentCommentKind,
+  DaemonGitHubPrThreadComment,
+  DaemonGitHubPrThreadSeverity,
+  DaemonGitHubPrUnresolvedThread,
+  DaemonGitHubPrVerificationReason,
+  DaemonGitHubPrVerificationReport,
+  DaemonGitHubPrVerificationStatus,
+  DaemonGitHubPullRequestDiscussion,
+  DaemonGitHubPullRequestDiscussionOptions,
+  DaemonGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion-summary.js';
 
 export type {
   DaemonDiskHeadroomSummary,

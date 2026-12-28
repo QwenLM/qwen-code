@@ -300,6 +300,29 @@ async function collectFile(
     debugLogger.warn(`failed to read workflow ${filePath}: ${error}`);
     return;
   }
+  const definition = parseExtensionWorkflowSource(source, filePath, owner);
+  if (!definition) {
+    return;
+  }
+  if (found.has(definition.name)) {
+    debugLogger.warn(
+      `skipping duplicate workflow "${definition.name}" of extension "${owner.name}": ${filePath}`,
+    );
+    return;
+  }
+  found.set(definition.name, definition);
+}
+
+/**
+ * Statically parses an extension workflow `.js` source into its definition
+ * without executing it. Shared by disk discovery and compiled-catalog hydration
+ * so metadata validation, clamping, naming, and digesting stay identical.
+ */
+export function parseExtensionWorkflowSource(
+  source: string,
+  filePath: string,
+  owner: { name: string; displayName?: string },
+): ExtensionWorkflowDefinition | null {
   let meta;
   try {
     meta = extractAndStripMeta(source).meta;
@@ -307,29 +330,23 @@ async function collectFile(
     debugLogger.warn(
       `skipping workflow ${filePath} with an invalid meta block: ${error instanceof Error ? error.message : String(error)}`,
     );
-    return;
+    return null;
   }
   if (!meta) {
     debugLogger.warn(
       `skipping workflow ${filePath}: it declares no \`export const meta\``,
     );
-    return;
+    return null;
   }
   if (!WORKFLOW_NAME_PATTERN.test(meta.name)) {
     debugLogger.warn(
       `skipping workflow of extension "${owner.name}" whose meta.name is not a legal workflow name: ${filePath}`,
     );
-    return;
+    return null;
   }
   const name = qualifyExtensionWorkflowName(owner.name, meta.name);
   const whenToUse = meta.whenToUse?.trim();
-  if (found.has(name)) {
-    debugLogger.warn(
-      `skipping duplicate workflow "${name}" of extension "${owner.name}": ${filePath}`,
-    );
-    return;
-  }
-  found.set(name, {
+  return {
     name,
     extensionName: owner.name,
     ...(owner.displayName ? { extensionDisplayName: owner.displayName } : {}),
@@ -337,7 +354,7 @@ async function collectFile(
     description: clampMetaText(meta.description),
     ...(whenToUse ? { whenToUse: clampMetaText(whenToUse) } : {}),
     contentDigest: computeWorkflowScriptDigest(source),
-  });
+  };
 }
 
 /** Shortens by code point, so a surrogate pair is never split. */
