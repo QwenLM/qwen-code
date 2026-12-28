@@ -1213,11 +1213,14 @@ export function createJavaManagedAgentProvider(
             ? { reasoningEffortSupported: result.reasoningEffortSupported }
             : {}),
           modelSelection: selection,
-          models: result.models.map(({ modelId, label, reasoningEfforts }) => ({
-            modelId,
-            label,
-            ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
-          })),
+          models: result.models.map(
+            ({ modelId, label, contextWindowSize, reasoningEfforts }) => ({
+              modelId,
+              label,
+              ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
+              ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+            }),
+          ),
         };
       },
       async submit(sessionId, request, command) {
@@ -2221,6 +2224,10 @@ function validModelOptions(models: ManagedModelPreferencesSnapshot['models']) {
         modelId(item?.modelId) &&
         typeof item.label === 'string' &&
         item.label.trim() &&
+        (item.contextWindowSize === undefined ||
+          (typeof item.contextWindowSize === 'number' &&
+            Number.isSafeInteger(item.contextWindowSize) &&
+            item.contextWindowSize >= 1)) &&
         (item.reasoningEfforts === undefined ||
           (Array.isArray(item.reasoningEfforts) &&
             item.reasoningEfforts.every(reasoningEffort) &&

@@ -2116,6 +2116,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_SET, DEFAULT_USER_INSTRUCTIONS_SET ->
                     "{\"text\":\"probe\"}";
             case WORKSPACE_INSTRUCTIONS_SYNC -> "{\"instructionFiles\":[]}";
+            case MODEL_CATALOG_PUT -> "{\"models\":[]}";
             case STORE_MEMORY_QUERY -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\",\"writerGeneration\":1,\"operation\":\"binding\"}";
             case SESSION_WORKTREE -> "{\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"worktreeId\":\"worktree-probe\",\"idempotencyKey\":\"cleanup-probe\"}";
             case STORE_SNAPSHOT_PUBLISH -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\","

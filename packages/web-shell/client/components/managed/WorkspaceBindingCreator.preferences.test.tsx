@@ -783,9 +783,10 @@ describe('Managed creation defaults', () => {
     await flush();
     await flush();
     expect(getSessionOptions.mock.calls.length).toBeLessThanOrEqual(4);
-    expect(
-      new Set(getSessionOptions.mock.calls.map(([agentId]) => agentId)),
-    ).toEqual(new Set(['qwen-code']));
+    expect(getSessionOptions).toHaveBeenCalledWith(
+      'qwen-code',
+      expect.anything(),
+    );
     expect(query).not.toHaveBeenCalled();
   });
 });

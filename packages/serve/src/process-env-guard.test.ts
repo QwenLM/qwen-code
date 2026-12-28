@@ -88,6 +88,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/hosted-harness-model.ts',
+    {
+      reason:
+        'Dynamic host-catalog gateway resolution reads the process-scoped deployment gateway credentials, base URL, and timeout environment variables when synthesizing a modelConfiguration for an unlisted catalog model.',
+      accesses: {
+        whole: 1,
+      },
+    },
+  ],
+  [
     'packages/serve/src/hosted-harness-profile.ts',
     {
       reason:

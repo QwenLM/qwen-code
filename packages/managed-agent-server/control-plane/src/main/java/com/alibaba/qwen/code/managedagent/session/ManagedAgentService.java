@@ -487,30 +487,35 @@ public class ManagedAgentService implements UserMessagePolicy {
             String tenantId, String actorId, String agentId) {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
+        List<WebShellModelOption> catalog = "qwen-code".equals(agentId)
+                ? store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog()) : List.of();
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
             boolean modelSelection = "qwen-code".equals(agentId)
                     && (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
-                    && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
+                    && !catalog.isEmpty() && harness.supportsModelSelection();
             return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                     false, false, harness.supportsSessionSkills(), modelSelection,
-                    modelSelection && harness.supportsReasoningEffort());
+                    modelSelection && harness.supportsReasoningEffort(),
+                    modelSelection ? catalog : List.of());
         }
         if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
             List<String> available = WorkspaceToolProfiles.creationApprovalModes(
                     WorkspaceToolProfiles.SHELL, false, options.approvalMode(), true);
-            boolean modelSelection = store.workspaceFilesEnabled() && !store.modelOptions().isEmpty()
+            boolean modelSelection = store.workspaceFilesEnabled() && !catalog.isEmpty()
                     && harness.supportsModelSelection();
             return new WebShellSessionOptions(options.approvalMode(), available,
                     harness.supportsPlanMode(), harness.supportsInputAttachments(), harness.supportsSessionSkills(),
-                    modelSelection, modelSelection && harness.supportsReasoningEffort());
+                    modelSelection, modelSelection && harness.supportsReasoningEffort(),
+                    modelSelection ? catalog : List.of());
         }
         boolean modelSelection = "qwen-code".equals(agentId) && store.workspaceFilesEnabled()
-                && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
+                && !catalog.isEmpty() && harness.supportsModelSelection();
         return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                 harness.supportsPlanMode() && harness.supportsAgentDefinitionApprovalSelection()
                         && options.planModeSupported(),
                 harness.supportsInputAttachments(), harness.supportsSessionSkills(),
-                modelSelection, modelSelection && harness.supportsReasoningEffort());
+                modelSelection, modelSelection && harness.supportsReasoningEffort(),
+                modelSelection ? catalog : List.of());
     }
 
     public List<WebShellModelOption> modelPreferenceOptions(String tenantId, String actorId, String workspaceId) {
@@ -527,17 +532,19 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (!options.modelSelectionSupported()) {
             return List.of();
         }
-        return options.reasoningEffortSupported() ? store.modelOptions() : store.modelOptions().stream()
-                .map(model -> new WebShellModelOption(model.modelId(), model.label())).toList();
+        return options.reasoningEffortSupported() ? options.models() : options.models().stream()
+                .map(model -> new WebShellModelOption(model.modelId(), model.label(), null, model.contextWindowSize())).toList();
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,
             String sessionId) {
         requireModelActor(actorId);
         SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        List<WebShellModelOption> catalog = store.modelOptions(
+                tenantId, actorId, harness.supportsHostModelCatalog());
         boolean supported = session.modelConfigDigest() == null && session.workspace() != null && store.workspaceFilesEnabled()
-                && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
-        return new WebShellSessionModels(store.modelOptions(),
+                && !catalog.isEmpty() && harness.supportsModelSelection();
+        return new WebShellSessionModels(catalog,
                 store.findModelSelections(tenantId, List.of(sessionId)).getOrDefault(sessionId,
                         new WebShellModelSelection(null, 0)), supported,
                 supported && harness.supportsReasoningEffort());
@@ -563,7 +570,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         String digest = digests.digest(semantic);
         return store.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId,
                 expectedRevision, harness.supportsModelSelection(), reasoningEffort,
-                harness.supportsReasoningEffort());
+                harness.supportsReasoningEffort(), harness.supportsHostModelCatalog());
     }
 
     public WebShellSessionApproval queryWebShellSessionApproval(String tenantId, String actorId, String sessionId) {
@@ -1094,6 +1101,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .modelId(modelId)
                     .reasoningEffort(reasoningEffort)
                     .reasoningEffortSupported(harness.supportsReasoningEffort())
+                    .hostModelCatalogSupported(harness.supportsHostModelCatalog())
                     .extensionPins(extensionPins)
                     .extensionSelection(extensionSelection)
                     .extensionLifecycleProfiles(extensionLifecycleProfiles)
@@ -2137,7 +2145,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         Map<String, WebShellModelContext> modelContexts = store.findModelContexts(tenantId, boundIds);
         Map<String, List<WebShellSessionPr>> sessionPrs = sessionPrStore == null
                 ? Map.of() : sessionPrStore.findSessionPrs(tenantId, ids);
-        boolean modelSelectionSupported = !store.modelOptions().isEmpty() && harness.supportsModelSelection();
+        boolean modelSelectionSupported = !boundIds.isEmpty() && harness.supportsModelSelection()
+                && !store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog()).isEmpty();
         // Deliberately Harness-bound: the advertisement reports whether the
         // journal copy can stay in sync, not whether the SQL rename can succeed
         // (it succeeds offline too). Do not relax this to always-true.

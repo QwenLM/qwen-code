@@ -88,7 +88,8 @@ public final class ManagedSchemaContract {
                                     "ma_ops_audit_log",
                                     "ma_ops_harness_drain",
                                     "ma_ops_tenant_throttle",
-                                    "ma_workspace_git_journal"))
+                                    "ma_workspace_git_journal",
+                                    "ma_model_catalog"))
                     .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}
