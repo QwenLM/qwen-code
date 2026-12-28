@@ -142,7 +142,8 @@ async function privateFile(file: string, roots: string[], oss = false) {
       if (!bytesRead) break;
       offset += bytesRead;
     }
-    if (offset !== stat.size) throw new Error();
+    const finalStat = await handle.stat();
+    if (offset !== stat.size || finalStat.size !== stat.size) throw new Error();
     const result = bytes.subarray(0, offset);
     await handle.close();
     closed = true;
@@ -218,7 +219,8 @@ function keyOptions(args: Argv) {
     })
     .option('oss-region', {
       type: 'string',
-      describe: 'Required for Alibaba Cloud OSS on POSIX, e.g. cn-hangzhou',
+      describe:
+        'Required for Alibaba Cloud OSS on POSIX, e.g. cn-hangzhou. Uses the default public endpoint; new China mainland users may need default-public data access enabled',
     })
     .option('oss-credentials-file', {
       type: 'string',
@@ -280,7 +282,9 @@ async function run(options: Options) {
         `Repository directory must be an absolute path: ${target}`,
       );
     if (!oss && (ossRegion !== undefined || ossCredentialsFile !== undefined))
-      throw new Error();
+      throw new Error(
+        '--oss-region and --oss-credentials-file are only valid for oss:// repositories',
+      );
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const { roots: sources, settings } = await sourceRoots(
       action === 'create' && options.managedDataDir === undefined,
@@ -320,10 +324,12 @@ async function run(options: Options) {
     if (oss) {
       step =
         'validate OSS location, --oss-region and private --oss-credentials-file';
+      const blockObjectName = `${oss[2]}/qwen-code/${repositoryId}/objects/${'0'.repeat(32)}/${'0'.repeat(32)}`;
       if (
         typeof ossRegion !== 'string' ||
         typeof ossCredentialsFile !== 'string' ||
-        path.resolve(ossCredentialsFile) === path.resolve(keyFile)
+        path.resolve(ossCredentialsFile) === path.resolve(keyFile) ||
+        Buffer.byteLength(blockObjectName) > 1023
       )
         throw new Error();
       const bytes = await privateFile(ossCredentialsFile, excluded, true);

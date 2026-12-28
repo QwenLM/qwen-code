@@ -102,9 +102,9 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  function mockOss() {
+  function mockOss(ossPrefix = 'test/daily') {
     const objects = new Map<string, Buffer>();
-    const prefix = `test/daily/qwen-code/${repository}/`;
+    const prefix = `${ossPrefix}/qwen-code/${repository}/`;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const url = new URL(String(input));
       expect(url.origin).toBe(
@@ -199,6 +199,27 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     }
   });
 
+  it('rejects OSS prefixes whose block object names exceed 1023 bytes', async () => {
+    const allowed = 'a'.repeat(906);
+    mockOss(allowed);
+    await expect(
+      run('init', '--to', `oss://demo-bucket/${allowed}`, ...flags()),
+    ).resolves.toMatchObject({ repositoryId: repository });
+    vi.mocked(fetch).mockClear();
+    key = path.join(root, 'unused-key');
+    await expect(
+      run(
+        'init',
+        '--to',
+        `oss://demo-bucket/${'a'.repeat(907)}`,
+        '--generate-key',
+        ...flags(),
+      ),
+    ).rejects.toThrow('validate OSS');
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(fs.stat(key)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('round-trips encrypted snapshots through signed standard endpoints', async () => {
     mockOss();
     await run('init', '--to', uri, ...flags());
@@ -225,6 +246,11 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     ]) {
       await expect(run('init', '--to', ...args)).rejects.toThrow();
     }
+    await expect(
+      run('init', '--to', target, '--oss-region', 'cn-hangzhou'),
+    ).rejects.toThrow(
+      '--oss-region and --oss-credentials-file are only valid for oss:// repositories',
+    );
     const init = () => run('init', '--to', uri, ...flags());
     await fs.writeFile(file, JSON.stringify(sts).padEnd(65537));
     await expect(init()).rejects.toThrow('validate OSS');
@@ -349,6 +375,45 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
       );
       readSpy.mockRestore();
     }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects a key truncated after it has been fully read', async () => {
+    mockOss();
+    const size = (await fs.stat(key)).size;
+    const probe = await fs.open(key, 'r');
+    const prototype = Object.getPrototypeOf(probe) as {
+      read(
+        buffer: Buffer,
+        offset: number,
+        length: number,
+        position: number | null,
+      ): Promise<{ bytesRead: number; buffer: Buffer }>;
+    };
+    await probe.close();
+    let reads = 0;
+    const originalRead = prototype.read;
+    vi.spyOn(prototype, 'read').mockImplementation(async function (
+      this: typeof probe,
+      buffer,
+      offset,
+      length,
+      position,
+    ) {
+      const result = await originalRead.call(
+        this,
+        buffer,
+        offset,
+        length,
+        position,
+      );
+      if (buffer.length === size + 1 && reads++ === 0)
+        await fs.truncate(key, size - 1);
+      return result;
+    });
+    await expect(run('init', '--to', uri, ...flags())).rejects.toThrow(
+      'read private 32-byte key file',
+    );
     expect(fetch).not.toHaveBeenCalled();
   });
 
