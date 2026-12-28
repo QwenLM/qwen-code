@@ -233,6 +233,50 @@ describe.skipIf(process.platform === 'win32')(
       );
     });
 
+    it('keeps encoding and ident conversion for indexed CRLF under text=auto', async () => {
+      const { workspace, wt, git, changes, patch } = setupWorktree();
+      const encoded = path.join(wt, 'encoded.txt');
+      const mixed = path.join(wt, 'mixed.txt');
+      await writeFile(encoded, 'base\r\n');
+      await writeFile(mixed, 'one\r\ntwo\n');
+      git('-C', wt, '-c', 'core.autocrlf=false', 'add', '.');
+      await writeFile(
+        path.join(wt, '.gitattributes'),
+        '*.txt text=auto\nencoded.txt working-tree-encoding=UTF-16LE\nmixed.txt ident\n',
+      );
+      await writeFile(encoded, Buffer.from('edited\r\n', 'utf16le'));
+      await writeFile(mixed, 'one\r\n$Id: expanded $\n');
+      const listed = await changes();
+      expect(listed.files).toContainEqual({ path: 'encoded.txt', status: 'A' });
+      execFileSync('git', ['apply', '--cached', '--whitespace=nowarn', '-'], {
+        cwd: workspace,
+        input: await patch(listed.snapshot),
+      });
+      git('-C', wt, 'add', '-A');
+      expect(git('write-tree')).toBe(git('-C', wt, 'write-tree'));
+    });
+
+    it('uses the indexed attributes until their deletion is staged', async () => {
+      const { wt, git, changes, patch } = setupWorktree();
+      const attrs = path.join(wt, '.gitattributes');
+      await writeFile(attrs, '*.txt -diff\n');
+      git('-C', wt, 'add', '.gitattributes');
+      await rm(attrs);
+      await writeFile(path.join(wt, 'tracked.txt'), 'edited\n');
+      expect(git('-C', wt, 'diff', '--numstat', 'HEAD')).toBe(
+        '-\t-\ttracked.txt',
+      );
+      const before = await changes();
+      expect(before.files).toEqual([{ path: 'tracked.txt', status: 'binary' }]);
+      await expect(patch(before.snapshot)).rejects.toThrow(
+        'Session changes unavailable',
+      );
+      git('-C', wt, 'add', '-u', '.gitattributes');
+      const after = await changes();
+      expect(after.files).toEqual([{ path: 'tracked.txt', status: 'M' }]);
+      expect(await patch(after.snapshot)).toContain('+edited');
+    });
+
     it('refuses attribute files under symlinked ancestors and symlinked info directories', async () => {
       const { root, baseCommit } = (() => {
         const repo = path.join(temp, 'p1-repo');
@@ -270,10 +314,9 @@ describe.skipIf(process.platform === 'win32')(
         status: 409,
       });
       await rm(path.join(wt, 'sub'));
-      expect((await run(ctx, { operation: 'changes' })).operation).toBe(
-        'changes',
-      );
-
+      await expect(run(ctx, { operation: 'changes' })).resolves.toMatchObject({
+        data: { files: [{ path: 'sub/x', status: 'D' }] },
+      });
       const infoTarget = path.join(temp, 'external-info');
       mkdirSync(infoTarget);
       await writeFile(path.join(infoTarget, 'attributes'), '*.txt -diff\n');
@@ -290,7 +333,7 @@ describe.skipIf(process.platform === 'win32')(
         setupWorktree();
       const tracked = path.join(wt, 'tracked.txt');
       await writeFile(tracked, 'base\r\n');
-      git('-C', wt, 'add', 'tracked.txt');
+      git('-C', wt, '-c', 'core.autocrlf=false', 'add', 'tracked.txt');
       await writeFile(
         path.join(workspace, '.git/info/attributes'),
         '*.txt text=auto\n',
@@ -298,6 +341,7 @@ describe.skipIf(process.platform === 'win32')(
       await writeFile(tracked, 'base\n');
       await writeFile(path.join(wt, 'other.txt'), 'other\n');
       const first = await changes();
+      expect(first.files).toEqual([{ path: 'other.txt', status: 'A' }]);
       await writeFile(tracked, 'base\r\n');
       expect(git('-C', wt, 'diff', 'HEAD', '--name-only')).toBe('tracked.txt');
       const third = await changes();
@@ -327,6 +371,9 @@ describe.skipIf(process.platform === 'win32')(
       await writeFile(tracked, 'base\nworld\n');
       const first = await changes();
       git('config', '--local', 'diff.opaque.binary', 'true');
+      expect(git('-C', wt, 'diff', '--numstat', 'HEAD')).toBe(
+        '-\t-\ttracked.txt',
+      );
       const binary = await changes();
       expect(binary.files).toContainEqual({
         path: 'tracked.txt',
@@ -334,9 +381,9 @@ describe.skipIf(process.platform === 'win32')(
       });
       expect(binary.snapshot).not.toBe(first.snapshot);
       await expect(patch(first.snapshot)).rejects.toBeInstanceOf(StaleSnapshot);
-      await expect(patch(binary.snapshot)).rejects.toMatchObject({
-        status: 409,
-      });
+      await expect(patch(binary.snapshot)).rejects.toThrow(
+        'Session changes unavailable',
+      );
       git('config', '--local', 'diff.opaque.binary', 'false');
       expect((await changes()).files).toContainEqual({
         path: 'tracked.txt',

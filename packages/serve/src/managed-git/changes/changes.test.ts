@@ -225,6 +225,7 @@ it.skipIf(process.platform === 'win32')(
   'supports file-to-directory and directory-to-file replacements',
   async () => {
     mkdirSync(join(dir, 'folder'));
+    write('folder/.gitattributes', 'inner text\n');
     write('folder/inner', 'inner bytes\n');
     git('add', '.');
     git('commit', '-qm', 'base directory');
