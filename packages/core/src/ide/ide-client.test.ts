@@ -1160,6 +1160,149 @@ describe('IdeClient', () => {
       },
     );
 
+    it.each([
+      ['opening', true],
+      ['closing', true],
+      ['closing', false],
+    ] as const)(
+      'keeps the connection for a cancelled diff still %s on disable (confirmed close: %s)',
+      async (phase, confirmed) => {
+        enableDiffIds(mockClient);
+        const ide = await connectDiffIde();
+        const controller = new AbortController();
+        let acknowledgeOpen!: () => void;
+        let acknowledgeClose!: () => void;
+        mockClient.request
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              acknowledgeOpen = () => resolve({ content: [] });
+            }),
+          )
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              acknowledgeClose = () =>
+                resolve({
+                  content: [
+                    {
+                      type: 'text',
+                      text: confirmed ? '{"content":""}' : '{}',
+                    },
+                  ],
+                });
+            }),
+          );
+
+        const previous = diffResult(
+          ide.openDiff(filePath, 'first', { signal: controller.signal }),
+        );
+        await vi.waitFor(() =>
+          expect(lastOpenedId(mockClient)).toEqual(expect.any(String)),
+        );
+        const firstId = lastOpenedId(mockClient);
+        if (!firstId) throw new Error('Expected the original request ID');
+
+        controller.abort();
+        expect(await previous).toMatchObject({
+          message: 'IDE diff request was cancelled.',
+        });
+        if (phase === 'closing') {
+          acknowledgeOpen();
+          await vi.waitFor(() =>
+            expect(mockClient.request).toHaveBeenCalledTimes(3),
+          );
+        }
+
+        const stopping = ide.disconnect();
+        expect(statusOf(ide)).toBe(IDEConnectionStatus.Disconnected);
+        expect(mockClient.close).not.toHaveBeenCalled();
+
+        if (phase === 'opening') acknowledgeOpen();
+        await vi.waitFor(() =>
+          expect(mockClient.request).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              params: {
+                name: 'closeDiff',
+                arguments: {
+                  filePath,
+                  diffRequestId: firstId,
+                  suppressNotification: true,
+                },
+              },
+            }),
+            expect.anything(),
+            expect.anything(),
+          ),
+        );
+        expect(mockClient.close).not.toHaveBeenCalled();
+        acknowledgeClose();
+        await stopping;
+        expect(mockClient.request).toHaveBeenCalledTimes(3);
+        expect(mockClient.close).toHaveBeenCalledOnce();
+
+        const current = await reconnectWithDiffIds(ide);
+        if (!confirmed) {
+          await expect(ide.openDiff(filePath, 'second')).rejects.toThrow(
+            'An earlier IDE diff for this file could not be confirmed closed.',
+          );
+          expect(current.request).toHaveBeenCalledTimes(1);
+          return;
+        }
+
+        const next = diffResult(ide.openDiff(filePath, 'second'));
+        await vi.waitFor(() =>
+          expect(lastOpenedId(current)).toEqual(expect.any(String)),
+        );
+        const secondId = lastOpenedId(current);
+        if (!secondId) throw new Error('Expected a new request ID');
+        expect(secondId).not.toBe(firstId);
+        await acceptDiffRequest(current, secondId, 'second');
+        expect(await next).toEqual({ status: 'accepted', content: 'second' });
+      },
+    );
+
+    it('waits for every cancelled diff before disconnecting', async () => {
+      enableDiffIds(mockClient);
+      const ide = await connectDiffIde();
+      const closeReplies: Array<() => void> = [];
+      for (const [index, file] of [filePath, otherPath].entries()) {
+        const controller = new AbortController();
+        mockClient.request
+          .mockResolvedValueOnce({ content: [] })
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              closeReplies.push(() =>
+                resolve({
+                  content: [{ type: 'text', text: '{"content":""}' }],
+                }),
+              );
+            }),
+          );
+        const pending = diffResult(
+          ide.openDiff(file, 'edit', { signal: controller.signal }),
+        );
+        const openCallCount = 2 + index * 2;
+        await vi.waitFor(() =>
+          expect(mockClient.request).toHaveBeenCalledTimes(openCallCount),
+        );
+        controller.abort();
+        expect(await pending).toMatchObject({
+          message: 'IDE diff request was cancelled.',
+        });
+        await vi.waitFor(() =>
+          expect(mockClient.request).toHaveBeenCalledTimes(openCallCount + 1),
+        );
+      }
+
+      const stopping = ide.disconnect();
+      closeReplies[1]();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockClient.close).not.toHaveBeenCalled();
+
+      closeReplies[0]();
+      await stopping;
+      expect(mockClient.close).toHaveBeenCalledOnce();
+    });
+
     it.each(['connection loss', 'no matching diff', 'close error'] as const)(
       'keeps this file waiting for a verified closure after %s',
       async (exit) => {

@@ -112,6 +112,7 @@ export class IdeClient {
       reject: (error: Error) => void;
     }
   >();
+  private readonly pendingDiffCloses = new Map<Promise<void>, Client>();
   private abandonedDiffPaths = new Map<string, DiffIdentity>();
   private statusListeners = new Set<(state: IDEConnectionState) => void>();
   private trustChangeListeners = new Set<(isTrusted: boolean) => void>();
@@ -355,7 +356,12 @@ export class IdeClient {
             filePath,
             new Error('IDE diff request was cancelled.'),
           );
-          if (diffRequestId) void close();
+          if (diffRequestId) {
+            const closing = close();
+            this.pendingDiffCloses.set(closing, client);
+            const forgetClose = () => this.pendingDiffCloses.delete(closing);
+            void closing.then(forgetClose, forgetClose);
+          }
         };
         signal?.addEventListener('abort', cancel, { once: true });
         if (signal?.aborted) cancel();
@@ -537,8 +543,11 @@ export class IdeClient {
     if (this.state.status === IDEConnectionStatus.Disconnected) {
       return;
     }
-    const diffs = [...this.diffResponses.values()];
     const client = this.client;
+    const diffs = [...this.diffResponses.values()];
+    const pendingCloses = [...this.pendingDiffCloses]
+      .filter(([, owner]) => owner === client)
+      .map(([closing]) => closing);
     this.setState(
       IDEConnectionStatus.Disconnected,
       'IDE integration disabled. To enable it again, run /ide enable.',
@@ -548,6 +557,7 @@ export class IdeClient {
       if (this.client !== client) break;
       await close();
     }
+    await Promise.allSettled(pendingCloses);
     if (this.client === client) this.client = undefined;
     client?.close();
   }
