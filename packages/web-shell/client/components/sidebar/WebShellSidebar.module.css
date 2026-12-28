@@ -1299,8 +1299,9 @@ button.livePendingSession:hover {
 }
 
 .showAllSessions {
+  --more-indent: 30px;
   align-self: flex-start;
-  margin-inline-start: 30px;
+  margin-inline-start: var(--more-indent);
   padding: 1px 0;
   border: 0;
   background: transparent;
@@ -1318,6 +1319,14 @@ button.livePendingSession:hover {
   color: var(--sidebar-foreground);
   outline: 2px solid var(--sidebar-ring);
   outline-offset: 2px;
+}
+
+.showAllSessions[data-web-shell-child-preview] {
+  --more-indent: 44px;
+}
+
+.selectionRow + .showAllSessions[data-web-shell-child-preview] {
+  --more-indent: 60px;
 }
 
 .sessionRow {
@@ -3011,6 +3020,16 @@ button.livePendingSession:hover {
   .sidebar.mobileOpen[data-narrow]
     .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1'] {
     padding-inline-start: 42px;
+  }
+
+  :where(.sidebar.mobileOpen[data-narrow])
+    .showAllSessions[data-web-shell-child-preview] {
+    --more-indent: 42px;
+  }
+
+  .sidebar.mobileOpen[data-narrow]
+    .sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1'] {
+    padding-inline-start: 0;
   }
 
   .sidebar.mobileOpen[data-narrow]
@@ -5061,7 +5080,7 @@ button.livePendingSession:hover {
 
 .sidebar.mobileOpen .showAllSessions {
   align-self: stretch;
-  width: calc(100% - 30px);
+  width: calc(100% - var(--more-indent));
   min-height: var(--sidebar-touch-target);
   margin-block: 2px;
   padding: 8px 0;
@@ -5109,7 +5128,7 @@ button.livePendingSession:hover {
 
   .showAllSessions {
     align-self: stretch;
-    width: calc(100% - 30px);
+    width: calc(100% - var(--more-indent));
     min-height: var(--sidebar-touch-target);
     margin-block: 2px;
     padding: 8px 0;

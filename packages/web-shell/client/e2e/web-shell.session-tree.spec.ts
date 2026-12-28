@@ -276,6 +276,20 @@ for (const touch of [false, true]) {
       // Leave enough rows below the first family to keep the header pinned.
       const badges = page.locator('[data-web-shell-session-tree-count]');
       const preview = page.locator('[data-web-shell-child-preview]').first();
+      const expectAligned = async () => {
+        const offset = await preview.evaluate((button) => {
+          const title = button.previousElementSibling!.querySelector(
+            '[data-web-shell-session-title]',
+          )!;
+          const text = document.createRange();
+          text.selectNodeContents(button);
+          return (
+            text.getBoundingClientRect().left -
+            title.getBoundingClientRect().left
+          );
+        });
+        expect(Math.abs(offset)).toBeLessThan(1);
+      };
       await badges.nth(1).click();
       await preview.click();
       await expect(preview).toHaveText('Collapse');
@@ -286,9 +300,11 @@ for (const touch of [false, true]) {
 
       const label = touch ? 'Show 51 more' : 'Show 49 more';
       await expect(preview).toHaveText(label);
+      await expectAligned();
       await preview.focus();
       await page.keyboard.press('Enter');
       await expect(preview).toHaveText('Collapse');
+      await expectAligned();
       await expect(preview).toBeInViewport();
       await page.keyboard.press('Space');
       await expect(preview).toHaveText(label);
