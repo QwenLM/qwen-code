@@ -6,6 +6,10 @@
 
 import type { ContextStatusRequests } from './families/context-status.js';
 import type {
+  HistoryNotifications,
+  HistoryRequests,
+} from './families/history.js';
+import type {
   LifecycleNotifications,
   LifecycleRequests,
 } from './families/lifecycle.js';
@@ -30,12 +34,14 @@ export interface DaemonToChildRequests
   extends LifecycleRequests,
     TurnControlRequests,
     ContextStatusRequests,
-    ModeModelRequests {}
+    ModeModelRequests,
+    HistoryRequests {}
 export type ChildToDaemonRequests = TurnControlRequestsToDaemon;
 export interface ChildToDaemonNotifications
   extends LifecycleNotifications,
     TurnControlNotifications,
-    ModeModelNotifications {}
+    ModeModelNotifications,
+    HistoryNotifications {}
 
 export type ParamsOf<Map, M extends keyof Map> = Map[M] extends {
   params: infer P;

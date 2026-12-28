@@ -17,9 +17,16 @@ import type {
 } from '@qwen-code/acp-protocol/child/contract.js';
 
 /** The session that a private request is about. */
-export function sessionIdOf(params: Record<string, unknown>): string {
+export function sessionIdOf(
+  params: Record<string, unknown>,
+  pattern?: RegExp,
+): string {
   const sessionId = params['sessionId'];
-  if (typeof sessionId !== 'string' || sessionId.length === 0) {
+  if (
+    typeof sessionId !== 'string' ||
+    sessionId.length === 0 ||
+    pattern?.test(sessionId) === false
+  ) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
   return sessionId;
