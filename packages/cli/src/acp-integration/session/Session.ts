@@ -11,6 +11,7 @@ import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/ty
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
 import {
+  buildAutoCompressionMeta,
   formatCompressionDiagnostic,
   maskApiKeyForDisplay,
 } from './session-display-formatting.js';
@@ -180,6 +181,7 @@ import {
   ApprovalMode,
   CompressionStatus,
   RUNTIME_SNAPSHOT_PREFIX,
+  stripRuntimeSnapshotPrefix,
   detectLoopSentinel,
   detectAutonomousSentinel,
   LoopTickResolver,
@@ -8432,6 +8434,7 @@ export class Session implements SessionContext {
                     this.config.getModel(),
                   ),
                   `Failed to emit compression notification for prompt ${promptId}`,
+                  buildAutoCompressionMeta(event.value),
                 );
                 break;
               case LlmEventType.SessionTokenLimitExceeded:
@@ -9532,18 +9535,23 @@ export class Session implements SessionContext {
   async #emitAgentDiagnosticMessageSafely(
     text: string,
     failureContext: string,
+    meta?: Record<string, unknown>,
   ): Promise<void> {
     try {
-      await this.#emitAgentDiagnosticMessage(text);
+      await this.#emitAgentDiagnosticMessage(text, meta);
     } catch (notifyError) {
       debugLogger.warn(`${failureContext}: ${this.#formatError(notifyError)}`);
     }
   }
 
-  async #emitAgentDiagnosticMessage(text: string): Promise<void> {
+  async #emitAgentDiagnosticMessage(
+    text: string,
+    meta?: Record<string, unknown>,
+  ): Promise<void> {
     await this.sendUpdate({
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text },
+      ...(meta ? { _meta: meta } : {}),
     });
   }
 
@@ -12809,16 +12817,26 @@ export class Session implements SessionContext {
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
     const reasoningEffort = this.effortPersistence.recorded;
+    const nextRecordedModelId = isRuntime
+      ? (resolvedRoute?.modelId ?? parsed.modelId)
+      : effectiveModelId;
+    const cleanPrevModelId = previousModelId
+      ? stripRuntimeSnapshotPrefix(previousModelId.trim())
+      : undefined;
+    const cleanNextModelId = stripRuntimeSnapshotPrefix(
+      nextRecordedModelId.trim(),
+    );
     void recordDaemonSessionModel(this.config, {
       ...(reasoningEffort ? { reasoningEffort } : {}),
-      modelId: isRuntime
-        ? (resolvedRoute?.modelId ?? parsed.modelId)
-        : effectiveModelId,
+      modelId: nextRecordedModelId,
       authType: effectiveAuthType,
       ...(resolvedRoute && !isRuntime && resolvedRoute.baseUrl !== undefined
         ? { baseUrl: resolvedRoute.baseUrl ?? '' }
         : {}),
       ...(isRuntime ? { isRuntime: true } : {}),
+      ...(cleanPrevModelId && cleanPrevModelId !== cleanNextModelId
+        ? { previousModelId: cleanPrevModelId }
+        : {}),
     });
     const activeRuntimeSnapshot = this.config.getActiveRuntimeModelSnapshot?.();
     const currentAcpModelId = getCurrentAcpModelId(
@@ -12985,8 +13003,12 @@ export class Session implements SessionContext {
 
   async setSessionReasoningSelection(
     selection: ReasoningSelection | undefined,
+    transition?: {
+      previousReasoningEffort?: ReasoningSelection;
+      nextReasoningEffort?: ReasoningSelection;
+    },
   ): Promise<void> {
-    await this.effortPersistence.setSelection(selection);
+    await this.effortPersistence.setSelection(selection, transition);
   }
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {

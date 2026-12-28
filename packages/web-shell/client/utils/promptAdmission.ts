@@ -87,8 +87,16 @@ export function getRetryableTurnError(
     if (
       block?.kind === 'status' &&
       (block.source === 'model_switch_summary' ||
+        block.source === 'model_change' ||
+        block.source === 'reasoning_effort_change' ||
         (block.source === undefined &&
           block.text.startsWith('Model switched: ')))
+    )
+      continue;
+    if (
+      block?.kind === 'assistant' &&
+      (block.meta?.['source'] === 'model_change' ||
+        block.meta?.['source'] === 'reasoning_effort_change')
     )
       continue;
     if (block?.kind !== 'debug') break;

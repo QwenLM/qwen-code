@@ -32,6 +32,14 @@ import {
   recordMessageProjectionDelta,
   type MessageProjectionDelta,
 } from '../utils/modelSwitchMessages';
+import {
+  parseModelChangeDividerData,
+  parseReasoningEffortChangeDividerData,
+} from '../utils/timeline-dividers';
+import type {
+  DaemonModelInfo,
+  DaemonPendingTimelineChange,
+} from '../daemon/session/types';
 
 // Re-exported for existing callers. The projection itself lives in a leaf module
 // so the read-only transcript entry does not pull this file's daemon imports —
@@ -494,6 +502,138 @@ export function reconcileBackgroundAgentResolutions(
     return { ...message, tools };
   });
   return changed ? reconciled : messages;
+}
+
+function hasConversationMessage(messages: readonly Message[]): boolean {
+  return messages.some(
+    (message) =>
+      message.role === 'user' ||
+      message.role === 'assistant' ||
+      message.role === 'tool_group' ||
+      message.role === 'user_shell' ||
+      message.role === 'plan',
+  );
+}
+
+function resolveModelLabelFromCatalog(
+  models: readonly DaemonModelInfo[],
+  modelId: string | undefined,
+): string | undefined {
+  if (!modelId) return undefined;
+  const exact = models.find((candidate) => candidate.id === modelId);
+  if (exact?.label) return exact.label;
+  const byBase = models.filter(
+    (candidate) => candidate.baseModelId === modelId && candidate.label,
+  );
+  if (byBase.length === 1) return byBase[0]!.label;
+  if (byBase.length > 1) {
+    const firstLabel = byBase[0]!.label;
+    if (byBase.every((candidate) => candidate.label === firstLabel)) {
+      return firstLabel;
+    }
+  }
+  return undefined;
+}
+
+function enrichModelChangeLabels(
+  messages: Message[],
+  models: readonly DaemonModelInfo[] | undefined,
+): Message[] {
+  if (!models || models.length === 0 || messages.length === 0) return messages;
+  let updated: Message[] | undefined;
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i]!;
+    if (message.role !== 'system' || message.source !== 'model_change') {
+      continue;
+    }
+    const parsed = parseModelChangeDividerData(message.data);
+    if (!parsed) continue;
+    const resolvedLabel =
+      parsed.modelLabel ?? resolveModelLabelFromCatalog(models, parsed.modelId);
+    const resolvedPreviousLabel =
+      parsed.previousModelLabel ??
+      resolveModelLabelFromCatalog(models, parsed.previousModelId);
+    if (
+      resolvedLabel === parsed.modelLabel &&
+      resolvedPreviousLabel === parsed.previousModelLabel
+    ) {
+      continue;
+    }
+    updated ??= messages.slice();
+    updated[i] = {
+      ...message,
+      data: {
+        ...parsed,
+        ...(resolvedLabel ? { modelLabel: resolvedLabel } : {}),
+        ...(resolvedPreviousLabel
+          ? { previousModelLabel: resolvedPreviousLabel }
+          : {}),
+      },
+    };
+  }
+  return updated ?? messages;
+}
+
+function appendPendingTimelineDivider(
+  messages: Message[],
+  pending: DaemonPendingTimelineChange | undefined,
+  sessionId: string | undefined,
+): Message[] {
+  if (!pending || !sessionId || pending.sessionId !== sessionId) {
+    return messages;
+  }
+  if (!hasConversationMessage(messages)) return messages;
+  const tail = messages[messages.length - 1];
+  if (pending.kind === 'model') {
+    if (tail?.role === 'system' && tail.source === 'model_change') {
+      const committed = parseModelChangeDividerData(tail.data);
+      if (committed?.modelId === pending.modelId) return messages;
+    }
+    return [
+      ...messages,
+      {
+        id: `pending-timeline-model:${pending.token}`,
+        role: 'system',
+        variant: 'info',
+        source: 'model_change',
+        content: `Model switched: ${pending.modelId}`,
+        data: {
+          modelId: pending.modelId,
+          ...(pending.previousModelId
+            ? { previousModelId: pending.previousModelId }
+            : {}),
+          ...(pending.modelLabel ? { modelLabel: pending.modelLabel } : {}),
+          ...(pending.previousModelLabel
+            ? { previousModelLabel: pending.previousModelLabel }
+            : {}),
+          pending: true,
+        },
+        timestamp: Date.now(),
+      },
+    ];
+  }
+  if (tail?.role === 'system' && tail.source === 'reasoning_effort_change') {
+    const committed = parseReasoningEffortChangeDividerData(tail.data);
+    if (committed?.next === pending.next) return messages;
+  }
+  return [
+    ...messages,
+    {
+      id: `pending-timeline-effort:${pending.token}`,
+      role: 'system',
+      variant: 'info',
+      source: 'reasoning_effort_change',
+      content: pending.previous
+        ? `Thinking Effort: ${pending.previous} → ${pending.next}`
+        : `Thinking Effort: ${pending.next}`,
+      data: {
+        ...(pending.previous ? { previous: pending.previous } : {}),
+        next: pending.next,
+        pending: true,
+      },
+      timestamp: Date.now(),
+    },
+  ];
 }
 
 export function useMessagesFromBlocks(
@@ -962,7 +1102,26 @@ export function useMessagesFromBlocks(
     workspace.client,
   ]);
 
-  return reconciledMessages;
+  const decoratedMessages = useMemo(() => {
+    const withLabels = enrichModelChangeLabels(
+      reconciledMessages,
+      connection.models,
+    );
+    const withPending = appendPendingTimelineDivider(
+      withLabels,
+      connection.pendingTimelineChange,
+      connection.sessionId,
+    );
+    if (withPending === reconciledMessages) return reconciledMessages;
+    return withPending;
+  }, [
+    connection.models,
+    connection.pendingTimelineChange,
+    connection.sessionId,
+    reconciledMessages,
+  ]);
+
+  return decoratedMessages;
 }
 
 export function useMessages(t: Translator): Message[] {

@@ -6,6 +6,19 @@
 
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
 import {
+  isValidSessionModelPayload,
+  normalizeSessionModelPayload,
+  sessionModelPayloadsEqual,
+  stripSessionModelTransition,
+  type SessionModelRecordPayload,
+} from './session-model-payload.js';
+export {
+  isValidSessionModelPayload,
+  normalizeSessionModelPayload,
+  sessionModelPayloadsEqual,
+  type SessionModelRecordPayload,
+} from './session-model-payload.js';
+import {
   applyActiveBranchAppend,
   buildIdleHibernationInfo,
   ChatRecordingIdleTrimState,
@@ -72,11 +85,6 @@ import {
 } from '../tools/tool-result-boundary-diagnostics.js';
 import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplayCompaction.js';
 import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
-import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
-import {
-  REASONING_EFFORT_TIERS,
-  type ReasoningEffort,
-} from '../core/reasoning-effort.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
 import {
@@ -891,15 +899,6 @@ export interface SessionSourceRecordPayload {
   sourceId?: string;
 }
 
-/** Last-wins binding of the model a daemon session should restore. */
-export interface SessionModelRecordPayload {
-  modelId: string;
-  authType: string;
-  baseUrl?: string;
-  isRuntime?: boolean;
-  reasoningEffort?: ReasoningEffort | 'none';
-}
-
 export interface SessionWorkflowModeRecordPayload {
   enabled: boolean;
 }
@@ -981,54 +980,6 @@ export function sessionApprovalModePayloadsEqual(
     a.mode === b.mode &&
     a.prePlanMode === b.prePlanMode &&
     a.planExecutionMode === b.planExecutionMode
-  );
-}
-
-export function isValidSessionModelPayload(
-  payload: unknown,
-): payload is SessionModelRecordPayload {
-  const candidate = payload as SessionModelRecordPayload | null | undefined;
-  return (
-    typeof candidate?.modelId === 'string' &&
-    Boolean(candidate.modelId.trim()) &&
-    typeof candidate.authType === 'string' &&
-    Boolean(candidate.authType.trim())
-  );
-}
-
-export function normalizeSessionModelPayload(
-  payload: SessionModelRecordPayload,
-): SessionModelRecordPayload {
-  const normalized: SessionModelRecordPayload = {
-    modelId: stripRuntimeSnapshotPrefix(payload.modelId.trim()),
-    authType: payload.authType.trim(),
-  };
-  if (payload.baseUrl !== undefined) {
-    normalized.baseUrl = payload.baseUrl;
-  }
-  if (payload.isRuntime) {
-    normalized.isRuntime = true;
-  }
-  const effort = payload.reasoningEffort;
-  if (
-    effort === 'none' ||
-    (effort && REASONING_EFFORT_TIERS.includes(effort))
-  ) {
-    normalized.reasoningEffort = effort;
-  }
-  return normalized;
-}
-
-export function sessionModelPayloadsEqual(
-  a: SessionModelRecordPayload,
-  b: SessionModelRecordPayload,
-): boolean {
-  return (
-    a.modelId === b.modelId &&
-    a.authType === b.authType &&
-    (a.baseUrl ?? '') === (b.baseUrl ?? '') &&
-    a.reasoningEffort === b.reasoningEffort &&
-    Boolean(a.isRuntime) === Boolean(b.isRuntime)
   );
 }
 
@@ -2670,8 +2621,8 @@ export class ChatRecordingService {
         this.currentSourceId = payload?.sourceId;
       } else if (record.subtype === 'session_model') {
         if (isValidSessionModelPayload(record.systemPayload)) {
-          this.currentSessionModel = normalizeSessionModelPayload(
-            record.systemPayload,
+          this.currentSessionModel = stripSessionModelTransition(
+            normalizeSessionModelPayload(record.systemPayload),
           );
         }
       } else if (record.subtype === 'session_workflow_mode') {
@@ -2758,7 +2709,9 @@ export class ChatRecordingService {
     this.currentSourceType = state.sourceType;
     this.currentSourceId = state.sourceId;
     this.currentSessionModel = state.sessionModel
-      ? normalizeSessionModelPayload(state.sessionModel)
+      ? stripSessionModelTransition(
+          normalizeSessionModelPayload(state.sessionModel),
+        )
       : undefined;
     this.currentSessionWorkflowMode = isValidSessionWorkflowModePayload(
       state.sessionWorkflowMode,
@@ -5736,9 +5689,10 @@ export class ChatRecordingService {
       return false;
     }
     const normalized = normalizeSessionModelPayload(payload);
+    const binding = stripSessionModelTransition(normalized);
     if (
       this.currentSessionModel &&
-      sessionModelPayloadsEqual(this.currentSessionModel, normalized)
+      sessionModelPayloadsEqual(this.currentSessionModel, binding)
     ) {
       return true;
     }
@@ -5755,7 +5709,7 @@ export class ChatRecordingService {
       // before writeFailure latches, and a later identical call would
       // otherwise skip the write.
       const previous = this.currentSessionModel;
-      this.currentSessionModel = normalized;
+      this.currentSessionModel = binding;
       try {
         await this.appendRecordStrict(record);
       } catch (error) {

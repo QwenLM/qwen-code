@@ -53,9 +53,16 @@ export async function recordDaemonSessionModel(
   }
 }
 
+export interface SessionModelTransitionMeta {
+  previousModelId?: string;
+  previousReasoningEffort?: SessionModelRecordPayload['previousReasoningEffort'];
+  nextReasoningEffort?: SessionModelRecordPayload['nextReasoningEffort'];
+}
+
 export async function recordDaemonSessionModelFromConfig(
   config: Config,
   reasoningEffort?: SessionModelRecordPayload['reasoningEffort'],
+  transition?: SessionModelTransitionMeta,
 ): Promise<void> {
   const modelId = config.getModel()?.trim();
   const authType = config.getAuthType();
@@ -74,6 +81,17 @@ export async function recordDaemonSessionModelFromConfig(
       : {}),
     ...(snapshot ? { isRuntime: true } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(transition?.previousModelId &&
+    stripRuntimeSnapshotPrefix(transition.previousModelId.trim()) !==
+      stripRuntimeSnapshotPrefix(modelId)
+      ? { previousModelId: transition.previousModelId }
+      : {}),
+    ...(transition?.previousReasoningEffort !== undefined
+      ? { previousReasoningEffort: transition.previousReasoningEffort }
+      : {}),
+    ...(transition?.nextReasoningEffort !== undefined
+      ? { nextReasoningEffort: transition.nextReasoningEffort }
+      : {}),
   });
 }
 

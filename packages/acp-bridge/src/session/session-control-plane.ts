@@ -5,6 +5,11 @@
  */
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  buildModelSwitchedEventData,
+  publishReasoningEffortUpdateEvent,
+  resolveReasoningEffortFromConfigOptions,
+} from './session-timeline-events.js';
 import { privateThreads } from './private-restricted-thread.js';
 import { hydrateRestoredTitle } from './session-title-hydration.js';
 import {
@@ -7469,7 +7474,9 @@ export function createSessionControlPlane(
     modelId: string,
     originatorClientId: string | undefined,
     subscriptionSignedOut?: boolean,
+    opts?: { reconciled?: boolean },
   ): void => {
+    const previousModelId = entry.currentModelId;
     entry.currentModelId = modelId;
     entry.modelPublishGeneration++;
     // `EventBus.publish` never throws (a closed bus is a return-undefined
@@ -7479,11 +7486,14 @@ export function createSessionControlPlane(
     entry.events.publish({
       type: 'model_switched',
       ...(entry.activePromptId ? { promptId: entry.activePromptId } : {}),
-      data: {
+      data: buildModelSwitchedEventData({
         sessionId: entry.sessionId,
         modelId,
-        ...(subscriptionSignedOut ? { subscriptionSignedOut: true } : {}),
-      },
+        previousModelId,
+        modelsState: entry.restoreState?.models,
+        reconciled: opts?.reconciled,
+        subscriptionSignedOut,
+      }),
       ...(originatorClientId ? { originatorClientId } : {}),
     });
   };
@@ -7609,7 +7619,9 @@ export function createSessionControlPlane(
           writeStderrLine(
             `[reconcile] session=${entry.sessionId} target=model action=corrected cached=${entry.currentModelId ?? '<unset>'} actual=${actual}`,
           );
-          publishModelSwitched(entry, actual, undefined);
+          publishModelSwitched(entry, actual, undefined, undefined, {
+            reconciled: true,
+          });
         }
       } else {
         const modes = status?.state?.modes as
@@ -16182,8 +16194,15 @@ export function createSessionControlPlane(
       const normalized: SetSessionConfigOptionRequest = { ...req, sessionId };
       const transportClosed = getTransportClosedReject(entry);
       const isModelChange = normalized.configId === 'model';
+      const isReasoningEffortChange =
+        normalized.configId === 'reasoning_effort';
       const work = entry.modelChangeQueue.then(async () => {
         assertCurrentOwner();
+        const previousReasoningEffort = isReasoningEffortChange
+          ? resolveReasoningEffortFromConfigOptions(
+              entry.restoreState?.configOptions,
+            )
+          : undefined;
         if (isModelChange) entry.modelRoundtripInFlight = true;
         try {
           const response = await statusCache.withInvalidation(
@@ -16208,6 +16227,17 @@ export function createSessionControlPlane(
             if (currentModel) {
               publishModelSwitched(entry, currentModel, undefined);
             }
+          } else if (isReasoningEffortChange) {
+            publishReasoningEffortUpdateEvent(entry.events, {
+              sessionId: entry.sessionId,
+              activePromptId: entry.activePromptId,
+              previousEffort: previousReasoningEffort,
+              configOptions: response.configOptions,
+              responseMeta: response._meta as
+                | Record<string, unknown>
+                | undefined,
+              originatorClientId: context?.clientId,
+            });
           }
           return response;
         } finally {

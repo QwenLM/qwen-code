@@ -510,7 +510,11 @@ import {
   resolveHotReloadModelSwitch,
   type ModelReasoningConfiguration,
 } from './model-configuration.js';
-import { commitSessionReasoningPersistence } from './session/reasoning-preference-persistence.js';
+import {
+  buildReasoningEffortTransition,
+  commitSessionReasoningPersistence,
+  withReasoningEffortChangeMeta,
+} from './session/reasoning-preference-persistence.js';
 import {
   deleteManagedSkill,
   installManagedSkill,
@@ -8076,6 +8080,10 @@ class QwenAgent implements Agent {
                 selected,
                 meta: params._meta as Record<string, unknown> | undefined,
                 tierSelected,
+                transition: buildReasoningEffortTransition(
+                  option?.currentValue,
+                  confirmedValue,
+                ),
               });
             if (persisted && config.usesWorkspaceModelPreferences?.()) {
               this.reloadWorkspaceModelPreferences(sessionId);
@@ -19185,16 +19193,30 @@ class QwenAgent implements Agent {
             if (this.sessions.get(sessionId) !== session) {
               throw RequestError.invalidParams(undefined, 'Session changed');
             }
+            const previousValue = this.buildConfigOptions(
+              session.getConfig(),
+              session.getDefaultReasoningConfig(),
+            ).find(
+              (candidate) => candidate.id === 'reasoning_effort',
+            )?.currentValue;
             const { configOptions, _meta } = await this.setSessionConfigOption({
               sessionId,
               configId: 'reasoning_effort',
               value: effort,
               _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
             });
+            const nextValue = configOptions.find(
+              (candidate) => candidate.id === 'reasoning_effort',
+            )?.currentValue;
+            const mergedMeta = withReasoningEffortChangeMeta(
+              _meta as Record<string, unknown> | undefined,
+              previousValue,
+              nextValue,
+            );
             await session.sendUpdate({
               sessionUpdate: 'config_option_update',
               configOptions,
-              ...(_meta ? { _meta } : {}),
+              ...(mergedMeta ? { _meta: mergedMeta } : {}),
             });
           }
         : undefined,

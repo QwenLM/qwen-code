@@ -35,6 +35,7 @@ import {
 import {
   getSessionModelRouteIdentity,
   recordDaemonSessionModelFromConfig,
+  type SessionModelTransitionMeta,
 } from '../session-model-persistence.js';
 import {
   persistModelReasoningPreference,
@@ -218,10 +219,24 @@ export class SessionEffortPersistence {
     return result;
   }
 
-  async setSelection(selection: ReasoningSelection | undefined): Promise<void> {
+  async setSelection(
+    selection: ReasoningSelection | undefined,
+    transition?: Pick<
+      SessionModelTransitionMeta,
+      'previousReasoningEffort' | 'nextReasoningEffort'
+    >,
+  ): Promise<void> {
     this.selection = selection;
     if (this.persists) {
-      await recordDaemonSessionModelFromConfig(this.config, this.recorded);
+      if (transition) {
+        await recordDaemonSessionModelFromConfig(
+          this.config,
+          this.recorded,
+          transition,
+        );
+      } else {
+        await recordDaemonSessionModelFromConfig(this.config, this.recorded);
+      }
     }
   }
 
@@ -240,14 +255,26 @@ export class SessionEffortPersistence {
   modelChangeHooks(): { recordModelChange?: () => Promise<void> } {
     if (!this.records) return {};
     const previousRoute = getSessionModelRouteIdentity(this.config);
+    const previousModelId = this.config.getModel()?.trim() || undefined;
     return {
-      recordModelChange: () => this.recordModelChange(previousRoute),
+      recordModelChange: () =>
+        this.recordModelChange(previousRoute, { previousModelId }),
     };
   }
 
-  async recordCurrentModel(): Promise<void> {
+  async recordCurrentModel(
+    transition?: SessionModelTransitionMeta,
+  ): Promise<void> {
     if (this.records) {
-      await recordDaemonSessionModelFromConfig(this.config, this.recorded);
+      if (transition) {
+        await recordDaemonSessionModelFromConfig(
+          this.config,
+          this.recorded,
+          transition,
+        );
+      } else {
+        await recordDaemonSessionModelFromConfig(this.config, this.recorded);
+      }
     }
   }
 
@@ -281,6 +308,7 @@ export class SessionEffortPersistence {
       persist?: boolean;
       forceReconcile?: boolean;
       recordOnlyOnRouteChange?: boolean;
+      previousModelId?: string;
     } = {},
   ): Promise<void> {
     const routeChanged =
@@ -300,7 +328,11 @@ export class SessionEffortPersistence {
       routeChanged ||
       this.recorded !== recordedBefore
     ) {
-      await this.recordCurrentModel();
+      await this.recordCurrentModel(
+        options.previousModelId
+          ? { previousModelId: options.previousModelId }
+          : undefined,
+      );
     }
   }
 }

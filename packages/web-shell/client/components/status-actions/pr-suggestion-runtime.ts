@@ -20,6 +20,7 @@ export interface TranscriptModelSwitchBlockLike {
   readonly kind?: string;
   readonly source?: string;
   readonly text?: string;
+  readonly meta?: Readonly<Record<string, unknown>>;
 }
 
 export function hasModelSwitchSinceLastTurn(
@@ -29,9 +30,11 @@ export function hasModelSwitchSinceLastTurn(
     const block = blocks[index];
     if (!block) continue;
     if (
-      block.kind === 'status' &&
-      (block.source === 'model_switch_summary' ||
-        block.text?.startsWith('Model switched: ') === true)
+      (block.kind === 'status' &&
+        (block.source === 'model_switch_summary' ||
+          block.source === 'model_change' ||
+          block.text?.startsWith('Model switched: ') === true)) ||
+      (block.kind === 'assistant' && block.meta?.['source'] === 'model_change')
     ) {
       return true;
     }

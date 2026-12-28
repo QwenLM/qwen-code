@@ -1336,6 +1336,10 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
   private finalized = false;
   private goalState: GoalSnapshotV2 | undefined;
   private goalCause: GoalStateCause | undefined;
+  private hasConversationContent = false;
+  private lastModelId: string | undefined;
+  private lastReasoningEffort: string | undefined;
+  private hasRecordedSessionModel = false;
 
   constructor(private readonly options: TranscriptReplayMachineOptions) {
     const initialState = parseInitialState(
@@ -1426,11 +1430,18 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
 
     switch (record.type) {
       case 'user':
+        this.hasConversationContent = true;
         yield* this.projectUserRecord(record, emit, meta);
         break;
-      case 'assistant':
+      case 'assistant': {
+        this.hasConversationContent = true;
+        const assistantModel = (record as { model?: unknown }).model;
+        if (typeof assistantModel === 'string' && assistantModel.trim()) {
+          this.lastModelId = assistantModel.trim();
+        }
         yield* this.projectAssistantRecord(record, emit, meta);
         break;
+      }
       case 'tool_result':
         if (!isInternalCodeModeToolResult(record)) {
           yield* this.projectToolResult(record, emit, meta);
@@ -2145,6 +2156,154 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           },
         }),
       );
+      return;
+    }
+    if (record.subtype === 'chat_compression') {
+      const payload = isObjectRecord(record.systemPayload)
+        ? record.systemPayload
+        : undefined;
+      const info = isObjectRecord(payload?.['info'])
+        ? payload['info']
+        : undefined;
+      if (
+        !info ||
+        info['compressionStatus'] !== 'compressed' ||
+        info['triggerReason'] === 'manual'
+      ) {
+        return;
+      }
+      const originalTokenCount = info['originalTokenCount'];
+      const newTokenCount = info['newTokenCount'];
+      if (
+        typeof originalTokenCount !== 'number' ||
+        !Number.isInteger(originalTokenCount) ||
+        originalTokenCount < 0 ||
+        typeof newTokenCount !== 'number' ||
+        !Number.isInteger(newTokenCount) ||
+        newTokenCount < 0
+      ) {
+        return;
+      }
+      const originalTokenCountIsEstimated =
+        info['originalTokenCountIsEstimated'] === true;
+      const newTokenCountIsEstimated =
+        info['newTokenCountIsEstimated'] === true;
+      const warning =
+        typeof info['warning'] === 'string' && info['warning'].length > 0
+          ? info['warning']
+          : undefined;
+      const fromText = `${originalTokenCountIsEstimated ? '~' : ''}${originalTokenCount}`;
+      const toText = `${newTokenCountIsEstimated ? '~' : ''}${newTokenCount}`;
+      yield emit(
+        createTranscriptMessageUpdate({
+          role: 'assistant',
+          text:
+            `Context compressed (${fromText} -> ${toText}).` +
+            (warning ? `  \n⚠️ ${warning}` : ''),
+          ...meta,
+          extra: {
+            [META_KEYS.discreteMessage]: true,
+            source: 'chat_compression',
+            contextCompression: {
+              phase: 'done',
+              originalTokenCount,
+              newTokenCount,
+              originalTokenCountIsEstimated,
+              newTokenCountIsEstimated,
+              ...(warning ? { warning } : {}),
+            },
+          },
+        }),
+      );
+      return;
+    }
+    if (record.subtype === 'session_model') {
+      const payload = isObjectRecord(record.systemPayload)
+        ? record.systemPayload
+        : undefined;
+      const modelId =
+        typeof payload?.['modelId'] === 'string'
+          ? payload['modelId'].trim()
+          : '';
+      if (!modelId) return;
+      const readNonEmpty = (value: unknown): string | undefined =>
+        typeof value === 'string' && value.trim() ? value.trim() : undefined;
+      const explicitPrevModel = readNonEmpty(payload?.['previousModelId']);
+      const explicitPrevEffort = readNonEmpty(
+        payload?.['previousReasoningEffort'],
+      );
+      const explicitNextEffort = readNonEmpty(payload?.['nextReasoningEffort']);
+      const recordedEffort = readNonEmpty(payload?.['reasoningEffort']);
+      const effectivePrevModel =
+        explicitPrevModel ??
+        (this.hasConversationContent ? this.lastModelId : undefined);
+      if (effectivePrevModel && effectivePrevModel !== modelId) {
+        yield emit(
+          createTranscriptMessageUpdate({
+            role: 'assistant',
+            text: `Model switched: ${modelId}`,
+            ...meta,
+            extra: {
+              [META_KEYS.discreteMessage]: true,
+              source: 'model_change',
+              modelChange: {
+                previousModelId: effectivePrevModel,
+                modelId,
+              },
+            },
+          }),
+        );
+      }
+      if (explicitNextEffort && explicitNextEffort !== explicitPrevEffort) {
+        yield emit(
+          createTranscriptMessageUpdate({
+            role: 'assistant',
+            text: explicitPrevEffort
+              ? `Thinking Effort: ${explicitPrevEffort} → ${explicitNextEffort}`
+              : `Thinking Effort: ${explicitNextEffort}`,
+            ...meta,
+            extra: {
+              [META_KEYS.discreteMessage]: true,
+              source: 'reasoning_effort_change',
+              reasoningEffortChange: {
+                ...(explicitPrevEffort ? { previous: explicitPrevEffort } : {}),
+                next: explicitNextEffort,
+              },
+            },
+          }),
+        );
+      } else if (
+        !explicitPrevModel &&
+        this.hasConversationContent &&
+        this.lastModelId === modelId &&
+        (this.hasRecordedSessionModel || recordedEffort !== undefined) &&
+        recordedEffort !== this.lastReasoningEffort
+      ) {
+        const nextEffort = recordedEffort ?? 'default';
+        const prevEffort = this.lastReasoningEffort;
+        if (nextEffort !== prevEffort) {
+          yield emit(
+            createTranscriptMessageUpdate({
+              role: 'assistant',
+              text: prevEffort
+                ? `Thinking Effort: ${prevEffort} → ${nextEffort}`
+                : `Thinking Effort: ${nextEffort}`,
+              ...meta,
+              extra: {
+                [META_KEYS.discreteMessage]: true,
+                source: 'reasoning_effort_change',
+                reasoningEffortChange: {
+                  ...(prevEffort ? { previous: prevEffort } : {}),
+                  next: nextEffort,
+                },
+              },
+            }),
+          );
+        }
+      }
+      this.lastModelId = modelId;
+      this.lastReasoningEffort = explicitNextEffort ?? recordedEffort;
+      this.hasRecordedSessionModel = true;
       return;
     }
     if (record.subtype !== 'slash_command') return;

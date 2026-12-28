@@ -537,10 +537,25 @@ export const RU_PART5: Record<
   'contextUsage.compressUnavailable':
     'Нужна простаивающая подключённая сессия с правом сжимать контекст.',
   'contextCompression.result': (v) =>
-    `Контекст сжат ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `Контекст сжат · ${v?.from ?? ''} → ${v?.to ?? ''} токенов`,
   'contextCompression.instructionsTruncated': (v) =>
     `Инструкции сжатия усечены до ${v?.max ?? ''} ${ruPlural(v?.max, 'символа', 'символов', 'символов')}.`,
   'contextCompression.noop': 'Сжатие не требуется.',
+  'timelineDivider.model': (v) => `Модель · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `Модель · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) =>
+    `Переключение модели · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `Переключение модели · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) =>
+    `Уровень размышления · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `Уровень размышления · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `Изменение уровня размышления · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `Изменение уровня размышления · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': 'Повторить',
   'contextUsage.loadError': 'Не удалось загрузить расход контекста.',
   'contextUsage.previousReading':
