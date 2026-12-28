@@ -72,6 +72,17 @@ const snapshot = z.object({
   history: windowRows,
 });
 
+function parseLegacyRow(value: unknown) {
+  const parsed = record.safeParse(value);
+  if (parsed.success) return parsed.data;
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return undefined;
+  const rest = { ...(value as Record<string, unknown>) };
+  delete rest['pr'];
+  const sanitized = record.safeParse(rest);
+  return sanitized.success ? sanitized.data : undefined;
+}
+
 function project(row: Row, published: number): InboxEvent {
   const {
     id,
@@ -125,13 +136,12 @@ export class InboxEvents {
     let input = saved;
     if (Array.isArray(saved)) {
       if (saved.length > limit) return;
-      const legacy = z.array(record).safeParse(saved);
-      if (!legacy.success) return;
-      input = {
-        highWater: saved.length,
-        rows: legacy.data.map((row, i) => ({ ...row, eventNumber: i + 1 })),
-        history: [],
-      };
+      const rows: Row[] = [];
+      for (const value of saved) {
+        const row = parseLegacyRow(value);
+        if (row) rows.push({ ...row, eventNumber: rows.length + 1 });
+      }
+      input = { highWater: rows.length, rows, history: [] };
     }
     const parsed = snapshot.safeParse(input);
     if (!parsed.success) return;
@@ -247,10 +257,7 @@ export class InboxEvents {
     if (this.resolvedPr.delete(id)) this.revision++;
   }
 
-  current(
-    visible: ReadonlySet<string>,
-    published = this.highWater,
-  ): InboxEvent[] {
+  current(visible: ReadonlySet<string>, published: number): InboxEvent[] {
     return [...this.rows.values()]
       .filter((r) => !r.workspaceId || visible.has(r.workspaceId))
       .reverse()
@@ -448,10 +455,10 @@ export class InboxEvents {
       return;
     for (const pr of prs) {
       const { url, number, state, activity: a, source } = pr;
+      if (!Number.isSafeInteger(number) || number <= 0) continue;
       const id = hash([workspaceId, sessionId, 'pr', url]);
       const previous = this.rows.get(id);
       if (previous) this.observed.delete(previous);
-      if (!Number.isSafeInteger(number) || number <= 0) continue;
       const repo = prRepositoryFromUrl(url);
       const fields = {
         workspaceId,
