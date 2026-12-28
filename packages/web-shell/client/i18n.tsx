@@ -742,6 +742,18 @@ const EN: Messages = {
   'branchSelect.retry': 'Retry',
   'branchSelect.local': 'local',
   'gitDiff.title': 'Changes',
+  'managed.gitChanges.title': 'Session changes',
+  'managed.gitChanges.download': 'Download patch',
+  'managed.gitChanges.preparing': 'Preparing patch…',
+  'managed.gitChanges.summary': (v) =>
+    `Net changes since ${v?.base} · ${v?.count} ${v?.count === 1 ? 'file' : 'files'}`,
+  'managed.gitChanges.empty': 'No net changes',
+  'managed.gitChanges.tooLarge':
+    'The result is too large. Reduce the changes and refresh.',
+  'managed.gitChanges.binary': 'Patch unavailable for binary changes.',
+  'managed.gitChanges.error':
+    'Session changes unavailable. Refresh to try again.',
+  'managed.gitChanges.exportError': 'Patch unavailable. Refresh to try again.',
   'gitDiff.summary': (v) =>
     `${v?.count ?? 0} files · +${v?.added ?? 0} −${v?.removed ?? 0}`,
   'gitDiff.loading': 'Loading changes…',
@@ -4611,10 +4623,23 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     : ({
         'approval.option.executeHere': (v) =>
           `Run in this session · ${v?.mode}`,
+        'approval.option.executeHereShort': 'Run in this session',
         'approval.planSubSessionFailed':
           'Could not confirm the sub-session launch. Check the tool result before retrying.',
         'approval.option.executeInSubSession': (v) =>
           `Run in new sub-session (plan only) · ${v?.mode}`,
+        'approval.option.executeInSubSessionShort': 'Run in new sub-session',
+        'approval.plan.hereDescription':
+          'Keep planning context and exit Plan mode here',
+        'approval.plan.subSessionDescription':
+          'Plan only; leaves this session in Plan mode',
+        'approval.plan.chooseDestination': 'Choose execution target',
+        'approval.plan.chooseMode': 'Execution approval mode',
+        'approval.plan.chooseModel': 'Model and reasoning effort',
+        'approval.plan.switchedToSubSession':
+          'Switched to a new sub-session to keep this session model unchanged.',
+        'approval.plan.resetModel': 'Reset',
+        'approval.plan.noReasoning': 'Not supported',
       } satisfies Messages)),
   'mode.label.plan': 'Plan',
   'mode.label.default': 'Ask Approval',

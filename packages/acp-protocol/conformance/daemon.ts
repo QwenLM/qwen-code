@@ -18,6 +18,7 @@ import {
   type NewSessionResponse,
   type PromptResponse,
   type SessionNotification,
+  type SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import {
   MID_TURN_GOAL_HANDOFF_METHOD,
@@ -44,6 +45,9 @@ const DEFAULT_WAIT_MS = 10_000;
 
 /** What the hook on the user's prompts prints for the terminal: a title. */
 export const TERMINAL_SEQUENCE = '\u001b]0;conformance\u0007';
+
+/** How many MCP servers the operator wants connected at most. */
+export const MCP_BUDGET = 8;
 
 // What the daemon answers unless a case says otherwise.
 const DEFAULT_ANSWERS: ReadonlyArray<readonly [string, Answer]> = [
@@ -115,6 +119,8 @@ export async function startDaemon(
       QWEN_CODE_PRIVATE_ACP_CAPABILITY:
         initializeRequest._meta[PRIVATE_PARENT_CAPABILITY_META_KEY],
       QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
+      QWEN_SERVE_MCP_CLIENT_BUDGET: String(MCP_BUDGET),
+      QWEN_SERVE_MCP_BUDGET_MODE: 'warn',
     },
   });
   signal.throwIfAborted();
@@ -160,6 +166,10 @@ export async function startDaemon(
             ? { outcome: 'selected', optionId: once.optionId }
             : { outcome: 'cancelled' },
         };
+      },
+      writeTextFile: async ({ path, content }) => {
+        await writeFile(path, content);
+        return {};
       },
       extMethod: async (method, params) => {
         record('request', method, params);
@@ -331,6 +341,17 @@ export async function startDaemon(
     newSession: async (requestedId?: string): Promise<string> =>
       (await openSession(requestedId)).sessionId,
 
+    /** The child sends the history as updates. */
+    async loadSession(sessionId: string): Promise<void> {
+      await settled(
+        connection.loadSession({
+          sessionId,
+          cwd: sandbox.project,
+          mcpServers: [],
+        }),
+      );
+    },
+
     async setMode(sessionId: string, modeId: string): Promise<void> {
       await settled(connection.setSessionMode({ sessionId, modeId }));
     },
@@ -374,6 +395,12 @@ export async function startDaemon(
 
     cancel: (sessionId: string): Promise<void> =>
       connection.cancel({ sessionId }),
+
+    /** The standard updates of this session during this case. */
+    updates: (sessionId: string): SessionUpdate[] =>
+      updates
+        .filter((update) => update.sessionId === sessionId)
+        .map(({ update }) => update),
 
     /** The agent's text in this session during this case. */
     answerText: (sessionId: string): string =>
