@@ -408,7 +408,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
         >
           <div className="min-h-0 flex-1 overflow-y-auto pe-1">
             <DialogHeader>
-              <DialogTitle className="break-all pr-6">
+              <DialogTitle className="break-all pe-6">
                 {copy.workspaceBindTitle(
                   node?.displayName ?? node?.nodeId ?? '',
                 )}
