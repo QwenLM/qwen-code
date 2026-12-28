@@ -16,6 +16,112 @@ import {
   isEligibleCodePath,
   stripNonDirectiveComments,
 } from './comment-only-diff.mjs';
+import { classifyCommentOnly } from './classify-comment-only.mjs';
+
+describe('trusted comment-only classification', () => {
+  const env = {
+    GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+    SCOPE_BASE: 'a'.repeat(40),
+    SCOPE_HEAD: 'b'.repeat(40),
+    MERGE_BASE: 'c'.repeat(40),
+    PR_CHANGED_FILES: '1',
+  };
+  const filename = 'packages/core/src/value.ts';
+  const sha = 'd'.repeat(40);
+  const file = { filename, sha, status: 'modified', patch: '-// old\n+// new' };
+  const snapshot = (oid, text) => ({
+    file: {
+      mode: 0o100644,
+      path: filename,
+      oid,
+      object: {
+        text,
+        byteSize: Buffer.byteLength(text),
+        isBinary: false,
+        isTruncated: false,
+      },
+    },
+  });
+  const snapshots = (after = '// 新\nexport const value = 1;') => ({
+    base: { file: { mode: 0o100644, oid: 'e'.repeat(40) } },
+    before: snapshot('e'.repeat(40), '// old\nexport const value = 1;'),
+    after: snapshot(sha, after),
+  });
+
+  it('uses the pinned merge base, tip and head and checks complete blobs', async () => {
+    const accepted = await classifyCommentOnly([file], env, (variables) => {
+      assert.deepEqual(variables, {
+        owner: 'QwenLM',
+        name: 'qwen-code',
+        path: filename,
+        base: env.SCOPE_BASE,
+        head: env.SCOPE_HEAD,
+        ancestor: env.MERGE_BASE,
+      });
+      return snapshots();
+    });
+    assert.equal(accepted, true);
+    for (const after of [
+      '// new\nexport const value = 2;',
+      '// @ts-ignore\nexport const value = 1;',
+    ]) {
+      assert.equal(
+        await classifyCommentOnly([file], env, () => snapshots(after)),
+        false,
+      );
+    }
+  });
+
+  it('rejects base drift, mode changes, missing data and reader failures', async () => {
+    for (const change of [
+      (s) => {
+        s.base.file.oid = 'f'.repeat(40);
+      },
+      (s) => {
+        s.after.file.mode = 0o100755;
+      },
+      (s) => {
+        s.after.file.oid = 'f'.repeat(40);
+      },
+      (s) => {
+        s.before.file.object.isTruncated = true;
+      },
+      (s) => {
+        s.after.file.object.isBinary = true;
+      },
+      (s) => {
+        s.after.file.object.byteSize++;
+      },
+      (s) => {
+        s.before.file = null;
+      },
+    ]) {
+      const data = snapshots();
+      change(data);
+      assert.equal(await classifyCommentOnly([file], env, () => data), false);
+    }
+    const fail = () => {
+      throw new Error('unavailable');
+    };
+    assert.equal(await classifyCommentOnly([file], env, fail), false);
+  });
+
+  it('avoids blob requests on incomplete listings and ordinary edits', async () => {
+    let reads = 0;
+    const read = () => {
+      reads++;
+      return snapshots();
+    };
+    for (const files of [
+      [null],
+      [file, file],
+      [{ ...file, patch: '-const a = 1;\n+const a = 2;' }],
+    ]) {
+      assert.equal(await classifyCommentOnly(files, env, read), false);
+    }
+    assert.equal(reads, 0);
+  });
+});
 
 describe('stripNonDirectiveComments and isCommentOnlySourceDiff', () => {
   it('detects pure JSDoc, line, and multi-line block comment edits in .ts', () => {
@@ -261,12 +367,14 @@ describe('stripNonDirectiveComments and isCommentOnlySourceDiff', () => {
       '// @ts-expect-error legacy shape',
       '// @ts-ignore',
       '// @ts-nocheck',
+      '// @TS-NOCHECK',
       '// @ts-check',
       '/* @ts-expect-error block form */',
       '/** @internal */',
       '// @vitest-environment jsdom',
       '/** @jest-environment node */',
       '/** @jsxImportSource react */',
+      '/** @jsximportsource preact */',
       '// eslint-disable-next-line no-console',
       '/* eslint-disable */',
       '/* global myGlobal */',
