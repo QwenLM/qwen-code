@@ -20267,7 +20267,11 @@ export function App({
     portalRoot,
   );
   const submitMainPermission = useCallback(
-    async (id: string, selectedOption: string): Promise<Admission> => {
+    async (
+      id: string,
+      selectedOption: string,
+      planSelection?: import('./chat-core/contract').PlanApprovalSelection,
+    ): Promise<Admission> => {
       pendingPermissionFailureRef.current = null;
       const request = pendingApprovalRef.current;
       const isPlan = request?.id === id && isExitPlanApprovalRequest(request);
@@ -20309,6 +20313,21 @@ export function App({
             ? await sessionActions.respondToPermission(id, {
                 outcome: { outcome: 'selected', optionId: selectedOption },
                 expectedPlanExecutionMode: connection.planExecutionMode,
+                ...(planSelection?.planExecutionMode &&
+                planSelection.planExecutionMode !== connection.planExecutionMode
+                  ? { planExecutionMode: planSelection.planExecutionMode }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionModel
+                  ? { subSessionModel: planSelection.subSessionModel }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionReasoningEffort !== undefined
+                  ? {
+                      subSessionReasoningEffort:
+                        planSelection.subSessionReasoningEffort,
+                    }
+                  : {}),
               })
             : await sessionActions.submitPermission(id, selectedOption);
         if (transition && (!approvesPlan || applied === false)) {

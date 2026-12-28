@@ -17,6 +17,11 @@ import {
   type SessionContextResult,
   type SessionSupportedCommandsResult,
 } from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type {
+  WorkspaceMcpResourcesResult,
+  WorkspaceMcpResult,
+  WorkspaceMcpToolsResult,
+} from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { WorkspaceProvidersResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 
 export {
@@ -45,6 +50,17 @@ export {
   type ServeWorkspaceToolStatus,
   type ServeWorkspaceToolsStatus,
 } from '@qwen-code/acp-protocol/child/families/context-status.js';
+export type {
+  ServeMcpBudgetMode,
+  ServeMcpBudgetStatusCell,
+  ServeMcpDiscoveryState,
+  ServeMcpServerRuntimeStatus,
+  ServeMcpTransport,
+  ServeMcpTransportState,
+  ServeWorkspaceMcpResourceStatus,
+  ServeWorkspaceMcpServerStatus,
+  ServeWorkspaceMcpToolStatus,
+} from '@qwen-code/acp-protocol/child/families/mcp.js';
 export type {
   ServeWorkspaceProviderCurrent,
   ServeWorkspaceProviderModel,
@@ -181,234 +197,18 @@ export function scheduledDeliveryId(
   return stage === 'final' ? `${fireId}:final` : fireId;
 }
 
-export type ServeMcpDiscoveryState =
-  | 'not_started'
-  | 'in_progress'
-  | 'completed';
-
-export type ServeMcpServerRuntimeStatus =
-  | 'connected'
-  | 'connecting'
-  | 'disconnected';
-
-export type ServeMcpTransport =
-  | 'stdio'
-  | 'sse'
-  | 'http'
-  | 'websocket'
-  | 'sdk'
-  | 'unknown';
-
-export type ServeMcpTransportState = 'live' | 'standby';
-
-export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
-  kind: 'mcp_server';
-  name: string;
-  mcpStatus?: ServeMcpServerRuntimeStatus;
-  /**
-   * Whether a connected server currently holds a live backing transport
-   * (`'live'`) or is a lazily registered bundled declaration with no running
-   * subprocess (`'standby'`). Present on new daemons whenever `mcpStatus` is
-   * `'connected'`; absent on older daemons or when not connected.
-   */
-  transportState?: ServeMcpTransportState;
-  transport: ServeMcpTransport;
-  disabled: boolean;
-  hasOAuthTokens?: boolean;
-  requiresAuth?: boolean;
-  approvalState?: 'pending' | 'rejected';
-  authenticationState?: 'pending' | 'succeeded' | 'failed';
-  authenticationError?: string;
-  source?: 'user' | 'project' | 'extension';
-  configOrigin?:
-    | 'user_settings'
-    | 'workspace_settings'
-    | 'project_mcp_json'
-    | 'system_settings'
-    | 'extension'
-    | 'runtime'
-    | 'bundled';
-  removable?: boolean;
-  config?: {
-    command?: string;
-    args?: string[];
-    httpUrl?: string;
-    url?: string;
-    cwd?: string;
-  };
-  description?: string;
-  extensionName?: string;
-  /**
-   * Count of MCP resources (`resources/list`) this server advertises,
-   * from the workspace `ResourceRegistry`. Rides the existing status
-   * payload so dashboards can show a "Resources: N" line and gate a
-   * resource-browser affordance without a separate fetch. Absent on
-   * older daemons; present (including `0`) on newer daemons for
-   * non-disabled servers. The full list is fetched lazily via
-   * `qwen/status/workspace/mcp/resources`.
-   */
-  resourceCount?: number;
-  /**
-   * Count of MCP prompts (`prompts/list`) this server advertises, from
-   * the workspace `PromptRegistry`. Inline-only (there is no prompt
-   * drill-down endpoint — prompts surface as slash commands), so this
-   * count is the sole signal a dashboard has. Absent on older daemons;
-   * present (including `0`) on newer daemons for non-disabled servers.
-   */
-  promptCount?: number;
-  /**
-   * Why this server is not live, when known. Distinguishes
-   * operator-disabled (`disabled: true` from `disabledMcpServers`
-   * config) from The budget feature budget-refused (`status: 'error', errorKind:
-   * 'budget_exhausted'`). Operators dashboarding the workspace
-   * shouldn't have to cross-reference the `errors[]` or `budgets[]`
-   * arrays to render a per-server row correctly.
-   */
-  disabledReason?: 'config' | 'budget';
-  /**
-   * Pool-mode workspaces can hold multiple
-   * `PoolEntry` instances under the same `name` when sessions inject
-   * different fingerprints (e.g. per-session OAuth headers). Absent on
-   * older daemons and on daemons with `QWEN_SERVE_NO_MCP_POOL=1`;
-   * present (≥1) when the pool advertises `mcp_workspace_pool`.
-   * Operators use this to render an "N entries" badge or drill into
-   * `entrySummary` for the per-entry breakdown.
-   */
-  entryCount?: number;
-  /**
-   * Per-entry breakdown for multi-entry server
-   * names. `entryIndex` is a stable opaque integer assigned at entry
-   * creation (V21-7) — NOT the raw fingerprint, which would leak
-   * OAuth/env rotation timing through snapshot diffs. `refs` is the
-   * count of sessions currently attached. `status` is the per-entry
-   * runtime status (`connected` / `connecting` / `disconnected`) so
-   * dashboards can show per-entry health when the aggregated
-   * `mcpStatus` rolls up to `connected` while one entry is still
-   * reconnecting.
-   *
-   * Old SDK clients ignore the field per the additive-only protocol
-   * contract; new clients gate UI on `entryCount > 1`. The pair
-   * (`entryCount`, `entrySummary`) is always present together when
-   * advertised — `mcp_workspace_pool` capability tag implies both.
-   */
-  entrySummary?: ReadonlyArray<{
-    entryIndex: number;
-    refs: number;
-    status: ServeMcpServerRuntimeStatus;
-  }>;
-}
-
-/** Budget mode for the MCP client guardrails. */
-export type ServeMcpBudgetMode = 'enforce' | 'warn' | 'off';
-
-/**
- * MCP budget status cell. Surfaced as one entry in
- * `ServeWorkspaceMcpStatus.budgets[]`. Daemons advertising
- * `mcp_workspace_pool` emit workspace-scoped accounting; the legacy no-pool
- * fallback emits session-scoped accounting.
- *
- * Consumers MUST tolerate additional entries with unrecognized
- * `scope` values — drop them rather than failing.
- */
-export interface ServeMcpBudgetStatusCell extends ServeStatusCell {
-  kind: 'mcp_budget';
-  /**
-   * Identifies which accounting scope this cell describes.
-   *
-   * `'workspace'` means sessions inside the selected runtime share an MCP pool
-   * and budget. `'session'` is the legacy per-session manager used when
-   * `mcp_workspace_pool` is absent.
-   *
-   * The `string & {}` widening keeps IDE autocomplete + literal narrowing for
-   * known scopes while allowing unknown scopes through without a compile-time
-   * break. Consumers drop unrecognized scopes rather than failing.
-   */
-  scope: 'session' | 'workspace' | (string & {});
-  /** Live (CONNECTED) MCP client count at snapshot time. */
-  liveCount: number;
-  /** Configured cap (positive integer). Absent only when mode is `off`. */
-  budget?: number;
-  /** Active enforcement mode. `off` mode produces no cell — `budgets: []`. */
-  mode: ServeMcpBudgetMode;
-  /** Servers refused during the most recent discovery pass. */
-  refusedCount: number;
-}
-
-export interface ServeWorkspaceMcpStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
+export interface ServeWorkspaceMcpStatus extends WorkspaceMcpResult {
   runtimeEpoch?: number;
   source?: 'live' | 'cache';
-  discoveryState?: ServeMcpDiscoveryState;
-  servers: ServeWorkspaceMcpServerStatus[];
-  errors?: ServeStatusCell[];
-  /** The budget feature: live MCP client count (sum across all transports). */
-  clientCount?: number;
-  /** The budget feature: configured budget. Absent when no cap was set. */
-  clientBudget?: number;
-  /** The budget feature: active enforcement mode. Absent on older daemons. */
-  budgetMode?: ServeMcpBudgetMode;
-  /**
-   * The budget feature: workspace-level status cells for budget enforcement. Always
-   * an array (possibly empty) on newer daemons; absent on older
-   * daemons. A future version may add a `scope: 'pool'` cell alongside.
-   */
-  budgets?: ServeMcpBudgetStatusCell[];
 }
 
-export interface ServeWorkspaceMcpToolStatus {
-  name: string;
-  serverToolName?: string;
-  description?: string;
-  schema?: Record<string, unknown>;
-  annotations?: Record<string, unknown>;
-  isValid: boolean;
-  invalidReason?: string;
-}
-
-export interface ServeWorkspaceMcpToolsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  serverName: string;
-  initialized: boolean;
+export interface ServeWorkspaceMcpToolsStatus extends WorkspaceMcpToolsResult {
   runtimeEpoch?: number;
-  acpChannelLive: boolean;
-  tools: ServeWorkspaceMcpToolStatus[];
-  errors?: ServeStatusCell[];
 }
 
-/**
- * One resource advertised by an MCP server (`resources/list`). Mirrors
- * the `MCPResourceDisplayInfo` the TUI `/mcp` dialog renders: metadata
- * only (no content). The content is read on demand in-chat via the
- * `@<serverName>:<uri>` reference, which the frontend reconstructs from
- * `serverName` (the parent `ServeWorkspaceMcpResourcesStatus`) + `uri`.
- */
-export interface ServeWorkspaceMcpResourceStatus {
-  uri: string;
-  name?: string;
-  title?: string;
-  description?: string;
-  mimeType?: string;
-  size?: number;
-}
-
-/**
- * Drill-down payload for `GET /workspace/mcp/:server/resources`. Mirrors
- * `ServeWorkspaceMcpToolsStatus` — resources are a per-server drill-down
- * exactly like tools, kept off the base `/workspace/mcp` status so that
- * frequently-polled payload stays lean.
- */
-export interface ServeWorkspaceMcpResourcesStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  serverName: string;
-  initialized: boolean;
+export interface ServeWorkspaceMcpResourcesStatus
+  extends WorkspaceMcpResourcesResult {
   runtimeEpoch?: number;
-  acpChannelLive: boolean;
-  resources: ServeWorkspaceMcpResourceStatus[];
-  errors?: ServeStatusCell[];
 }
 
 export type ServeSkillLevel = 'project' | 'user' | 'extension' | 'bundled';

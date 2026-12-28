@@ -4583,10 +4583,23 @@ ${v.url}`
   'toolName.exit_plan_mode': '計画の実行を確認',
   'approval.option.executePlan': (v) => `承認して実行 · ${v?.mode}`,
   'approval.option.executeHere': (v) => `このセッションで実行 · ${v?.mode}`,
+  'approval.option.executeHereShort': 'このセッションで実行',
   'approval.planSubSessionFailed':
     'サブセッションの開始を確認できませんでした。ツールの結果を確認してから再試行してください。',
   'approval.option.executeInSubSession': (v) =>
     `新しいサブセッションで実行（計画のみ） · ${v?.mode}`,
+  'approval.option.executeInSubSessionShort': '新サブセッションで実行',
+  'approval.plan.hereDescription':
+    '計画の文脈を保持し、プランモードを終了して実行します',
+  'approval.plan.subSessionDescription':
+    '計画のみを引き継ぎ、親セッションをプランモードのまま維持します',
+  'approval.plan.chooseDestination': '実行先を選択',
+  'approval.plan.chooseMode': '実行承認モード',
+  'approval.plan.chooseModel': 'モデルと思考強度',
+  'approval.plan.switchedToSubSession':
+    '親セッションのモデルを変更しないよう、新しいサブセッションに切り替えました。',
+  'approval.plan.resetModel': '戻す',
+  'approval.plan.noReasoning': '非対応',
   'mode.label.plan': 'プラン',
   'mode.label.default': '承認を求める',
   'mode.label.auto-edit': '自動編集',
