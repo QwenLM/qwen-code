@@ -1,0 +1,323 @@
+import { useEffect, useRef, useState } from 'react';
+import { randomUUID } from '@/utils/random-uuid';
+import { escapeLiteralPath } from '../../managed-workspace-git';
+import { Button } from '../../../ui/button';
+import { Input } from '../../../ui/input';
+import { Textarea } from '../../../ui/textarea';
+
+export type Locator =
+  | { sessionId: string }
+  | { workspaceId: string; cwdRelative: string };
+type Identity = { name: string; email: string };
+type FileVersion = { path: string; version: string };
+type Preview = {
+  v: 1;
+  target: string;
+  head: string;
+  previewId: string;
+  files: Array<FileVersion & { staged: boolean; unstaged: boolean }>;
+  stagedPatch: string;
+  identity?: Identity;
+};
+type Change =
+  | { operation: 'stage' | 'unstage'; files: FileVersion[] }
+  | { operation: 'commit'; identity: Identity; message: string };
+export type Request = Locator &
+  (
+    | { operation: 'preview' }
+    | (Change & {
+        target: string;
+        requestId: string;
+        expectedHead: string;
+        previewId: string;
+      })
+  );
+export type Result =
+  | { operation: 'preview'; data: Preview }
+  | {
+      [K in Change['operation']]: {
+        operation: K;
+        data: { v: 1; head: string };
+      };
+    }[Change['operation']];
+type Props = {
+  locator: Locator;
+  gitOperations: readonly string[];
+  unavailable?: boolean;
+  call: (
+    request: Request,
+    signal: AbortSignal,
+  ) => Promise<Result | import('../refs/BranchesRemotes').Result>;
+};
+
+export function CommitChanges(props: Props) {
+  if (!props.gitOperations.includes('preview')) return null;
+  return (
+    <Checkout
+      key={JSON.stringify([props.locator, props.gitOperations])}
+      {...props}
+    />
+  );
+}
+
+function Checkout({ locator, call, gitOperations, unavailable }: Props) {
+  const [retry, setRetry] =
+    useState<Exclude<Request, { operation: 'preview' }>>();
+  const [preview, setPreview] = useState<Preview>();
+  const [failed, setFailed] = useState(false);
+  const [message, setMessage] = useState('');
+  const [draft, setDraft] = useState<Identity>();
+  const lastTarget = useRef<string | undefined>(undefined);
+  const { name, email } = draft ?? preview?.identity ?? { name: '', email: '' };
+  const [confirmed, setConfirmed] = useState(false);
+  const refresh = useRef<HTMLButtonElement>(null);
+  const pending = useRef<AbortController | null>(null);
+  async function load(change?: Change) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    setFailed(false);
+    setPreview(undefined);
+    setConfirmed(false);
+    try {
+      if (change) {
+        const request = preview
+          ? {
+              ...locator,
+              ...change,
+              target: preview.target,
+              requestId: randomUUID(),
+              expectedHead: preview.head,
+              previewId: preview.previewId,
+            }
+          : retry;
+        if (!request || !gitOperations.includes(request.operation))
+          throw new Error();
+        setRetry(request);
+        const result = await call(request, signal);
+        if (signal.aborted) return;
+        if (
+          result.operation !== change.operation ||
+          result.data.v !== 1 ||
+          !result.data.head
+        )
+          throw new Error();
+        setRetry(undefined);
+        if (change.operation === 'commit') {
+          setMessage('');
+          setDraft(undefined);
+        }
+      }
+      const reply = await call({ ...locator, operation: 'preview' }, signal);
+      if (signal.aborted) return;
+      if (
+        reply.operation !== 'preview' ||
+        reply.data.v !== 1 ||
+        !reply.data.target ||
+        !reply.data.previewId ||
+        typeof reply.data.head !== 'string' ||
+        !reply.data.head ||
+        typeof reply.data.stagedPatch !== 'string' ||
+        !Array.isArray(reply.data.files) ||
+        reply.data.files.some(
+          (file) =>
+            typeof file.path !== 'string' ||
+            !file.path ||
+            typeof file.version !== 'string' ||
+            !file.version ||
+            typeof file.staged !== 'boolean' ||
+            typeof file.unstaged !== 'boolean',
+        ) ||
+        (reply.data.identity !== undefined &&
+          (typeof reply.data.identity.name !== 'string' ||
+            typeof reply.data.identity.email !== 'string'))
+      )
+        throw new Error();
+      setRetry(undefined);
+      setPreview(reply.data);
+      if (lastTarget.current !== reply.data.target) {
+        setDraft(undefined);
+        setMessage('');
+        lastTarget.current = reply.data.target;
+      }
+    } catch {
+      if (!signal.aborted) setFailed(true);
+    } finally {
+      if (!signal.aborted) pending.current = null;
+    }
+  }
+  const initialLoad = useRef(load);
+  useEffect(() => {
+    void initialLoad.current();
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, []);
+  const busy = !preview && !failed;
+  const canCommit =
+    preview?.files.some((file) => file.staged) && !!preview.stagedPatch.trim();
+  return (
+    <section
+      aria-label="Commit changes"
+      aria-busy={busy}
+      className="flex min-w-0 flex-col gap-3 text-sm"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong>Changes {preview && `· ${preview.files.length}`}</strong>
+        <Button
+          type="button"
+          variant="outline"
+          ref={refresh}
+          aria-disabled={busy}
+          onClick={() => void load()}
+        >
+          Refresh
+        </Button>
+      </div>
+      {busy && <span role="status">Updating changes…</span>}
+      {failed && (
+        <span role="alert">
+          Could not verify changes. Refresh to check the current state.
+        </span>
+      )}
+      {failed && retry && (
+        <Button
+          onClick={() => {
+            refresh.current?.focus();
+            void load(retry);
+          }}
+        >
+          Retry request
+        </Button>
+      )}
+      {preview && !unavailable && (
+        <>
+          {!preview.files.length && <p>No changes.</p>}
+          {preview.files.map(({ path, version, staged, unstaged }) => (
+            <div key={path} className="flex flex-wrap items-center gap-2">
+              <bdi className="min-w-0 flex-1 basis-40 whitespace-pre-wrap break-all">
+                {escapeLiteralPath(path)}
+              </bdi>
+              {(['unstage', 'stage'] as const).map(
+                (operation) =>
+                  gitOperations.includes(operation) &&
+                  (operation === 'stage' ? unstaged : staged) && (
+                    <Button
+                      type="button"
+                      key={operation}
+                      variant="outline"
+                      aria-label={`${operation === 'stage' ? 'Stage' : 'Unstage'} ${escapeLiteralPath(path)}`}
+                      onClick={() => {
+                        refresh.current?.focus();
+                        void load({ operation, files: [{ path, version }] });
+                      }}
+                    >
+                      {operation === 'stage' ? 'Stage' : 'Unstage'}
+                    </Button>
+                  ),
+              )}
+            </div>
+          ))}
+          {gitOperations.includes('commit') &&
+            preview.files.some((file) => file.staged) && (
+              <>
+                <strong>
+                  All staged changes · {preview.head.slice(0, 12)}
+                </strong>
+                {!canCommit ? (
+                  <p>Commit unavailable: complete text preview required.</p>
+                ) : (
+                  <>
+                    <pre
+                      tabIndex={0}
+                      className="max-h-64 overflow-auto rounded-lg bg-muted p-3 text-xs"
+                    >
+                      {preview.stagedPatch}
+                    </pre>
+                    <label>
+                      Author and committer name
+                      <Input
+                        value={name}
+                        maxLength={128}
+                        onChange={(event) => {
+                          setDraft({
+                            name: event.target.value,
+                            email,
+                          });
+                          setConfirmed(false);
+                        }}
+                      />
+                    </label>
+                    <label>
+                      Email for this commit
+                      <Input
+                        type="email"
+                        value={email}
+                        maxLength={254}
+                        onChange={(event) => {
+                          setDraft({
+                            name,
+                            email: event.target.value,
+                          });
+                          setConfirmed(false);
+                        }}
+                      />
+                    </label>
+                    <label>
+                      Commit message
+                      <Textarea
+                        value={message}
+                        maxLength={8192}
+                        onChange={(event) => {
+                          setMessage(event.target.value);
+                          setConfirmed(false);
+                        }}
+                      />
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={confirmed}
+                        onChange={(event) => setConfirmed(event.target.checked)}
+                      />{' '}
+                      I confirm all staged changes and this one-time identity.
+                    </label>
+                    <Button
+                      type="button"
+                      disabled={
+                        !confirmed ||
+                        !message.trim() ||
+                        message.length > 8192 ||
+                        name.length > 128 ||
+                        email.length > 254 ||
+                        /[\0\p{Cs}]/u.test(message) ||
+                        name !== name.trim() ||
+                        name.startsWith('.') ||
+                        name.endsWith('.') ||
+                        !/^[^<>\p{Cc}\p{Cs}\p{Bidi_Control}]+$/u.test(name) ||
+                        !/^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(
+                          email,
+                        )
+                      }
+                      onClick={() => {
+                        refresh.current?.focus();
+                        void load({
+                          operation: 'commit',
+                          identity: { name, email },
+                          message,
+                        });
+                      }}
+                    >
+                      Commit staged changes
+                    </Button>
+                  </>
+                )}
+              </>
+            )}
+        </>
+      )}
+    </section>
+  );
+}

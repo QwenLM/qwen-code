@@ -1,0 +1,373 @@
+import { useEffect, useRef, useState } from 'react';
+import { isFocusUnclaimed } from '@/utils/dom';
+import { randomUUID } from '@/utils/random-uuid';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import {
+  AlertDialog,
+  AlertDialogTrigger,
+  AlertDialogContent,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogFooter,
+} from '@/components/ui/alert-dialog';
+
+export type Locator =
+  | { sessionId: string }
+  | { workspaceId: string; cwdRelative: string };
+type Change = { name: string } & (
+  | { operation: 'createBranch' | 'switchBranch' | 'removeRemote' }
+  | { operation: 'addRemote' | 'setRemote'; url: string }
+);
+type Guard = {
+  requestId: string;
+  target: string;
+  expectedHead: string;
+  refsVersion: string;
+};
+export type Request = Locator & ({ operation: 'refs' } | (Guard & Change));
+type Snapshot = {
+  v: 1;
+  target: string;
+  head: string;
+  refsVersion: string;
+  branches: Array<{
+    name: string;
+    oid: string;
+    current: boolean;
+    occupied: boolean;
+    upstream?: string;
+    ahead?: number;
+    behind?: number;
+  }>;
+  remotes: Array<{ name: string; url?: string }>;
+};
+export type Result =
+  | { operation: 'refs'; data: Snapshot }
+  | { operation: Change['operation']; data: { v: 1; head: string } };
+type Props = {
+  locator: Locator;
+  gitOperations: readonly string[];
+  switchDisabled?: boolean;
+  unavailable?: boolean;
+  call: (
+    request: Request,
+    signal: AbortSignal,
+  ) => Promise<Result | import('../index/CommitChanges').Result>;
+};
+
+export function BranchesRemotes(props: Props) {
+  if (!props.gitOperations.includes('refs')) return null;
+  return (
+    <Panel
+      key={JSON.stringify([props.locator, props.gitOperations])}
+      {...props}
+    />
+  );
+}
+
+function validBranch(name: string) {
+  return (
+    /^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,199}$/.test(name) &&
+    name !== 'HEAD' &&
+    !name.includes('..') &&
+    !name.endsWith('.') &&
+    name
+      .split('/')
+      .every((part) => part && !part.startsWith('.') && !part.endsWith('.lock'))
+  );
+}
+
+function Panel({
+  locator,
+  call,
+  gitOperations,
+  switchDisabled,
+  unavailable,
+}: Props) {
+  const [retry, setRetry] = useState<Exclude<Request, { operation: 'refs' }>>();
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [busy, setBusy] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [branch, setBranch] = useState('');
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  const pending = useRef<AbortController | null>(null);
+  const refresh = useRef<HTMLButtonElement>(null);
+  const confirmed = useRef(false);
+
+  async function load(change?: Change) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    setBusy(true);
+    setFailed(false);
+    try {
+      if (change) {
+        const request = snapshot
+          ? {
+              ...locator,
+              ...change,
+              target: snapshot.target,
+              expectedHead: snapshot.head,
+              refsVersion: snapshot.refsVersion,
+              requestId: randomUUID(),
+            }
+          : retry;
+        if (!request || !gitOperations.includes(request.operation))
+          throw new Error();
+        setRetry(request);
+        const result = await call(request, signal);
+        if (signal.aborted) return;
+        if (
+          result.operation !== change.operation ||
+          result.data.v !== 1 ||
+          !result.data.head
+        )
+          throw new Error();
+        setRetry(undefined);
+        if (change.operation === 'createBranch') setBranch('');
+        if ('url' in change) {
+          setName('');
+          setUrl('');
+        }
+      }
+      const reply = await call({ ...locator, operation: 'refs' }, signal);
+      if (
+        reply.operation !== 'refs' ||
+        reply.data.v !== 1 ||
+        !reply.data.target ||
+        !reply.data.refsVersion ||
+        !reply.data.head ||
+        !Array.isArray(reply.data.branches) ||
+        !Array.isArray(reply.data.remotes) ||
+        reply.data.branches.some(
+          (b) =>
+            typeof b.name !== 'string' ||
+            typeof b.oid !== 'string' ||
+            typeof b.current !== 'boolean' ||
+            typeof b.occupied !== 'boolean',
+        ) ||
+        reply.data.remotes.some(
+          (r) =>
+            typeof r.name !== 'string' ||
+            (r.url !== undefined && typeof r.url !== 'string'),
+        )
+      )
+        throw new Error();
+      if (signal.aborted) return;
+      setRetry(undefined);
+      if (snapshot && snapshot.target !== reply.data.target) {
+        setBranch('');
+        setName('');
+        setUrl('');
+      }
+      setSnapshot(reply.data);
+    } catch {
+      if (!signal.aborted) {
+        setFailed(true);
+        setSnapshot(undefined);
+      }
+    } finally {
+      if (!signal.aborted) {
+        pending.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  const initialLoad = useRef(load);
+  useEffect(() => {
+    void initialLoad.current();
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, []);
+
+  const writable = snapshot?.branches.some((b) => b.current);
+  const existing = snapshot?.remotes.some((r) => r.name === name);
+  function confirmChange(label: string, change: Change, disabled = false) {
+    if (!gitOperations.includes(change.operation)) return null;
+    disabled ||=
+      change.operation === 'createBranch' || change.operation === 'switchBranch'
+        ? !validBranch(change.name)
+        : !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(change.name);
+    return (
+      <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={disabled}
+            aria-label={
+              change.operation === 'switchBranch'
+                ? `Switch to ${change.name}`
+                : undefined
+            }
+          >
+            {label}
+          </Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent
+          onCloseAutoFocus={(event) => {
+            if (confirmed.current) {
+              confirmed.current = false;
+              event.preventDefault();
+              const button = refresh.current;
+              if (button && isFocusUnclaimed(button.getRootNode()))
+                button.focus();
+            }
+          }}
+        >
+          <AlertDialogTitle>{label}?</AlertDialogTitle>
+          <AlertDialogDescription className="break-all">
+            {change.name}
+            {'url' in change && ` → ${change.url}`}
+          </AlertDialogDescription>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={disabled || busy}
+              onClick={() => {
+                confirmed.current = true;
+                void load(change);
+              }}
+            >
+              Confirm
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    );
+  }
+  return (
+    <section
+      aria-label="Branches and remotes"
+      aria-busy={busy}
+      className="grid min-w-0 gap-3 text-sm text-foreground"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-medium">Branches</h3>
+        <Button
+          type="button"
+          variant="outline"
+          ref={refresh}
+          aria-disabled={busy}
+          onClick={() => void load()}
+        >
+          Refresh
+        </Button>
+      </div>
+      {busy && <p role="status">Updating…</p>}
+      {failed && (
+        <p role="alert">
+          Could not verify repository state. Refresh before continuing.
+        </p>
+      )}
+      {failed && retry && (
+        <Button
+          onClick={() => {
+            refresh.current?.focus();
+            void load(retry);
+          }}
+        >
+          Retry request
+        </Button>
+      )}
+      {snapshot && !unavailable && (
+        <fieldset disabled={busy || !writable} className="grid min-w-0 gap-3">
+          {!writable && (
+            <p>Branch changes unavailable without an attached HEAD.</p>
+          )}
+          {snapshot.branches.map((b) => (
+            <div
+              key={b.name}
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="min-w-0 break-all">
+                <strong>{b.name}</strong>{' '}
+                <span className="text-muted-foreground">
+                  {b.oid.slice(0, 8)}
+                </span>
+                <p className="tabular-nums text-muted-foreground">
+                  {b.upstream
+                    ? `${b.upstream} · Ahead ${b.ahead ?? '—'} · Behind ${b.behind ?? '—'}`
+                    : 'No upstream'}
+                </p>
+              </div>
+              {b.current
+                ? 'Current'
+                : b.occupied
+                  ? 'In use'
+                  : confirmChange(
+                      'Switch',
+                      { operation: 'switchBranch', name: b.name },
+                      switchDisabled || 'sessionId' in locator,
+                    )}
+            </div>
+          ))}
+          {gitOperations.includes('createBranch') && (
+            <div className="flex flex-wrap gap-2">
+              <Input
+                aria-label="New branch"
+                placeholder="Branch name"
+                className="flex-auto basis-40"
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+              />
+              {confirmChange('Create branch', {
+                operation: 'createBranch',
+                name: branch,
+              })}
+            </div>
+          )}
+          <h3 className="border-t pt-3 font-medium">Remotes</h3>
+          {!snapshot.remotes.length && <p>No remotes</p>}
+          {snapshot.remotes.map((r) => (
+            <div
+              key={r.name}
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="min-w-0 break-all">
+                <strong>{r.name}</strong>
+                <p className="text-muted-foreground">{r.url ?? 'URL hidden'}</p>
+              </div>
+              {confirmChange('Remove remote', {
+                operation: 'removeRemote',
+                name: r.name,
+              })}
+            </div>
+          ))}
+          {(gitOperations.includes('addRemote') ||
+            gitOperations.includes('setRemote')) && (
+            <>
+              <Input
+                aria-label="Remote name"
+                placeholder="New or existing remote name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <Input
+                aria-label="GitHub URL"
+                placeholder="https://github.com/owner/repo"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+              />
+              {confirmChange(
+                existing ? 'Update remote' : 'Add remote',
+                { operation: existing ? 'setRemote' : 'addRemote', name, url },
+                !/^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/.test(
+                  url,
+                ),
+              )}
+            </>
+          )}
+        </fieldset>
+      )}
+    </section>
+  );
+}

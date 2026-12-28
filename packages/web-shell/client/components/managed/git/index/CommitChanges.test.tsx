@@ -1,0 +1,256 @@
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, it, expect, vi } from 'vitest';
+import {
+  CommitChanges,
+  type Request,
+  type Result,
+  type Locator,
+} from './CommitChanges';
+
+const data = {
+  v: 1 as const,
+  target: 'bound',
+  previewId: 'snapshot',
+  head: 'a'.repeat(40),
+  files: [{ path: 'mixed', version: 'v', staged: true, unstaged: true }],
+  stagedPatch: '+existing\n+staged',
+  identity: { name: 'Test', email: 'test@example.org' },
+};
+const preview: Result = { operation: 'preview', data };
+const session = { sessionId: 's' };
+const call =
+  vi.fn<(request: Request, signal: AbortSignal) => Promise<Result>>();
+let root: Root;
+let container: HTMLDivElement;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  call.mockReset().mockResolvedValue(preview);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+async function render(locator: Locator = session) {
+  await act(async () =>
+    root.render(
+      <CommitChanges
+        gitOperations={['preview', 'stage', 'unstage', 'commit']}
+        call={call}
+        locator={locator}
+      />,
+    ),
+  );
+}
+const button = (text: string) =>
+  Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === text,
+  )!;
+const click = async (element: HTMLElement) => act(async () => element.click());
+
+it.each(['Stage', 'Unstage'])(
+  'sends %s with versions then refreshes and keeps keyboard focus',
+  async (label) => {
+    const workspace = { workspaceId: 'w', cwdRelative: '.' };
+    await render(workspace);
+    const operation = label === 'Stage' ? 'stage' : 'unstage';
+    call.mockResolvedValueOnce({ operation, data: { v: 1, head: data.head } });
+    await click(button(label));
+    expect(call.mock.calls.map(([request]) => request)).toEqual([
+      { ...workspace, operation: 'preview' },
+      {
+        ...workspace,
+        operation,
+        target: 'bound',
+        previewId: 'snapshot',
+        expectedHead: data.head,
+        requestId: expect.any(String),
+        files: [{ path: 'mixed', version: 'v' }],
+      },
+      { ...workspace, operation: 'preview' },
+    ]);
+    expect(document.activeElement).toBe(button('Refresh'));
+  },
+);
+it.each([
+  ['.A', 'a@b'],
+  ['A<', 'a@b'],
+  ['A\u202e', 'a@b'],
+  ['A', 'a..b@c'],
+  ['A', 'a@b@c'],
+  ['A'.repeat(129), 'a@b'],
+  ['A', 'a'.repeat(253) + '@b'],
+])('blocks invalid identity %#', async (name, email) => {
+  call.mockResolvedValueOnce({
+    operation: 'preview',
+    data: { ...data, identity: { name, email } },
+  });
+  await render();
+  const message = container.querySelector('textarea')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!.call(message, 'message');
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(container.querySelector<HTMLInputElement>('[type=checkbox]')!);
+  expect(button('Commit staged changes').disabled).toBe(true);
+});
+
+it('requires confirmation again after editing and submits only the explicit identity and message', async () => {
+  await render();
+  expect(container.querySelector('pre')?.textContent).toBe(data.stagedPatch);
+  const submit = button('Commit staged changes');
+  const confirm = container.querySelector<HTMLInputElement>('[type=checkbox]')!;
+  await click(confirm);
+  expect(submit.disabled).toBe(true);
+  const name = container.querySelector('input')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(name, 'Manual');
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(confirm.checked).toBe(false);
+  await click(confirm);
+  const message = container.querySelector('textarea')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!.call(message, 'message');
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(confirm.checked).toBe(false);
+  await click(confirm);
+  expect(submit.disabled).toBe(false);
+  call.mockResolvedValueOnce({
+    operation: 'commit',
+    data: { v: 1, head: 'b'.repeat(40) },
+  });
+  await click(submit);
+  expect(call.mock.calls[1]?.[0]).toEqual({
+    ...session,
+    operation: 'commit',
+    identity: { ...data.identity, name: 'Manual' },
+    message: 'message',
+    expectedHead: data.head,
+    target: data.target,
+    previewId: data.previewId,
+    requestId: expect.any(String),
+  });
+  expect(call.mock.calls[2]?.[0]).toEqual({ ...session, operation: 'preview' });
+  expect(container.querySelector('textarea')?.value).toBe('');
+  expect(container.querySelector('input')?.value).toBe(data.identity.name);
+});
+it.each(['Refresh', 'Stage', 'Unstage'])(
+  'preserves manual identity on %s only for the same target',
+  async (action) => {
+    await render();
+    const fields = () =>
+      Array.from(
+        container.querySelectorAll<HTMLInputElement>(
+          'input:not([type=checkbox])',
+        ),
+      );
+    const draft = ['Manual', 'manual@example.test'];
+    act(() =>
+      fields().forEach((field, i) => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(field, draft[i]);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      }),
+    );
+    expect(fields().map((field) => field.value)).toEqual(draft);
+    if (action !== 'Refresh')
+      call.mockResolvedValueOnce({
+        operation: action === 'Stage' ? 'stage' : 'unstage',
+        data: { v: 1, head: data.head },
+      });
+    await click(button(action));
+    expect(fields().map((field) => field.value)).toEqual(draft);
+    call.mockResolvedValueOnce({
+      operation: 'preview',
+      data: { ...data, target: 'rebound' },
+    });
+    await click(button('Refresh'));
+    expect(fields().map((field) => field.value)).toEqual([
+      'Test',
+      'test@example.org',
+    ]);
+  },
+);
+it('discards late previews on target change and disables incomplete commits', async () => {
+  let finish!: (value: Result) => void;
+  call
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce({
+      operation: 'preview',
+      data: { ...data, stagedPatch: '' },
+    });
+  await render();
+  await render({ sessionId: 'other' });
+  expect(call.mock.calls[0]?.[1].aborted).toBe(true);
+  await act(async () => finish(preview));
+  expect(container.textContent).toContain('Commit unavailable');
+  expect(button('Commit staged changes')).toBeUndefined();
+});
+it('discards a late unknown write after a session switch', async () => {
+  await render();
+  const late = Promise.withResolvers<Result>();
+  call.mockReturnValueOnce(late.promise);
+  await click(button('Stage'));
+  await render({ sessionId: 'other' });
+  expect(call.mock.calls[1][1].aborted).toBe(true);
+  await act(async () => late.reject(new Error()));
+  expect(button('Retry request')).toBeUndefined();
+  expect(call.mock.calls[2][0]).toEqual({
+    sessionId: 'other',
+    operation: 'preview',
+  });
+});
+
+it('only retries the original confirmed request, not a failed refresh', async () => {
+  await render();
+  call
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValueOnce({
+      operation: 'stage',
+      data: { v: 1, head: data.head },
+    })
+    .mockRejectedValueOnce(new Error());
+  await click(button('Stage'));
+  await click(button('Retry request'));
+  expect(call.mock.calls[2][0]).toEqual(call.mock.calls[1][0]);
+  expect(button('Retry request')).toBeUndefined();
+});
+
+it('does not replay an uncertain write or show raw diagnostics', async () => {
+  await render();
+  call.mockRejectedValueOnce(new Error('raw'));
+  await click(button('Stage'));
+  expect(container.querySelector('[role=alert]')?.textContent).not.toContain(
+    'raw',
+  );
+  expect(button('Stage')).toBeUndefined();
+  await click(button('Refresh'));
+  expect(call.mock.calls.map(([request]) => request.operation)).toEqual([
+    'preview',
+    'stage',
+    'preview',
+  ]);
+});

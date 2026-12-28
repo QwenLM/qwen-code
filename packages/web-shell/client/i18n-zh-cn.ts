@@ -703,6 +703,8 @@ export const ZH: Messages = {
   'branchSelect.local': '本地',
   'gitDiff.title': '变更',
   'managed.gitChanges.title': '会话变更',
+  'managed.gitIndex': '暂存与提交',
+  'managed.gitRefs': '分支与远端',
   'managed.gitChanges.download': '下载补丁',
   'managed.gitChanges.preparing': '正在准备补丁…',
   'managed.gitChanges.summary': (v) =>

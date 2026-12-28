@@ -88,6 +88,20 @@ it('returns listed when both sides agree, target when listed is absent, and noth
   expect(resolveManagedGitSession(undefined, listed)).toBeUndefined();
 });
 
+it('intersects worktree grants independently of inspection and drops omitted grants', () => {
+  const { target, listed } = summaries();
+  target.worktree!.gitInspect = false;
+  target.worktree!.gitOperations = ['preview', 'stage', 'commit'];
+  listed.worktree!.gitOperations = ['preview', 'stage', 'unstage'];
+  expect(
+    resolveManagedGitSession(target, listed, true)?.worktree,
+  ).toMatchObject({ gitInspect: false, gitOperations: ['preview', 'stage'] });
+  delete listed.worktree!.gitOperations;
+  expect(
+    resolveManagedGitSession(target, listed)?.worktree?.gitOperations,
+  ).toEqual([]);
+});
+
 const fieldMismatches: Array<[string, Record<string, unknown>]> = [
   ['id', { id: 'wt-other' }],
   ['sessionId', { sessionId: 's2' }],

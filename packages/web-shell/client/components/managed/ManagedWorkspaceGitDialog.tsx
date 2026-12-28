@@ -22,8 +22,12 @@ import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { SessionChanges } from './git/changes/SessionChanges';
+import { CommitChanges } from './git/index/CommitChanges';
+import { BranchesRemotes } from './git/refs/BranchesRemotes';
 import type { ManagedSessionWorktree } from './managed-agent-provider';
 import type {
+  ControlRequest,
+  WorkspaceGitControls,
   Locator,
   Query,
   Result,
@@ -35,7 +39,10 @@ interface Props {
   client: Pick<
     WorkspaceGitReadClient,
     'readWorkspaceGit' | 'inspectWorkspaceGit'
-  >;
+  > &
+    WorkspaceGitControls;
+  gitOperations?: readonly string[];
+  worktree?: ManagedSessionWorktree;
   inspectTree?: ManagedSessionWorktree;
   locator: Locator;
   modalRestoreFocusRef?: RefObject<HTMLElement | null>;
@@ -48,6 +55,8 @@ export function ManagedWorkspaceGitDialog({
   client,
   locator,
   inspectTree,
+  worktree,
+  gitOperations,
   modalRestoreFocusRef,
   onClose,
 }: Props) {
@@ -115,7 +124,15 @@ export function ManagedWorkspaceGitDialog({
         <DialogTitle className="pe-8">{t('branchPicker.label')}</DialogTitle>
         {open && (
           <Repository
-            key={JSON.stringify(target)}
+            key={JSON.stringify([
+              target,
+              worktree?.id,
+              worktree?.revision,
+              worktree?.workspaceId,
+              worktree?.cwdRelative,
+            ])}
+            worktree={worktree}
+            gitOperations={gitOperations}
             inspectTree={inspectTree}
             client={client}
             locator={target}
@@ -126,7 +143,13 @@ export function ManagedWorkspaceGitDialog({
   );
 }
 
-function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
+function Repository({
+  client,
+  locator,
+  inspectTree,
+  worktree,
+  gitOperations,
+}: Omit<Props, 'onClose'>) {
   const { t } = useI18n();
   const [target] = useState(locator);
   const clientRef = useRef(client);
@@ -136,19 +159,70 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
       clientRef.current.readWorkspaceGit({ ...target, ...query }, signal),
     [target],
   );
-  const [panel, setPanel] = useState<'diff' | 'log' | 'changes'>('diff');
+  const [panel, setPanel] = useState<
+    'diff' | 'log' | 'changes' | 'index' | 'refs'
+  >('diff');
+  const [revoked, setRevoked] = useState(false);
+  const allowed: string[] =
+    !revoked &&
+    Array.isArray(gitOperations) &&
+    gitOperations.every((op) => typeof op === 'string') &&
+    client.previewWorkspaceGit &&
+    (!('sessionId' in target) || worktree?.sessionId === target.sessionId)
+      ? [...new Set<string>(gitOperations)]
+          .filter((op) => op === 'refs' || client.mutateWorkspaceGit)
+          .sort()
+      : [];
+  const canIndex =
+    allowed.includes('preview') &&
+    ['stage', 'unstage', 'commit'].some((op) => allowed.includes(op));
+  const canRefs = allowed.includes('refs');
+  async function call(request: ControlRequest, signal: AbortSignal) {
+    if (
+      signal.aborted ||
+      !allowed.includes(request.operation) ||
+      !client.previewWorkspaceGit
+    )
+      throw new Error('Unavailable');
+    try {
+      if (request.operation === 'preview' || request.operation === 'refs') {
+        setStatusRetry((n) => n + 1);
+        return await client.previewWorkspaceGit(request, signal);
+      }
+      if (!client.mutateWorkspaceGit) throw new Error('Unavailable');
+      return await client.mutateWorkspaceGit(request, signal);
+    } catch (error) {
+      if (
+        !signal.aborted &&
+        error instanceof JavaManagedAgentHttpError &&
+        [401, 403, 404].includes(error.status)
+      )
+        setRevoked(true);
+      throw error;
+    }
+  }
   const inspect =
     inspectTree &&
     'sessionId' in target &&
     inspectTree.sessionId === target.sessionId
       ? client.inspectWorkspaceGit?.bind(client)
       : undefined;
-  const activePanel = panel === 'changes' && !inspect ? 'diff' : panel;
+  const activePanel =
+    (panel === 'changes' && !inspect) ||
+    (panel === 'index' && !canIndex) ||
+    (panel === 'refs' && !canRefs)
+      ? 'diff'
+      : panel;
   useEffect(() => {
-    if (panel === 'changes' && !inspect) setPanel('diff');
-  }, [panel, inspect]);
+    if (activePanel !== panel) {
+      setPanel(activePanel);
+      const result = statusResultRef.current;
+      if (result && isFocusUnclaimed(result.getRootNode())) result.focus();
+    }
+  }, [panel, activePanel]);
   const [snapshot, setSnapshot] = useState<{
     read: ReadGit;
+    revision?: number;
     status?: Extract<Result, { operation: 'status' }>['data'];
     notRepo?: boolean;
   }>();
@@ -170,7 +244,7 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
         if (result.operation !== 'status') {
           setSnapshot({ read });
         } else {
-          setSnapshot({ read, status: result.data });
+          setSnapshot({ read, revision: statusRetry, status: result.data });
         }
       })
       .catch((error: unknown) => {
@@ -196,7 +270,8 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
   if (snapshot?.read !== read)
     return <p role="status">{t('gitDiff.loading')}</p>;
   const { status } = snapshot;
-  if (!status?.branch) {
+  const editing = activePanel === 'index' || activePanel === 'refs';
+  if (!status?.branch && !editing) {
     return snapshot?.notRepo ? (
       <p>{t('changeOverview.notGit')}</p>
     ) : (
@@ -217,67 +292,103 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
       </div>
     );
   }
-  const branch = sanitizeControlChars(status.branch);
+  const branch = sanitizeControlChars(status?.branch ?? '');
   return (
     <div
       ref={statusResultRef}
       tabIndex={-1}
       className="min-h-0 space-y-3 overflow-y-auto [overflow-wrap:anywhere] tabular-nums"
     >
-      <div className="font-medium">
-        {status.detached
-          ? `${t('git.detached')}: ${branch}`
-          : t('git.currentBranch', { branch })}
-      </div>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
-        {(['staged', 'unstaged', 'untracked', 'conflicted'] as const).map(
-          (name) => (
-            <span key={name}>{t(`git.${name}`, { count: status[name] })}</span>
-          ),
-        )}
-      </div>
-      {!status.hasHead ? (
-        <p>{t('gitLog.empty')}</p>
+      {!status ? (
+        <p role="alert">{t('gitDiff.unavailable')}</p>
       ) : (
         <>
-          <div className="flex flex-wrap gap-1">
-            {(
-              [
-                ['diff', 'gitDiff.title'],
-                ['log', 'gitLog.title'],
-                ['changes', 'managed.gitChanges.title'],
-              ] as const
-            ).map(([name, label]) =>
-              name === 'changes' && !inspect ? null : (
-                <Button
-                  key={name}
-                  variant={activePanel === name ? 'secondary' : 'ghost'}
-                  aria-pressed={activePanel === name}
-                  onClick={() => setPanel(name)}
-                >
-                  {t(label)}
-                </Button>
+          <div className="font-medium">
+            {status.detached
+              ? `${t('git.detached')}: ${branch}`
+              : t('git.currentBranch', { branch })}
+          </div>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+            {(['staged', 'unstaged', 'untracked', 'conflicted'] as const).map(
+              (name) => (
+                <span key={name}>
+                  {t(`git.${name}`, { count: status[name] })}
+                </span>
               ),
             )}
           </div>
-          {activePanel === 'changes' && inspect && inspectTree ? (
-            <SessionChanges
-              key={JSON.stringify([
-                inspectTree.id,
-                inspectTree.revision,
-                inspectTree.baseCommit,
-              ])}
-              locator={inspectTree}
-              call={inspect}
-            />
-          ) : (
-            <GitPanel
-              key={activePanel}
-              read={read}
-              history={activePanel === 'log'}
-            />
-          )}
+          {!status.hasHead && <p>{t('gitLog.empty')}</p>}
         </>
+      )}
+      {status?.hasHead && (
+        <div className="flex flex-wrap gap-1">
+          {(
+            [
+              ['diff', 'gitDiff.title'],
+              ['log', 'gitLog.title'],
+              ['changes', 'managed.gitChanges.title'],
+              ['index', 'managed.gitIndex'],
+              ['refs', 'managed.gitRefs'],
+            ] as const
+          ).map(([name, label]) =>
+            (name === 'changes' && !inspect) ||
+            (name === 'index' && !canIndex) ||
+            (name === 'refs' && !canRefs) ? null : (
+              <Button
+                key={name}
+                variant={activePanel === name ? 'secondary' : 'ghost'}
+                aria-pressed={activePanel === name}
+                onClick={() => setPanel(name)}
+              >
+                {t(label)}
+              </Button>
+            ),
+          )}
+        </div>
+      )}
+      {activePanel === 'index' ? (
+        <CommitChanges
+          locator={target}
+          call={call}
+          gitOperations={allowed}
+          unavailable={!status?.hasHead}
+        />
+      ) : activePanel === 'refs' ? (
+        <BranchesRemotes
+          locator={target}
+          call={call}
+          gitOperations={allowed}
+          unavailable={!status?.hasHead}
+          switchDisabled={
+            !status ||
+            snapshot.revision !== statusRetry ||
+            status.detached ||
+            [
+              status.staged,
+              status.unstaged,
+              status.untracked,
+              status.conflicted,
+            ].some((count) => count !== 0)
+          }
+        />
+      ) : !status?.hasHead ? null : activePanel === 'changes' &&
+        inspect &&
+        inspectTree ? (
+        <SessionChanges
+          key={JSON.stringify([
+            inspectTree.id,
+            inspectTree.revision,
+            inspectTree.baseCommit,
+          ])}
+          locator={inspectTree}
+          call={inspect}
+        />
+      ) : (
+        <GitPanel
+          key={activePanel}
+          read={read}
+          history={activePanel === 'log'}
+        />
       )}
     </div>
   );

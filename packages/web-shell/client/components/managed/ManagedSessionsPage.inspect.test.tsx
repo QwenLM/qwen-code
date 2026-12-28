@@ -168,6 +168,41 @@ async function open(
   expect(fetch).toHaveBeenCalledTimes(grant === undefined ? 2 : 3);
 }
 const unflagged = { ...ready, gitInspect: undefined };
+it('routes explicit controls only to the ready session and withdraws them on denial', async () => {
+  await open(
+    { ...ready, gitInspect: false, gitOperations: ['preview', 'stage'] },
+    true,
+    undefined,
+    's1',
+    false,
+  );
+  expect(button('Session changes')).toBeUndefined();
+  expect(button('Branches and remotes')).toBeUndefined();
+  fetch
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        operation: 'status',
+        data: {
+          v: 2,
+          branch: 'main',
+          hasHead: true,
+          detached: false,
+          staged: 0,
+          unstaged: 0,
+          untracked: 0,
+          conflicted: 0,
+        },
+      }),
+    );
+  await click('Stage and commit');
+  expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({
+    operation: 'preview',
+    sessionId: 's1',
+  });
+  expect(button('Stage and commit')).toBeUndefined();
+  expect(button('History')).toBeTruthy();
+});
 it('uses discovery rather than a positive list flag to authorize inspection', async () => {
   await open(ready, true, undefined, 's1', false);
   expect(button('Session changes')).toBeUndefined();

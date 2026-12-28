@@ -743,6 +743,8 @@ const EN: Messages = {
   'branchSelect.local': 'local',
   'gitDiff.title': 'Changes',
   'managed.gitChanges.title': 'Session changes',
+  'managed.gitIndex': 'Stage and commit',
+  'managed.gitRefs': 'Branches and remotes',
   'managed.gitChanges.download': 'Download patch',
   'managed.gitChanges.preparing': 'Preparing patch…',
   'managed.gitChanges.summary': (v) =>

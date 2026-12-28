@@ -1,0 +1,283 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { BranchesRemotes, type Request, type Result } from './BranchesRemotes';
+
+const locator = { workspaceId: 'workspace', cwdRelative: 'repo' };
+const head = 'a'.repeat(40);
+const data = {
+  v: 1 as const,
+  target: 'opaque',
+  head,
+  refsVersion: 'version',
+  branches: [
+    {
+      name: 'main',
+      current: true,
+      occupied: false,
+      oid: head,
+      upstream: 'origin/main',
+      ahead: 0,
+      behind: 2,
+    },
+    { name: 'topic', current: false, occupied: false, oid: head },
+    {
+      name: 'busy',
+      current: false,
+      occupied: true,
+      oid: head,
+      upstream: 'origin/busy',
+    },
+  ],
+  remotes: [{ name: 'origin' }],
+};
+const call =
+  vi.fn<(request: Request, signal: AbortSignal) => Promise<Result>>();
+let container: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+beforeEach(() => {
+  container = document.body.appendChild(document.createElement('div'));
+  root = createRoot(container);
+  call
+    .mockReset()
+    .mockImplementation(
+      async ({ operation }): Promise<Result> =>
+        operation === 'refs'
+          ? { operation, data }
+          : { operation, data: { head, v: 1 } },
+    );
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+function button(text: string) {
+  const el = Array.from(document.querySelectorAll('button')).find(
+    (b) => b.textContent === text,
+  );
+  if (!el) throw new Error(text);
+  return el;
+}
+async function click(label: string) {
+  await act(async () => button(label).click());
+}
+async function fill(label: string, value: string) {
+  const el = container.querySelector<HTMLInputElement>(
+    `[aria-label="${label}"]`,
+  )!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+const render = async (target = locator) =>
+  act(async () =>
+    root.render(
+      <BranchesRemotes
+        gitOperations={[
+          'refs',
+          'createBranch',
+          'switchBranch',
+          'addRemote',
+          'setRemote',
+          'removeRemote',
+        ]}
+        locator={target}
+        call={call}
+      />,
+    ),
+  );
+it('shows known and unknown counters and guards writes with the current locator and snapshot', async () => {
+  await render();
+  expect(container.textContent).toContain('Ahead 0 · Behind 2');
+  expect(container.textContent).toContain('Ahead — · Behind —');
+  expect(container.textContent).toContain('No upstream');
+  expect(container.textContent).toContain('URL hidden');
+  expect(container.querySelector('[aria-label="Switch to busy"]')).toBeNull();
+  await click('Switch');
+  expect(call).toHaveBeenCalledTimes(1);
+  await click('Confirm');
+  expect(call.mock.calls[1][0]).toEqual({
+    ...locator,
+    operation: 'switchBranch',
+    name: 'topic',
+    expectedHead: head,
+    target: data.target,
+    refsVersion: data.refsVersion,
+    requestId: expect.any(String),
+  });
+  expect(call.mock.calls[2][0]).toEqual({ ...locator, operation: 'refs' });
+  await fill('New branch', 'next');
+  await click('Create branch');
+  await click('Confirm');
+  expect(call.mock.calls[3][0]).toMatchObject({
+    operation: 'createBranch',
+    name: 'next',
+  });
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(button('Refresh')),
+  );
+});
+it('cancels via Escape with focus restoration and confirms each remote write', async () => {
+  await render();
+  const opener = button('Remove remote');
+  opener.focus();
+  await click('Remove remote');
+  await act(async () => {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+  });
+  await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+  expect(call).toHaveBeenCalledTimes(1);
+  await click('Remove remote');
+  await click('Confirm');
+  expect(call.mock.calls[1][0]).toMatchObject({
+    operation: 'removeRemote',
+    name: 'origin',
+  });
+  const url = 'https://github.com/example/repo';
+  for (const [name, label, operation] of [
+    ['origin', 'Update remote', 'setRemote'],
+    ['new', 'Add remote', 'addRemote'],
+  ]) {
+    await fill('Remote name', name);
+    await fill('GitHub URL', 'https://github.com/a--b/repo');
+    expect(button(label).disabled).toBe(true);
+    await fill('GitHub URL', url);
+    const before = call.mock.calls.length;
+    await click(label);
+    expect(call).toHaveBeenCalledTimes(before);
+    await click('Confirm');
+    expect(call.mock.calls[before][0]).toMatchObject({ operation, name, url });
+  }
+});
+it('aborts and discards stale reads on target change and blocks session switches', async () => {
+  let finish!: (result: Result) => void;
+  call.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await render();
+  await act(async () =>
+    root.render(
+      <BranchesRemotes
+        gitOperations={[
+          'refs',
+          'createBranch',
+          'switchBranch',
+          'addRemote',
+          'setRemote',
+          'removeRemote',
+        ]}
+        locator={{ sessionId: 's' }}
+        call={call}
+      />,
+    ),
+  );
+  expect(call.mock.calls[0][1].aborted).toBe(true);
+  await act(async () =>
+    finish({ operation: 'refs', data: { ...data, branches: [] } }),
+  );
+  expect(button('Switch').disabled).toBe(true);
+  expect(call.mock.calls[1][0]).toEqual({ sessionId: 's', operation: 'refs' });
+});
+it.each(['success', 'failure', 'write'])(
+  'respects focus moved during %s',
+  async (mode) => {
+    await render();
+    const next = document.body.appendChild(document.createElement('button'));
+    try {
+      const pending = Promise.withResolvers<Result>();
+      call.mockReturnValueOnce(pending.promise);
+      if (mode === 'write') {
+        await click('Switch');
+        await click('Confirm');
+        await vi.waitFor(() =>
+          expect(document.querySelector('[role=alertdialog]')).toBeNull(),
+        );
+      } else await click('Refresh');
+      next.focus();
+      await act(async () => {
+        if (mode === 'success') pending.resolve({ operation: 'refs', data });
+        else pending.reject(new Error());
+      });
+      expect(document.activeElement).toBe(next);
+      if (mode === 'write') {
+        await click('Retry request');
+        expect(call.mock.calls[2][0]).toEqual(call.mock.calls[1][0]);
+      }
+    } finally {
+      next.remove();
+    }
+  },
+);
+
+it('ignores late write success after changing workspace', async () => {
+  await render();
+  const late = Promise.withResolvers<Result>();
+  call.mockReturnValueOnce(late.promise);
+  await click('Switch');
+  await click('Confirm');
+  await render({ ...locator, workspaceId: 'other' });
+  expect(call.mock.calls[1][1].aborted).toBe(true);
+  await act(async () =>
+    late.resolve({ operation: 'switchBranch', data: { head, v: 1 } }),
+  );
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(call.mock.calls[2][0]).toMatchObject({
+    operation: 'refs',
+    workspaceId: 'other',
+  });
+});
+
+it('blocks invalid worker fields before confirmation', async () => {
+  await render();
+  for (const name of [
+    'HEAD',
+    'a..b',
+    'a/.b',
+    'x.lock',
+    'a b',
+    'x//b',
+    'topic/',
+    '-x',
+    'a'.repeat(201),
+  ]) {
+    await fill('New branch', name);
+    expect.soft(button('Create branch').disabled, name).toBe(true);
+  }
+  await fill('New branch', 'feature/ok');
+  expect(button('Create branch').disabled).toBe(false);
+  await fill('Remote name', 'r.r');
+  await fill('GitHub URL', 'https://github.com/a/repo');
+  expect.soft(button('Add remote').disabled).toBe(true);
+  await fill('Remote name', 'upstream');
+  for (const path of [
+    '_a/repo',
+    'a/.repo',
+    'a-/repo',
+    'a/' + 'x'.repeat(101),
+  ]) {
+    await fill('GitHub URL', 'https://github.com/' + path);
+    expect.soft(button('Add remote').disabled, path).toBe(true);
+  }
+});
+
+it('discards stale guards on failure without exposing diagnostics or replaying writes', async () => {
+  await render();
+  call.mockRejectedValueOnce(new Error('private detail'));
+  await click('Switch');
+  expect(call).toHaveBeenCalledTimes(1);
+  await click('Confirm');
+  expect(container.textContent).not.toContain('private detail');
+  expect(container.querySelector('[role=alert]')).not.toBeNull();
+  expect(container.querySelector('fieldset')).toBeNull();
+  await click('Refresh');
+  expect(call.mock.calls[2][0].operation).toBe('refs');
+});

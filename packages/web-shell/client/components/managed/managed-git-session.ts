@@ -18,10 +18,8 @@ export function useManagedGitCatalog(provider: ManagedAgentProvider) {
   const clearGitCatalog = useCallback(() => setGitCatalog(new Map()), []);
   const recordGitPage = useCallback(
     (rows: ManagedAgentSessionSummary[]) => {
-      if (
-        !(provider.gitDiscovery ?? provider.workspaceGit)?.inspectWorkspaceGit
-      )
-        return;
+      const git = provider.gitDiscovery ?? provider.workspaceGit;
+      if (!git?.inspectWorkspaceGit && !git?.previewWorkspaceGit) return;
       setGitCatalog((previous) => mergeManagedGitCatalog(previous, rows));
     },
     [provider],
@@ -60,14 +58,28 @@ export function resolveManagedGitSession(
     tree.cwdRelative !== detail.cwdRelative ||
     tree.baseCommit !== detail.baseCommit ||
     tree.revision !== detail.revision ||
-    (!discovery && tree.gitInspect !== true) ||
     tree.state !== 'ready' ||
-    (discovery ? detail.gitInspect === false : detail.gitInspect !== true) ||
     detail.state !== 'ready' ||
     target.workspace?.workspaceId !== tree.workspaceId ||
     target.workspace.cwdRelative !== tree.cwdRelative ||
     (target.workspace.state && target.workspace.state !== 'ready')
   )
     return undefined;
-  return listed;
+  const inspect = discovery
+    ? detail.gitInspect !== false
+    : tree.gitInspect === true && detail.gitInspect === true;
+  if (!tree.gitOperations && !detail.gitOperations)
+    return inspect ? listed : undefined;
+  const gitOperations =
+    Array.isArray(tree.gitOperations) && Array.isArray(detail.gitOperations)
+      ? tree.gitOperations.filter((op) => detail.gitOperations!.includes(op))
+      : [];
+  return {
+    ...listed,
+    worktree: {
+      ...tree,
+      gitOperations,
+      gitInspect: inspect ? tree.gitInspect : false,
+    },
+  };
 }

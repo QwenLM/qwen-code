@@ -1241,7 +1241,11 @@ function ManagedSessionsContent({
     ],
     [archivedSummaries, navigationSummaries],
   );
+  const [gitWorkspaces, setGitWorkspaces] = useState<ManagedAgentWorkspace[]>(
+    [],
+  );
   const git = useManagedGitDialog({
+    workspaces: gitWorkspaces,
     provider,
     workspaceId,
     sessionId,
@@ -3113,6 +3117,13 @@ function ManagedSessionsContent({
     onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
   });
+  const recordWorkspaces = useCallback(
+    (items: ManagedAgentWorkspace[]) => {
+      setGitWorkspaces(items);
+      handleKnownWorkspacesChange(items);
+    },
+    [handleKnownWorkspacesChange],
+  );
   const headerWorkspaceDisplay = useManagedSessionHeaderWorkspaceDisplay({
     summary,
     workspaceLabelMap,
@@ -3294,7 +3305,7 @@ function ManagedSessionsContent({
           revision={workspaceRevision}
           onSelectWorkspace={onSelectWorkspace}
           onSelectSession={openSession}
-          onWorkspacesChange={handleKnownWorkspacesChange}
+          onWorkspacesChange={recordWorkspaces}
           onOpenArtifactLibrary={
             interactive
               ? (workspaceId, label) =>

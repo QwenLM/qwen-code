@@ -11,6 +11,7 @@ import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
+  ManagedAgentWorkspace,
 } from './managed-agent-provider';
 import type { ManagedGitTarget } from './ManagedWorkspaceNavigation';
 import type { GitScope, WorkspaceGitReadClient } from './managed-workspace-git';
@@ -75,7 +76,9 @@ export function useManagedGitDialog({
   interactive,
   findSession,
   summary,
+  workspaces,
 }: {
+  workspaces?: ManagedAgentWorkspace[];
   findSession?: (id: string) => ManagedAgentSessionSummary | undefined;
   provider: ManagedAgentProvider;
   workspaceId?: string;
@@ -198,12 +201,20 @@ export function useManagedGitDialog({
     [grant, key, discovery],
   );
   const client = useMemo<
-    | Pick<WorkspaceGitReadClient, 'readWorkspaceGit' | 'inspectWorkspaceGit'>
+    | Pick<
+        WorkspaceGitReadClient,
+        | 'readWorkspaceGit'
+        | 'inspectWorkspaceGit'
+        | 'previewWorkspaceGit'
+        | 'mutateWorkspaceGit'
+      >
     | undefined
   >(() => {
     if (!discovery) return provider.workspaceGit;
     if (!access) return;
     return {
+      previewWorkspaceGit: discovery.previewWorkspaceGit?.bind(discovery),
+      mutateWorkspaceGit: discovery.mutateWorkspaceGit?.bind(discovery),
       inspectWorkspaceGit:
         access.gitInspect && discovery.inspectWorkspaceGit
           ? async (request, signal) => {
@@ -319,6 +330,24 @@ export function useManagedGitDialog({
     tree.cwdRelative === workspace.cwdRelative
       ? tree
       : undefined;
+  const scope = sessionScope(session);
+  const worktree =
+    target &&
+    'sessionId' in target &&
+    scope?.worktreeId &&
+    scope.sessionId === target.sessionId &&
+    (!access || sameGitScope(access.scope, scope))
+      ? (tree ?? undefined)
+      : undefined;
+  const operations =
+    target && 'workspaceId' in target
+      ? workspaces?.find(
+          (row) =>
+            row.state === 'active' &&
+            row.workspaceId === target.workspaceId &&
+            (row.defaultCwdRelative ?? '.') === target.cwdRelative,
+        )?.gitOperations
+      : worktree?.gitOperations;
   const dialog =
     interactive && client && gitDialog?.provider === provider ? (
       'credentialsFor' in gitDialog.target ? (
@@ -335,6 +364,8 @@ export function useManagedGitDialog({
           client={client}
           locator={gitDialog.target}
           inspectTree={inspectTree}
+          worktree={worktree}
+          gitOperations={operations}
           modalRestoreFocusRef={gitDialog.triggerRef}
           onClose={closeGit}
         />

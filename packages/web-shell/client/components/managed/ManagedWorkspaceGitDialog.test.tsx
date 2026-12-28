@@ -7,7 +7,7 @@ import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { JavaManagedAgentClient } from './java-managed-agent-client';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
-import type { Locator } from './managed-workspace-git';
+import type { Locator, Result } from './managed-workspace-git';
 
 const status = {
   v: 2,
@@ -80,14 +80,28 @@ describe('Managed workspace Git', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
-  async function render(locator: Locator = session) {
+  async function render(
+    locator: Locator = session,
+    gitOperations?: string[],
+    methods: Partial<
+      Pick<JavaManagedAgentClient, 'mutateWorkspaceGit' | 'previewWorkspaceGit'>
+    > = client,
+  ) {
     await act(async () =>
       root.render(
         <I18nProvider language="en">
           <WebShellPortalRootContext.Provider value={portal}>
             <ManagedWorkspaceGitDialog
-              client={client}
+              client={
+                methods === client
+                  ? client
+                  : {
+                      readWorkspaceGit: client.readWorkspaceGit.bind(client),
+                      ...methods,
+                    }
+              }
               locator={locator}
+              gitOperations={gitOperations}
               onClose={onClose}
             />
           </WebShellPortalRootContext.Provider>
@@ -103,6 +117,215 @@ describe('Managed workspace Git', () => {
   async function click(text: string) {
     await act(async () => button(text).click());
   }
+  it('requires scoped grants, sends only granted operations and refreshes both snapshots', async () => {
+    const head = 'b'.repeat(40);
+    const preview = {
+      operation: 'preview',
+      data: {
+        v: 1,
+        head,
+        target: 't',
+        previewId: 'p',
+        files: [{ path: 'a', version: 'v', staged: true, unstaged: true }],
+        stagedPatch: '+a',
+      },
+    };
+    let currentStatus: Extract<Result, { operation: 'status' }>['data'] =
+      status;
+    fetch.mockImplementation(async (_, init) => {
+      const { operation } = JSON.parse(String(init?.body));
+      if (operation === 'status')
+        return response({ operation, data: currentStatus });
+      if (operation === 'diff') return response({ operation, data: diff });
+      if (operation === 'preview') return Response.json(preview);
+      if (operation === 'refs')
+        return Response.json({
+          operation,
+          data: {
+            v: 1,
+            head,
+            target: 't',
+            refsVersion: 'r',
+            branches: [
+              { name: 'main', oid: head, current: true, occupied: false },
+              { name: 'topic', oid: head, current: false, occupied: false },
+            ],
+            remotes: [],
+          },
+        });
+      return Response.json({ operation, data: { v: 1, head } });
+    });
+    await render(workspace);
+    expect(button('Stage and commit')).toBeUndefined();
+    expect(button('Branches and remotes')).toBeUndefined();
+    const grants = ['stage', 'preview', 'refs', 'switchBranch'];
+    await render(workspace, grants, { mutateWorkspaceGit: vi.fn() });
+    expect(button('Stage and commit')).toBeUndefined();
+    expect(button('Branches and remotes')).toBeUndefined();
+    await render(workspace, grants, { previewWorkspaceGit: vi.fn() });
+    expect(button('Stage and commit')).toBeUndefined();
+    expect(button('Branches and remotes')).toBeDefined();
+    await render(workspace, grants);
+    await click('Stage and commit');
+    expect(button('Unstage')).toBeUndefined();
+    expect(portal.querySelector('textarea')).toBeNull();
+    await act(async () =>
+      portal
+        .querySelector<HTMLButtonElement>('[aria-label="Stage a"]')!
+        .click(),
+    );
+    await click('Branches and remotes');
+    expect(button('Switch').disabled).toBe(true);
+    expect(button('Create branch')).toBeUndefined();
+    expect(portal.querySelector('input')).toBeNull();
+    const calls = fetch.mock.calls.map(([url, init]) => {
+      expect(init?.method).toBe('POST');
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      const body = JSON.parse(String(init?.body));
+      expect(body).toMatchObject(workspace);
+      return `${String(url).split('/').pop()}:${body.operation}`;
+    });
+    expect(calls).toEqual([
+      'read:status',
+      'read:diff',
+      'inspect:preview',
+      'read:status',
+      'mutate:stage',
+      'inspect:preview',
+      'read:status',
+      'inspect:refs',
+      'read:status',
+    ]);
+    currentStatus = {
+      ...status,
+      staged: 0,
+      unstaged: 0,
+      untracked: 0,
+      conflicted: 0,
+    };
+    await click('Refresh');
+    expect(button('Switch').disabled).toBe(false);
+    currentStatus = status;
+    await click('Refresh');
+    expect(button('Switch').disabled).toBe(true);
+    await render(workspace, []);
+    expect(
+      portal.querySelector('[aria-label="Branches and remotes"]'),
+    ).toBeNull();
+    expect(button('Branches and remotes')).toBeUndefined();
+  });
+  it.each([
+    ['rejected', 'stage'],
+    ['malformed', 'stage'],
+    ['unborn', 'stage'],
+    ['rejected', 'removeRemote'],
+    ['unborn', 'removeRemote'],
+  ])(
+    'retains the original write across a late %s status only for its target (%s)',
+    async (failure, operation) => {
+      const late = Promise.withResolvers<Response>();
+      const write = Promise.withResolvers<Response>();
+      const index = operation === 'stage';
+      const grants = [index ? 'preview' : 'refs', operation];
+      fetch
+        .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+        .mockResolvedValueOnce(response({ operation: 'diff', data: diff }))
+        .mockResolvedValueOnce(
+          Response.json({
+            operation: grants[0],
+            data: {
+              v: 1,
+              head: 'b'.repeat(40),
+              target: 'bound',
+              ...(index
+                ? {
+                    previewId: 'p',
+                    files: [
+                      {
+                        path: 'a',
+                        version: 'v',
+                        staged: false,
+                        unstaged: true,
+                      },
+                    ],
+                    stagedPatch: '',
+                  }
+                : {
+                    refsVersion: 'r',
+                    branches: [
+                      {
+                        name: 'main',
+                        current: true,
+                        occupied: false,
+                        oid: 'a'.repeat(40),
+                      },
+                    ],
+                    remotes: [{ name: 'origin' }],
+                  }),
+            },
+          }),
+        )
+        .mockReturnValueOnce(late.promise)
+        .mockReturnValueOnce(write.promise)
+        .mockRejectedValueOnce(new Error());
+      await render(workspace, grants);
+      if (index) {
+        await click('Stage and commit');
+        await act(async () =>
+          portal
+            .querySelector<HTMLButtonElement>('[aria-label="Stage a"]')!
+            .click(),
+        );
+      } else {
+        await click('Branches and remotes');
+        await click('Remove remote');
+        await click('Confirm');
+      }
+      if (failure === 'rejected')
+        await act(async () => write.reject(new Error()));
+      await act(async () => {
+        if (failure === 'rejected') late.reject(new Error());
+        else
+          late.resolve(
+            Response.json({
+              operation: 'status',
+              data:
+                failure === 'unborn' ? { ...status, hasHead: false } : { v: 2 },
+            }),
+          );
+      });
+      expect(fetch.mock.calls[4][1]?.signal?.aborted).toBe(false);
+      if (failure !== 'rejected')
+        await act(async () => write.reject(new Error()));
+      expect(button('Retry request')).toBeDefined();
+      expect(button('History')).toBeUndefined();
+      if (failure === 'unborn') {
+        fetch
+          .mockRejectedValueOnce(new Error())
+          .mockRejectedValueOnce(new Error());
+        await click('Refresh');
+        expect(button('Retry request')).toBeDefined();
+      }
+      const retryIndex = fetch.mock.calls.length;
+      await click('Retry request');
+      const original = JSON.parse(String(fetch.mock.calls[4][1]?.body));
+      expect(original).toMatchObject({
+        ...workspace,
+        operation,
+        target: 'bound',
+        requestId: expect.any(String),
+      });
+      expect(JSON.parse(String(fetch.mock.calls[retryIndex][1]?.body))).toEqual(
+        original,
+      );
+      fetch
+        .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+        .mockResolvedValueOnce(response({ operation: 'diff', data: diff }));
+      await render({ ...workspace, cwdRelative: 'other' }, grants);
+      expect(button('Retry request')).toBeUndefined();
+      expect(fetch).toHaveBeenCalledTimes(retryIndex + 3);
+    },
+  );
   function requests() {
     return fetch.mock.calls.map(([url, init]) => {
       expect(url).toBe(
