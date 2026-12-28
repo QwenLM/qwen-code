@@ -1048,6 +1048,7 @@ export interface ManagedAgentProvider {
         cwdRelative: string;
         approvalMode?: ManagedApprovalMode;
         planMode?: boolean;
+        askUserQuestionEnabled?: boolean;
         skills?: ManagedSessionSkill[];
         extensionPins?: ManagedExtensionPin[];
         worktree?: { baseRef?: string };
@@ -1066,6 +1067,7 @@ export interface ManagedAgentProvider {
         input?: ManagedInputBlock[];
         approvalMode?: ManagedApprovalMode;
         planMode?: boolean;
+        askUserQuestionEnabled?: boolean;
         skills?: ManagedSessionSkill[];
         extensionPins?: ManagedExtensionPin[];
         worktree?: { baseRef?: string };
@@ -1218,6 +1220,7 @@ export interface ManagedAgentProvider {
       text: string;
       input?: ManagedInputBlock[];
       memoryStoreId?: string;
+      askUserQuestionEnabled?: boolean;
     },
     options: ManagedAgentCommandOptions,
   ): Promise<ManagedAgentTurnAdmission>;

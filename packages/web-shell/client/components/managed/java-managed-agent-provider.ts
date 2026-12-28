@@ -475,6 +475,7 @@ export function createJavaManagedAgentProvider(
       input?: import('./managed-agent-provider').ManagedInputBlock[];
       approvalMode?: ManagedApprovalMode;
       planMode?: boolean;
+      askUserQuestionEnabled?: boolean;
       skills?: import('./managed-agent-provider').ManagedSessionSkill[];
       extensionPins?: import('./managed-extension-types').ManagedExtensionPin[];
       worktree?: { baseRef?: string };
@@ -512,6 +513,9 @@ export function createJavaManagedAgentProvider(
         ...(request.planMode === undefined
           ? {}
           : { planMode: request.planMode }),
+        ...(request.askUserQuestionEnabled === undefined
+          ? {}
+          : { askUserQuestionEnabled: request.askUserQuestionEnabled }),
         input:
           request.input ??
           (request.text === undefined
@@ -1578,6 +1582,7 @@ export function createJavaManagedAgentProvider(
                 cwdRelative,
                 approvalMode,
                 planMode,
+                askUserQuestionEnabled,
                 skills,
                 extensionPins,
                 worktree,
@@ -1594,6 +1599,7 @@ export function createJavaManagedAgentProvider(
                   cwdRelative,
                   approvalMode,
                   planMode,
+                  askUserQuestionEnabled,
                   skills,
                   extensionPins,
                   worktree,
@@ -1940,6 +1946,9 @@ export function createJavaManagedAgentProvider(
           ...(request.memoryStoreId === undefined
             ? {}
             : { memoryStoreId: request.memoryStoreId }),
+          ...(request.askUserQuestionEnabled === undefined
+            ? {}
+            : { askUserQuestionEnabled: request.askUserQuestionEnabled }),
           input: request.input ?? [{ type: 'input_text', text: request.text }],
           metadata: { clientId: command.clientId },
         },
