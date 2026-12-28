@@ -25,6 +25,7 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 
 import java.net.URI;
 import java.time.Clock;
@@ -46,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -518,16 +520,20 @@ class DeploymentEvidenceTest {
         when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
         when(transport.reclaimMcp(any(), any())).thenReturn(completedFuture(null));
         when(transport.releaseMount(any(), any())).thenReturn(completedFuture(true));
-        var startup = new Provider("external-workspace");
+        var startup = new Provider("local-process");
         try (var broker = service(startup, managedScope)) {
+            broker.enableMcpParking();
             startup.evidence = broker.requireDeploymentEvidence(TARGET);
             startup.evidence.replace(1, VALID);
             var binding = broker.warm("harness").toCompletableFuture().join();
-            broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+            var session = broker.acquire("harness", "mcp-owner", "bootstrap").toCompletableFuture().join();
+            assertTrue(broker.mcpParkable(session));
             startup.evidence.replace(2, null);
             assertTrue(broker.reclaimParkedMcp(binding.getBindingId(), binding.getGeneration(),
-                    "session", () -> true).toCompletableFuture().join());
-            verify(transport, times(1)).reclaimMcp(any(), any());
+                    "mcp-owner", () -> true).toCompletableFuture().join());
+            InOrder order = inOrder(transport);
+            order.verify(transport, times(1)).reclaimMcp(any(), any());
+            order.verify(transport, times(1)).releaseMount(any(), any());
         }
     }
 
