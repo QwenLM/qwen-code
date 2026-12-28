@@ -619,4 +619,23 @@ describe('executeBatchWatchStarts', () => {
       ],
     });
   });
+
+  it('counts cancelled outcomes without marking them failed or started', async () => {
+    const summary = await executeBatchWatchStarts({
+      targets: [1, 2].map(makeTarget),
+      startOne: async () => ({
+        ok: false,
+        transport: 'legacy_new_session',
+        cancelled: true,
+      }),
+    });
+    expect(summary).toEqual({
+      total: 2,
+      started: 0,
+      queued: 0,
+      degradedCount: 0,
+      failed: [],
+      cancelled: 2,
+    });
+  });
 });

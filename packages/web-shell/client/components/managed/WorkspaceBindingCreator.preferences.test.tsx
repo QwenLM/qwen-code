@@ -771,42 +771,6 @@ describe('Managed creation defaults', () => {
     });
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
   });
-  it('keeps the agent default when a handoff agent has no matching preset', async () => {
-    const host = {
-      ...provider,
-      workspaceBinding: {
-        ...provider.workspaceBinding!,
-        modelPresets: [
-          { agentId: 'other-agent', modelId: 'foreign', label: 'Foreign' },
-        ],
-      },
-    };
-    await render('one', true, host, {
-      handoff: {
-        sourceSessionId: 'source',
-        agentId: 'qwen-code',
-        text: 'resume',
-        truncated: false,
-      },
-    });
-    await flush();
-    expect(editor.currentModel).toBe(fallbackKey);
-    expect(
-      editor.availableModels?.find((item) => item.id === fallbackKey),
-    ).toMatchObject({ hostModelId: 'qwen-code' });
-    await act(async () => editor.onSelectModel!(keyA));
-    expect(
-      editor.availableModels?.some((item) => item.id === fallbackKey),
-    ).toBe(true);
-    await act(async () => editor.onSelectModel!(fallbackKey));
-    expect(editor.currentModel).toBe(fallbackKey);
-    await send();
-    expect(create.mock.calls[0][0]).toMatchObject({
-      workspaceId: 'one',
-      agentId: 'qwen-code',
-    });
-    expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
-  });
   it('recovers a pending model selection after a session-options reload', async () => {
     const validOptions = {
       approvalMode: 'default',

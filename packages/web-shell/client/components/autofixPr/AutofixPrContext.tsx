@@ -84,6 +84,7 @@ export interface AutofixPrBatchStartSummary {
   started: number;
   queued: number;
   degradedCount: number;
+  cancelled?: number;
   failed: Array<{
     prNumber: number;
     prUrl: string;
