@@ -7336,6 +7336,7 @@ export function createSessionControlPlane(
       throwOnFailure?: boolean;
       requireFlush?: boolean;
       onlyIfUnheld?: boolean;
+      skipTitleReanchor?: boolean;
       timeoutMs?: number;
       receiptTimeoutMs?: number;
       retirement?: SessionRetirementIdentity;
@@ -7367,6 +7368,7 @@ export function createSessionControlPlane(
           ...(opts?.onlyIfUnheld === true
             ? { [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true }
             : {}),
+          ...(opts?.skipTitleReanchor ? { skipTitleReanchor: true } : {}),
           ...(opts?.cancelReason ? { cancelReason: opts.cancelReason } : {}),
           ...(opts?.retirement
             ? { retirementOperationId: opts.retirement.operationId }
@@ -10403,6 +10405,7 @@ export function createSessionControlPlane(
           throwOnFailure: true,
           requireFlush: forDeletion || closeOpts?.requireAgentClose === true,
           onlyIfUnheld: requireIdle,
+          skipTitleReanchor: closeOpts?.skipTitleReanchor,
           cancelReason:
             closeOpts?.cause === 'workspace_runtime_stop'
               ? undefined
