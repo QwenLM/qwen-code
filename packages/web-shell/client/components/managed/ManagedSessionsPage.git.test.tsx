@@ -400,7 +400,22 @@ it('keeps the Git dialog open on transient 503 status errors', async () => {
     .fn()
     .mockRejectedValueOnce(
       new JavaManagedAgentHttpError(503, 'workspace_files_busy', 'Busy'),
-    );
+    )
+    .mockResolvedValue({
+      operation: 'status',
+      data: {
+        v: 2,
+        available: true,
+        branch: 'recovered-branch',
+        staged: 0,
+        unstaged: 1,
+        untracked: 0,
+        conflicted: 0,
+        hasHead: true,
+        filesCount: 0,
+        files: [],
+      },
+    });
   const provider: ManagedAgentProvider = {
     storageKey: 'git-transient',
     canCancel: false,
@@ -468,6 +483,20 @@ it('keeps the Git dialog open on transient 503 status errors', async () => {
     });
     expect(read).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    const retry = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ).find((el) => el.textContent === 'Try again');
+    expect(retry).toBeTruthy();
+    await act(async () => {
+      retry!.click();
+      await new Promise((done) => setTimeout(done, 30));
+    });
+    expect(
+      read.mock.calls.filter(([req]) => req.operation === 'status'),
+    ).toHaveLength(2);
+    expect(document.querySelector('[role=dialog]')?.textContent).toContain(
+      'recovered-branch',
+    );
   } finally {
     await act(async () => root.unmount());
     container.remove();

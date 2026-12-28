@@ -21,12 +21,17 @@ export interface GitScope {
   worktreeRevision?: number;
 }
 
+export class InvalidWorkspaceGitCapabilitiesError extends Error {}
+
 export function normalizeGitCwd(value: string): string {
   if (
     value.length < 1 ||
     [...value].length > 1024 ||
-    /[\u0000-\u001f\u007f\\]/.test(value) ||
-    value.startsWith('/')
+    /[\u0000-\u001f\u007f-\u009f\\]/.test(value) ||
+    value.startsWith('/') ||
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+      value,
+    )
   )
     throw new Error('Invalid relative directory');
   const segments: string[] = [];

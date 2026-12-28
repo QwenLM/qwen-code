@@ -147,6 +147,7 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
     status?: Extract<Result, { operation: 'status' }>['data'];
     notRepo?: boolean;
   }>();
+  const [statusRetry, setStatusRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     read({ operation: 'status' }, controller.signal)
@@ -169,7 +170,7 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
         }
       });
     return () => controller.abort();
-  }, [read]);
+  }, [read, statusRetry]);
   if (snapshot?.read !== read)
     return <p role="status">{t('gitDiff.loading')}</p>;
   const { status } = snapshot;
@@ -177,7 +178,12 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
     return snapshot?.notRepo ? (
       <p>{t('changeOverview.notGit')}</p>
     ) : (
-      <p role="alert">{t('gitDiff.unavailable')}</p>
+      <div className="space-y-2">
+        <p role="alert">{t('gitDiff.unavailable')}</p>
+        <Button variant="outline" onClick={() => setStatusRetry((n) => n + 1)}>
+          {t('common.retry')}
+        </Button>
+      </div>
     );
   }
   const branch = sanitizeControlChars(status.branch);

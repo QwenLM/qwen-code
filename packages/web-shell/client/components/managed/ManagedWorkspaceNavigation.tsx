@@ -262,10 +262,7 @@ export function ManagedWorkspaceNavigation({
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={onOpenArtifactLibrary}
             gitScope={
-              provider.gitDiscovery &&
-              supported &&
-              !error &&
-              group.workspace?.state === 'active'
+              provider.gitDiscovery && group.workspace?.state === 'active'
                 ? gitWorkspace
                 : undefined
             }

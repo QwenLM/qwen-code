@@ -226,22 +226,49 @@ describe('WorkspaceBindingCreator', () => {
     vi.useRealTimers();
   });
 
-  it('publishes selected Git targets without transient clearing and clears on unmount', async () => {
+  it('publishes a switched Git target without stale targets and clears on unmount', async () => {
     directCreation();
-    let current: { workspaceId: string; cwdRelative: string } | undefined;
-    await render(true, false, undefined, {
-      onGitSelection: (next) => {
-        current = next;
-      },
+    const wsB = {
+      ...workspace,
+      workspaceId: 'ws-b',
+      displayName: 'Second Project',
+      defaultCwdRelative: 'src-b',
+    };
+    vi.mocked(provider.workspaceBinding!.list).mockResolvedValue({
+      data: [workspace, wsB],
+      defaultWorkspace: workspace,
+      supported: true,
     });
+    vi.mocked(provider.workspaceBinding!.get).mockImplementation(async (id) =>
+      id === wsB.workspaceId ? wsB : workspace,
+    );
+    let current: { workspaceId: string; cwdRelative: string } | undefined;
+    const sequence: (
+      | { workspaceId: string; cwdRelative: string }
+      | undefined
+    )[] = [];
+    const stableCallback = (
+      next: { workspaceId: string; cwdRelative: string } | undefined,
+    ) => {
+      current = next;
+      sequence.push(next);
+    };
+    await render(true, false, undefined, { onGitSelection: stableCallback });
     expect(current?.workspaceId).toBe(workspace.workspaceId);
-    await workspaceAction('Working directory');
-    await typeInput('managed-workspace-cwd', 'edited-dir');
-    expect(current).toBeDefined();
-    await act(async () => new Promise((done) => setTimeout(done, 350)));
-    expect(current).toBeDefined();
+    sequence.length = 0;
+    await render(true, false, wsB.workspaceId, {
+      onGitSelection: stableCallback,
+    });
+    expect(
+      sequence.filter((entry) => entry?.workspaceId === workspace.workspaceId),
+    ).toEqual([]);
+    expect(current).toEqual({
+      workspaceId: wsB.workspaceId,
+      cwdRelative: 'src-b',
+    });
     await act(async () => root.unmount());
     expect(current).toBeUndefined();
+    expect(sequence.at(-1)).toBeUndefined();
     root = createRoot(container);
   });
 

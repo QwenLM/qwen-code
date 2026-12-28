@@ -158,17 +158,15 @@ it.each([
 });
 
 it('sends normalized cwdRelative and matches the normalized server echo', async () => {
-  const fetch = vi
-    .fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(
-      reply({
-        workspaceId: 'ws',
-        cwdRelative: 'src',
-        v: 1,
-        gitRead: true,
-        gitInspect: false,
-      }),
-    );
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(
+    reply({
+      workspaceId: 'ws',
+      cwdRelative: 'src',
+      v: 1,
+      gitRead: true,
+      gitInspect: false,
+    }),
+  );
   const client = host(fetch).gitDiscovery!;
   await expect(
     client.capabilities(
@@ -234,6 +232,49 @@ it('never reuses a grant across provider instances even with the same storageKey
     await act(async () => root.render(<Probe provider={p2} />));
     expect(container.textContent).toBe('off');
     expect(secondFetch).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it('revokes an existing grant when a focus recheck returns 200 with gitRead false or mismatched scope', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(reply(data))
+    .mockResolvedValueOnce(
+      reply({ ...data, gitRead: false, gitInspect: false }),
+    );
+  const provider = host(fetch);
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe() {
+    const summary = makeManagedSessionSummary('s', {
+      workspace,
+      worktree: {
+        ...session,
+        id: 't',
+        revision: 2,
+        state: 'ready',
+        branch: 'test',
+        baseCommit: 'abc',
+        operationId: 'op',
+      },
+    });
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    expect(container.textContent).toBe('granted');
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(container.textContent).toBe('off');
+    expect(fetch).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());
     container.remove();

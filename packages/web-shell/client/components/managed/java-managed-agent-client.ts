@@ -19,7 +19,10 @@ import type {
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
-import { normalizeGitCwd } from './managed-workspace-git';
+import {
+  InvalidWorkspaceGitCapabilitiesError,
+  normalizeGitCwd,
+} from './managed-workspace-git';
 import type { GitScope, Locator, Query, Result } from './managed-workspace-git';
 import type {
   Request as InspectRequest,
@@ -420,11 +423,14 @@ export class JavaManagedAgentClient {
     try {
       cwd = normalizeGitCwd(cwdRelative);
     } catch {
-      throw new Error('Invalid workspace Git scope');
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git scope',
+      );
     }
     if (
       !workspaceId?.trim() ||
-      !cwdRelative?.trim() ||
+      typeof cwdRelative !== 'string' ||
+      !cwdRelative ||
       (sessionId !== undefined && !sessionId?.trim()) ||
       (worktreeId === undefined
         ? worktreeRevision !== undefined
@@ -433,7 +439,9 @@ export class JavaManagedAgentClient {
           !Number.isSafeInteger(worktreeRevision) ||
           (worktreeRevision ?? 0) < 1)
     )
-      throw new Error('Invalid workspace Git scope');
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git scope',
+      );
     const result = await this.postWithTimeout<{
       operation?: unknown;
       data?: Record<string, unknown>;
@@ -460,7 +468,9 @@ export class JavaManagedAgentClient {
       data['worktreeRevision'] !== worktreeRevision ||
       (data['gitInspect'] && !worktreeId)
     )
-      throw new Error('Invalid workspace Git capabilities');
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git capabilities',
+      );
     return { gitInspect: data['gitInspect'] };
   }
 

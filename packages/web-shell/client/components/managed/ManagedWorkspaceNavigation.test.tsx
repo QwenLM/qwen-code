@@ -106,44 +106,51 @@ describe('Managed workspace navigation', () => {
     )!;
   }
 
-  it('keeps the Git trigger mounted during a background list refresh', async () => {
-    const onOpenGit = vi.fn();
-    const pending = Promise.withResolvers<{
-      data: (typeof workspace)[];
-      supported: boolean;
-    }>();
-    list
-      .mockResolvedValueOnce({
-        data: [{ ...workspace, defaultCwdRelative: 'src' }],
-        supported: true,
-      })
-      .mockReturnValueOnce(pending.promise);
-    const scopedProvider: ManagedAgentProvider = {
-      ...provider,
-      gitDiscovery: {
-        capabilities: vi.fn(),
-        readWorkspaceGit: vi.fn(),
-      },
-    };
-    await render({
-      provider: scopedProvider,
-      gitWorkspace: { workspaceId: 'a', cwdRelative: 'src' },
-      onOpenGit,
-    });
-    const before = group('a').querySelector<HTMLButtonElement>(
-      '[aria-label="Git: Project"]',
-    )!;
-    expect(before).not.toBeNull();
-    await render({ revision: props.revision + 1 });
-    const after = group('a').querySelector<HTMLButtonElement>(
-      '[aria-label="Git: Project"]',
-    );
-    expect(after).toBe(before);
-    expect(after?.isConnected).toBe(true);
-    await act(async () =>
-      pending.resolve({ data: [workspace], supported: true }),
-    );
-  });
+  it.each(['resolve', 'reject'])(
+    'keeps the Git trigger mounted during a background list refresh (%s)',
+    async (outcome) => {
+      const onOpenGit = vi.fn();
+      const pending = Promise.withResolvers<{
+        data: (typeof workspace)[];
+        supported: boolean;
+      }>();
+      list
+        .mockResolvedValueOnce({
+          data: [{ ...workspace, defaultCwdRelative: 'src' }],
+          supported: true,
+        })
+        .mockReturnValueOnce(pending.promise);
+      const scopedProvider: ManagedAgentProvider = {
+        ...provider,
+        gitDiscovery: {
+          capabilities: vi.fn(),
+          readWorkspaceGit: vi.fn(),
+        },
+      };
+      await render({
+        provider: scopedProvider,
+        gitWorkspace: { workspaceId: 'a', cwdRelative: 'src' },
+        onOpenGit,
+      });
+      const before = group('a').querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      )!;
+      expect(before).not.toBeNull();
+      await render({ revision: props.revision + 1 });
+      const after = group('a').querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      );
+      expect(after).toBe(before);
+      expect(after?.isConnected).toBe(true);
+      await act(async () => {
+        if (outcome === 'reject') pending.reject(new Error('503 busy'));
+        else pending.resolve({ data: [workspace], supported: true });
+      });
+      expect(group('a').querySelector('[aria-label="Git: Project"]')).toBe(
+        before,
+      );
+    },
+  );
 
   it('scopes discovered Git to its matching group without relying on caller filtering', async () => {
     const onOpenGit = vi.fn();

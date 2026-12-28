@@ -562,8 +562,8 @@ export function WorkspaceBindingCreator({
   const [supported, setSupported] = useState(false);
   const [loading, setLoading] = useState(true);
   const gitTargetId =
-    supported &&
     !creationOnly &&
+    (!explicitWorkspaceId || explicitWorkspaceId === selected) &&
     items.some(
       (item) => item.workspaceId === selected && item.state === 'active',
     )
@@ -585,7 +585,9 @@ export function WorkspaceBindingCreator({
     const timer = setTimeout(publish, 300);
     return () => clearTimeout(timer);
   }, [onGitSelection, gitTargetId, cwdRelative, loading]);
-  useEffect(() => () => onGitSelection?.(), [onGitSelection]);
+  const gitSelectionCallback = useRef(onGitSelection);
+  gitSelectionCallback.current = onGitSelection;
+  useEffect(() => () => gitSelectionCallback.current?.(), []);
   const [busy, setBusy] = useState(true);
   // True only while a creation request is in flight. Neither `busy` (also set
   // by the pending-restore window) nor `workspaceCreating` (the add-workspace

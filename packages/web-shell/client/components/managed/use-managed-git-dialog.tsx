@@ -14,7 +14,10 @@ import type {
 } from './managed-agent-provider';
 import type { ManagedGitTarget } from './ManagedWorkspaceNavigation';
 import type { GitScope, WorkspaceGitReadClient } from './managed-workspace-git';
-import { normalizeGitCwd } from './managed-workspace-git';
+import {
+  InvalidWorkspaceGitCapabilitiesError,
+  normalizeGitCwd,
+} from './managed-workspace-git';
 
 type Workspace = Pick<GitScope, 'workspaceId' | 'cwdRelative'>;
 
@@ -127,7 +130,11 @@ export function useManagedGitDialog({
         );
       },
       (error: unknown) => {
-        if (!abort.signal.aborted && isAccessLoss(error))
+        if (
+          !abort.signal.aborted &&
+          (isAccessLoss(error) ||
+            error instanceof InvalidWorkspaceGitCapabilitiesError)
+        )
           setGrant((current) =>
             current?.key === key && current.discovery === discovery
               ? undefined
