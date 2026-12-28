@@ -6922,9 +6922,16 @@ describe.skipIf(!hasTmux)('capture-tui (real tmux)', () => {
     // --ready matching and no keys, no observable here separates a gate
     // that polled from one that skipped (a keys-gated skip mutant passes —
     // the sibling test below pins the gate's own residue through the
-    // overrun accounting instead). The degradation names the until miss and
-    // timeoutMs was the active knob.
-    expect(manifest.degradedBecause).toContain('--until never matched');
+    // overrun accounting instead). The degradation names the until miss with
+    // the window actually spent after --ready matched, not the full 2500ms
+    // budget, and timeoutMs was the active knob.
+    const untilMatch = String(manifest.degradedBecause ?? '').match(
+      /--until never matched within (\d+(?:\.\d+)?)ms of the 2500ms budget/,
+    );
+    expect(untilMatch).not.toBeNull();
+    const reportedUntilMs = Number(untilMatch?.[1]);
+    expect(reportedUntilMs).toBeGreaterThan(0);
+    expect(reportedUntilMs).toBeLessThan(2000);
     expect(manifest.timeoutMs).toBe(2500);
     // Pristine ends near the single 2.5s deadline; the two-clock mutant
     // needs ready(~1.6s) + until(2.5s) ≈ 4.1s and lands past the bound.
