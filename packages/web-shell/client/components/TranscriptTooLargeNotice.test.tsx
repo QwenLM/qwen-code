@@ -5,11 +5,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Blob as NodeBlob } from 'node:buffer';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, loadLanguage, type WebShellLanguage } from '../i18n';
 import type { DaemonConnectionState } from '../daemon/session/types';
+import { installBridge } from '../test/download-bridge';
 import { TranscriptTooLargeNotice } from './TranscriptTooLargeNotice';
 
 const state = vi.hoisted(() => ({
@@ -104,6 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount());
   anchorClickSpy.mockRestore();
+  vi.unstubAllGlobals();
   container?.remove();
   container = null;
   root = null;
@@ -216,6 +219,31 @@ describe('TranscriptTooLargeNotice', () => {
     expect(query('transcript-too-large-download')?.textContent).toContain(
       '下载会话记录',
     );
+  });
+
+  it('sends the recovery HTML to Android and surfaces a failed save', async () => {
+    state.connection = { ...state.connection, capabilities: { features: [] } };
+    vi.stubGlobal('Blob', NodeBlob);
+    const { bridge, frames, reply } = installBridge(false);
+    await mount();
+    await click('transcript-too-large-download');
+    expect(bridge.postMessage).toHaveBeenCalledWith(
+      expect.stringContaining('"name":"big-1.html"'),
+    );
+    expect(new TextDecoder().decode(frames[0].subarray(36))).toBe(
+      '<html></html>',
+    );
+    expect(anchorClickSpy).not.toHaveBeenCalled();
+    await act(async () => reply('error', { error: 'Provider is full' }));
+    expect(container?.textContent).toContain('Provider is full');
+
+    await click('transcript-too-large-download');
+    await act(async () => reply('cancelled'));
+    expect(frames).toHaveLength(2);
+    expect(container?.textContent).not.toContain('Provider is full');
+    expect(
+      query('transcript-too-large-download')?.hasAttribute('disabled'),
+    ).toBe(false);
   });
 
   it('downloads the transcript through the export action', async () => {

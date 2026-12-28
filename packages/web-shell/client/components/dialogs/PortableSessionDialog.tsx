@@ -9,7 +9,7 @@ import type { DaemonSessionBundleSummary } from '@qwen-code/sdk/daemon';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
-import { downloadBlobFile } from '../artifacts/artifactUtils';
+import { saveBlob } from '../../utils/saveBlob.js';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Spinner } from '../ui/spinner';
@@ -88,8 +88,12 @@ function ExportSessionDialog({
         });
       const blob = await new Response(bundle.body).blob();
       if (controller.signal.aborted) return;
-      downloadBlobFile(blob, bundle.filename);
-      setDownloaded(bundle.summary);
+      await saveBlob(
+        blob,
+        bundle.filename,
+        () => controller.signal.aborted,
+        () => setDownloaded(bundle.summary),
+      );
     } catch (err) {
       if (!controller.signal.aborted) setError(extractErrorDetail(err));
     } finally {

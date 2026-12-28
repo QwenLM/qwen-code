@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { DaemonHttpError, previewSessionBundle } from '@qwen-code/sdk/daemon';
-import { downloadBlobFile } from '../artifacts/artifactUtils';
 import type {
   DaemonClient,
   DaemonSessionBundleSummary,
@@ -8,8 +7,9 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { installBridge } from '../../test/download-bridge';
 import { PortableSessionDialog } from './PortableSessionDialog';
 import {
   isPortableWorkspace,
@@ -26,7 +26,19 @@ vi.mock('@qwen-code/sdk/daemon', async (importOriginal) => ({
   })),
 }));
 
-vi.mock('../artifacts/artifactUtils', () => ({ downloadBlobFile: vi.fn() }));
+const createObjectURL = vi.fn(() => 'blob:export');
+const download = vi.fn();
+Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
+
+beforeEach(() => {
+  createObjectURL.mockClear();
+  download.mockClear();
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    download(this.download);
+  });
+});
 
 const workspace = {
   id: 'w',
@@ -126,6 +138,8 @@ afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
   sessionStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('portable sessions', () => {
@@ -190,19 +204,48 @@ describe('portable sessions', () => {
     expect(document.querySelector('[role=alert]')?.textContent).toContain(
       'connection lost',
     );
-    expect(downloadBlobFile).not.toHaveBeenCalled();
+    expect(createObjectURL).not.toHaveBeenCalled();
     expect(document.querySelector('[role=checkbox]')).toBeNull();
     await act(async () => button('Download ZIP').click());
     expect(exportSessionBundle).toHaveBeenLastCalledWith(
       's',
       expect.objectContaining({ includeArtifacts: false }),
     );
-    expect(downloadBlobFile).toHaveBeenCalledWith(
+    expect(createObjectURL).toHaveBeenCalledWith(
       expect.objectContaining({ size: 3 }),
-      'export.zip',
     );
+    expect(download).toHaveBeenCalledExactlyOnceWith('export.zip');
     expect(document.body.textContent).toContain('History exported');
   });
+  it('confirms a portable ZIP only after Android saves it', async () => {
+    const { bridge, frames, reply } = installBridge(false);
+    const exportSessionBundle = vi.fn(async () => ({
+      filename: 'export.zip',
+      body: new Response(new Uint8Array([1, 2, 3])).body,
+      summary: { artifacts: [] },
+    }));
+    await mount(
+      { kind: 'export', sessionId: 's', workspace },
+      { exportSessionBundle },
+    );
+    await act(async () => button('Download ZIP').click());
+    expect(bridge.postMessage).toHaveBeenCalledWith(
+      expect.stringContaining('"name":"export.zip"'),
+    );
+    expect(Array.from(frames[0].subarray(36))).toEqual([1, 2, 3]);
+    expect(document.body.textContent).not.toContain('History exported');
+    await act(async () => reply('cancelled'));
+    expect(document.body.textContent).not.toContain('History exported');
+    expect(document.querySelector('[role=alert]')).toBeNull();
+
+    await act(async () => button('Download ZIP').click());
+    expect(frames).toHaveLength(2);
+    expect(document.body.textContent).not.toContain('History exported');
+    await act(async () => reply('saved'));
+    expect(document.body.textContent).toContain('History exported');
+    expect(download).not.toHaveBeenCalled();
+  });
+
   it('rejects a replacement workspace before obtaining any workspace client', async () => {
     expect(isPortableWorkspace({ ...workspace, trusted: false })).toBe(false);
     expect(isPortableWorkspace({ ...workspace, kind: 'live' })).toBe(false);

@@ -20,7 +20,7 @@ import {
   compactAndReloadSession,
   formatTranscriptBytes,
 } from '../daemon/session/transcript-too-large';
-import { triggerBlobDownload } from './artifacts/artifact-download-utils';
+import { saveBlob } from '../utils/saveBlob.js';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { Button } from './ui/button';
 import { Spinner } from './ui/spinner';
@@ -249,7 +249,7 @@ export function TranscriptTooLargeNotice({
       const blob = new Blob([result.content], {
         type: result.mimeType || 'text/html',
       });
-      triggerBlobDownload(blob, result.filename);
+      await saveBlob(blob, result.filename, () => !aliveRef.current);
     } catch (error) {
       setExportError(error instanceof Error ? error.message : String(error));
     } finally {
