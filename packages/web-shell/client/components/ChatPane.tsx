@@ -185,7 +185,10 @@ import {
   skillDescriptionKey,
 } from '../constants/localCommands';
 import { mergeCommands } from '../hooks/daemonSessionMappers';
-import { getCommandDisplayCategory } from '../utils/commandDisplay';
+import {
+  getCommandDisplayCategory,
+  isHiddenCommand,
+} from '../utils/commandDisplay';
 import {
   useSessionCatalogController,
   useDaemonActivePromptBridge,
@@ -488,6 +491,7 @@ export function ChatPane({
     askUserFreeTextLabel,
     onRefreshModels,
     allowedApprovalModes,
+    hiddenCommands,
     backendCapabilities,
     artifactsProvider,
   } = useWebShellCustomization();
@@ -2310,7 +2314,9 @@ export function ChatPane({
       { allowCompressInstructions: !backendCompressContext },
     )
       .filter(
-        (command) => !isBackendSlashCommandBlocked(command.name, backendCaps),
+        (command) =>
+          !isHiddenCommand(command.name, hiddenCommands) &&
+          !isBackendSlashCommandBlocked(command.name, backendCaps),
       )
       .filter(
         (command) =>
@@ -2334,6 +2340,7 @@ export function ChatPane({
       });
   }, [
     connection.commands,
+    hiddenCommands,
     backendCaps,
     backendCompressContext,
     modelManagementPolicy.allowAdd,

@@ -35,6 +35,7 @@ function ApprovalModeHarness() {
       workspaceCwd={params.get('workspaceCwd') ?? '/tmp/qwen-web-shell-e2e'}
       theme="dark"
       allowedApprovalModes={allowedApprovalModes}
+      hiddenSlashCommands={params.getAll('hidden')}
       splitSessionIds={splitSessionIds}
       composerToolbarActions={
         params.has('plan') ? ['approvalMode', 'plan', 'addMenu'] : undefined

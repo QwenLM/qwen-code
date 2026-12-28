@@ -950,6 +950,8 @@ export interface WebShellCustomization {
   modelPicker?: WebShellModelPickerOptions;
   onRefreshModels?: Parameters<DaemonSessionActions['refreshModels']>[0];
   allowedApprovalModes?: readonly WebShellApprovalMode[];
+  /** Normalized slash command names hidden from completion and local help. */
+  hiddenCommands?: ReadonlySet<string>;
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
   /** Optional backend capability gates and compression override for custom session adapters. */

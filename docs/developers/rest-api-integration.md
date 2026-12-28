@@ -116,6 +116,11 @@ rendering. See the
 [package README](https://github.com/QwenLM/qwen-code/blob/main/packages/web-shell/README.md)
 for those variants and the prop contract.
 
+To hide `/approval-mode` from suggestions in the main composer, split panes
+and side sessions, pass `hiddenSlashCommands={['approval-mode']}`. This also
+hides the entry in local `/help`. Use `allowedApprovalModes={[]}` separately
+to disable the picker. Neither option restricts access to the daemon API.
+
 ## Two things to know before designing
 
 **The daemon does not run inference in-process.** It spawns `qwen --acp` child

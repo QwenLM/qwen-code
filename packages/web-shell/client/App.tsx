@@ -1099,6 +1099,8 @@ import {
 import { useAssistantTurnSettlementProjection } from './assistant-turn-settlement';
 import {
   getCommandDisplayCategory,
+  isHiddenCommand,
+  normalizeHiddenCommand,
   type CommandDisplayCategoryOrder,
 } from './utils/commandDisplay';
 import { WebShellPortalRootContext } from './portalRoot';
@@ -1158,10 +1160,6 @@ const BOUND_RUN_SWITCH_TIMEOUT_MS = 30_000;
 
 const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
 const NOOP = () => {};
-
-function normalizeHiddenCommand(command: string): string {
-  return command.trim().replace(/^\/+/, '').toLowerCase();
-}
 
 interface OptimisticUserMessage {
   sessionId: string;
@@ -1711,7 +1709,7 @@ export interface WebShellProps extends ThemePresetOptions {
   onError?: (error: Error) => void;
   /** Called when `/bug` is invoked. Receives system info. If omitted, web-shell opens the report URL itself. */
   onBugReport?: (info: BugReportInfo) => void;
-  /** Slash command names to hide from completion/help, for example `['approval-mode']`. */
+  /** Slash commands to hide from all composer suggestions and local help, e.g. `['approval-mode']`. */
   hiddenSlashCommands?: string[];
   /** Slash command category order. Defaults to custom, skill, system. */
   slashCommandCategoryOrder?: CommandDisplayCategoryOrder;
@@ -3736,7 +3734,7 @@ export function App({
   onStreamingStateChange,
   onError,
   onBugReport,
-  hiddenSlashCommands,
+  hiddenSlashCommands: hiddenSlashCommandsProp,
   slashCommandCategoryOrder,
   onSlashCommand,
   builtinAtProviders,
@@ -4145,6 +4143,14 @@ export function App({
   );
 
   const allowedApprovalModes = useShallowMemo(allowedApprovalModesProp);
+  const hiddenSlashCommands = useShallowMemo(hiddenSlashCommandsProp);
+  const hiddenCommands = useMemo(
+    () =>
+      new Set(
+        (hiddenSlashCommands ?? []).map(normalizeHiddenCommand).filter(Boolean),
+      ),
+    [hiddenSlashCommands],
+  );
   const artifact = useShallowMemo(artifactProp);
   const hostOwnsArtifactPreview = Boolean(onRightPanelOpen);
   const connection = useConnection();
@@ -4189,6 +4195,7 @@ export function App({
       onRefreshModels,
       modelPicker,
       allowedApprovalModes,
+      hiddenCommands,
       artifact,
       backendCapabilities,
       artifactsProvider,
@@ -4237,6 +4244,7 @@ export function App({
       onRefreshModels,
       modelPicker,
       allowedApprovalModes,
+      hiddenCommands,
       artifact,
       backendCapabilities,
       artifactsProvider,
@@ -23068,14 +23076,6 @@ export function App({
     workspaceArtifactLibraryAvailable &&
     !artifactsCommandShadowed;
 
-  const hiddenCommands = useMemo(
-    () =>
-      new Set(
-        (hiddenSlashCommands ?? []).map(normalizeHiddenCommand).filter(Boolean),
-      ),
-    [hiddenSlashCommands],
-  );
-
   const slashPolicy = slashQuotePolicy.useSlashQuotePolicy({
     t,
     connectionCommands: connection.commands,
@@ -26695,7 +26695,7 @@ export function App({
       )
       .filter(
         (command) =>
-          !hiddenCommands.has(normalizeHiddenCommand(command.name)) &&
+          !isHiddenCommand(command.name, hiddenCommands) &&
           (modelManagementPolicy.allowAdd ||
             !(
               command.name === 'auth' && command.source === 'builtin-command'

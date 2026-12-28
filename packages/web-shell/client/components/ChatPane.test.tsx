@@ -862,6 +862,35 @@ function deferred<T>() {
 }
 
 describe('ChatPane', () => {
+  it.each([false, true])(
+    'updates hidden local and session commands without changing submission (embedded=%s)',
+    (embedded) => {
+      connectionState.commands = [{ name: 'Deploy', source: 'project' }];
+      const visible = expect.arrayContaining(['approval-mode', 'Deploy']);
+      const hiddenCommands = new Set(['approval-mode', 'deploy']);
+      const names = () =>
+        latestChatEditorProps.commands.map(
+          ({ name }: { name: string }) => name,
+        );
+      render({ embedded });
+      expect(names()).toEqual(visible);
+
+      rerender({ embedded }, { hiddenCommands });
+      expect(names()).not.toContain('approval-mode');
+      expect(names()).not.toContain('Deploy');
+      expect(names()).toContain('help');
+      const input = '/approval-mode';
+      act(() => {
+        latestOnSubmit!(input);
+      });
+      expect(sendPrompt).toHaveBeenCalledWith(input, expect.anything());
+      expect(setApprovalMode).not.toHaveBeenCalled();
+
+      rerender({ embedded });
+      expect(names()).toEqual(visible);
+    },
+  );
+
   it('rejects /approval-mode in a pane when the backend disables approval', () => {
     // Panes must gate through the same predicate the primary composer uses.
     const onError = vi.fn();

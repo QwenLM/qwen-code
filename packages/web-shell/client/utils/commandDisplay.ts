@@ -9,6 +9,17 @@ export const DEFAULT_COMMAND_CATEGORY_ORDER: CommandDisplayCategoryOrder = [
   'system',
 ];
 
+export function normalizeHiddenCommand(command: string): string {
+  return command.trim().replace(/^\/+/, '').toLowerCase();
+}
+
+export function isHiddenCommand(
+  name: string,
+  hiddenCommands?: ReadonlySet<string>,
+): boolean {
+  return hiddenCommands?.has(normalizeHiddenCommand(name)) ?? false;
+}
+
 export function getCommandDisplayCategory(
   command: CommandInfo,
 ): CommandDisplayCategory {

@@ -679,6 +679,23 @@ Web Shell 时生效。配置变化不会自动改变当前会话模式；当前�
 该设置不在浏览器设置编辑器显示，请编辑配置文件；设置加载前使用默认列表，
 独立会话无法读取工作区设置时可使用宿主 Prop。
 
+## 隐藏斜杠命令
+
+`hiddenSlashCommands` 控制主会话、分屏和侧边会话的命令补全，以及主会话本地 `/help`
+中的命令列表。匹配时忽略大小写、首尾空白和开头的 `/`。宿主更新列表后，已打开的会话也会生效。
+
+只传 `allowedApprovalModes={[]}` 会禁用审批模式下拉入口，命令补全仍可显示
+`/approval-mode`。要同时隐藏该命令，可以组合使用这两个配置。
+
+```tsx
+<WebShellWithProviders
+  allowedApprovalModes={[]}
+  hiddenSlashCommands={['approval-mode']}
+/>
+```
+
+隐藏命令不提供权限控制。手动输入的命令仍可能交给宿主或后端处理。
+
 ## Props
 
 ### WebShellWithProviders
