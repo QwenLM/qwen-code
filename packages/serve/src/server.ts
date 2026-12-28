@@ -275,6 +275,10 @@ import {
   registerWorkspaceRuntimeRoutes,
 } from './routes/workspace-runtime.js';
 import {
+  createServerStandbyWiring,
+  type ServeAppStandbyDeps,
+} from './standby/server-standby-wiring.js';
+import {
   createDaemonWorkspaceService,
   type DaemonWorkspaceService,
   type DaemonWorkspaceServiceDeps,
@@ -659,7 +663,9 @@ function getRuntimeEffectiveEnv(
   return metadata.effectiveEnv ?? {};
 }
 
-export interface ServeAppDeps extends ServeHealthMonitorDeps {
+export interface ServeAppDeps
+  extends ServeHealthMonitorDeps,
+    ServeAppStandbyDeps {
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
   inboxAgentAdapters?: InboxAgentAdapters;
   managedLocalWeb?: ManagedLocalWebOptions;
@@ -915,7 +921,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     | Promise<DaemonTrustPolicySnapshot>;
   createWorkspaceRuntime?: (
     cwd: string,
-    options: { provenance: WorkspaceRuntimeProvenance },
+    options: { provenance: WorkspaceRuntimeProvenance; trusted?: boolean },
   ) => Promise<WorkspaceRuntime>;
   managedScratchRoot?: ManagedScratchRoot;
   validateWorkspaceRuntimeForPublication?: (
@@ -3431,12 +3437,20 @@ export function createServeApp(
       daemonEnv,
     });
   }
+  const standby = createServerStandbyWiring({
+    enabled: opts.standbyOnly === true,
+    deps,
+    workspaceRegistry,
+    isClosing: () => runtimeStopsClosing,
+    daemonLog,
+  });
   registerCapabilitiesRoutes(app, {
     codexDiagnostics,
     localCodex,
     hostedHarness,
     generatedUiRoutesMounted,
     executionSandboxEnabled: sandboxed,
+    ...standby.capabilitiesRouteOptions,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,
@@ -3613,18 +3627,15 @@ export function createServeApp(
         )?.(runtime);
     },
   });
-  registerWorkspaceRuntimeRoutes(app, {
+  const runtimeRouteDeps = {
     workspaceRegistry,
     mutate,
     safeBody,
     sendBridgeError,
-  });
-  registerWorkspaceQualifiedRuntimeRoutes(app, {
-    workspaceRegistry,
-    mutate,
-    safeBody,
-    sendBridgeError,
-  });
+    ...standby.runtimeRouteOptions,
+  };
+  registerWorkspaceRuntimeRoutes(app, runtimeRouteDeps);
+  registerWorkspaceQualifiedRuntimeRoutes(app, runtimeRouteDeps);
   if (generatedUiRoutesMounted) {
     mountGeneratedUiRoutes(app, {
       workspaceRegistry,
@@ -3984,6 +3995,7 @@ export function createServeApp(
     boundWorkspace: primaryBoundWorkspace,
     workspace: primaryWorkspace,
     workspaceRegistry,
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     workspaceTrustHotReloadAvailable:
       deps.workspaceTrustHotReloadAvailable === true,
     ...(deps.getWorkspaceTrustPolicySnapshot
@@ -3998,6 +4010,7 @@ export function createServeApp(
   });
   registerWorkspaceQualifiedTrustRoutes(app, {
     workspaceRegistry,
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     workspaceTrustHotReloadAvailable:
       deps.workspaceTrustHotReloadAvailable === true,
     ...(deps.getWorkspaceTrustPolicySnapshot
@@ -4021,6 +4034,7 @@ export function createServeApp(
     historyRoot: historyScope?.runtimeBaseDir,
     maxRegisteredWorkspaces,
     workspaceRegistry,
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     mutate,
     safeBody,
     createWorkspaceRuntime: deps.createWorkspaceRuntime,
@@ -4043,6 +4057,7 @@ export function createServeApp(
   (
     app.locals as { workspaceManagementHandle?: WorkspaceManagementHandle }
   ).workspaceManagementHandle = workspaceManagementHandle;
+  standby.mountControl(app, workspaceManagementHandle, serveAppLifecycle);
   (
     app.locals as {
       workspaceRuntimeRemoval?: WorkspaceRuntimeRemovalController;
@@ -4632,6 +4647,7 @@ export function createServeApp(
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
     parseAndValidateClientId: (req, res) =>
       parseAndValidateWorkspaceClientId(req, res, primaryBridge),
+    ...standby.lifecycleRouteOptions,
   });
   registerWorkspaceQualifiedLifecycleRoutes(app, {
     workspaceRegistry,
@@ -4639,6 +4655,7 @@ export function createServeApp(
     safeBody,
     sendBridgeError,
     invalidateServeFeaturesCache,
+    ...standby.lifecycleRouteOptions,
   });
   registerWorkspaceToolsRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
@@ -4683,6 +4700,7 @@ export function createServeApp(
         getWorkspaceTrustPolicySnapshot: deps.getWorkspaceTrustPolicySnapshot,
         workspaceRuntime: primaryRuntime,
         workspaceRegistry,
+        isStandbyBoundWorkspace: standby.isBoundWorkspace,
         mutate,
         safeBody,
         sendBridgeError,
@@ -4724,6 +4742,7 @@ export function createServeApp(
       registerWorkspaceQualifiedSkillsRoutes(router, {
         archiveInstalls,
         getWorkspaceTrustPolicySnapshot: deps.getWorkspaceTrustPolicySnapshot,
+        isStandbyBoundWorkspace: standby.isBoundWorkspace,
         getSkillsSnapshot: (workspaceCwd) =>
           trustedSkillsConfigStatus.snapshot(workspaceCwd),
         workspaceRegistry,
@@ -5043,6 +5062,7 @@ export function createServeApp(
       initialDelayMs = 0,
     ) => {
       if (runtimeStopsClosing) return;
+      if (standby.shouldSkipScheduledKeepalive(runtime)) return;
       const trusted = runtime.primary
         ? isPrimaryWorkspaceTrusted()
         : runtime.trusted;
@@ -5173,6 +5193,7 @@ export function createServeApp(
     workspaceRememberLane,
     isLiveSessionActive: (sessionId) =>
       liveCoordinator.isActiveSession(sessionId),
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     ...(liveConversationWorkspaceForRoutes
       ? {
           liveSessionIsolation: {
@@ -5521,6 +5542,7 @@ export function createServeApp(
       if (appDrainComplete) return;
       const pendingDrains = [
         (app.locals['cleanupDaemonUpdate'] as () => Promise<void>)(),
+        standby.sealAndWait(),
         workspaceManagementHandle.sealAndWait(),
         (
           app.locals as {
