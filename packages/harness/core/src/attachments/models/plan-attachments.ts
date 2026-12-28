@@ -8,14 +8,11 @@
 import { BaseAttachment } from './base-attachment.js';
 import type { AttachmentData } from '../types.js';
 import type { ModelStreamUserMessage } from '../../provider/modelStreamRequest.js';
-import { READ_FILE_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
 import { EDIT_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
 import { WRITE_FILE_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
 import { SLEEP_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
 import { ASK_USER_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
 import { EXIT_PLAN_MODE_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
-import { GLOB_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
-import { GREP_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
 import { EXPLORE_AGENT_NAME } from '../../agents/builtin/explore-agent.js';
 import { PLAN_AGENT_NAME } from '../../agents/builtin/plan-agent.js';
 import { areExplorePlanAgentsDisabled } from '../../config/brand.js';
@@ -26,13 +23,13 @@ import { userMessage } from '../message-helpers.js';
 import { getAskUserPlanPreferenceNote } from '../../tools/definitions/tool-prompts/ask-user.js';
 
 /**
- * Compact-restored plan file reference.
- * Sent after compact to tell the model the plan file content.
+ * Points the model to the approved plan when the compact summary omits it.
  */
 export class PlanFileReferenceAttachment extends BaseAttachment {
   readonly type = 'plan_file_reference' as const;
   declare planFilePath: string;
-  declare planContent: string;
+  /** Older transcripts may hold the body for plan file recovery on resume. */
+  declare planContent?: string;
 
   constructor(data: AttachmentData<PlanFileReferenceAttachment>) {
     super(data);
@@ -41,7 +38,7 @@ export class PlanFileReferenceAttachment extends BaseAttachment {
   override toUserMessages(): ModelStreamUserMessage[] {
     return [
       userMessage(
-        `Approved plan file (${this.planFilePath}):\n${this.planContent}`,
+        `Approved plan file: ${this.planFilePath}\nRead it if you need implementation details.`,
       ),
     ];
   }
@@ -54,7 +51,6 @@ export class PlanFileReferenceAttachment extends BaseAttachment {
  * - reminderType='full'  : complete instructions (1st, 6th, 11th … attachment)
  * - reminderType='sparse': brief reminder (all other attachments)
  * - isSubAgent=true      : sub-agent variant with simplified instructions
- * - interviewPhase=true  : iterative pair-planning workflow instead of 5-phase workflow
  * - phase4Variant        : controls Phase 4 instruction conciseness (control/trim/cut/cap)
  */
 export class PlanModeAttachment extends BaseAttachment {
@@ -69,9 +65,8 @@ export class PlanModeAttachment extends BaseAttachment {
   /** Whether a plan file already exists on disk. */
   declare planExists: boolean;
   /**
-   * When true, the full reminder uses the iterative interview-phase workflow
-   * (explore → update plan → ask user → repeat) instead of the 5-phase workflow.
-   * Enabled via ENV_PLAN_MODE_INTERVIEW_PHASE=true environment variable.
+   * Legacy transcript field. Kept readable for resume; current reminders use
+   * the five-phase workflow regardless of this former experiment flag.
    */
   declare interviewPhase?: boolean;
   /**
@@ -80,6 +75,8 @@ export class PlanModeAttachment extends BaseAttachment {
    * runtime availability was not captured.
    */
   declare availableAgentTypes?: string[];
+  /** Legacy interview reminder data retained for transcript compatibility. */
+  declare explorationTools?: string[];
   /**
    * Controls how the Phase 4 (Final Plan) instructions are rendered in the
    * full reminder. Defaults to 'control' (full instructions).
@@ -159,49 +156,13 @@ export class PlanModeAttachment extends BaseAttachment {
       ];
     }
 
-    // 只压制「推荐」，不影响 dispatch——与 prompts/render-inputs.ts 的
-    // exploreAgentGuidance 是同一条不变式。
-    const disableAgents = areExplorePlanAgentsDisabled();
-    const isAgentAvailable = (name: string) =>
-      !disableAgents &&
+    // Phase 1 follows the session's exploration guidance switch. The current
+    // tool listing does not reschedule the reminder or change this wording.
+    const exploreAgentGuidance = !areExplorePlanAgentsDisabled();
+    const planAgentAvailable =
+      exploreAgentGuidance &&
       (this.availableAgentTypes === undefined ||
-        this.availableAgentTypes.includes(name));
-    const exploreAgentAvailable = isAgentAvailable(EXPLORE_AGENT_NAME);
-    const planAgentAvailable = isAgentAvailable(PLAN_AGENT_NAME);
-
-    // Interview-phase full reminder: iterative pair-planning workflow
-    if (this.reminderType === 'full' && this.interviewPhase) {
-      const exploreInstruction = exploreAgentAvailable
-        ? `1. **Explore** — use the \`${EXPLORE_AGENT_NAME}\` agent or ${READ_FILE_TOOL_NAME}/${GLOB_TOOL_NAME}/${GREP_TOOL_NAME} to gather evidence`
-        : `1. **Explore** — use ${READ_FILE_TOOL_NAME}/${GLOB_TOOL_NAME}/${GREP_TOOL_NAME} directly to gather evidence`;
-      return [
-        systemReminder(
-          questionPreference +
-          `Plan mode is active (interview-phase workflow). The user indicated that they do not want you to execute yet — ` +
-            `you MUST NOT make any edits (with the exception of the plan file mentioned below), ` +
-            `run any non-readonly tools (including changing configs or making commits), ` +
-            `or otherwise make any changes to the system. This supercedes any other instructions you have received.\n\n` +
-            planFileBanner +
-            `## Iterative Planning Workflow\n\n` +
-            `You are pair-planning with the user. Explore the codebase, ask targeted questions only when you are blocked on a genuine user decision, and capture findings in the plan file incrementally — do not attempt to produce a complete plan in a single pass.\n\n` +
-            `### The Loop\n` +
-            `${exploreInstruction}\n` +
-            `2. **Update plan file** — write your discoveries to the plan file immediately after each exploration round\n` +
-            `3. **Ask the user** — use ${ASK_USER_TOOL_NAME} only for genuine ambiguities you cannot resolve from code\n` +
-            `Then repeat from step 1 until the plan is complete.\n\n` +
-            `### First Turn\n` +
-            `Scan 2–3 key files → write a skeleton plan. Ask clarifying questions only if a genuine ambiguity remains.\n\n` +
-            `### When to Converge\n` +
-            `The plan is ready when it covers: what to change, which files, what existing code to reuse, and how to verify.\n\n` +
-            `This is critical - your turn should only end with either using the ${ASK_USER_TOOL_NAME} tool OR calling ${EXIT_PLAN_MODE_TOOL_NAME}. Do not stop unless it's for these 2 reasons\n` +
-            getPlanModeMemoryOnlyEndingException() +
-            asyncEndingException +
-            `\n\n` +
-            `**Important:** Use ${ASK_USER_TOOL_NAME} ONLY to clarify requirements or choose between approaches. Use ${EXIT_PLAN_MODE_TOOL_NAME} to request plan approval. Do NOT ask about plan approval in any other way - no text questions, no ${ASK_USER_TOOL_NAME}. Phrases like "Is this plan okay?", "Should I proceed?", "How does this plan look?", "Any changes before we start?", or similar MUST use ${EXIT_PLAN_MODE_TOOL_NAME}.\n\n` +
-            getPlanModeMemoryOnlyNote(),
-        ),
-      ];
-    }
+        this.availableAgentTypes.includes(PLAN_AGENT_NAME));
 
     // Full reminder: complete 5-phase workflow instructions (1st, 6th, 11th … attachment)
     return [
@@ -219,7 +180,7 @@ export class PlanModeAttachment extends BaseAttachment {
           `\n\n` +
           planFileBanner +
           `## Plan Workflow\n\n` +
-          getPlanPhase1Instructions(exploreAgentAvailable) +
+          getPlanPhase1Instructions(exploreAgentGuidance) +
           `\n\n` +
           getPlanPhase2Instructions(planAgentAvailable) +
           `\n\n` +
@@ -395,22 +356,22 @@ function getPlanPhase4Instructions(
 }
 
 /**
- * Phase 1 instructions. Without an available Explore agent the model explores
+ * Phase 1 instructions. With Explore guidance disabled the model explores
  * the codebase itself; otherwise it fans out to parallel subagents.
  */
-function getPlanPhase1Instructions(exploreAgentAvailable: boolean): string {
-  const exploreStep = exploreAgentAvailable
-    ? `**Launch up to ${PLAN_MODE_EXPLORE_AGENT_COUNT} \`${EXPLORE_AGENT_NAME}\` agents IN PARALLEL** (single message, multiple tool calls) to efficiently explore the codebase.
-   - Use 1 agent when the task is isolated to known files, the user provided specific file paths, or you're making a small targeted change
-   - Use multiple agents when: the scope is uncertain, multiple areas of the codebase are involved, or you need to understand existing patterns before planning
-   - Quality over quantity — ${PLAN_MODE_EXPLORE_AGENT_COUNT} agents maximum, but you should try to use the minimum number of agents necessary (usually just 1)
+function getPlanPhase1Instructions(exploreAgentGuidance: boolean): string {
+  const exploreStep = exploreAgentGuidance
+    ? `**Launch up to ${PLAN_MODE_EXPLORE_AGENT_COUNT} ${EXPLORE_AGENT_NAME} agents IN PARALLEL** (single message, multiple tool calls) to efficiently explore the codebase.
+   - Use 1 agent when the task is isolated to known files, the user provided specific file paths, or you're making a small targeted change.
+   - Use multiple agents when: the scope is uncertain, multiple areas of the codebase are involved, or you need to understand existing patterns before planning.
+   - Quality over quantity - ${PLAN_MODE_EXPLORE_AGENT_COUNT} agents maximum, but you should try to use the minimum number of agents necessary (usually just 1)
    - If using multiple agents: Provide each agent with a specific search focus or area to explore. Example: One agent searches for existing implementations, another explores related components, a third investigating testing patterns`
     : 'Read and explore the relevant files directly to efficiently understand the codebase.';
 
   return `### Phase 1: Initial Understanding
 Goal: Gain a comprehensive understanding of the user's request by reading through code and asking them questions.${
-    exploreAgentAvailable
-      ? ` Critical: In this phase you should only use the \`${EXPLORE_AGENT_NAME}\` subagent type.`
+    exploreAgentGuidance
+      ? ` Critical: In this phase you should only use the ${EXPLORE_AGENT_NAME} subagent type.`
       : ''
   }
 

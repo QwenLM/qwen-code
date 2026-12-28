@@ -4,6 +4,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import type { outputLimitRecoverySkipReason } from './query-recovery.js';
 import { EVENT_NAMES } from '../telemetry/eventNames.js';
 
 import { publishQueryFact } from './query-facts.js';
@@ -19,17 +20,13 @@ import { getThinkingTokenCount } from '../protocol/provider/usage-converter.js';
 import type { ToolResultBlock } from './tool-result.js';
 import type { ModelToolUseBlock } from '../provider/event/modelCompleteEvent.js';
 import type { QueuedCommand } from '../services/messageQueueManager.js';
-import type {
-  InputPromptReportParams,
-  TaskTrigger,
-} from '../input/prompt-event.js';
+import type { TaskTrigger } from '../input/prompt-event.js';
 import {
   buildTaskEndedAttributes,
   type TaskEndedReportParams,
 } from './task-event.js';
 import { recordCliTaskTotals } from './session-statistics.js';
 import {
-  getTurnEpilogue,
   recordTurnEpilogue,
   type LastTurnEpilogue,
 } from './turn-epilogue-store.js';
@@ -39,14 +36,6 @@ const PERMISSION_DENIAL_KINDS = new Set([
   'permission-rule',
   'automode-blocked',
 ]);
-type PreviousTurnFields = Pick<
-  InputPromptReportParams,
-  | 'previous_turn_terminal_reason'
-  | 'previous_turn_business_state'
-  | 'previous_turn_had_denial'
-  | 'previous_turn_denied_tools'
-  | 'seconds_since_previous_turn_end'
->;
 
 /** One accumulator for per-query telemetry; no agent execution decisions. */
 export class TaskTelemetryAccumulator {
@@ -66,6 +55,11 @@ export class TaskTelemetryAccumulator {
   thoughtCount = 0;
   loopDetected = false;
   retryCount = 0;
+  outputLimitHitCount = 0;
+  outputLimitSkipReason?: ReturnType<typeof outputLimitRecoverySkipReason>;
+  outputLimitRecoveryAttemptCount = 0;
+  outputLimitRecoverySuccessCount = 0;
+  outputLimitEscalationAttemptCount = 0;
   compactionCount = 0;
   approvalCount = 0;
   approvalRejectedCount = 0;
@@ -160,15 +154,6 @@ export class TaskTelemetryAccumulator {
     for (const tool of toolUses) this.toolNames.add(tool.name);
   }
 
-  reportInputPrompt(params: InputPromptReportParams): void {
-    if (!this.config) return;
-    const attributes = {
-      ...params,
-      ...this.previousTurnFields(params.previous_task_id),
-    };
-    publishQueryFact(EVENT_NAMES.INPUT_PROMPT, attributes, this.config);
-  }
-
   reportTaskEnded(trigger: TaskTrigger, params: TaskEndedReportParams): void {
     const finished = { ...params, ...this.taskFields() };
     recordCliTaskTotals(finished);
@@ -222,22 +207,6 @@ export class TaskTelemetryAccumulator {
       lines_added: this.linesAdded,
       lines_removed: this.linesRemoved,
       denied_tool_names: Array.from(this.deniedToolNames),
-    };
-  }
-
-  previousTurnFields(previousTaskId: string | undefined): PreviousTurnFields {
-    const previous =
-      this.config && getTurnEpilogue(this.config, this.sessionId);
-    // Keep transcript identity and snapshot identity aligned, including rewind.
-    if (!previous || previous.taskId !== previousTaskId) return {};
-    return {
-      previous_turn_terminal_reason: previous.terminalReason,
-      previous_turn_business_state: previous.businessStateFinal,
-      previous_turn_had_denial: previous.deniedToolNames.length > 0,
-      previous_turn_denied_tools: [...previous.deniedToolNames],
-      seconds_since_previous_turn_end: Math.round(
-        (Date.now() - previous.endedAt) / 1000,
-      ),
     };
   }
 

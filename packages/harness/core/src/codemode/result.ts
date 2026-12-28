@@ -209,7 +209,7 @@ export async function buildCodeModeResult(
   };
   emitCodeModeScriptEvent(
     {
-      sessionId: ctx.sessionId,
+      sessionId: ctx.sessionId ?? cell.origin.sessionId,
       promptId: ctx.promptId,
       callId: ctx.callId,
       mode: cell.origin.mode,

@@ -742,6 +742,41 @@ describe('auto-memory relevant recall', () => {
     ).toEqual([bodyOnly]);
   });
 
+  it('excludes CJK bigram body-only matches in structured mode', () => {
+    const cases: Array<[string, string, string]> = [
+      ['zh-body-only.md', '上线前确认监控和回滚开关。', '上线前确认监控'],
+      [
+        'ja-hiragana-body.md',
+        'ひらがなのとうこにそなえたきろく。',
+        'ひらがなのとうこ',
+      ],
+      [
+        'ja-katakana-body.md',
+        'ロールバックとリトライ手順を確認する。',
+        'ロールバック',
+      ],
+      [
+        'ko-body-only.md',
+        '배포 전에 모니터링과 롤백 스위치를 확인한다.',
+        '모니터링과 롤백',
+      ],
+    ];
+
+    for (const [filename, body, query] of cases) {
+      const bodyOnly = memoryDoc(
+        filename,
+        'reference',
+        'Operational notes',
+        'Miscellaneous guidance',
+        body,
+      );
+      expect(selectRelevantAutoMemoryDocuments(query, [bodyOnly])).toEqual([]);
+      expect(
+        selectRelevantAutoMemoryDocuments(query, [bodyOnly], 5, false),
+      ).toEqual([bodyOnly]);
+    }
+  });
+
   it('returns selector-selected memory bodies in legacy mode without a tree', async () => {
     vi.mocked(config.getMemoryRecallMode).mockReturnValue('legacy');
     vi.mocked(selectRelevantAutoMemoryDocumentsByModel).mockResolvedValue([

@@ -13,17 +13,17 @@
  *   - cmd/update/curlbash_updater.go: HttpDownload()
  */
 
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, readFileSync } from 'node:fs';
 import { release as osRelease } from 'node:os';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { BRAND_FIXED_CLI_BIN, runLogger } from '@qwen-code/core';
+import { BRAND_FIXED_CLI_BIN, proxiedFetch, runLogger } from '@qwen-code/core';
 import { valid as isValidSemver } from 'semver';
 
 import type { ManifestJSON, ManifestFile } from './updateTypes.js';
 import { withErrorContext } from './updateErrors.js';
+import { detectMusl } from '../install/systemInfo.js';
 import {
   MANIFEST_FETCH_TIMEOUT_MS,
   DOWNLOAD_TIMEOUT_MS,
@@ -199,21 +199,6 @@ const ARCH_MAP: Record<string, string> = {
 // Source of truth: scripts/build-config.json → windows.bunMinBuild
 // A test in __tests__/manifest.test.ts asserts this stays in sync.
 const WINDOWS_BUN_MIN_BUILD = 17763;
-const WINDOWS_AVX2_FEATURE_ID = 40;
-const WINDOWS_AVX2_CHECK_TIMEOUT_MS = 3000;
-
-const WINDOWS_AVX2_POWERSHELL_SCRIPT = `
-$ErrorActionPreference = 'Stop'
-try {
-  $signature = '[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=false)] public static extern bool IsProcessorFeaturePresent(uint ProcessorFeature);'
-  if (-not ('CliProcessorFeature.ProcessorFeature' -as [type])) {
-    Add-Type -Namespace CliProcessorFeature -Name ProcessorFeature -MemberDefinition $signature -ErrorAction Stop
-  }
-  if ([CliProcessorFeature.ProcessorFeature]::IsProcessorFeaturePresent(${WINDOWS_AVX2_FEATURE_ID})) { 'true' } else { 'false' }
-} catch {
-  'unknown'
-}
-`.trim();
 
 export function getWindowsBuildNumber(release = osRelease()): number | null {
   const parts = release.split('.');
@@ -255,13 +240,6 @@ function isWindowsBuildCompatible(
     return false;
   }
   return true;
-}
-
-export function parseWindowsAvx2Support(output: string): boolean | null {
-  const lastLine = output.trim().split(/\r?\n/).pop()?.trim().toLowerCase();
-  if (lastLine === 'true') return true;
-  if (lastLine === 'false') return false;
-  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -329,76 +307,6 @@ export function hasBunOptimizedX64Cpu(): boolean {
   return _hasBunOptimizedX64Cpu;
 }
 
-/**
- * Check if the CPU supports AVX2 instructions by reading /proc/cpuinfo.
- * This remains a literal AVX2 probe for install telemetry; binary selection
- * uses hasBunOptimizedX64Cpu() instead.
- */
-let _hasAVX2: boolean | null = null;
-export function hasAVX2(): boolean {
-  if (_hasAVX2 !== null) return _hasAVX2;
-  if (process.platform !== 'linux' || process.arch !== 'x64') {
-    _hasAVX2 = true;
-    return true;
-  }
-  try {
-    const cpuinfo = readFileSync('/proc/cpuinfo', 'utf-8');
-    _hasAVX2 = hasRequiredLinuxCpuFlags(cpuinfo, ['avx2']);
-  } catch {
-    _hasAVX2 = true;
-  }
-  return _hasAVX2;
-}
-
-/**
- * Check Windows AVX2 runtime availability with the OS API.
- *
- * IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE = 40) accounts for
- * both CPU support and Windows enabling the required processor state.
- * Returns null when the OS API cannot be queried.
- */
-let _hasWindowsAVX2: boolean | null | undefined;
-export function getWindowsAvx2Support(
-  platform: NodeJS.Platform | string = process.platform,
-): boolean | null {
-  if (platform !== 'win32') return true;
-  if (_hasWindowsAVX2 !== undefined) return _hasWindowsAVX2;
-
-  for (const command of ['powershell.exe', 'pwsh.exe']) {
-    const result = spawnSync(
-      command,
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        WINDOWS_AVX2_POWERSHELL_SCRIPT,
-      ],
-      {
-        encoding: 'utf-8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: WINDOWS_AVX2_CHECK_TIMEOUT_MS,
-        windowsHide: true,
-      },
-    );
-
-    if (result.error) {
-      continue;
-    }
-
-    const detected = parseWindowsAvx2Support(result.stdout);
-    if (detected !== null) {
-      _hasWindowsAVX2 = detected;
-      return detected;
-    }
-  }
-
-  _hasWindowsAVX2 = null;
-  runLogger.debug('[Manifest] Unable to determine Windows AVX2 support');
-  return null;
-}
-
 // ---------------------------------------------------------------------------
 // Manifest fetching
 // ---------------------------------------------------------------------------
@@ -462,7 +370,7 @@ async function fetchManifestFromURL(url: string): Promise<ManifestJSON> {
   );
 
   try {
-    const response = await fetch(url, {
+    const response = await proxiedFetch(url, {
       headers: { 'User-Agent': USER_AGENT },
       signal: controller.signal,
     });
@@ -507,7 +415,7 @@ export async function fetchLatestVersion(
       MANIFEST_FETCH_TIMEOUT_MS,
     );
     try {
-      const response = await fetch(url, {
+      const response = await proxiedFetch(url, {
         headers: { 'User-Agent': USER_AGENT },
         signal: controller.signal,
       });
@@ -542,12 +450,31 @@ export function pickFileForPlatform(
   arch: NodeJS.Architecture | string,
   windowsBuild = platform === 'win32' ? getWindowsBuildNumber() : null,
   linuxHasBunOptimizedX64?: boolean | null,
+  isMusl?: boolean,
 ): ManifestFile | null {
   const targetOS = OS_MAP[platform];
   const targetArch = ARCH_MAP[arch];
 
   if (!targetOS || !targetArch) {
     runLogger.debug(`[Manifest] Unsupported platform: ${platform}/${arch}`);
+    return null;
+  }
+
+  // libc is an ABI requirement, so select it before a glibc CPU variant.
+  const needsMusl =
+    targetOS === 'linux' &&
+    (isMusl ?? (platform === process.platform && detectMusl()));
+  if (needsMusl) {
+    const muslMatch = files.find((file) => {
+      const fileArch = file.arch.toLowerCase();
+      return (
+        file.os.toLowerCase() === targetOS &&
+        fileArch.endsWith('-musl') &&
+        ARCH_MAP[fileArch.slice(0, -5)] === targetArch
+      );
+    });
+    if (muslMatch) return muslMatch;
+    runLogger.debug('[Manifest] No musl variant in manifest');
     return null;
   }
 
@@ -743,7 +670,7 @@ async function downloadFileOnce(
   };
 
   try {
-    const response = await fetch(url, {
+    const response = await proxiedFetch(url, {
       headers: { 'User-Agent': USER_AGENT },
       redirect: privateUrl ? 'error' : 'follow',
       signal: controller.signal,

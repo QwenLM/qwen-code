@@ -17,7 +17,7 @@ export const MAX_RESULT_CHARS = 24_000;
 export const MAX_RESULT_BYTES = 24_000;
 /** Names one card for its saved view state; not part of the document hash. */
 export const CARD_ID = /^gc_[A-Za-z0-9_-]{16,64}$/;
-const NON_BLANK_TEXT = /[^\s\u200c\u200d]/u;
+export const NON_BLANK_TEXT = /[^\s\u200c\u200d]/u;
 const textSchema = z.string({
   error: (issue) =>
     issue.code === 'invalid_type' ? 'Expected text.' : undefined,
@@ -104,7 +104,8 @@ function checkResultBudget(value: unknown): void {
   }
 }
 
-function sweep(value: string): string {
+/** Removes characters a reader cannot see, which could hide or reorder text. */
+export function sweep(value: string): string {
   return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) =>
     ['\n', '\t', '\u200c', '\u200d'].includes(character) ? character : '',
   );

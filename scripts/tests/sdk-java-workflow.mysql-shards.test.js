@@ -21,17 +21,21 @@ const workflow = readFileSync('.github/workflows/sdk-java.yml', 'utf8');
 
 describe('SDK Java MySQL shard selection', () => {
   it.skipIf(process.platform === 'win32').each([
-    { modern: true, suite: 'unit', mode: 'unit' },
+    { modern: true, suite: 'unit-1', mode: 'unit', unitSharded: true },
+    { modern: true, suite: 'unit-2', mode: 'unit', unitSharded: true },
+    { modern: true, suite: 'unit-1', mode: 'unit', unitSharded: false },
+    { modern: true, suite: 'unit-2', mode: 'skip', unitSharded: false },
     { modern: true, suite: 'integration', mode: 'integration', sharded: true },
     { modern: true, suite: 'persistence', mode: 'integration', sharded: true },
     { modern: true, suite: 'persistence', mode: 'skip' },
     { modern: false, suite: 'persistence', mode: 'skip' },
     { modern: true, suite: 'integration', mode: 'integration' },
     { modern: false, suite: 'integration', mode: 'combined' },
-    { modern: false, suite: 'unit', mode: 'skip' },
+    { modern: false, suite: 'unit-1', mode: 'skip' },
+    { modern: false, suite: 'unit-2', mode: 'skip' },
   ])(
-    'selects $mode for the $suite leg (new profile: $modern, sharded: $sharded)',
-    ({ modern, suite, mode, sharded }) => {
+    'selects $mode for the $suite leg (new profile: $modern, sharded: $sharded, unitSharded: $unitSharded)',
+    ({ modern, suite, mode, sharded, unitSharded }) => {
       const { steps } = parse(workflow).jobs['mysql-integration'];
       const select = steps.find((s) => s.id === 'managed_validation');
       const verify = steps.find((s) => s.run?.includes('-Pmysql-integration'));
@@ -54,6 +58,26 @@ describe('SDK Java MySQL shard selection', () => {
         const checker = 'scripts/check-failsafe-reports.js';
         mkdirSync(join(dir, 'scripts'));
         writeFileSync(join(dir, checker), sharded ? readFileSync(checker) : '');
+        const unitHelper = '.github/scripts/managed-agent-gate-unit-shards.mjs';
+        if (unitSharded) {
+          mkdirSync(dirname(join(dir, unitHelper)), { recursive: true });
+          writeFileSync(join(dir, unitHelper), readFileSync(unitHelper));
+          const src = join(
+            dir,
+            dirname(pom),
+            'src/test/java',
+            ...base.split('.'),
+          );
+          mkdirSync(src, { recursive: true });
+          writeFileSync(
+            join(src, 'AlphaTest.java'),
+            'class AlphaTest { @Test void a() {} }',
+          );
+          writeFileSync(
+            join(src, 'BetaTest.java'),
+            'class BetaTest { @Test void b() {} }',
+          );
+        }
         if (sharded) {
           writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
           const src = join(
@@ -85,8 +109,10 @@ describe('SDK Java MySQL shard selection', () => {
         expect(selected.error).toBeUndefined();
         expect(selected.status, selected.stderr).toBe(0);
         const selectedMode = readFileSync(output, 'utf8');
+        const emitsShard =
+          Boolean(sharded) || (Boolean(unitSharded) && mode === 'unit');
         expect(selectedMode).toBe(
-          (sharded ? `shard=${suite}\n` : '') + `mode=${mode}\n`,
+          (emitsShard ? `shard=${suite}\n` : '') + `mode=${mode}\n`,
         );
         if (mode === 'skip') return;
 
@@ -112,20 +138,35 @@ describe('SDK Java MySQL shard selection', () => {
           expect(tested.error).toBeUndefined();
           expect(tested.status, tested.stdout + tested.stderr).toBe(status);
           const calls = tested.stdout.match(/^mvn .*$/gm);
-          expect(calls).toHaveLength(2);
+          const expectedCalls =
+            mode === 'unit' && unitSharded && suite === 'unit-1' && status === 0
+              ? 3
+              : 2;
+          expect(calls).toHaveLength(expectedCalls);
           expect(calls[0]).toContain('-Dmaven.javadoc.skip=true install>');
           const command = calls[1];
           if (mode === 'unit') {
-            expect(command).toBe(
-              'mvn <--batch-mode --no-transfer-progress -Dqwen.ci.deduplicate-broker-tests=true clean test>',
-            );
+            if (unitSharded) {
+              expect(command).toMatch(
+                /^mvn <--batch-mode --no-transfer-progress -T 2 -Djacoco\.skip=true -Dqwen\.ci\.deduplicate-broker-tests=true -Dsurefire\.failIfNoSpecifiedTests=false -Dtest=com\.alibaba\.qwen\.code\.managedagent\.\w+Test clean test-compile surefire:test@default-test>$/,
+              );
+              if (suite === 'unit-1' && status === 0) {
+                expect(calls[2]).toBe(
+                  'mvn <--batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -Dqwen.ci.deduplicate-broker-tests=true test-compile surefire:test@broker-native-producer-tests>',
+                );
+              }
+            } else {
+              expect(command).toBe(
+                'mvn <--batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -Dqwen.ci.deduplicate-broker-tests=true clean test>',
+              );
+            }
           } else {
             const flag =
               mode === 'combined'
                 ? '-Dqwen.ci.deduplicate-broker-tests=true'
                 : '-Dqwen.ci.mysql-integration-only=true';
             expect(command).toContain(
-              `-Pmysql-integration ${flag}${selector} -Dmysql.integration.forks=2 `,
+              `-T 2 -Djacoco.skip=true -Pmysql-integration ${flag}${selector} -Dmysql.integration.forks=2 `,
             );
             expect(command.match(/-Dqwen\.ci\./g)).toHaveLength(1);
             expect(command).toMatch(/ clean verify checkstyle:check>$/);

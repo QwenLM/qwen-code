@@ -351,7 +351,7 @@ test('inspects an active watch without leaving the session @smoke', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('lists the PR watches and stops one in the session that owns it @smoke', async ({
+test('lists the PR watches and stops one in the session that owns it', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 860 });
@@ -380,7 +380,7 @@ test('lists the PR watches and stops one in the session that owns it @smoke', as
   await expect(pageView).toContainText('PR merged');
   await expect(watches.nth(0).getByText(/Should the cache key/)).toBeVisible();
   await expect(watches.nth(2)).toBeHidden();
-  await expect(pageView).toContainText('CI failing');
+  await expect(pageView).toContainText('Checks failing');
   await expect(pageView).toContainText('Approved');
   const search = pageView.getByRole('searchbox');
   await search.fill('strategy');
@@ -448,13 +448,10 @@ test('shows observation diagnostics on the PR watches page only when abnormal', 
             key: 'github.com/acme/widgets#12',
             observedAt: new Date(now - 4 * 60_000).toISOString(),
             detailObservedAt: new Date(now - 2 * 60_000).toISOString(),
-            state: 'open',
-            checks: 'pending',
             eval: {
               awaitingBaseline: 'checks',
               checksPending: true,
               checksAwaitedSince: new Date(now - 6 * 60_000).toISOString(),
-              conflicting: false,
             },
             ended: false,
             pendingCount: 2,

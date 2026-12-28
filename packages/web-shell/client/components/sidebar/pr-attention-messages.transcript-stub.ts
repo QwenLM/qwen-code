@@ -7,3 +7,4 @@
 export const PR_ATTENTION_MESSAGES_EN = {};
 export const PR_ATTENTION_MESSAGES_ZH = {};
 export const PR_ATTENTION_MESSAGES_RU = {};
+export const PR_ATTENTION_MESSAGES_JA = {};

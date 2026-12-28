@@ -28,10 +28,10 @@ isolation and link security.
    `session_store`, `client_files`, `event_dispatch`) with call count, total
    duration, mean duration, max single-call duration, error count, and phase
    breakdowns in milliseconds, plus recent slow calls and recent turn traces.
-3. Provide a standalone, reusable `ManagedTurnTraceList` component suitable for
-   both `ManagedComponentTimingsSection` and `ManagedDiagnosticsPanel`, with
-   one-click `traceId` copy (including non-secure-context fallback) and strict
-   external `traceUrl` allowlist validation.
+3. Provide a standalone `ManagedTurnTraceList` component rendered inside
+   `ManagedComponentTimingsSection`, with one-click `traceId` copy (including
+   non-secure-context fallback) and strict external `traceUrl` allowlist
+   validation.
 4. Keep the module self-contained across all 5 Web Shell languages (`en`,
    `zh-CN`, `zh-TW`, `ru`, `ar`), dark/light themes, RTL layouts, and scaled
    typography tokens without modifying any shared files in this slice.
@@ -132,11 +132,11 @@ Response (`schemaVersion: 1`):
 ## Validation Plan & Acceptance Criteria
 
 - Unit tests:
-  - `managed-component-timings-client.test.ts`: HTTP request shape,
-    `schemaVersion` / `sessionId` fail-closed checks, abnormal number
-    sanitization, `sanitizeSafeTraceUrl` allowlist, 5-language completeness.
+  - `managed-component-timings-client.test.ts`: `schemaVersion` / `sessionId`
+    fail-closed checks, abnormal number and prototype-key sanitization,
+    `sanitizeSafeTraceUrl` allowlist, 5-language completeness.
   - `ManagedTurnTraceList.test.tsx`: duration formatting, copy success/failure
-    and race protection, malicious `traceUrl` rejection, empty/compact/RTL
+    and race protection, malicious `traceUrl` rejection, empty/localized/RTL
     rendering.
   - `ManagedComponentTimingsSection.test.tsx`: disabled zero-DOM/zero-request,
     collapsed zero-request, lazy expand, 5-group/slow-call/turn rendering,
@@ -149,10 +149,13 @@ Response (`schemaVersion: 1`):
 ## Parent Integration Wiring
 
 - **`ManagedUsageTab.tsx`**: Pass `componentTimingsEnabled` (from
-  `capabilities.componentTimings === true`) and a `componentTimingsReader`
-  (or `diagnostics.getComponentTimings`) and render
+  `capabilities.componentTimings === true`) and a reader wrapping
+  `diagnostics.getComponentTimings`, rendering
   `<ManagedComponentTimingsSection enabled={...} sessionId={sessionId} clientId={clientId} reader={...} active={active} />`
-  inside the usage view.
-- **`ManagedDiagnosticsPanel.tsx`**: Reuse
-  `<ManagedTurnTraceList turns={recentTurns} compact />` wherever turn-level
-  trace correlation is displayed.
+  via `TokenUsagePanel`'s `footer` slot.
+- **`ManagedComponentTimingsSection.tsx`**: Renders
+  `<ManagedTurnTraceList turns={snapshot.recentTurns} copyText={copyText} />`
+  inside both `available` and post-restart `not_recorded` states so persisted
+  turn traces remain accessible after in-memory timings reset.
+  `ManagedDiagnosticsPanel.tsx` keeps its own turn list and does not mount
+  `ManagedTurnTraceList`.

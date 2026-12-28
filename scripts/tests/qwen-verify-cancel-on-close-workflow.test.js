@@ -15,6 +15,9 @@ import {
 
 const rawTriage = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
 const triageDoc = parse(rawTriage);
+const preflightDoc = parse(
+  readFileSync('.github/workflows/qwen-verify-preflight.yml', 'utf8'),
+);
 
 describe('qwen-verify-cancel-on-close workflow', () => {
   it('is called on PR close with per-PR concurrency, minimal permissions, and no checkout', () => {
@@ -126,7 +129,7 @@ describe('qwen-verify-cancel-on-close workflow', () => {
     ).toBe(false);
     expect(triageDoc['run-name']).toContain('github.event.pull_request.number');
     expect(triageDoc['run-name']).toContain('github.event.issue.number');
-    const verifyRun = triageDoc.jobs.verify.steps
+    const verifyRun = preflightDoc.jobs.preflight.steps
       .map((s) => s.run ?? '')
       .join('\n');
     for (const marker of [
@@ -141,7 +144,7 @@ describe('qwen-verify-cancel-on-close workflow', () => {
     // The two publishers and this third parser's writer must be the SAME
     // GitHub identity, not merely two tokens that happen to have permission.
     expect(
-      triageDoc.jobs.verify.steps.find((s) => s.id === 'pr').env.GH_TOKEN,
+      preflightDoc.jobs.preflight.steps.find((s) => s.id === 'pr').env.GH_TOKEN,
     ).toBe(doc.jobs['cancel-verify'].steps[1].env.GH_TOKEN);
     expect(
       triageDoc.jobs['publish-verify'].steps.find(

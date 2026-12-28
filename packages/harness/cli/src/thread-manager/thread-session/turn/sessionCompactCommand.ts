@@ -7,13 +7,12 @@
 
 /**
  * 会话链的手动 `/compact` 执行器。帧序：`status('compacting')` → 压缩 → `status(null)` →
- * 新历史投影 → `Compacted` 本地命令回显 → `num_turns: 0` 的合成 `result`。帧构造器在
+ * 新增记录投影 → `Compacted` 本地命令回显 → `num_turns: 0` 的合成 `result`。帧构造器在
  * `compactWireFrames.ts`；执行体是中立端口 `SessionManualCompactor`，本模块不 import
  * 执行内核，也不产 `command_lifecycle` 帧、不碰 turn 记账。
  */
 
 import {
-  getCompactionReplayMessages,
   runLogger,
   uiTelemetryService,
   type ModelStreamUserContent,
@@ -54,7 +53,7 @@ export interface SessionCompactCommandDeps {
 
 /**
  * 执行一次手动压缩并产出本轮的全部 wire 帧：成功产边界时先清零 UI 遥测的上次 prompt
- * token 计数（压缩后旧计数已失真），再逐条投影新历史；`newHistory` 为空（NOOP / 失败）
+ * token 计数（压缩后旧计数已失真），再逐条投影新增记录；`newHistory` 为空（NOOP / 失败）
  * 时只发合成 result。生成器永不抛：终态帧就是正常返回路径，调用方据此结算命令生命周期。
  */
 export async function* runSessionCompactCommand(
@@ -89,7 +88,7 @@ export async function* runSessionCompactCommand(
         durationMs: Date.now() - startedAt,
       });
       uiTelemetryService.setLastPromptTokenCount(0);
-      for (const message of getCompactionReplayMessages(result.newHistory)) {
+      for (const message of result.messagesToEmit) {
         for (const projected of projectPostCompactMessages(
           message,
           sessionId,

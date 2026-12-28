@@ -14,6 +14,13 @@ import {
 } from '../../presets/custom-provider.js';
 
 describe('generateCustomEnvKey', () => {
+  it('preserves the hash and leaves room for the purpose on long endpoints', () => {
+    const base = 'https://example.org/' + 'x'.repeat(150);
+    const key = generateCustomEnvKey(AuthType.USE_OPENAI, base);
+    expect(key + '_AUXILIARY').toHaveLength(128);
+    expect(key).toMatch(/_[A-F0-9]{12}$/);
+    expect(generateCustomEnvKey(AuthType.USE_OPENAI, base + '2')).not.toBe(key);
+  });
   it('produces a deterministic URL-based key with a stable hash suffix', () => {
     const key1 = generateCustomEnvKey(
       AuthType.USE_OPENAI,

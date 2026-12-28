@@ -30,6 +30,7 @@ import {
   buildDaemonResourceHeadroom,
   hasActiveHostMemoryAlert,
   type DaemonLoadAdmissionSnapshot,
+  type DaemonResourceHeadroom,
 } from './daemon-resource-headroom';
 import { DaemonResourcePills } from './DaemonResourcePills';
 import { getFastModelCopy } from './fast-model-copy';
@@ -52,6 +53,7 @@ export function resolveSidebarResourceSummary(input: {
   readonly showResourceStrip?: boolean;
   readonly language: WebShellLanguage;
 }): {
+  readonly headroom: DaemonResourceHeadroom;
   readonly hasStrips: boolean;
   /** True when a non-overload health strip is shown in the rail. */
   readonly hasRailAlert: boolean;
@@ -85,6 +87,7 @@ export function resolveSidebarResourceSummary(input: {
     hasRailAlert ||
     Boolean(input.showResourceStrip && headroom.hasAny);
   return {
+    headroom,
     hasStrips,
     hasRailAlert,
     railStripCount,

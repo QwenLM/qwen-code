@@ -61,10 +61,21 @@ test('sidebar selection preserves layout and archives without confirmation', asy
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   expect(await toggle.boundingBox()).toEqual(before);
-  await page
+  const first = page
     .getByRole('checkbox', { name: 'Select Selection first', exact: true })
-    .first()
-    .click();
+    .first();
+  for (
+    let i = 0;
+    i < 25 &&
+    !(await first.evaluate((element) => element === document.activeElement));
+    i++
+  ) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(first).toBeFocused();
+  await expect(first).toHaveCSS('outline-style', 'solid');
+  await expect(first).toHaveCSS('outline-width', '2px');
+  await first.click();
   await page
     .getByRole('checkbox', { name: 'Select Selection second', exact: true })
     .first()
@@ -122,6 +133,13 @@ test('sidebar selection supports workspace select-all and confirmed idle-only bu
         sessionId: 'idle',
         workspaceCwd: cwd,
         displayName: 'Selection idle',
+        prs: [
+          {
+            number: 42,
+            url: 'https://github.com/o/r/pull/42',
+            state: 'merged',
+          },
+        ],
         createdAt: '2026-01-01T00:00:00Z',
         updatedAt: '2026-01-01T00:00:00Z',
         clientCount: 0,
@@ -159,6 +177,14 @@ test('sidebar selection supports workspace select-all and confirmed idle-only bu
     .getByRole('button', { name: 'Select sessions', exact: true })
     .click();
 
+  const idleRow = page
+    .getByRole('checkbox', { name: 'Select Selection idle' })
+    .first()
+    .locator('..');
+  await expect(idleRow.locator('[data-web-shell-pr-badge]')).toHaveText('#42');
+  await expect(
+    page.getByRole('checkbox', { name: 'Select Selection running' }).first(),
+  ).toContainText('Running');
   await page
     .getByRole('button', {
       name: 'Select all visible sessions in sidebar-selection-delete',
@@ -184,6 +210,16 @@ test('sidebar selection supports workspace select-all and confirmed idle-only bu
   await expect(dialog).toContainText('Delete 2 sessions?');
   await expect(dialog).toContainText('Includes the current conversation');
   await expect(dialog).toContainText('1 selected session is running');
+  await expect(
+    dialog.getByRole('region', { name: '3 sessions selected' }),
+  ).toBeFocused();
+  const included = dialog.getByRole('list', { name: 'Delete' });
+  await expect(included).toContainText('Selection idle');
+  await expect(included.locator('[data-web-shell-pr-badge]')).toHaveText('#42');
+  await expect(included).not.toContainText('Selection running');
+  await expect(dialog.getByRole('list', { name: 'Skipped' })).toContainText(
+    'Selection running',
+  );
   await page.screenshot({
     path: testInfo.outputPath('sidebar-multiselect-delete-confirm.png'),
   });
@@ -203,6 +239,104 @@ test('sidebar selection supports workspace select-all and confirmed idle-only bu
   await expect(
     page.getByRole('status').filter({ hasText: '1 session selected' }),
   ).toBeVisible();
+});
+
+test('narrow selection distinguishes identical titles without hover', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const cwd = '/tmp/sidebar-review';
+  const stamp = '2026-01-01T00:00:00Z';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd: cwd,
+    sessionId: 'current',
+    capabilities: {
+      features: [
+        'session_archive',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
+        'session_organization',
+      ],
+    },
+    sessions: ['current', 'other'].map((sessionId, index) => ({
+      sessionId,
+      workspaceCwd: cwd,
+      displayName: 'Review changes',
+      createdAt: stamp,
+      updatedAt: stamp,
+      clientCount: 0,
+      hasActivePrompt: index === 1,
+      prs: [
+        {
+          number: 42 + index,
+          url: `https://github.com/o/r/pull/${42 + index}`,
+          state: index ? ('open' as const) : ('merged' as const),
+          activity: index
+            ? {
+                observedAt: stamp,
+                checks: 'failing' as const,
+                mergeable: 'conflicting' as const,
+              }
+            : undefined,
+        },
+      ],
+    })),
+  });
+  scenario.sessions.push({
+    sessionId: 'child',
+    parentSessionId: 'current',
+    workspaceCwd: cwd,
+    displayName: 'API changes',
+    createdAt: stamp,
+    updatedAt: stamp,
+    clientCount: 0,
+    hasActivePrompt: true,
+    branch: { name: 'fix/api', baseBranch: 'main' },
+    prs: [{ number: 44, url: 'https://github.com/o/r/pull/44', state: 'open' }],
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto('/session/current?theme=dark');
+  await daemon.sse.waitForConnection('current');
+  await daemon.sendEvent(
+    replayCompleteEvent({ sessionId: 'current', replayedCount: 0 }),
+  );
+  await page.getByRole('button', { name: 'Toggle menu', exact: true }).click();
+  const sidebar = page.locator('[data-sidebar-shell]');
+  await sidebar
+    .getByRole('button', { name: 'Select sessions', exact: true })
+    .click();
+  for (const number of [42, 43]) {
+    const badge = sidebar
+      .locator('[data-web-shell-pr-badge]')
+      .filter({ hasText: `#${number}` })
+      .first();
+    await expect(badge).toBeVisible();
+    const row = badge.locator('..');
+    await expect(
+      row.getByRole('checkbox', { name: 'Select Review changes' }),
+    ).toBeVisible();
+    expect(
+      await row.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
+  }
+  await sidebar.locator('[data-web-shell-session-tree-count]').click();
+  const child = sidebar.locator('[data-session-tree-depth="1"]');
+  const checkbox = child.getByRole('checkbox', { name: 'Select API changes' });
+  const pr = child.locator('[data-web-shell-pr-badge]');
+  await expect(pr).toHaveText('#44');
+  await expect(pr).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('selection-narrow.png') });
+  for (const text of ['Running', 'fix/api']) {
+    const label = checkbox.getByText(text, { exact: true });
+    await expect(label).toBeVisible();
+    expect
+      .soft(await label.evaluate((el) => el.scrollWidth - el.clientWidth), text)
+      .toBe(0);
+  }
+  await pr.click();
+  await expect(checkbox).toHaveAttribute('aria-checked', 'false');
 });
 
 test('workspace select-all never selects or deletes pinned members in a named group', async ({

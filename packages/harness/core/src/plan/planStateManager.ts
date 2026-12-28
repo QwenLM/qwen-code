@@ -280,6 +280,23 @@ export class PlanStateManager {
   }
 
   /**
+   * Rotate the plan file when a new plan iteration starts.
+   *
+   * A session reuses one plan file while a plan is being drafted and reviewed.
+   * Once plan mode has exited, the next entry is a new plan: give it a fresh
+   * file so the approval preview can never read a previous iteration's content.
+   * Returns true when a new slug was allocated.
+   */
+  beginNewPlanIteration(sessionId: string, plansDir: string): boolean {
+    if (!this._hasExitedPlanModeInSession) return false;
+
+    const previous = this.slugCache.get(sessionId);
+    const next = this.resolveUniqueSlug(plansDir, `session=${sessionId}`);
+    this.slugCache.set(sessionId, next);
+    return next !== previous;
+  }
+
+  /**
    * Restore a known slug for a session (used during /resume).
    *
    * @param sessionId The session to restore.

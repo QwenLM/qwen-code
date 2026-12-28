@@ -67,6 +67,7 @@ export interface ThreadSessionDeclarations {
   readonly planMode?: boolean;
   readonly independentPlanModeControls?: boolean;
   readonly promptSuggestions?: boolean;
+  readonly promptSuggestionAppend?: unknown;
   // ── 装配开关与能力声明 ──
   readonly goalMaxTurns?: unknown;
   readonly modelPolicyProvider?: boolean;
@@ -88,6 +89,8 @@ export interface ThreadSessionDeclarations {
   readonly clearReasoningEffort?: boolean;
   readonly contextWindow?: unknown;
   readonly includePartialMessages?: unknown;
+  /** 外发子 Agent 的 text / thinking 块；缺席时保持只外发 tool_use。 */
+  readonly forwardSubagentText?: unknown;
   readonly includeShellProgress?: boolean;
   readonly modelRequestPatches?: unknown;
   readonly skills?: unknown;
@@ -221,10 +224,30 @@ export interface ThreadGoalResult {
   readonly goal: unknown | null;
 }
 
+export interface ThreadDirectoriesOptions {
+  /**
+   * Record the resulting directory list in the transcript now, so resume restores it.
+   * Defaults to false. false does not keep the change out of the transcript: the
+   * writer also snapshots the workspace directories when it starts, and a later
+   * persisted call records the full list.
+   */
+  readonly persist?: boolean;
+}
+
 export interface ThreadAddDirectoriesResult {
   readonly added: readonly string[];
   readonly failed: ReadonlyArray<{ path: string; error: string }>;
   readonly directories: readonly string[];
+  /** Set when the change applied but persisting or refreshing memory failed. */
+  readonly warnings?: readonly string[];
+}
+
+export interface ThreadRemoveDirectoriesResult {
+  readonly removed: readonly string[];
+  readonly failed: ReadonlyArray<{ path: string; error: string }>;
+  readonly directories: readonly string[];
+  /** Set when the change applied but persisting or refreshing memory failed. */
+  readonly warnings?: readonly string[];
 }
 
 export interface ThreadAppliedFlagSettings {
@@ -237,6 +260,14 @@ export interface ThreadAppliedFlagSettings {
 export interface ThreadProxyResult {
   readonly proxy: string | null;
 }
+
+export interface ThreadLanguageResult {
+  readonly language: string | null;
+}
+
+export type ThreadLanguageOutcome =
+  | { readonly sessionId: string; readonly ok: true }
+  | { readonly sessionId: string; readonly ok: false; readonly error: string };
 
 export interface ThreadSessionTitleResult {
   readonly title: string | null;

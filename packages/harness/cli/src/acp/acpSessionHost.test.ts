@@ -7,7 +7,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type * as acp from '@agentclientprotocol/sdk';
-import type { Config, SDKMessage } from '@qwen-code/core';
+import { makeFakeConfig, type Config, type SDKMessage } from '@qwen-code/core';
 import {
   createAcpSessionHost,
   refreshAcpSessionState,
@@ -260,6 +260,44 @@ describe('ACP prompt usage', () => {
         ],
       },
     });
+  });
+});
+
+describe('ACP session event observer', () => {
+  it('forwards every event to the observer and keeps projecting when it throws', async () => {
+    const onEvent = vi.fn(() => {
+      throw new Error('observer failed');
+    });
+    const { host } = createAcpSessionHost({
+      sessionId: 'session-1',
+      cwd: '/workspace',
+      clientCapabilities: undefined,
+      mcpServers: [],
+      additionalDirectories: [],
+      modelAdapter: createDefaultAcpModelAdapter(),
+      connection: {
+        sessionUpdate: vi.fn(async () => ({})),
+      } as unknown as acp.AgentSideConnection,
+      ensureAuthReady: async () => {},
+      resolveConfig: () => makeFakeConfig(),
+      setModeForExitPlan: async () => {},
+      onEvent,
+    });
+
+    const handle = host.beginPrompt('command-1', 'hello');
+    const started = {
+      kind: 'commandLifecycle',
+      commandUuid: 'command-1',
+      state: 'started',
+    } as const;
+    const completed = { ...started, state: 'completed' } as const;
+    host.events.emit(started);
+    host.events.emit(completed);
+
+    await expect(handle.promise).resolves.toMatchObject({
+      stopReason: 'end_turn',
+    });
+    expect(onEvent.mock.calls).toEqual([[started], [completed]]);
   });
 });
 

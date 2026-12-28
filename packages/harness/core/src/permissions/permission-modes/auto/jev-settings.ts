@@ -15,13 +15,51 @@ import {
   type JudgmentSettings,
 } from '../../../judgment/settings.js';
 import { expandEnvVars } from '../../../utils/envExpansion.js';
+import {
+  DEFAULT_JEV_CONTEXT_BUDGET,
+  type JevContextBudget,
+} from './jev-context-budget.js';
 
 export type JevQuestionMode = 'single' | 'multi';
 
 export interface AutoJudgmentSettings {
   classifier: 'llm' | 'jev';
   jevQuestionMode?: JevQuestionMode;
+  jevBudget?: Partial<JevContextBudget>;
   judgment?: JudgmentSettings;
+  /** Product default for hybrid Bash only; an explicit judgment takes precedence. */
+  hybridModel?: string;
+}
+
+function parseJevBudget(value: unknown): Partial<JevContextBudget> | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('Invalid JEV budget');
+  const budget: Partial<JevContextBudget> = {};
+  const keys = [
+    'maxBytes',
+    'targetBytes',
+    'maxEstimatedTokens',
+    'evidenceWindow',
+  ] as const;
+  for (const [key, limit] of Object.entries(value)) {
+    if (
+      !keys.includes(key as (typeof keys)[number]) ||
+      typeof limit !== 'number' ||
+      !Number.isSafeInteger(limit) ||
+      limit <= 0
+    )
+      throw new Error('Invalid JEV budget');
+    budget[key as (typeof keys)[number]] = limit;
+  }
+  // Omitted limits use the 60K default at request preparation, not a fallback
+  // for invalid explicit limits. Check partial overrides against that default.
+  if (
+    (budget.targetBytes ?? DEFAULT_JEV_CONTEXT_BUDGET.targetBytes) >
+    (budget.maxBytes ?? DEFAULT_JEV_CONTEXT_BUDGET.maxBytes)
+  )
+    throw new Error('Invalid JEV budget');
+  return budget;
 }
 
 // Never consume merged workspace settings here: a checkout must not select
@@ -29,11 +67,16 @@ export interface AutoJudgmentSettings {
 export function readAutoJudgmentSettings(
   options: {
     defaultJudgment?: JudgmentSettings;
+    defaultHybridModel?: string;
     parseJudgment?: (value: unknown) => JudgmentSettings | undefined;
   } = {},
 ): AutoJudgmentSettings {
   let raw: {
-    autoMode?: { classifier?: unknown; jevQuestionMode?: unknown };
+    autoMode?: {
+      classifier?: unknown;
+      jevQuestionMode?: unknown;
+      jevBudget?: unknown;
+    };
     judgment?: unknown;
   };
   try {
@@ -77,6 +120,7 @@ export function readAutoJudgmentSettings(
     const mode = raw.autoMode?.jevQuestionMode;
     if (mode !== undefined && mode !== 'single' && mode !== 'multi')
       return { classifier: 'jev' };
+    const jevBudget = parseJevBudget(raw.autoMode?.jevBudget);
     const judgment =
       raw.judgment === undefined
         ? options.defaultJudgment
@@ -86,7 +130,11 @@ export function readAutoJudgmentSettings(
     return {
       classifier: 'jev',
       judgment,
+      ...(raw.judgment === undefined && options.defaultHybridModel
+        ? { hybridModel: options.defaultHybridModel }
+        : {}),
       ...(mode === undefined ? {} : { jevQuestionMode: mode }),
+      ...(jevBudget === undefined ? {} : { jevBudget }),
     };
   } catch {
     return { classifier: 'jev' };

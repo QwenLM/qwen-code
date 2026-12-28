@@ -1,7 +1,7 @@
 # Capability parity: Managed Agent against the legacy daemon
 
 The TypeScript side of the parity matrix (issue #15075). The test
-`packages/cli/src/serve/capability-parity.test.ts` reads this file.
+`packages/serve/src/capability-parity.test.ts` reads this file.
 
 ## Managed routes
 

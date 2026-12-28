@@ -254,7 +254,7 @@ test('narrow mobile Event Inbox opens in-panel overlay and preserves search stat
 });
 
 for (const width of [390, 1360]) {
-  test(`Inbox Agent ${width}: manual triage, scoped read-only source and back @smoke`, async ({
+  test(`@smoke Inbox Agent ${width}: scheduler conflict, correction, preview and pause`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -271,6 +271,512 @@ for (const width of [390, 1360]) {
         },
       }),
       { baseURL: String(testInfo.project.use.baseURL) },
+    );
+    const north = { id: 'inbox-http:a', label: 'Test (HTTP · north)' };
+    const south = {
+      id: 'inbox-http:b',
+      label:
+        'Test (HTTP · south · gateway-team-south.service.example:8080 · QoxfMwxo)',
+    };
+    await page.route('**/daemon/inbox/agent', (route) =>
+      route.fulfill({ json: { models: [north, south], messages: [] } }),
+    );
+    const settings = {
+      mode: 'assist',
+      modelServiceId: south.id,
+      workspaceIds: ['project'],
+      instructions: 'persisted',
+      session: {
+        strategy: 'prefer_existing',
+        allowCreate: false,
+        useWorktree: true,
+        archive: 'never',
+        archiveDelayMinutes: 30,
+      },
+      limits: {
+        maxConcurrentTasks: 3,
+        maxTasksPerWorkspace: 2,
+        maxConcurrentDecisions: 2,
+        maxModelCallsPerHour: 60,
+        maxNewSessionsPerDay: 10,
+        maxAttemptsPerCase: 2,
+      },
+      knowledge: [],
+      policies: [],
+    };
+    const eventRefs = [{ id: 'e', version: 'v1' }];
+    const writes: unknown[] = [];
+    const manualWrites: unknown[] = [];
+    const previews: unknown[] = [];
+    const patches: unknown[] = [];
+    const filters: string[] = [];
+    let savedWorkspaces = [...settings.workspaceIds];
+    let savedSettings = settings;
+    let modelRemoved = false;
+    let removedCaseRequests = 0;
+    await page.route('**/daemon/inbox/agent/**', (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const revision = 1 + writes.length;
+      const state = revision === 3 ? 'pending' : 'awaiting_user';
+      const item = {
+        id: 'c',
+        correlationKey: 'pr:1',
+        workspaceId: 'project',
+        eventRefs,
+        policyIds: ['ci'],
+        state,
+        title: 'PR maintenance',
+        summary: 'Failed CI',
+        revision,
+        attempts: 0,
+        createdAt: 1,
+        updatedAt: 2,
+        decision: {
+          id: `d${revision}`,
+          caseRevision: revision,
+          settingsRevision: 1,
+          action: 'resume_session',
+          reason: 'Inspect failing job',
+          expectedOutcome: 'Green CI',
+          targetSessionId: 's',
+        },
+      };
+      const manual = {
+        id: 'm',
+        correlationKey: 'pr:9',
+        workspaceId: 'project',
+        eventRefs,
+        policyIds: ['ci'],
+        state: 'awaiting_user',
+        title: 'Manual review',
+        summary: 'Needs human check',
+        revision: 1,
+        attempts: 0,
+        createdAt: 1,
+        updatedAt: 2,
+      };
+      const unconfirmed = {
+        id: 'u',
+        correlationKey: 'pr:10',
+        workspaceId: 'project',
+        eventRefs,
+        policyIds: ['ci'],
+        state: 'awaiting_user',
+        title: 'Unconfirmed dispatch',
+        summary: 'Receipt unknown',
+        revision: 4,
+        attempts: 1,
+        createdAt: 1,
+        updatedAt: 2,
+        decision: {
+          id: 'du',
+          caseRevision: 3,
+          settingsRevision: 1,
+          action: 'resume_session',
+          reason: 'Inspect failing job',
+          expectedOutcome: 'Green CI',
+          targetSessionId: 's',
+        },
+      };
+      const reply = (json: unknown) => route.fulfill({ json });
+      switch (url.pathname.split('/').pop()) {
+        case 'settings': {
+          if (req.method() === 'PATCH') {
+            const payload = req.postDataJSON();
+            patches.push(payload);
+            if (patches.length === 2)
+              return route.fulfill({ status: 409, json: {} });
+            if (patches.length === 3)
+              return route.fulfill({ status: 400, json: {} });
+            savedSettings = structuredClone(payload.settings);
+            savedWorkspaces = [...payload.settings.workspaceIds];
+          }
+          const responseSettings = patches.length
+            ? {
+                ...savedSettings,
+                mode: 'off' as const,
+                workspaceIds: savedWorkspaces,
+                instructions:
+                  patches.length === 2
+                    ? 'Other tab'
+                    : savedSettings.instructions,
+              }
+            : settings;
+          if (modelRemoved) {
+            delete (
+              responseSettings as typeof responseSettings & {
+                executionModelServiceId?: string;
+              }
+            ).executionModelServiceId;
+          }
+          return reply({
+            revision: 1 + patches.length,
+            settings: responseSettings,
+            workspaceIds: ['project', 'extra'],
+            modelServiceIds: [south.id, 'model', north.id],
+            unavailableModels: modelRemoved
+              ? {
+                  mode: patches.length === 4 ? 'automatic' : 'off',
+                  executionModelServiceId: 'removed',
+                }
+              : undefined,
+          });
+        }
+        case 'status':
+          return reply({
+            mode: patches.length ? 'off' : 'assist',
+            queued: 1,
+            running: 0,
+            callsLastHour: 2,
+            createdLastDay: 0,
+          });
+        case 'cases':
+          filters.push(url.searchParams.get('state') ?? '');
+          if (!savedWorkspaces.includes('project')) return reply({ items: [] });
+          if (url.searchParams.get('cursor') === 'a+b')
+            return reply({
+              items: [
+                {
+                  ...item,
+                  id: 'second',
+                  title:
+                    'Second case with a very long correlated title that must wrap inside narrow detail panes',
+                },
+              ],
+            });
+          return reply(
+            state === 'awaiting_user'
+              ? { items: [item, manual, unconfirmed], nextCursor: 'a+b' }
+              : url.searchParams.get('state') === 'awaiting_user'
+                ? { items: [manual, unconfirmed] }
+                : { items: [] },
+          );
+        case 'c':
+          return reply({
+            case: item,
+            history: [{ at: 2, state, reason: `History ${revision}` }],
+          });
+        case 'm':
+          return reply({
+            case: manual,
+            history: [
+              { at: 2, state: 'awaiting_user', reason: 'human_review' },
+            ],
+          });
+        case 'u':
+          if (!savedWorkspaces.includes('project')) {
+            removedCaseRequests += 1;
+            return route.fulfill({ status: 404, json: {} });
+          }
+          return reply({
+            case: unconfirmed,
+            history: [
+              { at: 1, state: 'ready', reason: 'accept' },
+              { at: 2, state: 'dispatching', reason: 'intent' },
+              { at: 3, state: 'awaiting_user', reason: 'receipt_unknown' },
+              { at: 4, state: 'awaiting_user', reason: 'review_required' },
+            ],
+          });
+        case 'decision':
+          if (url.pathname.includes('/cases/m/decision')) {
+            manualWrites.push(req.postDataJSON());
+            return reply({ ...manual, state: 'cancelled', revision: 2 });
+          }
+          writes.push(req.postDataJSON());
+          return writes.length === 1
+            ? route.fulfill({ status: 409, json: {} })
+            : reply({ ...item, state: 'pending', revision: 3 });
+        case 'preview':
+          previews.push(req.postDataJSON());
+          if (req.postDataJSON().settings.instructions === 'stale preview')
+            return route.fulfill({ status: 409, json: {} });
+          return reply({
+            matches: [
+              { eventId: 'e', policyIds: ['match-ci'], mode: 'observe' },
+            ],
+          });
+        default:
+          return route.fulfill({ status: 404 });
+      }
+    });
+    await page.addInitScript(
+      (theme) => localStorage.setItem('qwen-code-web-shell-theme', theme),
+      width === 390 ? 'dark' : 'light',
+    );
+    await page.goto('/event-inbox');
+    const button = (name: string) =>
+      page.getByRole('button', { name, exact: true });
+    const agent = page.getByRole('region', { name: 'Inbox Agent' });
+    await agent.getByRole('button', { name: /PR maintenance/ }).click();
+    await expect(agent).toContainText('Second case');
+    const detailOverflow = await agent
+      .getByTestId('inbox-case-detail')
+      .evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(detailOverflow).toBeLessThanOrEqual(1);
+    expect(filters).toEqual(['awaiting_user', 'awaiting_user']);
+    await expect(agent).toContainText('History 1');
+    await agent.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(agent).toContainText('History 2');
+    await expect(agent).toContainText('Changed elsewhere');
+    expect(writes).toEqual([
+      { revision: 1, decisionId: 'd1', choice: 'accept' },
+    ]);
+    await agent.getByLabel('Target session ID').fill('correct');
+    await button('Redirect and replan').click();
+    await expect(agent).toContainText('History 3');
+    await expect(
+      agent.getByRole('button', { name: 'Approve', exact: true }),
+    ).toHaveCount(0);
+    expect(writes[1]).toEqual({
+      revision: 2,
+      decisionId: 'd2',
+      choice: 'redirect',
+      sessionId: 'correct',
+    });
+    await agent.getByRole('button', { name: /^back$/i }).click();
+    await agent.getByRole('button', { name: /Manual review/ }).click();
+    await agent
+      .getByRole('button', { name: 'Cancel case', exact: true })
+      .click();
+    await expect
+      .poll(() => manualWrites)
+      .toEqual([{ revision: 1, choice: 'cancel' }]);
+    await agent.getByRole('button', { name: /^back$/i }).click();
+    await agent.getByRole('button', { name: /Unconfirmed dispatch/ }).click();
+    await expect(
+      agent.getByRole('button', { name: 'Retry', exact: true }),
+    ).toBeDisabled();
+    await expect(
+      agent.getByRole('button', { name: 'Approve', exact: true }),
+    ).toHaveCount(0);
+    await expect(agent.getByLabel('Target session ID')).toHaveCount(0);
+    await expect(
+      agent.getByRole('button', { name: 'Redirect and replan', exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      agent.getByRole('button', { name: 'Cancel case', exact: true }),
+    ).toBeEnabled();
+    await expect(agent).toContainText('Delivery is unconfirmed');
+    await agent.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(agent).toContainText('Event versions: e @ v1');
+    await expect(agent).not.toContainText('schedulerSettings.evidence');
+    const decision = agent.getByLabel('Decision model', { exact: true });
+    await expect(decision.locator('option:checked')).toHaveText(south.label);
+    await expect(decision.locator('option')).toHaveText([
+      'Not selected',
+      south.label,
+      'model',
+      north.label,
+    ]);
+    expect(
+      await agent
+        .getByTestId('inbox-scheduler-settings-panel')
+        .evaluate((panel) => panel.scrollWidth - panel.clientWidth),
+    ).toBeLessThanOrEqual(1);
+    await agent.getByLabel('extra').click();
+    await expect(
+      agent.getByRole('button', { name: 'Preview matches', exact: true }),
+    ).toBeDisabled();
+    await expect(agent).toContainText(
+      'Save project access before previewing newly added projects.',
+    );
+    await agent.getByLabel('extra').click();
+    await expect(
+      agent.getByRole('button', { name: 'Preview matches', exact: true }),
+    ).toBeEnabled();
+    await agent.getByLabel('Instructions').fill('draft');
+    await button('Preview matches').click();
+    await expect(agent).toContainText('match-ci');
+    expect(previews).toEqual([
+      { settings: { ...settings, instructions: 'draft' }, eventRefs },
+    ]);
+    await agent.getByLabel('Instructions').fill('stale preview');
+    await button('Preview matches').click();
+    await expect(agent).toContainText('Event versions changed');
+    await expect(agent.getByLabel('Instructions')).toHaveValue('stale preview');
+    expect(previews).toHaveLength(2);
+    expect(patches).toEqual([]);
+    expect(
+      await agent.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
+    await expect(
+      agent.getByRole('button', { name: 'Pause', exact: true }),
+    ).toBeDisabled();
+    await agent
+      .getByRole('button', { name: 'Needs my decision', exact: true })
+      .click();
+    await expect(
+      agent.getByRole('button', { name: 'Pause', exact: true }),
+    ).toBeEnabled();
+    await button('Pause').click();
+    await expect(agent).toContainText('Settings saved');
+    await expect(agent).toContainText('review_required');
+    expect(patches).toEqual([
+      { revision: 1, settings: { ...settings, mode: 'off' } },
+    ]);
+    await agent.getByRole('button', { name: 'Settings', exact: true }).click();
+    await agent.getByLabel('Instructions').fill('stale draft');
+    await button('Save settings').click();
+    await expect(agent).toContainText('Changed elsewhere');
+    await expect(agent.getByLabel('Instructions')).toHaveValue('Other tab');
+    expect(patches).toHaveLength(2);
+    expect(patches[1]).toEqual({
+      revision: 2,
+      settings: { ...settings, mode: 'off', instructions: 'stale draft' },
+    });
+    await agent.getByLabel('Instructions').fill('invalid draft');
+    await button('Save settings').click();
+    await expect(agent).toContainText('Request failed');
+    await expect(agent.getByLabel('Instructions')).toHaveValue('invalid draft');
+    expect(patches[2]).toEqual({
+      revision: 3,
+      settings: { ...settings, mode: 'off', instructions: 'invalid draft' },
+    });
+    await agent.getByText(/Model pools/).press('Enter');
+    await expect(agent).toContainText('Configuration only');
+    await button('Add pool').click();
+    await expect(button('Save settings')).toBeDisabled();
+    await agent.getByLabel('Pool ID').fill('tools');
+    await agent.getByLabel('Pool name').fill('Tools');
+    await agent.getByLabel('Member model').selectOption('model');
+    await button('Add member').click();
+    const second = agent.getByRole('group', { name: 'Member 2' });
+    await second.getByLabel('Member model').selectOption('model');
+    await expect(button('Save settings')).toBeDisabled();
+    await second.getByLabel('Requested effort').selectOption('low');
+    await second.getByText('Move up').click();
+    await expect(second.getByLabel('Requested effort')).toHaveValue('');
+    await button('Add member').click();
+    const third = agent.getByRole('group', { name: 'Member 3' });
+    await third.getByLabel('Member model').selectOption('model');
+    await third.getByLabel('Requested effort').selectOption('medium');
+    const moved = agent
+      .getByRole('group', { name: 'Member 1' })
+      .getByRole('button', { name: 'Move down' });
+    await moved.focus();
+    await page.keyboard.press('Enter');
+    await expect(
+      agent
+        .getByRole('group', { name: 'Member 2' })
+        .getByRole('button', { name: 'Move down' }),
+    ).toBeFocused();
+    expect(
+      await agent.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
+    await agent
+      .getByLabel('Pool name')
+      .evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await page.screenshot({ path: testInfo.outputPath('pool.png') });
+    await agent.getByRole('checkbox', { name: 'extra', exact: true }).click();
+    await agent.getByRole('checkbox', { name: 'project', exact: true }).click();
+    await button('Save settings').click();
+    await expect(agent).toContainText('Settings saved');
+    await expect(agent).not.toContainText('Request failed');
+    await expect(agent).not.toContainText('receipt_unknown');
+    expect(removedCaseRequests).toBe(0);
+    expect(patches[3]).toEqual({
+      revision: 3,
+      settings: {
+        ...settings,
+        mode: 'off',
+        workspaceIds: ['extra'],
+        instructions: 'invalid draft',
+        modelPools: [
+          {
+            id: 'tools',
+            name: 'Tools',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              { modelServiceId: 'model', enabled: true },
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'low',
+                enabled: true,
+              },
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'medium',
+                enabled: true,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(writes).toHaveLength(2);
+    modelRemoved = true;
+    await agent
+      .getByRole('button', { name: 'Needs my decision', exact: true })
+      .click();
+    await agent.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(agent).toContainText(
+      'Model unavailable. Resumes when restored',
+    );
+    await expect(button('Pause')).toBeEnabled();
+    await page.screenshot({
+      path: testInfo.outputPath('suspended.png'),
+      animations: 'disabled',
+    });
+    await button('Pause').click();
+    await expect(button('Pause')).toHaveCount(0);
+    await expect(agent).not.toContainText('Model unavailable');
+    expect(patches[4]).toEqual({
+      revision: 5,
+      settings: {
+        ...settings,
+        mode: 'off',
+        workspaceIds: ['extra'],
+        instructions: 'invalid draft',
+        modelPools: [
+          {
+            id: 'tools',
+            name: 'Tools',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              { modelServiceId: 'model', enabled: true },
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'low',
+                enabled: true,
+              },
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'medium',
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        executionModelServiceId: 'removed',
+      },
+    });
+    await button('All events').click();
+    await expect(agent).toHaveCount(0);
+  });
+
+  test(`Inbox Agent ${width}: manual triage, scoped read-only source and back`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height: 844 });
+    await installMockDaemon(
+      page,
+      createWebShellDaemonScenario({
+        workspaceCwd,
+        sessionId: 'idle-session',
+        sessions: createBaseSessions(),
+        capabilities: {
+          workspaces: [
+            { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+          ],
+        },
+      }),
+      { baseURL: String(testInfo.project.use.baseURL) },
+    );
+    await page.route('**/daemon/inbox/agent/settings', (route) =>
+      route.fulfill({ status: 404, json: {} }),
     );
     const requests: unknown[] = [];
     const source = {
@@ -381,7 +887,7 @@ for (const width of [390, 1360]) {
     await agent.getByTestId('inbox-source-back').click();
     const question = agent.getByRole('textbox');
     await question.fill('Why?');
-    const ask = agent.getByRole('button', { name: 'Ask' });
+    const ask = agent.getByRole('button', { name: 'Ask', exact: true });
     await ask.click();
     await expect(agent.getByRole('alert')).toContainText('Analysis failed');
     await expect(question).toHaveValue('Why?');

@@ -41,6 +41,10 @@ import type {
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
   DaemonModelHealthResponse,
+  DaemonScheduledTaskWebhookConfig,
+  DaemonScheduledTaskWebhookDeliveriesResponse,
+  DaemonScheduledTaskWebhookSummary,
+  DaemonScheduledTaskWebhookUpsertRequest,
   ExtensionMutationResponse,
   ExtensionInteractionResponse,
   ExtensionInteractionResponseResult,
@@ -120,6 +124,7 @@ import type {
   DaemonStatusReportDetail,
   DaemonStatusRequestOptions,
   DaemonUsageDashboard,
+  DaemonUsageDashboardProgressResponse,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
   DaemonWriteMemoryResult,
@@ -160,6 +165,7 @@ export interface DaemonInitialCapabilities {
 }
 
 export interface DaemonWorkspaceProviderProps {
+  clientType?: 'web' | 'desktop' | 'vscode';
   baseUrl: string;
   token?: string;
   workspaceCwd?: string;
@@ -417,6 +423,7 @@ export interface DaemonScheduledTask {
    * the capability says whether POST and PATCH accept it. */
   gate?: string | null;
   gateStatus?: DaemonScheduledTaskGateStatus | null;
+  webhook?: DaemonScheduledTaskWebhookSummary | null;
   delivery?: DaemonChannelDelivery;
   deliveries?: DaemonChannelDelivery[];
   createdAt: number;
@@ -538,6 +545,11 @@ export interface DaemonGoal {
   hasActivePrompt: boolean;
   /** Canonical lifecycle state; UI controls must use its goalId/revision. */
   snapshot: GoalSnapshotV2;
+  /**
+   * True when the goal was read from disk because the live engine does not
+   * support goal control extension methods.
+   */
+  readOnly?: boolean;
   /** The owning workspace's cwd, tagged client-side by the Goals page (in
    * every listing branch) so opening a goal's session restores it in that
    * workspace's context. Absent when the daemon advertises no workspaces. */
@@ -561,6 +573,9 @@ export type { DaemonAutofixPrWatch };
 export interface DaemonAutofixPrWatchList {
   /** False when no git repository is found for the workspace. */
   available: boolean;
+  /** Present only when filesystem discovery confirmed no Git repository
+   * covers the workspace, distinct from a real enumeration failure. */
+  reason?: 'not-a-repository';
   /** The clone's main worktree: two workspaces of one clone list the same
    * watches. */
   root?: string;
@@ -581,13 +596,10 @@ export interface DaemonPrWatchDiagnosticEntry {
   key: string;
   observedAt?: string;
   detailObservedAt?: string;
-  state?: 'open' | 'merged' | 'closed';
-  checks?: 'passing' | 'failing' | 'pending' | 'none';
   eval?: {
-    awaitingBaseline?: 'all' | 'checks';
+    awaitingBaseline?: 'checks';
     checksPending?: boolean;
     checksAwaitedSince?: string | null;
-    conflicting?: boolean;
   };
   ended: boolean;
   pendingCount: number;
@@ -792,6 +804,9 @@ export interface DaemonWorkspaceActions
     heatmapDays?: number;
     refresh?: boolean;
   }): Promise<DaemonUsageDashboard>;
+  loadUsageDashboardProgress?(opts?: {
+    signal?: AbortSignal;
+  }): Promise<DaemonUsageDashboardProgressResponse>;
 
   // Skills
   loadSkillsStatus(): Promise<DaemonWorkspaceSkillsStatus>;
@@ -933,6 +948,35 @@ export interface DaemonWorkspaceActions
     workspaceId?: string,
     expectedSessionId?: string | null,
   ): Promise<void>;
+  getScheduledTaskWebhook?(
+    id: string,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<DaemonScheduledTaskWebhookConfig | null>;
+  upsertScheduledTaskWebhook?(
+    id: string,
+    req: DaemonScheduledTaskWebhookUpsertRequest,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<DaemonScheduledTaskWebhookConfig>;
+  rotateScheduledTaskWebhookSecret?(
+    id: string,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<DaemonScheduledTaskWebhookConfig>;
+  deleteScheduledTaskWebhook?(
+    id: string,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<boolean>;
+  listScheduledTaskWebhookDeliveries?(
+    id: string,
+    options?: {
+      workspaceId?: string;
+      expectedSessionId?: string | null;
+      limit?: number;
+    },
+  ): Promise<DaemonScheduledTaskWebhookDeliveriesResponse>;
 
   /** The `/autofix-pr` watches of a workspace's clone; `workspaceId` as for
    * `listScheduledTasks`. Only to a daemon advertising `autofix_pr_watches`. */
@@ -946,9 +990,13 @@ export interface DaemonWorkspaceActions
       sessionId: string;
       kind: 'binding' | 'verify';
       role?: 'review' | 'verify' | 'fix';
-      activity?: DaemonSessionPrActivity;
+      activity?: Omit<
+        DaemonSessionPrActivity,
+        'unresolvedReviewThreadsTruncated'
+      > & { unresolvedReviewThreadsTruncated?: boolean };
     }>;
     partial: boolean;
+    bindingsPartial?: boolean;
     journal?: DaemonChannelEventsSnapshot;
   }>;
 
@@ -1093,6 +1141,7 @@ export interface DaemonWorkspaceActions
     workspaceSelector: string,
     update: DaemonWorkspaceUpdate,
   ): Promise<DaemonWorkspaceCapability>;
+  testCodexConnection?(workspaceId: string): Promise<unknown>;
   listWorkspaceDirectories(
     workspaceSelector: string,
   ): Promise<DaemonWorkspaceDirectories>;
@@ -1121,7 +1170,21 @@ export interface DaemonWorkspaceActions
 }
 
 export type {
+  DaemonScheduledTaskWebhookAuthMode,
+  DaemonScheduledTaskWebhookDelivery,
+  DaemonScheduledTaskWebhookDeliveryStatus,
+  DaemonScheduledTaskWebhookFilter,
+  DaemonScheduledTaskWebhookFilterMode,
+  DaemonScheduledTaskWebhookPayloadCondition,
+  DaemonScheduledTaskWebhookPayloadOperator,
+} from '@qwen-code/sdk/daemon';
+
+export type {
   DaemonArtifactLibraryMemberError,
+  DaemonScheduledTaskWebhookConfig,
+  DaemonScheduledTaskWebhookDeliveriesResponse,
+  DaemonScheduledTaskWebhookSummary,
+  DaemonScheduledTaskWebhookUpsertRequest,
   DaemonArtifactLibrarySessionEnvelope,
   DaemonArtifactLibrarySessionMetadata,
   DaemonChannelQrLoginStartResult,

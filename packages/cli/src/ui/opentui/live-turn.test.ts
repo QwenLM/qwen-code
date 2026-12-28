@@ -209,6 +209,32 @@ describe('useOpenTuiLiveTurn submit paths', () => {
     live.holdAfterEvents.clear();
   });
 
+  it('queues a recorded video notice behind the current turn without a user row', async () => {
+    const config = {} as Config;
+    const hook = renderHook(() => useOpenTuiLiveTurn({ config }));
+    try {
+      await act(async () => {
+        hook.result.current.submit('generate');
+        hook.result.current.submit('saved.mp4', undefined, {
+          invocationEchoed: true,
+          recordedVideoTaskId: 'video:completed',
+        });
+      });
+      expect(live.turns).toHaveLength(1);
+      await act(async () => live.waiters.shift()?.());
+      expect(live.turns[1].options).toMatchObject({
+        recordedVideoTaskId: 'video:completed',
+        workflowModeEligible: false,
+      });
+      expect(
+        hook.result.current.items.filter((i) => i.kind === 'user'),
+      ).toHaveLength(1);
+    } finally {
+      await act(async () => live.waiters.shift()?.());
+      hook.unmount();
+    }
+  });
+
   function approval(title: string): WaitingCallInfo {
     return {
       callId: 'same-call',

@@ -1200,6 +1200,14 @@ button.treeRow:hover {
   overflow-wrap: anywhere;
 }
 
+.markdownPreviewWrap::highlight(qwen-markdown-annotation) {
+  background-color: color-mix(in srgb, var(--primary) 20%, transparent);
+}
+
+.markdownPreviewWrap::highlight(qwen-markdown-annotation-active) {
+  background-color: color-mix(in srgb, var(--primary) 38%, transparent);
+}
+
 .imagePreviewWrap {
   position: relative;
   min-height: 520px;
