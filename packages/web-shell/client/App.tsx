@@ -19013,15 +19013,15 @@ export function App({
         !lockedWorkspaceCwd &&
         intent.kind !== 'inherit'
       ) {
-        if (workspace.status === 'error' && !refreshWorkspaceCapabilities) {
-          pushToast('info', t('session.capabilitiesFailed'));
-          return true;
-        }
-        if (workspace.status !== 'error' && !workspaceCapabilitiesReady) {
+        if (workspace.status === 'error') {
+          if (!refreshWorkspaceCapabilities) {
+            pushToast('info', t('session.capabilitiesFailed'));
+            return true;
+          }
+        } else if (!workspaceCapabilitiesReady) {
           pushToast('info', t('common.loading'));
           return true;
-        }
-        if (!workspaceCapabilitiesRef.current) {
+        } else if (!workspaceCapabilitiesRef.current) {
           pushToast('info', t('session.capabilitiesFailed'));
           return true;
         }
