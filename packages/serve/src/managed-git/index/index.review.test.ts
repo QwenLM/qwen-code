@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -210,13 +211,16 @@ posixIt(
     mkdirSync(path('.husky/_'), { recursive: true });
     write(
       '.husky/_/reference-transaction',
-      `#!/bin/sh\nprintf 'hit %s\\n' "$1" >> ${marker}\nexit 0\n`,
+      `#!/bin/sh\nprintf 'hit %s\\n' "$1" >> .git/reference-hook-fired\nexit 0\n`,
     );
     chmodSync(path('.husky/_/reference-transaction'), 0o755);
     git('config', 'core.hooksPath', '.husky/_');
     git('config', 'commit.gpgsign', 'true');
     git('config', 'gc.auto', '0');
     expect(git('config', 'core.hooksPath')).toBe('.husky/_');
+    git('update-ref', 'refs/heads/hook-control', 'HEAD');
+    expect(readFileSync(marker, 'utf8')).toContain('hit committed');
+    rmSync(marker);
     const p = await preview();
     expect(p.data.head).toBe(git('rev-parse', 'HEAD'));
     await call({ ...commit, ...p.guard });
@@ -394,16 +398,38 @@ posixIt(
   30000,
 );
 
-posixIt(
-  'R1-7 handles typechange worktree rows without staging symlinks into index',
-  async () => {
+posixIt.each(['unstage', 'commit'] as const)(
+  'R1-7 can %s a staged deletion while the replacement symlink stays untracked',
+  async (operation) => {
     rmSync(path('b'));
     symlinkSync('a', path('b'));
     const p = await preview();
-    expect(p.data.files.some((row) => row.path === 'b')).toBe(true);
-    const p2 = await preview();
-    await call({ ...p2.guard, operation: 'stage', files: p2.select('b') });
+    await applyEdit({ ...p.guard, operation: 'stage', files: p.select('b') });
     expect(git('ls-files', '-s', 'b')).toBe('');
+
+    const staged = await preview();
+    expect(staged.data.files).toContainEqual({
+      ...p.select('b')[0],
+      staged: true,
+      unstaged: false,
+    });
+    expect(staged.data.stagedPatch).toContain(
+      'diff --git a/b b/b\ndeleted file',
+    );
+    if (operation === 'unstage') {
+      await applyEdit({
+        ...staged.guard,
+        operation,
+        files: staged.select('b'),
+      });
+      expect(git('rev-parse', ':b')).toBe(git('rev-parse', 'HEAD:b'));
+      expect(git('show', ':a')).toBe('staged');
+    } else {
+      await call({ ...commit, ...staged.guard });
+      expect(git('ls-tree', 'HEAD', 'b')).toBe('');
+      expect(git('show', 'HEAD:a')).toBe('staged');
+    }
+    expect(readlinkSync(path('b'))).toBe('a');
   },
 );
 

@@ -485,7 +485,11 @@ async function worker(
         continue;
       }
       if (!info.isFile()) {
-        if (untrackedPaths.has(row.path)) skippedRows.add(row.path);
+        if (untrackedPaths.has(row.path)) {
+          // A staged deletion can share its path with an untracked symlink.
+          if (row.staged) row.unstaged = false;
+          else skippedRows.add(row.path);
+        }
         break;
       }
       check((budget -= info.size) >= 0);
