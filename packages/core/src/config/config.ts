@@ -261,6 +261,7 @@ import {
   type WorkflowSizeGuidelineSetting,
 } from '../agents/runtime/workflow-size.js';
 import { FileReadCache } from '../services/fileReadCache.js';
+import { DiffRememberService } from '../services/diffRemember.js';
 import { resolveStopHookBlockingCap } from '../hooks/stopHookCap.js';
 import {
   DEFAULT_OTLP_ENDPOINT,
@@ -1291,6 +1292,8 @@ export interface ConfigParameters {
    * from prior tool results. Defaults to false (cache active).
    */
   fileReadCacheDisabled?: boolean;
+  /** Opt-in file change reminders; see docs/users/features/diff-remember.md. */
+  diffRememberEnabled?: boolean;
   fileFiltering?: {
     respectGitIgnore?: boolean;
     respectQwenIgnore?: boolean;
@@ -2597,6 +2600,7 @@ export class Config {
   // Derived Configs do not run field initializers. getFileReadCache()
   // lazily installs an own cache to keep child state isolated.
   private fileReadCache: FileReadCache = new FileReadCache();
+  private diffRememberService?: DiffRememberService;
   private extensionManager!: ExtensionManager;
   private skillManager: SkillManager | null = null;
   private skillManagerInitPromise: Promise<SkillManager | null> | null = null;
@@ -2814,6 +2818,7 @@ export class Config {
   private readonly usageStatisticsEnabled: boolean;
   private readonly modelCatalogRefreshEnabled: boolean;
   private readonly fileReadCacheDisabled: boolean;
+  private readonly diffRememberEnabled: boolean;
   private activeTodoReminders = new Map<string, string>();
   private activeTodoWorkChainOwners = new Map<string, string>();
   private activeTodoReminderTurns = new Map<string, number>();
@@ -3355,6 +3360,10 @@ export class Config {
     this.fileReadCacheDisabled =
       params.sessionExecutionEngine === 'managed' ||
       (params.fileReadCacheDisabled ?? false);
+    this.diffRememberEnabled = params.diffRememberEnabled ?? false;
+    if (this.diffRememberEnabled && !this.fileReadCacheDisabled) {
+      this.getDiffRememberService();
+    }
     this.outputLanguageFilePath = params.outputLanguageFilePath;
 
     this.fileFiltering = {
@@ -4092,6 +4101,9 @@ export class Config {
     ripgrepAvailability?: Promise<boolean>,
   ): Promise<void> {
     this.debugLogger.info('Config initialization started');
+    if (this.getDiffRememberEnabled()) {
+      this.getDiffRememberService();
+    }
     await this.proxyDispatcherReady;
     if (options?.deferBackgroundScans) this.firstTurnYieldGate.arm();
     if (this.modelCatalogRefreshEnabled && this.usageStatisticsEnabled) {
@@ -13610,6 +13622,23 @@ export class Config {
    */
   getFileReadCacheDisabled(): boolean {
     return this.fileReadCacheDisabled;
+  }
+
+  getDiffRememberEnabled(): boolean {
+    return this.diffRememberEnabled && !this.fileReadCacheDisabled;
+  }
+
+  /** Bounded text snapshots; lazily installed per Config for child isolation. */
+  getDiffRememberService(): DiffRememberService {
+    if (
+      !Object.prototype.hasOwnProperty.call(this, 'diffRememberService') ||
+      !this.diffRememberService
+    ) {
+      (
+        this as unknown as { diffRememberService?: DiffRememberService }
+      ).diffRememberService = new DiffRememberService(this.getFileReadCache());
+    }
+    return this.diffRememberService!;
   }
 
   /**

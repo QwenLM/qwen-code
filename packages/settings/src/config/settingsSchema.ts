@@ -2884,6 +2884,29 @@ const SETTINGS_SCHEMA = {
     },
   },
 
+  diffRemember: {
+    type: 'object',
+    label: 'Diff Remember',
+    category: 'General',
+    requiresRestart: true,
+    default: {},
+    description:
+      'Opt-in file change reminders: notify the model about files changed on disk since it last read or edited them.',
+    showInDialog: false,
+    properties: {
+      enabled: {
+        type: 'boolean',
+        label: 'Enable Diff Remember',
+        category: 'General',
+        requiresRestart: true,
+        default: false,
+        description:
+          'Opt in to injecting a compact tail <system-reminder> with changed lines into the next model call when a tracked file changes on disk. Uses FileReadCache for tracking and a bounded text snapshot for diffs. Disabled by default while the feature is validated.',
+        showInDialog: true,
+      },
+    },
+  },
+
   slashCommands: {
     type: 'object',
     label: 'Slash Commands',

@@ -381,6 +381,12 @@ class ReadFileToolInvocation extends BaseToolInvocation<
                 offset: this.params.offset ?? 0,
                 limit: this.params.limit ?? undefined,
               },
+        ...(cacheable
+          ? {
+              snapshotContent: result.snapshotText,
+              captureSnapshotFromDisk: result.snapshotText === undefined,
+            }
+          : {}),
       });
       this.recordedStats = recordStats;
       // Reading into a program does not prove the full text reached history.

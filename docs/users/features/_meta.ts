@@ -37,6 +37,7 @@ export default {
   channels: 'Channels',
   hooks: 'Hooks',
   'status-line': 'Status Line',
+  'diff-remember': 'Diff Remember',
   'scheduled-tasks': 'Scheduled Tasks',
   goals: 'Goals',
   tips: 'Contextual Tips',
