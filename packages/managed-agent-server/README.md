@@ -2222,8 +2222,8 @@ MCP servers of the platform that embeds Managed Agent. Set
   JSON object of string values, such as credentials from a Secret. Relative paths start
   at the directory of the list.
 - The server reads the list, the archives and the settings at startup. An invalid list
-  stops startup. A change needs a restart, and changed archive bytes need a new
-  `revision`. It reaches new Sessions only.
+  or a missing archive directory stops startup. A change needs a restart, and changed
+  archive bytes need a new `revision`. It reaches new Sessions only.
 - The caller needs no right to manage extensions and cannot leave the packages out. The
   deployment needs extension packages (`qwen.managed-agent.extensions.enabled`), an archive
   directory (`qwen.managed-agent.extensions.artifact-directory`) or its own
