@@ -15,6 +15,7 @@ import {
   ndJsonStream,
   RequestError,
   type InitializeRequest,
+  type NewSessionResponse,
   type PromptResponse,
   type SessionNotification,
 } from '@agentclientprotocol/sdk';
@@ -288,6 +289,18 @@ export async function startDaemon(
     ): Promise<Params> =>
       (await nextMessage(kind, method, matches, withinMs)).params;
 
+  /** The child's whole answer to a new session. */
+  const openSession = (
+    requestedId: string = randomUUID(),
+  ): Promise<NewSessionResponse> =>
+    settled(
+      connection.newSession({
+        cwd: sandbox.project,
+        mcpServers: [],
+        _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId },
+      }),
+    );
+
   return {
     /** The child's answer to the handshake. */
     handshake: settled(
@@ -312,16 +325,20 @@ export async function startDaemon(
       notImplemented.clear();
     },
 
+    openSession,
+
     /** Opens a session, under this id as the daemon can ask for one. */
-    async newSession(requestedId: string = randomUUID()): Promise<string> {
-      const { sessionId } = await settled(
-        connection.newSession({
-          cwd: sandbox.project,
-          mcpServers: [],
-          _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId },
-        }),
+    newSession: async (requestedId?: string): Promise<string> =>
+      (await openSession(requestedId)).sessionId,
+
+    async setMode(sessionId: string, modeId: string): Promise<void> {
+      await settled(connection.setSessionMode({ sessionId, modeId }));
+    },
+
+    async setModel(sessionId: string, modelId: string): Promise<void> {
+      await settled(
+        connection.unstable_setSessionModel({ sessionId, modelId }),
       );
-      return sessionId;
     },
 
     prompt(
