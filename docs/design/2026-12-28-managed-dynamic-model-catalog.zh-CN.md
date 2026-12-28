@@ -28,7 +28,7 @@ Managed Agent 当前为 Hosted 执行提供两条模型配置路径：创建会�
 - **选项元数据扩展**：
   - 在 `ManagedAgentSettings.ModelOption`、`ManagedAgentProperties.ModelOption` 与 `ApiModels.WebShellModelOption` 中新增可选字段 `Long contextWindowSize`（取值 `1 .. 9_007_199_254_740_991`，为 `null` 时从 JSON 省略）。
   - 在 `ApiModels.WebShellSessionOptions`（`POST /api/agent/web-shell/v1/session-options/query`）中新增 `List<WebShellModelOption> models`（当 `modelSelectionSupported` 为 `true` 时返回按当前 Actor 过滤后的目录列表，否则为空列表），使新建会话无需依赖静态 boot 预设即可发现运行期发布的模型。
-- **持久化 SQL 目录（`V14__dynamic_model_catalog.sql`）**：
+- **持久化 SQL 目录（`V15__dynamic_model_catalog.sql`）**：
   - 新增表 `ma_model_catalog`，按 `tenant_id`（`VARCHAR(36)`）唯一索引隔离，存储 `revision`（`BIGINT UNSIGNED`，`1 .. MAX_SAFE_INTEGER`）、`catalog_json`（`MEDIUMTEXT`）、`gmt_create` 与 `gmt_modified`。
   - 每条目录记录包含经校验的 `modelId`（`<= 128` UTF-16 单元，单目录内唯一）、`label`（`<= 512` UTF-16 单元，默认等于 `modelId`）、可选 `contextWindowSize`、可选 `reasoningEfforts`（标准档位 `low`、`medium`、`high`、`xhigh`、`max`）以及可选 `allowedActorIds`（`<= 256` 个非空 Actor ID；绝不序列化到前端 `WebShellModelOption`）。单租户目录最多 256 个模型，请求体上限 256 KiB。
   - **权威源与静态目录回退**：当租户在 `ma_model_catalog` 中无记录时，`ManagedModelCatalogStore` 回退返回服务端静态 `qwen.managed-agent.model-catalog`；一旦存在动态记录，即以该记录作为该租户唯一权威目录（发布 `models: []` 即撤回所有可选模型而不回退静态配置；删除该动态记录则恢复静态配置回退）。
@@ -45,7 +45,7 @@ Managed Agent 当前为 Hosted 执行提供两条模型配置路径：创建会�
   - 在已选定目录模型（`ma_session.model_id != null`）的会话上提交新 Turn（`AgentSessionCommands.insertTurnCommand`）或手动 `context_compression` 操作（`AgentExecutionOperations`）时，在会话行锁内结合当前提交 Actor 重新核对实时目录：
     - 若此前选定的模型已被宿主从目录移除或提交者无权使用，显式拒绝新准入并返回 `409 model_unavailable`，绝不静默回退到部署默认模型；
     - 校验通过时，将该目录项最新的 `contextWindowSize`、标准 `reasoningEfforts` 与 `is_host_catalog_model` 标志原子快照写入新 `ma_turn` 行（手动压缩 `context_compression` 同步写入 `ma_operation.request_json`）。
-- **Turn 快照表结构（`V14__dynamic_model_catalog.sql`）**：
+- **Turn 快照表结构（`V15__dynamic_model_catalog.sql`）**：
   - 为 `ma_session` 与 `ma_turn` 新增可空列 `model_context_window BIGINT UNSIGNED`、可空列 `model_reasoning_efforts VARCHAR(64)` 以及 `is_host_catalog_model TINYINT UNSIGNED NOT NULL DEFAULT 0`，并附带 `CHECK` 约束保证仅在 `model_id IS NOT NULL` 时非空/置位。
   - 已准入的 Turn 在执行、重试和故障恢复中严格读取冻结在 `ma_turn` 与 `managed-admission` 中的快照；后续 `session-models/change` 或宿主刷新目录均不会改变已准入 Turn。
 
@@ -80,7 +80,7 @@ Managed Agent 当前为 Hosted 执行提供两条模型配置路径：创建会�
 ## 设计决策与依据
 
 - **独立 `ManagedModelCatalogStore` 遵守类行数棘轮约束**：`AgentExecutionOperations`、`ManagedAgentStore` 与 `AgentSessionAdmissions` 当前均处于 `ClassSizeRatchetTest` 的精确行数上限。将 SQL 目录读写、Actor 过滤与准入解析封装在独立的 `persistence` 协作类中，可在不抬高任何棘轮上限的前提下完成接线。
-- **非兼容 `V14` 迁移**：由于旧版 Java 写节点不会填充或转发 `ma_turn.model_context_window` 与 `is_host_catalog_model`，`V14__dynamic_model_catalog.sql` 不加 `compat_` 标记，阻止新旧 Java 写节点混跑同一升级后的数据库；滚动升级时先升级声明 `host-model-catalog/1` 的 Hosted Harness，再升级 Java 控制面。
+- **非兼容 `V15` 迁移**：由于旧版 Java 写节点不会填充或转发 `ma_turn.model_context_window` 与 `is_host_catalog_model`，`V15__dynamic_model_catalog.sql` 不加 `compat_` 标记，阻止新旧 Java 写节点混跑同一升级后的数据库；滚动升级时先升级声明 `host-model-catalog/1` 的 Hosted Harness，再升级 Java 控制面。
 - **对未在本地注册的宿主目录模型合成单 Turn `modelConfiguration`**：复用 `loadCliConfig` 现有的隔离选项 `hostPolicy.modelConfiguration`，无需改动 `packages/core` 的 `ModelsConfig` 状态机即可彻底规避 `syncAfterAuthRefresh` 将未知模型 ID 重置回默认模型的行为。
 
 ## 约束与风险

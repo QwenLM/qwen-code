@@ -28,7 +28,7 @@ Managed Agent currently offers two model configuration paths for Hosted executio
 - **Option metadata**:
   - Extend `ManagedAgentSettings.ModelOption`, `ManagedAgentProperties.ModelOption`, and `ApiModels.WebShellModelOption` with optional `Long contextWindowSize` (`1 .. 9_007_199_254_740_991`, omitted from JSON when `null`).
   - Extend `ApiModels.WebShellSessionOptions` (`POST /api/agent/web-shell/v1/session-options/query`) with `List<WebShellModelOption> models` (actor-filtered models when `modelSelectionSupported` is `true`, otherwise empty) so new Session creation discovers runtime-published models without relying on static boot presets.
-- **Durable SQL catalog (`V14__dynamic_model_catalog.sql`)**:
+- **Durable SQL catalog (`V15__dynamic_model_catalog.sql`)**:
   - Add table `ma_model_catalog` keyed uniquely by `tenant_id` (`VARCHAR(36)`), storing `revision` (`BIGINT UNSIGNED`, `1 .. MAX_SAFE_INTEGER`), `catalog_json` (`MEDIUMTEXT`), `gmt_create`, and `gmt_modified`.
   - Each stored entry contains validated `modelId` (`<= 128` UTF-16 units, unique per catalog), `label` (`<= 512` UTF-16 units, defaults to `modelId`), optional `contextWindowSize`, optional `reasoningEfforts` (canonical `low`, `medium`, `high`, `xhigh`, `max`), and optional `allowedActorIds` (`<= 256` non-blank actor IDs; never serialized into `WebShellModelOption`). Each catalog accepts at most 256 models and 256 KiB of request payload.
   - **Authority and static fallback**: When a tenant has no row in `ma_model_catalog`, `ManagedModelCatalogStore` returns the static `qwen.managed-agent.model-catalog`. Once a dynamic row exists for `tenant_id`, that row is authoritative for the tenant (publishing `models: []` withdraws all selectable models without falling back to static settings; deleting the dynamic row restores static fallback).
@@ -45,7 +45,7 @@ Managed Agent currently offers two model configuration paths for Hosted executio
   - When admitting a new user Turn (`AgentSessionCommands.insertTurnCommand`) or manual `context_compression` operation (`AgentExecutionOperations`) on a Session with `ma_session.model_id != null`, re-resolve `model_id` against the tenant's current catalog for the submitting actor under the Session row lock:
     - If the previously selected model has been removed or the actor is not authorized to use it, reject new Turn/compression admission explicitly with `409 model_unavailable` rather than silently falling back to the deployment default.
     - Otherwise snapshot the catalog entry's current `contextWindowSize`, canonical `reasoningEfforts`, and `is_host_catalog_model` flag onto the new `ma_turn` row (and into `ma_operation.request_json` for `context_compression`).
-- **Turn snapshot schema (`V14__dynamic_model_catalog.sql`)**:
+- **Turn snapshot schema (`V15__dynamic_model_catalog.sql`)**:
   - Add nullable `model_context_window BIGINT UNSIGNED`, nullable `model_reasoning_efforts VARCHAR(64)`, and `is_host_catalog_model TINYINT UNSIGNED NOT NULL DEFAULT 0` to `ma_session` and `ma_turn` with `CHECK` constraints tying them to `model_id IS NOT NULL`.
   - Already admitted Turns execute, retry, and recover strictly from their frozen `ma_turn` and `managed-admission` snapshots; subsequent `session-models/change` calls or host catalog refreshes cannot mutate an admitted Turn.
 
@@ -80,7 +80,7 @@ Managed Agent currently offers two model configuration paths for Hosted executio
 ## Design Decisions and Rationale
 
 - **Dedicated `ManagedModelCatalogStore` for class-size ratchet compliance**: `AgentExecutionOperations`, `ManagedAgentStore`, and `AgentSessionAdmissions` sit at their exact `ClassSizeRatchetTest` line ceilings. Encapsulating SQL catalog reads, actor filtering, and admission resolution in a dedicated `persistence` collaborator keeps existing store classes within their ratchets without raising ceilings.
-- **Non-compatible `V14` migration**: Because older Java writers would not populate or forward `ma_turn.model_context_window` and `is_host_catalog_model`, `V14__dynamic_model_catalog.sql` intentionally omits the `compat_` marker so mixed old/new Java writers cannot share an upgraded database; deploy upgraded Harnesses (`host-model-catalog/1`) before rolling upgraded Java servers.
+- **Non-compatible `V15` migration**: Because older Java writers would not populate or forward `ma_turn.model_context_window` and `is_host_catalog_model`, `V15__dynamic_model_catalog.sql` intentionally omits the `compat_` marker so mixed old/new Java writers cannot share an upgraded database; deploy upgraded Harnesses (`host-model-catalog/1`) before rolling upgraded Java servers.
 - **Synthesized per-Turn `modelConfiguration` for unlisted host-catalog models**: Reusing `loadCliConfig`'s isolated `hostPolicy.modelConfiguration` seam avoids modifying `packages/core`'s `ModelsConfig` state machine and prevents `syncAfterAuthRefresh` from reverting unlisted dynamic model IDs to the default provider model.
 
 ## Constraints and Risks
