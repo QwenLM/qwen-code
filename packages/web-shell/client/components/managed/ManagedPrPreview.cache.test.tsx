@@ -308,6 +308,23 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
         rows: [{ ...row, ci: null }],
       },
     },
+    {
+      label: 'whitespace-only previewId',
+      body: {
+        kind: 'preview',
+        version: 1,
+        previewId: '   ',
+        remainingMs: 50_000,
+        observedAt: 1_710_000_000_000,
+        fromCache: false,
+        hasMore: false,
+        rows: [row],
+      },
+    },
+    {
+      label: 'null summary payload',
+      body: null,
+    },
   ])('rejects malformed negotiated summary ($label)', async ({ body }) => {
     const list = vi.fn<PreviewApi['list']>().mockResolvedValue(body as Preview);
     renderPreview({ list, checks: vi.fn() }, { summaryCacheEnabled: true });

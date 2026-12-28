@@ -630,4 +630,241 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         assertThat(service.cacheSize()).isOne();
         assertThat(service.activeHandles()).isOne();
     }
+
+    @Test
+    void legacySummaryObservingPrivateAfterNonRotationPendingClearStillRevokesCachedRepo() throws Exception {
+        service.read("t", "actorA", negotiated("ws", ".", "tab-1", "prefer"), false);
+
+        var legacyEntered = new CountDownLatch(1);
+        var releaseLegacy = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        doAnswer(call -> {
+            int n = calls.incrementAndGet();
+            if (n == 1) {
+                legacyEntered.countDown();
+                assertThat(releaseLegacy.await(5, TimeUnit.SECONDS)).isTrue();
+                return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PRIVATE", "TurnedPrivate");
+            }
+            if (n == 2) {
+                throw new ManagedAgentException(409, "workspace_file_scope_changed", "Transient non-rotation clear");
+            }
+            return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "CachedBeforePrivate");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> legacyPrivate = pool.submit(
+                    () -> service.read("t", "actorA", legacy("ws", ".", "legacy-tab"), false));
+            Map<String, Object> cachedLater;
+            try {
+                assertThat(legacyEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> service.read(
+                        "t", "actorA", negotiated("ws", ".", "tab-clear", "refresh"), false))
+                        .isInstanceOf(ManagedAgentException.class);
+                cachedLater = service.read("t", "actorB", negotiated("ws", ".", "tab-b", "prefer"), false);
+                assertThat(cachedLater).containsEntry("fromCache", false);
+                assertThat(service.cacheSize()).isOne();
+            } finally {
+                releaseLegacy.countDown();
+            }
+            assertThatThrownBy(() -> legacyPrivate.get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(ManagedAgentException.class);
+            assertThat(service.cacheSize()).isZero();
+            assertThat(service.activeHandles()).isZero();
+            assertThatThrownBy(() -> service.read(
+                    "t", "actorB", detail("ws", ".", "tab-b", cachedLater.get("previewId")), true))
+                    .isInstanceOf(ManagedAgentException.class);
+        }
+        assertThat(service.epochBucketCount()).isZero();
+    }
+
+    @Test
+    void staleSummaryScopeChangedAfterRepoSwitchDoesNotStealNewRepoIdOrEvictNewCache() throws Exception {
+        var slowEntered = new CountDownLatch(1);
+        var releaseSlow = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        doAnswer(call -> {
+            if (calls.incrementAndGet() == 1) {
+                slowEntered.countDown();
+                assertThat(releaseSlow.await(5, TimeUnit.SECONDS)).isTrue();
+                throw new ManagedAgentException(409, "workspace_file_scope_changed", "Stale R1 scope changed");
+            }
+            return summaryResult(currentScope.get(), "repo-2", "owner/repo", "PUBLIC", "FreshR2");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> staleSummary = pool.submit(
+                    () -> service.read("t", "actorA", negotiated("ws", ".", "tab-1", "prefer"), false));
+            Map<String, Object> freshR2;
+            try {
+                assertThat(slowEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                freshR2 = service.read("t", "actorB", negotiated("ws", ".", "tab-2", "refresh"), false);
+                assertThat(freshR2).containsEntry("fromCache", false);
+            } finally {
+                releaseSlow.countDown();
+            }
+            assertThatThrownBy(() -> staleSummary.get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(ManagedAgentException.class);
+            assertThat(service.cacheSize()).isOne();
+            assertThat(service.activeHandles()).isOne();
+            var hitR2 = service.read("t", "actorB", negotiated("ws", ".", "tab-3", "prefer"), false);
+            assertThat(hitR2).containsEntry("fromCache", true);
+        }
+    }
+
+    @Test
+    void staleDetailOnOldRepoHandleDoesNotEvictNewerReplacementRepo() throws Exception {
+        var handle1 = service.read("t", "actorA", negotiated("ws", ".", "tab-1", "prefer"), false);
+
+        var detailEntered = new CountDownLatch(1);
+        var releaseDetail = new CountDownLatch(1);
+        doAnswer(call -> {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> req = call.getArgument(4);
+            if ("previewChecks".equals(req.get("operation"))) {
+                detailEntered.countDown();
+                assertThat(releaseDetail.await(5, TimeUnit.SECONDS)).isTrue();
+                throw new ManagedAgentException(409, "workspace_file_scope_changed", "Old handle repo-1 changed");
+            }
+            return summaryResult(currentScope.get(), "repo-2", "owner/repo", "PUBLIC", "FreshRepo2");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> staleDetail = pool.submit(
+                    () -> service.read("t", "actorA", detail("ws", ".", "tab-1", handle1.get("previewId")), true));
+            Map<String, Object> freshRepo2;
+            try {
+                assertThat(detailEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                freshRepo2 = service.read("t", "actorB", negotiated("ws", ".", "tab-2", "refresh"), false);
+                assertThat(freshRepo2).containsEntry("fromCache", false);
+            } finally {
+                releaseDetail.countDown();
+            }
+            assertThatThrownBy(() -> staleDetail.get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(ManagedAgentException.class);
+            assertThat(service.cacheSize()).isOne();
+            assertThat(service.activeHandles()).isOne();
+            var hit = service.read("t", "actorB", negotiated("ws", ".", "tab-3", "prefer"), false);
+            assertThat(hit).containsEntry("fromCache", true);
+        }
+    }
+
+    @Test
+    void crossReplicaCredRotationAndRevisionUpdatePreservedWhileWorkerPrivateFlipStillEvicts() throws Exception {
+        // 1. Cross-replica cred1 -> cred2 without local preview.revoke()
+        var scopeCred1 = new PreviewScope("rev-1", GIT_A, "cred-1");
+        var scopeCred2 = new PreviewScope("rev-1", GIT_A, "cred-2");
+        currentScope.set(scopeCred1);
+        service.read("t", "actorA", negotiated("ws", ".", "tab-1", "prefer"), false);
+
+        var cred1Entered = new CountDownLatch(1);
+        var releaseCred1 = new CountDownLatch(1);
+        doAnswer(call -> {
+            WorkspaceSelection sel = call.getArgument(2);
+            if (".".equals(sel.cwdRelative())) {
+                cred1Entered.countDown();
+                assertThat(releaseCred1.await(5, TimeUnit.SECONDS)).isTrue();
+                throw new ManagedAgentException(409, "workspace_file_scope_changed", "Cred rotated");
+            }
+            return summaryResult(scopeCred2, "repo-1", "owner/repo", "PUBLIC", "Cred2Entry");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> staleCred1 = pool.submit(
+                    () -> service.read("t", "actorA", negotiated("ws", ".", "tab-old", "refresh"), false));
+            try {
+                assertThat(cred1Entered.await(5, TimeUnit.SECONDS)).isTrue();
+                currentScope.set(scopeCred2);
+                var freshCred2 = service.read(
+                        "t", "actorB", negotiated("ws", "packages/sub", "tab-new", "prefer"), false);
+                assertThat(freshCred2).containsEntry("fromCache", false);
+            } finally {
+                releaseCred1.countDown();
+            }
+            assertThatThrownBy(() -> staleCred1.get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(ManagedAgentException.class);
+            assertThat(service.cacheSize()).isOne();
+            assertThat(service.read("t", "actorB", negotiated("ws", "packages/sub", "tab-hit", "prefer"), false))
+                    .containsEntry("fromCache", true);
+        }
+
+        // 2. Single-node rev-1 -> rev-2 metadata update for same actor & same repo-1
+        var svcRev = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
+        var scopeRev1 = new PreviewScope("rev-1", GIT_A, "cred-1");
+        var scopeRev2 = new PreviewScope("rev-2", GIT_A, "cred-1");
+        currentScope.set(scopeRev1);
+        doAnswer(call -> summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "Rev1"))
+                .when(executor).preview(any(), any(), any(), any(), any(), any());
+        var hRev1 = svcRev.read("t", "actorA", negotiated("ws", ".", "tab-1", "prefer"), false);
+
+        var rev1DetailEntered = new CountDownLatch(1);
+        var releaseRev1Detail = new CountDownLatch(1);
+        doAnswer(call -> {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> req = call.getArgument(4);
+            if ("previewChecks".equals(req.get("operation"))) {
+                rev1DetailEntered.countDown();
+                assertThat(releaseRev1Detail.await(5, TimeUnit.SECONDS)).isTrue();
+                return checksResult(scopeRev2, "repo-1", "owner/repo", "PUBLIC");
+            }
+            return summaryResult(scopeRev2, "repo-1", "owner/repo", "PUBLIC", "Rev2");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> staleRev1Detail = pool.submit(
+                    () -> svcRev.read("t", "actorA", detail("ws", ".", "tab-1", hRev1.get("previewId")), true));
+            try {
+                assertThat(rev1DetailEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                currentScope.set(scopeRev2);
+                assertThat(svcRev.read("t", "actorA", negotiated("ws", ".", "tab-2", "refresh"), false))
+                        .containsEntry("fromCache", false);
+            } finally {
+                releaseRev1Detail.countDown();
+            }
+            assertThatThrownBy(() -> staleRev1Detail.get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(ManagedAgentException.class);
+            assertThat(svcRev.cacheSize()).isOne();
+            assertThat(svcRev.read("t", "actorA", negotiated("ws", ".", "tab-3", "prefer"), false))
+                    .containsEntry("fromCache", true);
+        }
+
+        // 3. Real-Worker previewScopeChanged (PRIVATE flip on same repo-1, G1, cred-1) still evicts gen=3 across actors
+        var svcFlip = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
+        var scopeActorA = new PreviewScope("rev-A", GIT_A, "cred-1");
+        var scopeActorB = new PreviewScope("rev-B", GIT_A, "cred-1");
+        doAnswer(call -> summaryResult(
+                "actorA".equals(call.getArgument(1)) ? scopeActorA : scopeActorB,
+                "repo-1", "owner/repo", "PUBLIC", "OpenPR"))
+                .when(executor).preview(any(), any(), any(), any(), any(), any());
+        var handleA = svcFlip.read("t", "actorA", negotiated("ws", ".", "tab-a", "prefer"), false);
+
+        var flipEntered = new CountDownLatch(1);
+        var releaseFlip = new CountDownLatch(1);
+        doAnswer(call -> {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> req = call.getArgument(4);
+            if ("previewChecks".equals(req.get("operation"))) {
+                flipEntered.countDown();
+                assertThat(releaseFlip.await(5, TimeUnit.SECONDS)).isTrue();
+                throw new ManagedAgentException(409, "workspace_file_scope_changed", "Worker previewScopeChanged");
+            }
+            return summaryResult(scopeActorB, "repo-1", "owner/repo", "PUBLIC", "ConcurrentActorB");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> flipCheck = pool.submit(
+                    () -> svcFlip.read("t", "actorA", detail("ws", ".", "tab-a", handleA.get("previewId")), true));
+            try {
+                assertThat(flipEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(svcFlip.read("t", "actorB", negotiated("ws", ".", "tab-b", "prefer"), false))
+                        .containsEntry("fromCache", false);
+                assertThat(svcFlip.cacheSize()).isEqualTo(2);
+            } finally {
+                releaseFlip.countDown();
+            }
+            assertThatThrownBy(() -> flipCheck.get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(ManagedAgentException.class);
+            assertThat(svcFlip.cacheSize()).isZero();
+            assertThat(svcFlip.activeHandles()).isZero();
+        }
+    }
 }

@@ -36,10 +36,12 @@ const MAX_DATE_MS = 8_640_000_000_000_000;
 
 function validRows(data: Preview, negotiated: boolean) {
   if (
+    !data ||
+    typeof data !== 'object' ||
     data.kind !== 'preview' ||
     data.version !== 1 ||
     typeof data.previewId !== 'string' ||
-    !data.previewId ||
+    !data.previewId.trim() ||
     !Number.isSafeInteger(data.observedAt) ||
     data.observedAt < 0 ||
     data.observedAt > MAX_DATE_MS ||
@@ -538,7 +540,7 @@ function PreviewBody({
                   {[
                     row.author,
                     row.isDraft ? t('managed.prPreviewDraft') : null,
-                    times[row.number]
+                    times[row.number] !== undefined
                       ? new Date(times[row.number]).toLocaleTimeString()
                       : null,
                   ]

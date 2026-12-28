@@ -62,7 +62,7 @@ PR 2C 缓存完整 `kind: ok` 列表结果，需要完整四态 CI 明细（`lis
   - `repositoryId`：来自原始同响应 GraphQL 证明的 GitHub 不可变仓库 `id`。`repositoryName`（`nameWithOwner`）也存入条目并在每次观测时比对；同名但 `repositoryId` 变化视为替换而非命中。
   - 规范化查询：固定元组 `{ protocolVersion: 1, host: "github.com", state: "open", limit: 30, orderBy: "created_at_desc", author: null, search: null, cursor: null }`。PR 2A Worker 已硬编码 `first:30, states:[OPEN]` 与该排序（`managed-workspace-github-preview.ts:259`–`260`），且 Java 不接受筛选字段（`ManagedGitHubPrPreview.java:63` 的 `request.size() == 4`）；非默认筛选绝不进入预览，也绝不触碰 2D。
   - `clientId` 和浏览器标签页 ID 刻意排除在 `SummaryKey` 之外。离线 PoC 脚本 `run.mjs` 中建模的 `who`/`probe` 元组包含 `client` 和 `tab`；2D 生产设计刻意改进该模型，使同一工作区 reader 与 scope 代次内的多个标签页能共享只读摘要快照。`clientId` 仍像 2A 一样留在句柄绑定的 `Owner` 中（`ManagedGitHubPrPreview.java:26`、`72`）。
-- 按 `repositoryId` 的查找索引：因为纯本地命中探测知道 `gitIdentity` 却无法在不调用 GitHub 的情况下得知 GitHub 当前不可变 `repositoryId`，存储维护一个有界二级索引，从 `LocalScopeKey`（`tenant`、`actor`、`workspaceId`、规范 `cwdRelative`、`revision`、`credentialGeneration`、`gitIdentity`、规范化查询）映射到每个本地 scope 至多一个活动 `SummaryKey`，选取原始 `sequence` 最大的条目。存储条目本身仍以包含 `repositoryId` 的完整 `SummaryKey` 为键。一旦同一 `LocalScopeKey` 的任何新远端观测证明不同的 `repositoryId` 或规范 `repositoryName`，旧 2D 条目被淘汰，符合 2A `changed` 谓词（同 `owner` 但 `scope`/`repositoryId`/`repositoryName` 不同）的句柄按 2A 既有规则移除（`ManagedGitHubPrPreview.java:183`–`188`），绝不无差别清除同 scope 其他标签页的句柄；更旧的、已被取代的 `SummaryKey` 绝不再提供。在任何远端观测发生之前的远端静默替换仍属于第 6 节的盲区。
+- 按 `repositoryId` 的查找索引：因为纯本地命中探测知道 `gitIdentity` 却无法在不调用 GitHub 的情况下得知 GitHub 当前不可变 `repositoryId`，存储维护一个有界二级索引，从 `LocalScopeKey`（`tenant`、`actor`、`workspaceId`、规范 `cwdRelative`、`revision`、`credentialGeneration`、`gitIdentity`、规范化查询）映射到每个本地 scope 至多一个活动 `SummaryKey`，选取原始 `sequence` 最大的条目。存储条目本身仍以包含 `repositoryId` 的完整 `SummaryKey` 为键。一旦任何新远端观测证明不同的 `repositoryId`、规范 `repositoryName` 或 scope（`credentialGeneration`、`gitIdentity` 或同 actor 的 `revision`），旧 2D 条目被淘汰，且 `(tenant, workspaceId)` 内跨同级标签页与 actor 的冲突旧句柄经 `conflictsWithHandle` 移除，而未变仓库/scope 的同级句柄继续保留；更旧的、已被取代的 `SummaryKey` 绝不再提供。在任何远端观测发生之前的远端静默替换仍属于第 6 节的盲区。
 - 条目值（`SummaryEntry`，发布后不可变）：
   - 深拷贝的 `rows`（含精确 `8` 个已校验字段 `number`、`headSha`、`title`、`url`、`author`、`isDraft`、`updatedAt`、`ci` 的不可修改 map 组成的 `List`），其中 `ci` 只保留原摘要的 `{state: "unconfirmed"}` 或 `{state: "confirmed", value: "none"}`；外加 `hasMore`。
   - 来自那一次已校验响应的原始证明字段：`visibility: "PUBLIC"`、`repositoryId`、`repositoryName`，以及产生它的 `scope`（`PreviewScope`），用于相等性比对和撤销匹配。
@@ -70,7 +70,7 @@ PR 2C 缓存完整 `kind: ok` 列表结果，需要完整四态 CI 明细（`lis
   - 内务字段：原始填充 `generation`（`sequence`）和记账 `bytes`（规范序列化 `SummaryKey` 加序列化 `SummaryEntry` 字段的 UTF-8 字节长度）。绝不存令牌、凭据、检查上下文、游标、合并字段或 `entryId`。
 - 缓存准入（仅限冷填充，严格校验之后）：
   - 把 `summary()` 的纯校验部分（`137`–`174`，返回已校验不可变摘要值加 `heads` map）抽成共享辅助方法，使实时 2A 与 2D 准入执行完全相同的检查。结果只有在 `PUBLIC` 与行校验通过、`pending` 票据/代次检查通过、`remaining` 为正、撤销 epoch 未变、且 `scope` 与 `repositoryId`/`repositoryName` 匹配本地前后复验时才可进入 2D。绝不先把未校验的原始 Worker JSON 入库。
-  - 只有以 `summaryCacheMode: "prefer"` 或 `summaryCacheMode: "refresh"` 协商的摘要请求才能填充 2D。不带 `summaryCacheMode` 的请求（包括所有旧版 2A 客户端和 2D 主机上的旧客户端）即使 2D 开关打开也绝不读写 2D。
+  - 只有以 `summaryCacheMode: "prefer"` 或 `summaryCacheMode: "refresh"` 协商的摘要请求才能从 2D 命中读取或向 2D 写入。不带 `summaryCacheMode` 的请求（包括所有旧版 2A 客户端和 2D 主机上的旧客户端）执行零次 2D 缓存命中或写入并省略 `fromCache`/`cachedAt`，同时在 2D 激活时仍执行取代/失效检查，使观测到仓库替换或 `PRIVATE` 的旧版实时读取绝不遗留陈旧 2D 条目。
   - 超大或无法保留的条目实时服务一次但不入库：若条目超过单条上限（Worker 输出上限 `2` MiB，`2 * 1024 * 1024` 字节），或在清理过期项和 LRU 项后仍放不进 `16` MiB，则跳过缓存写入而不让合法的实时响应失败。失败、部分结果、非 `PUBLIC` 或 `incomplete` 结果绝不入缓存，并按第 5 节触发撤销规则。
 - 资源上限（与 2C 预算各自独立；为候选数字而非 JVM 堆测量值）：
 
@@ -110,7 +110,7 @@ PR 2C 缓存完整 `kind: ok` 列表结果，需要完整四态 CI 明细（`lis
 协议字段、精确校验与新旧降级：
 
 - 能力：在 `WorkspaceDiscoveryController` 与私有 OpenAPI 中新增 `capabilities.githubPrPreviewCache: 1`（带 `NON_NULL` 序列化的可空 `Integer`，仿照 `WorkspaceDiscoveryController.java:85`、`167` 的 `githubPrCiPreview`）。当且仅当 PR 2A 预览可用（`enabled` 开关 `QWEN_MANAGED_GITHUB_PR_CI_PREVIEW`、`executor.supportsPreview()` 和匹配打包可执行文件的 Worker `workspaceGitHubCiPreview: 1`）、`QWEN_MANAGED_GITHUB_PR_PREVIEW_CACHE=true`、`QWEN_MANAGED_GITHUB_PR_PREVIEW_CACHE_APPROVED=true` 且存在 `capabilities.githubPrCiPreview` 时才声明。无需新 Worker 能力，因为 Worker `preview` 与 `listIdentity` 协议不变。
-- 请求字段：可选 `summaryCacheMode` 仅用于 `preview`，允许值为 `"prefer"` 或 `"refresh"`。把 `ManagedGitHubPrPreview.java:63` 的严格字段数检查从 `request.size() != (detail ? 7 : 4)` 改为精确允许键集合校验：旧版摘要集合 `{version, clientId, workspaceId, cwdRelative}`（`4` 个键，纯 2A 实时，零 2D 缓存读写），协商摘要集合 = 旧版集合加可选 `summaryCacheMode`（`5` 个键，若存在 `summaryCacheMode` 必须是 `"prefer"` 或 `"refresh"`），明细集合不变（`7` 个键；`preview-checks` 上带 `summaryCacheMode` 一律 `400` `invalid_request`）。未知键、`summaryCacheMode: null`、或未协商 `githubPrPreviewCache: 1` 能力却发送 `summaryCacheMode` 均继续拒绝。
+- 请求字段：可选 `summaryCacheMode` 仅用于 `preview`，允许值为 `"prefer"` 或 `"refresh"`。把 `ManagedGitHubPrPreview.java:63` 的严格字段数检查从 `request.size() != (detail ? 7 : 4)` 改为精确允许键集合校验：旧版摘要集合 `{version, clientId, workspaceId, cwdRelative}`（`4` 个键，纯 2A 实时路径、零 2D 缓存命中/写入，仅在 2D 激活时执行取代/失效检查），协商摘要集合 = 旧版集合加可选 `summaryCacheMode`（`5` 个键，若存在 `summaryCacheMode` 必须是 `"prefer"` 或 `"refresh"`），明细集合不变（`7` 个键；`preview-checks` 上带 `summaryCacheMode` 一律 `400` `invalid_request`）。未知键、`summaryCacheMode: null`、或未协商 `githubPrPreviewCache: 1` 能力却发送 `summaryCacheMode` 均继续拒绝。
 - 仅 `preview` 摘要上的响应字段（`previewChecks` 和 `previewUnavailable` 形状绝不变）：
 
 | 字段          | 存在规则                                                                                                      | 精确含义与客户端处理                                                                                                                                                                           |
@@ -123,13 +123,13 @@ PR 2C 缓存完整 `kind: ok` 列表结果，需要完整四态 CI 明细（`lis
 - 刻意不增加 `summaryObservedAt`：保留 `observedAt` 本身就是原摘要观测时间戳，可避免两个互相竞争的观测时钟，而 `cachedAt` 和 `fromCache` 已明确表达缓存来源。同步更新私有 OpenAPI（`packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json`）、`SurfaceRegistry`、`capability-parity`、生成类型、手写原始客户端（`packages/web-shell/client/components/managed/java-managed-agent-client.ts`）与提供方（`packages/web-shell/client/components/managed/java-managed-agent-provider.ts`），以及 `ManagedGitHubPrsDialogs.tsx` 与 `ManagedPrPreview.tsx`，显式映射字段。
 - 新旧互操作矩阵：
 
-| 客户端与主机组合                                           | 行为                                                                                                                             |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| 旧客户端（无 2D 代码）→ 2D 主机且开关和批准打开            | 客户端不发 `summaryCacheMode`；服务端走纯 2A 实时读取，零 2D 缓存读写，返回精确的旧版响应键（无 `fromCache`、无 `cachedAt`）     |
-| 支持 2D 的客户端 → 旧主机或 2D 开关/批准关闭               | 能力 `githubPrPreviewCache` 缺失；客户端绝不发送 `summaryCacheMode`，行为与 PR 2A 完全一致                                       |
-| 挂载后或会话中能力消失                                     | 客户端停止发送 `summaryCacheMode`，按 2A 能力丢失规则清空当前预览行/句柄，绝不在无用户操作时静默重放失败的协商请求               |
-| 客户端错误地向未打补丁的 PR 2A 主机发送 `summaryCacheMode` | 旧的严格 `request.size() != 4` 检查以 `400` `invalid_request` 拒绝（安全失败，不产生缓存混淆）；正常客户端受能力门控绝不会这样做 |
-| 到达 2D 主机的旧版未协商请求                               | 走 `request.size() == 4` 旧分支接受，绝不触碰 2D 缓存，响应绝不含 `fromCache`/`cachedAt`                                         |
+| 客户端与主机组合                                           | 行为                                                                                                                                                   |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 旧客户端（无 2D 代码）→ 2D 主机且开关和批准打开            | 客户端不发 `summaryCacheMode`；服务端走实时 2A 读取、零 2D 缓存命中/写入（仅执行取代/失效检查），返回精确的旧版响应键（无 `fromCache`、无 `cachedAt`） |
+| 支持 2D 的客户端 → 旧主机或 2D 开关/批准关闭               | 能力 `githubPrPreviewCache` 缺失；客户端绝不发送 `summaryCacheMode`，行为与 PR 2A 完全一致                                                             |
+| 挂载后或会话中能力消失                                     | 客户端停止发送 `summaryCacheMode`，按 2A 能力丢失规则清空当前预览行/句柄，绝不在无用户操作时静默重放失败的协商请求                                     |
+| 客户端错误地向未打补丁的 PR 2A 主机发送 `summaryCacheMode` | 旧的严格 `request.size() != 4` 检查以 `400` `invalid_request` 拒绝（安全失败，不产生缓存混淆）；正常客户端受能力门控绝不会这样做                       |
+| 到达 2D 主机的旧版未协商请求                               | 走 `request.size() == 4` 旧分支接受，零 2D 缓存命中/写入（仅执行取代/失效检查），响应绝不含 `fromCache`/`cachedAt`                                     |
 
 并发、单飞策略与撤销屏障：
 
@@ -251,7 +251,7 @@ PoC 暴露的生产缺口与 PR 2D 的收口实现：
    - 保持 `previewChecks` 更新严格限定于单元格且使用各自 `observedAt`；绝不把预览数据传给 [github-prs-filter-model.ts](../../packages/web-shell/client/components/dialogs/github-prs-filter-model.ts)，绝不计算 `attention`/`ready_to_merge` 计数，也绝不触发批量 CI 加载。
    - 保留保守 RTT 扣减、一次性过期定时器、`visibilitychange`/聚焦复验、过期或能力/上下文丢失清理，以及手动刷新不复用过期 `previewId` 规则。
 3. 第 3 阶段——故障注入验证与隔离真实 A/B（打开任一默认关闭开关前的必要门禁）：
-   - 单元级虚拟线程闩锁故障注入（`ManagedGitHubPrPreviewCacheTest`）已落地；在决定启用任一开关之前，仍须在慢速链路上针对 `QwenLM/qwen-code` 完成隔离 `--managed-only` 真实环境 100 次打开 A/B 对照与 Web Shell 实机界面采集。本 PR 不包含任何默认开启改动。
+   - 单元级虚拟线程闩锁故障注入（`ManagedGitHubPrPreviewCacheTest` 与 `ManagedGitHubPrPreviewCacheConcurrencyTest`）已落地；在决定启用任一开关之前，仍须在慢速链路上针对 `QwenLM/qwen-code` 完成隔离 `--managed-only` 真实环境 100 次打开 A/B 对照与 Web Shell 实机界面采集。本 PR 不包含任何默认开启改动。
 
 验收标准（在认为 2D 可进入评审前全部满足；策略启用仍单独设门禁）：
 
@@ -281,7 +281,7 @@ PoC 暴露的生产缺口与 PR 2D 的收口实现：
   - 在 `127` 个活句柄下并发打开：在闩锁控制的竞态测试中至多再有 `1` 个成功达到 `128`；`128` 个未过期活句柄占满时新打开以 `409` 失败且不删除其他活句柄；`60` s 清理后可成功。`pending` 绝不超过 `128`。任何线程在 `task.get` 或探测 I/O 期间都不持有缓存或 `handles` 监视器（用探针/测试锁插桩断言）。
   - 同一 `LocalScopeKey` 的乱序冷填充（填充 B 的 `generation` 较大却先完成）：缓存最终是 B 的快照（`generation` 为 B），绝不把更旧句柄/条目复活盖过 B。
 - 协议、OpenAPI 与新旧互操作：
-  - 向启用 2D 的主机发送旧版 `4` 键请求返回精确 2A 键和 `0` 次 2D 缓存操作。`preview-checks` 带 `8` 个键（多 `summaryCacheMode`）返回 `400`。无能力时发送 `summaryCacheMode` 返回 `400`。未知 `summaryCacheMode` 值（如 `"revalidate"` 或 `"bypass"`）返回 `400`。
+  - 向启用 2D 的主机发送旧版 `4` 键请求返回精确 2A 键且执行 `0` 次 2D 缓存命中或写入（仅执行取代/失效检查，使仓库替换或 `PRIVATE` 证明绝不遗留陈旧 2D 条目）。`preview-checks` 带 `8` 个键（多 `summaryCacheMode`）返回 `400`。无能力时发送 `summaryCacheMode` 返回 `400`。未知 `summaryCacheMode` 值（如 `"revalidate"` 或 `"bypass"`）返回 `400`。
   - 在已有 fresh 缓存的键上 `summaryCacheMode: "refresh"` 总是发起 `1` 次远端 `preview` 调用并返回 `fromCache: false` 和新的 `observedAt`；结果非公开时填充 `0` 个缓存条目，并按失败类别撤销匹配旧条目。OpenAPI schema、生成类型、客户端解码器和 capability-parity 检查一致，并在发送 `summaryCacheMode` 却缺 `fromCache` 时拒绝。
 - 真实故障注入与隔离 A/B 报告（解冻策略前记录，当前不伪造结果）：
   - 注入延迟响应、丢失/迟到的 Worker stdout、调用中途换令牌、2 个名额中 1 个报 `workspace_files_busy`、`128` 句柄打满、`16` MiB 字节打满、进程重启、用受控假 GitHub 服务模拟可见性翻转（同时演示显式观测撤销与静默转私盲窗），以及同名字仓库以新 `repositoryId` 重建。

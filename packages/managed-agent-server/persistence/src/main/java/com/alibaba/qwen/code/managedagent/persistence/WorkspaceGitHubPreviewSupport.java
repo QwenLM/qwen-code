@@ -94,7 +94,14 @@ final class WorkspaceGitHubPreviewSupport {
     }
 
     void requirePreviewScope(String tenant, String actor, Locator locator, Scope before, Map<String, String> root) {
-        Scope current = readPreviewScope(tenant, actor, locator);
+        requireScope(readPreviewScope(tenant, actor, locator), before, root);
+    }
+
+    void requireListScope(String tenant, String actor, Locator locator, Scope before, Map<String, String> root) {
+        requireScope(store.readScope(tenant, actor, locator, true), before, root);
+    }
+
+    private void requireScope(Scope current, Scope before, Map<String, String> root) {
         if (!before.revision().equals(current.revision()) || !root.equals(guard.fileRoot(current.binding()))) {
             throw WorkspaceFileStore.changed();
         }

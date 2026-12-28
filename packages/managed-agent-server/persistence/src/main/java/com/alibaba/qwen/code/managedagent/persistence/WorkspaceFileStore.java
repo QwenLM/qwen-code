@@ -396,7 +396,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             }
             var root = guard.fileRoot(before.binding());
             Runnable verify = () -> {
-                previewSupport.requirePreviewScope(tenant, actor, locator, before, root);
+                previewSupport.requireListScope(tenant, actor, locator, before, root);
                 if (!credential.equals(credentials.get())) {
                     throw changed();
                 }

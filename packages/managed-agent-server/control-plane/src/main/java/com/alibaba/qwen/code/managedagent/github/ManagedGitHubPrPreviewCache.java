@@ -25,7 +25,7 @@ final class ManagedGitHubPrPreviewCache {
     record EpochTicket(WorkspaceBucket workspaceBucket, BucketKey actorBucket,
             long rotationEpoch, long workspaceEpoch, long actorEpoch) { }
 
-    record ObservedRepo(String repositoryId, String repositoryName, String gitIdentity, String credentialGeneration) { }
+    record ObservedRepo(String repositoryId, String repositoryName, PreviewScope scope) { }
 
     record LocalScopeKey(
             String tenant,
@@ -183,6 +183,10 @@ final class ManagedGitHubPrPreviewCache {
                 && actorEpochs.getOrDefault(ticket.actorBucket(), 0L) == ticket.actorEpoch();
     }
 
+    synchronized void noteCredentialRotation(String tenant, String workspaceId) {
+        bumpWorkspaceRotationEpoch(tenant, workspaceId);
+    }
+
     synchronized boolean hasFreshCandidate(String tenant, String actor, String workspaceId,
             String cwdRelative, long nowNanos) {
         pruneExpired(nowNanos);
@@ -194,17 +198,25 @@ final class ManagedGitHubPrPreviewCache {
         return false;
     }
 
-    synchronized ObservedRepo findObservedRepo(String tenant, String actor, String workspaceId, String cwdRelative) {
+    synchronized ObservedRepo findObservedRepo(String tenant, String actor, String workspaceId, String cwdRelative,
+            long maxGenerationExclusive, PreviewScope observedScope) {
         ObservedRepo fallback = null;
         for (SummaryEntry entry : entries.values()) {
             LocalScopeKey scope = entry.key().localScope();
-            if (scope.sameLocation(tenant, actor, workspaceId, cwdRelative)) {
-                return new ObservedRepo(entry.repositoryId(), entry.repositoryName(),
-                        scope.gitIdentity(), scope.credentialGeneration());
+            if (!scope.sameWorkspaceLocation(tenant, workspaceId, cwdRelative)) {
+                continue;
             }
-            if (fallback == null && scope.sameWorkspaceLocation(tenant, workspaceId, cwdRelative)) {
-                fallback = new ObservedRepo(entry.repositoryId(), entry.repositoryName(),
-                        scope.gitIdentity(), scope.credentialGeneration());
+            if (maxGenerationExclusive > 0 && entry.generation() >= maxGenerationExclusive) {
+                continue;
+            }
+            if (observedScope != null && !matchesObservedScope(scope.actor(), entry.scope(), actor, observedScope)) {
+                continue;
+            }
+            if (scope.actor().equals(actor)) {
+                return new ObservedRepo(entry.repositoryId(), entry.repositoryName(), entry.scope());
+            }
+            if (fallback == null) {
+                fallback = new ObservedRepo(entry.repositoryId(), entry.repositoryName(), entry.scope());
             }
         }
         return fallback;
@@ -238,6 +250,9 @@ final class ManagedGitHubPrPreviewCache {
             if (existing.generation() <= generation) {
                 continue;
             }
+            if (!existingScope.credentialGeneration().equals(localScope.credentialGeneration())) {
+                return true;
+            }
             boolean sameCwd = existingScope.cwdRelative().equals(localScope.cwdRelative());
             if (sameCwd && scopeOrRepoDiffers(existingScope, existing, localScope, repositoryId, repositoryName)) {
                 return true;
@@ -263,16 +278,17 @@ final class ManagedGitHubPrPreviewCache {
                     || existing.generation() >= generation) {
                 continue;
             }
+            boolean credDiffers = !existingScope.credentialGeneration().equals(localScope.credentialGeneration());
             boolean sameCwd = existingScope.cwdRelative().equals(localScope.cwdRelative());
-            boolean differs = sameCwd
-                    && scopeOrRepoDiffers(existingScope, existing, localScope, repositoryId, repositoryName);
+            boolean differs = credDiffers || (sameCwd
+                    && scopeOrRepoDiffers(existingScope, existing, localScope, repositoryId, repositoryName));
             boolean replacedSameRepoName = existing.repositoryName().equalsIgnoreCase(repositoryName)
                     && !existing.repositoryId().equals(repositoryId);
             if (!differs && !replacedSameRepoName) {
                 continue;
             }
             identityChanged = true;
-            if (!existingScope.credentialGeneration().equals(localScope.credentialGeneration())) {
+            if (credDiffers) {
                 credentialChanged = true;
             }
             if (superseded == null) {
@@ -307,19 +323,20 @@ final class ManagedGitHubPrPreviewCache {
                     || !existingScope.workspaceId().equals(localScope.workspaceId())) {
                 continue;
             }
+            boolean credDiffers = !existingScope.credentialGeneration().equals(localScope.credentialGeneration());
             boolean sameActorLoc = existingScope.sameLocation(localScope.tenant(), localScope.actor(),
                     localScope.workspaceId(), localScope.cwdRelative());
             boolean sameWorkspaceCwd = existingScope.cwdRelative().equals(localScope.cwdRelative());
             boolean replacedSameRepoName = existing.repositoryName().equalsIgnoreCase(entry.repositoryName())
                     && !existing.repositoryId().equals(entry.repositoryId());
-            if (!sameActorLoc && !sameWorkspaceCwd && !replacedSameRepoName) {
+            if (!credDiffers && !sameActorLoc && !sameWorkspaceCwd && !replacedSameRepoName) {
                 continue;
             }
             if (sameActorLoc && existing.generation() >= entry.generation()) {
                 return false;
             }
-            boolean differs = sameWorkspaceCwd && scopeOrRepoDiffers(
-                    existingScope, existing, localScope, entry.repositoryId(), entry.repositoryName());
+            boolean differs = credDiffers || (sameWorkspaceCwd && scopeOrRepoDiffers(
+                    existingScope, existing, localScope, entry.repositoryId(), entry.repositoryName()));
             if (!sameActorLoc && !differs && !replacedSameRepoName) {
                 continue;
             }
@@ -328,7 +345,7 @@ final class ManagedGitHubPrPreviewCache {
             }
             if (differs || replacedSameRepoName) {
                 identityChanged = true;
-                if (!existingScope.credentialGeneration().equals(localScope.credentialGeneration())) {
+                if (credDiffers) {
                     credentialChanged = true;
                 }
             }
@@ -408,9 +425,9 @@ final class ManagedGitHubPrPreviewCache {
         }
     }
 
-    synchronized void revokeObservedRepository(String tenant, String workspaceId, String cwdRelative,
-            String repositoryId, String repositoryName, String gitIdentity, String credentialGeneration,
-            long maxGenerationExclusive) {
+    synchronized void revokeObservedRepository(boolean proofInvalidated, String tenant, String observedActor,
+            String workspaceId, String cwdRelative, String repositoryId, String repositoryName,
+            PreviewScope observedScope, long maxGenerationExclusive) {
         bumpWorkspaceEpoch(tenant, workspaceId);
         List<SummaryKey> doomed = new ArrayList<>();
         for (SummaryEntry entry : entries.values()) {
@@ -418,9 +435,9 @@ final class ManagedGitHubPrPreviewCache {
             if (!scope.tenant().equals(tenant) || !scope.workspaceId().equals(workspaceId)) {
                 continue;
             }
-            if (matchesObservedInvalidation(scope.cwdRelative(), entry.repositoryId(), entry.repositoryName(),
-                    scope.gitIdentity(), scope.credentialGeneration(), entry.generation(),
-                    cwdRelative, repositoryId, repositoryName, gitIdentity, credentialGeneration,
+            if (matchesObservedInvalidation(proofInvalidated, scope.actor(), scope.cwdRelative(),
+                    entry.repositoryId(), entry.repositoryName(), entry.scope(), entry.generation(),
+                    observedActor, cwdRelative, repositoryId, repositoryName, observedScope,
                     maxGenerationExclusive)) {
                 doomed.add(entry.key());
             }
@@ -430,24 +447,39 @@ final class ManagedGitHubPrPreviewCache {
         }
     }
 
-    static boolean matchesObservedInvalidation(String targetCwd, String targetRepoId, String targetRepoName,
-            String targetGitIdentity, String targetCredGen, long targetGeneration,
-            String observedCwd, String observedRepoId, String observedRepoName,
-            String observedGitIdentity, String observedCredGen, long maxGenerationExclusive) {
-        if (observedRepoId != null && observedRepoId.equals(targetRepoId)) {
-            return true;
-        }
-        if (observedRepoId == null && observedCwd != null && observedCwd.equals(targetCwd)
-                && observedGitIdentity != null && observedGitIdentity.equals(targetGitIdentity)
-                && observedCredGen != null && observedCredGen.equals(targetCredGen)) {
-            return true;
-        }
-        if (maxGenerationExclusive > 0 && targetGeneration >= maxGenerationExclusive) {
-            return false;
-        }
+    static boolean matchesObservedScope(String targetActor, PreviewScope targetScope,
+            String observedActor, PreviewScope observedScope) {
+        boolean sameActor = observedActor != null && observedActor.equals(targetActor);
+        return observedScope.credentialGeneration().equals(targetScope.credentialGeneration())
+                && observedScope.gitIdentity().equals(targetScope.gitIdentity())
+                && (!sameActor || observedScope.revision().equals(targetScope.revision()));
+    }
+
+    static boolean matchesObservedInvalidation(boolean proofInvalidated,
+            String targetActor, String targetCwd, String targetRepoId, String targetRepoName,
+            PreviewScope targetScope, long targetGeneration,
+            String observedActor, String observedCwd, String observedRepoId, String observedRepoName,
+            PreviewScope observedScope, long maxGenerationExclusive) {
+        boolean sameRepoId = observedRepoId != null && observedRepoId.equals(targetRepoId);
         boolean sameCwd = observedCwd != null && observedCwd.equals(targetCwd);
         boolean sameRepoName = observedRepoName != null && observedRepoName.equalsIgnoreCase(targetRepoName);
-        return sameCwd || sameRepoName;
+        if (proofInvalidated) {
+            if (sameRepoId) {
+                return true;
+            }
+            if (maxGenerationExclusive > 0 && targetGeneration >= maxGenerationExclusive) {
+                return false;
+            }
+            return sameCwd || sameRepoName;
+        }
+        if (maxGenerationExclusive > 0 && targetGeneration < maxGenerationExclusive) {
+            return sameRepoId || sameCwd || sameRepoName;
+        }
+        if (observedScope == null
+                || !matchesObservedScope(targetActor, targetScope, observedActor, observedScope)) {
+            return false;
+        }
+        return observedRepoId != null ? sameRepoId : sameCwd;
     }
 
     synchronized int size() {
@@ -474,20 +506,36 @@ final class ManagedGitHubPrPreviewCache {
 
     private void evictMismatchedScopes(LocalScopeKey current, long generation) {
         List<SummaryKey> stale = null;
+        boolean credentialChanged = false;
         for (SummaryEntry entry : entries.values()) {
             LocalScopeKey existing = entry.key().localScope();
-            if (existing.sameLocation(current.tenant(), current.actor(), current.workspaceId(), current.cwdRelative())
-                    && !existing.equals(current) && entry.generation() < generation) {
-                if (stale == null) {
-                    stale = new ArrayList<>();
-                }
-                stale.add(entry.key());
+            if (!existing.tenant().equals(current.tenant())
+                    || !existing.workspaceId().equals(current.workspaceId())
+                    || entry.generation() >= generation) {
+                continue;
             }
+            boolean credDiffers = !existing.credentialGeneration().equals(current.credentialGeneration());
+            boolean sameLocDiffers = existing.sameLocation(
+                    current.tenant(), current.actor(), current.workspaceId(), current.cwdRelative())
+                    && !existing.equals(current);
+            if (!credDiffers && !sameLocDiffers) {
+                continue;
+            }
+            if (credDiffers) {
+                credentialChanged = true;
+            }
+            if (stale == null) {
+                stale = new ArrayList<>();
+            }
+            stale.add(entry.key());
         }
         if (stale != null) {
             for (SummaryKey key : stale) {
                 evictKey(key);
             }
+        }
+        if (credentialChanged) {
+            bumpWorkspaceRotationEpoch(current.tenant(), current.workspaceId());
         }
     }
 
