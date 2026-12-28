@@ -261,6 +261,35 @@ class ManagedGitHubPrServiceTest {
     }
 
     @Test
+    void enforcesOpenApiCodePointBoundsForSearchAndIfEntryId() {
+        String search256 = "\uD834\uDD1E".repeat(256);
+        String search257 = "\uD834\uDD1E".repeat(257);
+        String entryId128 = "\uD834\uDD1E".repeat(128);
+        String entryId129 = "\uD834\uDD1E".repeat(129);
+        for (var invalid : List.of(
+                Map.<String, Object>of("workspaceId", WORKSPACE, "search", search257, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "ifEntryId", entryId129,
+                        "refresh", true, "cacheMode", "prefer"))) {
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, invalid))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(400);
+                        assertThat(error.getCode()).isEqualTo("invalid_request");
+                        assertThat(error.getMessage()).isEqualTo("Invalid GitHub list request.");
+                    });
+        }
+        verifyNoInteractions(executor);
+        when(workspaces.canRead(TENANT, ACTOR, WORKSPACE)).thenReturn(true);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(false), eq(30), any(), any())).thenReturn(ok);
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "search", search256, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "ifEntryId", entryId128,
+                        "refresh", true, "cacheMode", "prefer"))).isSameAs(ok);
+    }
+
+    @Test
     void localModeAllowsHostGhFallbackWhenExplicitlyEnabled() {
         properties.getRuntimeBroker().setLocalGithubAuthEnabled(true);
         AtomicReference<Map<String, Object>> captured = new AtomicReference<>();

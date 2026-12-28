@@ -877,6 +877,7 @@ describe('managed GitHub preview v1', () => {
     { id: 'other' },
     { visibility: 'PRIVATE' },
     { nameWithOwner: 'Org/Other' },
+    { nameWithOwner: 'org/repo' },
   ])('reports a scope change even on the final page %#', async (change) => {
     const { first, last } = pages();
     gh.mockResolvedValueOnce(
