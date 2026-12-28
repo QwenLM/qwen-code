@@ -401,6 +401,9 @@ public class ManagedAgentService implements UserMessagePolicy {
             dispatch(tenantId, replay);
             return response(replay);
         }
+        if (hasPlatformPackages()) {
+            throw platformPackagesUnsupported();
+        }
         requireAskUserQuestionControl(askUserQuestionEnabled);
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
@@ -685,6 +688,35 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
     }
 
+    private boolean hasPlatformPackages() {
+        return extensionPackages != null && extensionPackages.hasPlatformPackages();
+    }
+
+    private static ManagedAgentException platformPackagesUnsupported() {
+        return new ManagedAgentException(409, "platform_packages_unsupported",
+                "This deployment requires its own packages in every Session, and this Session cannot run them.");
+    }
+
+    private boolean runsExtensions(String profile) {
+        return profile != null && (WorkspaceToolProfiles.isPublicShell(profile) || WorkspaceToolProfiles.MCP.equals(profile))
+                && harness.supportsLifecycle(profile);
+    }
+
+    private ManagedWorkspaceRegistry.WorkspaceSummary creationWorkspace(String tenantId, String actorId, WorkspaceSelection selection) {
+        var workspace = selection == null ? workspaces.readableDefault(tenantId, actorId)
+                : workspaces.findReadable(tenantId, actorId, selection.workspaceId());
+        if (workspace == null) {
+            if (selection == null) {
+                throw new ManagedAgentException(400, "workspace_required", "Select a Workspace.");
+            }
+            throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
+        }
+        if (!workspace.canCreateSession()) {
+            throw new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be used.");
+        }
+        return workspace;
+    }
+
     /**
      * The live-availability half of the profile negotiation, deliberately
      * separated from the shape check above: a recorded create must replay
@@ -954,21 +986,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                 && harness.supportsSessionExtensions()
                 && (input.isEmpty() || harness.isWorkspaceFilesAvailable())
                 && (worktree == null || sessionWorktrees != null)) {
-            var workspace = selection == null ? workspaces.readableDefault(tenantId, actorId)
-                    : workspaces.findReadable(tenantId, actorId, selection.workspaceId());
-            if (workspace == null) {
-                if (selection == null) {
-                    throw new ManagedAgentException(400, "workspace_required", "Select a Workspace.");
-                }
-                throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
-            }
-            if (!workspace.canCreateSession()) {
-                throw new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be used.");
-            }
-            String profile = store.creationToolProfile(tenantId, actorId, agentId, agentRevision, workspace.workspaceId());
-            if (profile != null
-                    && (WorkspaceToolProfiles.isPublicShell(profile) || WorkspaceToolProfiles.MCP.equals(profile))
-                    && harness.supportsLifecycle(profile)
+            var workspace = creationWorkspace(tenantId, actorId, selection);
+            if (runsExtensions(store.creationToolProfile(tenantId, actorId, agentId, agentRevision, workspace.workspaceId()))
                     && extensionPackages.defaultImportsSupported(tenantId, actorId, workspace.workspaceId())) {
                 var pins = extensionPackages.defaultSkillPins(tenantId, actorId, workspace.workspaceId(), idempotencyKey);
                 if (!pins.isEmpty()) {
@@ -980,6 +999,26 @@ public class ManagedAgentService implements UserMessagePolicy {
                         selection = new WorkspaceSelection(workspace.workspaceId(), ".");
                     }
                 }
+            }
+        }
+        List<ManagedExtensionPackages.Pin> platformPins = List.of();
+        if (hasPlatformPackages()) {
+            var workspace = creationWorkspace(tenantId, actorId, selection);
+            if (!harness.supportsSessionExtensions() || !runsExtensions(WorkspaceToolProfiles.isExternal(requestedToolProfile)
+                    ? requestedToolProfile
+                    : store.creationToolProfile(tenantId, actorId, agentId, agentRevision, workspace.workspaceId()))) {
+                throw platformPackagesUnsupported();
+            }
+            platformPins = extensionPackages.platformPins(tenantId, workspace.workspaceId(), idempotencyKey);
+            var platformIds = platformPins.stream().map(ManagedExtensionPackages.Pin::extensionId).collect(Collectors.toSet());
+            var callerPins = extensionPins == null ? List.<ManagedExtensionPackages.Pin>of() : extensionPins;
+            if (callerPins.stream().anyMatch(pin -> pin != null && platformIds.contains(pin.extensionId()))) {
+                throw new ManagedAgentException(409, "platform_package_conflict",
+                        "The deployment already supplies this extension package.");
+            }
+            extensionPins = Stream.concat(platformPins.stream(), callerPins.stream()).toList();
+            if (selection == null) {
+                selection = new WorkspaceSelection(workspace.workspaceId(), ".");
             }
         }
         if (extensionPins != null && !harness.supportsSessionExtensions()) {
@@ -1009,7 +1048,8 @@ public class ManagedAgentService implements UserMessagePolicy {
             if (selectedWorkspace == null) {
                 throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
             }
-            extensionSelection = extensionPackages.authorizeSelection(tenantId, actorId, selectedWorkspace.workspaceId(), extensionPins);
+            extensionSelection = extensionPackages.authorizeSelection(tenantId, actorId, selectedWorkspace.workspaceId(),
+                    extensionPins, platformPins);
             if (!harness.supportsSkillAllowedTools()
                     && extensionPackages.requiresSkillAllowedToolsCapability(
                             tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
@@ -1048,7 +1088,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .requestedPlanMode(planMode)
                     .planModeSupported(harness.supportsPlanMode())
                     .skills(additions)
-                    .publicChildrenSupported(harness.supportsPublicChildAgents())
+                    // Some children start without their parent's packages, so platform Hooks would not run in them.
+                    .publicChildrenSupported(platformPins.isEmpty() && harness.supportsPublicChildAgents())
                     .sessionSkillsSupported(harness.supportsSessionSkills())
                     .modelId(modelId)
                     .reasoningEffort(reasoningEffort)

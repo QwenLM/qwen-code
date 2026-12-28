@@ -839,6 +839,10 @@ export interface BridgeOptions {
   >;
   /** Resolve the destination shown in the caller's one-time approval. */
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
+  resolveSessionAccess?: (
+    source: string,
+    directory: string,
+  ) => { root: string; generation?: string } | undefined;
   /** Handles a trusted `cron_create` request to bind a durable task to the
    * caller's currently executing daemon session. */
   onCreateCurrentSessionScheduledTask?: CurrentSessionScheduledTaskCreateHandler;
