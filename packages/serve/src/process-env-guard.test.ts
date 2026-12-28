@@ -200,6 +200,22 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/managed-git/changes/changes.ts',
+    {
+      reason:
+        'Session changes resolves git via host PATH without inheriting credentials or Git configuration from the host environment.',
+      accesses: { 'key:PATH': 1, 'key:SYSTEMROOT': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/managed-git/refs/refs.ts',
+    {
+      reason:
+        'Refs worker resolves git via host PATH plus SYSTEMROOT on Windows without inheriting credentials or Git configuration from the host environment.',
+      accesses: { 'key:PATH': 1, 'key:SYSTEMROOT': 1 },
+    },
+  ],
+  [
     'packages/serve/src/workspace-git-read.ts',
     {
       reason:
@@ -382,10 +398,11 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/managed-hook-runtime.ts',
     {
       reason:
-        'Hook commands use the Runtime host PATH and Windows SystemRoot for executable lookup and OS startup, and the deployment-owned cgroup root for process-tree isolation; HOME and USERPROFILE come from the verified Session directory. Extension Hooks pass the target Runtime environment through managedExtensionEnvironment to copy only its allowlist.',
+        'Hook commands use the Runtime host PATH and Windows SystemRoot for executable lookup and OS startup, the deployment-owned cgroup root for process-tree isolation, and the deployment-owned switch that lets HTTP Hooks reach private networks; HOME and USERPROFILE come from the verified Session directory. Extension Hooks pass the target Runtime environment through managedExtensionEnvironment to copy only its allowlist.',
       accesses: {
         whole: 1,
         'key:PATH': 1,
+        'key:QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK': 1,
         'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 1,
         'key:SystemRoot': 2,
       },

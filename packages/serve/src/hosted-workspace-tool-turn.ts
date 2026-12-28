@@ -154,8 +154,9 @@ import {
 import {
   HOSTED_PUBLIC_PLAN_TOOL,
   HOSTED_PUBLIC_PLAN_READS,
-  HOSTED_PUBLIC_PLAN_REFUSAL,
+  hostedPublicPlanRefusal,
   hostedPublicPlanActive,
+  isHostedPublicPlanProfile,
 } from './hosted-plan-mode.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
@@ -1921,6 +1922,7 @@ export class HostedWorkspaceToolTurn {
   private readonly hooks?: HostedHookSession;
   private readonly profile?: string;
   private readonly foregroundOnly: boolean;
+  private readonly askUserQuestionEnabled: boolean;
   private readonly childRuns?: HostedChildRunSession;
   private readonly monitors?: HostedMonitorSession;
   private readonly loops?: HostedLoopSession;
@@ -2027,6 +2029,7 @@ export class HostedWorkspaceToolTurn {
       hooks?: HostedHookSession;
       profile?: string;
       foregroundOnly?: boolean;
+      askUserQuestionEnabled?: boolean;
       childDepth?: number;
       processChildMember?: boolean;
       childRuns?: HostedChildRunSession;
@@ -2146,6 +2149,7 @@ export class HostedWorkspaceToolTurn {
       throw new Error('A memory-only Turn requires a saved memory binding.');
     this.extensionConfig = extras?.extensionConfig;
     this.foregroundOnly = extras?.foregroundOnly === true;
+    this.askUserQuestionEnabled = extras?.askUserQuestionEnabled !== false;
     this.mcp = this.foregroundOnly ? undefined : extras?.mcp;
     this.clientFiles = this.foregroundOnly ? undefined : extras?.clientFiles;
     this.hooks = this.foregroundOnly ? undefined : extras?.hooks;
@@ -2223,16 +2227,9 @@ export class HostedWorkspaceToolTurn {
     this.planning = this.publicPlanMode;
     if (
       this.publicPlanMode &&
-      (this.hooks ||
-        this.mcp ||
-        this.memberPlanMode ||
+      (this.memberPlanMode ||
         this.childDepth !== 0 ||
-        ![
-          'hosted-workspace-files/1',
-          'hosted-workspace-shell/1',
-          'hosted-workspace-shell/3',
-          'hosted-workspace-shell/4',
-        ].includes(this.profile ?? ''))
+        !isHostedPublicPlanProfile(this.profile))
     )
       throw new Error('Public Plan mode is unavailable for this Session.');
     this.publication =
@@ -2375,6 +2372,7 @@ export class HostedWorkspaceToolTurn {
 
   private questionsAdmitted(): boolean {
     return (
+      this.askUserQuestionEnabled &&
       this.approval !== undefined &&
       // A question waits on its saved batch, so the owner must be one that the
       // batch can name.
@@ -2868,7 +2866,9 @@ export class HostedWorkspaceToolTurn {
   }
 
   planModeInstructions(): string {
-    return this.planning ? HOSTED_PUBLIC_PLAN_REFUSAL : '';
+    return this.planning
+      ? hostedPublicPlanRefusal(this.askUserQuestionEnabled)
+      : '';
   }
 
   /** Which side of its lineage this Session's send_message addresses. */
@@ -3648,14 +3648,15 @@ export class HostedWorkspaceToolTurn {
           (this.memory !== undefined && isHostedMemoryTool(call.name)) ||
           HOSTED_TEAM_TOOL_NAMES.includes(call.name) ||
           (call.name === 'exit_plan_mode' &&
-            this.commands?.command(
-              sessionCommandId({
-                senderSessionId:
-                  this.session.authority.sessionHeader.sessionKey.sessionId,
-                promptKey: hostedPromptKey(this.promptId),
-                callId: call.callId,
-              }),
-            )?.kind === 'plan_submit') ||
+            (this.publicPlanMode ||
+              this.commands?.command(
+                sessionCommandId({
+                  senderSessionId:
+                    this.session.authority.sessionHeader.sessionKey.sessionId,
+                  promptKey: hostedPromptKey(this.promptId),
+                  callId: call.callId,
+                }),
+              )?.kind === 'plan_submit')) ||
           (call.name === 'team_plan_approval' &&
             teamPlanAdmissionsEnabled())) &&
           physicalToolStatus(response) === 'success');
@@ -3677,7 +3678,7 @@ export class HostedWorkspaceToolTurn {
           earlierToolInput: earlier.args,
           toolUseId: call.callId,
           promptId: this.promptId,
-          permissionMode: this.approval?.settings.mode ?? 'yolo',
+          permissionMode: this.hookPermissionMode(),
           failed,
           errorText: String(
             response?.['error'] ??
@@ -3747,7 +3748,7 @@ export class HostedWorkspaceToolTurn {
           tool_response: response,
         };
       }),
-      permission_mode: this.approval?.settings.mode ?? 'yolo',
+      permission_mode: this.hookPermissionMode(),
       prompt_id: this.promptId,
     });
     const batchOccurrence = `${this.promptId}:${calls.map((call) => call.callId).join(':')}`;
@@ -3791,12 +3792,16 @@ export class HostedWorkspaceToolTurn {
     return [...responses, ...contextParts];
   }
 
+  private hookPermissionMode(): string {
+    return this.planning ? 'plan' : (this.approval?.settings.mode ?? 'yolo');
+  }
+
   private preToolUseFields(call: ToolCallRequestInfo): Record<string, unknown> {
     return {
       tool_name: call.name,
       tool_input: call.args,
       tool_use_id: call.callId,
-      permission_mode: this.approval?.settings.mode ?? 'yolo',
+      permission_mode: this.hookPermissionMode(),
       prompt_id: this.promptId,
     };
   }
@@ -3845,7 +3850,8 @@ export class HostedWorkspaceToolTurn {
       args:
         permissionRequestDecision(
           permission.output,
-          call.name === 'ask_user_question',
+          call.name === 'ask_user_question' ||
+            (this.publicPlanMode && call.name === 'exit_plan_mode'),
         ).input ?? decided.args,
     };
   }
@@ -3937,7 +3943,10 @@ export class HostedWorkspaceToolTurn {
         occurrence,
       );
       if (
-        permissionRequestDecision(permission?.output, request.question).allowed
+        permissionRequestDecision(
+          permission?.output,
+          request.question || request.planExit,
+        ).allowed
       )
         this.hookAllowed.add(request.call.callId);
     }
@@ -3954,7 +3963,7 @@ export class HostedWorkspaceToolTurn {
       if (this.approval) await this.readApprovalSettings();
       return {
         ...fields,
-        permission_mode: this.approval?.settings.mode ?? 'yolo',
+        permission_mode: this.hookPermissionMode(),
       };
     }
     const matched =
@@ -4467,7 +4476,7 @@ export class HostedWorkspaceToolTurn {
         mcp: this.mcp?.broker.runtimeSessionId,
         hooks: this.hooks?.broker.runtimeSessionId,
       });
-      if (owner) return owner;
+      if (owner && !singlePlanExit) return owner;
     }
     // A memory plan names no Runtime session, so it cannot name the Hook
     // owner its calls ran on.
@@ -4721,7 +4730,10 @@ export class HostedWorkspaceToolTurn {
               )
             )) ||
           (!declarations.some((tool) => tool.name === call.name) &&
-            !(skill && call.isClientInitiated)) ||
+            !(skill && call.isClientInitiated) &&
+            !(
+              call.name === 'ask_user_question' && !this.askUserQuestionEnabled
+            )) ||
           ids.has(call.callId) ||
           // Refuse a call whose arguments arrived unterminated even when the
           // output token limit was not what cut them: this profile commits to a
@@ -4778,20 +4790,28 @@ export class HostedWorkspaceToolTurn {
           !HOSTED_PUBLIC_PLAN_READS.has(call.name) &&
           !(this.memory && HOSTED_MEMORY_READS.has(call.name))
         ) {
-          validationError = denied(HOSTED_PUBLIC_PLAN_REFUSAL);
+          validationError = denied(
+            hostedPublicPlanRefusal(this.askUserQuestionEnabled),
+          );
           input = { ...call.args };
         } else if (call.name === 'ask_user_question') {
           input = { ...call.args };
-          try {
-            hostedQuestions(input);
-            if (source.length !== 1 || !this.questionsAdmitted()) {
-              validationError =
-                'ask_user_question must be the only call in a supported Session batch.';
-              if (source.length === 1) validationAdmission = 'denied';
+          if (!this.askUserQuestionEnabled) {
+            validationError = denied(
+              'ask_user_question is disabled for this Session. Continue without asking structured user questions.',
+            );
+          } else {
+            try {
+              hostedQuestions(input);
+              if (source.length !== 1 || !this.questionsAdmitted()) {
+                validationError =
+                  'ask_user_question must be the only call in a supported Session batch.';
+                if (source.length === 1) validationAdmission = 'denied';
+              }
+            } catch (cause) {
+              if (!(cause instanceof HostedQuestionInputError)) throw cause;
+              validationError = cause.message;
             }
-          } catch (cause) {
-            if (!(cause instanceof HostedQuestionInputError)) throw cause;
-            validationError = cause.message;
           }
         } else if (planExit) {
           input = { ...call.args };
@@ -7159,7 +7179,9 @@ export class HostedWorkspaceToolTurn {
         !HOSTED_MEMORY_READS.has(request.call.name) &&
         (await hostedPublicPlanActive(this.session, this.promptId))
       )
-        throw new HostedToolRecoveryRequiredError(HOSTED_PUBLIC_PLAN_REFUSAL);
+        throw new HostedToolRecoveryRequiredError(
+          hostedPublicPlanRefusal(this.askUserQuestionEnabled),
+        );
       state.acceptedMemoryInputId ??= this.memoryInputId(
         messageId,
         (state.memoryRecords ??= await this.session.sink.project()),
@@ -10233,8 +10255,10 @@ export class HostedWorkspaceToolTurn {
       )
         continue;
       const policy = await this.permissionDecision(request);
+      const humanOnlyPrompt =
+        request.question || (request.planExit && this.planning);
       if (
-        request.question
+        humanOnlyPrompt
           ? policy === 'deny'
           : policy !== 'default' ||
             !hostedApprovalAsks(
@@ -10254,7 +10278,7 @@ export class HostedWorkspaceToolTurn {
         undefined,
         HOSTED_TOOL_INPUT_ORDER,
       );
-      const decision = permissionRequestDecision(output, request.question);
+      const decision = permissionRequestDecision(output, humanOnlyPrompt);
       const unicodeError =
         hostedShellInputError(request.call.name, decision.input) ??
         hostedShellHookInputError(request.call.name, output);
@@ -10476,7 +10500,7 @@ export class HostedWorkspaceToolTurn {
             toolInput: input,
             toolUseId: id,
             promptId: this.promptId,
-            permissionMode: this.approval?.settings.mode ?? 'yolo',
+            permissionMode: this.hookPermissionMode(),
             failed,
             errorText: String(
               result['error'] ?? 'Command preprocessing failed',
@@ -10907,8 +10931,14 @@ export class HostedWorkspaceToolTurn {
     }
     // Every durable wait registers; one that can never park carries the
     // reason, so a suspension attempt counts why the Session stays resident.
+    const ownerRefusal = hostedNativeOwnerRefusal({
+      mcp: this.mcp?.broker.runtimeSessionId,
+      hooks: this.hooks?.broker.runtimeSessionId,
+    });
     const refusal =
-      typeof captured === 'string' ? captured : this.nativeBatch?.uncaptured;
+      typeof captured === 'string'
+        ? captured
+        : (this.nativeBatch?.uncaptured ?? ownerRefusal);
     const parkRegistration = {
       promptId: this.promptId,
       options,

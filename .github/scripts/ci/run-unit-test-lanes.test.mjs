@@ -492,6 +492,68 @@ test(
         'npm run test:ci --workspace=packages/beta -- src/b.test.ts --shard=2/2 --passWithNoTests --retry=2',
       ]);
 
+      // 5b. 3-shard round-robin across 1/3, 2/3, 3/3:
+      // - M=2 selected files across 3 shards -> shards 1/3 and 2/3 each run 1
+      //   file without --shard; shard 3/3 skips cleanly without calling npm.
+      // - M=5 selected files across 3 shards -> every file runs exactly once.
+      const threeShardFile = join(dir, 'affected-3shards.json');
+      writeFileSync(
+        threeShardFile,
+        JSON.stringify({
+          workspaces: {
+            'packages/alpha': {
+              mode: 'selected',
+              files: [
+                'packages/alpha/src/a1.test.ts',
+                'packages/alpha/src/a2.test.ts',
+              ],
+            },
+            'packages/beta': {
+              mode: 'selected',
+              files: [
+                'packages/beta/src/b1.test.ts',
+                'packages/beta/src/b2.test.ts',
+                'packages/beta/src/b3.test.ts',
+                'packages/beta/src/b4.test.ts',
+                'packages/beta/src/b5.test.ts',
+              ],
+            },
+          },
+        }),
+      );
+      const threeShardCalls = [];
+      for (const [idx, shardSpec] of [
+        [1, '--shard=1/3'],
+        [2, '--shard=2/3'],
+        [3, '--shard=3/3'],
+      ]) {
+        const res = runLane(
+          `three-shard-${idx}`,
+          {
+            GITHUB_EVENT_NAME: 'pull_request',
+            QWEN_CI_AFFECTED_WORKSPACES: 'packages/alpha,packages/beta',
+            QWEN_CI_AFFECTED_TESTS_FILE: threeShardFile,
+            QWEN_CI_UNIT_TEST_ONLY: '1',
+          },
+          shardSpec,
+        );
+        assert.equal(res.status, 0, res.stderr + res.stdout);
+        if (idx === 3) {
+          assert.match(
+            res.stdout,
+            /\[affected-tests\] packages\/alpha: 0 of 2 selected test file\(s\) assigned to shard 3\/3/,
+          );
+        }
+        threeShardCalls.push(...res.calls);
+      }
+      assert.deepEqual(threeShardCalls.sort(), [
+        'npm run test:ci --workspace=packages/alpha -- src/a1.test.ts --passWithNoTests --retry=2',
+        'npm run test:ci --workspace=packages/alpha -- src/a2.test.ts --passWithNoTests --retry=2',
+        'npm run test:ci --workspace=packages/beta -- src/b1.test.ts src/b4.test.ts --passWithNoTests --retry=2',
+        'npm run test:ci --workspace=packages/beta -- src/b2.test.ts src/b5.test.ts --passWithNoTests --retry=2',
+        'npm run test:ci --workspace=packages/beta -- src/b3.test.ts --passWithNoTests --retry=2',
+      ]);
+
       // 6. Malformed affected-tests JSON fails closed to full workspace suite.
       const badAffected = join(dir, 'bad-affected.json');
       writeFileSync(badAffected, 'not-json');
@@ -659,7 +721,7 @@ test('ci.yml enforces Wave 2 wiring and security boundaries', () => {
   // workspace-relative cache path.
   const recordIdx = ci.indexOf("- name: 'Record workspace test cache'");
   const recordBlock = ci.slice(recordIdx, ci.indexOf('- name:', recordIdx + 1));
-  assert.ok(recordBlock.includes("UNIT_TEST_SHARD: '${{ matrix.shard }}/2'"));
+  assert.ok(recordBlock.includes("UNIT_TEST_SHARD: '${{ matrix.shard }}/3'"));
   assert.ok(recordBlock.includes('.qwen-unit-test-cache/passed.json'));
   assert.ok(!recordBlock.includes('RUNNER_TEMP'));
   // Save workspace test cache must be restricted to push on refs/heads/main.
@@ -672,7 +734,19 @@ test('ci.yml enforces Wave 2 wiring and security boundaries', () => {
   );
   assert.ok(saveBlock.includes("path: '.qwen-unit-test-cache/passed.json'"));
   assert.ok(
-    saveBlock.includes("key: 'qwen-unit-test-cache-v2-${{ runner.os }}-shard-"),
+    saveBlock.includes(
+      "key: 'qwen-unit-test-cache-v2-${{ runner.os }}-shard-${{ matrix.shard }}-of-3-",
+    ),
+  );
+  assert.ok(
+    restoreBlock.includes(
+      "key: 'qwen-unit-test-cache-v2-${{ runner.os }}-shard-${{ matrix.shard }}-of-3-",
+    ),
+  );
+  assert.ok(
+    restoreBlock.includes(
+      "restore-keys: 'qwen-unit-test-cache-v2-${{ runner.os }}-shard-${{ matrix.shard }}-of-3-'",
+    ),
   );
   assert.ok(!saveBlock.includes('runner.temp'));
   assert.ok(!saveBlock.includes('runner.arch'));

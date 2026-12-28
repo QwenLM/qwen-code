@@ -17,6 +17,8 @@ export type LegacyArgvResult =
       model?: string;
       /** The argv itself asks for a headless run (-p, --prompt, stream-json input). */
       headless: boolean;
+      /** The argv asks for ACP mode (--acp without --sdk). */
+      acp: boolean;
     }
   | { error: string };
 
@@ -215,6 +217,8 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
   const headless = isExplicitHeadless(argv);
   let subcommandAllowed = !headless;
   let model: string | undefined;
+  let acp = false;
+  let sdk = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--') {
@@ -400,8 +404,18 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
         if ((flag === '-m' || flag === '--model') && value !== undefined) {
           model = value;
         }
+        if (flag === '--acp' && inline === undefined) {
+          acp = true;
+        } else if (flag === '--sdk' && inline === undefined) {
+          sdk = true;
+        }
       }
     }
   }
-  return { argv: out, ...(model === undefined ? {} : { model }), headless };
+  return {
+    argv: out,
+    ...(model === undefined ? {} : { model }),
+    headless,
+    acp: acp && !sdk,
+  };
 }

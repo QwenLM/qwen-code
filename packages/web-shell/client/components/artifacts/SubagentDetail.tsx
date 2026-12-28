@@ -300,6 +300,7 @@ function SubagentDetailContent({
         loadingTranscript={connection.loadingTranscript}
         catchingUp={connection.catchingUp}
         isResponding={isRunning}
+        isChildSession
         activeTurnStartedAt={isRunning ? rootTool.startTime : undefined}
         workspaceCwd={connection.workspaceCwd || ''}
         hideSessionTimeline
