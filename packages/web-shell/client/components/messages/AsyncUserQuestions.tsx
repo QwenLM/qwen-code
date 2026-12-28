@@ -17,14 +17,12 @@ import {
   parseAsyncUserReply,
 } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { QueuedPrompt } from '../QueuedPromptDisplay';
-import { AskUserQuestion } from './AskUserQuestion';
+import { AskUserQuestion, type Question } from './AskUserQuestion';
 
 export interface PendingAsyncUserQuestion {
   id: string;
   rawInput: {
-    questions: NonNullable<
-      ReturnType<typeof parseAskUserQuestionParams>
-    >['questions'];
+    questions: Question[];
   };
 }
 

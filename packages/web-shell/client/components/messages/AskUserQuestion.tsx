@@ -17,7 +17,7 @@ import { localizeToolDisplayName } from './toolFormatting';
 import styles from './AskUserQuestion.module.css';
 import { BrowserNotificationControl } from './BrowserNotificationControl';
 
-interface Question {
+export interface Question {
   id?: string;
   question: string;
   header: string;

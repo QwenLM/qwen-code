@@ -15,6 +15,7 @@ import type {
 import { I18nProvider } from '../../i18n';
 import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
 import {
+  collectPendingAsyncUserQuestions,
   useAsyncUserQuestionTail,
   type PendingAsyncUserQuestion,
 } from './AsyncUserQuestions';
@@ -229,4 +230,10 @@ it('renders Ask for details only when onAskDetails is provided and passes each c
     disabledButton.click();
   });
   expect(onAskDetails).toHaveBeenCalledTimes(2);
+});
+
+it('collects pending async questions with their raw input', () => {
+  expect(collectPendingAsyncUserQuestions([question], [])).toEqual([
+    { id: 'question-1', rawInput: question.rawInput },
+  ]);
 });
