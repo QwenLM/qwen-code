@@ -2199,6 +2199,9 @@ class ManagedAgentApiContractTest {
         exchange(drift, "refreshWebShellSessionPrs", 404,
                 post(WEB_SHELL + "/sessions/prs/refresh").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\"}");
+        exchange(drift, "webShellWorkspaceGitInspect", 404,
+                post(WEB_SHELL + "/workspaces/git/inspect").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"changes\"}");
         exchange(drift, "webShellWorkspaceGitRead", 404,
                 post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
@@ -3875,6 +3878,20 @@ class ManagedAgentApiContractTest {
                     .at("/error/code").asText())
                     .isEqualTo("session_not_found");
         }
+    }
+
+    @Test
+    void gitInspectRequiresOnlySessionAndOperationSpecificFields() {
+        String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitInspect"));
+        var request = objectMapper.createObjectNode().put("sessionId", "s").put("operation", "changes");
+        assertThat(CONTRACT.validate(pointer, request)).isEmpty();
+        for (String field : List.of("baseCommit", "scopeVersion", "workspaceId", "cwdRelative", "snapshot")) {
+            assertThat(CONTRACT.validate(pointer, request.deepCopy().put(field, "a".repeat(64)))).as(field).isNotEmpty();
+        }
+        assertThat(CONTRACT.validate(pointer, request.put("operation", "patch"))).isNotEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("snapshot", "A".repeat(64)))).isNotEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("snapshot", "a".repeat(64)))).isEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("sessionId", ""))).isNotEmpty();
     }
 
     @Test
