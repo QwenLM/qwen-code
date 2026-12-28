@@ -21,6 +21,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import type { ScrollBoxRenderable } from '@opentui/core';
 import {
   useRenderer,
   useKeyboard,
@@ -105,22 +106,35 @@ const SubRow = ({
 );
 
 const SectionTitle = ({ children }: { children?: ReactNode }) => (
-  <box marginTop={1}>
+  <box flexDirection="column">
+    {/* A margin is missed by the native scroll extent at one-row heights. */}
+    <box height={1} />
     <text fg={C.text} attributes={1}>
       {children}
     </text>
   </box>
 );
 
+// Border and padding (4), tabs and hint with their spacers (4).
+const STATS_FRAME_CHROME_ROWS = 8;
+
 export function OpenTuiStatsDialog(props: {
   config: Config | null | undefined;
   onClose: () => void;
   /** Embedded hosts pass false while their own focus zone owns the keys. */
   isFocused?: boolean;
-  /** The popup region's row budget; the stats body does not window, so it is ignored. */
+  /** Only the standalone popup has a row budget. */
   availableTerminalHeight?: number;
 }) {
   const { config, onClose, isFocused = true } = props;
+  const region = clampDialogHeight(props.availableTerminalHeight);
+  const { width } = useTerminalDimensions();
+  const scroll = useRef<ScrollBoxRenderable>(null);
+  const { compact, border, bodyRows } = scrollDialogLayout(
+    region,
+    STATS_FRAME_CHROME_ROWS,
+    region ?? 0,
+  );
   const [selectedTab, setTabState] = useState<StatsTab>('session');
   const usage = useSubscriptionUsage(
     config?.getAuthType?.(),
@@ -148,7 +162,7 @@ export function OpenTuiStatsDialog(props: {
   }, []);
   useEscToClose(onClose, isFocused);
   useKeyboard((key) => {
-    if (!isFocused) return;
+    if (!isFocused || key.eventType === 'release') return;
     const original = toOriginalKey(key);
     if (original.name === 'tab') {
       const order = tabs.map((t) => t.tab);
@@ -156,6 +170,14 @@ export function OpenTuiStatsDialog(props: {
       setTab(
         order[(idx + (original.shift ? -1 : 1) + order.length) % order.length],
       );
+    } else if (scroll.current) {
+      const { name } = original;
+      if (name === 'up') scroll.current.scrollBy(-1);
+      if (name === 'down') scroll.current.scrollBy(1);
+      if (name === 'pageup') scroll.current.scrollBy(-bodyRows);
+      if (name === 'pagedown') scroll.current.scrollBy(bodyRows);
+      if (name === 'home') scroll.current.scrollTo(0);
+      if (name === 'end') scroll.current.scrollTo(scroll.current.scrollHeight);
     }
   });
 
@@ -187,51 +209,13 @@ export function OpenTuiStatsDialog(props: {
   });
   const SERIES_COLORS = getSeriesColors();
 
-  return (
-    <box
-      flexDirection="column"
-      border
-      borderColor={C.dim}
-      paddingLeft={2}
-      paddingRight={2}
-      paddingTop={1}
-      paddingBottom={1}
-      // A shrinkable frame lets a short region squeeze its text rows to zero
-      // and paint them over each other; staying natural height keeps the rows
-      // contiguous for the region's clip to cut at the tail, as ink does for
-      // /stats. The clip cuts child text but not the frame's own border
-      // strokes, so a frame taller than the region still paints its border
-      // past it, and a body with an explicit height windows itself from the
-      // region budget instead of relying on the clip (Decision 71).
-      flexShrink={0}
-    >
-      {/* Tab bar */}
-      <box flexDirection="row">
-        {tabs.map((t) => {
-          const active = t.tab === tab;
-          return (
-            <box key={t.tab} marginLeft={t.tab === 'session' ? 0 : 1}>
-              <text
-                id={
-                  active
-                    ? 'screen-reader-selected-tab'
-                    : 'screen-reader-unselected-tab'
-                }
-                fg={active ? C.hover : C.text}
-                bg={active ? C.accent : undefined}
-              >
-                {` ${t.label()} `}
-              </text>
-            </box>
-          );
-        })}
-      </box>
-      <box height={1} />
-
+  const content = (
+    <box flexDirection="column">
       {tab === 'usage' ? (
         <box flexDirection="column" paddingLeft={1}>
           {usage?.map(([label, value], index) => (
-            <box key={label} marginTop={index === 2 ? 1 : 0}>
+            <box key={label} flexDirection="column">
+              {index === 2 && <box height={1} />}
               <Row label={value ? `${label}:` : label}>
                 <text fg={C.text}>{value}</text>
               </Row>
@@ -413,10 +397,68 @@ export function OpenTuiStatsDialog(props: {
           )}
         </box>
       )}
+    </box>
+  );
 
-      <box marginTop={1} paddingLeft={tab === 'usage' ? 1 : 0}>
-        <text fg={C.dim}>{'tab · esc'}</text>
-      </box>
+  return (
+    <box
+      key={compact ? `compact-${border}` : 'normal'}
+      flexDirection="column"
+      border={border ? true : []}
+      borderColor={C.dim}
+      paddingLeft={2}
+      paddingRight={2}
+      paddingTop={compact ? 0 : 1}
+      paddingBottom={compact ? 0 : 1}
+      flexShrink={0}
+    >
+      {!compact && (
+        <box flexDirection="row" height={1} marginBottom={1} overflow="hidden">
+          {tabs.map((t) => {
+            const active = t.tab === tab;
+            return (
+              <box key={t.tab} marginLeft={t.tab === 'session' ? 0 : 1}>
+                <text
+                  id={
+                    active
+                      ? 'screen-reader-selected-tab'
+                      : 'screen-reader-unselected-tab'
+                  }
+                  fg={active ? C.hover : C.text}
+                  bg={active ? C.accent : undefined}
+                >
+                  {` ${t.label()} `}
+                </text>
+              </box>
+            );
+          })}
+        </box>
+      )}
+      {region === undefined ? (
+        content
+      ) : (
+        <scrollbox
+          key={`${tab}-${width}-${bodyRows}`}
+          ref={scroll}
+          maxHeight={bodyRows}
+          flexShrink={1}
+          stickyScroll={false}
+        >
+          {content}
+        </scrollbox>
+      )}
+      {!compact && (
+        <box
+          marginTop={1}
+          height={1}
+          overflow="hidden"
+          paddingLeft={tab === 'usage' ? 1 : 0}
+        >
+          <text fg={C.dim}>
+            {region === undefined ? 'tab · esc' : '↑↓ scroll · tab · esc'}
+          </text>
+        </box>
+      )}
     </box>
   );
 }
