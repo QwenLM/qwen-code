@@ -23,9 +23,9 @@ final class ManagedGitHubPrPreviewCache {
     record BucketKey(String tenant, String actor, String workspaceId) { }
 
     record EpochTicket(WorkspaceBucket workspaceBucket, BucketKey actorBucket,
-            long workspaceEpoch, long actorEpoch) { }
+            long rotationEpoch, long workspaceEpoch, long actorEpoch) { }
 
-    record ObservedRepo(String repositoryId, String repositoryName) { }
+    record ObservedRepo(String repositoryId, String repositoryName, String gitIdentity, String credentialGeneration) { }
 
     record LocalScopeKey(
             String tenant,
@@ -84,6 +84,7 @@ final class ManagedGitHubPrPreviewCache {
     private final int maxEntryBytes;
     private final LinkedHashMap<SummaryKey, SummaryEntry> entries = new LinkedHashMap<>(128, 0.75f, true);
     private final Map<LocalScopeKey, SummaryKey> byLocalScope = new HashMap<>();
+    private final Map<WorkspaceBucket, Long> workspaceRotationEpochs = new HashMap<>();
     private final Map<WorkspaceBucket, Long> workspaceEpochs = new HashMap<>();
     private final Map<BucketKey, Long> actorEpochs = new HashMap<>();
     private final Map<WorkspaceBucket, Integer> activeWorkspaceTickets = new HashMap<>();
@@ -156,12 +157,14 @@ final class ManagedGitHubPrPreviewCache {
         return new EpochTicket(
                 wsBucket,
                 actorBucket,
+                workspaceRotationEpochs.getOrDefault(wsBucket, 0L),
                 workspaceEpochs.getOrDefault(wsBucket, 0L),
                 actorEpochs.getOrDefault(actorBucket, 0L));
     }
 
     synchronized void releaseTicket(EpochTicket ticket) {
         if (decrement(activeWorkspaceTickets, ticket.workspaceBucket())) {
+            workspaceRotationEpochs.remove(ticket.workspaceBucket());
             workspaceEpochs.remove(ticket.workspaceBucket());
         }
         if (decrement(activeActorTickets, ticket.actorBucket())) {
@@ -170,7 +173,13 @@ final class ManagedGitHubPrPreviewCache {
     }
 
     synchronized boolean isEpochUnchanged(EpochTicket ticket) {
-        return workspaceEpochs.getOrDefault(ticket.workspaceBucket(), 0L) == ticket.workspaceEpoch()
+        return workspaceRotationEpochs.getOrDefault(ticket.workspaceBucket(), 0L) == ticket.rotationEpoch()
+                && workspaceEpochs.getOrDefault(ticket.workspaceBucket(), 0L) == ticket.workspaceEpoch()
+                && actorEpochs.getOrDefault(ticket.actorBucket(), 0L) == ticket.actorEpoch();
+    }
+
+    synchronized boolean isRotationEpochUnchanged(EpochTicket ticket) {
+        return workspaceRotationEpochs.getOrDefault(ticket.workspaceBucket(), 0L) == ticket.rotationEpoch()
                 && actorEpochs.getOrDefault(ticket.actorBucket(), 0L) == ticket.actorEpoch();
     }
 
@@ -190,10 +199,12 @@ final class ManagedGitHubPrPreviewCache {
         for (SummaryEntry entry : entries.values()) {
             LocalScopeKey scope = entry.key().localScope();
             if (scope.sameLocation(tenant, actor, workspaceId, cwdRelative)) {
-                return new ObservedRepo(entry.repositoryId(), entry.repositoryName());
+                return new ObservedRepo(entry.repositoryId(), entry.repositoryName(),
+                        scope.gitIdentity(), scope.credentialGeneration());
             }
             if (fallback == null && scope.sameWorkspaceLocation(tenant, workspaceId, cwdRelative)) {
-                fallback = new ObservedRepo(entry.repositoryId(), entry.repositoryName());
+                fallback = new ObservedRepo(entry.repositoryId(), entry.repositoryName(),
+                        scope.gitIdentity(), scope.credentialGeneration());
             }
         }
         return fallback;
@@ -220,18 +231,65 @@ final class ManagedGitHubPrPreviewCache {
         pruneExpired(nowNanos);
         for (SummaryEntry existing : entries.values()) {
             LocalScopeKey existingScope = existing.key().localScope();
-            if (!existingScope.sameWorkspaceLocation(
-                    localScope.tenant(), localScope.workspaceId(), localScope.cwdRelative())) {
+            if (!existingScope.tenant().equals(localScope.tenant())
+                    || !existingScope.workspaceId().equals(localScope.workspaceId())) {
                 continue;
             }
             if (existing.generation() <= generation) {
                 continue;
             }
-            if (scopeOrRepoDiffers(existingScope, existing, localScope, repositoryId, repositoryName)) {
+            boolean sameCwd = existingScope.cwdRelative().equals(localScope.cwdRelative());
+            if (sameCwd && scopeOrRepoDiffers(existingScope, existing, localScope, repositoryId, repositoryName)) {
+                return true;
+            }
+            if (!sameCwd && existing.repositoryName().equalsIgnoreCase(repositoryName)
+                    && !existing.repositoryId().equals(repositoryId)) {
                 return true;
             }
         }
         return false;
+    }
+
+    synchronized void evictConflictingOlderEntries(LocalScopeKey localScope, String repositoryId,
+            String repositoryName, long generation, long nowNanos) {
+        pruneExpired(nowNanos);
+        List<SummaryKey> superseded = null;
+        boolean identityChanged = false;
+        boolean credentialChanged = false;
+        for (SummaryEntry existing : entries.values()) {
+            LocalScopeKey existingScope = existing.key().localScope();
+            if (!existingScope.tenant().equals(localScope.tenant())
+                    || !existingScope.workspaceId().equals(localScope.workspaceId())
+                    || existing.generation() >= generation) {
+                continue;
+            }
+            boolean sameCwd = existingScope.cwdRelative().equals(localScope.cwdRelative());
+            boolean differs = sameCwd
+                    && scopeOrRepoDiffers(existingScope, existing, localScope, repositoryId, repositoryName);
+            boolean replacedSameRepoName = existing.repositoryName().equalsIgnoreCase(repositoryName)
+                    && !existing.repositoryId().equals(repositoryId);
+            if (!differs && !replacedSameRepoName) {
+                continue;
+            }
+            identityChanged = true;
+            if (!existingScope.credentialGeneration().equals(localScope.credentialGeneration())) {
+                credentialChanged = true;
+            }
+            if (superseded == null) {
+                superseded = new ArrayList<>();
+            }
+            superseded.add(existing.key());
+        }
+        if (superseded != null) {
+            for (SummaryKey oldKey : superseded) {
+                evictKey(oldKey);
+            }
+        }
+        if (credentialChanged) {
+            bumpWorkspaceRotationEpoch(localScope.tenant(), localScope.workspaceId());
+        } else if (identityChanged) {
+            bumpWorkspaceEpoch(localScope.tenant(), localScope.workspaceId());
+        }
     }
 
     synchronized boolean put(SummaryEntry entry, EpochTicket ticket, long nowNanos) {
@@ -242,6 +300,7 @@ final class ManagedGitHubPrPreviewCache {
         LocalScopeKey localScope = entry.key().localScope();
         List<SummaryKey> superseded = null;
         boolean identityChanged = false;
+        boolean credentialChanged = false;
         for (SummaryEntry existing : entries.values()) {
             LocalScopeKey existingScope = existing.key().localScope();
             if (!existingScope.tenant().equals(localScope.tenant())
@@ -259,7 +318,7 @@ final class ManagedGitHubPrPreviewCache {
             if (sameActorLoc && existing.generation() >= entry.generation()) {
                 return false;
             }
-            boolean differs = scopeOrRepoDiffers(
+            boolean differs = sameWorkspaceCwd && scopeOrRepoDiffers(
                     existingScope, existing, localScope, entry.repositoryId(), entry.repositoryName());
             if (!sameActorLoc && !differs && !replacedSameRepoName) {
                 continue;
@@ -269,6 +328,9 @@ final class ManagedGitHubPrPreviewCache {
             }
             if (differs || replacedSameRepoName) {
                 identityChanged = true;
+                if (!existingScope.credentialGeneration().equals(localScope.credentialGeneration())) {
+                    credentialChanged = true;
+                }
             }
             if (superseded == null) {
                 superseded = new ArrayList<>();
@@ -280,7 +342,9 @@ final class ManagedGitHubPrPreviewCache {
                 evictKey(oldKey);
             }
         }
-        if (identityChanged) {
+        if (credentialChanged) {
+            bumpWorkspaceRotationEpoch(localScope.tenant(), localScope.workspaceId());
+        } else if (identityChanged) {
             bumpWorkspaceEpoch(localScope.tenant(), localScope.workspaceId());
         }
         if (maxEntries <= 0 || entry.bytes() > maxEntryBytes || entry.bytes() > maxTotalBytes) {
@@ -326,7 +390,7 @@ final class ManagedGitHubPrPreviewCache {
 
     synchronized void revokeWorkspace(String tenant, String actor, String workspaceId) {
         if (actor == null) {
-            bumpWorkspaceEpoch(tenant, workspaceId);
+            bumpWorkspaceRotationEpoch(tenant, workspaceId);
         } else {
             bumpActorEpoch(tenant, actor, workspaceId);
         }
@@ -345,7 +409,8 @@ final class ManagedGitHubPrPreviewCache {
     }
 
     synchronized void revokeObservedRepository(String tenant, String workspaceId, String cwdRelative,
-            String repositoryId, String repositoryName, long maxGenerationExclusive) {
+            String repositoryId, String repositoryName, String gitIdentity, String credentialGeneration,
+            long maxGenerationExclusive) {
         bumpWorkspaceEpoch(tenant, workspaceId);
         List<SummaryKey> doomed = new ArrayList<>();
         for (SummaryEntry entry : entries.values()) {
@@ -353,19 +418,36 @@ final class ManagedGitHubPrPreviewCache {
             if (!scope.tenant().equals(tenant) || !scope.workspaceId().equals(workspaceId)) {
                 continue;
             }
-            if (maxGenerationExclusive > 0 && entry.generation() >= maxGenerationExclusive) {
-                continue;
-            }
-            boolean sameCwd = cwdRelative != null && scope.cwdRelative().equals(cwdRelative);
-            boolean sameRepoId = repositoryId != null && repositoryId.equals(entry.repositoryId());
-            boolean sameRepoName = repositoryName != null && repositoryName.equalsIgnoreCase(entry.repositoryName());
-            if (sameCwd || sameRepoId || sameRepoName) {
+            if (matchesObservedInvalidation(scope.cwdRelative(), entry.repositoryId(), entry.repositoryName(),
+                    scope.gitIdentity(), scope.credentialGeneration(), entry.generation(),
+                    cwdRelative, repositoryId, repositoryName, gitIdentity, credentialGeneration,
+                    maxGenerationExclusive)) {
                 doomed.add(entry.key());
             }
         }
         for (SummaryKey key : doomed) {
             evictKey(key);
         }
+    }
+
+    static boolean matchesObservedInvalidation(String targetCwd, String targetRepoId, String targetRepoName,
+            String targetGitIdentity, String targetCredGen, long targetGeneration,
+            String observedCwd, String observedRepoId, String observedRepoName,
+            String observedGitIdentity, String observedCredGen, long maxGenerationExclusive) {
+        if (observedRepoId != null && observedRepoId.equals(targetRepoId)) {
+            return true;
+        }
+        if (observedRepoId == null && observedCwd != null && observedCwd.equals(targetCwd)
+                && observedGitIdentity != null && observedGitIdentity.equals(targetGitIdentity)
+                && observedCredGen != null && observedCredGen.equals(targetCredGen)) {
+            return true;
+        }
+        if (maxGenerationExclusive > 0 && targetGeneration >= maxGenerationExclusive) {
+            return false;
+        }
+        boolean sameCwd = observedCwd != null && observedCwd.equals(targetCwd);
+        boolean sameRepoName = observedRepoName != null && observedRepoName.equalsIgnoreCase(targetRepoName);
+        return sameCwd || sameRepoName;
     }
 
     synchronized int size() {
@@ -377,12 +459,13 @@ final class ManagedGitHubPrPreviewCache {
     }
 
     synchronized int epochBucketCount() {
-        return workspaceEpochs.size() + actorEpochs.size();
+        return workspaceRotationEpochs.size() + workspaceEpochs.size() + actorEpochs.size();
     }
 
     private static boolean scopeOrRepoDiffers(LocalScopeKey existingScope, SummaryEntry existing,
             LocalScopeKey candidateScope, String repositoryId, String repositoryName) {
-        return !existingScope.revision().equals(candidateScope.revision())
+        boolean sameActor = existingScope.actor().equals(candidateScope.actor());
+        return (sameActor && !existingScope.revision().equals(candidateScope.revision()))
                 || !existingScope.credentialGeneration().equals(candidateScope.credentialGeneration())
                 || !existingScope.gitIdentity().equals(candidateScope.gitIdentity())
                 || !existing.repositoryId().equals(repositoryId)
@@ -405,6 +488,15 @@ final class ManagedGitHubPrPreviewCache {
             for (SummaryKey key : stale) {
                 evictKey(key);
             }
+        }
+    }
+
+    private void bumpWorkspaceRotationEpoch(String tenant, String workspaceId) {
+        var bucket = new WorkspaceBucket(tenant, workspaceId);
+        if (activeWorkspaceTickets.containsKey(bucket)) {
+            long bumped = ++nextEpoch;
+            workspaceRotationEpochs.put(bucket, bumped);
+            workspaceEpochs.put(bucket, bumped);
         }
     }
 

@@ -72,6 +72,8 @@ function validRows(data: Preview, negotiated: boolean) {
   let repo: string | undefined;
   for (const row of data.rows) {
     if (
+      !row ||
+      typeof row !== 'object' ||
       !Number.isSafeInteger(row.number) ||
       row.number <= 0 ||
       seen.has(row.number) ||
@@ -81,7 +83,9 @@ function validRows(data: Preview, negotiated: boolean) {
       typeof row.title !== 'string' ||
       (row.author !== null && typeof row.author !== 'string') ||
       typeof row.isDraft !== 'boolean' ||
-      !Number.isSafeInteger(row.updatedAt)
+      !Number.isSafeInteger(row.updatedAt) ||
+      !row.ci ||
+      typeof row.ci !== 'object'
     )
       return false;
     const match =
@@ -204,7 +208,9 @@ function PreviewBody({
   const load = useRef<(row: PreviewRow) => void>(() => {});
   const restoreFocus = useRef<string | null>(null);
   const cacheModeRef = useRef(summaryCacheMode);
-  cacheModeRef.current = summaryCacheMode;
+  useEffect(() => {
+    cacheModeRef.current = summaryCacheMode;
+  }, [summaryCacheMode]);
   const clearOnCapabilityLoss = useRef<(() => void) | null>(null);
   const hadCacheCapability = useRef(summaryCacheEnabled === true);
   useEffect(() => {
@@ -382,6 +388,10 @@ function PreviewBody({
             if (
               result.kind !== 'previewChecks' ||
               !Number.isSafeInteger(result.observedAt) ||
+              result.observedAt < 0 ||
+              result.observedAt > MAX_DATE_MS ||
+              !result.ci ||
+              typeof result.ci !== 'object' ||
               result.ci.state !== 'confirmed' ||
               typeof result.ci.value !== 'string' ||
               !Object.hasOwn(labels, result.ci.value)
@@ -461,6 +471,7 @@ function PreviewBody({
         {data.fromCache === true ? (
           <>
             <span
+              role="note"
               data-preview-cache="hit"
               className="inline-flex items-center rounded border border-border bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
               title={cachedAtLabel}

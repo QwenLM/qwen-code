@@ -74,7 +74,7 @@ final class WorkspaceGitHubPreviewSupport {
     private VerifiedLocal verifyLocal(String tenant, String actor, WorkspaceSelection selection, PreviewScope expected,
             Supplier<WorkspaceToken> credentials) {
         Locator locator = new Locator(null, selection.workspaceId(), selection.cwdRelative());
-        Scope before = store.readScope(tenant, actor, locator, true);
+        Scope before = readPreviewScope(tenant, actor, locator);
         if (!"LOCAL".equals(before.kind())) {
             throw LocalWorkspaceFiles.unsupported();
         }
@@ -94,12 +94,23 @@ final class WorkspaceGitHubPreviewSupport {
     }
 
     void requirePreviewScope(String tenant, String actor, Locator locator, Scope before, Map<String, String> root) {
-        Scope current = store.readScope(tenant, actor, locator, true);
+        Scope current = readPreviewScope(tenant, actor, locator);
         if (!before.revision().equals(current.revision()) || !root.equals(guard.fileRoot(current.binding()))) {
             throw WorkspaceFileStore.changed();
         }
         if (Thread.currentThread().isInterrupted()) {
             throw WorkspaceFileStore.unavailable();
+        }
+    }
+
+    private Scope readPreviewScope(String tenant, String actor, Locator locator) {
+        try {
+            return store.readScope(tenant, actor, locator, true);
+        } catch (ManagedAgentException error) {
+            if ("workspace_file_unavailable".equals(error.getCode())) {
+                throw new ManagedAgentException(409, "workspace_unavailable", error.getMessage());
+            }
+            throw error;
         }
     }
 

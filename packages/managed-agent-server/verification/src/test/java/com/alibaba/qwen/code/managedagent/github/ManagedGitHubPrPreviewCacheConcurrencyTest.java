@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFile
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewResult;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewScope;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -432,5 +433,201 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
                     assertThat(e.getStatus()).isEqualTo(400);
                     assertThat(e.getCode()).isEqualTo("invalid_request");
                 });
+    }
+
+    @Test
+    void siblingSubdirEpochBumpDoesNotSuppressRepoAProvingPrivate() throws Exception {
+        doAnswer(call -> {
+            WorkspaceSelection sel = call.getArgument(2);
+            if ("sub-b".equals(sel.cwdRelative())) {
+                return summaryResult(currentScope.get(), "repo-b", "owner/repo-b", "PUBLIC", "RepoB");
+            }
+            return summaryResult(currentScope.get(), "repo-a", "owner/repo-a", "PUBLIC", "RepoA");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        service.read("t", "actorA", negotiated("ws", "sub-a", "tab", "prefer"), false);
+        service.read("t", "actorB", negotiated("ws", "sub-b", "tab", "prefer"), false);
+        assertThat(service.cacheSize()).isEqualTo(2);
+
+        var repoAEntered = new CountDownLatch(1);
+        var releaseRepoA = new CountDownLatch(1);
+        doAnswer(call -> {
+            WorkspaceSelection sel = call.getArgument(2);
+            if ("sub-a".equals(sel.cwdRelative())) {
+                repoAEntered.countDown();
+                assertThat(releaseRepoA.await(5, TimeUnit.SECONDS)).isTrue();
+                return summaryResult(currentScope.get(), "repo-a", "owner/repo-a", "PRIVATE", "PrivateA");
+            }
+            return summaryResult(currentScope.get(), "repo-b", "owner/repo-b", "PRIVATE", "PrivateB");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> repoARefresh = pool.submit(
+                    () -> service.read("t", "actorA", negotiated("ws", "sub-a", "tab-2", "refresh"), false));
+            try {
+                assertThat(repoAEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> service.read(
+                        "t", "actorB", negotiated("ws", "sub-b", "tab-2", "refresh"), false))
+                        .isInstanceOf(ManagedAgentException.class);
+                assertThat(service.cacheSize()).isEqualTo(1);
+            } finally {
+                releaseRepoA.countDown();
+            }
+            assertThatThrownBy(() -> repoARefresh.get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(ManagedAgentException.class);
+        }
+        assertThat(service.cacheSize()).isZero();
+        assertThat(service.epochBucketCount()).isZero();
+    }
+
+    @Test
+    void detailPrivateAfterHandleRemovedOrExpiredStillRevokesActorBCacheAndHandles() throws Exception {
+        var handleA = service.read("t", "actorA", negotiated("ws", ".", "tab-a", "prefer"), false);
+        var handleB = service.read("t", "actorB", negotiated("ws", ".", "tab-b", "prefer"), false);
+        assertThat(service.cacheSize()).isEqualTo(2);
+
+        var checksEntered = new CountDownLatch(1);
+        var releaseChecks = new CountDownLatch(1);
+        var checkCalls = new AtomicInteger();
+        doAnswer(call -> {
+            if (checkCalls.incrementAndGet() == 1) {
+                checksEntered.countDown();
+                assertThat(releaseChecks.await(5, TimeUnit.SECONDS)).isTrue();
+                return checksResult(currentScope.get(), "repo-1", "owner/repo", "PRIVATE");
+            }
+            throw new ManagedAgentException(503, "workspace_files_busy", "Transient busy");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> privateCheck = pool.submit(
+                    () -> service.read("t", "actorA", detail("ws", ".", "tab-a", handleA.get("previewId")), true));
+            try {
+                assertThat(checksEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> service.read(
+                        "t", "actorA", detail("ws", ".", "tab-a", handleA.get("previewId")), true))
+                        .isInstanceOf(ManagedAgentException.class);
+                assertThat(service.cacheSize()).isEqualTo(2);
+            } finally {
+                releaseChecks.countDown();
+            }
+            assertThatThrownBy(() -> privateCheck.get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(ManagedAgentException.class);
+        }
+        assertThat(service.cacheSize()).isZero();
+        assertThat(service.activeHandles()).isZero();
+        assertThatThrownBy(() -> service.read("t", "actorB", detail("ws", ".", "tab-b", handleB.get("previewId")), true))
+                .isInstanceOf(ManagedAgentException.class);
+    }
+
+    @Test
+    void earlierStartedPreviewChecksProvingPrivateStillRevokesLaterSameRepoEntry() throws Exception {
+        var handleA = service.read("t", "actorA", negotiated("ws", ".", "tab-a", "prefer"), false);
+
+        var checksEntered = new CountDownLatch(1);
+        var releaseChecks = new CountDownLatch(1);
+        doAnswer(call -> {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> req = call.getArgument(4);
+            if ("previewChecks".equals(req.get("operation"))) {
+                checksEntered.countDown();
+                assertThat(releaseChecks.await(5, TimeUnit.SECONDS)).isTrue();
+                return checksResult(currentScope.get(), "repo-1", "owner/repo", "PRIVATE");
+            }
+            return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "FetchedBeforeFlip");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> earlierCheck = pool.submit(
+                    () -> service.read("t", "actorA", detail("ws", ".", "tab-a", handleA.get("previewId")), true));
+            Map<String, Object> laterRefresh;
+            try {
+                assertThat(checksEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                laterRefresh = service.read("t", "actorB", negotiated("ws", ".", "tab-b", "refresh"), false);
+                assertThat(laterRefresh).containsEntry("fromCache", false);
+                assertThat(service.cacheSize()).isEqualTo(2);
+            } finally {
+                releaseChecks.countDown();
+            }
+            assertThatThrownBy(() -> earlierCheck.get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(ManagedAgentException.class);
+            assertThat(service.cacheSize()).isZero();
+            assertThat(service.activeHandles()).isZero();
+            assertThatThrownBy(() -> service.read(
+                    "t", "actorB", detail("ws", ".", "tab-b", laterRefresh.get("previewId")), true))
+                    .isInstanceOf(ManagedAgentException.class);
+        }
+    }
+
+    @Test
+    void summaryScopeChangedFallsBackToLiveHandleWhenCacheEntryWasLruEvicted() {
+        var smallCache = new ManagedGitHubPrPreview(true, true, executor, credentials, clock::get,
+                new ManagedGitHubPrPreviewCache(1, 16 * 1024 * 1024, 2 * 1024 * 1024));
+        smallCache.read("t", "actorA", negotiated("ws-mono", ".", "tab-1", "prefer"), false);
+        smallCache.read("t", "actorB", negotiated("ws-mono", "packages/sub", "tab-2", "prefer"), false);
+        assertThat(smallCache.cacheSize()).isOne();
+
+        doAnswer(call -> {
+            throw new ManagedAgentException(409, "workspace_file_scope_changed", "Scope changed");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        assertThatThrownBy(() -> smallCache.read("t", "actorA", negotiated("ws-mono", ".", "tab-3", "refresh"), false))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThat(smallCache.cacheSize()).isZero();
+        assertThat(smallCache.activeHandles()).isZero();
+    }
+
+    @Test
+    void crossTabRepoReplacementEvictsStaleTabHandleAndLegacyLiveReadEvictsStaleCache() {
+        var tab1 = service.read("t", "actorA", negotiated("ws", ".", "tab-1", "prefer"), false);
+        var tab2 = service.read("t", "actorA", negotiated("ws", ".", "tab-2", "prefer"), false);
+        assertThat(tab1.get("previewId")).isNotEqualTo(tab2.get("previewId"));
+        assertThat(service.activeHandles()).isEqualTo(2);
+
+        repositoryId.set("repo-2");
+        var refreshed = service.read("t", "actorA", negotiated("ws", ".", "tab-1", "refresh"), false);
+        assertThat(refreshed).containsEntry("fromCache", false);
+        assertThat(service.activeHandles()).isEqualTo(1);
+        assertThatThrownBy(() -> service.read("t", "actorA", detail("ws", ".", "tab-2", tab2.get("previewId")), true))
+                .isInstanceOf(ManagedAgentException.class);
+
+        repositoryId.set("repo-3");
+        var legacyLive = service.read("t", "actorB", legacy("ws", ".", "legacy-tab"), false);
+        assertThat(legacyLive).doesNotContainKeys("fromCache", "cachedAt");
+        assertThat(service.cacheSize()).isZero();
+        assertThat(service.activeHandles()).isEqualTo(1);
+        assertThatThrownBy(() -> service.read(
+                "t", "actorA", detail("ws", ".", "tab-1", refreshed.get("previewId")), true))
+                .isInstanceOf(ManagedAgentException.class);
+    }
+
+    @Test
+    void monorepoSlowSubdirColdFillRejectedAfterFastRootCachedReplacedRepo() throws Exception {
+        var subEntered = new CountDownLatch(1);
+        var releaseSub = new CountDownLatch(1);
+        doAnswer(call -> {
+            WorkspaceSelection sel = call.getArgument(2);
+            if ("packages/sub".equals(sel.cwdRelative())) {
+                subEntered.countDown();
+                assertThat(releaseSub.await(5, TimeUnit.SECONDS)).isTrue();
+                return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "StaleSub");
+            }
+            return summaryResult(currentScope.get(), "repo-2", "owner/repo", "PUBLIC", "FreshRoot");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> slowSub = pool.submit(
+                    () -> service.read("t", "actorA", negotiated("ws", "packages/sub", "tab-sub", "prefer"), false));
+            try {
+                assertThat(subEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                var fastRoot = service.read("t", "actorB", negotiated("ws", ".", "tab-root", "prefer"), false);
+                assertThat(fastRoot).containsEntry("fromCache", false);
+            } finally {
+                releaseSub.countDown();
+            }
+            assertThatThrownBy(() -> slowSub.get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(ManagedAgentException.class);
+        }
+        assertThat(service.cacheSize()).isOne();
+        assertThat(service.activeHandles()).isOne();
     }
 }

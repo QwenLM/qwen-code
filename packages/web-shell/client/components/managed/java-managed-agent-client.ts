@@ -395,7 +395,20 @@ export class JavaManagedAgentClient {
     );
     const MAX_DATE_MS = 8_640_000_000_000_000;
     const negotiated = request.summaryCacheMode !== undefined;
-    if (!result || typeof result !== 'object') {
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      result.kind !== 'preview' ||
+      result.version !== 1 ||
+      typeof result.previewId !== 'string' ||
+      result.previewId.trim().length === 0 ||
+      typeof result.remainingMs !== 'number' ||
+      !Number.isSafeInteger(result.remainingMs) ||
+      result.remainingMs < 1 ||
+      result.remainingMs > 60_000 ||
+      typeof result.hasMore !== 'boolean' ||
+      !Array.isArray(result.rows)
+    ) {
       throw new Error('Invalid PR preview response');
     }
     if (

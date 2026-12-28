@@ -116,6 +116,7 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
     );
 
     const badge = document.querySelector('[data-preview-cache="hit"]');
+    expect(badge?.getAttribute('role')).toBe('note');
     expect(badge?.textContent).toBe('Cached summary');
     expect(badge?.getAttribute('title')).toContain('Cached at');
     expect(badge?.getAttribute('aria-label')).toContain(
@@ -279,6 +280,32 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
         cachedAt: 8_640_000_000_000_001,
         hasMore: false,
         rows: [row],
+      },
+    },
+    {
+      label: 'null entry inside rows array',
+      body: {
+        kind: 'preview',
+        version: 1,
+        previewId: 'p7',
+        remainingMs: 50_000,
+        observedAt: 1_710_000_000_000,
+        fromCache: false,
+        hasMore: false,
+        rows: [null],
+      },
+    },
+    {
+      label: 'null ci object inside row',
+      body: {
+        kind: 'preview',
+        version: 1,
+        previewId: 'p8',
+        remainingMs: 50_000,
+        observedAt: 1_710_000_000_000,
+        fromCache: false,
+        hasMore: false,
+        rows: [{ ...row, ci: null }],
       },
     },
   ])('rejects malformed negotiated summary ($label)', async ({ body }) => {
@@ -503,6 +530,21 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            kind: 'other',
+            version: 1,
+            previewId: '   ',
+            remainingMs: 99_999,
+            observedAt: 1_710_000_000_000,
+            fromCache: false,
+            hasMore: false,
+            rows: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
             data: [],
             hasMore: false,
             capabilities: {
@@ -580,6 +622,18 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
         new AbortController().signal,
       ),
     ).rejects.toThrow('Invalid PR preview cachedAt');
+    await expect(
+      client.previewPrs(
+        {
+          version: 1,
+          workspaceId: 'ws-1',
+          cwdRelative: '.',
+          clientId: 'c1',
+          summaryCacheMode: 'prefer',
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('Invalid PR preview response');
 
     const provider = createJavaManagedAgentProvider({
       baseUrl: 'http://127.0.0.1:4170',
@@ -601,6 +655,32 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
     });
     expect(previewOffPage.githubPrCiPreview).toBeUndefined();
     expect(previewOffPage.githubPrPreviewCache).toBeUndefined();
+  });
+
+  it('clears preview when previewChecks returns out-of-range observedAt', async () => {
+    const list = vi.fn<PreviewApi['list']>().mockResolvedValue({
+      kind: 'preview',
+      version: 1,
+      previewId: 'preview-hit',
+      remainingMs: 30_000,
+      observedAt: 1_710_000_000_000,
+      fromCache: true,
+      cachedAt: 1_710_000_001_000,
+      hasMore: false,
+      rows: [row],
+    });
+    const checksApi = vi.fn<PreviewApi['checks']>().mockResolvedValue({
+      ...checks,
+      observedAt: 8_640_000_000_000_001,
+    });
+
+    renderPreview({ list, checks: checksApi }, { summaryCacheEnabled: true });
+
+    await screen.findByText('#42 Cached preview row');
+    fireEvent.click(screen.getByRole('button', { name: 'Load CI #42' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('CI temporarily unavailable');
+    expect(screen.queryByText('#42 Cached preview row')).toBeNull();
   });
 
   it('propagates githubPrPreviewCache in ManagedWorkspaceNavigation and invalidates on capability loss', async () => {

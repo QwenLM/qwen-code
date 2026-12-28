@@ -664,4 +664,91 @@ class ManagedGitHubPrPreviewCacheTest {
                             e -> assertThat(e.getCode()).isEqualTo("workspace_file_scope_changed"));
         }
     }
+
+    @Test
+    void realH2SharedWorkspaceDistinctActorRevisionsCoexistAndFencedStorageRevokesCache(@TempDir Path temp)
+            throws Exception {
+        var source = new DriverManagerDataSource("jdbc:h2:mem:pr2d-shared-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        var properties = new ManagedAgentProperties();
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getRuntimeBroker().setWorkspaceCreationRoot(
+                Files.createDirectory(temp.resolve("created")).toRealPath().toString());
+        properties.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true);
+        properties.getRuntimeBroker().setNodeExecutable("node");
+        properties.getRuntimeBroker().setWorkerEntry("/original/cli.js");
+        var manager = new DataSourceTransactionManager(source);
+        var registry = new JdbcManagedWorkspaceRegistry(jdbc);
+        var guard = new WorkspaceStorageGuard(jdbc, manager, properties,
+                path -> new StorageIdentityReader.Identity(
+                        path.toString(), "test-host", "1", "2", "2026-10-15T00:00:00.123456789Z"));
+        var mapper = new ObjectMapper();
+        String ws = new WorkspaceCreationStore(jdbc, manager, guard, registry, properties, mapper, Clock.systemUTC())
+                .create("tenant", "actorA", "Shared2D", "create").workspaceId();
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES ('tenant', ?, 'actorB', 'READER')", ws);
+        var files = VerificationFixtures.configure(new WorkspaceFileStore(
+                registry, guard, mock(SshWorkspaceService.class), properties, jdbc, manager, mapper));
+        try (files) {
+            var local = mock(LocalWorkspaceFiles.class);
+            files.configureLocalFiles(local);
+            when(local.supportsGitHubPreview(anyString(), anyString())).thenReturn(true);
+            var remoteCalls = new AtomicInteger();
+            when(local.readGitHub(anyString(), anyString(), any(), any())).thenAnswer(call -> {
+                Map<String, Object> envelope = call.getArgument(2);
+                Map<?, ?> github = (Map<?, ?>) envelope.get("github");
+                if ("listIdentity".equals(github.get("operation"))) {
+                    return Map.of("github", Map.of("protocolVersion", 1, "kind", "ok", "key", GIT_A));
+                }
+                remoteCalls.incrementAndGet();
+                return Map.of("github", Map.of(
+                        "protocolVersion", 1, "kind", "preview", "gitIdentity", GIT_A,
+                        "repositoryId", "repo-shared", "repositoryName", "owner/shared", "visibility", "PUBLIC",
+                        "rows", List.of(), "hasMore", false));
+            });
+            var credStore = mock(WorkspaceGitHubCredentialStore.class);
+            var token = new WorkspaceToken("tok-shared", "1:shared");
+            when(credStore.workspaceToken("tenant", ws)).thenReturn(token);
+
+            PreviewScope scopeA = files.verifyPreviewScope(
+                    "tenant", "actorA", new WorkspaceSelection(ws, "."), () -> token);
+            PreviewScope scopeB = files.verifyPreviewScope(
+                    "tenant", "actorB", new WorkspaceSelection(ws, "."), () -> token);
+            assertThat(scopeA.revision()).isNotEqualTo(scopeB.revision());
+
+            var realPreview = new ManagedGitHubPrPreview(true, true, true, files, credStore, clock::get);
+            assertThat(realPreview.read("tenant", "actorA", negotiatedSummary(ws, "tab-a", "prefer"), false))
+                    .containsEntry("fromCache", false);
+            assertThat(realPreview.read("tenant", "actorB", negotiatedSummary(ws, "tab-b", "prefer"), false))
+                    .containsEntry("fromCache", false);
+            assertThat(realPreview.cacheSize()).isEqualTo(2);
+            assertThat(realPreview.epochBucketCount()).isZero();
+            assertThat(remoteCalls).hasValue(2);
+
+            try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                Future<Map<String, Object>> hitA = pool.submit(() -> realPreview.read(
+                        "tenant", "actorA", negotiatedSummary(ws, "tab-a2", "prefer"), false));
+                Future<Map<String, Object>> hitB = pool.submit(() -> realPreview.read(
+                        "tenant", "actorB", negotiatedSummary(ws, "tab-b2", "prefer"), false));
+                assertThat(hitA.get(5, TimeUnit.SECONDS)).containsEntry("fromCache", true);
+                assertThat(hitB.get(5, TimeUnit.SECONDS)).containsEntry("fromCache", true);
+            }
+            assertThat(remoteCalls).hasValue(2);
+            assertThat(realPreview.cacheSize()).isEqualTo(2);
+            assertThat(realPreview.epochBucketCount()).isZero();
+
+            jdbc.update("UPDATE ma_storage SET fence_operation_id = 'migrate-1' WHERE tenant_id = 'tenant'");
+            assertThatThrownBy(() -> files.verifyPreviewScope(
+                    "tenant", "actorA", new WorkspaceSelection(ws, "."), () -> token))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            e -> assertThat(e.getCode()).isEqualTo("workspace_unavailable"));
+            assertThatThrownBy(() -> realPreview.read(
+                    "tenant", "actorA", negotiatedSummary(ws, "tab-a3", "prefer"), false))
+                    .isInstanceOf(ManagedAgentException.class);
+            assertThat(realPreview.cacheSize()).isOne();
+        }
+    }
 }
