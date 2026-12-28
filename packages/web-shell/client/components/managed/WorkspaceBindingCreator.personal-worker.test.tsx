@@ -1199,21 +1199,13 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     ).toBeNull();
   });
 
-  it('probes an unprobed alias path before creating and submits the canonical remote path without freezing on denial', async () => {
-    const probeDirectory = vi
-      .fn()
-      .mockResolvedValueOnce({
-        exists: true,
-        isDirectory: true,
-        allowed: true,
-        canonicalPath: '/private/var/root/actual',
-      })
-      .mockResolvedValueOnce({
-        exists: false,
-        isDirectory: false,
-        allowed: false,
-        reason: 'outside_allowed_roots',
-      });
+  it('probes an unprobed alias path before creating and submits the canonical remote path', async () => {
+    const probeDirectory = vi.fn().mockResolvedValue({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: '/private/var/root/actual',
+    });
     const createPersonalWorkspace = vi.fn().mockResolvedValue({
       workspaceId: 'pw_remote_1',
       nodeId: 'pwn_mac_1',

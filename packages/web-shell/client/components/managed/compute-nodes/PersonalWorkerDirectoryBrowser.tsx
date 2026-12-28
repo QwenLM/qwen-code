@@ -68,13 +68,14 @@ export function directoryProbeReason(result: DirectoryProbeResult) {
 }
 
 function isPathWithinRoot(path: string, root: string): boolean {
-  const cleanRoot = root.replace(/[\\/]+$/, '');
-  if (!cleanRoot) return false;
-  return (
-    path === cleanRoot ||
-    path.startsWith(`${cleanRoot}/`) ||
-    path.startsWith(`${cleanRoot}\\`)
-  );
+  const norm = (value: string) =>
+    value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  const normalizedRoot = norm(root);
+  const normalizedPath = norm(path);
+  const caseInsensitive = /^[A-Za-z]:\//.test(normalizedRoot);
+  const left = caseInsensitive ? normalizedPath.toLowerCase() : normalizedPath;
+  const right = caseInsensitive ? normalizedRoot.toLowerCase() : normalizedRoot;
+  return left === right || left.startsWith(right === '/' ? '/' : `${right}/`);
 }
 
 interface BreadcrumbEntry {

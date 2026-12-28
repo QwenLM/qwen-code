@@ -145,6 +145,36 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
         (b) => b.textContent?.trim() === 'Up',
       ),
     ).toBe(true);
+    expect(container.textContent).not.toContain('Allowed roots');
+  });
+
+  it('omits the shortcut when the single root is the filesystem root', async () => {
+    const node = { ...makeNode(), allowedRoots: ['/'] };
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories: [],
+      truncated: false,
+    }));
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={node}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path="/tmp/work"
+            onPathChange={() => {}}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            onProbeErrorChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(container.textContent).not.toContain('Allowed roots');
   });
 
   it('keeps the single allowed-root shortcut visible for a manually typed path outside the root', async () => {
