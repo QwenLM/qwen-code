@@ -6224,8 +6224,14 @@ export function createSessionControlPlane(
         baseCommit,
         Boolean(branch || worktree),
       );
-      const sessionEvents = createSessionEventBus(newSessionResp.sessionId);
-      if (suppressStartup) sessionEvents.setPublishSuppressed(true);
+      const sessionEvents = suppressStartup
+        ? entryBus(
+            newSessionResp.sessionId,
+            pendingRestoreEvents,
+            createSessionEventBus,
+          )
+        : undefined;
+      if (sessionEvents) sessionEvents.setPublishSuppressed(true);
       const entry = createSessionEntry(
         ci,
         newSessionResp.sessionId,
