@@ -14,12 +14,13 @@ FG6a 已覆盖预留阶段取消应答丢失，但不能证明工具实际运行
 Spring 和独立 JDBC 断言运行在 Java 测试进程内，打包后的 Harness、真实 worker
 和 MySQL/MariaDB 保持独立进程。设计不改变产品协议或行为。
 
-| 场景                 | 注入                                         | 必须满足的结果                                                                                                  |
-| -------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `prepared`           | 暂扣真实 prepare 应答，通过 Harness API 取消 | 不 start，不调用 Runtime execute 或 cancel；派发代数为零；结果和 Turn 均为 cancelled；释放 owner；冷加载成功    |
-| `running`            | Edit 进入 worker 读取屏障后取消              | 先保持取消待定，无终态 Turn、无结果，owner 不变；只有操作返回后才能结算取消 Turn 并释放所有权                   |
-| `status-unavailable` | 运行中取消后使 Harness 的 status 请求失败    | Session 阻塞，无终态 Turn、结果提交或 release；之后物理结算也不能解除阻塞；冷加载准确返回 recovery-required 409 |
-| `cancel-reply`       | 运行中取消实际生效后丢弃应答                 | 尽力取消和后续物理结算后仍遵守相同阻塞契约；所有请求保持原执行身份                                              |
+| 场景                 | 注入                                          | 必须满足的结果                                                                                                  |
+| -------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `prepared`           | 暂扣真实 prepare 应答，通过 Harness API 取消  | 不 start，不调用 Runtime execute 或 cancel；派发代数为零；结果和 Turn 均为 cancelled；释放 owner；冷加载成功    |
+| `running`            | Edit 进入 worker 读取屏障后取消               | 先保持取消待定，无终态 Turn、无结果，owner 不变；只有操作返回后才能结算取消 Turn 并释放所有权                   |
+| `status-unavailable` | 运行中取消后使 Harness 的 status 请求失败一次 | 再次查询状态；Turn 与 `running` 一样保持待定，物理结算后以 cancelled 结算并释放 owner                           |
+| `status-refused`     | 运行中取消后以 409 拒绝 status 请求           | Session 阻塞，无终态 Turn、结果提交或 release；之后物理结算也不能解除阻塞；冷加载准确返回 recovery-required 409 |
+| `cancel-reply`       | 运行中取消实际生效后丢弃应答                  | 以原执行身份再次发出取消，之后与 `status-unavailable` 相同                                                      |
 
 worker 导入仅测试使用的 `hosted-file-read-gate.mjs`，包装
 `fs.promises.readFile`。备份准备后，驱动在转发 start 前创建
@@ -31,7 +32,8 @@ worker 导入仅测试使用的 `hosted-file-read-gate.mjs`，包装
 `await_runtime` checkpoint，以及没有终态或结果记录。
 
 对于确认成功的运行中取消，在检查这些事实时暂扣取消后的第一个 status 应答。
-对于无法确认的两个场景，在 Harness 报告阻塞前一直保持工具等待。
+对于丢失应答的两个场景，在 Harness 再次查询状态前一直保持工具等待；
+对于被拒绝的场景，则保持到 Harness 报告阻塞。
 之后删除 `proof.txt.read-gate`。虽然执行状态是 cancelled，真实 Edit 仍可能完成
 一次 `xx` 写入：此配置不会在文件读取中途打断 Edit。
 只有预留阶段取消保证零物理副作用。
@@ -44,7 +46,7 @@ Harness 本地目录中的诱饵文件保持不变。
 ## 实现边界
 
 - `integration-tests/helpers/hosted-cancellation-driver.ts`：真实 HTTP 故障、worker 读取屏障协调、公开 status/transcript 检查和全新 Harness 重载。
-- `HostedWorkspaceToolTurnIT.java`：在现有真实数据库夹具内增加四场景测试，现有 Hosted CI 选择会自动纳入。
+- `HostedWorkspaceToolTurnIT.java`：在现有真实数据库夹具内增加五场景测试，现有 Hosted CI 选择会自动纳入。
 - 仅测试使用的取消探针：观察真实 Runtime 调用，在屏障期间和完成后检查 SQL，独立于驱动断言。
 
 HTTP、驱动和测试均有截止时间；退出时恢复 transport 观察，关闭驱动拥有的监听器，
@@ -56,7 +58,7 @@ HTTP、驱动和测试均有截止时间；退出时恢复 transport 观察，�
 
 先使用全局安装的 CLI 尝试基线验证；如果该版本不能进入私有 Hosted 路径，记录这一限制。
 之后用打包后的本地 CLI、确定性假模型和真实 MySQL 或 MariaDB 验证。
-运行 build、typecheck、bundle、相关 CLI 单测、Checkstyle、四个取消场景及现有 Hosted 对照测试。
+运行 build、typecheck、bundle、相关 CLI 单测、Checkstyle、五个取消场景及现有 Hosted 对照测试。
 确认数据库版本与实际子 worker。
 
 突变必须保持门禁不变，只移除被覆盖的产品保护：信号已中止仍 start、

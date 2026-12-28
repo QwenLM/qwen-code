@@ -7,13 +7,44 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { CommandInfo } from '../../adapters/types';
+import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
 import { createPaletteTranslator } from './command-palette-i18n';
 import {
   buildActionAndCommandPaletteItems,
   buildEmptyPaletteGroups,
   buildSettingPaletteItems,
   canAutoExecuteCommand,
+  filterAndRankCommandsAndActions,
 } from './command-palette-items';
+
+it('switches UI language directly from a native-name action only when enabled', () => {
+  const change = vi.fn();
+  const pt = createPaletteTranslator('en');
+  const items = buildActionAndCommandPaletteItems(
+    { languageAction: { label: 'Set UI language', change } },
+    [],
+    pt,
+  );
+  const search = (query: string) =>
+    filterAndRankCommandsAndActions(items, query, {
+      version: 1,
+      frecency: {},
+      pinnedIds: [],
+    });
+  for (const query of ['语言', '語言', '言語', 'язык', 'اللغة']) {
+    expect(search(query)).toHaveLength(WEB_SHELL_LANGUAGES.length);
+  }
+  expect(search('ja')[0]?.id).toBe('action:language:ja');
+  const [japanese] = search('日本語');
+  expect(japanese?.kind).toBe('action');
+  if (japanese?.kind === 'action') japanese.run();
+  expect(change).toHaveBeenCalledWith('ja');
+  expect(
+    buildActionAndCommandPaletteItems({}, [], pt).some((item) =>
+      item.id.startsWith('action:language:'),
+    ),
+  ).toBe(false);
+});
 
 function makeSetting(
   overrides: Partial<DaemonSettingDescriptor> & {

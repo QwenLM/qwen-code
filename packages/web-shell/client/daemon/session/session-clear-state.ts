@@ -41,6 +41,7 @@ export function getConnectionAfterSessionClear(
     delete next.tokenCount;
     delete next.contextSummaryCount;
     delete next.goalState;
+    delete next.goalReadOnly;
     delete next.freshEmptySession;
     delete next.restoredArtifacts;
     delete next.restoredArtifactsSessionId;

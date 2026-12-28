@@ -221,6 +221,13 @@ describe.skipIf(process.platform === 'win32')(
       expect(first.runtimeVersion).toBe('0.30.9');
       expect(first.protocolVersion).toBe(1);
       expect(first.serverSha256).toBe(digest);
+      expect(first.requiresIsolatedDatabase).toBeUndefined();
+      const explicit = await resolveManagedLocalRuntime(
+        cliEntry,
+        path.dirname(first.serverJar),
+        { bundledManifest: { ...pinnedManifest, serverSha256: null } },
+      );
+      expect(explicit.requiresIsolatedDatabase).toBe(true);
       expect(first.serverJar).toBe(
         path.join(
           directory,

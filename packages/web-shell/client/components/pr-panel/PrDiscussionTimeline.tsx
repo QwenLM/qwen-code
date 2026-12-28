@@ -70,6 +70,7 @@ export interface PrDiscussionTimelineProps {
   navigationSeq?: number;
   onAddToChat?: (payload: PrDiscussionAddToChatPayload) => void;
   canComment?: boolean;
+  canSubmitComment?: boolean;
   onSubmitComment?: (body: string) => Promise<void>;
   canReplyToThreads?: boolean;
   onReplyToThread?: (threadId: string, body: string) => Promise<void>;
@@ -188,6 +189,7 @@ export function PrDiscussionTimeline({
   navigationSeq,
   onAddToChat,
   canComment = false,
+  canSubmitComment = true,
   onSubmitComment,
   canReplyToThreads = false,
   onReplyToThread,
@@ -402,7 +404,7 @@ export function PrDiscussionTimeline({
   );
 
   const handleSubmitComment = useCallback(async () => {
-    if (!onSubmitComment) return;
+    if (!canSubmitComment || !onSubmitComment) return;
     const current = activeDraftStore.get(activeDraftKey);
     if (current.pendingComment !== undefined) return;
     const trimmed = current.commentDraft.trim();
@@ -439,17 +441,17 @@ export function PrDiscussionTimeline({
         return next;
       });
     }
-  }, [activeDraftKey, activeDraftStore, onSubmitComment, t]);
+  }, [activeDraftKey, activeDraftStore, canSubmitComment, onSubmitComment, t]);
 
   const handleComposerKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
       if (event.nativeEvent.isComposing) return;
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault();
-        void handleSubmitComment();
+        if (canSubmitComment) void handleSubmitComment();
       }
     },
-    [handleSubmitComment],
+    [canSubmitComment, handleSubmitComment],
   );
 
   const handleSubmitThreadReply = useCallback(
@@ -1485,7 +1487,9 @@ export function PrDiscussionTimeline({
             <button
               type="submit"
               className={styles.submitBtn}
-              disabled={commentSubmitting || !commentDraft.trim()}
+              disabled={
+                commentSubmitting || !canSubmitComment || !commentDraft.trim()
+              }
               aria-busy={commentSubmitting || undefined}
               data-testid="pr-discussion-composer-submit"
             >
