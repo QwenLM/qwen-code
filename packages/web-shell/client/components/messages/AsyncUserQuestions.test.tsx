@@ -233,9 +233,14 @@ it('renders Ask for details only when onAskDetails is provided and passes each c
   expect(onAskDetails).toHaveBeenCalledTimes(2);
 });
 
-it('collects pending async questions with their raw input', () => {
-  expect(collectPendingAsyncUserQuestions([question], [])).toEqual([
-    { id: 'question-1', rawInput: question.rawInput },
+it('drops non-question keys from the collected raw input', () => {
+  const rawInput = question.rawInput as { questions: unknown[] };
+  const widened = {
+    ...question,
+    rawInput: { ...rawInput, metadata: { source: 'plan' } },
+  };
+  expect(collectPendingAsyncUserQuestions([widened], [])).toEqual([
+    { id: 'question-1', rawInput: { questions: rawInput.questions } },
   ]);
 });
 
