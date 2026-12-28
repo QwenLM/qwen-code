@@ -2,6 +2,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import {
+  mountComposerHarness,
+  unmountComposerMount,
+  restoreComposerPointerDevice,
+} from './test/composerHarness';
+import type { UseComposerCoreReturn } from './hooks/useComposerCore';
 import { WebShellCustomizationProvider } from './customization';
 import {
   deferred,
@@ -382,6 +388,80 @@ describe('App daemon shell capability gating', () => {
       expect(mentionApiSpy).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
+      unmount();
+    }
+  });
+  it.each(['inline', 'top'] as const)(
+    'runs shell commands with a real %s Codex chip and preserves literal mentions',
+    async (placement) => {
+      mockWorkspace.capabilities = {
+        ...mockWorkspace.capabilities,
+        features: ['session_shell_command'],
+      } as typeof mockWorkspace.capabilities;
+      mockSessionActions.sendShellCommand.mockClear();
+      mockSessionActions.sendPrompt.mockClear();
+      const fetched: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+        fetched.push(String(input));
+        return Response.json({});
+      });
+      const { unmount } = renderApp();
+      try {
+        await flush();
+        let composer!: UseComposerCoreReturn;
+        await mountComposerHarness({
+          sessionId: placement,
+          atWorkspaceCwd: '/w',
+          shellModeEnabled: true,
+          coarse: placement === 'top',
+          onSubmit: (...args) =>
+            testState.latestChatEditorProps!.onSubmit(...args),
+          onComposer: (c) => {
+            composer = c;
+          },
+        });
+        const command = 'printf "@codex"';
+        act(() => {
+          composer.setText(command);
+          composer.addTags(
+            [
+              {
+                id: 'builtin:codex',
+                label: '@codex',
+                serialized: '@codex',
+                metadata: { sessionId: placement, cwd: '/w' },
+              },
+            ],
+            { placement },
+          );
+        });
+        act(() => composer.setShellMode(true));
+        await act(async () => {
+          composer.submitText();
+          await Promise.resolve();
+        });
+        await flush();
+        expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
+          command,
+        );
+        expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+        expect(fetched.some((url) => url.includes('/codex'))).toBe(false);
+      } finally {
+        unmountComposerMount();
+        restoreComposerPointerDevice();
+        vi.unstubAllGlobals();
+        unmount();
+      }
+    },
+  );
+  it('does not probe local Codex runs when the workspace does not advertise localCodex', async () => {
+    testState.sessionAgentListRuns.mockClear();
+    const { unmount } = renderApp();
+    try {
+      await flush();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(testState.sessionAgentListRuns).not.toHaveBeenCalled();
+    } finally {
       unmount();
     }
   });

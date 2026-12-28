@@ -19,6 +19,7 @@ import {
   formatCountdownMmSs,
   isCandidateEligible,
   isPairingLoopbackHost,
+  isWorkerEnrollCommandError,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 
@@ -113,6 +114,40 @@ describe('worker-gateway-client', () => {
       );
     },
   );
+
+  it('caches ops policy for the client lifetime and retries failed reads without caching null', async () => {
+    let mode: 'fail' | 'ok' | 'disabled' = 'fail';
+    const request = vi.fn(async (path: string) => {
+      expect(path).toBe('/managed/local/ops/status');
+      if (mode === 'fail') {
+        return jsonResponse({ error: 'unavailable' }, 404);
+      }
+      if (mode === 'disabled') {
+        return jsonResponse({ workerGateway: { enabled: false } });
+      }
+      return jsonResponse({
+        workerGateway: { enabled: true, externalShellEnabled: false },
+      });
+    });
+    const client = createWorkerGatewayClient({ request });
+
+    await expect(client.getOpsPolicy!()).resolves.toBeNull();
+    mode = 'disabled';
+    await expect(client.getOpsPolicy!()).resolves.toBeNull();
+    mode = 'ok';
+    const [first, second] = await Promise.all([
+      client.getOpsPolicy!(),
+      client.getOpsPolicy!(),
+    ]);
+    expect(first).toEqual({ externalShellEnabled: false });
+    expect(second).toEqual({ externalShellEnabled: false });
+    expect(request).toHaveBeenCalledTimes(3);
+
+    await expect(client.getOpsPolicy!()).resolves.toEqual({
+      externalShellEnabled: false,
+    });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
 
   it('accepts the full loopback range for pairing gateway hosts', () => {
     for (const host of [
@@ -590,6 +625,31 @@ describe('worker-gateway-client', () => {
     expect(
       isCandidateEligible({ nodeId: 'b', ineligibleReason: 'draining' }),
     ).toBe(false);
+  });
+
+  it('tags enroll command failures as token vs argument errors', () => {
+    const cases: Array<[string, string, string, 'token' | 'arguments']> = [
+      ['', 'https://gw.example.com', '/srv/app', 'token'],
+      ['tok\nbad', 'https://gw.example.com', '/srv/app', 'token'],
+      ['tok\u2019bad', 'https://gw.example.com', 'C:\\ok', 'token'],
+      ['tok&calc', 'https://gw.example.com', 'C:\\ok', 'token'],
+      ['tok_123', 'https://gw.example.com/$gw', 'C:\\ok', 'arguments'],
+      ['tok_123', 'https://gw.example.com', 'C:\\$repo', 'arguments'],
+      ['tok_123', 'https://gw.example.com/\n', 'C:\\ok', 'arguments'],
+      ['tok_123', 'https://gw.example.com', '/srv/bad\nroot', 'arguments'],
+    ];
+    for (const [token, origin, root, expected] of cases) {
+      let caught: unknown;
+      try {
+        buildWorkerEnrollCommand(token, origin, root);
+      } catch (error) {
+        caught = error;
+      }
+      if (!isWorkerEnrollCommandError(caught)) {
+        throw new Error(`Expected WorkerEnrollCommandError for ${origin}`);
+      }
+      expect(caught.reason).toBe(expected);
+    }
   });
 
   it('builds SSH reverse-tunnel guidance only for loopback gateway URLs', () => {

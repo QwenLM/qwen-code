@@ -18,7 +18,9 @@ import {
   loadPersonalWorkerConfig,
   normalizeServerUrl,
   removePersonalWorkerRoots,
+  resolvePersonalWorkerConfigPath,
   resolvePhysicalConfigPath,
+  resolveRawConfigPath,
   savePersonalWorkerConfig,
   verifyContainedDirectory,
   type PersonalWorkerConfig,
@@ -386,8 +388,8 @@ describe('personal-worker-policy', () => {
       expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
     }
 
-    const emptyCfgDir = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-pw-empty-roots-'),
+    const emptyCfgDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-empty-roots-')),
     );
     try {
       const emptyCfg = path.join(emptyCfgDir, 'worker.json');
@@ -416,8 +418,8 @@ describe('personal-worker-policy', () => {
   });
 
   it('protects a custom config file location from being included in allowed roots', async () => {
-    const base = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-pw-cfg-protect-'),
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-cfg-protect-')),
     );
     try {
       const customDir = path.join(base, 'custom-config-dir');
@@ -468,8 +470,8 @@ describe('personal-worker-policy', () => {
   });
 
   it('rejects a symlinked config path placed inside an allowed root', async () => {
-    const base = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-pw-symlink-cfg-'),
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-symlink-cfg-')),
     );
     try {
       const repo = path.join(base, 'repo');
@@ -499,6 +501,111 @@ describe('personal-worker-policy', () => {
     } finally {
       await fs.rm(base, { recursive: true, force: true });
     }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects a config reached via directory symlink alias plus file symlink pointing outside',
+    async () => {
+      const base = await makeTempDir('qwen-pw-double-link-');
+      const real = path.join(base, 'real');
+      const realProject = path.join(real, 'project');
+      const outside = path.join(base, 'outside');
+      const alias = path.join(base, 'alias');
+      await fs.mkdir(realProject, { recursive: true });
+      await fs.mkdir(outside);
+      const outsideConfig = path.join(outside, 'worker.json');
+      await fs.writeFile(outsideConfig, '{"version":1}', 'utf8');
+      await fs.symlink(outsideConfig, path.join(realProject, 'worker.json'));
+      await fs.symlink(real, alias, 'dir');
+      const aliasConfig = path.join(alias, 'project', 'worker.json');
+
+      await expect(
+        canonicalizeAllowedRoots([realProject], { configPath: aliasConfig }),
+      ).rejects.toThrow(/containing the personal worker config file/);
+      await expect(
+        canonicalizeAllowedRoots([outside], { configPath: aliasConfig }),
+      ).rejects.toThrow(/containing the personal worker config file/);
+    },
+  );
+
+  it('reclaims stale locks, translates ELOCKED, and aborts compromised writes via lock options', async () => {
+    const base = await makeTempDir('qwen-pw-lock-opts-');
+    const root = path.join(base, 'repo-a');
+    const next = path.join(base, 'repo-b');
+    const third = path.join(base, 'repo-c');
+    await fs.mkdir(root);
+    await fs.mkdir(next);
+    await fs.mkdir(third);
+    const configPath = path.join(base, 'worker.json');
+    await savePersonalWorkerConfig(
+      {
+        version: 1,
+        serverUrl: 'https://gateway.example.com',
+        nodeId: 'lock-opts',
+        deviceToken: 'tok',
+        displayName: 'Lock',
+        allowedRoots: [root],
+        allowShell: false,
+      },
+      configPath,
+    );
+
+    // A stale lock directory left by a SIGKILLed holder is reclaimed without ELOCKED.
+    const lockDir = `${configPath}.lock`;
+    await fs.mkdir(lockDir);
+    const old = new Date(Date.now() - 60_000);
+    await fs.utimes(lockDir, old, old);
+    await expect(
+      addPersonalWorkerRoots([next], { configPath }),
+    ).resolves.toMatchObject({ added: [next] });
+
+    // ELOCKED is translated into an actionable error instead of raw library text.
+    vi.spyOn(lockfile, 'lock').mockRejectedValueOnce(
+      Object.assign(new Error('Lock file is already being held'), {
+        code: 'ELOCKED',
+      }),
+    );
+    await expect(
+      addPersonalWorkerRoots([root], { configPath }),
+    ).rejects.toThrow(/is locked by another process.*try again/);
+    vi.restoreAllMocks();
+
+    // onCompromised aborts the write signal rather than throwing from a timer.
+    const originalLock = lockfile.lock;
+    let lockOptions:
+      | {
+          stale?: number;
+          retries?: { retries: number; minTimeout: number; maxTimeout: number };
+          onCompromised?: (err: Error) => void;
+        }
+      | undefined;
+    vi.spyOn(lockfile, 'lock').mockImplementationOnce(async (file, opts) => {
+      lockOptions = opts as typeof lockOptions;
+      const release = await originalLock(file, opts);
+      opts?.onCompromised?.(
+        new Error('Unable to update lock within the stale threshold'),
+      );
+      return release;
+    });
+    await expect(
+      addPersonalWorkerRoots([third], { configPath }),
+    ).rejects.toThrow(/Unable to update lock within the stale threshold/);
+    expect(lockOptions?.onCompromised).toBeTypeOf('function');
+    expect(lockOptions?.stale).toBe(10_000);
+    const retryOpts = lockOptions?.retries;
+    expect(retryOpts).toBeDefined();
+    let totalRetryMs = 0;
+    for (let i = 0; i < retryOpts!.retries; i++) {
+      totalRetryMs += Math.min(
+        retryOpts!.maxTimeout,
+        retryOpts!.minTimeout * 2 ** i,
+      );
+    }
+    expect(totalRetryMs).toBeGreaterThan(lockOptions?.stale ?? 10_000);
+    expect((await loadPersonalWorkerConfig(configPath))?.allowedRoots).toEqual([
+      root,
+      next,
+    ]);
   });
 
   it('reports a missing config even when its directory is absent', async () => {
@@ -566,7 +673,9 @@ describe('personal-worker-policy', () => {
   );
 
   it('serializes concurrent roots add calls so no root update is lost', async () => {
-    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-lock-'));
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-lock-')),
+    );
     try {
       const r0 = path.join(base, 'r0');
       const rA = path.join(base, 'a');
@@ -605,7 +714,9 @@ describe('personal-worker-policy', () => {
   it.skipIf(process.platform === 'win32')(
     'rejects symlink-ancestor plus dot-dot config paths without lexical resolution split',
     async () => {
-      const base = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-dotdot-'));
+      const base = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-dotdot-')),
+      );
       try {
         const realDir = path.join(base, 'real-dir');
         const sub = path.join(realDir, 'sub');
@@ -714,5 +825,66 @@ describe('personal-worker-policy', () => {
     } finally {
       await fs.rm(base, { recursive: true, force: true });
     }
+  });
+
+  it('resolves explicit, env override, default, and physical paths via one helper', async () => {
+    const base = await makeTempDir('qwen-pw-shared-resolve-');
+    const sub = path.join(base, 'sub');
+    await fs.mkdir(sub, { recursive: true });
+    const alias = path.join(base, 'alias');
+    await fs.symlink(sub, alias);
+    const linkDotDot = `${base}/alias/../worker.json`;
+    const expectedPhysical = path.join(base, 'worker.json');
+
+    expect(resolvePersonalWorkerConfigPath(linkDotDot)).toBe(expectedPhysical);
+    expect(resolvePersonalWorkerConfigPath(`  ${linkDotDot}  `)).toBe(
+      expectedPhysical,
+    );
+    expect(resolvePersonalWorkerConfigPath(undefined, base, {})).toBe(
+      resolvePhysicalConfigPath(
+        path.join(base, '.qwen', 'personal-worker.json'),
+      ),
+    );
+    const envOverride = `${base}/alias/custom.json`;
+    expect(
+      resolvePersonalWorkerConfigPath(undefined, base, {
+        QWEN_PERSONAL_WORKER_CONFIG: envOverride,
+      }),
+    ).toBe(resolvePhysicalConfigPath(path.join(sub, 'custom.json')));
+    expect(() => resolvePersonalWorkerConfigPath('   ')).toThrow(
+      /--config path must be non-empty/,
+    );
+    expect(() => resolvePersonalWorkerConfigPath('/tmp/a\nb')).toThrow(
+      /--config path contains invalid control characters/,
+    );
+  });
+
+  it('composes the physical resolver from the shared raw explicit-or-default helper', async () => {
+    const base = await makeTempDir('qwen-pw-raw-resolve-');
+    const sub = path.join(base, 'sub');
+    await fs.mkdir(sub, { recursive: true });
+    await fs.symlink(sub, path.join(base, 'alias'), 'junction');
+    const linkDotDot = `${base}/alias/../worker.json`;
+    // The raw helper keeps the pre-physical spelling callers need for
+    // containment checks: trimmed explicit wins over env override/default.
+    expect(resolveRawConfigPath(`  ${linkDotDot}  `)).toBe(linkDotDot);
+    expect(resolveRawConfigPath(undefined, base, {})).toBe(
+      path.join(base, '.qwen', 'personal-worker.json'),
+    );
+    expect(
+      resolveRawConfigPath(undefined, base, {
+        QWEN_PERSONAL_WORKER_CONFIG: `${base}/alias/custom.json`,
+      }),
+    ).toBe(`${base}/alias/custom.json`);
+    expect(() => resolveRawConfigPath('   ')).toThrow(
+      /--config path must be non-empty/,
+    );
+    // Physical resolution is exactly the raw helper plus realpath semantics.
+    expect(resolvePersonalWorkerConfigPath(linkDotDot)).toBe(
+      resolvePhysicalConfigPath(resolveRawConfigPath(linkDotDot)),
+    );
+    expect(resolvePersonalWorkerConfigPath(linkDotDot)).toBe(
+      path.join(base, 'worker.json'),
+    );
   });
 });

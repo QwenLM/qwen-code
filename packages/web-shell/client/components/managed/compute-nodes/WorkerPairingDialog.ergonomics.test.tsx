@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { WebShellPortalRootContext } from '../../../portalRoot';
+import { COMPUTE_NODES_MESSAGES_EN } from './compute-nodes-messages';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { createWorkerGatewayClient } from './worker-gateway-client';
 
@@ -341,6 +342,129 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
       );
     },
   );
+
+  it.each(['"', '$', '%', '`'])(
+    'shows invalidSettings instead of invalidEnrollmentToken when target origin contains %s for a Windows root',
+    async (special) => {
+      const client = createWorkerGatewayClient({
+        fetch: vi.fn(async () => jsonResponse({})),
+      });
+      const createToken = vi
+        .spyOn(client, 'createEnrollmentToken')
+        .mockResolvedValue({
+          pairingId: 'pair-origin',
+          enrollmentToken: 'qw_enr_goodtoken123',
+          gatewayOrigin: `https://gw.example.com/a${special}b`,
+          displayName: 'WinBox',
+          expiresAt: Date.now() + 60_000,
+        });
+
+      await renderWithShell(
+        <WorkerPairingDialog
+          open
+          onOpenChange={() => {}}
+          client={client}
+          gatewayOrigin="https://gw.example.com"
+        />,
+      );
+      await act(async () => {
+        setInputValue(
+          portalRoot.querySelector<HTMLInputElement>(
+            '#worker-enrollment-root',
+          )!,
+          'C:\\Projects\\ok',
+        );
+      });
+      await act(async () => {
+        findButtonByText(portalRoot, 'Generate enrollment token')!.click();
+      });
+
+      expect(createToken).toHaveBeenCalledTimes(1);
+      const alertText = portalRoot.querySelector('[role="alert"]')?.textContent;
+      expect(alertText).toBe(COMPUTE_NODES_MESSAGES_EN.invalidSettings);
+      expect(alertText).not.toBe(
+        COMPUTE_NODES_MESSAGES_EN.invalidEnrollmentToken,
+      );
+      expect(
+        portalRoot.querySelector('[data-testid="enrollment-command-value"]'),
+      ).toBeNull();
+    },
+  );
+
+  it('rejects Windows shell specials in the preflight origin before issuing a token', async () => {
+    const client = createWorkerGatewayClient({
+      fetch: vi.fn(async () => jsonResponse({})),
+    });
+    const createToken = vi.spyOn(client, 'createEnrollmentToken');
+
+    await renderWithShell(
+      <WorkerPairingDialog
+        open
+        onOpenChange={() => {}}
+        client={client}
+        gatewayOrigin="https://gw.example.com"
+      />,
+    );
+    await act(async () => {
+      setInputValue(
+        portalRoot.querySelector<HTMLInputElement>('#worker-enrollment-root')!,
+        'C:\\Projects\\ok',
+      );
+      setInputValue(
+        portalRoot.querySelector<HTMLInputElement>(
+          '#worker-enrollment-server',
+        )!,
+        'https://gw.example.com/$tenant',
+      );
+    });
+    await act(async () => {
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click();
+    });
+
+    expect(createToken).not.toHaveBeenCalled();
+    expect(portalRoot.querySelector('[role="alert"]')?.textContent).toBe(
+      COMPUTE_NODES_MESSAGES_EN.invalidSettings,
+    );
+  });
+
+  it('still shows invalidEnrollmentToken for an unsupported Windows token charset', async () => {
+    const client = createWorkerGatewayClient({
+      request: async (path: string) => {
+        if (path === '/v1/personal-workers/enrollment-tokens') {
+          return jsonResponse({
+            pairingId: 'pair-tok',
+            enrollmentToken: 'tok&calc',
+            gatewayOrigin: 'https://gw.example.com',
+            displayName: 'WinBox',
+            expiresAt: Date.now() + 60_000,
+          });
+        }
+        return jsonResponse({ node: null });
+      },
+    });
+
+    await renderWithShell(
+      <WorkerPairingDialog
+        open
+        onOpenChange={() => {}}
+        client={client}
+        gatewayOrigin="https://gw.example.com"
+      />,
+    );
+    await act(async () => {
+      setInputValue(
+        portalRoot.querySelector<HTMLInputElement>('#worker-enrollment-root')!,
+        'C:\\Projects\\ok',
+      );
+    });
+    await act(async () => {
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click();
+    });
+
+    expect(portalRoot.querySelector('[role="alert"]')?.textContent).toBe(
+      COMPUTE_NODES_MESSAGES_EN.invalidEnrollmentToken,
+    );
+  });
 
   it('localizes invalid enrollment responses in Chinese', async () => {
     const client = createWorkerGatewayClient({
