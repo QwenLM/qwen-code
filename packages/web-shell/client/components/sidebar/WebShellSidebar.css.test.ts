@@ -452,7 +452,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('visible');
   });
 
-  it('aligns top-level session text to the 30px workspace-name axis, indents depth-1 children with an ::after rail, and aligns trailing More buttons on touch', () => {
+  it('aligns compact tree titles at 30px and preserves touch indentation and More buttons', () => {
     // Top-level sessions share the 30px text axis with workspace folder names
     // (8px padding + 16px folder icon + 6px gap), with the status dot centered
     // inside the 8..24px icon column and no mobile padding-left: 16px drift.
@@ -473,26 +473,27 @@ describe('WebShellSidebar session row actions stylesheet', () => {
         'padding-inline-start',
       ),
     ).toBeUndefined();
-    // Parent rows must NOT carry a separate left-padding override; only depth-1 children indent.
-    expect(sidebarCss).not.toMatch(/\.sessionRow\.sessionTreeRow\s*\{/);
-    expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\s*\{[^}]*padding-inline-start:\s*44px;/,
+    const child = declsOf('.compactTreeRow.sessionTreeRow');
+    expect(child.get('margin-inline-start')).toBe('24px');
+    expect(child.get('padding-inline-start')).toBe('6px');
+    expect(declsOf('.compactTreeRow .sessionStatusSlot').get('position')).toBe(
+      'static',
     );
-    expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]:hover,\s*\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]:focus-visible,\s*\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\.currentSession\s*\{[^}]*color:\s*var\(--sidebar-foreground\);/,
-    );
-    expect(sidebarCss).not.toMatch(
-      /\[data-session-tree-depth='1'\][^{]*::before/,
-    );
-    expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]::after\s*\{[^}]*inset-inline-start:\s*31px;[^}]*width:\s*1px;/,
-    );
-    expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\[data-session-tree-last-child='true'\]::after\s*\{[^}]*inset-block-end:\s*6px;/,
-    );
-    expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\s+\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*32px;/,
-    );
+    expect(
+      declsOf('.compactTreeRow.sessionTreeRow::before').get(
+        'border-end-start-radius',
+      ),
+    ).toBe('6px');
+    expect(
+      declsOf('.sessionTreeRow:not(.compactTreeRow)').get(
+        'padding-inline-start',
+      ),
+    ).toBe('44px');
+    expect(
+      declsOf('.sessionTreeRow:not(.compactTreeRow) .sessionStatusSlot').get(
+        'inset-inline-start',
+      ),
+    ).toBe('32px');
     expect(touchMedia).toMatch(
       /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
     );
