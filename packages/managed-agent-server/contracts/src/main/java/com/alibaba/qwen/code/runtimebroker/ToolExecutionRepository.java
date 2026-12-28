@@ -49,6 +49,13 @@ public interface ToolExecutionRepository {
     public ToolExecutionRecord claimDispatch(String executionCallId, String owner,
             Duration leaseDuration);
 
+    /** Hands an expired EXECUTING or CANCEL_REQUESTED claim to {@code owner}
+     * without changing its state or generation, so the invocation that
+     * already runs is observed and never dispatched again. Returns null while
+     * the claim is live and for every other state. */
+    public ToolExecutionRecord adoptDispatch(String executionCallId, String owner,
+            Duration leaseDuration);
+
     /**
      * Claims dispatch with evidence derived from the exact payload digest.
      * Repositories that support shared Workspace dispatch admit concurrent

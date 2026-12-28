@@ -240,6 +240,18 @@ final class RuntimeExecutionReconciler {
         return reconcileInContext(context, unknown, false, cooled);
     }
 
+    /** Adoption may have checked while the tool was still running. */
+    CompletionStage<ToolExecutionRecord> observeForeign(SessionContext context, ToolExecutionRecord current) {
+        if (!executionState.heldElsewhere(current)) {
+            return CompletableFuture.completedFuture(current);
+        }
+        return reconcileInContext(context, current, true, true)
+                .thenApply(ExecutionReconciliation::getRecord)
+                .toCompletableFuture()
+                // Bound this poll without abandoning the shared Worker lookup.
+                .completeOnTimeout(current, 2, TimeUnit.SECONDS);
+    }
+
     CompletionStage<ExecutionReconciliation> reconcileInContext(
             SessionContext context, ToolExecutionRecord unknown,
             boolean takeover) {

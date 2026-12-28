@@ -1282,6 +1282,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     daemonEnv?: Readonly<NodeJS.ProcessEnv>;
     primaryTrusted?: boolean;
     generationGuard?: WorkspaceGenerationGuard;
+    isStandbyBoundWorkspace?: (cwd: string) => boolean;
   }): Promise<void> {
     server.closeAllConnections?.();
     await new Promise<void>((r) => server.close(() => r()));
@@ -1310,6 +1311,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     mountAcpHttp(app, bridge as unknown as HttpAcpBridge, {
       boundWorkspace,
       workspace: fakeWorkspace,
+      isStandbyBoundWorkspace: opts.isStandbyBoundWorkspace,
       enabled: true,
       daemonEnv: opts.daemonEnv,
       isPrimaryWorkspaceTrusted: () => opts.primaryTrusted ?? true,
@@ -9186,6 +9188,32 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     expect(grantSpy).not.toHaveBeenCalled();
     trustSpy.mockRestore();
     grantSpy.mockRestore();
+  });
+
+  it('rejects _qwen/workspace/trust/{grant,request} when standby-bound', async () => {
+    const grant = vi.spyOn(fakeWorkspace, 'grantWorkspaceTrust');
+    const req = vi.spyOn(fakeWorkspace, 'requestWorkspaceTrustChange');
+    await restartServer({ isStandbyBoundWorkspace: () => true });
+    const cid = await initialize();
+    const got = takeFrames(await openStream(cid), 2);
+    await new Promise((r) => setTimeout(r, 50));
+    const rpc = (id: number, method: string, params: Record<string, unknown>) =>
+      post(cid, { jsonrpc: '2.0', id, method, params });
+    await rpc(218, '_qwen/workspace/trust/grant', {});
+    await rpc(219, '_qwen/workspace/trust/request', {
+      desiredState: 'untrusted',
+    });
+    const kind = {
+      code: -32600,
+      data: { errorKind: 'standby_bound_trust_fixed' },
+    };
+    for (const f of (await got) as Array<{ error?: unknown }>) {
+      expect(f.error).toMatchObject(kind);
+    }
+    expect(grant).not.toHaveBeenCalled();
+    expect(req).not.toHaveBeenCalled();
+    grant.mockRestore();
+    req.mockRestore();
   });
 
   it('dispatches _qwen/workspace/permissions', async () => {

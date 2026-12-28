@@ -550,8 +550,15 @@ describe('Worker Gateway E2E', () => {
     expect(virtualMountRoot).toBe(`/personal/${workspaceId}`);
     expect(wsRes.json['canonicalRoot']).toBe(realWindowsRoot);
 
-    expect(mockJava.requests).toHaveLength(2);
-    const [regReq, matReq] = mockJava.requests;
+    expect(mockJava.requests).toHaveLength(3);
+    const [regReq, matReq, capReq] = mockJava.requests;
+    expect(capReq!.path).toBe(
+      '/internal/managed-workspaces/v1/storage:update-capabilities',
+    );
+    expect(capReq!.body).toMatchObject({
+      providerId: 'worker-gateway',
+      tenantWorkspaceId: workspaceId,
+    });
     expect(regReq!.path).toBe(
       '/internal/managed-workspaces/v1/storage:register-external',
     );

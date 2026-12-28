@@ -37,6 +37,7 @@ export function computeManagedStandaloneSearchItems({
   unfilteredSessions,
   settledQuery,
   workspaceLabelMap,
+  workspaceSearchLabels,
   archiveState,
   searchMatches,
 }: {
@@ -45,6 +46,7 @@ export function computeManagedStandaloneSearchItems({
   unfilteredSessions: readonly ManagedAgentSessionSummary[];
   settledQuery?: string;
   workspaceLabelMap?: ReadonlyMap<string, string>;
+  workspaceSearchLabels?: ReadonlyMap<string, string>;
   archiveState?: 'unarchived' | 'archived';
   searchMatches?: ReadonlyMap<string, ManagedSessionSearchMatch>;
 }): ManagedStandaloneSearchItem[] {
@@ -68,6 +70,9 @@ export function computeManagedStandaloneSearchItems({
         title: session.title,
         workspaceId: wsId,
         workspaceLabel: wsId ? workspaceLabelMap?.get(wsId) : undefined,
+        workspaceSearchText: wsId
+          ? workspaceSearchLabels?.get(wsId)
+          : undefined,
         snippet: snippetFor(session.sessionId)?.snippet,
       },
       trimmed,
