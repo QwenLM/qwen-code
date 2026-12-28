@@ -106,7 +106,7 @@ public class SessionRecoveryService {
                 if ("ready".equals(recovery.state())) {
                     return recovery;
                 }
-                RecoveryStatus evidence = recovery.actions().recheck() ? evidence(session, turn.promptId()) : null;
+                RecoveryStatus evidence = recovery.actions().recheck() ? evidence(session, turn.promptId(), false) : null;
                 rechecked = evidence != null && evidence.inputSettled()
                         && "cleanup_pending".equals(evidence.state())
                         && recheckCleanup(tenantId, sessionId, turn.promptId());
@@ -244,7 +244,7 @@ public class SessionRecoveryService {
         // when it is this Turn's own prompt: a withdrawn submission mark
         // does not prove non-admission (R10-4).
         String target = turn == null || unsubmitted ? null : turn.promptId();
-        RecoveryStatus evidence = evidence(session, target);
+        RecoveryStatus evidence = evidence(session, target, publicView);
         boolean unattached = evidence == null && publicView
                 && harness.cachedRecoveryAttachment(session.tenantId(), session.sessionId()) == null;
         if (unattached) {
@@ -293,9 +293,12 @@ public class SessionRecoveryService {
                 turn, false, recheck, cancel);
     }
 
-    private RecoveryStatus evidence(SessionRecord session, String target) {
+    // A recheck acts on the answer, so unlike a view it waits for a slow Harness.
+    private RecoveryStatus evidence(SessionRecord session, String target, boolean publicView) {
         try {
-            RecoveryStatus status = harness.inspectRecovery(session.tenantId(), session.sessionId(), target);
+            RecoveryStatus status = publicView
+                    ? harness.inspectRecovery(session.tenantId(), session.sessionId(), target)
+                    : harness.confirmRecovery(session.tenantId(), session.sessionId(), target);
             return status == null || target == null || target.equals(status.promptId()) ? status : null;
         } catch (RuntimeException unavailable) {
             return null;
@@ -330,7 +333,7 @@ public class SessionRecoveryService {
         if (!neverSubmitted(turn)) {
             return turn.promptId();
         }
-        RecoveryStatus evidence = evidence(session, null);
+        RecoveryStatus evidence = evidence(session, null, false);
         if (hasCleanupTarget(evidence)) {
             return evidence.promptId();
         }

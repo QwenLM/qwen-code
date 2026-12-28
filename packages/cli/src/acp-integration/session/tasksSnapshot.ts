@@ -162,6 +162,7 @@ export function serializeShellTask(
     | 'cwd'
     | 'pid'
     | 'exitCode'
+    | 'signal'
     | 'error'
     | 'toolUseId'
   >,
@@ -181,6 +182,7 @@ export function serializeShellTask(
     ...optionalField('endTime', entry.endTime),
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
+    ...optionalField('signal', entry.signal),
     ...optionalField('error', entry.error),
     ...optionalField('toolUseId', entry.toolUseId),
   };
