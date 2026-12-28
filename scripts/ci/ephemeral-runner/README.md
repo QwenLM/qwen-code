@@ -423,8 +423,13 @@ Different tenants can use the same repository and pool ID. The dashboard
 shows the configured ID. In fleet mode the manager uses a stable
 `fleet-<32 hex digits>` pool name derived from the paired node ID, repository
 and pool ID for GitHub registrations, Docker labels and logs. This keeps
-orphan cleanup scoped to the pairing. Finish cleanup with the previous
-manager before changing pairings or switching from standalone to fleet mode.
+orphan cleanup scoped to the pairing. Before provisioning, fleet saves the
+node ID, repository and pool ID in `stateDir/fleet-identity.json`. After a
+crash, a replacement on the same host uses this file to clean up the previous
+pool under the manager lock. Keep the state directory, Docker daemon and
+access to the previous repository available until cleanup succeeds. For
+older installations without this file or when switching from standalone
+mode, finish cleanup with the previous configuration before switching.
 
 ## Install and operate
 

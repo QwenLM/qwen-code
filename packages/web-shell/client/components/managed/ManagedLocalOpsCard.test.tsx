@@ -472,6 +472,35 @@ describe('ManagedLocalOpsCard', () => {
     ).toBeNull();
   });
 
+  it('keeps standalone runner controls when the ops status route returns 404', async () => {
+    const request = vi.fn(async (path: string) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return Response.json({
+          nodes: [{ nodeId: 'ci-host', fleet: { enabled: true } }],
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+    expect(request.mock.calls.map(([path]) => path)).toContain(
+      '/managed/local/ops/status',
+    );
+    expect(
+      container.querySelector('[data-managed-local-ops="true"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('ci-host');
+    const drain = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Drain runner',
+    );
+    expect(drain?.disabled).toBe(false);
+  });
+
   it('renders localized Simplified Chinese copy cleanly', async () => {
     const request = vi.fn(
       async () =>

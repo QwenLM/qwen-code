@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { RemoteComputeNodesCard } from './RemoteComputeNodesCard';
@@ -154,12 +154,15 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       });
     };
     const container = await renderCard(request, true);
+    const host = (name: string) => within(screen.getByRole('group', { name }));
     await act(async () =>
-      screen.getAllByRole('button', { name: 'Drain runner' })[0]!.click(),
+      host('a').getByRole('button', { name: 'Drain runner' }).click(),
     );
     expect(button('Draining…')?.disabled).toBe(true);
     expect(button('Drain runner')?.disabled).toBe(false);
-    await act(async () => button('Drain runner')!.click());
+    await act(async () =>
+      host('b').getByRole('button', { name: 'Drain runner' }).click(),
+    );
     expect(container.textContent).toContain('Try later');
     drained = true;
     await act(async () => pending.resolve(jsonResponse({ enabled: false })));

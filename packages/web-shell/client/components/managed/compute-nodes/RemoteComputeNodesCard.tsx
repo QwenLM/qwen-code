@@ -660,14 +660,18 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         </CardHeader>
         <CardContent className="space-y-3">
           {error && <p role="alert">{error}</p>}
-          {hosts.map((node) => (
-            <div key={node.nodeId}>
-              <p className="text-sm break-all">
-                {node.displayName} · {node.nodeId}
-              </p>
-              {renderFleet(node)}
-            </div>
-          ))}
+          {hosts.map((node) => {
+            const label =
+              node.displayName === node.nodeId
+                ? node.nodeId
+                : `${node.displayName} · ${node.nodeId}`;
+            return (
+              <div key={node.nodeId} role="group" aria-label={label}>
+                <p className="text-sm break-all">{label}</p>
+                {renderFleet(node)}
+              </div>
+            );
+          })}
         </CardContent>
       </Card>
     );

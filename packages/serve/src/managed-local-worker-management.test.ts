@@ -125,6 +125,7 @@ it('rejects unauthorized or malformed runner requests before forwarding', async 
   await request(app).post(runner).send({ enabled: false }).expect(403);
   for (const body of [
     { enabled: 'false' },
+    { enabled: 'false', revision },
     { enabled: true },
     { enabled: true, revision: 1 },
   ]) {

@@ -88,6 +88,115 @@ test('orphan cleanup leaves another pairing with the same pool name alone', asyn
   assert.deepEqual(a.networkIds(), []);
 });
 
+for (const [change, overrides, nodeId] of [
+  ['repository', { repo: 'new/repo' }, worker.nodeId],
+  ['pool', { poolId: 'new-pool' }, worker.nodeId],
+  ['pairing', {}, 'replacement'],
+]) {
+  test(`recovers the previous fleet before reporting stopped after a ${change} change`, async (t) => {
+    const f = await managerFixture(t);
+    const previous = createManager(f.config, {
+      ...f,
+      fleetNodeId: worker.nodeId,
+    });
+    f.setFailRemove(true);
+    await assert.rejects(previous.cycle(1), /docker unavailable/);
+    assert.equal(f.containerIds().length, 1);
+    assert.equal(f.networkIds().length, 1);
+    const [runner] = f.runnerList();
+    if (change === 'pairing') {
+      // With no slot record only the previous pool's labels identify the resources.
+      f.setRunner({ ...runner, status: 'offline' });
+      await rm(join(f.config.stateDir, 'slot-1.json'));
+    }
+    f.calls.length = 0;
+    f.setFailRemove(false);
+    const next = { ...f.config, ...overrides };
+    const shutdown = new AbortController();
+    const reports = [];
+    await runFleet(next, { ...worker, nodeId }, shutdown.signal, {
+      makeManager: (cfg, deps) => createManager(cfg, { ...f, ...deps }),
+      async request(_, options) {
+        reports.push(JSON.parse(options.body).runner);
+        return Response.json({ enabled: false });
+      },
+      wait: async () => shutdown.abort(),
+    });
+    assert.deepEqual(reports, [
+      {
+        repo: next.repo,
+        poolId: next.poolId,
+        labels: next.labels,
+        state: 'stopped',
+      },
+    ]);
+    assert.deepEqual(f.containerIds(), []);
+    assert.deepEqual(f.networkIds(), []);
+    assert.deepEqual(f.runnerList(), []);
+    assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+    assert.deepEqual(
+      f.calls
+        .filter((c) => c.args.includes('DELETE'))
+        .map((c) => c.args.at(-1)),
+      [`/repos/${f.config.repo}/actions/runners/${runner.id}`],
+    );
+  });
+}
+
+test('keeps the previous fleet identity until cleanup succeeds and the replacement provisions', async (t) => {
+  const f = await managerFixture(t);
+  const identity = join(f.config.stateDir, 'fleet-identity.json');
+  const previous = createManager(f.config, { ...f, fleetNodeId: 'old' });
+  f.setFailRemove(true);
+  await assert.rejects(previous.cycle(1), /docker unavailable/);
+  const original = await readFile(identity, 'utf8');
+  const next = createManager(
+    { ...f.config, repo: 'new/repo' },
+    {
+      ...f,
+      fleetNodeId: 'new',
+    },
+  );
+  f.calls.length = 0;
+  f.setFailRemove(false);
+  f.setFailDelete(true);
+  await assert.rejects(
+    next.start({ cleanupOnly: true }),
+    /deletion was rejected/,
+  );
+  assert.equal(await readFile(identity, 'utf8'), original);
+  assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+  f.setFailDelete(false);
+  await next.start({ cleanupOnly: true });
+  assert.deepEqual(f.runnerList(), []);
+  assert.equal(await readFile(identity, 'utf8'), original);
+  await next.cycle(1);
+  assert.deepEqual(JSON.parse(await readFile(identity, 'utf8')), {
+    nodeId: 'new',
+    repo: 'new/repo',
+    poolId: f.config.poolId,
+  });
+  assert.ok(
+    f.calls.some((c) =>
+      c.args.includes('/repos/new/repo/actions/runners/generate-jitconfig'),
+    ),
+  );
+});
+
+test('rejects malformed fleet identities before attempting cleanup', async (t) => {
+  const f = await managerFixture(t);
+  const manager = createManager(f.config, { ...f, fleetNodeId: worker.nodeId });
+  const identity = join(f.config.stateDir, 'fleet-identity.json');
+  for (const record of [
+    null,
+    { nodeId: 'old', repo: 'invalid', poolId: 'ci' },
+  ]) {
+    await writeFile(identity, JSON.stringify(record));
+    await assert.rejects(manager.start({ cleanupOnly: true }), /Invalid/);
+  }
+  assert.deepEqual(f.calls, []);
+});
+
 test('a displaced manager removes only its own pre-JIT record', async (t) => {
   const f = await managerFixture(t);
   const lock = join(f.config.stateDir, 'manager.lock');

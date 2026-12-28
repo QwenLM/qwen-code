@@ -615,6 +615,30 @@ describe('worker service subcommands and connect --install-service', () => {
     expect(await loadPersonalWorkerConfig(configPath)).toBeNull();
   });
 
+  it.runIf(process.platform === 'linux')(
+    'keeps the pairing while a locally edited runner unit uses it',
+    async () => {
+      const base = await makeTempDir('qwen-worker-disconnect-runner-');
+      const configPath = await seedConfig(base, []);
+      serviceMocks.getPersonalWorkerServiceTarget.mockReturnValue({
+        ...serviceMocks.getPersonalWorkerServiceTarget(),
+        servicePath: path.join(base, 'qwen-personal-worker.service'),
+      });
+      const unit = path.join(base, 'qwen-worker-runner.service');
+      await fs.writeFile(
+        unit,
+        `[Service]\nExecStart=/bin/qwen worker runner start --config ${configPath}\nEnvironment=EXTRA=1\n`,
+      );
+      const disconnect = () =>
+        runWorkerCli(['disconnect', '--config', configPath]);
+      await expect(disconnect()).rejects.toThrow(/runner disable/);
+      expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
+      await fs.unlink(unit);
+      await disconnect();
+      expect(await loadPersonalWorkerConfig(configPath)).toBeNull();
+    },
+  );
+
   it('refuses disconnect when the installed service definition is unreadable', async () => {
     const base = await makeTempDir('qwen-worker-disconnect-unreadable-');
     const root = path.join(base, 'repo');

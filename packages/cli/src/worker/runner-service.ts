@@ -50,18 +50,24 @@ WantedBy=default.target
 `);
 }
 
-async function readOwned(file: string, ignoreForeign = false) {
+async function readOwned(file: string, mode: 'manage' | 'inspect' = 'manage') {
+  // A linked or edited unit can still depend on the pairing. Only inspect
+  // its target for disconnect, never allow management through a symlink.
   const handle = await fs.open(
-    file,
+    mode === 'inspect' ? await fs.realpath(file) : file,
     constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
     const stat = await handle.stat();
     if (stat.isFile() && stat.uid === process.getuid?.()) {
       const text = await handle.readFile('utf8');
-      if (text === marked(text.slice(text.indexOf('\n') + 1))) return text;
+      if (
+        mode === 'inspect' ||
+        text === marked(text.slice(text.indexOf('\n') + 1))
+      )
+        return text;
     }
-    if (ignoreForeign) return '';
+    if (mode === 'inspect') return '';
     throw new Error(`Refusing to manage a foreign or modified ${file}`);
   } finally {
     await handle.close();
@@ -115,16 +121,24 @@ export async function assertRunnerDisconnected(
   configPath: string,
 ): Promise<void> {
   if (process.platform !== 'linux') return;
-  const text = await readOwned(unitPath(), true).catch(
+  const text = await readOwned(unitPath(), 'inspect').catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT' && error.code !== 'ELOOP') throw error;
       return '';
     },
   );
   const option = ` --config ${escapeSystemdArg(configPath)}`;
-  if (text.includes(`${option} `) || text.includes(`${option}\n`)) {
+  if (
+    text
+      .split('\n')
+      .some(
+        (line) =>
+          /^\s*ExecStart\s*=/.test(line) &&
+          (line.includes(`${option} `) || line.endsWith(option)),
+      )
+  ) {
     throw new Error(
-      'Run "qwen worker runner disable" before disconnecting this worker.',
+      'Run "qwen worker runner disable" before disconnecting this worker. For a modified or linked unit, stop and remove it manually.',
     );
   }
 }
@@ -160,7 +174,12 @@ export async function manageRunnerService(
         const source = path.join(tmp, unit);
         await fs.writeFile(source, text, { mode: 0o600 });
         signal.throwIfAborted();
-        await fs.link(source, file);
+        await fs.link(source, file).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'EEXIST') {
+            error.message = `${unit} already exists. Run "qwen worker runner disable" before enabling with new settings.`;
+          }
+          throw error;
+        });
       } finally {
         await fs.rm(tmp, { recursive: true, force: true });
       }

@@ -193,6 +193,7 @@ export async function managerFixture(t) {
       networks.set(id, { labels });
       return id;
     },
+    containerIds: () => [...containers.keys()],
     networkIds: () => [...networks.keys()],
     setFailRemove: (v) => {
       failRemove = v;

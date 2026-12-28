@@ -13,7 +13,7 @@ import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   isPathWithinRoots,
   loadPersonalWorkerConfig,
-  normalizeServerUrl,
+  isLoopbackHost,
   resolvePersonalWorkerConfigPath,
   resolvePhysicalConfigPath,
   withPersonalWorkerLock,
@@ -88,7 +88,12 @@ async function prepare(options: Options) {
     throw new Error(unreadableConfig);
   }
   if (!worker || worker.allowShell) throw new Error(pairingRequired);
-  normalizeServerUrl(worker.serverUrl);
+  const server = new URL(worker.serverUrl);
+  if (server.protocol === 'http:' && !isLoopbackHost(server.hostname)) {
+    throw new Error(
+      'Runner fleet refuses plaintext HTTP outside loopback. Pair this worker using HTTPS.',
+    );
+  }
   if (
     !config ||
     typeof config !== 'object' ||
@@ -123,16 +128,12 @@ async function prepare(options: Options) {
     pathToFileURL(path.join(runtime, 'fleet.mjs')).href
   );
   createManager(config);
-  if (
-    typeof config['repo'] !== 'string' ||
-    config['repo'].split('/').some((part) => part.length > 100)
-  )
-    throw new Error('Invalid runner repository.');
   const privatePaths = [
     configPath,
     managerPath,
     config['stateDir'] as string,
     config['logDir'] as string,
+    (config['dockerSocket'] as string | undefined) ?? '/var/run/docker.sock',
   ];
   const roots = worker.allowedRoots.map(resolvePhysicalConfigPath);
   if (
@@ -141,7 +142,7 @@ async function prepare(options: Options) {
     )
   ) {
     throw new Error(
-      'Keep runner configuration, state and logs outside worker roots.',
+      'Keep runner configuration, state, logs and the Docker socket outside worker roots.',
     );
   }
   return { args, runFleet, config, worker };

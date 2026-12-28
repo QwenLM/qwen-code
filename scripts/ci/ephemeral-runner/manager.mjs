@@ -112,8 +112,10 @@ function parseSshDockerHost(value) {
 
 function validate(c) {
   if (
-    !/^[\w.-]+\/[\w.-]+$/.test(c.repo || '') ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId || '') ||
+    typeof c.repo !== 'string' ||
+    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(c.repo) ||
+    typeof c.poolId !== 'string' ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId) ||
     !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
       c.image || '',
     ) ||
@@ -193,18 +195,27 @@ export function backoffDelay(failures, isRateLimited) {
   return Math.round(delay / 2 + Math.random() * (delay / 2));
 }
 
-export function createManager(config, dependencies = {}) {
-  validate(config);
+function fleetPoolId({ nodeId, repo, poolId }) {
   // GitHub's offline runner sweep sees a repository, not Gateway tenants.
   // Scope both registration names and Docker labels to this pairing.
-  if (dependencies.fleetNodeId) {
-    const key = JSON.stringify([
-      dependencies.fleetNodeId,
-      config.repo.toLowerCase(),
-      config.poolId.toLowerCase(),
-    ]);
-    config = { ...config, poolId: `fleet-${hash('sha256', key).slice(0, 32)}` };
-  }
+  const key = JSON.stringify([
+    nodeId,
+    repo.toLowerCase(),
+    poolId.toLowerCase(),
+  ]);
+  return `fleet-${hash('sha256', key).slice(0, 32)}`;
+}
+
+export function createManager(config, dependencies = {}) {
+  validate(config);
+  const fleet = dependencies.fleetNodeId
+    ? {
+        nodeId: dependencies.fleetNodeId,
+        repo: config.repo,
+        poolId: config.poolId,
+      }
+    : null;
+  if (fleet) config = { ...config, poolId: fleetPoolId(fleet) };
   const runnerName = (slot) =>
     `ecs-qwen-${config.poolId}-${String(slot).padStart(2, '0')}`;
   // The GitHub registration name must be unique per registration. Reusing the
@@ -297,6 +308,7 @@ export function createManager(config, dependencies = {}) {
   const stateDir = resolve(config.stateDir);
   const logDir = resolve(config.logDir);
   const lockPath = join(stateDir, 'manager.lock');
+  const fleetPath = join(stateDir, 'fleet-identity.json');
   // flock holds its advisory lock on a dedicated file, never on the token file
   // itself: flock creates its target as a zero-byte file before any token
   // exists, which a flock-absent manager would read as stale residue.
@@ -372,11 +384,43 @@ export function createManager(config, dependencies = {}) {
     });
   }
 
-  async function save(slot, state) {
-    const path = slotPath(slot);
+  async function writeState(path, state) {
     const temp = `${path}.${randomUUID()}.tmp`;
-    await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
-    await (dependencies.rename ?? rename)(temp, path);
+    try {
+      await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
+      await assertStillOwner();
+      await (dependencies.rename ?? rename)(temp, path);
+    } catch (error) {
+      await rm(temp, { force: true });
+      throw error;
+    }
+  }
+
+  async function previousFleet() {
+    const raw = await readFile(fleetPath, 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (raw === null) return null;
+    const previous = JSON.parse(raw);
+    if (typeof previous?.nodeId !== 'string' || !previous.nodeId.trim())
+      throw new Error('Invalid fleet identity; manual reconciliation required');
+    validate({ ...config, repo: previous.repo, poolId: previous.poolId });
+    return { ...config, repo: previous.repo, poolId: fleetPoolId(previous) };
+  }
+
+  let fleetRecord;
+  async function save(slot, state) {
+    // Concurrent slots share one atomic write before any JIT request. The
+    // record also survives recovery from Docker labels alone.
+    if (fleet) {
+      fleetRecord ??= writeState(fleetPath, fleet).catch((error) => {
+        fleetRecord = undefined;
+        throw error;
+      });
+      await fleetRecord;
+    }
+    await writeState(slotPath(slot), state);
   }
 
   async function load(slot) {
@@ -1404,20 +1448,8 @@ export function createManager(config, dependencies = {}) {
     };
   }
 
-  async function start({ cleanupOnly = false } = {}) {
-    const lock = await acquireLock();
-    lockToken = lock.token;
-    try {
-      // Confirm the published token before scanning or recovering the pool.
-      let held = null;
-      try {
-        held = (await readFile(lockPath, 'utf8')).trim();
-      } catch {
-        held = null;
-      }
-      if (held !== lock.token.trim()) {
-        throw new Error('Could not acquire manager lock');
-      }
+  async function start(options = {}) {
+    async function runPool(cleanupOnly) {
       const slots = (
         await run('docker', [
           'ps',
@@ -1525,6 +1557,28 @@ export function createManager(config, dependencies = {}) {
       );
       const failure = results.find((result) => result.status === 'rejected');
       if (failure) throw failure.reason;
+    }
+
+    const lock = await acquireLock();
+    lockToken = lock.token;
+    try {
+      await assertStillOwner();
+      if (fleet) {
+        const previous = await previousFleet();
+        fleetRecord = undefined;
+        if (previous && previous.poolId !== config.poolId) {
+          // Hold the same lock through both sweeps. Wait for all old slots
+          // to settle before switching identities, even on cleanup failure.
+          const current = config;
+          config = previous;
+          try {
+            await runPool(true);
+          } finally {
+            config = current;
+          }
+        }
+      }
+      await runPool(options.cleanupOnly);
     } finally {
       await lock.release();
       lockToken = null;

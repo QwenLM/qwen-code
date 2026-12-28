@@ -42,7 +42,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
   let root: string;
   let file: string;
   let failures: string[];
-  let overrides: string;
+  let properties: Record<string, string>;
   let failed: boolean;
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'runner-service-'));
@@ -50,9 +50,10 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     vi.stubEnv('XDG_CONFIG_HOME', root);
     vi.stubEnv('GH_TOKEN', 'secret-value');
     failures = [];
-    overrides = '';
+    properties = {};
     failed = false;
     let running = false;
+    let enabled = false;
     run
       .mockReset()
       .mockImplementation(async (command, user, action, ...rest) => {
@@ -61,13 +62,28 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
         if (action === 'start') failed = failures.includes(action);
         if (failures.includes(action)) throw new Error(`${action} failed`);
         if (action === 'reset-failed') failed = false;
-        if (action === 'disable') running = false;
+        if (action === 'disable') {
+          enabled = false;
+          if (rest.includes('--now')) running = false;
+        }
+        if (action === 'enable') enabled = true;
         if (action === 'start') running = true;
         if (action !== 'show') return '';
-        const active = failed ? 'failed' : running ? 'active' : 'inactive';
-        const result =
-          failed || failures.includes('cleanup') ? 'exit-code' : 'success';
-        return `LoadState=loaded\nFragmentPath=${file}\nDropInPaths=${overrides}\nActiveState=${active}\nUnitFileState=${running ? 'enabled' : 'disabled'}\nResult=${result}\n`;
+        const fields: Record<string, string> = {
+          LoadState: 'loaded',
+          FragmentPath: file,
+          DropInPaths: '',
+          ActiveState: failed ? 'failed' : running ? 'active' : 'inactive',
+          UnitFileState: enabled ? 'enabled' : 'disabled',
+          Result:
+            failed || failures.includes('cleanup') ? 'exit-code' : 'success',
+          ...properties,
+        };
+        return rest[0]
+          .replace(/^--property=/, '')
+          .split(',')
+          .map((key) => `${key}=${fields[key]}`)
+          .join('\n');
       });
   });
   afterEach(async () => {
@@ -85,11 +101,13 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     );
     expect(text).toContain('Environment="PATH=/bin:');
     expect(text).not.toMatch(/GH_TOKEN|secret-value/);
+    expect(text).toContain('Restart=on-failure\nRestartSec=10');
     expect(text).toContain(
       'KillMode=mixed\nTimeoutStopSec=3600\nSuccessExitStatus=143',
     );
     expect(text).toContain('WantedBy=default.target');
     expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    expect((await fs.stat(path.dirname(file))).mode & 0o777).toBe(0o700);
     expect(await manageRunnerService('status')).toBe(
       `${unit}: active, enabled`,
     );
@@ -172,12 +190,28 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     run.mockClear();
     await expect(manageRunnerService('enable', args)).rejects.toMatchObject({
       code: 'EEXIST',
+      message: expect.stringContaining('runner disable'),
     });
     for (const action of ['drain', 'resume', 'disable', 'status'] as const) {
       await expect(manageRunnerService(action)).rejects.toThrow(/modified/);
     }
     expect(run).not.toHaveBeenCalled();
     expect(await fs.readFile(file, 'utf8')).toContain('# local edits');
+    await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
+      /runner disable/,
+    );
+  });
+
+  it('preserves a unit changed while systemd was stopping it', async () => {
+    await manageRunnerService('enable', args);
+    const systemctl = run.getMockImplementation()!;
+    run.mockImplementation(async (...command) => {
+      const result = await systemctl(...command);
+      if (command[2] === 'disable') await fs.appendFile(file, '# edited');
+      return result;
+    });
+    await expect(manageRunnerService('disable')).rejects.toThrow(/modified/);
+    expect(await fs.readFile(file, 'utf8')).toContain('# edited');
   });
 
   it('blocks disconnect only for the exact installed configuration, even while drained', async () => {
@@ -225,8 +259,28 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await expect(manageRunnerService('disable')).rejects.toMatchObject({
       code: 'ELOOP',
     });
+    await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
+      /runner disable/,
+    );
     expect(run).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['ActiveState', 'active'],
+    ['UnitFileState', 'enabled'],
+  ])(
+    'keeps the unit if %s remains %s after disable --now',
+    async (key, value) => {
+      await manageRunnerService('enable', args);
+      properties[key] = value;
+      for (const action of ['drain', 'disable'] as const) {
+        await expect(manageRunnerService(action)).rejects.toThrow(
+          /cleanup not confirmed/,
+        );
+        expect((await fs.stat(file)).isFile()).toBe(true);
+      }
+    },
+  );
 
   it('does not report a successful drain or uninstall if Fleet exited with a cleanup error', async () => {
     await manageRunnerService('enable', args);
@@ -239,13 +293,22 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     expect((await fs.stat(file)).isFile()).toBe(true);
   });
 
-  it('leaves installed units alone on drain failure or external overrides', async () => {
+  it('leaves installed units alone on drain failure', async () => {
     await manageRunnerService('enable', args);
     failures.push('disable');
     await expect(manageRunnerService('disable')).rejects.toThrow(
       'disable failed',
     );
-    overrides = '/etc/systemd/user/custom.conf';
+    expect((await fs.stat(file)).isFile()).toBe(true);
+  });
+
+  it.each([
+    ['LoadState', 'not-found'],
+    ['FragmentPath', '/etc/systemd/user/other.service'],
+    ['DropInPaths', '/etc/systemd/user/custom.conf'],
+  ])('refuses to manage a unit with unexpected %s', async (key, value) => {
+    await manageRunnerService('enable', args);
+    properties[key] = value;
     run.mockClear();
     await expect(manageRunnerService('resume')).rejects.toThrow(/overrides/);
     expect(run.mock.calls.map((call) => call[2])).toEqual(['show']);

@@ -67,6 +67,15 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body))
         .status,
     ).toBe(401);
+    const malformed = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        body: '{',
+      },
+    );
+    expect(malformed.status).toBe(401);
+    await malformed.body?.cancel();
     expect(
       (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
         .status,
@@ -76,6 +85,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       a.report({ ...body, runner: { ...body.runner, ...runner } });
     for (const invalid of [
       { repo: 'org/repo/sub' },
+      { repo: `org/${'x'.repeat(101)}` },
       { poolId: 'host/a' },
       { labels: [] },
       { labels: [{}] },
@@ -105,7 +115,19 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await update(enable, actorHeaders('other', 'alice', 'management')))
         .status,
     ).toBe(404);
+    expect((await update({ ...enable, enabled: 'false' })).status).toBe(400);
     expect((await update(enable)).json).toEqual({ enabled: true });
+    for (const state of ['running', 'draining']) {
+      const report = {
+        resources: { ...body.resources, freeDiskBytes: 0 },
+        runner: { ...body.runner, state },
+      };
+      expect(await a.report(report)).toMatchObject({
+        status: 200,
+        json: { enabled: true },
+      });
+      expect((await a.read()).fleet).toEqual({ ...enable, report });
+    }
     expect((await a.report(body)).json).toEqual({ enabled: true });
     const secondOwner = actorHeaders('other', 'alice', 'management');
     const second = await enroll(secondOwner);
@@ -135,14 +157,15 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect(await c.read()).not.toHaveProperty('fleet');
     await b.report(body);
     expect(
-      (
-        await postJson(
-          b.url() + '/runner',
-          { enabled: true, revision: (await b.read()).fleet?.revision },
-          owner,
-        )
-      ).status,
-    ).toBe(409);
+      await postJson(
+        b.url() + '/runner',
+        { enabled: true, revision: (await b.read()).fleet?.revision },
+        owner,
+      ),
+    ).toMatchObject({
+      status: 409,
+      json: { error: { code: 'runner_pool_unavailable' } },
+    });
     expect((await a.report(body)).json).toEqual({ enabled: true });
     const other = { ...body, runner: { ...body.runner, poolId: 'host-c' } };
     await c.report(other);
@@ -163,7 +186,33 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     await gateway.close();
     gateway = await open();
     expect((await a.read()).fleet).toEqual({ enabled: true });
+    expect(await update(enable)).toMatchObject({
+      status: 409,
+      json: { error: { code: 'runner_changed' } },
+    });
     expect((await a.report(body)).json).toEqual({ enabled: true });
+    for (const change of [
+      { repo: 'org/other' },
+      { poolId: 'other-pool' },
+      { labels: ['qwen-managed', 'linux'] },
+    ]) {
+      const previous = (await a.read()).fleet?.revision;
+      expect(await reportRunner(change)).toMatchObject({
+        status: 200,
+        json: { enabled: false },
+      });
+      expect((await update({ enabled: true, revision: previous })).status).toBe(
+        409,
+      );
+      // Reverting the configuration must not resurrect a revoked grant.
+      expect((await a.report(body)).json).toEqual({ enabled: false });
+      const current = (await a.read()).fleet?.revision;
+      expect((await update({ enabled: true, revision: current })).json).toEqual(
+        {
+          enabled: true,
+        },
+      );
+    }
     const revision = (await a.read()).fleet?.revision;
     expect(
       (await a.report({ ...body, resources: { ...body.resources, slots: 3 } }))

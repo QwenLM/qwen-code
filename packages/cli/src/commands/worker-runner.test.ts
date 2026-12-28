@@ -9,9 +9,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
+import { mockCompromisedLock } from '../test-utils/mock-compromised-lock.js';
 import { workerCommand } from './worker.js';
 
 const service = vi.hoisted(() => vi.fn().mockResolvedValue('ok'));
+const runFleet = vi.hoisted(() => vi.fn());
+vi.mock('../../../../scripts/ci/ephemeral-runner/fleet.mjs', () => ({
+  runFleet,
+}));
 vi.mock('../worker/runner-service.js', () => ({
   manageRunnerService: service,
 }));
@@ -28,6 +33,7 @@ function parse(...args: string[]) {
 
 describe.runIf(process.platform === 'linux')('worker runner', () => {
   const originalArgv = process.argv;
+  const originalExitCode = process.exitCode;
   let dir: string;
   let args: string[];
   let worker: string;
@@ -53,6 +59,16 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     shutdownGraceSeconds: 30,
     minDiskBytes: 1000,
   };
+  const writeManager = (overrides: Record<string, unknown> = {}) =>
+    writeFile(
+      manager,
+      JSON.stringify({
+        ...settings,
+        stateDir: join(dir, 'state'),
+        logDir: join(dir, 'log'),
+        ...overrides,
+      }),
+    );
   beforeEach(async () => {
     service.mockClear();
     dir = await realpath(await mkdtemp(join(tmpdir(), 'runner unit ')));
@@ -63,19 +79,47 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     manager = join(dir, 'manager.json');
     args = ['--config', worker, '--manager-config', manager];
     await writeFile(worker, JSON.stringify(pairing));
-    await writeFile(
-      manager,
-      JSON.stringify({
-        ...settings,
-        stateDir: join(dir, 'state'),
-        logDir: join(dir, 'log'),
-      }),
-    );
+    await writeManager();
   });
   afterEach(async () => {
     process.argv = originalArgv;
+    process.exitCode = originalExitCode;
     vi.unstubAllEnvs();
     await rm(dir, { recursive: true, force: true });
+  });
+  it('uses the default pairing and includes both shutdown timeouts', async () => {
+    vi.stubEnv('QWEN_PERSONAL_WORKER_CONFIG', worker);
+    await writeManager({ drainTimeoutSeconds: 7200 });
+    await parse('enable', '--manager-config', manager);
+    expect(service).toHaveBeenCalledWith(
+      'enable',
+      expect.arrayContaining(['--config', worker]),
+      7230,
+    );
+  });
+  it('does not install after losing the pairing lock', async () => {
+    const { getLockedFile, lockSpy } = mockCompromisedLock();
+    try {
+      await expect(parse('enable', ...args)).rejects.toThrow(/lock lost/);
+      expect(getLockedFile()).toBe(worker);
+      expect(service).not.toHaveBeenCalled();
+    } finally {
+      lockSpy.mockRestore();
+    }
+  });
+  it('passes the manager, pairing and shutdown signal to the foreground fleet', async () => {
+    const before = process.listenerCount('SIGTERM');
+    runFleet.mockImplementationOnce(async () => {
+      process.emit('SIGTERM', 'SIGTERM');
+    });
+    await parse('start', ...args);
+    expect(runFleet).toHaveBeenCalledWith(
+      expect.objectContaining(settings),
+      expect.objectContaining(pairing),
+      expect.objectContaining({ aborted: true }),
+    );
+    expect(process.exitCode).toBe(143);
+    expect(process.listenerCount('SIGTERM')).toBe(before);
   });
   it('installs with explicit paths and overrides, not the paired token', async () => {
     await parse(
@@ -148,6 +192,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     ['--slots', '0'],
     ['--slots', '65'],
     ['--repo', 'invalid'],
+    ['--repo', `org/${'x'.repeat(101)}`],
     ['--labels', 'a,,b'],
   ])('rejects invalid %s %s before service creation', async (key, value) => {
     await expect(parse('enable', ...args, key, value)).rejects.toThrow(
@@ -155,22 +200,40 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     );
     expect(service).not.toHaveBeenCalled();
   });
-  it.each([
-    { allowShell: true },
-    { serverUrl: 'http://example.org', allowInsecureHttp: true },
-  ])('rejects unsuitable pairings before starting', async (change) => {
-    await writeFile(worker, JSON.stringify({ ...pairing, ...change }));
-    await expect(parse('start', ...args)).rejects.toThrow(/no-shell|plaintext/);
+  it('requires a no-shell pairing before starting', async () => {
+    await writeFile(worker, JSON.stringify({ ...pairing, allowShell: true }));
+    await expect(parse('start', ...args)).rejects.toThrow(/no-shell/);
   });
-  it('protects the manager configuration from workspace access', async () => {
+  it('requires HTTPS for remote pairings even if the worker allowed plaintext', async () => {
     await writeFile(
       worker,
-      JSON.stringify({ ...pairing, allowedRoots: [dir] }),
+      JSON.stringify({
+        ...pairing,
+        serverUrl: 'http://example.org',
+        allowInsecureHttp: true,
+      }),
     );
-    await expect(parse('enable', ...args)).rejects.toThrow(
-      /outside worker roots/,
-    );
+    await expect(parse('start', ...args)).rejects.toThrow(/plaintext.*HTTPS/);
   });
+  it('refuses a remote Docker manager before creating a service', async () => {
+    await writeManager({ dockerHost: 'ssh://runner-ctl@hz15' });
+    await expect(parse('enable', ...args)).rejects.toThrow(/local Docker/);
+    expect(service).not.toHaveBeenCalled();
+  });
+  it.each(['worker.json', 'manager.json', 'state', 'log', 'docker.sock'])(
+    'keeps %s outside worker roots',
+    async (name) => {
+      await writeManager({ dockerSocket: join(dir, 'docker.sock') });
+      await writeFile(
+        worker,
+        JSON.stringify({ ...pairing, allowedRoots: [join(dir, name)] }),
+      );
+      await expect(parse('enable', ...args)).rejects.toThrow(
+        /outside worker roots/,
+      );
+      expect(service).not.toHaveBeenCalled();
+    },
+  );
   it('does not expose malformed credential contents', async () => {
     await writeFile(worker, 'private-device-not-json');
     await expect(parse('enable', ...args)).rejects.toThrow(

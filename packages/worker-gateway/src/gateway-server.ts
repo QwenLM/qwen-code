@@ -612,7 +612,9 @@ export async function createWorkerGateway(
     }
 
     if (method === 'POST' && pathname === '/v1/worker/v1/runner-report') {
+      requireWorkerAuth(req);
       const body = await readJsonObjectBody(req, 8192);
+      // The pairing can be revoked or rotated while the report is in flight.
       writeJson(res, 200, fleet.report(requireWorkerAuth(req), body));
       return;
     }

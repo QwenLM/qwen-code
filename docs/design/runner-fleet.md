@@ -21,7 +21,7 @@ Reports expire after 30 seconds. Enabling requires the current revision. Token r
 
 Different tenants can use the same repository and pool ID. GitHub has no Gateway tenant boundary, so fleet managers derive a stable physical pool name from the paired node ID, repository and pool ID. Docker labels and GitHub registration names use that name to keep orphan recovery local to the pairing. Reports retain the configured pool ID.
 
-Recovery checks all existing slots in the pool, including those above a reduced limit. Only provisioning uses the new limit. Hosts can report up to 100 labels.
+Before provisioning, the manager records the node ID, repository and pool ID in the host's private state directory. After a crash, it reconciles the recorded pool under the same lock before using a different pairing, repository or pool. Recovery checks all existing slots, including those above a reduced limit. Only provisioning uses the new limit. Hosts can report up to 100 labels.
 
 For the smoke job configure `self-hosted`, `Linux`, `qwen-managed` labels on dedicated hosts with Node.js 22 or newer in the runner image. See [operator instructions](../../scripts/ci/ephemeral-runner/README.md#optional-managed-fleet-local-execution-host). Open Local service status in managed-only mode. The host list follows the five-second refresh cycle and Pause/Resume controls. Manual refresh also discovers hosts after an empty or failed first load.
 
