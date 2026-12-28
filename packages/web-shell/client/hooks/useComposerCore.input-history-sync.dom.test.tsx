@@ -345,6 +345,7 @@ describe('useComposerCore cross-device input history sync', () => {
         ['row suffix', row, false],
         ['row suffix after remount', row, true],
         ['cell suffix', cell, false],
+        ['split omitted key', cell.replace('omitted', 'omi\ntted'), true],
         ['split key after remount', splitKey + '}', true],
         ['short values tail after remount', '"values":["Bob",27]}]}', true],
         ['trailing comma', cell.slice(2), false, 'Compare these two,'],

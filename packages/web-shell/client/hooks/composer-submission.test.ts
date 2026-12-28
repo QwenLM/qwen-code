@@ -398,6 +398,7 @@ it('keeps a question directly above a partial sample with or without a cache', (
   check('What does {"rows":[2]} mean?', rows.replace('100,', '100,\n'));
   check('Explain:', rows.replace('100,', '100\n,'));
   check('Compare these two,', 'st",\n100]}],"omitted":{"rows":0}}');
+  check('Check Q3', rows.replace('omitted', 'omi\ntted'));
 });
 
 it('strips all surviving sample rows without a cached preview', () => {

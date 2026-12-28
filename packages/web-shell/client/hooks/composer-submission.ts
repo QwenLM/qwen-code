@@ -316,7 +316,8 @@ function hasPreviewBannerBetween(
 }
 
 function fragmentStart(text: string, from: number, key: number): number {
-  if (text.startsWith('"omitted"', key)) {
+  const name = text.slice(key + 1, text.indexOf('"', key + 1));
+  if (name.replace(/[\r\n\t]/g, '') === 'omitted') {
     // A prefix deletion can leave just the end of a cell and the rows array.
     // Include that orphaned sample even when remounting lost the annotation.
     const start = Math.max(from, key - MAX_PREVIEW_SPAN);
