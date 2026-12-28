@@ -2,6 +2,18 @@ import type { Message, PermissionRequest } from '../adapters/types.js';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes.js';
 import type { ComposerSubmitMetadata } from '../hooks/useComposerCore.js';
 
+import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
+
+/**
+ * Explicit user overrides selected on the plan-approval card.
+ * Forwarded only from the human permission vote, never from agent tool args.
+ */
+export interface PlanApprovalSelection {
+  readonly planExecutionMode?: string;
+  readonly subSessionModel?: string;
+  readonly subSessionReasoningEffort?: ReasoningSelection;
+}
+
 export type Admission = 'accepted' | 'rejected' | 'unknown';
 
 export type Outcome = 'established' | 'unsettled' | 'failed';
@@ -166,7 +178,11 @@ export interface SessionChatController {
 
   readonly pendingApprovals: readonly PendingApproval[];
   readonly pendingQuestions: readonly PendingQuestion[];
-  respondApproval(id: string, optionId: string): Promise<IntentResult>;
+  respondApproval(
+    id: string,
+    optionId: string,
+    planSelection?: PlanApprovalSelection,
+  ): Promise<IntentResult>;
   respondQuestion(
     id: string,
     answers: readonly QuestionAnswer[],

@@ -16430,6 +16430,7 @@ export class Session implements SessionContext {
               let output: RequestPermissionResponse & {
                 answers?: Record<string, string>;
                 expectedPlanExecutionMode?: string;
+                planExecutionMode?: string;
               };
               let outcome: ToolConfirmationOutcome;
               let answers: Record<string, string> | undefined;
@@ -16451,6 +16452,7 @@ export class Session implements SessionContext {
                   )) as RequestPermissionResponse & {
                     answers?: Record<string, string>;
                     expectedPlanExecutionMode?: string;
+                    planExecutionMode?: string;
                   });
                 const permissionRequestCancellation =
                   cancelBeforeExecutionIfAborted(toolName);
@@ -16541,6 +16543,11 @@ export class Session implements SessionContext {
                   ? {
                       expectedPlanExecutionMode:
                         output.expectedPlanExecutionMode,
+                    }
+                  : {}),
+                ...(output.planExecutionMode !== undefined
+                  ? {
+                      requestedPlanExecutionMode: output.planExecutionMode,
                     }
                   : {}),
               };

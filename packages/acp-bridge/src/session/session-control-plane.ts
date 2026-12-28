@@ -1284,6 +1284,32 @@ function extractPermissionResponseMetadata(
   if (typeof expectedPlanExecutionMode === 'string') {
     metadata['expectedPlanExecutionMode'] = expectedPlanExecutionMode;
   }
+  const planExecutionMode = (
+    response as { readonly planExecutionMode?: unknown }
+  ).planExecutionMode;
+  if (planExecutionMode !== undefined) {
+    metadata['planExecutionMode'] =
+      typeof planExecutionMode === 'string'
+        ? planExecutionMode.trim()
+        : planExecutionMode;
+  }
+  const subSessionModel = (response as { readonly subSessionModel?: unknown })
+    .subSessionModel;
+  if (subSessionModel !== undefined) {
+    metadata['subSessionModel'] =
+      typeof subSessionModel === 'string'
+        ? subSessionModel.trim()
+        : subSessionModel;
+  }
+  const subSessionReasoningEffort = (
+    response as { readonly subSessionReasoningEffort?: unknown }
+  ).subSessionReasoningEffort;
+  if (subSessionReasoningEffort !== undefined) {
+    metadata['subSessionReasoningEffort'] =
+      typeof subSessionReasoningEffort === 'string'
+        ? subSessionReasoningEffort.trim()
+        : subSessionReasoningEffort;
+  }
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
