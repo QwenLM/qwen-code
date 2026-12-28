@@ -1029,7 +1029,9 @@ export async function handleWorkspaceMcpRestart(
   const daemonEntry = daemonServers.find((s) => s.configKey === serverName);
   if (
     !daemonEntry ||
-    (configured && !daemonEntry.config['httpUrl'] && !daemonEntry.config['url'])
+    (configured &&
+      daemonEntry.transport !== 'http' &&
+      daemonEntry.transport !== 'sse')
   ) {
     throw serverNotFoundError(serverName);
   }

@@ -142,15 +142,21 @@ function registerFor(
     if (!runtime) return;
     const route = `GET ${base}/runtime/mcp`;
     try {
-      res.status(200).json(
+      const { configuredRestartSupportedByOwner, ...status } =
         await fallbackOnAcpMethodNotFound(
           () =>
             runtime.workspaceService.getWorkspaceMcpStatus(
               createBuildWorkspaceCtx(runtime.workspaceCwd)(route),
             ),
           () => createIdleWorkspaceMcpStatus(runtime.workspaceCwd),
-        ),
-      );
+        );
+      res.status(200).json({
+        ...status,
+        supportsConfiguredRestart:
+          status.source === 'live' && configuredRestartSupportedByOwner === true
+            ? true
+            : undefined,
+      });
     } catch (error) {
       deps.sendBridgeError(res, error, { route });
     }

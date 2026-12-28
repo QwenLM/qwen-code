@@ -4,13 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import type { WorkspaceMcpOAuthOutcome } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import {
   MCPOAuthProvider,
   OAUTH_AUTH_URL_EVENT,
   OAUTH_DISPLAY_MESSAGE_EVENT,
 } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
+import { normalizeMcpEndpointUrl } from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core/config/config.js';
 import { oauthRecoveryKey } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -72,8 +75,40 @@ type AuthenticationPhase =
   | { state: 'failed'; error: string };
 
 interface AuthenticationAttempt {
+  id: string;
+  endpointId?: string;
   started: Promise<McpAuthenticationStart>;
   phase: AuthenticationPhase;
+}
+
+export function mcpEndpointId(
+  server: Pick<MCPServerConfig, 'httpUrl' | 'url'>,
+): string | undefined {
+  const endpoint = normalizeMcpEndpointUrl(server.httpUrl ?? server.url);
+  return endpoint
+    ? createHash('sha256').update(endpoint).digest('hex')
+    : undefined;
+}
+
+export function checkMcpOAuthChange(
+  serverName: string,
+  endpointId: string,
+  operation: 'discover' | 'disconnect',
+  isCurrent: () => boolean = () => true,
+): () => Promise<boolean> {
+  const storage = new MCPOAuthTokenStorage();
+  return async () => {
+    if (!isCurrent()) return false;
+    try {
+      const credential = await storage.getCredentials(serverName);
+      const hasGrant =
+        mcpEndpointId({ httpUrl: credential?.mcpServerUrl }) === endpointId;
+      // The notification can arrive after another workspace saved or cleared this grant.
+      return isCurrent() && hasGrant === (operation === 'discover');
+    } catch {
+      return false;
+    }
+  };
 }
 
 function hasGrant(state: AuthenticationPhase['state'] | undefined): boolean {
@@ -107,17 +142,32 @@ export class McpAuthentication {
     }
   }
 
+  getOutcomes(ids: readonly unknown[]): WorkspaceMcpOAuthOutcome[] {
+    return [...this.attempts.values()]
+      .filter((attempt) => ids.includes(attempt.id))
+      .map(({ id, endpointId, phase }) => ({
+        id,
+        state:
+          phase.state === 'failed' || phase.state === 'succeeded'
+            ? phase.state
+            : 'pending',
+        ...(phase.state === 'succeeded' && endpointId ? { endpointId } : {}),
+      }));
+  }
+
   start(
     serverName: string,
     server: MCPServerConfig,
     synchronize: (isCurrent: () => boolean) => Promise<void>,
-  ): Promise<McpAuthenticationStart> {
+  ): { id: string; started: Promise<McpAuthenticationStart> } {
     const key = oauthRecoveryKey(serverName, server);
     const current = this.attempts.get(key);
-    if (current && isPending(current.phase.state)) return current.started;
+    if (current && isPending(current.phase.state)) return current;
 
     const { started, completed } = startMcpAuthentication(serverName, server);
     const attempt: AuthenticationAttempt = {
+      id: randomUUID(),
+      endpointId: mcpEndpointId(server),
       started,
       phase: { state: 'authorizing' },
     };
@@ -154,14 +204,14 @@ export class McpAuthentication {
         attempt.phase = { state: 'succeeded' };
       }
     }, fail);
-    return started;
+    return attempt;
   }
 
   async clear(
     serverName: string,
     server: MCPServerConfig,
     disconnect: () => Promise<void>,
-  ): Promise<boolean> {
+  ): Promise<{ changed: boolean; endpointId?: string }> {
     const key = oauthRecoveryKey(serverName, server);
     const previous = this.attempts.get(key);
     const previousHadGrant = hasGrant(previous?.phase.state);
@@ -172,7 +222,7 @@ export class McpAuthentication {
       server.oauth,
       server.httpUrl ?? server.url,
     );
-    if (!changed) return false;
+    if (!changed) return { changed };
 
     // The issuer can finish revoking the old grant after a new login has saved.
     const current = this.attempts.get(key);
@@ -180,7 +230,7 @@ export class McpAuthentication {
       hasGrant(current?.phase.state) &&
       (current !== previous || !previousHadGrant)
     ) {
-      return true;
+      return { changed };
     }
     if (current?.phase.state === 'synchronizing') {
       current.phase = {
@@ -191,6 +241,6 @@ export class McpAuthentication {
       this.attempts.delete(key);
     }
     await disconnect();
-    return true;
+    return { changed, endpointId: mcpEndpointId(server) };
   }
 }

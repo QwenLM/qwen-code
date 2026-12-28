@@ -393,6 +393,9 @@ import {
   createShardBroadcastContext,
   planWedgedShardRetry,
   reconcileCompletedMcpAuthentications,
+  reconcileWorkspaceMcpOAuth,
+  WorkspaceMcpAuthentications,
+  type WorkspaceMcpManageResponse,
   fanOutExtMethodToSiblingShards,
   fanOutWorkspaceCommandToShards,
   isShardFanoutMethod,
@@ -778,9 +781,7 @@ interface ChannelInfo {
   workspaceMcpDiscoveryInFlight: boolean;
   workspaceMcpDiscoveryTimer?: NodeJS.Timeout;
   workspaceMcpDiscoveryRequested: boolean;
-  workspaceMcpAuthenticationServerNames: Set<string>;
-  workspaceMcpAuthenticationTimers: Map<string, NodeJS.Timeout>;
-  workspaceMcpAuthenticationReleases: Map<string, () => void>;
+  workspaceMcpAuthentications: WorkspaceMcpAuthentications;
   /**
    * Session ids whose restore hit its public deadline and whose underlying
    * ACP request has not settled yet. Non-empty means "this channel is still
@@ -4258,7 +4259,10 @@ export function createSessionControlPlane(
   }
 
   interface WorkspaceChange {
-    kind: Exclude<WorkspaceChangeParams['kind'], 'directories' | 'mcpManage'>;
+    kind: Exclude<
+      WorkspaceChangeParams['kind'],
+      'directories' | 'mcpManage' | 'mcpOAuth'
+    >;
     tightening: boolean;
     /** Only the workspace-control engine persists it. */
     persistedByControl: boolean;
@@ -5343,9 +5347,7 @@ export function createSessionControlPlane(
       sessionSpawnsInFlight: 0,
       workspaceMcpDiscoveryInFlight: false,
       workspaceMcpDiscoveryRequested: false,
-      workspaceMcpAuthenticationServerNames: new Set(),
-      workspaceMcpAuthenticationTimers: new Map(),
-      workspaceMcpAuthenticationReleases: new Map(),
+      workspaceMcpAuthentications: new WorkspaceMcpAuthentications(),
       unsettledAbandonedRestores: new Set(),
       overdueAbandonedRestores: new Set(),
       restoreSettlementTimers: new Map(),
@@ -5367,15 +5369,7 @@ export function createSessionControlPlane(
       clearTimeout(info.workspaceMcpDiscoveryTimer);
       info.workspaceMcpDiscoveryTimer = undefined;
     }
-    for (const timer of info.workspaceMcpAuthenticationTimers.values()) {
-      clearTimeout(timer);
-    }
-    info.workspaceMcpAuthenticationTimers.clear();
-    info.workspaceMcpAuthenticationServerNames.clear();
-    for (const release of info.workspaceMcpAuthenticationReleases.values()) {
-      release();
-    }
-    info.workspaceMcpAuthenticationReleases.clear();
+    info.workspaceMcpAuthentications.close();
     for (const timer of info.restoreSettlementTimers.values()) {
       clearTimeout(timer);
     }
@@ -5544,7 +5538,7 @@ export function createSessionControlPlane(
       const info = getChannelInfo(channel);
       return (
         !info.workspaceMcpDiscoveryInFlight &&
-        info.workspaceMcpAuthenticationServerNames.size === 0
+        info.workspaceMcpAuthentications.size === 0
       );
     },
     channelShouldReapWhenIdle: (channel) =>
@@ -6873,6 +6867,15 @@ export function createSessionControlPlane(
     return live.find(isShardHealthy) ?? live[0];
   };
 
+  function withLiveWorkspaceControl<T>(
+    fn: (owner: ChannelInfo) => Promise<T>,
+  ): Promise<T> {
+    const owner = liveChannelInfo();
+    return owner
+      ? harness.withWorkspaceControl(owner.harness, () => fn(owner))
+      : withEnsuredWorkspaceControl(fn);
+  }
+
   const channelInfoForEntry = (
     entry: SessionEntry,
   ): ChannelInfo | undefined => {
@@ -7003,12 +7006,15 @@ export function createSessionControlPlane(
       previous.runtimeEpoch === current.runtimeEpoch &&
       current.discoveryState === 'not_started'
     ) {
+      const cached = {
+        ...previous,
+        runtimeEpoch: current.runtimeEpoch,
+        source: current.source,
+        configuredRestartSupportedByOwner:
+          current.configuredRestartSupportedByOwner,
+      };
       if (current.servers.length === 0) {
-        return {
-          ...previous,
-          runtimeEpoch: current.runtimeEpoch,
-          source: current.source,
-        };
+        return cached;
       }
       const currentServers = new Map(
         current.servers.map((server) => [server.name, server]),
@@ -7027,10 +7033,7 @@ export function createSessionControlPlane(
         }
       }
       return {
-        ...previous,
-        runtimeEpoch: current.runtimeEpoch,
-        source: current.source,
-        discoveryState: 'completed',
+        ...cached,
         servers,
       };
     }
@@ -7042,8 +7045,9 @@ export function createSessionControlPlane(
     idle: () => WorkspaceStatusResult<M, T>,
     params?: WorkspaceStatusParams<M>,
     managedServerNames?: ReadonlySet<string>,
+    owner?: ChannelInfo,
   ): Promise<WorkspaceStatusResult<M, T>> => {
-    const info = liveChannelInfo();
+    const info = owner ?? liveChannelInfo();
     if (!info) {
       if (
         method === SERVE_STATUS_EXT_METHODS.workspaceMcp &&
@@ -7057,12 +7061,17 @@ export function createSessionControlPlane(
       return idle();
     }
     const requestRuntimeEpoch = info.harness.runtimeEpoch;
+    const authentication =
+      method === SERVE_STATUS_EXT_METHODS.workspaceMcp
+        ? info.workspaceMcpAuthentications.watch()
+        : undefined;
     return await withWorkspaceStatusRead(info, async () => {
       let response = await withTimeout(
         raceLongLived(
           info.connection.extMethod(method, {
             ...params,
             cwd: boundWorkspace,
+            ...authentication?.params,
           }),
           getChannelClosedReject(info),
         ),
@@ -7085,15 +7094,30 @@ export function createSessionControlPlane(
         };
       }
       if (method === SERVE_STATUS_EXT_METHODS.workspaceMcp) {
-        const rawStatus = response as unknown as ServeWorkspaceMcpStatus;
+        const { oauthOutcomes, ...rawStatus } =
+          response as unknown as ServeWorkspaceMcpStatus & {
+            oauthOutcomes?: unknown;
+          };
+        response = rawStatus as unknown as typeof response;
         if (!Array.isArray(rawStatus.servers)) {
           return response as unknown as WorkspaceStatusResult<M, T>;
         }
         const rawServers = rawStatus.servers;
         const effectiveManagedServerNames = new Set([
-          ...info.workspaceMcpAuthenticationServerNames,
+          ...info.workspaceMcpAuthentications.serverNames,
           ...(managedServerNames ?? []),
         ]);
+        await reconcileCompletedMcpAuthentications(
+          shardingEnabled ? shardBroadcastContext() : undefined,
+          info,
+          authentication,
+          rawServers,
+          oauthOutcomes,
+          initTimeoutMs,
+        );
+        if (owner && owner !== liveChannelInfo()) {
+          return response as unknown as WorkspaceStatusResult<M, T>;
+        }
         if (effectiveManagedServerNames.size > 0) {
           response = mergeManagedWorkspaceMcpStatus(
             effectiveManagedServerNames,
@@ -7132,12 +7156,6 @@ export function createSessionControlPlane(
         } else if (Array.isArray(status.errors) && status.errors.length > 0) {
           info.workspaceMcpDiscoveryRequested = false;
         }
-        await reconcileCompletedMcpAuthentications(
-          shardingEnabled ? shardBroadcastContext() : undefined,
-          info,
-          rawServers,
-          initTimeoutMs,
-        );
         workspaceMcpStatusCache =
           response as unknown as ServeWorkspaceMcpStatus;
       }
@@ -7150,32 +7168,23 @@ export function createSessionControlPlane(
     serverName: string,
     timer: NodeJS.Timeout,
   ): Promise<void> => {
-    if (
-      info.harness.isDying ||
-      liveChannelInfo() !== info ||
-      info.workspaceMcpAuthenticationTimers.get(serverName) !== timer
-    ) {
-      return;
-    }
+    const isWaiting = () =>
+      !info.harness.isDying &&
+      info.workspaceMcpAuthentications.isCurrentTimer(serverName, timer);
+    if (!isWaiting()) return;
     try {
       await requestWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
         () => undefined,
         {},
         new Set([serverName]),
+        info,
       );
     } catch {
       // Failure to observe completion is not proof that uncancellable auth
       // work stopped. Retiring its owning channel is the safe drain.
     }
-    if (
-      info.harness.isDying ||
-      liveChannelInfo() !== info ||
-      info.workspaceMcpAuthenticationTimers.get(serverName) !== timer ||
-      !info.workspaceMcpAuthenticationServerNames.has(serverName)
-    ) {
-      return;
-    }
+    if (!isWaiting()) return;
     await harness.retireChannelAfterSessionsDrain(
       info.harness,
       `workspace MCP authentication timeout for ${serverName}`,
@@ -10570,7 +10579,7 @@ export function createSessionControlPlane(
         (ci) =>
           ci.harness.workspaceControlInFlight ||
           ci.workspaceMcpDiscoveryInFlight ||
-          ci.workspaceMcpAuthenticationServerNames.size,
+          ci.workspaceMcpAuthentications.size,
       )
     )
       blockedReasons.push('workspace_control_pending');
@@ -15092,12 +15101,7 @@ export function createSessionControlPlane(
           : run();
       };
       if (restartConfiguredEndpoint) {
-        const owner = liveChannelInfo();
-        return owner
-          ? await harness.withWorkspaceControl(owner.harness, () =>
-              invoke(owner),
-            )
-          : await withEnsuredWorkspaceControl(invoke);
+        return await withLiveWorkspaceControl(invoke);
       }
       // Only a command that reaches siblings may drop their snapshots.
       const fanOutToSiblings = (
@@ -18017,6 +18021,10 @@ export function createSessionControlPlane(
     },
 
     async manageMcpServer(serverName, action, originatorClientId) {
+      const isOAuth = action === 'authenticate' || action === 'clear-auth';
+      const withControl = isOAuth
+        ? withLiveWorkspaceControl
+        : withEnsuredWorkspaceControl;
       let releaseAuthentication =
         action === 'authenticate'
           ? opts.acquireMcpAuthentication?.(boundWorkspace, serverName)
@@ -18030,71 +18038,65 @@ export function createSessionControlPlane(
       }
       try {
         return await runtimeMcpShards.serialize(() =>
-          withEnsuredWorkspaceControl(async (info) => {
-            if (releaseAuthentication) {
-              info.workspaceMcpAuthenticationReleases.set(
-                serverName,
-                releaseAuthentication,
-              );
+          withControl(async (info) => {
+            const authentication = info.workspaceMcpAuthentications;
+            if (action === 'authenticate') {
+              authentication.begin(serverName, releaseAuthentication);
               releaseAuthentication = undefined;
             }
             const timeout =
               action === 'authenticate'
                 ? MCP_OAUTH_TIMEOUT_MS
                 : MCP_RESTART_TIMEOUT_MS;
-            let response: {
-              serverName: string;
-              action:
-                | 'approve'
-                | 'enable'
-                | 'disable'
-                | 'authenticate'
-                | 'clear-auth';
-              ok: true;
-              changed?: boolean;
-              messages?: string[];
-              authUrl?: string;
-              pending?: boolean;
-            };
+            let result: WorkspaceMcpManageResponse;
             try {
-              response = (await statusCache.withAllContextMutation(() =>
+              result = (await statusCache.withAllContextMutation(() =>
                 raceLongLived(
                   withTimeout(
                     info.connection.extMethod(
                       SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
-                      { serverName, action, originatorClientId },
+                      {
+                        serverName,
+                        action,
+                        originatorClientId,
+                        ...(isOAuth ? { includePrivateOAuth: true } : {}),
+                      },
                     ),
                     timeout,
                     SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
                   ),
                   getChannelClosedReject(info),
                 ),
-              )) as typeof response;
+              )) as WorkspaceMcpManageResponse;
             } catch (error) {
               if (
                 action === 'authenticate' &&
                 !(error instanceof BridgeTimeoutError) &&
                 !(error instanceof BridgeChannelClosedError)
               ) {
-                info.workspaceMcpAuthenticationReleases.get(serverName)?.();
-                info.workspaceMcpAuthenticationReleases.delete(serverName);
+                authentication.settle(serverName);
               }
               throw error;
             }
-            if (action === 'authenticate' && response.pending) {
-              info.workspaceMcpAuthenticationServerNames.add(serverName);
-              const previousTimer =
-                info.workspaceMcpAuthenticationTimers.get(serverName);
-              if (previousTimer) clearTimeout(previousTimer);
-              const timer = setTimeout(() => {
-                void expireWorkspaceMcpAuthentication(info, serverName, timer);
-              }, MCP_OAUTH_TIMEOUT_MS);
-              timer.unref();
-              info.workspaceMcpAuthenticationTimers.set(serverName, timer);
-            } else if (action === 'authenticate') {
-              info.workspaceMcpAuthenticationReleases.get(serverName)?.();
-              info.workspaceMcpAuthenticationReleases.delete(serverName);
+            if (action === 'authenticate') {
+              authentication.observeStart(
+                serverName,
+                result,
+                timeout,
+                (timer) => {
+                  void expireWorkspaceMcpAuthentication(
+                    info,
+                    serverName,
+                    timer,
+                  );
+                },
+              );
             }
+            const {
+              oauthAttemptId: _oauthAttemptId,
+              oauthEndpointId,
+              ...response
+            } = result;
             invalidateWorkspaceMcpDetailCache(serverName);
             // Update desired state before fan-out (partial-failure safe).
             if (
@@ -18115,6 +18117,7 @@ export function createSessionControlPlane(
               },
               {},
               new Set([serverName]),
+              isOAuth ? info : undefined,
             );
             broadcastWorkspaceEvent({
               type: 'mcp_server_changed',
@@ -18125,7 +18128,18 @@ export function createSessionControlPlane(
               },
               ...(originatorClientId ? { originatorClientId } : {}),
             });
-            if (shardingEnabled) {
+            if (action === 'clear-auth' && response.changed) {
+              await reconcileWorkspaceMcpOAuth(
+                shardingEnabled ? shardBroadcastContext() : undefined,
+                info,
+                { serverName, action, endpointId: oauthEndpointId },
+                timeout,
+              );
+            } else if (
+              shardingEnabled &&
+              action !== 'authenticate' &&
+              action !== 'clear-auth'
+            ) {
               await fanOutExtMethodToSiblingShards(
                 shardBroadcastContext(),
                 info,

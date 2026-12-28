@@ -11,10 +11,7 @@ import {
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
-import {
-  credentialsBindToConfiguredUrl,
-  matchesMcpEndpoint,
-} from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
+import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
 import { isMcpOAuthRequired } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
@@ -371,7 +368,11 @@ import {
   summarizeProjectHooks,
 } from '../config/hook-approvals.js';
 import { assembleMcpServers } from '../config/mcpServers.js';
-import { McpAuthentication } from './mcp-authentication.js';
+import {
+  checkMcpOAuthChange,
+  McpAuthentication,
+  mcpEndpointId,
+} from './mcp-authentication.js';
 import {
   aggregateMcpStatuses,
   aggregatePoolRowStatus,
@@ -4656,7 +4657,7 @@ class QwenAgent implements Agent {
     return promise;
   }
 
-  private getLiveMcpConfigs(serverName: string, endpoint?: string): Config[] {
+  private getLiveMcpConfigs(serverName: string, endpointId?: string): Config[] {
     return [
       ...new Set([
         this.getWorkspaceMcpConfig(serverName),
@@ -4664,40 +4665,44 @@ class QwenAgent implements Agent {
         ...this.getActiveSessions().map((session) => session.getConfig()),
       ]),
     ].filter((config) =>
-      this.matchesLiveMcpEndpoint(config, serverName, endpoint),
+      this.matchesLiveMcpEndpoint(config, serverName, endpointId),
     );
   }
 
   private matchesLiveMcpEndpoint(
     config: Config,
     serverName: string,
-    endpoint?: string,
+    endpointId?: string,
   ): boolean {
     const server = config.getMcpServers()?.[serverName];
-    if (!server || !endpoint) return Boolean(server);
+    if (!server || !endpointId) return Boolean(server);
     const manager = config.getToolRegistry()?.getMcpClientManager?.();
-    return matchesMcpEndpoint(
-      endpoint,
-      manager?.getEffectiveMcpServers?.()[serverName] ?? server,
+    return (
+      endpointId ===
+      mcpEndpointId(manager?.getEffectiveMcpServers?.()[serverName] ?? server)
     );
   }
 
   private async reconcileMcpServerAcrossLiveConfigs(
     serverName: string,
     operation: 'discover' | 'disable' | 'disconnect',
-    endpoint?: string,
-    isCurrent: () => boolean = () => true,
+    endpointId?: string,
+    canReconcile?: () => Promise<boolean>,
   ): Promise<void> {
     const errors: unknown[] = [];
     for (const config of this.getLiveMcpConfigs(serverName)) {
-      if (!isCurrent()) return;
       try {
-        if (!this.matchesLiveMcpEndpoint(config, serverName, endpoint))
+        if (!this.matchesLiveMcpEndpoint(config, serverName, endpointId))
           continue;
+        if (canReconcile) {
+          if (!(await canReconcile())) return;
+          if (!this.matchesLiveMcpEndpoint(config, serverName, endpointId))
+            continue;
+        }
         const registry = config.getToolRegistry();
         if (operation === 'discover') {
           await registry?.discoverToolsForServer(serverName);
-          if (!isCurrent()) return;
+          if (canReconcile && !(await canReconcile())) return;
           const llmClient = config.getLlmClient?.();
           if (llmClient?.isInitialized?.()) {
             await llmClient.setTools?.();
@@ -4724,6 +4729,21 @@ class QwenAgent implements Agent {
     }
   }
 
+  private async reconcileMcpOAuth(
+    serverName: string,
+    operation: 'discover' | 'disconnect',
+    endpointId: string | undefined,
+    isCurrent?: () => boolean,
+  ): Promise<void> {
+    if (!endpointId) return;
+    await this.reconcileMcpServerAcrossLiveConfigs(
+      serverName,
+      operation,
+      endpointId,
+      checkMcpOAuthChange(serverName, endpointId, operation, isCurrent),
+    );
+  }
+
   private getMcpServerStatus(config: Config, serverName: string) {
     const manager = config.getToolRegistry()?.getMcpClientManager() as
       | { getServerStatus?: (name: string) => MCPServerStatus }
@@ -4735,14 +4755,14 @@ class QwenAgent implements Agent {
 
   private async reconnectMissingMcpServer(
     serverName: string,
-    endpoint?: string,
+    endpointId?: string,
   ): Promise<void> {
     const finish = this.mcpPool?.beginManualReconnect(serverName);
     try {
       await this.reconcileMcpServerAcrossLiveConfigs(
         serverName,
         'discover',
-        endpoint,
+        endpointId,
       );
     } finally {
       finish?.();
@@ -9174,6 +9194,9 @@ class QwenAgent implements Agent {
         initialized: true,
         discoveryState: this.discoveryState(config),
         servers: [...configuredServers, ...poolOnlyServers],
+        ...(scope === 'workspace'
+          ? { configuredRestartSupportedByOwner: true as const }
+          : {}),
         ...(clientCount !== undefined ? { clientCount } : {}),
         ...(clientBudget !== undefined ? { clientBudget } : {}),
         ...(budgetMode !== undefined ? { budgetMode } : {}),
@@ -11393,11 +11416,15 @@ class QwenAgent implements Agent {
           ),
         };
       }
-      case SERVE_STATUS_EXT_METHODS.workspaceMcp:
-        return (await this.buildManagedWorkspaceMcpStatus()) as unknown as Record<
-          string,
-          unknown
-        >;
+      case SERVE_STATUS_EXT_METHODS.workspaceMcp: {
+        const ids = params['oauthAttemptIds'];
+        return {
+          ...(await this.buildManagedWorkspaceMcpStatus()),
+          ...(this.privateParentState === 'trusted' && Array.isArray(ids)
+            ? { oauthOutcomes: this.mcpAuthentication.getOutcomes(ids) }
+            : {}),
+        };
+      }
       case SERVE_STATUS_EXT_METHODS.workspaceMcpTools: {
         const serverName = params['serverName'];
         if (typeof serverName !== 'string' || serverName.length === 0) {
@@ -12230,6 +12257,28 @@ class QwenAgent implements Agent {
                 ...acknowledgement,
               });
             }
+            case 'mcpOAuth': {
+              const { serverName, endpointId, action } = params;
+              if (
+                this.privateParentState !== 'trusted' ||
+                typeof serverName !== 'string' ||
+                !serverName ||
+                typeof endpointId !== 'string' ||
+                !/^[a-f0-9]{64}$/.test(endpointId) ||
+                (action !== 'authenticate' && action !== 'clear-auth')
+              ) {
+                throw RequestError.invalidParams(
+                  undefined,
+                  'Invalid MCP OAuth change',
+                );
+              }
+              await this.reconcileMcpOAuth(
+                serverName,
+                action === 'clear-auth' ? 'disconnect' : 'discover',
+                endpointId,
+              );
+              break;
+            }
             default:
               return childResult(
                 SERVE_CONTROL_EXT_METHODS.workspaceChange,
@@ -12599,14 +12648,10 @@ class QwenAgent implements Agent {
         const server =
           manager?.getEffectiveMcpServers?.()[serverName] ??
           servers[serverName]!;
-        const endpoint =
-          rawEntryIndex === 'configured'
-            ? (server.httpUrl ?? server.url)
-            : undefined;
-        if (
-          rawEntryIndex === 'configured' &&
-          !matchesMcpEndpoint(endpoint, server)
-        ) {
+        const selected = rawEntryIndex === 'configured' ? server : undefined;
+        const endpoint = selected?.httpUrl ?? selected?.url;
+        const endpointId = selected && mcpEndpointId(selected);
+        if (rawEntryIndex === 'configured' && !endpointId) {
           throw RequestError.invalidParams(
             undefined,
             'The configured MCP endpoint is unavailable',
@@ -12736,7 +12781,7 @@ class QwenAgent implements Agent {
             restartResults.length > 0 &&
             restartResults.every((result) => result.restarted);
           const updates = await Promise.allSettled(
-            this.getLiveMcpConfigs(serverName, endpoint).map(
+            this.getLiveMcpConfigs(serverName, endpointId).map(
               async (liveConfig) => {
                 if (restoreMissing) {
                   await liveConfig
@@ -12779,8 +12824,8 @@ class QwenAgent implements Agent {
           );
         }
         const start = Date.now();
-        await this.reconnectMissingMcpServer(serverName, endpoint);
-        const configs = this.getLiveMcpConfigs(serverName, endpoint);
+        await this.reconnectMissingMcpServer(serverName, endpointId);
+        const configs = this.getLiveMcpConfigs(serverName, endpointId);
         const postStatus =
           configs
             .map((liveConfig) =>
@@ -13016,32 +13061,39 @@ class QwenAgent implements Agent {
           toolRegistry.getMcpClientManager?.()?.getEffectiveMcpServers?.()[
             serverName
           ] ?? server;
-        const mcpServerUrl = oauthServer.httpUrl ?? oauthServer.url;
+        const endpointId = mcpEndpointId(oauthServer);
+        const includePrivateOAuth =
+          this.privateParentState === 'trusted' &&
+          params['includePrivateOAuth'] === true;
         if (action === 'clear-auth') {
-          const changed = await this.mcpAuthentication.clear(
+          const result = await this.mcpAuthentication.clear(
             serverName,
             oauthServer,
-            () =>
-              this.reconcileMcpServerAcrossLiveConfigs(
-                serverName,
-                'disconnect',
-                mcpServerUrl,
-              ),
+            () => this.reconcileMcpOAuth(serverName, 'disconnect', endpointId),
           );
-          return { serverName, action, ok: true, changed };
+          return {
+            serverName,
+            action,
+            ok: true,
+            changed: result.changed,
+            ...(includePrivateOAuth && result.endpointId
+              ? { oauthEndpointId: result.endpointId }
+              : {}),
+          };
         }
 
-        const { authUrl, messages } = await this.mcpAuthentication.start(
+        const attempt = this.mcpAuthentication.start(
           serverName,
           oauthServer,
           (isCurrent) =>
-            this.reconcileMcpServerAcrossLiveConfigs(
+            this.reconcileMcpOAuth(
               serverName,
               'discover',
-              mcpServerUrl,
+              endpointId,
               isCurrent,
             ),
         );
+        const { authUrl, messages } = await attempt.started;
         return {
           serverName,
           action,
@@ -13049,6 +13101,7 @@ class QwenAgent implements Agent {
           pending: true,
           messages,
           authUrl,
+          ...(includePrivateOAuth ? { oauthAttemptId: attempt.id } : {}),
         };
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart: {

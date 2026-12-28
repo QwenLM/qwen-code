@@ -89,6 +89,7 @@ export interface ServeWorkspaceMcpStatus {
   v: typeof STATUS_SCHEMA_VERSION;
   workspaceCwd: string;
   initialized: boolean;
+  configuredRestartSupportedByOwner?: true;
   discoveryState?: ServeMcpDiscoveryState;
   servers: ServeWorkspaceMcpServerStatus[];
   errors?: ServeStatusCell[];
@@ -494,6 +495,7 @@ export function projectWorkspaceMcpStatusFromSession(
     v: STATUS_SCHEMA_VERSION,
     workspaceCwd,
     initialized: true,
+    configuredRestartSupportedByOwner: true,
     discoveryState,
     servers,
     ...(options?.discoveryOverride?.error
@@ -589,6 +591,7 @@ export function projectWorkspaceMcpStatusFromDaemonList(
     v: STATUS_SCHEMA_VERSION,
     workspaceCwd,
     initialized: override?.initialized === true || servers.length > 0,
+    configuredRestartSupportedByOwner: true,
     discoveryState,
     servers,
     ...(override?.error

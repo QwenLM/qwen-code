@@ -885,7 +885,7 @@ export function McpManagerPage({
         let authUrl: string | undefined;
         let pendingAuthentication = false;
         if (action.id === 'reconnect') {
-          const result = await mcp.restartServer(server.name, server.transport);
+          const result = await mcp.restartServer(server);
           if (!mountedRef.current) return;
           if ('restarted' in result && !result.restarted) {
             if (result.reason === 'authentication_required') {

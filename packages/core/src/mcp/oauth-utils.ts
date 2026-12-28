@@ -12,7 +12,9 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('MCP_OAUTH');
 
-function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
+export function normalizeMcpEndpointUrl(
+  raw: string | undefined,
+): string | undefined {
   if (!raw) return undefined;
   try {
     const parsed = new URL(raw);

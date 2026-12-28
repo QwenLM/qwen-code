@@ -217,18 +217,6 @@ describe('workspace runtime changes on sibling ACP shards', () => {
       excludedBefore: ['serverA', 'other'],
       excludedAfter: ['other'],
     },
-    {
-      action: 'clear-auth',
-      operation: 'disconnect' as const,
-      excludedBefore: [] as string[],
-      excludedAfter: [] as string[],
-    },
-    {
-      action: 'authenticate',
-      operation: 'discover' as const,
-      excludedBefore: [] as string[],
-      excludedAfter: [] as string[],
-    },
   ])(
     'applies MCP $action only to live tool state and reconciles with $operation',
     async ({ action, operation, excludedBefore, excludedAfter }) => {
@@ -246,6 +234,21 @@ describe('workspace runtime changes on sibling ACP shards', () => {
       expect(first.excluded()).toEqual(excludedAfter);
       expect(unrelated.excluded()).toEqual(excludedBefore);
       expect(first.calls[operation]).toHaveBeenCalledWith('serverA');
+    },
+  );
+
+  it.each(['authenticate', 'clear-auth'])(
+    'acknowledges a legacy %s notification without mutating a same-name endpoint',
+    async (action) => {
+      const fixture = ownerWithMcp({});
+      await expect(
+        applyWorkspaceRuntimeChange(
+          { kind: 'mcpManage', serverName: 'serverA', action, revision: 1 },
+          [fixture.owner],
+        ),
+      ).resolves.toEqual({ v: 1, revision: 1, acknowledged: true });
+      expect(fixture.calls.discover).not.toHaveBeenCalled();
+      expect(fixture.calls.disconnect).not.toHaveBeenCalled();
     },
   );
 

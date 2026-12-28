@@ -217,6 +217,7 @@ function makeWorkspaceService(label: string): DaemonWorkspaceService {
       initialized: true,
       runtimeEpoch: 1,
       source: 'live' as const,
+      configuredRestartSupportedByOwner: true as const,
       discoveryState: 'completed' as const,
       servers: [{ name: label }],
     })),
@@ -893,15 +894,29 @@ describe('workspace-qualified core REST', () => {
       expect(mcpResources.status).toBe(200);
       expect(mcpResources.body).toEqual({ v: 1, resources: [] });
 
-      const runtimeMcp = await request(h.app)
-        .get(`/workspaces/${encodeURIComponent(h.secondaryId)}/runtime/mcp`)
-        .set('Host', host());
+      const mcpPath = `/workspaces/${encodeURIComponent(h.secondaryId)}/runtime/mcp`;
+      const runtimeMcp = await request(h.app).get(mcpPath).set('Host', host());
       expect(runtimeMcp.status).toBe(200);
       expect(runtimeMcp.body).toMatchObject({
         workspaceCwd: h.secondaryCwd,
         runtimeEpoch: 1,
         source: 'live',
+        supportsConfiguredRestart: true,
       });
+      expect(runtimeMcp.body).not.toHaveProperty(
+        'configuredRestartSupportedByOwner',
+      );
+
+      vi.mocked(
+        h.secondaryWorkspaceService.getWorkspaceMcpStatus,
+      ).mockResolvedValueOnce({
+        ...runtimeMcp.body,
+        source: 'cache',
+        configuredRestartSupportedByOwner: true,
+      });
+      const cached = await request(h.app).get(mcpPath).set('Host', host());
+      expect(cached.status).toBe(200);
+      expect(cached.body).not.toHaveProperty('supportsConfiguredRestart');
     } finally {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }

@@ -11,6 +11,7 @@ import {
   DaemonClient,
   DaemonHttpError,
   buildScheduledTaskWebhookPath,
+  type DaemonMcpRestartResult,
   type DaemonScheduledTaskWebhookConfig,
   type DaemonScheduledTaskWebhookDeliveriesResponse,
   type DaemonStatusHealthReport,
@@ -668,17 +669,49 @@ export function createDaemonWorkspaceActions({
       );
     },
 
-    async restartMcpServer(serverName, entryIndex) {
-      const workspace = requireWorkspaceClient(
-        getClient,
-        getWorkspaceCwd,
-        'Restart MCP server failed',
-      );
-      return withActionTimeout(
-        workspace.restartRuntimeMcpServer(serverName, entryIndex),
-        'Restart MCP server timed out',
-        5 * 60_000,
-      );
+    async restartMcpServer(serverName, entryIndex, target) {
+      const client = requireClient(getClient, 'Restart MCP server failed');
+      if (target && client !== target.client) {
+        throw new Error(
+          'The daemon connection changed before the MCP restart.',
+        );
+      }
+      const cwd = target?.workspaceCwd ?? requireWorkspaceCwd(getWorkspaceCwd);
+      const timeoutMs = 5 * 60_000;
+      if (entryIndex === undefined) {
+        return withActionTimeout(
+          client.workspaceByCwd(cwd).restartRuntimeMcpServer(serverName),
+          'Restart MCP server timed out',
+          timeoutMs,
+        );
+      }
+      // Older peer SDKs ignore the selector on restartRuntimeMcpServer.
+      const path = `/workspaces/${encodeURIComponent(cwd)}/runtime/mcp/${encodeURIComponent(serverName)}/restart?entryIndex=${entryIndex}`;
+      const response = await createDaemonRestRequest(
+        baseUrl,
+        token,
+        client,
+        false,
+        restFetch,
+      )(path, {
+        method: 'POST',
+        headers: createDaemonJsonHeaders(token),
+        body: '{}',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!response.ok) {
+        const body: unknown = await response
+          .clone()
+          .json()
+          .catch(() => undefined);
+        throw new DaemonHttpError(
+          response.status,
+          body,
+          await readDaemonError(response, 'Restart MCP server failed'),
+          response.headers.get('Retry-After') ?? undefined,
+        );
+      }
+      return (await response.json()) as DaemonMcpRestartResult;
     },
 
     async manageMcpServer(serverName, action) {

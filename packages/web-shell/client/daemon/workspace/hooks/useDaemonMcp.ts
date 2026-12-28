@@ -68,17 +68,58 @@ export function useDaemonMcp(options: DaemonMcpOptions = {}) {
         workspaceClient
           ? workspaceClient.runtimeMcpResources(serverName)
           : actions.loadMcpResources(serverName),
-      restartServer: (
-        serverName: string,
+      restartServer: async (
+        server: string | DaemonWorkspaceMcpServerStatus,
         transport?: DaemonWorkspaceMcpServerStatus['transport'],
       ) => {
-        const entryIndex =
-          transport === 'http' || transport === 'sse'
-            ? 'configured'
-            : undefined;
-        return workspaceClient
-          ? workspaceClient.restartRuntimeMcpServer(serverName, entryIndex)
-          : actions.restartMcpServer(serverName, entryIndex);
+        const name = typeof server === 'string' ? server : server.name;
+        const selectedTransport =
+          typeof server === 'string' ? transport : server.transport;
+        const cwd = requestedWorkspaceCwd ?? workspaceCwd;
+        const target = cwd ? { workspaceCwd: cwd, client } : undefined;
+        if (selectedTransport !== 'http' && selectedTransport !== 'sse') {
+          return actions.restartMcpServer(name, undefined, target);
+        }
+        if (!cwd) throw new Error('Workspace is unavailable.');
+        const owner = workspaceClient ?? client.workspaceByCwd(cwd);
+        let status = await owner.runtimeMcp();
+        if (!status.initialized || status.source === 'cache') {
+          await owner.ensureRuntime();
+          status = await owner.runtimeMcp();
+        }
+        const selected = status.servers.find((row) => row.name === name);
+        const endpoint =
+          typeof server === 'string'
+            ? undefined
+            : (server.config?.httpUrl ?? server.config?.url);
+        if (
+          !status.initialized ||
+          status.source === 'cache' ||
+          !selected ||
+          selected.transport !== selectedTransport ||
+          (endpoint !== undefined &&
+            endpoint !== (selected.config?.httpUrl ?? selected.config?.url))
+        ) {
+          throw new Error(
+            'The selected MCP server is unavailable. Refresh the list before reconnecting.',
+          );
+        }
+        if (
+          !status.supportsConfiguredRestart &&
+          ((selected.entryCount ?? selected.entrySummary?.length ?? 0) > 1 ||
+            selected.entrySummary?.some(
+              (entry) => entry.status !== 'disconnected',
+            ))
+        ) {
+          throw new Error(
+            'This daemon cannot select the configured connection. Update the daemon to reconnect this MCP server.',
+          );
+        }
+        return actions.restartMcpServer(
+          name,
+          status.supportsConfiguredRestart ? 'configured' : undefined,
+          target,
+        );
       },
       manageServer: async (
         serverName: string,
@@ -158,7 +199,7 @@ export function useDaemonMcp(options: DaemonMcpOptions = {}) {
           ? workspaceClient.setMcpServerEnabled(name, enabled)
           : actions.setMcpServerEnabled(name, scope, enabled),
     }),
-    [actions, client, workspaceClient, workspaceCwd],
+    [actions, client, requestedWorkspaceCwd, workspaceClient, workspaceCwd],
   );
   return { ...result, status: result.data, ...api };
 }

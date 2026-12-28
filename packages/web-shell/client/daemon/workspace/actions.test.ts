@@ -631,6 +631,87 @@ describe('workspace actions', () => {
     expect(workspaceByCwd).toHaveBeenCalledWith('/secondary');
   });
 
+  it.each([true, false])(
+    'sends a configured restart through native REST with requestRest support %s',
+    async (supportsRequestRest) => {
+      const restarted = { serverName: 'docs/calendar', restarted: true };
+      const restFetch = vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json(restarted),
+      );
+      const restartRuntimeMcpServer = vi.fn();
+      const workspaceByCwd = vi.fn(() => ({ restartRuntimeMcpServer }));
+      const baseUrl = 'https://daemon.example/api';
+      const client = supportsRequestRest
+        ? new DaemonClient({ baseUrl, token: 'test-token', fetch: restFetch })
+        : ({ workspaceByCwd } as unknown as DaemonClient);
+      const actions = createDaemonWorkspaceActions({
+        getClient: () => client,
+        getWorkspaceCwd: () => '/primary',
+        baseUrl,
+        token: 'test-token',
+        restFetch,
+      });
+
+      await expect(
+        actions.restartMcpServer('docs/calendar', 'configured', {
+          workspaceCwd: '/other project',
+          client,
+        }),
+      ).resolves.toEqual(restarted);
+      expect(restFetch).toHaveBeenCalledOnce();
+      const [url, init] = restFetch.mock.calls[0]!;
+      expect(String(url)).toBe(
+        'https://daemon.example/api/workspaces/%2Fother%20project/runtime/mcp/docs%2Fcalendar/restart?entryIndex=configured',
+      );
+      expect(init?.method).toBe('POST');
+      expect(new Headers(init?.headers).get('Authorization')).toBe(
+        'Bearer test-token',
+      );
+      expect(restartRuntimeMcpServer).not.toHaveBeenCalled();
+      if (supportsRequestRest) client.dispose();
+    },
+  );
+
+  it('uses the legacy SDK restart for an unscoped row in the selected workspace', async () => {
+    const restarted = { serverName: 'docs', restarted: true };
+    const restartRuntimeMcpServer = vi.fn().mockResolvedValue(restarted);
+    const workspaceByCwd = vi.fn(() => ({ restartRuntimeMcpServer }));
+    const client = { workspaceByCwd } as unknown as DaemonClient;
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => client,
+      getWorkspaceCwd: () => '/primary',
+      baseUrl: 'https://daemon.example',
+    });
+
+    await expect(
+      actions.restartMcpServer('docs', undefined, {
+        workspaceCwd: '/secondary',
+        client,
+      }),
+    ).resolves.toEqual(restarted);
+    expect(workspaceByCwd).toHaveBeenCalledWith('/secondary');
+    expect(restartRuntimeMcpServer).toHaveBeenCalledExactlyOnceWith('docs');
+  });
+
+  it('does not send a restart after the daemon client changes', async () => {
+    const activeClient = { requestRest: vi.fn() } as unknown as DaemonClient;
+    const oldClient = { requestRest: vi.fn() } as unknown as DaemonClient;
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => activeClient,
+      getWorkspaceCwd: () => '/primary',
+      baseUrl: 'https://daemon.example',
+    });
+
+    await expect(
+      actions.restartMcpServer('docs', 'configured', {
+        workspaceCwd: '/primary',
+        client: oldClient,
+      }),
+    ).rejects.toThrow('daemon connection changed');
+    expect(activeClient.requestRest).not.toHaveBeenCalled();
+    expect(oldClient.requestRest).not.toHaveBeenCalled();
+  });
+
   it('persists MCP configuration in the requested scope', async () => {
     const setUserMcpServer = vi
       .fn()

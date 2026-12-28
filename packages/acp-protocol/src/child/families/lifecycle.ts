@@ -243,7 +243,20 @@ export type WorkspaceChangeParams = {
       serverName: string;
       action: 'approve' | 'enable' | 'disable' | 'authenticate' | 'clear-auth';
     }
+  | {
+      kind: 'mcpOAuth';
+      serverName: string;
+      endpointId: string;
+      action: 'authenticate' | 'clear-auth';
+    }
 );
+
+/** Available only to the private daemon parent that started the attempt. */
+export interface WorkspaceMcpOAuthOutcome {
+  id: string;
+  state: 'pending' | 'succeeded' | 'failed';
+  endpointId?: string;
+}
 
 /** Any other answer is not an acknowledgement. */
 export interface WorkspaceChangeResult {

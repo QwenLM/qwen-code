@@ -119,7 +119,7 @@ it('offers no login for a disconnected server that never had one', async () => {
   expect(actions.join()).not.toMatch(/authenticat/i);
 });
 
-it('forwards the selected remote transport when reconnecting', async () => {
+it('forwards the selected MCP row when reconnecting', async () => {
   restartServer.mockResolvedValue({ restarted: true });
   await actionsOf({ hasOAuthTokens: true });
   await settle(() =>
@@ -129,7 +129,9 @@ it('forwards the selected remote transport when reconnecting', async () => {
       )!
       .click(),
   );
-  expect(restartServer).toHaveBeenCalledWith('calendar', 'http');
+  expect(restartServer).toHaveBeenCalledWith(
+    expect.objectContaining({ name: 'calendar', transport: 'http' }),
+  );
 });
 
 it.each([

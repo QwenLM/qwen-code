@@ -43,7 +43,7 @@ function liveMcpConfigs(
 async function reconcileMcpServer(
   configs: readonly Config[],
   serverName: string,
-  operation: 'discover' | 'disable' | 'disconnect',
+  operation: 'discover' | 'disable',
 ): Promise<void> {
   const errors: unknown[] = [];
   for (const config of configs) {
@@ -55,10 +55,8 @@ async function reconcileMcpServer(
         if (llmClient?.isInitialized?.()) {
           await llmClient.setTools?.();
         }
-      } else if (operation === 'disable') {
-        await registry?.disableMcpServer(serverName);
       } else {
-        await registry?.disconnectServer(serverName);
+        await registry?.disableMcpServer(serverName);
       }
     } catch (error) {
       errors.push(error);
@@ -196,11 +194,6 @@ export async function applyWorkspaceRuntimeChange(
 
   if (kind === 'mcpManage') {
     const serverName = params['serverName'];
-    const configs = liveMcpConfigs(
-      sessions,
-      typeof serverName === 'string' ? serverName : '',
-      options.getLiveMcpConfigs,
-    );
     const action = params['action'];
     if (typeof serverName !== 'string' || serverName.length === 0) {
       throw RequestError.invalidParams(
@@ -208,18 +201,24 @@ export async function applyWorkspaceRuntimeChange(
         'Invalid or missing serverName',
       );
     }
-    if (
-      action !== 'approve' &&
-      action !== 'enable' &&
-      action !== 'disable' &&
-      action !== 'authenticate' &&
-      action !== 'clear-auth'
-    ) {
+    const result = {
+      v: 1 as const,
+      revision: params['revision'] as number,
+      acknowledged: true as const,
+    };
+    // Older daemons cannot identify which endpoint their OAuth action changed.
+    if (action === 'authenticate' || action === 'clear-auth') return result;
+    if (action !== 'approve' && action !== 'enable' && action !== 'disable') {
       throw RequestError.invalidParams(
         undefined,
         'Invalid or missing MCP manage action',
       );
     }
+    const configs = liveMcpConfigs(
+      sessions,
+      serverName,
+      options.getLiveMcpConfigs,
+    );
     for (const config of configs) {
       const excluded = config.getExcludedMcpServers() ?? [];
       if (action === 'approve') {
@@ -234,22 +233,12 @@ export async function applyWorkspaceRuntimeChange(
         }
       }
     }
-    // OAuth is completed by the primary. Siblings only reconcile against the
-    // resulting shared state; they never launch a second authorization flow.
     await reconcileMcpServer(
       configs,
       serverName,
-      action === 'disable'
-        ? 'disable'
-        : action === 'clear-auth'
-          ? 'disconnect'
-          : 'discover',
+      action === 'disable' ? 'disable' : 'discover',
     );
-    return {
-      v: 1,
-      revision: params['revision'] as number,
-      acknowledged: true,
-    };
+    return result;
   }
 
   throw RequestError.invalidParams(

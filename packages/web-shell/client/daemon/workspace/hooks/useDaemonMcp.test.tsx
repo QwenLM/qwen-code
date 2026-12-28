@@ -9,6 +9,10 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonWorkspaceMcpServerStatus,
+  DaemonWorkspaceMcpStatus,
+} from '@qwen-code/sdk/daemon';
 
 const { actions, client, resource, workspaceClient } = vi.hoisted(() => {
   const workspace = {
@@ -19,7 +23,6 @@ const { actions, client, resource, workspaceClient } = vi.hoisted(() => {
     reloadRuntimeMcp: vi.fn(),
     runtimeMcpTools: vi.fn(),
     runtimeMcpResources: vi.fn(),
-    restartRuntimeMcpServer: vi.fn(),
     manageRuntimeMcpServer: vi.fn(),
     setMcpServer: vi.fn(),
     removeMcpServer: vi.fn(),
@@ -47,7 +50,7 @@ const { actions, client, resource, workspaceClient } = vi.hoisted(() => {
       setUserMcpServerEnabled: vi.fn(),
     },
     resource: {
-      data: undefined,
+      data: undefined as DaemonWorkspaceMcpStatus | undefined,
       loading: false,
       error: undefined,
       reload: vi.fn(),
@@ -75,6 +78,25 @@ vi.mock('./useWorkspaceEventReload.js', () => ({
 
 const { useDaemonMcp } = await import('./useDaemonMcp.js');
 
+const remoteServer: DaemonWorkspaceMcpServerStatus = {
+  kind: 'mcp_server',
+  name: 'docs',
+  status: 'error',
+  mcpStatus: 'disconnected',
+  transport: 'sse',
+  disabled: false,
+};
+
+function workspaceStatus(server = remoteServer): DaemonWorkspaceMcpStatus {
+  return {
+    v: 1,
+    workspaceCwd: '/workspace',
+    initialized: true,
+    source: 'live',
+    servers: [server],
+  };
+}
+
 describe('useDaemonMcp', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -83,6 +105,7 @@ describe('useDaemonMcp', () => {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
+    resource.data = undefined;
     vi.clearAllMocks();
   });
 
@@ -107,26 +130,112 @@ describe('useDaemonMcp', () => {
     expect(current?.loadTools).toBe(first?.loadTools);
   });
 
-  it.each(['/workspace', undefined])(
-    'reconnects the selected remote endpoint in %s',
-    async (workspaceCwd) => {
+  it.each([
+    { workspaceCwd: '/secondary', supported: true, entryIndex: 'configured' },
+    { workspaceCwd: undefined, supported: true, entryIndex: 'configured' },
+    { workspaceCwd: '/secondary', supported: false, entryIndex: undefined },
+    { workspaceCwd: undefined, supported: false, entryIndex: undefined },
+  ])(
+    'reconnects from $workspaceCwd with scoped restart support $supported',
+    async ({ workspaceCwd, supported, entryIndex }) => {
+      const cwd = workspaceCwd ?? '/workspace';
+      workspaceClient.runtimeMcp.mockResolvedValueOnce({
+        ...workspaceStatus(),
+        workspaceCwd: cwd,
+        ...(supported
+          ? { supportsConfiguredRestart: true }
+          : { configuredRestartSupportedByOwner: true }),
+      });
       let current: ReturnType<typeof useDaemonMcp> | undefined;
       function TestComponent() {
         current = useDaemonMcp({ autoLoad: false, workspaceCwd });
         return null;
       }
       await act(async () => root.render(<TestComponent />));
-      await current?.restartServer('docs', 'sse');
-      await current?.restartServer('local', 'stdio');
-      const restart = workspaceCwd
-        ? workspaceClient.restartRuntimeMcpServer
-        : actions.restartMcpServer;
-      expect(restart.mock.calls).toEqual([
-        ['docs', 'configured'],
-        ['local', undefined],
+      await current!.restartServer(remoteServer);
+      await current!.restartServer({
+        ...remoteServer,
+        name: 'local',
+        transport: 'stdio',
+      });
+      expect(workspaceClient.runtimeMcp).toHaveBeenCalledOnce();
+      expect(client.workspaceByCwd).toHaveBeenCalledWith(cwd);
+      const target = { workspaceCwd: cwd, client };
+      expect(actions.restartMcpServer.mock.calls).toEqual([
+        ['docs', entryIndex, target],
+        ['local', undefined, target],
       ]);
     },
   );
+
+  it('keeps a legacy name-only restart away from a live same-name pool entry', async () => {
+    workspaceClient.runtimeMcp.mockResolvedValueOnce(
+      workspaceStatus({
+        ...remoteServer,
+        entrySummary: [{ entryIndex: 1, refs: 1, status: 'connected' }],
+      }),
+    );
+    let current: ReturnType<typeof useDaemonMcp> | undefined;
+    function TestComponent() {
+      current = useDaemonMcp({ autoLoad: false });
+      return null;
+    }
+    await act(async () => root.render(<TestComponent />));
+
+    await expect(current!.restartServer(remoteServer)).rejects.toThrow(
+      'cannot select the configured connection',
+    );
+    expect(actions.restartMcpServer).not.toHaveBeenCalled();
+  });
+
+  it('reads the live owner after a cached status and preserves the name-only API', async () => {
+    workspaceClient.runtimeMcp
+      .mockResolvedValueOnce({ ...workspaceStatus(), source: 'cache' })
+      .mockResolvedValueOnce({
+        ...workspaceStatus(),
+        supportsConfiguredRestart: true,
+      });
+    let current: ReturnType<typeof useDaemonMcp> | undefined;
+    function TestComponent() {
+      current = useDaemonMcp({ autoLoad: false });
+      return null;
+    }
+    await act(async () => root.render(<TestComponent />));
+
+    await current!.restartServer('docs', 'sse');
+    await current!.restartServer('docs');
+    expect(workspaceClient.ensureRuntime).toHaveBeenCalledOnce();
+    expect(workspaceClient.runtimeMcp).toHaveBeenCalledTimes(2);
+    const target = { workspaceCwd: '/workspace', client };
+    expect(actions.restartMcpServer.mock.calls).toEqual([
+      ['docs', 'configured', target],
+      ['docs', undefined, target],
+    ]);
+  });
+
+  it('does not reconnect a row whose configured endpoint changed', async () => {
+    workspaceClient.runtimeMcp.mockResolvedValueOnce({
+      ...workspaceStatus({
+        ...remoteServer,
+        config: { url: 'https://replacement.example/mcp' },
+      }),
+      supportsConfiguredRestart: true,
+    });
+    let current: ReturnType<typeof useDaemonMcp> | undefined;
+    function TestComponent() {
+      current = useDaemonMcp({ autoLoad: false });
+      return null;
+    }
+    await act(async () => root.render(<TestComponent />));
+
+    await expect(
+      current!.restartServer({
+        ...remoteServer,
+        config: { url: 'https://previous.example/mcp' },
+      }),
+    ).rejects.toThrow('Refresh the list before reconnecting');
+    expect(actions.restartMcpServer).not.toHaveBeenCalled();
+  });
 
   it('uses own properties when selecting a config scope', async () => {
     workspaceClient.mcpConfig.mockResolvedValue({

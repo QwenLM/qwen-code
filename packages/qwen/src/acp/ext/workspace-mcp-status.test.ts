@@ -195,6 +195,7 @@ describe('workspace MCP status projections', () => {
       v: 1,
       workspaceCwd: '/work',
       initialized: true,
+      configuredRestartSupportedByOwner: true,
       discoveryState: 'completed',
       clientCount: 1,
       budgetMode: 'off',
@@ -273,6 +274,7 @@ describe('workspace MCP status projections', () => {
       v: 1,
       workspaceCwd: '/work',
       initialized: true,
+      configuredRestartSupportedByOwner: true,
       discoveryState: 'completed',
       clientCount: 1,
       servers: [
@@ -294,6 +296,25 @@ describe('workspace MCP status projections', () => {
         },
       ],
     });
+  });
+
+  it('omits configured restart support when status is idle or fails', async () => {
+    const resolveSession = () => ({ workspaceCwd: '/work' });
+    const idle = await handleWorkspaceMcpStatus({}, { resolveSession });
+    expect(idle).toMatchObject({ initialized: false, servers: [] });
+    expect(idle).not.toHaveProperty('configuredRestartSupportedByOwner');
+
+    const failed = await handleWorkspaceMcpStatus(
+      {},
+      {
+        resolveSession,
+        listDaemonMcpServers: async () => {
+          throw new Error('MCP status is unavailable');
+        },
+      },
+    );
+    expect(failed.errors?.[0]?.error).toBe('MCP status is unavailable');
+    expect(failed).not.toHaveProperty('configuredRestartSupportedByOwner');
   });
 
   it('projects MCP tools and resources and validates serverName', async () => {

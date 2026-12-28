@@ -426,59 +426,178 @@ export function createShardBroadcastContext<
   };
 }
 
-/**
- * Retire the primary's OAuth bookkeeping for every managed server the status
- * refresh now reports as no longer `pending`. OAuth finishes asynchronously, so
- * siblings reconciled at request time while the server was still pending and
- * hold none of its tools; when `ctx` is given, re-reconcile them against the
- * now-shared credentials. Best effort: this runs inside a status read, and a
- * shard that misses it still replays desired config on its next fresh session.
- * Siblings only reconcile — they never start a second authorization flow.
- */
+export type WorkspaceMcpManageResponse = {
+  serverName: string;
+  action: 'approve' | 'enable' | 'disable' | 'authenticate' | 'clear-auth';
+  ok: true;
+  changed?: boolean;
+  messages?: string[];
+  authUrl?: string;
+  pending?: boolean;
+  oauthAttemptId?: string;
+  oauthEndpointId?: string;
+};
+
+interface WorkspaceMcpAuthenticationAttempt {
+  release?: () => void;
+  id?: string;
+  timer?: NodeJS.Timeout;
+}
+
+interface McpAuthenticationStatusRow {
+  name: string;
+  authenticationState?: string;
+}
+
+export class WorkspaceMcpAuthentications {
+  private readonly attempts = new Map<
+    string,
+    WorkspaceMcpAuthenticationAttempt
+  >();
+
+  get size(): number {
+    return this.attempts.size;
+  }
+
+  get serverNames(): Iterable<string> {
+    return this.attempts.keys();
+  }
+
+  begin(serverName: string, release: (() => void) | undefined): void {
+    this.settle(serverName);
+    this.attempts.set(serverName, { release });
+  }
+
+  observeStart(
+    serverName: string,
+    response: Pick<WorkspaceMcpManageResponse, 'pending' | 'oauthAttemptId'>,
+    timeoutMs: number,
+    onTimeout: (timer: NodeJS.Timeout) => void,
+  ): void {
+    if (!response.pending) {
+      this.settle(serverName);
+      return;
+    }
+    const attempt = this.attempts.get(serverName);
+    if (!attempt) return;
+    attempt.id = response.oauthAttemptId;
+    const timer = setTimeout(() => onTimeout(timer), timeoutMs);
+    timer.unref();
+    attempt.timer = timer;
+  }
+
+  isCurrentTimer(serverName: string, timer: NodeJS.Timeout): boolean {
+    return this.attempts.get(serverName)?.timer === timer;
+  }
+
+  settle(serverName: string): void {
+    const attempt = this.attempts.get(serverName);
+    this.attempts.delete(serverName);
+    if (attempt?.timer) clearTimeout(attempt.timer);
+    attempt?.release?.();
+  }
+
+  close(): void {
+    for (const name of this.attempts.keys()) this.settle(name);
+  }
+
+  watch() {
+    const waiting = [...this.attempts].filter(([, attempt]) => attempt.timer);
+    const ids = waiting.flatMap(([, attempt]) =>
+      attempt.id ? [attempt.id] : [],
+    );
+    return {
+      params: ids.length > 0 ? { oauthAttemptIds: ids } : {},
+      complete: (
+        servers: readonly McpAuthenticationStatusRow[],
+        outcomes: unknown,
+      ): Array<{ serverName: string; endpointId: string }> => {
+        const successful: Array<{ serverName: string; endpointId: string }> =
+          [];
+        for (const [serverName, attempt] of waiting) {
+          if (this.attempts.get(serverName) !== attempt) continue;
+          if (attempt.id) {
+            if (!Array.isArray(outcomes)) continue;
+            const outcome = outcomes
+              .filter(isObjectRecord)
+              .find((row) => row['id'] === attempt.id);
+            const state = outcome?.['state'];
+            // A current child that omitted the ID has cleared or replaced the attempt.
+            if (outcome && state !== 'succeeded' && state !== 'failed')
+              continue;
+            const endpointId = outcome?.['endpointId'];
+            if (state === 'succeeded' && typeof endpointId === 'string') {
+              successful.push({ serverName, endpointId });
+            }
+          } else {
+            const server = servers.find((row) => row.name === serverName);
+            if (!server || server.authenticationState === 'pending') {
+              continue;
+            }
+          }
+          this.settle(serverName);
+        }
+        return successful;
+      },
+    };
+  }
+}
+
+export async function reconcileWorkspaceMcpOAuth<
+  T extends ShardBroadcastTarget,
+>(
+  ctx: ShardBroadcastContext<T> | undefined,
+  primary: T,
+  target: {
+    serverName: string;
+    action: 'authenticate' | 'clear-auth';
+    endpointId?: string;
+  },
+  timeoutMs: number,
+): Promise<void> {
+  const { serverName, action, endpointId } = target;
+  // Older ACP children reject the new kind without applying a name-only change.
+  if (!ctx || !endpointId || !/^[a-f0-9]{64}$/.test(endpointId)) return;
+  await fanOutExtMethodToSiblingShards(
+    ctx,
+    primary,
+    SERVE_CONTROL_EXT_METHODS.workspaceChange,
+    {
+      v: 1,
+      revision: 0,
+      kind: 'mcpOAuth',
+      tightening: false,
+      cwd: ctx.boundWorkspace,
+      serverName,
+      action,
+      endpointId,
+    } satisfies WorkspaceChangeParams,
+    timeoutMs,
+  );
+}
+
 export async function reconcileCompletedMcpAuthentications<
   T extends ShardBroadcastTarget & {
-    workspaceMcpAuthenticationServerNames: Set<string>;
-    workspaceMcpAuthenticationTimers: Map<string, NodeJS.Timeout>;
-    workspaceMcpAuthenticationReleases: Map<string, () => void>;
+    workspaceMcpAuthentications: WorkspaceMcpAuthentications;
   },
 >(
   ctx: ShardBroadcastContext<T> | undefined,
   primary: T,
-  rawServers: ReadonlyArray<{ name: string; authenticationState?: string }>,
+  watch: ReturnType<WorkspaceMcpAuthentications['watch']> | undefined,
+  servers: readonly McpAuthenticationStatusRow[],
+  outcomes: unknown,
   timeoutMs: number,
 ): Promise<void> {
-  const completed: string[] = [];
-  for (const serverName of primary.workspaceMcpAuthenticationServerNames) {
-    const server = rawServers.find(
-      (candidate) => candidate.name === serverName,
-    );
-    if (server === undefined || server.authenticationState === 'pending') {
-      continue;
-    }
-    primary.workspaceMcpAuthenticationServerNames.delete(serverName);
+  const outstanding = primary.workspaceMcpAuthentications.size;
+  const successful = watch?.complete(servers, outcomes) ?? [];
+  if (primary.workspaceMcpAuthentications.size !== outstanding) {
     primary.harness.lastUsedAt = Date.now();
-    const timer = primary.workspaceMcpAuthenticationTimers.get(serverName);
-    if (timer) clearTimeout(timer);
-    primary.workspaceMcpAuthenticationTimers.delete(serverName);
-    primary.workspaceMcpAuthenticationReleases.get(serverName)?.();
-    primary.workspaceMcpAuthenticationReleases.delete(serverName);
-    completed.push(serverName);
   }
-  if (!ctx) return;
-  for (const serverName of completed) {
-    await fanOutExtMethodToSiblingShards(
+  for (const target of successful) {
+    await reconcileWorkspaceMcpOAuth(
       ctx,
       primary,
-      SERVE_CONTROL_EXT_METHODS.workspaceChange,
-      {
-        v: 1,
-        revision: 0,
-        kind: 'mcpManage',
-        tightening: false,
-        cwd: ctx.boundWorkspace,
-        serverName,
-        action: 'authenticate',
-      } satisfies WorkspaceChangeParams,
+      { ...target, action: 'authenticate' },
       timeoutMs,
     );
   }

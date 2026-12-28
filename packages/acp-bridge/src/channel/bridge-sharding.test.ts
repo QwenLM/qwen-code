@@ -1784,50 +1784,160 @@ describe('ACP child session sharding (single-factory)', () => {
     void collect;
   });
 
-  it('re-reconciles siblings when an OAuth flow completes after the request-time fan-out', async () => {
-    const ch1 = makeShardChannel('oauth-one', {
-      extMethodImpl: (method, params) => {
-        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
-          return {
-            serverName: params['serverName'],
-            action: params['action'],
-            ok: true,
-            pending: true,
-          };
-        }
-        if (method === SERVE_STATUS_EXT_METHODS.workspaceMcp) {
-          return {
-            servers: [
-              { name: 'server-oauth', authenticationState: 'connected' },
-            ],
-          };
-        }
-        return {};
-      },
-    });
-    const ch2 = makeShardChannel('oauth-two');
-    const { bridge } = makeShardedBridge([ch1, ch2], {
-      maxSessionsPerChild: 1,
-    });
-    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-    const before = ch2.agent.extMethodCalls.filter(
-      (call) =>
-        call.method === SERVE_CONTROL_EXT_METHODS.workspaceChange &&
-        call.params['kind'] === 'mcpManage',
-    ).length;
-    await bridge.manageMcpServer('server-oauth', 'authenticate', 't');
-    // The request-time reconcile ran while the server was still pending, so
-    // the sibling connected unauthenticated and holds none of its tools. The
-    // completion observed by the status refresh must reconcile it a SECOND
-    // time — asserting only "some fan-out happened" would pass without it.
-    const after = ch2.agent.extMethodCalls.filter(
-      (call) =>
-        call.method === SERVE_CONTROL_EXT_METHODS.workspaceChange &&
-        call.params['kind'] === 'mcpManage',
-    ).length;
-    expect(after).toBe(before + 2);
-  });
+  it.each(['succeeded', 'failed', 'cleared', 'unknown', 'legacy'])(
+    'reconciles siblings only for a scoped OAuth success, with outcome %s',
+    async (terminal) => {
+      let state: string | undefined = 'pending';
+      const endpointId = 'a'.repeat(64);
+      const release = vi.fn();
+      const ch1 = makeShardChannel('oauth-one', {
+        extMethodImpl: (method, params) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
+            expect(params['includePrivateOAuth']).toBe(true);
+            return {
+              serverName: params['serverName'],
+              action: params['action'],
+              ok: true,
+              pending: true,
+              ...(terminal !== 'legacy'
+                ? { oauthAttemptId: 'oauth-attempt' }
+                : {}),
+            };
+          }
+          if (method === SERVE_STATUS_EXT_METHODS.workspaceMcp) {
+            return {
+              // Deliberately project a different endpoint's state from this row.
+              servers: [
+                {
+                  name: 'server-oauth',
+                  mcpStatus: 'disconnected',
+                  authenticationState:
+                    terminal === 'legacy' ? state : 'succeeded',
+                },
+              ],
+              ...(params['oauthAttemptIds'] && state !== 'unknown'
+                ? {
+                    oauthOutcomes:
+                      state === 'cleared'
+                        ? []
+                        : [
+                            {
+                              id: 'different-attempt',
+                              state: 'succeeded',
+                              endpointId: 'b'.repeat(64),
+                            },
+                            { id: 'oauth-attempt', state, endpointId },
+                          ],
+                  }
+                : {}),
+            };
+          }
+          return {};
+        },
+      });
+      const ch2 = makeShardChannel('oauth-two');
+      const { bridge } = makeShardedBridge([ch1, ch2], {
+        maxSessionsPerChild: 1,
+        acquireMcpAuthentication: () => release,
+      });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const siblingChanges = () =>
+        ch2.agent.extMethodCalls.filter(
+          (call) => call.method === SERVE_CONTROL_EXT_METHODS.workspaceChange,
+        );
+      const result = await bridge.manageMcpServer(
+        'server-oauth',
+        'authenticate',
+        't',
+      );
+      expect(result).not.toHaveProperty('oauthAttemptId');
+      expect(siblingChanges()).toHaveLength(0);
+      expect(release).not.toHaveBeenCalled();
+      state = terminal === 'legacy' ? undefined : terminal;
+      const read = () =>
+        bridge.queryWorkspaceStatus(
+          SERVE_STATUS_EXT_METHODS.workspaceMcp,
+          () => ({ servers: [] }),
+        );
+      expect(await read()).not.toHaveProperty('oauthOutcomes');
+      await read();
+      expect(release).toHaveBeenCalledTimes(terminal === 'unknown' ? 0 : 1);
+      if (terminal === 'succeeded') {
+        expect(siblingChanges()).toEqual([
+          expect.objectContaining({
+            params: expect.objectContaining({
+              kind: 'mcpOAuth',
+              action: 'authenticate',
+              endpointId,
+              serverName: 'server-oauth',
+            }),
+          }),
+        ]);
+      } else {
+        expect(siblingChanges()).toHaveLength(0);
+      }
+    },
+  );
+
+  it.each([
+    [true, 'a'.repeat(64), true],
+    [false, 'a'.repeat(64), false],
+    [true, undefined, false],
+  ])(
+    'reconciles a changed OAuth clear only with an endpoint ID (%s, %s)',
+    async (changed, endpointId, expectChange) => {
+      const ch1 = makeShardChannel('oauth-clear', {
+        extMethodImpl: (method, params) =>
+          method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage
+            ? {
+                serverName: params['serverName'],
+                action: params['action'],
+                ok: true,
+                changed,
+                oauthEndpointId: endpointId,
+              }
+            : { servers: [] },
+      });
+      const ch2 = makeShardChannel('older-child', {
+        extMethodImpl: (method) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceChange) {
+            throw new Error('Unsupported workspace change kind');
+          }
+          return {};
+        },
+      });
+      const { bridge } = makeShardedBridge([ch1, ch2], {
+        maxSessionsPerChild: 1,
+      });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const result = await bridge.manageMcpServer(
+        'server-oauth',
+        'clear-auth',
+        't',
+      );
+      expect(result).not.toHaveProperty('oauthEndpointId');
+      const changes = ch2.agent.extMethodCalls.filter(
+        (call) => call.method === SERVE_CONTROL_EXT_METHODS.workspaceChange,
+      );
+      expect(changes).toEqual(
+        expectChange
+          ? [
+              expect.objectContaining({
+                params: expect.objectContaining({
+                  kind: 'mcpOAuth',
+                  action: 'clear-auth',
+                  endpointId,
+                  serverName: 'server-oauth',
+                }),
+              }),
+            ]
+          : [],
+      );
+      expect(bridge.liveChannelCount).toBe(2);
+    },
+  );
 
   it('stamps an overflowing create as spawned_on_request, not reused', async () => {
     const spans: Array<{

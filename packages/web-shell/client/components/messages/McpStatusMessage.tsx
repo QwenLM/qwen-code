@@ -529,10 +529,7 @@ export function McpStatusMessage({
       try {
         let nextActionMessage: string | null = null;
         if (action.id === 'reconnect') {
-          const result = await mcp.restartServer(
-            selectedServer.name,
-            selectedServer.transport,
-          );
+          const result = await mcp.restartServer(selectedServer);
           if ('restarted' in result && !result.restarted) {
             throw new Error(
               t('mcp.reconnect.skipped', { reason: result.reason }),

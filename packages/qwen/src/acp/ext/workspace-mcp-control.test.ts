@@ -26,6 +26,10 @@ import {
   syncSessionBlockedMcpServers,
   type WorkspaceMcpControlHost,
 } from './workspace-mcp-control.js';
+import {
+  handleWorkspaceMcpStatus,
+  type DaemonMcpServerSummaryLike,
+} from './workspace-mcp-status.js';
 
 const tempDirs: string[] = [];
 
@@ -789,6 +793,149 @@ describe('workspace MCP control handlers', () => {
       ),
     ).rejects.toThrow('Project MCP settings unavailable');
     expect(reconnectDaemonMcpServer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'user',
+      'http',
+      'user:docs',
+      { httpUrl: 'https://user.example/mcp' },
+      false,
+    ],
+    [
+      'project',
+      'sse',
+      '0123456789abcdef',
+      { url: 'https://project.example/sse' },
+      true,
+    ],
+    ['plugin', 'http', 'plugin:calendar%40local:docs', {}, false],
+    ['plugin', 'sse', 'fedcba9876543210', {}, true],
+    ['enterprise', 'http', 'enterprise:calendar:docs', {}, false],
+  ] as const)(
+    'reconnects the sessionless %s %s server shown in workspace status',
+    async (source, transport, serverId, config, project) => {
+      const { workspaceCwd, userSettingsPath, workspaceSettingsPath } =
+        await makeTempWorkspace();
+      const selected: DaemonMcpServerSummaryLike = {
+        serverId,
+        configKey: 'docs',
+        source,
+        writable: source === 'user' || source === 'project',
+        transport,
+        config,
+        enabled: true,
+        status: MCPServerStatus.DISCONNECTED,
+        hasCredentials: false,
+      };
+      const userServer = {
+        ...selected,
+        serverId: 'user:docs',
+        source: 'user',
+        transport: 'http',
+        config: { httpUrl: 'https://other.example/mcp' },
+      };
+      const userServers = [project ? userServer : selected];
+      const projectServers = project ? [selected] : [];
+      const listDaemonMcpServers: NonNullable<
+        WorkspaceMcpControlHost['listDaemonMcpServers']
+      > = async (options) => ({
+        servers: options?.cwds ? projectServers : userServers,
+      });
+      const reconnectDaemonMcpServer = vi.fn(async () => ({
+        ...selected,
+        status: MCPServerStatus.CONNECTED,
+      }));
+      const host: WorkspaceMcpControlHost = {
+        getActiveSessionIds: () => [],
+        getSessionConfig: () => undefined,
+        reconnectMcp: vi.fn(),
+        toggleMcp: vi.fn(),
+        reloadMcp: vi.fn(),
+        listDaemonMcpServers,
+        reconnectDaemonMcpServer,
+        emitSessionMcpChanged: vi.fn(),
+        discovery: createWorkspaceMcpDiscoveryTracker(),
+        getUserSettingsPath: () => userSettingsPath,
+        getWorkspaceSettingsPath: () => workspaceSettingsPath,
+      };
+      const status = await handleWorkspaceMcpStatus(
+        { cwd: workspaceCwd },
+        {
+          resolveSession: () => ({ workspaceCwd }),
+          listDaemonMcpServers,
+        },
+      );
+      expect(status.configuredRestartSupportedByOwner).toBe(true);
+      expect(status.servers).toEqual([
+        expect.objectContaining({
+          name: 'docs',
+          transport,
+          mcpStatus: 'disconnected',
+        }),
+      ]);
+      await expect(
+        handleWorkspaceMcpRestart(
+          { serverName: 'docs', cwd: workspaceCwd, entryIndex: 'configured' },
+          host,
+        ),
+      ).resolves.toMatchObject({ restarted: true });
+      expect(reconnectDaemonMcpServer).toHaveBeenCalledExactlyOnceWith(
+        serverId,
+      );
+    },
+  );
+
+  it('rejects a non-remote configured server while keeping the legacy reconnect selectors', async () => {
+    const { workspaceCwd, userSettingsPath, workspaceSettingsPath } =
+      await makeTempWorkspace();
+    const server = {
+      serverId: 'user:docs',
+      configKey: 'docs',
+      source: 'user',
+      writable: true,
+      transport: 'stdio',
+      config: { command: 'node', args: ['docs.js'] },
+      enabled: true,
+      status: MCPServerStatus.DISCONNECTED,
+      hasCredentials: false,
+    };
+    const reconnectDaemonMcpServer = vi.fn(async () => ({
+      ...server,
+      status: MCPServerStatus.CONNECTED,
+    }));
+    const host: WorkspaceMcpControlHost = {
+      getActiveSessionIds: () => [],
+      getSessionConfig: () => undefined,
+      reconnectMcp: vi.fn(),
+      toggleMcp: vi.fn(),
+      reloadMcp: vi.fn(),
+      listDaemonMcpServers: async (options) => ({
+        servers: options?.cwds ? [] : [server],
+      }),
+      reconnectDaemonMcpServer,
+      emitSessionMcpChanged: vi.fn(),
+      discovery: createWorkspaceMcpDiscoveryTracker(),
+      getUserSettingsPath: () => userSettingsPath,
+      getWorkspaceSettingsPath: () => workspaceSettingsPath,
+    };
+    const params = { serverName: 'docs', cwd: workspaceCwd };
+    await expect(
+      handleWorkspaceMcpRestart({ ...params, entryIndex: 'configured' }, host),
+    ).rejects.toMatchObject({ data: { errorKind: 'mcp_server_not_found' } });
+    expect(reconnectDaemonMcpServer).not.toHaveBeenCalled();
+
+    for (const entryIndex of [undefined, '*', 0]) {
+      await expect(
+        handleWorkspaceMcpRestart({ ...params, entryIndex }, host),
+      ).resolves.toMatchObject({ restarted: true });
+    }
+    expect(reconnectDaemonMcpServer.mock.calls).toEqual([
+      ['user:docs'],
+      ['user:docs'],
+      ['user:docs'],
+    ]);
   });
 
   it('allows retrying initialize after a failed initialization attempt', async () => {

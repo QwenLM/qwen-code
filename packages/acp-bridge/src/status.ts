@@ -341,6 +341,8 @@ export interface ServeWorkspaceMcpStatus {
   runtimeEpoch?: number;
   source?: 'live' | 'cache';
   discoveryState?: ServeMcpDiscoveryState;
+  /** Child support for restarting the configured HTTP or SSE endpoint. */
+  configuredRestartSupportedByOwner?: true;
   servers: ServeWorkspaceMcpServerStatus[];
   errors?: ServeStatusCell[];
   /** The budget feature: live MCP client count (sum across all transports). */

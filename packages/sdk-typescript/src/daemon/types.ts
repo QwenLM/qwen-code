@@ -2827,6 +2827,8 @@ export interface DaemonWorkspaceMcpStatus {
   runtimeEpoch?: number;
   source?: 'live' | 'cache';
   discoveryState?: DaemonMcpDiscoveryState;
+  /** The status owner can restart the configured HTTP or SSE endpoint. */
+  supportsConfiguredRestart?: true;
   servers: DaemonWorkspaceMcpServerStatus[];
   errors?: DaemonStatusCell[];
   /** Live MCP client count, all transports. Absent on older daemons. */

@@ -746,6 +746,7 @@ export interface DaemonWorkspaceActions
   restartMcpServer(
     serverName: string,
     entryIndex?: 'configured',
+    target?: { workspaceCwd: string; client: DaemonClient },
   ): Promise<DaemonMcpRestartResult>;
   manageMcpServer(
     serverName: string,
