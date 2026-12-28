@@ -146,6 +146,18 @@ class ManagedActionBatchTest {
         rewriteOptions(kindRoot, question);
         assertInboxEligibility(kindRoot, question.id, false);
 
+        String refRoot = eligibleRoot();
+        ActionJournal ref = completeQuestion(refRoot);
+        ref.options.putObject("inputRef").put("kind", "managed-tool-input");
+        rewriteOptions(refRoot, ref);
+        assertInboxEligibility(refRoot, ref.id, false);
+
+        String continuationRoot = eligibleRoot();
+        ActionJournal continuation = completeQuestion(continuationRoot);
+        continuation.options.remove("continuationRef");
+        rewriteOptions(continuationRoot, continuation);
+        assertInboxEligibility(continuationRoot, continuation.id, false);
+
         String humanRoot = eligibleRoot();
         ActionJournal human = new ActionJournal(journals, TENANT, humanRoot, 100, 9_007_199_254_740_991L)
                 .withQuestions(json.readTree("""
@@ -201,6 +213,7 @@ class ManagedActionBatchTest {
         var operation = post("/api/agent/web-shell/v1/actions/respond",
                 Map.of("sessionId", root, "actionId", journal.id, "idempotencyKey", "failure-fixture",
                         "requestId", "trace-inbox", "response", response), 202);
+        assertInboxEligibility(root, journal.id, false);
         jdbc.update("UPDATE ma_operation SET state='FAILED', phase='SETTLED', delivery_state='CONFIRMED',"
                         + " admission_stage='JAVA_DURABLE', receipt_id='receipt-fixture',"
                         + " failure_code='action_response_delivery_failed', completed_at=?"
@@ -405,6 +418,16 @@ class ManagedActionBatchTest {
         var input = Map.of("file_path", "notes.md", "content", "hello");
         journal.withInput(json.writeValueAsBytes(Map.of("harnessSessionId", session, "runtimeSessionId", "runtime",
                 "payloadJson", json.writeValueAsString(Map.of("toolName", "write_file", "input", input)))));
+        journal.change("requested", null);
+        return journal;
+    }
+
+    private ActionJournal completeQuestion(String session) throws Exception {
+        var journal = new ActionJournal(journals, TENANT, session, 100, 9_007_199_254_740_991L)
+                .withQuestions(json.readTree("""
+                        {"questions":[{"question":"Which?","header":"Choice",
+                        "options":[{"label":"One","description":"First"},{"label":"Two","description":"Second"}]}]}
+                        """));
         journal.change("requested", null);
         return journal;
     }

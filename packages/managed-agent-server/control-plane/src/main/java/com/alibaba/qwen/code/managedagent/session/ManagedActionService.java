@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedUserQuestions;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
@@ -430,7 +431,7 @@ public class ManagedActionService {
         if (web) {
             result.put("inboxResponseEligible", session.equals(root.sessionId()) && root.confirmedNonPlanRoot()
                     && "ACTIVE".equals(root.status()) && WorkspaceToolProfiles.isFiles(root.toolProfile())
-                    && "requested".equals(action.state())
+                    && "requested".equals(action.state()) && !action.decisionAdmitted()
                     && action.decisionReceiptId() == null && action.responseFailureCode() == null
                     && inboxInputEligible(options, preview));
         }
@@ -467,6 +468,15 @@ public class ManagedActionService {
                 return false;
             }
             try {
+                ManagedExtensionRecords.durableRef(options.get("inputRef"), "inputRef");
+                ManagedExtensionRecords.durableRef(options.get("continuationRef"), "continuationRef");
+                if (options.path("inputRef").path("schemaVersion").asLong() != 1
+                        || !"managed-tool-input".equals(options.path("inputRef").path("kind").asText())
+                        || options.path("continuationRef").path("schemaVersion").asLong() != 1
+                        || !"hosted-approval-continuation".equals(
+                                options.path("continuationRef").path("kind").asText())) {
+                    return false;
+                }
                 ManagedUserQuestions.validateQuestions(options.get("questions"));
                 return true;
             } catch (IllegalArgumentException invalid) {
