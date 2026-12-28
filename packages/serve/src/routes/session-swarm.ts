@@ -44,6 +44,8 @@ export interface RegisterSessionSwarmRoutesDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
+  /** Per-workspace `experimental.swarm` gate; fails closed when omitted. */
+  isSwarmEnabledFor?: (workspaceCwd: string) => boolean;
 }
 
 function parseSnapshotQuery(req: Request):
@@ -134,6 +136,7 @@ export function registerSessionSwarmRoutes(
   app: Application,
   deps: RegisterSessionSwarmRoutesDeps,
 ): void {
+  const isSwarmEnabledFor = deps.isSwarmEnabledFor ?? (() => false);
   const resolveSession = (
     req: Request,
     res: Response,
@@ -167,6 +170,21 @@ export function registerSessionSwarmRoutes(
         code: 'workspace_runtime_closed',
       });
       return undefined;
+    }
+    if (!isSwarmEnabledFor(runtime.workspaceCwd)) {
+      const allowStopRunning =
+        route === 'POST /session/:id/swarm/stop' &&
+        Boolean(
+          getSwarmOrchestrator(runtime).getActiveSwarmForSession(sessionId),
+        );
+      if (!allowStopRunning) {
+        res.status(403).json({
+          error:
+            'Swarm is disabled. Enable experimental.swarm in settings to use Swarm.',
+          code: 'swarm_disabled',
+        });
+        return undefined;
+      }
     }
     if (persistedOwner) setDaemonTelemetryWorkspace(res, runtime.workspaceCwd);
     return { sessionId, runtime };

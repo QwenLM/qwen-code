@@ -138,6 +138,7 @@ describe('session-swarm routes', () => {
     registerSessionSwarmRoutes(app, {
       workspaceRegistry,
       mutate: () => (_req, _res, next) => next(),
+      isSwarmEnabledFor: () => true,
     });
 
     await new Promise<void>((resolve) => {
@@ -287,6 +288,7 @@ describe('session-swarm routes', () => {
       workspaceRegistry: createWorkspaceRegistry([gitRuntime]),
       sseAdmissionCaps: resolveSseAdmissionCaps({ maxSseConnections: 1 }),
       mutate: () => (_req, _res, next) => next(),
+      isSwarmEnabledFor: () => true,
     });
     const liveServer = await new Promise<Server>((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => resolve(s));
@@ -461,6 +463,93 @@ describe('session-swarm routes', () => {
     } finally {
       sseAbort.abort();
       await new Promise<void>((r) => liveServer.close(() => r()));
+    }
+  });
+
+  it('fails closed with 403 swarm_disabled when experimental.swarm is off, while still allowing an active Swarm to stop', async () => {
+    const cwd = path.join(tmpDir, 'gated-ws');
+    await fs.mkdir(cwd, { recursive: true });
+    const gatedRuntime = createRuntime({
+      id: 'ws-gated',
+      cwd,
+      baseDir: path.join(tmpDir, 'state-gated'),
+      primary: true,
+      trusted: true,
+      sessions: ['sess-gated'],
+    });
+    let enabled = false;
+    const app = express();
+    app.use(express.json());
+    registerSessionSwarmRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([gatedRuntime]),
+      mutate: () => (_req, _res, next) => next(),
+      isSwarmEnabledFor: () => enabled,
+    });
+    const gatedServer = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = gatedServer.address() as { port: number };
+    const url = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // Disabled by default -> every endpoint fails closed with 403 swarm_disabled
+      const snapOff = await fetch(`${url}/session/sess-gated/swarm`);
+      expect(snapOff.status).toBe(403);
+      expect(await snapOff.json()).toMatchObject({ code: 'swarm_disabled' });
+
+      const actOff = await fetch(`${url}/session/sess-gated/swarm/activate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Blocked Swarm' }),
+      });
+      expect(actOff.status).toBe(403);
+      expect(await actOff.json()).toMatchObject({ code: 'swarm_disabled' });
+      expect(
+        gatedRuntime.clientMcpSenderRegistry.hasSession(
+          SWARM_MCP_SERVER_NAME,
+          'sess-gated',
+        ),
+      ).toBe(false);
+
+      const eventsOff = await fetch(`${url}/session/sess-gated/swarm/events`);
+      expect(eventsOff.status).toBe(403);
+
+      const stopIdleOff = await fetch(`${url}/session/sess-gated/swarm/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(stopIdleOff.status).toBe(403);
+
+      // Turn on immediately (no restart) -> activate works
+      enabled = true;
+      const actOn = await fetch(`${url}/session/sess-gated/swarm/activate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Opted-In Swarm' }),
+      });
+      expect(actOn.status).toBe(200);
+
+      // Turn back off while active -> stop still tears down the live Swarm cleanly
+      enabled = false;
+      const stopActiveOff = await fetch(
+        `${url}/session/sess-gated/swarm/stop`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        },
+      );
+      expect(stopActiveOff.status).toBe(200);
+      expect(await stopActiveOff.json()).toEqual({ stopped: true });
+      expect(
+        gatedRuntime.clientMcpSenderRegistry.hasSession(
+          SWARM_MCP_SERVER_NAME,
+          'sess-gated',
+        ),
+      ).toBe(false);
+    } finally {
+      await new Promise<void>((r) => gatedServer.close(() => r()));
     }
   });
 });

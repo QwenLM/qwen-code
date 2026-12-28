@@ -11,7 +11,11 @@ import { SWARM_PANEL_MESSAGES_EN } from './components/swarm/swarm-messages';
 
 describe('swarm panel i18n catalog parity', () => {
   it('localizes every swarm.* key across all shipped Web Shell locales', () => {
-    const keys = Object.keys(SWARM_PANEL_MESSAGES_EN);
+    const keys = [
+      ...Object.keys(SWARM_PANEL_MESSAGES_EN),
+      'settings.label.experimental.swarm',
+      'settings.description.experimental.swarm',
+    ];
     expect(keys.length).toBeGreaterThan(50);
     const vars = {
       done: 4,

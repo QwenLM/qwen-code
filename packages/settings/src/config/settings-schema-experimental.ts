@@ -19,6 +19,16 @@ export const EXPERIMENTAL_FEATURE_SETTINGS = {
       'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow. Applies to new Web Shell sessions immediately; running sessions and the CLI need a restart.',
     showInDialog: true,
   },
+  swarm: {
+    type: 'boolean' as const,
+    label: 'Swarm',
+    category: 'Experimental',
+    requiresRestart: false,
+    default: false,
+    description:
+      'Enable daemon-managed Swarm multi-session orchestration (/swarm) and the Swarm panel in Web Shell. Disabled by default; takes effect immediately without restarting.',
+    showInDialog: true,
+  },
   mcpEvents: {
     type: 'boolean' as const,
     label: 'MCP Events',

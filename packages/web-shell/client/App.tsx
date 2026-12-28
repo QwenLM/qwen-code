@@ -17062,6 +17062,11 @@ export function App({
     workspaceSettings.find(
       (setting) => setting.key === 'experimental.sessionWorkflow',
     )?.values.effective === true;
+  const swarmExperimentalEnabled =
+    !workspaceSettingsState.error &&
+    workspaceSettingsState.status !== undefined &&
+    workspaceSettings.find((setting) => setting.key === 'experimental.swarm')
+      ?.values.effective === true;
   const goalStagesState = useGoalStages({
     workspaceSettings,
     workspaceSettingsState,
@@ -23070,7 +23075,10 @@ export function App({
 
   const swarmShadowed = commandShadowed('swarm');
   const swarmAvailable =
-    workspaceContextActive && !managedMode && Boolean(composerWorkspaceCwd);
+    swarmExperimentalEnabled &&
+    workspaceContextActive &&
+    !managedMode &&
+    Boolean(composerWorkspaceCwd);
   const handleSwarmCommand = useWebShellSwarmCommand({
     available: swarmAvailable,
     t,

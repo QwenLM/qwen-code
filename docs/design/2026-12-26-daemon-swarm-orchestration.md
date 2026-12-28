@@ -10,7 +10,7 @@ As Qwen Code transitions toward the new `packages/harness` (`qodercli`) runtime 
 
 1. **Zero changes to `packages/harness` (`qodercli`)** — Swarm must not modify harness internals, default tool registries, or CLI benchmark baselines.
 2. **Zero built-in core tools** — Swarm must not register static built-in tools in `packages/core` (`ToolNames`, permission alias tables, Java managed-agent mirrors, tool-surface budgets, or CLI dialog/keypress exhaustiveness tables).
-3. **Daemon-first, opt-in per session** — Swarm lives as a first-class multi-session orchestration feature of `qwen serve` (`packages/serve`). Sessions that never activate Swarm incur zero tool tokens, zero background timers, and zero runtime overhead.
+3. **Daemon-first, opt-in via `experimental.swarm` and per-session activation** — Swarm lives as a first-class multi-session orchestration feature of `qwen serve` (`packages/serve`), gated behind the `experimental.swarm` setting (default `false`, `requiresRestart: false`, evaluated per request in the daemon and reactively in Web Shell). When disabled, `/swarm` is hidden in Web Shell and daemon Swarm endpoints fail closed with `403 swarm_disabled` (except stopping an already-active Swarm). Even when enabled, sessions that never activate Swarm incur zero tool tokens, zero background timers, and zero runtime overhead.
 
 ## 2. Core Architecture
 
@@ -80,7 +80,7 @@ Swarm state is persisted strictly inside the workspace runtime's `sessionRuntime
 
 ## 5. Daemon Route Ownership & Failure Semantics
 
-All HTTP/SSE routes live in `packages/serve/src/routes/session-swarm.ts` (mounted from `server.ts`, zero lines added to `routes/session.ts`) and are classified as **live-session-owner / persisted-workspace scoped**:
+All HTTP/SSE routes live in `packages/serve/src/routes/session-swarm.ts` (mounted from `server.ts`, zero lines added to `routes/session.ts`) and are classified as **live-session-owner / persisted-workspace scoped**, gated per workspace by `experimental.swarm` (`403 swarm_disabled` when off, except `POST /session/:id/swarm/stop` while a Swarm is actively running):
 
 | Method & Path                      | Scope                                    | Auth & Mutation Gate                                                | Behavior                                                                                                                                                                                                                              |
 | ---------------------------------- | ---------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
