@@ -100,6 +100,7 @@ export function ManagedWorkspaceNavigation({
     cwdRelative?: string,
     previewTrigger?: HTMLButtonElement,
     githubPrListCache?: boolean,
+    githubPrPreviewCache?: boolean,
   ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
@@ -115,6 +116,7 @@ export function ManagedWorkspaceNavigation({
     provider: ManagedAgentProvider;
     clientId: string;
     preview: boolean;
+    previewCache: boolean;
     cache: boolean;
   }>();
   const currentScope =
@@ -123,11 +125,16 @@ export function ManagedWorkspaceNavigation({
       : undefined;
   const canPreview =
     currentScope?.preview === true && Boolean(provider.githubPrs?.preview);
+  const canPreviewCache = canPreview && currentScope?.previewCache === true;
   const canCache = currentScope?.cache === true;
   useLayoutEffect(
-    () => (canPreview || canCache ? onInvalidatePrPreview : undefined),
+    () =>
+      canPreview || canPreviewCache || canCache
+        ? onInvalidatePrPreview
+        : undefined,
     [
       canPreview,
+      canPreviewCache,
       canCache,
       onInvalidatePrPreview,
       workspaceFilterId,
@@ -173,6 +180,10 @@ export function ManagedWorkspaceNavigation({
           provider,
           clientId,
           preview: page.supported && page.githubPrCiPreview === true,
+          previewCache:
+            page.supported &&
+            page.githubPrCiPreview === true &&
+            page.githubPrPreviewCache === true,
           cache: page.supported && page.githubPrListCache === true,
         });
         setLoading(false);
@@ -218,6 +229,10 @@ export function ManagedWorkspaceNavigation({
         provider,
         clientId,
         preview: page.supported && page.githubPrCiPreview === true,
+        previewCache:
+          page.supported &&
+          page.githubPrCiPreview === true &&
+          page.githubPrPreviewCache === true,
         cache: page.supported && page.githubPrListCache === true,
       });
     } catch (failure) {
@@ -313,9 +328,27 @@ export function ManagedWorkspaceNavigation({
             onOpenGitHubPrs={
               !provider.githubPrs
                 ? undefined
-                : canCache && group.workspace && onOpenGitHubPrs
-                  ? (id, name, cwd, trigger) =>
-                      onOpenGitHubPrs(id, name, cwd, trigger, true)
+                : (canCache || (canPreviewCache && !workerMeta)) &&
+                    group.workspace &&
+                    onOpenGitHubPrs
+                  ? (id, name, cwd, trigger) => {
+                      if (trigger && canPreviewCache && !workerMeta) {
+                        onOpenGitHubPrs(
+                          id,
+                          name,
+                          cwd,
+                          trigger,
+                          canCache ? true : undefined,
+                          true,
+                        );
+                      } else if (canCache) {
+                        onOpenGitHubPrs(id, name, cwd, trigger, true);
+                      } else if (trigger) {
+                        onOpenGitHubPrs(id, name, cwd, trigger);
+                      } else {
+                        onOpenGitHubPrs(id, name, cwd);
+                      }
+                    }
                   : onOpenGitHubPrs
             }
             renderSessionActions={renderSessionActions}

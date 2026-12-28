@@ -2926,6 +2926,11 @@ export interface components {
                  * @enum {integer}
                  */
                 githubPrCiPreview?: 1;
+                /**
+                 * @description Explicitly negotiated in-process summary cache for GitHub PR quick preview. Omitted when disabled or unapproved.
+                 * @enum {integer}
+                 */
+                githubPrPreviewCache?: 1;
                 /** @description Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply. */
                 workspaceArtifactLibrary?: boolean;
             };
@@ -5865,6 +5870,11 @@ export interface components {
             workspaceId: string;
             cwdRelative: string;
             clientId: string;
+            /**
+             * @description Only when capabilities.githubPrPreviewCache is 1. Omit for legacy live preview reads.
+             * @enum {string}
+             */
+            summaryCacheMode?: "prefer" | "refresh";
         };
         WebShellPrPreviewChecksRequest: {
             /** @enum {integer} */
@@ -5895,7 +5905,12 @@ export interface components {
             ci: {
                 /** @enum {string} */
                 state: "unconfirmed";
-            } | components["schemas"]["WebShellPrPreviewCi"];
+            } | {
+                /** @enum {string} */
+                state: "confirmed";
+                /** @enum {string} */
+                value: "none";
+            };
         };
         WebShellPrPreview: {
             /** @enum {string} */
@@ -5906,6 +5921,13 @@ export interface components {
             remainingMs: number;
             /** Format: int64 */
             observedAt: number;
+            /** @description Present when summaryCacheMode was negotiated. True when served from the in-process preview summary cache; false on cold or refreshed live reads. */
+            fromCache?: boolean;
+            /**
+             * Format: int64
+             * @description Present only when fromCache is true. Wall-clock Unix timestamp in milliseconds when the validated summary entry was admitted to the cache.
+             */
+            cachedAt?: number;
             hasMore: boolean;
             rows: components["schemas"]["WebShellPrPreviewRow"][];
         };

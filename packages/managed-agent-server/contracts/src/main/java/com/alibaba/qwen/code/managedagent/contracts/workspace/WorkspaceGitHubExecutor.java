@@ -40,6 +40,11 @@ public interface WorkspaceGitHubExecutor {
         throw LocalWorkspaceFiles.unsupported();
     }
 
+    default PreviewScope verifyPreviewScope(String tenant, String actor, WorkspaceSelection selection,
+            Supplier<WorkspaceToken> credentials) {
+        throw LocalWorkspaceFiles.unsupported();
+    }
+
     Map<String, Object> execute(String tenantId, String actorId,
             String sessionId, String workspaceId, String cwdRelative,
             Map<String, Object> githubRequest);

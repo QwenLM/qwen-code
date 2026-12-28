@@ -70,7 +70,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     private final ObjectMapper mapper;
     private final Semaphore reads = new Semaphore(4);
     private final Semaphore githubReads = new Semaphore(2);
-    private final Semaphore previewProbes = new Semaphore(2);
+    private final WorkspaceGitHubPreviewSupport previewSupport;
 
     public WorkspaceFileStore(JdbcManagedWorkspaceRegistry registry, WorkspaceStorageGuard guard,
             SshWorkspaceFiles ssh, ManagedAgentSettings properties, @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
@@ -84,6 +84,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         this.readTransaction = new TransactionTemplate(manager);
         this.readTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.mapper = mapper;
+        this.previewSupport = new WorkspaceGitHubPreviewSupport(this, guard, mapper);
     }
 
     public record Entry(String path, String name, String kind) {
@@ -395,12 +396,12 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             }
             var root = guard.fileRoot(before.binding());
             Runnable verify = () -> {
-                requirePreviewScope(tenant, actor, locator, before, root);
+                previewSupport.requirePreviewScope(tenant, actor, locator, before, root);
                 if (!credential.equals(credentials.get())) {
                     throw changed();
                 }
             };
-            return lists.read(owner, options, before.revision(), credential.generation(), () -> listIdentityKey(root, before), verify,
+            return lists.read(owner, options, before.revision(), credential.generation(), () -> previewSupport.listIdentityKey(root, before), verify,
                     () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified",
                             "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com")), WorkspaceGitHubListCache.listChildTimeout(deadline)),
                     () -> GitHubListResult.live(live.get(), limit), deadline);
@@ -415,98 +416,22 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     }
 
     @Override
+    public PreviewScope verifyPreviewScope(String tenant, String actor, WorkspaceSelection selection, Supplier<WorkspaceToken> credentials) {
+        return previewSupport.verifyPreviewScope(tenant, actor, selection, credentials);
+    }
+
+    @Override
     public PreviewResult preview(String tenant, String actor, WorkspaceSelection selection, PreviewScope expected, Map<String, Object> request, Supplier<WorkspaceToken> credentials) {
-        Locator locator = new Locator(null, selection.workspaceId(), selection.cwdRelative());
-        Scope before = readScope(tenant, actor, locator, true);
-        if (!"LOCAL".equals(before.kind())) {
-            throw LocalWorkspaceFiles.unsupported();
-        }
-        var root = guard.fileRoot(before.binding());
-        String key = previewIdentity(root, before);
-        WorkspaceToken credential = credentials.get();
-        if (credential == null || credential.generation() == null || credential.generation().isBlank()) {
-            throw changed();
-        }
-        var scope = new PreviewScope(before.revision(), key, credential.generation());
-        if (expected != null && !scope.equals(expected)) {
-            throw changed();
-        }
-        requirePreviewScope(tenant, actor, locator, before, root);
-        var github = new LinkedHashMap<>(request);
-        github.put("auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"));
-        Map<String, Object> result;
-        // Hold the shared GitHub permit only around the remote child, not offline identity probes.
+        return previewSupport.preview(tenant, actor, selection, expected, request, credentials);
+    }
+
+    Map<String, Object> runGitHubRead(Supplier<Map<String, Object>> action) {
         acquireGitHubRead();
         try {
-            result = localGitHub(root, before.binding(), null, github, null);
+            return action.get();
         } finally {
             githubReads.release();
         }
-        if ((result.size() != 1 && !(result.size() == 2 && result.get("qwenVersion") instanceof String)) || !(result.get("github") instanceof Map<?, ?> contents)) {
-            throw unavailable();
-        }
-        // A confirmed change has no stable identity to return. Only the exact signal revokes other tabs.
-        if ("previewScopeChanged".equals(contents.get("kind"))) {
-            throw contents.size() == 2 && Integer.valueOf(1).equals(contents.get("protocolVersion")) ? changed() : unavailable();
-        }
-        if (!(contents.get("gitIdentity") instanceof String observed) || !observed.matches("[0-9a-f]{64}")) {
-            throw unavailable();
-        }
-        if (!key.equals(observed) || !key.equals(previewIdentity(root, before)) || !credential.equals(credentials.get())) {
-            throw changed();
-        }
-        requirePreviewScope(tenant, actor, locator, before, root);
-        Map<String, Object> payload = mapper.convertValue(contents, mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
-        payload.remove("gitIdentity");
-        return new PreviewResult(scope, payload);
-    }
-
-    private void requirePreviewScope(String tenant, String actor, Locator locator, Scope before, Map<String, String> root) {
-        Scope current = readScope(tenant, actor, locator, true);
-        if (!before.revision().equals(current.revision()) || !root.equals(guard.fileRoot(current.binding()))) {
-            throw changed();
-        }
-        if (Thread.currentThread().isInterrupted()) {
-            throw unavailable();
-        }
-    }
-
-    private String previewIdentity(Map<String, String> root, Scope scope) {
-        if (!previewProbes.tryAcquire()) {
-            throw new ManagedAgentException(503, "workspace_files_busy", "GitHub identity probe is busy; try again.");
-        }
-        try {
-            var result = probeGitHubIdentity(root, scope);
-            if (result.get("github") instanceof Map<?, ?> identity && "ok".equals(identity.get("kind"))
-                    && identity.get("key") instanceof String key && key.matches("[0-9a-f]{64}")) {
-                return key;
-            }
-            throw unavailable();
-        } finally {
-            previewProbes.release();
-        }
-    }
-
-    private Map<String, Object> probeGitHubIdentity(Map<String, String> root, Scope scope) {
-        try {
-            return localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"), null);
-        } catch (RuntimeBrokerException failure) {
-            // listIdentity reserves the retryable 503 for two different keys in a single probe.
-            if (failure.getStatusCode() == 503 && failure.isRetryable() && "workspace_github_unavailable".equals(failure.getCode())) {
-                throw changed();
-            }
-            throw failure;
-        }
-    }
-
-    private String listIdentityKey(Map<String, String> root, Scope scope) {
-        var result = probeGitHubIdentity(root, scope);
-        if (result.size() == 1 && result.get("github") instanceof Map<?, ?> i && i.size() == 3
-                && Integer.valueOf(1).equals(i.get("protocolVersion")) && "ok".equals(i.get("kind"))
-                && i.get("key") instanceof String key && key.matches("[0-9a-f]{64}")) {
-            return key;
-        }
-        throw changed();
     }
 
     private void acquireGitHubRead() {
@@ -664,7 +589,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         return request;
     }
 
-    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> github, Duration timeout) {
+    Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> github, Duration timeout) {
         var request = localProbe(root, binding, sessionFileScope);
         request.put("github", github);
         return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request, timeout);
@@ -860,11 +785,11 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         return new ManagedAgentException(404, "session_not_found", "Session not found.");
     }
 
-    private static ManagedAgentException changed() {
+    static ManagedAgentException changed() {
         return new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace changed; select the file again.");
     }
 
-    private static ManagedAgentException unavailable() {
+    static ManagedAgentException unavailable() {
         return new ManagedAgentException(409, "workspace_file_unavailable", "Workspace file is unavailable.");
     }
 }

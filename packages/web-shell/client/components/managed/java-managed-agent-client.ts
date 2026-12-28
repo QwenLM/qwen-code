@@ -384,11 +384,41 @@ export class JavaManagedAgentClient {
     return this.post('/sessions/prs/refresh', { sessionId }, signal);
   }
 
-  previewPrs(
+  async previewPrs(
     request: Schemas['WebShellPrPreviewRequest'],
     signal: AbortSignal,
   ): Promise<Schemas['WebShellPrPreview']> {
-    return this.post('/workspaces/github/prs/preview', request, signal);
+    const result = await this.post<Schemas['WebShellPrPreview']>(
+      '/workspaces/github/prs/preview',
+      request,
+      signal,
+    );
+    const negotiated = request.summaryCacheMode !== undefined;
+    if (!result || typeof result !== 'object') {
+      throw new Error('Invalid PR preview response');
+    }
+    if (negotiated) {
+      if (typeof result.fromCache !== 'boolean') {
+        throw new Error('Invalid PR preview cache metadata');
+      }
+      if (result.fromCache) {
+        if (
+          typeof result.cachedAt !== 'number' ||
+          !Number.isSafeInteger(result.cachedAt) ||
+          result.cachedAt <= 0
+        ) {
+          throw new Error('Invalid PR preview cachedAt');
+        }
+      } else if ('cachedAt' in result && result.cachedAt !== undefined) {
+        throw new Error('Unexpected PR preview cachedAt');
+      }
+    } else if (
+      ('fromCache' in result && result.fromCache !== undefined) ||
+      ('cachedAt' in result && result.cachedAt !== undefined)
+    ) {
+      throw new Error('Unexpected PR preview cache metadata');
+    }
+    return result;
   }
 
   previewChecks(

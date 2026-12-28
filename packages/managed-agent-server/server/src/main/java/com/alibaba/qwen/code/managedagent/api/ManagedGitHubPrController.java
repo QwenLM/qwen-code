@@ -232,12 +232,14 @@ public class ManagedGitHubPrController {
     @PostMapping(WEB_SHELL_BASE + "/workspaces/github/credentials/set")
     public CredentialStatusResponse setCredential(
             TenantContext tenant, @RequestBody SetCredentialRequest request) {
-        return service.setWorkspaceCredential(
+        CredentialStatusResponse status = service.setWorkspaceCredential(
                 tenant.tenantId(),
                 tenant.requireActorId(),
                 request.workspaceId(),
                 request.token(),
                 request.host(),
                 request.clear());
+        preview.revoke(tenant.tenantId(), null, request.workspaceId());
+        return status;
     }
 }

@@ -35,6 +35,10 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managed.prPreviewNone': 'No checks',
   'managed.prPreviewUnavailable': 'CI temporarily unavailable',
   'managed.prPreviewEmpty': 'No matching PRs',
+  'managed.prPreviewCachedBadge': 'Cached summary',
+  'managed.prPreviewCachedObserved': (v) =>
+    `Summary observed ${v?.['seconds'] ?? 0}s ago (from cache)`,
+  'managed.prPreviewCachedAt': 'Cached at',
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
     'Java control plane, Hosted Harness, H2 storage, and restart lease takeover',
@@ -251,6 +255,10 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managed.prPreviewNone': 'チェックなし',
   'managed.prPreviewUnavailable': 'CI は一時的に利用できません',
   'managed.prPreviewEmpty': '一致する PR はありません',
+  'managed.prPreviewCachedBadge': 'キャッシュ済み概要',
+  'managed.prPreviewCachedObserved': (v) =>
+    `${v?.['seconds'] ?? 0}秒前に取得した概要（キャッシュ）`,
+  'managed.prPreviewCachedAt': 'キャッシュ時刻',
   'managedLocalOps.title': 'ローカル Managed ランタイム',
   'managedLocalOps.subtitle':
     'Java コントロールプレーン、Hosted Harness、H2 ストレージ、再起動時のリース引き継ぎ',
@@ -468,6 +476,10 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managed.prPreviewNone': '无检查',
   'managed.prPreviewUnavailable': 'CI 暂不可用',
   'managed.prPreviewEmpty': '无匹配的 PR',
+  'managed.prPreviewCachedBadge': '缓存摘要',
+  'managed.prPreviewCachedObserved': (v) =>
+    `摘要观测于 ${v?.['seconds'] ?? 0} 秒前（来自缓存）`,
+  'managed.prPreviewCachedAt': '缓存时间',
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 存储与重启租约接管状态',
@@ -676,6 +688,10 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managed.prPreviewNone': '無檢查',
   'managed.prPreviewUnavailable': 'CI 暫時無法使用',
   'managed.prPreviewEmpty': '沒有符合條件的 PR',
+  'managed.prPreviewCachedBadge': '快取摘要',
+  'managed.prPreviewCachedObserved': (v) =>
+    `摘要觀測於 ${v?.['seconds'] ?? 0} 秒前（來自快取）`,
+  'managed.prPreviewCachedAt': '快取時間',
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 儲存與重啟租約接管狀態',
@@ -888,6 +904,10 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managed.prPreviewNone': 'Нет проверок',
   'managed.prPreviewUnavailable': 'CI временно недоступен',
   'managed.prPreviewEmpty': 'Нет подходящих PR',
+  'managed.prPreviewCachedBadge': 'Кэшированная сводка',
+  'managed.prPreviewCachedObserved': (v) =>
+    `Сводка получена ${v?.['seconds'] ?? 0} с назад (из кэша)`,
+  'managed.prPreviewCachedAt': 'Кэшировано',
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
     'Контрольная плоскость Java, Hosted Harness, хранилище H2 и перехват аренды при перезапуске',
@@ -1108,6 +1128,10 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managed.prPreviewNone': 'لا توجد فحوصات',
   'managed.prPreviewUnavailable': 'نتائج CI غير متاحة مؤقتًا',
   'managed.prPreviewEmpty': 'لا توجد طلبات سحب مطابقة',
+  'managed.prPreviewCachedBadge': 'ملخص مخزّن مؤقتًا',
+  'managed.prPreviewCachedObserved': (v) =>
+    `تم رصد الملخص قبل ${v?.['seconds'] ?? 0} ث (من الذاكرة المؤقتة)`,
+  'managed.prPreviewCachedAt': 'وقت التخزين المؤقت',
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':
     'مستوى تحكم Java وHosted Harness وتخزين H2 وتولي عقد الإيجار بعد إعادة التشغيل',

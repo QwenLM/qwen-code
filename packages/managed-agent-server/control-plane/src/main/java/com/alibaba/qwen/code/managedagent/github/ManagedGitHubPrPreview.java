@@ -5,15 +5,20 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExe
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewScope;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreviewCache.EpochTicket;
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreviewCache.LocalScopeKey;
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreviewCache.SummaryEntry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -22,57 +27,163 @@ import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
 public final class ManagedGitHubPrPreview {
-    private record Owner(String tenant, String actor, String client, WorkspaceSelection workspace) { }
+    private static final Set<String> LEGACY_SUMMARY_KEYS = Set.of(
+            "version", "clientId", "workspaceId", "cwdRelative");
+    private static final Set<String> NEGOTIATED_SUMMARY_KEYS = Set.of(
+            "version", "clientId", "workspaceId", "cwdRelative", "summaryCacheMode");
+    private static final Set<String> DETAIL_KEYS = Set.of(
+            "version", "clientId", "workspaceId", "cwdRelative", "previewId", "headSha", "number");
+    private static final Map<String, Object> CI_UNCONFIRMED = Map.of("state", "unconfirmed");
+    private static final Map<String, Object> CI_CONFIRMED_NONE = Map.of("state", "confirmed", "value", "none");
+
+    private enum FailureKind {
+        TRANSIENT,
+        SCOPE_CHANGED,
+        WORKSPACE_DENIED,
+        PROOF_INVALIDATED
+    }
+
+    private static final class ProofInvalidatedException extends RuntimeException {
+        private final String repositoryId;
+        private final String repositoryName;
+
+        ProofInvalidatedException(String repositoryId, String repositoryName) {
+            super(null, null, false, false);
+            this.repositoryId = repositoryId;
+            this.repositoryName = repositoryName;
+        }
+    }
+
+    private record Owner(String tenant, String actor, String client, WorkspaceSelection workspace) {
+        boolean sameWorkspace(String otherTenant, String otherActor, String otherWorkspace) {
+            return tenant.equals(otherTenant)
+                    && (otherActor == null || actor.equals(otherActor))
+                    && workspace.workspaceId().equals(otherWorkspace);
+        }
+
+        boolean sameLocation(String otherTenant, String otherActor, String otherWorkspace, String otherCwd) {
+            return tenant.equals(otherTenant) && actor.equals(otherActor)
+                    && workspace.workspaceId().equals(otherWorkspace)
+                    && workspace.cwdRelative().equals(otherCwd);
+        }
+    }
+
     private record Handle(Owner owner, PreviewScope scope, String repositoryId, String repositoryName,
             Map<Integer, String> heads, long expires, long sequence) { }
+
+    private record ValidatedSummary(String repositoryId, String repositoryName,
+            List<Map<String, Object>> rows, Map<Integer, String> heads, boolean hasMore) { }
 
     private final Map<String, Handle> handles = new HashMap<>();
     private final Map<Long, Owner> pending = new HashMap<>();
     private long sequence;
     private final boolean enabled;
+    private final boolean previewCacheActive;
     private final WorkspaceGitHubExecutor executor;
     private final WorkspaceGitHubCredentialStore credentials;
     private final LongSupplier clock;
+    private final ManagedGitHubPrPreviewCache cache;
 
     public ManagedGitHubPrPreview(boolean enabled, WorkspaceGitHubExecutor executor,
             WorkspaceGitHubCredentialStore credentials, LongSupplier clock) {
+        this(enabled, false, false, executor, credentials, clock);
+    }
+
+    public ManagedGitHubPrPreview(boolean enabled, boolean previewCacheEnabled, boolean previewCacheApproved,
+            WorkspaceGitHubExecutor executor, WorkspaceGitHubCredentialStore credentials, LongSupplier clock) {
+        this(enabled, previewCacheEnabled && previewCacheApproved, executor, credentials, clock,
+                new ManagedGitHubPrPreviewCache());
+    }
+
+    ManagedGitHubPrPreview(boolean enabled, boolean previewCacheActive, WorkspaceGitHubExecutor executor,
+            WorkspaceGitHubCredentialStore credentials, LongSupplier clock, ManagedGitHubPrPreviewCache cache) {
         this.enabled = enabled;
+        this.previewCacheActive = previewCacheActive;
         this.executor = executor;
         this.credentials = credentials;
         this.clock = clock;
+        this.cache = cache;
     }
 
     public boolean available() {
         return enabled && executor != null && executor.supportsPreview();
     }
 
+    public boolean previewCacheAvailable() {
+        return previewCacheActive && available();
+    }
+
     public void revoke(String tenant, String actor, String workspace) {
         synchronized (handles) {
-            Predicate<Owner> matches = owner -> owner.tenant().equals(tenant)
-                    && owner.actor().equals(actor) && owner.workspace().workspaceId().equals(workspace);
+            Predicate<Owner> matches = owner -> owner.sameWorkspace(tenant, actor, workspace);
             handles.values().removeIf(h -> matches.test(h.owner()));
             pending.values().removeIf(matches);
+            cache.revokeWorkspace(tenant, actor, workspace);
         }
+    }
+
+    int cacheSize() {
+        return cache.size();
+    }
+
+    int cacheBytes() {
+        return cache.totalBytes();
+    }
+
+    int activeHandles() {
+        synchronized (handles) {
+            return handles.size();
+        }
+    }
+
+    boolean holdsPreviewMonitors() {
+        return Thread.holdsLock(handles) || Thread.holdsLock(cache);
     }
 
     public Map<String, Object> read(String tenant, String actor, Map<String, Object> request, boolean detail) {
         long start = clock.getAsLong();
-        if (!enabled || executor == null) {
-            throw unavailable();
+        if (request == null) {
+            throw invalidRequest();
         }
-        if (!Integer.valueOf(1).equals(request.get("version")) || request.size() != (detail ? 7 : 4)
+        String cacheMode = null;
+        if (!detail && request.containsKey("summaryCacheMode")) {
+            if (!enabled || !previewCacheActive || executor == null
+                    || !NEGOTIATED_SUMMARY_KEYS.equals(request.keySet())) {
+                throw invalidRequest();
+            }
+            Object rawMode = request.get("summaryCacheMode");
+            if (!(rawMode instanceof String mode) || (!"prefer".equals(mode) && !"refresh".equals(mode))) {
+                throw invalidRequest();
+            }
+            cacheMode = mode;
+        } else {
+            if (!enabled || executor == null) {
+                throw unavailable();
+            }
+            if (detail ? !DETAIL_KEYS.equals(request.keySet()) : !LEGACY_SUMMARY_KEYS.equals(request.keySet())) {
+                throw invalidRequest();
+            }
+        }
+        if (!Integer.valueOf(1).equals(request.get("version"))
                 || !(request.get("clientId") instanceof String client) || client.isBlank() || client.length() > 256
                 || !(request.get("workspaceId") instanceof String workspace)
-                || !(request.get("cwdRelative") instanceof String cwd) || cwd.isBlank()
-                || (detail && (!(request.get("previewId") instanceof String id) || id.isBlank()
+                || workspace.isBlank() || workspace.length() > 128
+                || !(request.get("cwdRelative") instanceof String cwd)
+                || cwd.isBlank() || cwd.codePointCount(0, cwd.length()) > 1024
+                || (detail && (!(request.get("previewId") instanceof String previewId) || previewId.isBlank()
                 || !(request.get("headSha") instanceof String sha) || !sha.matches("[a-f0-9]{40}")
                 || !(request.get("number") instanceof Integer number) || number <= 0))) {
-            throw new ManagedAgentException(400, "invalid_request", "Invalid GitHub preview request.");
+            throw invalidRequest();
         }
-        var owner = new Owner(tenant, actor, client, new WorkspaceSelection(workspace, cwd));
+        var selection = new WorkspaceSelection(workspace, cwd);
+        var owner = new Owner(tenant, actor, client, selection);
+        boolean negotiated = cacheMode != null;
+        boolean preferCache = "prefer".equals(cacheMode);
         String id = detail ? (String) request.get("previewId") : UUID.randomUUID().toString();
         Handle handle;
         long generation;
+        EpochTicket ticket = null;
+        boolean tryHotHit = false;
         synchronized (handles) {
             long now = clock.getAsLong();
             handles.values().removeIf(h -> h.expires() - now <= 0);
@@ -88,25 +199,42 @@ public final class ManagedGitHubPrPreview {
             if (!detail) {
                 pending.put(generation, owner);
             }
+            if (negotiated) {
+                ticket = cache.captureEpoch(tenant, actor, workspace);
+                tryHotHit = preferCache
+                        && cache.hasFreshCandidate(tenant, actor, workspace, selection.cwdRelative(), now);
+            }
         }
+
         long expires = detail ? handle.expires() : start + TimeUnit.SECONDS.toNanos(60);
         long deadline = start + Math.min(expires - start, TimeUnit.SECONDS.toNanos(30));
-        Map<String, Object> worker = detail
-                ? Map.of("protocolVersion", 1, "operation", "previewChecks", "number", request.get("number"),
-                        "headSha", request.get("headSha"), "repositoryId", handle.repositoryId(),
-                        "repositoryName", handle.repositoryName())
-                : Map.of("protocolVersion", 1, "operation", "preview");
-        var task = new FutureTask<>(() -> {
-            if (!available() || Thread.currentThread().isInterrupted()) {
-                throw unavailable();
-            }
-            return executor.preview(tenant, actor, owner.workspace(), detail ? handle.scope() : null,
-                    worker, () -> credentials.workspaceToken(tenant, workspace));
-        });
-        boolean scopeChanged = false;
+        FailureKind failureKind = FailureKind.TRANSIENT;
+        String invalidatedRepoId = null;
+        String invalidatedRepoName = null;
+        ManagedAgentException directClientError = null;
         try {
-            Thread.ofVirtual().name("github-pr-preview").start(task);
-            var result = task.get(deadline - clock.getAsLong(), TimeUnit.NANOSECONDS);
+            if (tryHotHit) {
+                Map<String, Object> hit = tryServeCachedSummary(
+                        owner, id, start, deadline, generation, ticket);
+                if (hit != null) {
+                    return hit;
+                }
+            }
+            Map<String, Object> worker = detail
+                    ? Map.of("protocolVersion", 1, "operation", "previewChecks", "number", request.get("number"),
+                            "headSha", request.get("headSha"), "repositoryId", handle.repositoryId(),
+                            "repositoryName", handle.repositoryName())
+                    : Map.of("protocolVersion", 1, "operation", "preview");
+            var result = runBounded(deadline, () -> {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw unavailable();
+                }
+                if (!available()) {
+                    throw negotiated ? invalidRequest() : unavailable();
+                }
+                return executor.preview(tenant, actor, owner.workspace(), detail ? handle.scope() : null,
+                        worker, () -> credentials.workspaceToken(tenant, workspace));
+            });
             long observed = System.currentTimeMillis();
             Map<String, Object> github = result.github();
             if (!Integer.valueOf(1).equals(github.get("protocolVersion")) || result.scope() == null) {
@@ -115,65 +243,229 @@ public final class ManagedGitHubPrPreview {
             if (detail) {
                 return checks(handle, id, worker, result, deadline, observed);
             }
-            return summary(owner, id, result, expires, deadline, observed, generation);
+            return summary(owner, id, result, start, expires, deadline, observed, generation, negotiated, ticket);
+        } catch (ProofInvalidatedException invalidated) {
+            failureKind = FailureKind.PROOF_INVALIDATED;
+            invalidatedRepoId = invalidated.repositoryId;
+            invalidatedRepoName = invalidated.repositoryName;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } catch (ExecutionException failure) {
-            scopeChanged = failure.getCause() instanceof ManagedAgentException error
-                    && ("workspace_file_scope_changed".equals(error.getCode()) || "workspace_not_found".equals(error.getCode()));
+            if (isInvalidRequest(failure.getCause())) {
+                directClientError = (ManagedAgentException) failure.getCause();
+            } else {
+                failureKind = classifyFailure(failure.getCause());
+                if (failure.getCause() instanceof ProofInvalidatedException invalidated) {
+                    invalidatedRepoId = invalidated.repositoryId;
+                    invalidatedRepoName = invalidated.repositoryName;
+                }
+            }
         } catch (TimeoutException | RuntimeException failure) {
-            // A transient failure says nothing about other tabs' previews.
+            if (isInvalidRequest(failure)) {
+                directClientError = (ManagedAgentException) failure;
+            } else {
+                failureKind = classifyFailure(failure);
+            }
+        } finally {
+            if (ticket != null) {
+                cache.releaseTicket(ticket);
+            }
+        }
+        applyFailure(owner, id, handle, detail, generation, failureKind, invalidatedRepoId, invalidatedRepoName);
+        if (directClientError != null) {
+            throw directClientError;
+        }
+        throw unavailable();
+    }
+
+    private Map<String, Object> tryServeCachedSummary(Owner owner, String id, long start, long deadline,
+            long generation, EpochTicket ticket) throws ExecutionException, InterruptedException, TimeoutException {
+        String tenant = owner.tenant();
+        String actor = owner.actor();
+        String workspace = owner.workspace().workspaceId();
+        String cwd = owner.workspace().cwdRelative();
+
+        PreviewScope beforeScope = runBounded(deadline, () -> verifyLocalScope(owner));
+        if (beforeScope == null) {
+            throw unavailable();
+        }
+        LocalScopeKey localScope = ManagedGitHubPrPreviewCache.localScopeKey(
+                tenant, actor, workspace, cwd, beforeScope);
+        SummaryEntry entry;
+        synchronized (handles) {
+            if (!pending.containsKey(generation) || !cache.isEpochUnchanged(ticket)) {
+                throw unavailable();
+            }
+            entry = cache.lookupFresh(localScope, generation, clock.getAsLong());
+        }
+        if (entry == null) {
+            return null;
+        }
+        long hitDeadline = start + Math.min(entry.expiresNanos() - start, TimeUnit.SECONDS.toNanos(30));
+        if (entry.expiresNanos() - clock.getAsLong() <= 0 || hitDeadline - clock.getAsLong() <= 0) {
+            cache.pruneExpired(clock.getAsLong());
+            throw unavailable();
+        }
+        PreviewScope afterScope = runBounded(hitDeadline, () -> verifyLocalScope(owner));
+        if (!beforeScope.equals(afterScope)) {
+            throw new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace scope changed.");
+        }
+        var handle = new Handle(owner, beforeScope, entry.repositoryId(), entry.repositoryName(),
+                entry.heads(), entry.expiresNanos(), generation);
+        synchronized (handles) {
+            long now = clock.getAsLong();
+            if (entry.expiresNanos() - now <= 0) {
+                cache.pruneExpired(now);
+                throw unavailable();
+            }
+            long remaining = remaining(entry.expiresNanos(), hitDeadline, now);
+            if (!enabled || !previewCacheActive || pending.remove(generation) == null
+                    || !cache.isEpochUnchanged(ticket)) {
+                throw unavailable();
+            }
+            handles.values().removeIf(h -> h.expires() - now <= 0);
+            Predicate<Handle> changed = h -> h.owner().equals(owner) && (!h.scope().equals(beforeScope)
+                    || !entry.repositoryId().equals(h.repositoryId())
+                    || !entry.repositoryName().equals(h.repositoryName()));
+            if (handles.values().stream().anyMatch(h -> h.sequence() > generation && changed.test(h))) {
+                throw unavailable();
+            }
+            if (handles.values().removeIf(changed)) {
+                discardEarlierSummaries(owner, generation);
+            }
+            if (handles.size() >= 128 || handles.putIfAbsent(id, handle) != null) {
+                throw unavailable();
+            }
+            return buildSummaryResponse(id, remaining, entry.observedAtMs(), entry.hasMore(), entry.rows(),
+                    true, true, entry.cachedAtMs());
+        }
+    }
+
+    private PreviewScope verifyLocalScope(Owner owner) {
+        if (Thread.currentThread().isInterrupted()) {
+            throw unavailable();
+        }
+        if (!previewCacheAvailable()) {
+            throw invalidRequest();
+        }
+        return executor.verifyPreviewScope(owner.tenant(), owner.actor(), owner.workspace(),
+                () -> credentials.workspaceToken(owner.tenant(), owner.workspace().workspaceId()));
+    }
+
+    private static boolean isInvalidRequest(Throwable cause) {
+        return cause instanceof ManagedAgentException error
+                && error.getStatus() == 400
+                && "invalid_request".equals(error.getCode());
+    }
+
+    private <T> T runBounded(long deadline, Callable<T> action)
+            throws ExecutionException, InterruptedException, TimeoutException {
+        long timeoutNanos = deadline - clock.getAsLong();
+        if (timeoutNanos <= 0) {
+            throw new TimeoutException("Preview deadline exceeded.");
+        }
+        var task = new FutureTask<>(action);
+        try {
+            Thread.ofVirtual().name("github-pr-preview").start(task);
+            return task.get(timeoutNanos, TimeUnit.NANOSECONDS);
         } finally {
             task.cancel(true);
         }
+    }
+
+    private void applyFailure(Owner owner, String id, Handle handle, boolean detail, long generation,
+            FailureKind failureKind, String repoId, String repoName) {
+        String tenant = owner.tenant();
+        String actor = owner.actor();
+        String workspace = owner.workspace().workspaceId();
+        String cwd = owner.workspace().cwdRelative();
         synchronized (handles) {
             if (detail) {
                 handles.remove(id, handle);
             } else {
                 pending.remove(generation);
             }
-            if (scopeChanged) {
-                // Fence older summaries without invalidating a refresh started after this read.
-                handles.values().removeIf(h -> h.sequence() < generation && h.owner().equals(owner));
-                discardEarlierSummaries(owner, generation);
+            if (failureKind == FailureKind.WORKSPACE_DENIED) {
+                handles.values().removeIf(h -> h.sequence() < generation
+                        && h.owner().sameWorkspace(tenant, actor, workspace));
+                pending.entrySet().removeIf(e -> e.getKey() < generation
+                        && e.getValue().sameWorkspace(tenant, actor, workspace));
+                cache.revokeWorkspace(tenant, actor, workspace);
+            } else if (failureKind == FailureKind.SCOPE_CHANGED) {
+                handles.values().removeIf(h -> h.sequence() < generation
+                        && h.owner().sameLocation(tenant, actor, workspace, cwd));
+                pending.entrySet().removeIf(e -> e.getKey() < generation
+                        && e.getValue().sameLocation(tenant, actor, workspace, cwd));
+                cache.revokeScope(tenant, actor, workspace, cwd);
+            } else if (failureKind == FailureKind.PROOF_INVALIDATED) {
+                handles.values().removeIf(h -> h.sequence() < generation
+                        && h.owner().sameWorkspace(tenant, actor, workspace)
+                        && (h.owner().workspace().cwdRelative().equals(cwd)
+                        || (repoId != null && repoId.equals(h.repositoryId()))
+                        || (repoName != null && repoName.equalsIgnoreCase(h.repositoryName()))));
+                pending.entrySet().removeIf(e -> e.getKey() < generation
+                        && e.getValue().sameLocation(tenant, actor, workspace, cwd));
+                cache.revokeObservedRepository(tenant, actor, workspace, cwd, repoId, repoName);
             }
         }
-        throw unavailable();
+    }
+
+    private static FailureKind classifyFailure(Throwable cause) {
+        if (cause instanceof ProofInvalidatedException) {
+            return FailureKind.PROOF_INVALIDATED;
+        }
+        if (cause instanceof ManagedAgentException error) {
+            String code = error.getCode();
+            if ("workspace_not_found".equals(code) || "workspace_forbidden".equals(code)
+                    || "workspace_files_unsupported".equals(code)) {
+                return FailureKind.WORKSPACE_DENIED;
+            }
+            if ("workspace_file_scope_changed".equals(code)) {
+                return FailureKind.SCOPE_CHANGED;
+            }
+        }
+        return FailureKind.TRANSIENT;
     }
 
     private void discardEarlierSummaries(Owner owner, long generation) {
         pending.entrySet().removeIf(e -> e.getKey() < generation && e.getValue().equals(owner));
     }
 
-    private Map<String, Object> summary(Owner owner, String id, PreviewResult result,
-            long expires, long deadline, long observed, long generation) {
-        var github = result.github();
+    private static ValidatedSummary validateSummary(Map<String, Object> github) {
+        if ("preview".equals(github.get("kind")) && github.get("visibility") instanceof String visibility
+                && !"PUBLIC".equals(visibility)) {
+            String repoId = github.get("repositoryId") instanceof String s && !s.isBlank() ? s : null;
+            String repoName = github.get("repositoryName") instanceof String s && !s.isBlank() ? s : null;
+            throw new ProofInvalidatedException(repoId, repoName);
+        }
         if (github.size() != 7 || !"preview".equals(github.get("kind")) || !"PUBLIC".equals(github.get("visibility"))
                 || !(github.get("repositoryId") instanceof String repoId) || repoId.isBlank() || repoId.length() > 256
                 || !(github.get("repositoryName") instanceof String name)
-                || !name.matches("[A-Za-z0-9_-]{1,100}/[A-Za-z0-9_.-]{1,100}") || name.endsWith("/.") || name.endsWith("/..")
+                || !name.matches("[A-Za-z0-9_-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+                || name.endsWith("/.") || name.endsWith("/..")
                 || !(github.get("rows") instanceof List<?> rows) || rows.size() > 30
                 || !(github.get("hasMore") instanceof Boolean more) || (more && rows.size() != 30)) {
             throw unavailable();
         }
         Map<Integer, String> heads = new HashMap<>();
-        var output = new ArrayList<Map<String, Object>>();
+        var output = new ArrayList<Map<String, Object>>(rows.size());
         for (Object value : rows) {
             if (!(value instanceof Map<?, ?> row) || row.size() != 8
                     || !(row.get("number") instanceof Integer number) || number <= 0 || number > 999999999
                     || !(row.get("headSha") instanceof String sha) || !sha.matches("[a-f0-9]{40}")
                     || heads.put(number, sha) != null || !(row.get("title") instanceof String title)
-                    || !row.containsKey("author") || (row.get("author") != null && !(row.get("author") instanceof String))
+                    || !row.containsKey("author")
+                    || (row.get("author") != null && !(row.get("author") instanceof String))
                     || !(row.get("isDraft") instanceof Boolean draft)
                     || !(row.get("updatedAt") instanceof Long || row.get("updatedAt") instanceof Integer)
-                    || !Map.of("state", "unconfirmed").equals(row.get("ci"))
-                    && !Map.of("state", "confirmed", "value", "none").equals(row.get("ci"))) {
+                    || (!CI_UNCONFIRMED.equals(row.get("ci")) && !CI_CONFIRMED_NONE.equals(row.get("ci")))) {
                 throw unavailable();
             }
             String url = "https://github.com/" + name + "/pull/" + number;
             if (!url.equals(row.get("url"))) {
                 throw unavailable();
             }
+            Map<String, Object> ci = CI_CONFIRMED_NONE.equals(row.get("ci")) ? CI_CONFIRMED_NONE : CI_UNCONFIRMED;
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("number", number);
             item.put("headSha", sha);
@@ -182,19 +474,40 @@ public final class ManagedGitHubPrPreview {
             item.put("author", row.get("author"));
             item.put("isDraft", draft);
             item.put("updatedAt", row.get("updatedAt"));
-            item.put("ci", row.get("ci"));
-            output.add(item);
+            item.put("ci", ci);
+            output.add(Collections.unmodifiableMap(item));
         }
-        var handle = new Handle(owner, result.scope(), repoId, name, Map.copyOf(heads), expires, generation);
+        return new ValidatedSummary(repoId, name, List.copyOf(output), Map.copyOf(heads), more);
+    }
+
+    private Map<String, Object> summary(Owner owner, String id, PreviewResult result, long start, long expires,
+            long deadline, long observed, long generation, boolean negotiated, EpochTicket ticket) {
+        ValidatedSummary validated = validateSummary(result.github());
+        SummaryEntry candidate = null;
+        if (negotiated) {
+            LocalScopeKey localScope = ManagedGitHubPrPreviewCache.localScopeKey(
+                    owner.tenant(), owner.actor(), owner.workspace().workspaceId(),
+                    owner.workspace().cwdRelative(), result.scope());
+            candidate = ManagedGitHubPrPreviewCache.createEntry(
+                    localScope, result.scope(), validated.repositoryId(), validated.repositoryName(),
+                    validated.rows(), validated.heads(), validated.hasMore(),
+                    start, expires, observed, System.currentTimeMillis(), generation);
+        }
+        var handle = new Handle(owner, result.scope(), validated.repositoryId(), validated.repositoryName(),
+                validated.heads(), expires, generation);
         synchronized (handles) {
             long now = clock.getAsLong();
-            long remaining = remaining(handle, deadline, now);
+            long remaining = remaining(expires, deadline, now);
             if (pending.remove(generation) == null) {
+                throw unavailable();
+            }
+            if (negotiated && !cache.isEpochUnchanged(ticket)) {
                 throw unavailable();
             }
             handles.values().removeIf(h -> h.expires() - now <= 0);
             Predicate<Handle> changed = h -> h.owner().equals(owner) && (!h.scope().equals(result.scope())
-                    || !repoId.equals(h.repositoryId()) || !name.equals(h.repositoryName()));
+                    || !validated.repositoryId().equals(h.repositoryId())
+                    || !validated.repositoryName().equals(h.repositoryName()));
             if (handles.values().stream().anyMatch(h -> h.sequence() > generation && changed.test(h))) {
                 throw unavailable();
             }
@@ -205,27 +518,61 @@ public final class ManagedGitHubPrPreview {
             if (handles.size() >= 128 || handles.putIfAbsent(id, handle) != null) {
                 throw unavailable();
             }
-            return Map.of("kind", "preview", "version", 1, "previewId", id, "remainingMs", remaining,
-                    "observedAt", observed, "hasMore", more, "rows", output);
+            if (candidate != null) {
+                cache.put(candidate, ticket, now);
+            }
+            return buildSummaryResponse(id, remaining, observed, validated.hasMore(), validated.rows(),
+                    negotiated, false, 0L);
         }
+    }
+
+    private static Map<String, Object> buildSummaryResponse(String id, long remaining, long observed,
+            boolean hasMore, List<Map<String, Object>> rows, boolean negotiated, boolean fromCache, long cachedAt) {
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("kind", "preview");
+        response.put("version", 1);
+        response.put("previewId", id);
+        response.put("remainingMs", remaining);
+        response.put("observedAt", observed);
+        if (negotiated) {
+            response.put("fromCache", fromCache);
+            if (fromCache) {
+                response.put("cachedAt", cachedAt);
+            }
+        }
+        response.put("hasMore", hasMore);
+        response.put("rows", rows);
+        return Collections.unmodifiableMap(response);
     }
 
     private Map<String, Object> checks(Handle handle, String id, Map<String, Object> worker,
             PreviewResult result, long deadline, long observed) {
         var github = result.github();
         synchronized (handles) {
-            if (handles.get(id) != handle || !handle.scope().equals(result.scope())) {
+            if (handles.get(id) != handle) {
                 throw unavailable();
             }
-            long remaining = remaining(handle, deadline, clock.getAsLong());
+            if (!handle.scope().equals(result.scope())) {
+                throw new ProofInvalidatedException(handle.repositoryId(), handle.repositoryName());
+            }
+            long remaining = remaining(handle.expires(), deadline, clock.getAsLong());
             if (github.size() == 2 && "previewIncomplete".equals(github.get("kind"))) {
                 return Map.of("kind", "previewUnavailable", "version", 1, "reason", "incomplete", "previewId", id,
                         "remainingMs", remaining, "number", worker.get("number"), "headSha", worker.get("headSha"));
             }
+            if ("previewChecks".equals(github.get("kind"))
+                    && ((github.get("visibility") instanceof String visibility && !"PUBLIC".equals(visibility))
+                    || (github.get("repositoryId") instanceof String repoId && !handle.repositoryId().equals(repoId))
+                    || (github.get("repositoryName") instanceof String repoName
+                    && !handle.repositoryName().equals(repoName)))) {
+                throw new ProofInvalidatedException(handle.repositoryId(), handle.repositoryName());
+            }
             if (github.size() != 8 || !"previewChecks".equals(github.get("kind"))
-                    || !"PUBLIC".equals(github.get("visibility")) || !handle.repositoryId().equals(github.get("repositoryId"))
+                    || !"PUBLIC".equals(github.get("visibility"))
+                    || !handle.repositoryId().equals(github.get("repositoryId"))
                     || !handle.repositoryName().equals(github.get("repositoryName"))
-                    || !worker.get("number").equals(github.get("number")) || !worker.get("headSha").equals(github.get("headSha"))
+                    || !worker.get("number").equals(github.get("number"))
+                    || !worker.get("headSha").equals(github.get("headSha"))
                     || !(github.get("ci") instanceof Map<?, ?> ci) || ci.size() != 2 || !"confirmed".equals(ci.get("state"))
                     || !Set.of("none", "passing", "pending", "failing").contains(ci.get("value"))) {
                 throw unavailable();
@@ -235,12 +582,16 @@ public final class ManagedGitHubPrPreview {
         }
     }
 
-    private static long remaining(Handle handle, long deadline, long now) {
-        long remaining = TimeUnit.NANOSECONDS.toMillis(handle.expires() - now);
+    private static long remaining(long expires, long deadline, long now) {
+        long remaining = TimeUnit.NANOSECONDS.toMillis(expires - now);
         if (remaining < 1 || deadline - now <= 0) {
             throw unavailable();
         }
         return remaining;
+    }
+
+    private static ManagedAgentException invalidRequest() {
+        return new ManagedAgentException(400, "invalid_request", "Invalid GitHub preview request.");
     }
 
     private static ManagedAgentException unavailable() {

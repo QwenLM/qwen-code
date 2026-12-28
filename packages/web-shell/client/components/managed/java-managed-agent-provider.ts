@@ -1556,6 +1556,10 @@ export function createJavaManagedAgentProvider(
                 ...(page.capabilities?.githubPrCiPreview === 1
                   ? { githubPrCiPreview: true }
                   : {}),
+                ...(page.capabilities?.githubPrCiPreview === 1 &&
+                page.capabilities?.githubPrPreviewCache === 1
+                  ? { githubPrPreviewCache: true }
+                  : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
               };
