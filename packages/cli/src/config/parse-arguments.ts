@@ -7,6 +7,10 @@
 import { registerTopLevelCommands } from '../commands/register-top-level-commands.js';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import {
+  REASONING_EFFORT_TIERS,
+  type ReasoningEffort,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { resolveAcpChannelFallback } from './acp-channel-fallback.js';
 import yargs, { type Argv } from 'yargs';
 import { hideBin } from 'yargs/helpers';
@@ -67,6 +71,7 @@ export async function parseArguments(): Promise<CliArgs> {
       yargsInstance
         .positional('query', QUERY_POSITIONAL)
         .option('model', DEFAULT_COMMAND_OPTIONS.model)
+        .option('reasoning-effort', DEFAULT_COMMAND_OPTIONS['reasoning-effort'])
         .option('advisor', DEFAULT_COMMAND_OPTIONS.advisor)
         .option('workflow-mode', DEFAULT_COMMAND_OPTIONS['workflow-mode'])
         .option('fallback-model', {
@@ -284,6 +289,35 @@ export async function parseArguments(): Promise<CliArgs> {
             !isValidSessionId(argv['sandboxSessionId'] as string)
           ) {
             return `Invalid --sandbox-session-id: "${argv['sandboxSessionId']}". Must be a valid UUID (e.g., "123e4567-e89b-12d3-a456-426614174000").`;
+          }
+          const reasoningEffort = argv['reasoningEffort'];
+          if (reasoningEffort !== undefined) {
+            // A repeated option arrives as an array; only one tier can name
+            // this run's selection.
+            if (Array.isArray(reasoningEffort)) {
+              return `Cannot repeat --reasoning-effort; pass a single tier: ${REASONING_EFFORT_TIERS.join(', ')}.`;
+            }
+            if (
+              !REASONING_EFFORT_TIERS.includes(
+                reasoningEffort as ReasoningEffort,
+              )
+            ) {
+              return `Invalid --reasoning-effort value: "${reasoningEffort}". Choose one of: ${REASONING_EFFORT_TIERS.join(', ')}.`;
+            }
+            if (argv['promptInteractive'] !== undefined) {
+              return '--reasoning-effort cannot be used with --prompt-interactive (-i); the tier applies to a one-shot non-interactive run.';
+            }
+            if (argv['acp'] || argv['experimentalAcp']) {
+              return '--reasoning-effort cannot be used with --acp; the ACP protocol carries its own per-session reasoning selection.';
+            }
+            if (argv['inputFormat'] === 'stream-json') {
+              return '--reasoning-effort cannot be used with --input-format stream-json; the tier applies to an ordinary text-input run.';
+            }
+            // Same stdin allowance as --json-schema: a piped prompt is an
+            // ordinary headless run, a TTY with no prompt is not.
+            if (!argv['prompt'] && !hasPositionalQuery && process.stdin.isTTY) {
+              return '--reasoning-effort only applies to non-interactive mode; pass a prompt via -p, as a positional argument, or piped via stdin.';
+            }
           }
           // --resume accepts either a session UUID or a custom title
           if (argv['jsonFd'] != null && argv['jsonFile'] != null) {

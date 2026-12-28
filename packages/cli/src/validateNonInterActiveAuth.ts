@@ -6,6 +6,9 @@
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { validateReasoningEffortRequest } from '@qwen-code/qwen-code-core/core/reasoning-effort-request.js';
+import { isReasoningSelectionPolicyLocked } from '@qwen-code/settings/config/reasoning-preferences.js';
 import { validateAuthMethod } from './config/auth.js';
 import { type LoadedSettings } from './config/settings.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
@@ -17,6 +20,7 @@ export async function validateNonInteractiveAuth(
   useExternalAuth: boolean | undefined,
   nonInteractiveConfig: Config,
   settings: LoadedSettings,
+  effort?: ReasoningEffort,
 ): Promise<Config> {
   try {
     // Get the actual authType from config which has already resolved CLI args, env vars, and settings
@@ -44,6 +48,20 @@ export async function validateNonInteractiveAuth(
     }
 
     await nonInteractiveConfig.refreshAuth(resolvedAuthType);
+    if (effort !== undefined) {
+      const legacy = settings.system?.settings?.model?.reasoningEffort;
+      nonInteractiveConfig.setReasoningSelection(
+        effort,
+        (key) =>
+          legacy !== undefined ||
+          isReasoningSelectionPolicyLocked(settings, key, effort),
+      );
+      validateReasoningEffortRequest(
+        nonInteractiveConfig,
+        nonInteractiveConfig.getContentGeneratorConfig(),
+        effort,
+      );
+    }
     return nonInteractiveConfig;
   } catch (error) {
     const outputFormat = nonInteractiveConfig.getOutputFormat();

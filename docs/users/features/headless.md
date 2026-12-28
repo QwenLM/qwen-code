@@ -139,6 +139,25 @@ qwen -p "Why does the build fail on Windows?" --output-style Concise
 > - Loaded memory and context files such as `QWEN.md` are still appended after `--system-prompt`.
 > - `--append-system-prompt` is applied after the built-in prompt and loaded memory, and can be used together with `--system-prompt`.
 
+### Choose the Reasoning Effort
+
+Use `--reasoning-effort` to request a tier for one headless run.
+
+```bash
+qwen --reasoning-effort low -p "Review this change"
+qwen --model example-model --reasoning-effort high -p "Prove the invariant"
+```
+
+Pass one of `low`, `medium`, `high`, `xhigh` or `max` with `-p`, a positional prompt or piped text. Available tiers depend on the model. The flag cannot be repeated or combined with `-i`, `--acp` or `--input-format stream-json`.
+
+The selection overrides your saved effort or thinking-off preference for main requests in this run. It leaves your settings, independent thinking budgets and auxiliary work such as context compaction unchanged. Omit the flag to use the usual defaults and preferences.
+
+This option supports OpenAI-compatible Chat Completions and Qwen OAuth. Qwen Code checks declared and built-in capabilities and passes the requested tier through for undeclared custom models. It skips incompatible fallback routes. Invalid declarations, unsupported tiers, system locks and conflicting provider controls prevent dispatch.
+
+For the same budget field, `extra_body` takes precedence over `samplingParams` and generation defaults. On OpenRouter, `reasoning.max_tokens` conflicts with an explicit effort.
+
+With JSON or stream-json output, `system/init` reports the explicit tier validated at startup in `reasoning_effort`. Before sending each main request, Qwen Code rejects any provider mapping that drops or changes the tier. Only the backend determines how it is used.
+
 ## Output Formats
 
 Qwen Code supports multiple output formats for different use cases:

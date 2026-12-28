@@ -265,6 +265,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/_prompt-latency-policy.test.ts',
       './cli/compress-cancel.test.ts',
       './cli/headless-managed-memory-write.test.ts',
+      './cli/reasoning-effort-flag.test.ts',
       './cli/headless-unattended-write.test.ts',
       './cli/headless-subagents-and-skills.test.ts',
       './cli/one-shot-run-end.test.ts',

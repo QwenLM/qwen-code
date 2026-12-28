@@ -160,6 +160,16 @@ export const DEFAULT_COMMAND_OPTIONS = {
     type: 'string' as const,
     description: 'Model',
   },
+  // The tier list is spelled out rather than read from core's
+  // REASONING_EFFORT_TIERS: that module reaches the model catalog, and this
+  // file is evaluated on every `qwen --help` fast path.
+  'reasoning-effort': {
+    type: 'string' as const,
+    description:
+      'Reasoning effort tier for this run: low, medium, high, xhigh or max. ' +
+      'Overrides the saved preference for this invocation only. Headless runs ' +
+      'only (use with -p, a positional prompt or piped stdin).',
+  },
   advisor: {
     type: 'string' as const,
     description:

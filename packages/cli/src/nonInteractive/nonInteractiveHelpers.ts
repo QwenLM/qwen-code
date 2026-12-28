@@ -258,6 +258,8 @@ export async function buildSystemMessage(
     debugLogger.error('[buildSystemMessage] Failed to load subagents:', error);
   }
 
+  const explicitReasoningEffort = config.getExplicitReasoningEffort?.();
+
   const systemMessage: CLISystemMessage = {
     type: 'system',
     subtype: 'init',
@@ -271,6 +273,9 @@ export async function buildSystemMessage(
     slash_commands: slashCommands,
     qwen_code_version: config.getCliVersion() || 'unknown',
     agents: agentNames,
+    ...(explicitReasoningEffort
+      ? { reasoning_effort: explicitReasoningEffort }
+      : {}),
   };
 
   return systemMessage;

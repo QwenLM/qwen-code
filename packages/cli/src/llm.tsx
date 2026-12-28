@@ -1798,6 +1798,7 @@ export async function main() {
       settings.merged.security?.auth?.useExternal,
       config,
       settings,
+      argv.reasoningEffort,
     );
 
     // The TUI shows a startup warning when the trust gate withholds project
