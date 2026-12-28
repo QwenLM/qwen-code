@@ -51,6 +51,7 @@ export type ServeChannelSelection =
   | { mode: 'names'; names: string[] };
 
 export interface ServeArgs {
+  'backup-config'?: string;
   port: number;
   hostname: string;
   profile: 'default' | 'hosted-harness';
@@ -697,6 +698,7 @@ export interface CapabilitiesEnvelope {
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
     codexDiagnostics?: boolean;
+    localCodex?: boolean;
     workflowsEnabled?: boolean;
     generatedUiAvailable?: boolean;
     removable?: boolean;

@@ -202,6 +202,15 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
         .spyOn(sessionReferences, 'readWorkspaceSessionReference')
         .mockResolvedValue(undefined);
       for (const [options] of createBridge.mock.calls) {
+        const target = canonicalizeWorkspace(
+          options === dynamicOpts ? primary : tertiary,
+        );
+        expect(
+          options.resolveSessionAccess!(
+            options.boundWorkspace,
+            path.join(target, 'docs'),
+          ),
+        ).toEqual({ root: target, generation: expect.stringMatching(/.+/) });
         const request = { sessionId: '1fdc767e-b05f-4035-94bb-bfbad07d45d1' };
         await options.onSessionReference!(request);
         expect(readReference).toHaveBeenLastCalledWith(

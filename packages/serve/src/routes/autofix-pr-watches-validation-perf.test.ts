@@ -446,6 +446,7 @@ describe('autofix-pr watches validation optimizations', () => {
       workspaceId: 'plain',
       cwd: plain,
       available: false,
+      reason: 'not-a-repository',
     });
 
     fsProbe.realpathCalls = [];
@@ -461,6 +462,7 @@ describe('autofix-pr watches validation optimizations', () => {
       workspaceId: 'plain',
       cwd: plain,
       available: false,
+      reason: 'not-a-repository',
     });
   });
 });

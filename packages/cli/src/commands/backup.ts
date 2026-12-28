@@ -1,0 +1,431 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomBytes } from 'node:crypto';
+import { lstat, open, realpath, unlink } from 'node:fs/promises';
+import path from 'node:path';
+import type { Argv, CommandModule } from 'yargs';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  getMemoryBaseDir,
+  USER_AUTO_MEMORY_DIRNAME,
+} from '@qwen-code/qwen-code-core/memory/paths.js';
+import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
+import { BackupService } from '@qwen-code/serve/backup/engine.js';
+import {
+  isGlobalContextBackupPath,
+  isSessionBackupPath,
+  streamBackupFiles,
+} from '@qwen-code/serve/backup/sources.js';
+import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
+import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
+import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import { restoreBackup, restoreAdvice } from './backup-restore.js';
+import { commandMetadata } from './command-metadata.js';
+
+async function sourceRoots(action: Options['action']) {
+  const cwd = process.cwd();
+  // Only creation needs context.fileName. An explicit runtime directory
+  // lets users recover even if their original settings file is damaged.
+  const settings =
+    action === 'create' || !process.env['QWEN_RUNTIME_DIR']
+      ? readSettingsSnapshot(cwd, {
+          environment: process.env,
+          workspaceTrusted: false,
+        })
+      : undefined;
+  const runtimeDir = resolvePersistedHistoryRuntimeBaseDir(
+    cwd,
+    settings,
+    process.env,
+  );
+  if (!runtimeDir)
+    throw new Error('Runtime output directory is not configured');
+  const canonical = (dir: string) =>
+    realpath(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return path.resolve(dir);
+    });
+  return {
+    roots: {
+      qwenHome: await canonical(Storage.getGlobalQwenDir()),
+      runtimeRoot: await canonical(runtimeDir),
+      memoryRoot: await canonical(
+        getMemoryBaseDir(runtimeDir, process.env, cwd),
+      ),
+    },
+    settings,
+  };
+}
+
+function contextFileNames(raw: unknown): {
+  names: string[];
+  dropped: string[];
+} {
+  const list = (Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [])
+    .filter((name) => typeof name === 'string')
+    .map((name) => name.trim())
+    .filter((name) => name !== '');
+  const names = list.filter(isGlobalContextBackupPath);
+  return {
+    names: names.length ? [...new Set(names)] : ['QWEN.md', 'AGENTS.md'],
+    dropped: list.filter((name) => !isGlobalContextBackupPath(name)),
+  };
+}
+
+async function outsideRoots(file: string, roots: string[]) {
+  if (!path.isAbsolute(file) || file.split(path.sep).includes('..'))
+    throw new Error(
+      `Path must be absolute and contain no ".." segments: ${file}`,
+    );
+  const parent = await realpath(path.dirname(file));
+  if (path.relative(parent, path.dirname(file)))
+    throw new Error(
+      `Parent directory resolves through a symlink rather than a canonical path: ${file}`,
+    );
+  for (const root of roots) {
+    const resolved = await realpath(root).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return root;
+      },
+    );
+    for (const dir of [root, resolved]) {
+      const rel = path.relative(dir, file);
+      if (
+        rel !== '..' &&
+        !rel.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(rel)
+      )
+        throw new Error(`Path ${file} overlaps protected root ${root}`);
+    }
+  }
+}
+
+async function privateFile(file: string, roots: string[]) {
+  await outsideRoots(file, roots);
+  const opened = await openNoFollowRegularFileForRead(file);
+  if (!opened.ok)
+    throw new Error(`Key file failed no-follow open (${opened.kind}): ${file}`);
+  const { handle, stat } = opened;
+  try {
+    if (stat.nlink !== 1)
+      throw new Error(
+        `Key file must have exactly one link (nlink=${stat.nlink}): ${file}`,
+      );
+    if (stat.size > 65536)
+      throw new Error(
+        `Key file exceeds 65536 bytes (${stat.size} bytes): ${file}`,
+      );
+    if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
+      throw new Error(
+        `Key file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
+      );
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function generateKey(file: string, roots: string[], key: Buffer) {
+  if (!process.geteuid)
+    throw new Error('Key generation requires a POSIX environment');
+  if (path.resolve(file) !== file)
+    throw new Error(
+      `Key generation requires a canonical absolute key-file path: ${file}`,
+    );
+  await outsideRoots(file, roots);
+  const handle = await open(file, 'wx', 0o600);
+  const created = await handle.stat();
+  let written = false;
+  try {
+    await handle.chmod(0o600);
+    const stat = await handle.stat();
+    if (
+      !stat.isFile() ||
+      stat.uid !== process.geteuid() ||
+      stat.nlink !== 1 ||
+      (stat.mode & 0o777) !== 0o600 ||
+      (await realpath(file)) !== file
+    )
+      throw new Error(
+        `Generated key file failed ownership, link-count or permission checks: ${file}`,
+      );
+    await handle.writeFile(key);
+    await handle.sync();
+    const saved = await lstat(file);
+    if (
+      saved.dev !== stat.dev ||
+      saved.ino !== stat.ino ||
+      saved.nlink !== 1 ||
+      saved.size !== key.length ||
+      saved.mode !== stat.mode
+    )
+      throw new Error(
+        `Generated key file changed identity or metadata during write: ${file}`,
+      );
+    written = true;
+  } finally {
+    await handle.close();
+    if (!written) {
+      const current = await lstat(file).catch(() => undefined);
+      if (
+        current &&
+        current.dev === created.dev &&
+        current.ino === created.ino &&
+        current.size === 0
+      )
+        await unlink(file).catch(() => {});
+    }
+  }
+}
+
+function keyOptions(args: Argv) {
+  return args.option('key-file', {
+    type: 'string',
+    demandOption: true,
+    describe:
+      'Absolute path to an independently saved private 32-byte binary recovery key',
+  });
+}
+
+function common(args: Argv) {
+  return keyOptions(args).option('repository-id', {
+    type: 'string',
+    demandOption: true,
+    describe: '32 lowercase hexadecimal characters',
+  });
+}
+
+type Options = {
+  repositoryId: string;
+  keyFile: string;
+} & (
+  | { action: 'init'; to: string; generateKey?: boolean }
+  | { action: 'create'; to: string; includeSessions?: boolean }
+  | { action: 'list'; from: string }
+  | { action: 'restore'; from: string; to: string; id: string }
+);
+
+async function run(options: Options) {
+  const { action, repositoryId, keyFile } = options;
+  const target = 'from' in options ? options.from : options.to;
+  let step = 'validate repository ID and target';
+  try {
+    if (
+      typeof repositoryId !== 'string' ||
+      !/^[0-9a-f]{32}$/.test(repositoryId)
+    )
+      throw new Error(
+        'Repository ID must be 32 lowercase hexadecimal characters',
+      );
+    if (typeof target !== 'string')
+      throw new Error('Repository directory argument is required');
+    if (!path.isAbsolute(target))
+      throw new Error(
+        `Repository directory must be an absolute path: ${target}`,
+      );
+    step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
+    const { roots: sources, settings } = await sourceRoots(action);
+    // Both destination checks resolve each root. The collector follows this
+    // link even when its target is outside the configured memory base.
+    const protectedRoots = [
+      ...Object.values(sources),
+      path.join(sources.memoryRoot, USER_AUTO_MEMORY_DIRNAME),
+    ];
+    const excluded = [...protectedRoots, target];
+    if (action === 'restore') {
+      step = 'validate restore destination';
+      await outsideRoots(options.to, excluded);
+    }
+    step = 'read private 32-byte key file outside data and backup directories';
+    const generate = action === 'init' && options.generateKey === true;
+    const key = generate
+      ? randomBytes(32)
+      : await privateFile(keyFile, excluded);
+    let service: BackupService;
+    try {
+      if (key.length !== 32)
+        throw new Error(
+          `Recovery key must be exactly 32 bytes (got ${key.length} bytes)`,
+        );
+      if (generate) {
+        step =
+          'create a new private key file outside data and backup directories';
+        await generateKey(keyFile, excluded, key);
+        process.stderr.write(
+          `Keep the recovery key even if initialization fails. Save a separate secure copy outside Qwen data and the backup repository before backing up. Repository ID: ${repositoryId}\n`,
+        );
+      }
+      step = 'connect to backup directory';
+      const directory = { directory: target, repositoryId, protectedRoots };
+      const storage =
+        action === 'init'
+          ? await DirectoryBackupStorage.create(directory)
+          : await DirectoryBackupStorage.open(directory);
+      step =
+        action === 'init'
+          ? 'initialize repository'
+          : 'open repository with recovery key';
+      service =
+        action === 'init'
+          ? await BackupService.initialize(storage, repositoryId, key)
+          : await BackupService.open(storage, repositoryId, key);
+    } finally {
+      key.fill(0);
+    }
+    let result;
+    switch (action) {
+      case 'init':
+        result = { repositoryId };
+        break;
+      case 'create': {
+        step = 'collect backup sources and publish snapshot';
+        const context = contextFileNames(settings?.merged.context?.fileName);
+        if (context.dropped.length) {
+          throw new Error(
+            `Unsupported context.fileName for backup: ${[...new Set(context.dropped)].join(', ')} ` +
+              '(only bare .md names directly in the Qwen home directory can be archived and restored)',
+          );
+        }
+        const snapshot = await service.createStream(
+          streamBackupFiles({
+            ...sources,
+            contextFileNames: context.names,
+            includeSessions: options.includeSessions,
+          }),
+        );
+        result = {
+          ...snapshot,
+          excluded: snapshot.sources.includes('sessions')
+            ? ['Managed']
+            : ['Managed', 'sessions'],
+        };
+        break;
+      }
+      case 'list':
+        step = 'list snapshots';
+        result = await service.list((id) => {
+          process.stderr.write(`Skipping unreadable backup manifest: ${id}\n`);
+        });
+        break;
+      case 'restore': {
+        let fileCount = 0;
+        const restoredSources = new Set<string>();
+        step = `verify snapshot sources and restore to a new directory. ${restoreAdvice}`;
+        const stream = service.restoreStream(options.id);
+        async function* ordinaryFiles() {
+          for await (const file of stream) {
+            const { source, path } = file;
+            if (
+              !(
+                (source === 'global' && isGlobalContextBackupPath(path)) ||
+                (source === 'sessions' && isSessionBackupPath(path)) ||
+                (source === 'user-memory' && path.startsWith('memories/')) ||
+                (source === 'project-memory' &&
+                  (/^projects\/[^/]+\/memory\//.test(path) ||
+                    /^imported-project-memory\/[0-9a-f]{64}\//.test(path)))
+              )
+            )
+              throw new Error(
+                `Snapshot entry is not an allowed backup path (${source}): ${path}`,
+              );
+            fileCount++;
+            restoredSources.add(source);
+            yield file;
+          }
+        }
+        const publication = await restoreBackup(options.to, ordinaryFiles());
+        result = {
+          publication,
+          snapshotId: options.id,
+          fileCount,
+          sources: [...restoredSources].sort(),
+        };
+        break;
+      }
+      default:
+        throw new Error('Unknown backup action');
+    }
+    step = 'write result';
+    await new Promise<void>((resolve, reject) =>
+      process.stdout.write(`${JSON.stringify(result)}\n`, 'utf8', (error) =>
+        error ? reject(error) : resolve(),
+      ),
+    );
+  } catch (cause) {
+    const detail =
+      cause instanceof Error && cause.message ? ` (${cause.message})` : '';
+    throw new Error(`Backup failed to ${step}.${detail}`, { cause });
+  }
+}
+
+const location = {
+  type: 'string',
+  demandOption: true,
+  describe: 'Existing absolute directory',
+} as const;
+
+export const backupCommand: CommandModule = {
+  ...commandMetadata.backup,
+  builder: (args) =>
+    args
+      .command(
+        'init',
+        'Initialize a new repository with an existing or new recovery key',
+        (y) =>
+          keyOptions(y)
+            .option('to', location)
+            .option('repository-id', {
+              type: 'string',
+              describe: '32 lowercase hexadecimal characters (default: random)',
+            })
+            .option('generate-key', {
+              type: 'boolean',
+              describe: 'Create a new private 32-byte key at --key-file',
+            }),
+        (argv) =>
+          run({
+            ...argv,
+            action: 'init',
+            repositoryId: argv.repositoryId ?? randomBytes(16).toString('hex'),
+          }),
+      )
+      .command(
+        'create',
+        'Create an encrypted snapshot (no OSS or Managed)',
+        (y) =>
+          common(y).option('to', location).option('include-sessions', {
+            type: 'boolean',
+            describe:
+              'Include complete transcript records, which may contain sensitive data',
+          }),
+        (argv) => run({ ...argv, action: 'create' }),
+      )
+      .command(
+        'list',
+        'List authenticated snapshots',
+        (y) => common(y).option('from', location),
+        (argv) => run({ ...argv, action: 'list' }),
+      )
+      .command(
+        'restore <id>',
+        'Restore a snapshot into a new directory',
+        (y) =>
+          common(y)
+            .positional('id', { type: 'string', demandOption: true })
+            .option('from', location)
+            .option('to', {
+              type: 'string',
+              demandOption: true,
+              describe: 'New absolute directory for ordinary files',
+            }),
+        (argv) => run({ ...argv, action: 'restore' }),
+      )
+      .strict()
+      .demandCommand(1),
+  handler: () => {},
+};

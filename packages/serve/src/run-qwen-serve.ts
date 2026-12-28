@@ -15,6 +15,7 @@ import {
   type ServeExecutionSandboxProbe,
 } from './execution-sandbox/guards.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
+import { createServeBackups } from './run-qwen-serve-backup.js';
 import { createDesktopProjectBridgeOptions } from './desktop-project-bridge-options.js';
 import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import { randomUUID } from 'node:crypto';
@@ -455,6 +456,7 @@ import {
   startupWorkspaceCwds,
 } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
+import * as trustedChannels from './run-qwen-serve-trusted-local.js';
 
 // Reverse MCP channel; enabled only by explicit option or env opt-in.
 const QWEN_SERVE_CLIENT_MCP_OVER_WS_ENV = 'QWEN_SERVE_CLIENT_MCP_OVER_WS';
@@ -1915,9 +1917,12 @@ function channelServiceStartingConflictError(): Error {
 }
 
 export interface RunQwenServeDeps {
+  backupConfigFile?: string;
   /** The application launcher owns signals when it supervises other services. */
   installSignalHandlers?: boolean;
   managedLocalWeb?: ManagedLocalWebOptions;
+  disableChannels?: boolean;
+  expectedBoundAddress?: string;
   /**
    * Environment keys that must never reach daemon children. The managed-local
    * launcher uses this to exclude database credentials reintroduced by loaded
@@ -2170,6 +2175,7 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
     DISABLED_LOAD_ADMISSION_SNAPSHOT:
       loadAdmissionModule.DISABLED_LOAD_ADMISSION_SNAPSHOT,
     createWorkspaceRegistry: workspaceRegistryModule.createWorkspaceRegistry,
+    resolveSessionAccess: workspaceRegistryModule.resolveSessionAccess,
     createWorkspaceSessionOwnerIndex:
       workspaceRegistryModule.createWorkspaceSessionOwnerIndex,
     createWorkspaceGenerationGuard:
@@ -2255,10 +2261,10 @@ export function currentServeFeaturesForRunQwenServe(
   env: Readonly<Record<string, string | undefined>>,
   hostCapabilities: HostCapabilities,
   gitWorkspaceCloneAvailable: boolean,
-  executionSandboxEnabled = false,
+  featureOptions: trustedChannels.ServeFeatureOptions = {},
 ): string[] {
   return getAdvertisedServeFeatures(undefined, {
-    executionSandboxEnabled,
+    executionSandboxEnabled: featureOptions.executionSandboxEnabled === true,
     hostedHarness: opts.profile === 'hosted-harness',
     requireAuth: opts.requireAuth === true,
     mcpPoolActive: opts.mcpPoolActive !== false,
@@ -2284,9 +2290,11 @@ export function currentServeFeaturesForRunQwenServe(
     workspaceGenerationOptionsAvailable,
     rateLimit: opts.rateLimit === true,
     reloadAvailable: true,
-    channelReloadAvailable: opts.channelSelection !== undefined,
-    channelControlAvailable: true,
-    channelManagementAvailable: true,
+    channelReloadAvailable:
+      featureOptions.channelsDisabled !== true &&
+      opts.channelSelection !== undefined,
+    channelControlAvailable: featureOptions.channelsDisabled !== true,
+    channelManagementAvailable: featureOptions.channelsDisabled !== true,
     persistentWorkspaceRegistrationAvailable: true,
     workspaceRuntimeRemovalAvailable: true,
     workspaceDirectoriesAvailable: opts.experimentalPairedEngines !== true,
@@ -2331,6 +2339,7 @@ function createBootstrapCapabilities(input: {
   gitWorkspaceCloneAvailable: boolean;
   shell: CapabilitiesEnvelope['shell'];
   executionSandboxEnabled?: boolean;
+  channelsDisabled?: boolean;
 }): CapabilitiesEnvelope {
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
@@ -2351,7 +2360,10 @@ function createBootstrapCapabilities(input: {
       input.env,
       input.hostCapabilities,
       input.gitWorkspaceCloneAvailable,
-      input.executionSandboxEnabled === true,
+      {
+        executionSandboxEnabled: input.executionSandboxEnabled === true,
+        channelsDisabled: input.channelsDisabled === true,
+      },
     ),
     modelServices: [],
     workspaceCwd: input.boundWorkspace,
@@ -2523,6 +2535,7 @@ export function createBootstrapServeApp(input: {
   remoteOAuth?: RemoteOAuthRuntime;
   primaryOriginBoot?: PrimaryOriginBootState;
   executionSandboxEnabled?: boolean;
+  disableChannels?: boolean;
 }): Application {
   const {
     opts,
@@ -2550,6 +2563,7 @@ export function createBootstrapServeApp(input: {
     remoteOAuth,
     primaryOriginBoot,
     executionSandboxEnabled,
+    disableChannels,
   } = input;
   const app = express();
   const authSource = remoteOAuth?.createCredentials(opts.token) ?? opts.token;
@@ -2659,6 +2673,7 @@ export function createBootstrapServeApp(input: {
         gitWorkspaceCloneAvailable,
         shell: getShellConfiguration().shell,
         executionSandboxEnabled,
+        channelsDisabled: disableChannels === true,
       }),
     );
   });
@@ -2876,6 +2891,10 @@ export function createBootstrapServeApp(input: {
           process.env,
           hostCapabilities,
           gitWorkspaceCloneAvailable,
+          {
+            executionSandboxEnabled: executionSandboxEnabled === true,
+            channelsDisabled: disableChannels === true,
+          },
         ),
       },
       runtime: {
@@ -3534,6 +3553,10 @@ async function runQwenServeImpl(
             (cdpTunnelOverWsEnv !== undefined ||
               chromeExtensionOriginAllowed))),
   };
+  const channelsDisabled = deps.disableChannels === true;
+  if (channelsDisabled && opts.channelSelection !== undefined) {
+    throw new Error('trusted-local does not support Channels.');
+  }
   let channelRuntime = opts.channelSelection
     ? await loadChannelWorkerRuntime()
     : undefined;
@@ -3708,6 +3731,7 @@ async function runQwenServeImpl(
   const workspaceInputs = rawWorkspaces.map((workspace, index) => ({
     raw: workspace,
     cwd: validateAndCanonicalizeWorkspace(workspace),
+    openaiLoggingDir: undefined as string | undefined,
     displayName: undefined as string | undefined,
     removable: index > 0,
     startup: true,
@@ -3884,6 +3908,7 @@ async function runQwenServeImpl(
         workspaceInputs.push({
           raw: storedWorkspace,
           cwd,
+          openaiLoggingDir: undefined,
           displayName,
           removable: true,
           startup: false,
@@ -3980,6 +4005,12 @@ async function runQwenServeImpl(
     opts,
     bootSettings,
     workspaceInputs,
+  );
+  const backups = createServeBackups(
+    deps.backupConfigFile,
+    bindHostname,
+    opts.profile === 'hosted-harness',
+    Boolean(pinnedExecutionSandbox),
   );
   // Resolved here, outside the settings try/catch, so an invalid action
   // template refuses startup the way an invalid policy does: a typo that
@@ -4297,6 +4328,7 @@ async function runQwenServeImpl(
    * that "was not restored".
    */
   const startupChannelsForWorkspace = (workspaceCwd: string): string[] => {
+    if (channelsDisabled) return [];
     if (opts.profile === 'hosted-harness' || pinnedExecutionSandbox) return [];
     const restored = resolveStartupChannelSelection({
       // Never the primary workspace, and read from disk rather than from the
@@ -4311,7 +4343,14 @@ async function runQwenServeImpl(
     }
     return restored.selection?.mode === 'names' ? restored.selection.names : [];
   };
+  trustedChannels.assertChannelsDisabledForTrustedLocal(
+    channelsDisabled,
+    bootSettings?.serve?.channels,
+    startupChannelWorkspaces,
+    loadStartupChannelsFor,
+  );
   if (
+    !channelsDisabled &&
     opts.profile !== 'hosted-harness' &&
     !pinnedExecutionSandbox &&
     !opts.channelSelection &&
@@ -4722,6 +4761,7 @@ async function runQwenServeImpl(
     markRuntimeFailed = reject;
   });
   void runtimeReady.catch(() => {});
+  if (backups) serveAppLifecycle.addAppDrain(backups.close);
   const disposeDaemonEventLoopMonitor = (): void => {
     const monitors = [
       ['event loop monitor', daemonEventLoopMonitor],
@@ -4853,6 +4893,7 @@ async function runQwenServeImpl(
   const setChannelWorkerSelection = async (
     selection: ServeChannelSelection,
   ): Promise<ChannelWorkerSetResult> => {
+    if (channelsDisabled) throw trustedChannels.channelsError();
     if (channelControlDraining) throw daemonDrainingError();
     const manager = await ensureChannelWorkerManager?.();
     if (!manager) throw new Error('Channel worker manager is unavailable.');
@@ -4878,6 +4919,7 @@ async function runQwenServeImpl(
   const addChannelsToSelection = async (
     names: readonly string[],
   ): Promise<void> => {
+    if (channelsDisabled) throw trustedChannels.channelsError();
     if (channelControlDraining) throw daemonDrainingError();
     // Backstop, currently redundant: the sole caller (the registration hook)
     // already skips before its once-per-run mark while the decline stands, so
@@ -5429,6 +5471,8 @@ async function runQwenServeImpl(
       return { effectiveEnv, replace };
     };
     const retainHistory = await historyOwners.loadRetainHistory();
+    workspaceInputs[0]!.openaiLoggingDir =
+      runtimeBootSettings?.merged.model?.openAILoggingDir;
     const primarySessionRuntimeBaseDir = resolveSessionRuntimeBaseDir(
       boundWorkspace,
       runtimeBootSettings?.merged.advanced?.runtimeOutputDir,
@@ -6433,6 +6477,12 @@ async function runQwenServeImpl(
       import('./autofix-watch-wiring.js'),
       import('./server/session-restore.js'),
     ]);
+    const resolveSessionAccess = (source: string, directory: string) =>
+      runtime.resolveSessionAccess(
+        workspaceRegistryForPersistence.current,
+        source,
+        directory,
+      );
     // Lets a session's sub-session run in another registered workspace.
     const subSessionWorkspaces = createSubSessionWorkspaceIndex(
       () => workspaceRegistryForPersistence.current,
@@ -6624,6 +6674,7 @@ async function runQwenServeImpl(
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
+        resolveSessionAccess,
         onSessionReference: bindSessionReference(primaryRef),
         ...desktopProjectOptions(boundWorkspace, primaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
@@ -7179,6 +7230,8 @@ async function runQwenServeImpl(
           trustSettingsAvailable: secondarySettings !== undefined,
         });
       }
+      workspaceInput.openaiLoggingDir =
+        secondarySettings?.merged.model?.openAILoggingDir;
       const secondaryEnv = createRuntimeEnvMetadata(
         workspaceInput.cwd,
         secondarySettings,
@@ -7290,6 +7343,7 @@ async function runQwenServeImpl(
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
+        resolveSessionAccess,
         onSessionReference: bindSessionReference(secondaryRef),
         ...desktopProjectOptions(workspaceInput.cwd, secondaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
@@ -8094,6 +8148,7 @@ async function runQwenServeImpl(
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
+          resolveSessionAccess,
           onSessionReference: bindSessionReference(wsRef),
           ...desktopProjectOptions(cwd, generationGuard),
           onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),
@@ -9085,6 +9140,19 @@ async function runQwenServeImpl(
       buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings,
       daemonRuntimeBaseEnv,
     );
+    await backups?.initialize({
+      core,
+      globalSettings: buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings,
+      managedRoot: deps.managedLocalWeb?.dataDirectory,
+      conversationsRoot: liveConversationWorkspace.rootPath,
+      openaiLoggingDir: opts.openaiLoggingDir,
+      primarySessionRuntimeBaseDir,
+      runtimeEffectiveEnv,
+      boundWorkspace,
+      workspaceInputs,
+      runtimeReady,
+      warn: (message) => daemonLog.warn(message),
+    });
     const app = runtime.createServeApp(opts, () => actualPort, {
       readWatchEvidence: watchResult?.reconciler.evidence,
       ...getHostCapabilities(),
@@ -9095,6 +9163,7 @@ async function runQwenServeImpl(
       getPrWatchDiagnostics: () => getPrWatchDiagnosticsSnapshot?.(),
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
+      disableChannels: channelsDisabled,
       ...(runtime.mountHostedHarnessSubsystem
         ? { mountHostedHarnessSubsystem: runtime.mountHostedHarnessSubsystem }
         : {}),
@@ -9977,6 +10046,7 @@ async function runQwenServeImpl(
     onHealthServed: deferRuntimeUntilFirstHealth
       ? () => startRuntimeAfterHealth?.()
       : undefined,
+    disableChannels: channelsDisabled,
   });
   const deferredChannelWebhookAuth = deferRuntimeUntilFirstHealth
     ? createDeferredChannelWebhookAuth(
@@ -10804,6 +10874,7 @@ async function runQwenServeImpl(
       };
 
       ensureChannelWorkerManager = (): Promise<ChannelWorkerManager> => {
+        if (channelsDisabled) throw trustedChannels.channelsError();
         if (channelWorkerManager) return Promise.resolve(channelWorkerManager);
         if (channelWorkerManagerStarting) return channelWorkerManagerStarting;
         const starting = (async () => {
@@ -11289,6 +11360,7 @@ async function runQwenServeImpl(
           closePromise = new Promise<void>((res, rej) => {
             shuttingDown = true;
             hostDrainPending = true;
+            void backups?.close();
             liveDiscoveryShuttingDown = true;
             cancelLiveDiscoveryRetry();
             channelControlDraining = true;
@@ -12298,32 +12370,27 @@ async function runQwenServeImpl(
       const handleListening = (): void => {
         server.removeListener('error', handleError);
         const address = server.address();
-        if (
+        const boundAddress =
+          typeof address === 'object' && address !== null
+            ? address.address
+            : undefined;
+        const expectedAddressMismatch =
+          deps.expectedBoundAddress !== undefined &&
+          boundAddress !== deps.expectedBoundAddress;
+        const unsafeTrustedLoopback =
           trustedLoopbackMode &&
-          (typeof address !== 'object' ||
-            address === null ||
-            !isLoopbackAddress(address.address))
-        ) {
-          const resolvedAddress =
-            typeof address === 'object' && address !== null
-              ? address.address
-              : String(address);
-          const error = new Error(
-            `Refusing trusted-loopback mode because ${opts.hostname} ` +
-              `bound to non-loopback address ${resolvedAddress}. Set ` +
-              `${QWEN_SERVER_TOKEN_ENV} or pass --token, or bind to an ` +
-              `explicit loopback address.`,
-          );
-          removeCurrentServePidfile();
-          markServeAppStartupFailed(error);
-          void serveAppLifecycle.close().then(
-            () => reject(error),
-            (closeError: unknown) =>
-              reject(
-                closeError instanceof Error
-                  ? new AggregateError([error, closeError], error.message)
-                  : error,
-              ),
+          (boundAddress === undefined || !isLoopbackAddress(boundAddress));
+        if (expectedAddressMismatch || unsafeTrustedLoopback) {
+          const resolvedAddress = boundAddress ?? String(address);
+          handleError(
+            new Error(
+              expectedAddressMismatch
+                ? 'trusted-local could not confirm the bound loopback address.'
+                : `Refusing trusted-loopback mode because ${opts.hostname} ` +
+                  `bound to non-loopback address ${resolvedAddress}. Set ` +
+                  `${QWEN_SERVER_TOKEN_ENV} or pass --token, or bind to an ` +
+                  `explicit loopback address.`,
+            ),
           );
           return;
         }

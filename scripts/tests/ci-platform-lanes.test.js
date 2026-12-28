@@ -356,7 +356,7 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
     expect(timeoutMinutesOn('test', runner)).toBe(75);
   }
   expect(ci.jobs.test.strategy['fail-fast']).toBe(false);
-  expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2]);
+  expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2, 3]);
 });
 
 it('prices the test step above the measured lane cost on either event', () => {
@@ -375,7 +375,7 @@ it('prices the test step above the measured lane cost on either event', () => {
   const step = ci.jobs.test.steps.find(
     (s) => s.name === 'Run tests and generate reports',
   );
-  expect(step['timeout-minutes']).toBe(55);
+  expect(step['timeout-minutes']).toBe(60);
   expect(typeof step['timeout-minutes']).toBe('number');
   // 41.1min measured honest cost, so the cap must leave real headroom over
   // it rather than the sub-four-minute margin that timed out.
@@ -390,7 +390,7 @@ it('prices the test step above the measured lane cost on either event', () => {
   // cap stays a numeric literal: check-ci-budget.mjs counts an
   // expression-valued one as unbounded.
   const jobCap = ci.jobs.test['timeout-minutes'];
-  expect(typeof jobCap).toBe('number');
+  expect(jobCap).toBe(75);
   expect(jobCap - step['timeout-minutes']).toBeGreaterThanOrEqual(15);
 });
 
@@ -1345,7 +1345,7 @@ describe('post-merge push lane', () => {
       'Report npm cache usage (self-hosted)',
     ];
     for (const n of shared) {
-      if (n === profileStep) continue;
+      if (n === profileStep || n === 'Checkout') continue;
       if (PRELUDE_IF_DIVERGENCE.includes(n)) continue;
       expect(l.get(n), `step "${n}" drifted between the two jobs`).toBe(
         t.get(n),
