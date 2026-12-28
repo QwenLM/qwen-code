@@ -1239,6 +1239,8 @@ export interface ToolConfirmationPayload {
   hostResult?: unknown;
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
+  /** Execution approval mode explicitly chosen by the user on plan approval. */
+  requestedPlanExecutionMode?: string;
   /** Single-use daemon approval for implementation in a fresh session. */
   planApprovalId?: string;
   // used to override `modifiedProposedContent` for modifiable tools in the

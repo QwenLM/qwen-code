@@ -6348,6 +6348,12 @@ export type PermissionOutcome =
 export interface PermissionResponse {
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
+  /** Execution approval mode chosen by the user on the plan approval card. */
+  planExecutionMode?: string;
+  /** Optional model service id chosen by the user for plan sub-session execution. */
+  subSessionModel?: string;
+  /** Optional reasoning effort chosen by the user for plan sub-session execution. */
+  subSessionReasoningEffort?: ReasoningSelection;
   outcome: PermissionOutcome;
   /** Answers to ask_user_question, keyed by its `answerKey`. */
   answers?: Record<string, string>;

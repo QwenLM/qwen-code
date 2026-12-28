@@ -165,6 +165,49 @@ function deferred<T>() {
 }
 
 describe('InboxScheduler', () => {
+  it('loads direct model settings without rendering the case list or fetching cases', async () => {
+    const { client, getInboxAgentSettings, listInboxCases } = makeClient([]);
+    const pending = deferred<Sdk.DaemonInboxAgentSettingsView>();
+    getInboxAgentSettings.mockReturnValueOnce(pending.promise);
+    const onOpen = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler client={client} open start="settings" onOpen={onOpen} />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(true));
+    expect(screen.queryByTestId('event-inbox-scheduler-list')).toBeNull();
+    expect(listInboxCases).not.toHaveBeenCalled();
+    await act(async () => pending.resolve(view));
+    expect(
+      await screen.findByTestId('inbox-scheduler-settings-panel'),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('event-inbox-scheduler-list')).toBeNull();
+    expect(listInboxCases).not.toHaveBeenCalled();
+  });
+
+  it('keeps a direct settings request failure out of the case list', async () => {
+    const { client, getInboxAgentSettings, listInboxCases } = makeClient([]);
+    getInboxAgentSettings.mockRejectedValueOnce(new Error('offline'));
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          start="settings"
+          onOpen={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('event-inbox-scheduler-list')).toBeNull();
+    expect(listInboxCases).not.toHaveBeenCalled();
+  });
+
   it('does not show another bucket page after the decision snapshot becomes unavailable', async () => {
     const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
     const deferredCase = makeCase({
