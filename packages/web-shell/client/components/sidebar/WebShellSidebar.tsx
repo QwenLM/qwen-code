@@ -902,8 +902,8 @@ interface WebShellSidebarProps {
    * registration is unavailable; locked workspaces hide the action separately.
    */
   onOpenAddWorkspace?: () => void;
-  /** Opens the Managed Agent new-workspace dialog. */
-  onOpenNewWorkspace?: () => void;
+  /** Renders the workspace creation entry as a labeled header button. */
+  newWorkspaceLabeled?: boolean;
   workspaces?: DaemonWorkspaceCapability[];
   lockedWorkspaceCwd?: string;
   lockedWorkspace?: WebShellSidebarLockedWorkspace;
@@ -1138,7 +1138,7 @@ export function WebShellSidebar({
   onOpenGitWorktrees,
   onOpenPrConsole,
   onOpenAddWorkspace,
-  onOpenNewWorkspace,
+  newWorkspaceLabeled,
   workspaces: providedWorkspaces,
   lockedWorkspaceCwd,
   lockedWorkspace: lockedWorkspaceOptions,
@@ -10757,34 +10757,36 @@ export function WebShellSidebar({
                       renderSearchToggle(styles.projectsHeaderAction)}
                     {!channelView &&
                       !lockedWorkspaceCwd &&
-                      (onOpenNewWorkspace || onOpenAddWorkspace) && (
+                      !newWorkspaceLabeled &&
+                      onOpenAddWorkspace && (
                         <button
-                          className={
-                            onOpenNewWorkspace
-                              ? styles.addWorkspaceButton
-                              : styles.projectsHeaderAction
-                          }
+                          className={styles.projectsHeaderAction}
                           type="button"
-                          title={t(
-                            onOpenNewWorkspace
-                              ? 'sidebar.newWorkspace'
-                              : 'sidebar.addWorkspace',
-                          )}
+                          title={t('sidebar.addWorkspace')}
                           data-add-workspace-trigger="true"
-                          aria-label={t(
-                            onOpenNewWorkspace
-                              ? 'sidebar.newWorkspace'
-                              : 'sidebar.addWorkspace',
-                          )}
-                          onClick={onOpenNewWorkspace ?? onOpenAddWorkspace}
+                          aria-label={t('sidebar.addWorkspace')}
+                          onClick={onOpenAddWorkspace}
                         >
                           <PlusIcon />
-                          {onOpenNewWorkspace && (
-                            <span>{t('sidebar.newWorkspace')}</span>
-                          )}
                         </button>
                       )}
                   </div>
+                  {!channelView &&
+                    !lockedWorkspaceCwd &&
+                    newWorkspaceLabeled &&
+                    onOpenAddWorkspace && (
+                      <button
+                        className={styles.projectsHeaderNewWorkspace}
+                        type="button"
+                        title={t('sidebar.newWorkspace')}
+                        data-add-workspace-trigger="true"
+                        aria-label={t('sidebar.newWorkspace')}
+                        onClick={onOpenAddWorkspace}
+                      >
+                        <PlusIcon />
+                        <span>{t('sidebar.newWorkspace')}</span>
+                      </button>
+                    )}
                 </div>
               )}
               {/* Managed 历史由外部 App Host 注入，不受本地 Workspaces

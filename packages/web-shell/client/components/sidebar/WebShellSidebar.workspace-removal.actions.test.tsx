@@ -8,6 +8,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import workspaceStyles from './WorkspaceSection.module.css';
+import sidebarStyles from './WebShellSidebar.module.css';
 import {
   createDaemonSdkMock,
   createSessionCatalogHooksMock,
@@ -223,20 +224,22 @@ describe('WebShellSidebar workspace removal', () => {
     expect(workspaceGit).not.toHaveBeenCalled();
   });
 
-  it('delegates New workspace to the App-owned dialog with a visible label', () => {
+  it('delegates labeled New workspace to the Add workspace dialog', () => {
     const onOpenAddWorkspace = vi.fn();
-    const onOpenNewWorkspace = vi.fn();
-    renderSidebar({ onOpenAddWorkspace, onOpenNewWorkspace });
+    renderSidebar({ onOpenAddWorkspace, newWorkspaceLabeled: true });
 
     const newButton = container.querySelector<HTMLButtonElement>(
       'button[aria-label="New workspace"]',
     );
     expect(newButton).not.toBeNull();
-    expect(newButton?.textContent).toContain('New workspace');
+    expect(newButton?.className).toBe(sidebarStyles.projectsHeaderNewWorkspace);
+    expect(newButton?.textContent).toBe('New workspace');
+    expect(
+      container.querySelector('button[aria-label="Add workspace"]'),
+    ).toBeNull();
     act(() => click(newButton!));
 
-    expect(onOpenNewWorkspace).toHaveBeenCalledOnce();
-    expect(onOpenAddWorkspace).not.toHaveBeenCalled();
+    expect(onOpenAddWorkspace).toHaveBeenCalledOnce();
   });
 
   it('keeps workspace navigation reachable outside workspace contexts', async () => {

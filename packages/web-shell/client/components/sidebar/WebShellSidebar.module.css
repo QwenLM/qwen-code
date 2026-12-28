@@ -956,6 +956,51 @@ button.livePendingSession:hover {
   stroke-linejoin: round;
 }
 
+.projectsHeaderNewWorkspace {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  max-width: 55%;
+  min-width: 0;
+  gap: 4px;
+  margin-inline-start: 2px;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--web-shell-text-xs, 12px);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.projectsHeaderNewWorkspace span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.projectsHeaderNewWorkspace:hover,
+.projectsHeaderNewWorkspace:focus-visible {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+}
+
+.projectsHeaderNewWorkspace svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .projectsHeaderAction {
   display: inline-flex;
   width: 24px;
@@ -5164,6 +5209,10 @@ button.livePendingSession:hover {
   opacity: 1;
 }
 
+.sidebar.mobileOpen .projectsHeaderNewWorkspace {
+  min-height: var(--sidebar-touch-target);
+}
+
 .sidebar.mobileOpen .projectsHeaderAction,
 .sidebar.mobileOpen .projectsHeaderActions .workspaceHeaderAction {
   width: var(--sidebar-touch-target);
@@ -5237,6 +5286,10 @@ button.livePendingSession:hover {
   }
 
   .workingFoldHeader {
+    min-height: var(--sidebar-touch-target);
+  }
+
+  .projectsHeaderNewWorkspace {
     min-height: var(--sidebar-touch-target);
   }
 }

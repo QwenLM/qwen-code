@@ -30068,11 +30068,9 @@ export function App({
                       ? handleOpenExistingWorkspace
                       : undefined
                   }
-                  onOpenNewWorkspace={
+                  newWorkspaceLabeled={
                     managedMode &&
                     Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
-                      ? handleOpenManagedWorkspace
-                      : undefined
                   }
                   workspaces={workspaces}
                   lockedWorkspaceCwd={lockedWorkspaceCwd}

@@ -914,6 +914,7 @@ export function WorkspaceBindingCreator({
   }, [selectionKey, selected]);
 
   const newWorkspaceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const creationDialogOpenerRef = useRef<HTMLElement | null>(null);
   const personalWorkerBrowserClient = useMemo(
     () =>
       binding.personalWorker
@@ -3038,9 +3039,19 @@ export function WorkspaceBindingCreator({
       >
         <DialogContent
           className="sm:max-w-lg"
+          onOpenAutoFocus={() => {
+            const active = document.activeElement;
+            creationDialogOpenerRef.current =
+              active instanceof HTMLElement ? active : null;
+          }}
           onCloseAutoFocus={(event) => {
-            if (directoryPicker || workerSupport.bindDialogOpen)
+            if (directoryPicker || workerSupport.bindDialogOpen) {
               event.preventDefault();
+              return;
+            }
+            event.preventDefault();
+            if (creationDialogOpenerRef.current?.isConnected)
+              creationDialogOpenerRef.current.focus();
           }}
         >
           <form
