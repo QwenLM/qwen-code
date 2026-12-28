@@ -521,6 +521,7 @@ describe('GitlabChannel', () => {
       await pollOnce();
 
       expect(channel.inboundEnvelopes[0]!.text).toContain('Please fix this');
+      expect(channel.inboundEnvelopes[0]!.automated).toBe(true);
     });
 
     it('skips todo authored by bot', async () => {
@@ -571,6 +572,7 @@ describe('GitlabChannel', () => {
 
       expect(channel.inboundEnvelopes).toHaveLength(1);
       expect(channel.inboundEnvelopes[0]!.text).toContain('please fix this');
+      expect(channel.inboundEnvelopes[0]!.automated).toBeUndefined();
     });
 
     it('marks todo as done after successful processing', async () => {

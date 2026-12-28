@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
+import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
 import { handleChapterTitle } from './chapter-title.js';
@@ -10966,7 +10967,8 @@ class QwenAgent implements Agent {
             }
           : params;
       if (
-        (method === SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification ||
+        (method === SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted ||
+          method === SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification ||
           method === SERVE_CONTROL_EXT_METHODS.sessionExternalRecord) &&
         this.privateParentState !== 'trusted'
       ) {
@@ -11194,6 +11196,18 @@ class QwenAgent implements Agent {
         }
         this.sessions.get(sessionId)?.sendMidTurnInputNow();
         return {};
+      }
+      case SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted: {
+        const sessionId = readRequiredString(params['sessionId'], 'sessionId');
+        const session = this.sessions.get(sessionId);
+        if (!session) {
+          throw RequestError.invalidParams(
+            undefined,
+            `Unknown session ${sessionId}`,
+          );
+        }
+        recordMcpEventAttendance(session.getConfig());
+        return childResult(method, {});
       }
       case 'qwen/providers/list': {
         return {

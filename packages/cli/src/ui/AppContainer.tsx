@@ -16,6 +16,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { type DOMElement, useBoxMetrics } from 'ink';
+import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { App } from './App.js';
 import { AppContext } from './contexts/AppContext.js';
@@ -2975,9 +2976,10 @@ export const AppContainer = (props: AppContainerProps) => {
     if (!remoteInput) return;
     remoteInput.setSubmitFn((text: string) => {
       addMessage(text);
+      if (text.trim()) recordMcpEventAttendance(config);
       return true;
     });
-  }, [addMessage, remoteInput]);
+  }, [addMessage, config, remoteInput]);
 
   // Cross-session messaging: accepted peer messages enter the same queue as
   // typed input but drain on their own path — the queue marks them peer,
@@ -3478,6 +3480,7 @@ export const AppContainer = (props: AppContainerProps) => {
       // follow-up. (/restore and same-id /resume are handled by the
       // loadHistory wrapper above.)
       const trimmedPrompt = userPromptText.trim();
+      if (!shellModeActive && trimmedPrompt) recordMcpEventAttendance(config);
       if (
         !contextFilesAnnouncedRef.current &&
         consumesContextAnnouncementLatch(trimmedPrompt, {

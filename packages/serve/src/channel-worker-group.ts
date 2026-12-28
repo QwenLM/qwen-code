@@ -259,6 +259,21 @@ export function createChannelWorkerGroup(
       ...(opts.shared.heartbeatTimeoutMs !== undefined
         ? { heartbeatTimeoutMs: opts.shared.heartbeatTimeoutMs }
         : {}),
+      reportUserMessageAccepted: async (sessionId, clientId) => {
+        const owner = opts.registry.resolveLiveSessionOwner(sessionId);
+        if (
+          owner.kind !== 'found' ||
+          owner.runtime !== runtime ||
+          runtime.generationGuard?.closed
+        )
+          return false;
+        return (
+          (await runtime.bridge.reportChannelUserMessageAccepted?.(
+            sessionId,
+            clientId,
+          )) ?? false
+        );
+      },
       registerChannelLoopMcp: async ({ sessionId, ownerId, sendMessage }) => {
         runtime.clientMcpSenderRegistry.setSession(
           CHANNEL_LOOP_MCP_SERVER_NAME,

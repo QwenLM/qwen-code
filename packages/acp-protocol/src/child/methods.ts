@@ -81,6 +81,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   /** Record a daemon-side model call (Live, voice) as session API usage. */
   sessionModelUsage: 'qwen/control/session/model-usage',
   sessionBackgroundNotification: 'qwen/control/session/background_notification',
+  sessionUserMessageAccepted: 'qwen/control/session/user_message_accepted',
   /**
    * Session multi-agent: write an `agent_mention` / `agent_message` record
    * into the chat session (durable record + main-model history, no turn).

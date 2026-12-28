@@ -257,6 +257,10 @@ export interface CreateChannelWorkerSupervisorOptions {
   onLog?: (entry: ChannelWorkerLogEntry) => void;
   restartPolicy?: ChannelWorkerRestartPolicy;
   heartbeatTimeoutMs?: number;
+  reportUserMessageAccepted?: (
+    sessionId: string,
+    clientId: string,
+  ) => Promise<boolean>;
   registerChannelLoopMcp?: (request: {
     sessionId: string;
     ownerId: string;
@@ -1470,35 +1474,50 @@ export function createChannelWorkerSupervisor(
         }
         activeChannelLoopMcpControls.add(message.id);
         const operation =
-          message.type === 'channel_loop_mcp_register'
-            ? (opts
-                .registerChannelLoopMcp?.({
-                  sessionId: message.sessionId,
-                  ownerId: channelLoopMcpOwnerId,
-                  sendMessage: (payload) =>
-                    sendChannelLoopMcpMessage(message.sessionId, payload),
-                })
-                .then(async () => {
-                  if (child !== startedChild) {
-                    await opts.unregisterChannelLoopMcp?.(
-                      message.sessionId,
-                      channelLoopMcpOwnerId,
-                    );
-                    throw new Error('Channel worker exited during MCP setup.');
-                  }
-                  registeredChannelLoopMcpSessions.add(message.sessionId);
-                }) ??
-              Promise.reject(
-                new Error('Channel loop MCP registration is unavailable.'),
-              ))
-            : (opts
-                .unregisterChannelLoopMcp?.(
-                  message.sessionId,
-                  channelLoopMcpOwnerId,
-                )
+          message.type === 'channel_user_message_accepted'
+            ? Promise.resolve()
                 .then(() => {
-                  registeredChannelLoopMcpSessions.delete(message.sessionId);
-                }) ?? Promise.resolve());
+                  if (stopping || child !== startedChild) return false;
+                  return opts.reportUserMessageAccepted?.(
+                    message.sessionId,
+                    message.clientId,
+                  );
+                })
+                .then((accepted) => {
+                  if (!accepted)
+                    throw new Error('Channel session unavailable.');
+                })
+            : message.type === 'channel_loop_mcp_register'
+              ? (opts
+                  .registerChannelLoopMcp?.({
+                    sessionId: message.sessionId,
+                    ownerId: channelLoopMcpOwnerId,
+                    sendMessage: (payload) =>
+                      sendChannelLoopMcpMessage(message.sessionId, payload),
+                  })
+                  .then(async () => {
+                    if (child !== startedChild) {
+                      await opts.unregisterChannelLoopMcp?.(
+                        message.sessionId,
+                        channelLoopMcpOwnerId,
+                      );
+                      throw new Error(
+                        'Channel worker exited during MCP setup.',
+                      );
+                    }
+                    registeredChannelLoopMcpSessions.add(message.sessionId);
+                  }) ??
+                Promise.reject(
+                  new Error('Channel loop MCP registration is unavailable.'),
+                ))
+              : (opts
+                  .unregisterChannelLoopMcp?.(
+                    message.sessionId,
+                    channelLoopMcpOwnerId,
+                  )
+                  .then(() => {
+                    registeredChannelLoopMcpSessions.delete(message.sessionId);
+                  }) ?? Promise.resolve());
         void operation
           .then(() => {
             sendChannelLoopMcpControlResult(message.id, { ok: true });

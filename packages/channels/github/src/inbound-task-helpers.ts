@@ -177,6 +177,8 @@ function isInboundEnvelope(value: unknown): value is Envelope | undefined {
     typeof envelope.channelName === 'string' &&
     typeof envelope.senderId === 'string' &&
     typeof envelope.senderName === 'string' &&
+    (envelope.automated === undefined ||
+      typeof envelope.automated === 'boolean') &&
     typeof envelope.chatId === 'string' &&
     typeof envelope.text === 'string' &&
     typeof envelope.isGroup === 'boolean' &&

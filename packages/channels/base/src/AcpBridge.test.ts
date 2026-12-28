@@ -622,18 +622,28 @@ describe('AcpBridge', () => {
     ).resolves.toStrictEqual({ messages: [] });
   });
 
-  it('returns queued mid-turn messages once, per session', async () => {
+  it('returns queued mid-turn messages and signals human input once', async () => {
     const bridge = new AcpBridge({
       cliEntryPath: '/tmp/qwen',
       cwd: '/tmp',
     }) as unknown as TestableAcpBridge;
     bridge.knownSessionIds.add('s-1');
     bridge.knownSessionIds.add('s-2');
+    const extMethod = vi.fn().mockResolvedValue({});
+    bridge.connection = { extMethod };
     expect(bridge.queueMidTurnMessage('s-1', 'first')).toStrictEqual({
       accepted: true,
     });
     bridge.queueMidTurnMessage('s-1', 'second');
     bridge.queueMidTurnMessage('s-2', 'other');
+    await expect(bridge.reportUserMessageAccepted('s-unknown')).resolves.toBe(
+      false,
+    );
+    await expect(bridge.reportUserMessageAccepted('s-1')).resolves.toBe(true);
+    expect(extMethod).toHaveBeenCalledExactlyOnceWith(
+      'qwen/control/session/user_message_accepted',
+      { sessionId: 's-1' },
+    );
 
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
@@ -648,6 +658,7 @@ describe('AcpBridge', () => {
     ).resolves.toStrictEqual({
       messages: ['other'],
     });
+    expect(extMethod).toHaveBeenCalledOnce();
   });
 
   it('ignores mid-turn messages for unknown sessions', async () => {
@@ -1440,6 +1451,7 @@ describe('AcpBridge', () => {
         senderId: 'launch-user',
         threadId: 'launch-thread',
         userInitiated: true as const,
+        ...(outputMode ? { automated: true as const } : {}),
       };
       const bridge = new AcpBridge({
         cliEntryPath: '/tmp/qwen',

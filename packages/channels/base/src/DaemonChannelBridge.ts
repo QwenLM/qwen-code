@@ -48,6 +48,7 @@ export interface DaemonChannelEvent {
 
 export interface DaemonChannelSessionClient {
   readonly sessionId: string;
+  readonly clientId?: string;
   readonly workspaceCwd: string;
   readonly worktree?: { slug: string; path: string; branch: string };
   readonly worktreeState?: 'persisted-v1';
@@ -127,6 +128,10 @@ export interface DaemonChannelBridgeOptions {
   modelServiceId?: string;
   sessionScope?: SessionScope;
   channelLoopMcpHost?: DaemonChannelLoopMcpHost;
+  reportUserMessageAccepted?: (
+    sessionId: string,
+    clientId: string,
+  ) => Promise<boolean>;
   deleteSessionData?: (sessionId: string) => Promise<void>;
   promptAuthorization?: string;
   /**
@@ -441,6 +446,16 @@ export class DaemonChannelBridge
 
   async start(): Promise<void> {
     this.connected = true;
+  }
+
+  async reportUserMessageAccepted(sessionId: string): Promise<boolean> {
+    const clientId = this.sessions.get(sessionId)?.clientId;
+    return clientId
+      ? ((await this.options.reportUserMessageAccepted?.(
+          sessionId,
+          clientId,
+        )) ?? false)
+      : false;
   }
 
   async newSession(

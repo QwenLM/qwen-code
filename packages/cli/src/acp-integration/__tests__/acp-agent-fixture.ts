@@ -77,6 +77,7 @@ type AgentLike = {
 let mockConfig: Config;
 let lastSessionMock:
   | {
+      getConfig: () => Config;
       captureHistorySnapshot: ReturnType<typeof vi.fn>;
       emitGoalStatus: ReturnType<typeof vi.fn>;
       renderLegacyGoalSupersession: ReturnType<typeof vi.fn>;

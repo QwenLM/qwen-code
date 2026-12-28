@@ -3466,6 +3466,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     context?: BridgeClientRequestContext,
   ): Promise<BridgeForkAgentResult>;
 
+  reportChannelUserMessageAccepted?(
+    sessionId: string,
+    clientId: string,
+  ): Promise<boolean>;
+
   /**
    * Queue a daemon-owned mid-turn user message. The ACP child drains it between
    * tool batches while a turn is active; a message admitted after the session

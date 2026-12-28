@@ -110,6 +110,7 @@ import {
 import { shellResultText } from '@qwen-code/qwen-code-core/shellResult';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
+import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { runPermissionDeniedHooks } from '@qwen-code/qwen-code-core/permissions/permission-denied-hooks.js';
 import {
@@ -7209,12 +7210,24 @@ export class Session implements SessionContext {
                 : undefined;
             // Channel prompts still omit the submitted_prompt provenance field.
             const isUserSubmissionTurn = isFreshUserTurn && !channelTurn;
+            const origin = getChannelWorkflowOrigin();
             const isNewUserPrompt =
               isFreshUserTurn &&
               (channelTurn
-                ? getChannelWorkflowOrigin()?.userInitiated === true
+                ? origin?.userInitiated === true
                 : promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false &&
                   (!delegatedPromptSource || checkDelegatedPrompt));
+            // The daemon reports acceptance before its queue dispatches.
+            if (
+              isNewUserPrompt &&
+              !getInvocationContext() &&
+              !delegatedPromptSource &&
+              modelPrompt === undefined &&
+              origin?.automated !== true &&
+              origin?.attendanceReported !== true
+            ) {
+              recordMcpEventAttendance(this.config);
+            }
             const hookSubmittedPrompt =
               isUserSubmissionTurn && submittedPrompt.trim().length > 0
                 ? submittedPrompt

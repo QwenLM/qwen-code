@@ -377,6 +377,12 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
       ),
       true,
     );
+    if (
+      todo.action_name !== 'mentioned' &&
+      todo.action_name !== 'directly_addressed'
+    ) {
+      envelope.automated = true;
+    }
 
     if (noteId !== null) {
       this.reactions.set(messageId, {

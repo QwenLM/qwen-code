@@ -29,8 +29,8 @@ import {
   Kind,
   ToolConfirmationOutcome,
 } from '../../tools/tools.js';
-import { onUserMessage } from '../../hooks/user-prompt-submit.js';
 import { getErrorMessage } from '../../utils/errors.js';
+import { onMcpEventAttendance } from './attendance.js';
 import {
   MAX_READ_BYTES,
   MAX_SUBSCRIPTION_TIMEOUT_MS,
@@ -84,7 +84,7 @@ export function getMcpEventSubscriptions(
     }
   });
   config.onMcpServerConfigChange(() => created.discardInvalidCompleted());
-  onUserMessage(config, () => created.attended());
+  onMcpEventAttendance(config, () => created.attended());
   subscriptions = created;
   sessions.set(config, subscriptions);
   return subscriptions;

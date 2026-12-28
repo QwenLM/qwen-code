@@ -4868,6 +4868,7 @@ describe('DaemonChannelBridge', () => {
         senderId: 'launch-user',
         threadId: 'launch-thread',
         userInitiated: true as const,
+        ...(outputMode ? { automated: true as const } : {}),
       };
       const events = new EventQueue();
       const session = createFakeSession(events);

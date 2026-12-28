@@ -4179,6 +4179,7 @@ describe('GithubChannel', () => {
         senderId: 'maintainer',
         threadId: 'pr:99',
         isMentioned: true,
+        automated: true,
       });
       expect(channel.inboundEnvelopes[1]).toMatchObject({
         senderId: 'bob',
@@ -4186,6 +4187,7 @@ describe('GithubChannel', () => {
         text: ' /review check this review note',
         isMentioned: true,
       });
+      expect(channel.inboundEnvelopes[1]?.automated).toBeUndefined();
       expect(channel.inboundEnvelopes[0]!.metadata).toContain(
         'Branch: divide → main',
       );
@@ -4332,6 +4334,7 @@ describe('GithubChannel', () => {
       expect(channel.inboundEnvelopes[0]).toMatchObject({
         senderId: 'maintainer',
         isMentioned: true,
+        automated: true,
         text: 'Triage this issue and respond with the next action.',
       });
       expect(channel.inboundEnvelopes[1]).toMatchObject({
@@ -8379,9 +8382,12 @@ describe('GithubChannel', () => {
   });
 
   describe('first contact (new issue body)', () => {
-    it.each(['subscribed', 'mention'])(
-      'feeds a mentioned issue body for %s notifications',
-      async (reason) => {
+    it.each([
+      ['subscribed', 'User'],
+      ['mention', 'Bot'],
+    ])(
+      'feeds a mentioned issue body for %s notifications from a %s',
+      async (reason, authorType) => {
         await initWithoutLoop();
         mockOctokit.paginate
           .mockResolvedValueOnce([
@@ -8392,7 +8398,7 @@ describe('GithubChannel', () => {
           data: {
             body: '@test-bot implement this feature',
             created_at: '2026-07-02T08:00:00.000Z',
-            user: { id: 10002, login: 'bob' },
+            user: { id: 10002, login: 'bob', type: authorType },
           },
         });
 
@@ -8403,6 +8409,7 @@ describe('GithubChannel', () => {
         const env = channel.inboundEnvelopes[0]!;
         expect(env.text).toBe(' implement this feature');
         expect(env.senderId).toBe('bob');
+        expect(env.automated).toBe(authorType === 'Bot' ? true : undefined);
       },
     );
 
@@ -8683,10 +8690,10 @@ describe('GithubChannel', () => {
       ]);
     });
 
-    it('keeps a machine-authored comment that names the bot', async () => {
+    it.each(['mention', 'comment'])('marks %s bot input', async (reason) => {
       await initWithoutLoop();
       mockOctokit.paginate
-        .mockResolvedValueOnce([makeNotification({ reason: 'comment' })])
+        .mockResolvedValueOnce([makeNotification({ reason })])
         .mockResolvedValueOnce([
           makeComment({
             body: '@test-bot the gate is red, please look',
@@ -8700,6 +8707,7 @@ describe('GithubChannel', () => {
       expect(channel.inboundEnvelopes[0]).toMatchObject({
         senderId: 'github-actions[bot]',
         isExplicitMention: true,
+        automated: true,
       });
     });
 
@@ -8749,7 +8757,7 @@ describe('GithubChannel', () => {
       ).toHaveLength(1);
     });
 
-    it('drops the CI notice from a mixed batch', async () => {
+    it('keeps a mixed batch human-authored after filtering an ambient CI notice', async () => {
       await initWithoutLoop();
       mockOctokit.paginate
         .mockResolvedValueOnce([makeNotification({ reason: 'author' })])
@@ -8760,6 +8768,11 @@ describe('GithubChannel', () => {
             user: { id: 41898282, login: 'github-actions[bot]', type: 'Bot' },
           }),
           makeComment({ id: 1002, body: 'the build broke again' }),
+          makeComment({
+            id: 1003,
+            body: '@test-bot please check the deployment',
+            user: { id: 20001, login: 'ci[bot]', type: 'Bot' },
+          }),
         ]);
 
       await pollOnce();
@@ -8768,7 +8781,10 @@ describe('GithubChannel', () => {
       expect(channel.inboundEnvelopes[0]!.text).not.toContain(
         'Managed Agent gate',
       );
-      expect(channel.inboundEnvelopes[0]!.isExplicitMention).toBe(false);
+      expect(channel.inboundEnvelopes[0]).toMatchObject({
+        isExplicitMention: true,
+        automated: false,
+      });
       expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
       expect(
         readChannelEvents().filter((row) => row['reason'] === 'machine_author'),
@@ -8820,7 +8836,9 @@ describe('GithubChannel', () => {
       await initWithoutLoop();
       mockOctokit.paginate
         .mockResolvedValueOnce([makeNotification()])
-        .mockResolvedValueOnce([makeComment()]);
+        .mockResolvedValueOnce([
+          makeComment({ user: { id: 20001, login: 'ci-app', type: 'Bot' } }),
+        ]);
 
       await pollOnce();
 
@@ -8833,7 +8851,10 @@ describe('GithubChannel', () => {
         expect.objectContaining({
           state: 'failed',
           issueNumber: 42,
-          envelope: expect.objectContaining({ messageId: '1001' }),
+          envelope: expect.objectContaining({
+            messageId: '1001',
+            automated: true,
+          }),
           dedupe: { dispatchedComments: ['C_1001'] },
           error: 'agent down',
         }),
@@ -8973,6 +8994,8 @@ describe('GithubChannel', () => {
       }
 
       expect(inbound).toHaveBeenCalledTimes(2);
+      expect(inbound.mock.calls[0]?.[0].automated).toBeUndefined();
+      expect(inbound.mock.calls[1]?.[0].automated).toBe(true);
       expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
       expect(
         readChannelEvents()

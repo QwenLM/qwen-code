@@ -396,7 +396,7 @@ interface GithubMeta {
   body?: string | null;
   state?: string;
   draft?: boolean;
-  user?: { login?: string } | null;
+  user?: { login?: string; type?: string } | null;
   head?: { ref?: string } | null;
   base?: { ref?: string } | null;
 }
@@ -3370,6 +3370,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         channelName: this.name,
         senderId,
         senderName: comment.user?.login || 'unknown',
+        ...(isMachineAuthor(comment.user) ? { automated: true } : {}),
         chatId: ctx.chatId,
         threadId: ctx.threadId,
         messageId: String(comment.id),
@@ -3484,6 +3485,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       // GitHub issue-event IDs are not comment IDs. Prefix them so lifecycle
       // acknowledgements only target real comment messages.
       messageId: `event-${trigger.id}`,
+      automated: true,
       text:
         reason === 'review_requested'
           ? BOUND_DELIVERY_COPY.en.reviewRequestedInstruction
@@ -3611,6 +3613,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       chatId: ctx.chatId,
       threadId: ctx.threadId,
       messageId: batchId,
+      automated: newComments.every((comment) => isMachineAuthor(comment.user)),
       text: `${AGGREGATE_COMMENTS_PROMPT_PREFIX}${summary}`,
       isGroup: true,
       isMentioned: true,
@@ -3875,6 +3878,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       chatId,
       threadId,
       messageId: `issue-body-${issueNumber}`,
+      ...(isMachineAuthor(issue.user) ? { automated: true } : {}),
       text,
       isGroup: true,
       isMentioned,
@@ -4397,7 +4401,9 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       } else if (task.privateOnly === true) {
         boundResult = this.retirePrivateOnly(task, envelope);
       } else {
-        await this.handleInbound(envelope);
+        await this.handleInbound(
+          attempts > 1 ? { ...envelope, automated: true } : envelope,
+        );
       }
       cancelled = this.cancelledInboundTaskIds.has(task.id);
     } catch (err) {

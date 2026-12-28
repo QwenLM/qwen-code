@@ -51,6 +51,10 @@ export interface TurnControlRequests {
     params: { sessionId: string };
     result: Record<string, never>;
   };
+  [SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted]: {
+    params: { sessionId: string };
+    result: Record<string, never>;
+  };
   [SERVE_CONTROL_EXT_METHODS.sessionContinue]: {
     params: SessionContinueParams;
     result: SessionContinueResult;

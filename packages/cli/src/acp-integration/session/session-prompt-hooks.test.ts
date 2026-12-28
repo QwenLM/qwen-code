@@ -45,6 +45,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
+import { onMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { portableGrant } from '@qwen-code/qwen-code-core/extension/agent-plugins-v1/hook-protocol.js';
@@ -433,6 +434,8 @@ describe('Session', () => {
           metaRetry?: boolean;
           channel?: boolean;
           channelUserInitiated?: boolean;
+          automated?: boolean;
+          dispatchedByDaemon?: boolean;
           internal?: boolean;
         }>([
           {
@@ -516,6 +519,18 @@ describe('Session', () => {
             internal: true,
           },
           {
+            name: 'automated channel task retains prompt hook eligibility',
+            prompt: [{ type: 'text', text: 'Process this DingTalk todo' }],
+            channel: true,
+            channelUserInitiated: true,
+            automated: true,
+          },
+          {
+            name: 'daemon dispatched user input is already counted',
+            prompt: [{ type: 'text', text: 'queued in Web Shell' }],
+            dispatchedByDaemon: true,
+          },
+          {
             name: 'empty declaration never falls back to request text',
             prompt: [{ type: 'text', text: 'internal wrapper' }],
             declared: '',
@@ -542,8 +557,12 @@ describe('Session', () => {
             metaRetry,
             channel,
             channelUserInitiated,
+            automated,
+            dispatchedByDaemon,
             internal,
           }) => {
+            const attended = vi.fn();
+            onMcpEventAttendance(mockConfig, attended);
             const messageBus = {
               request: vi.fn().mockResolvedValue({ success: true, output: {} }),
             };
@@ -573,6 +592,7 @@ describe('Session', () => {
                         [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: {
                           ...channelWorkflowOrigin,
                           userInitiated: true,
+                          ...(automated ? { automated: true } : {}),
                         },
                       }
                     : {}),
@@ -583,7 +603,7 @@ describe('Session', () => {
                   ...(internal ? { 'qwen.daemon.userPrompt': false } : {}),
                 },
               } as PromptRequest,
-              modelPrompt === undefined
+              modelPrompt === undefined && !dispatchedByDaemon
                 ? undefined
                 : {
                     version: 1,
@@ -601,9 +621,15 @@ describe('Session', () => {
               internal ||
               (channel && !channelUserInitiated)
             ) {
+              expect(attended).not.toHaveBeenCalled();
               expect(messageBus.request).not.toHaveBeenCalled();
               return;
             }
+            expect(attended).toHaveBeenCalledTimes(
+              automated || dispatchedByDaemon || modelPrompt !== undefined
+                ? 0
+                : 1,
+            );
             expect(messageBus.request).toHaveBeenCalledWith(
               expect.objectContaining({
                 eventName: 'UserPromptSubmit',
@@ -625,6 +651,8 @@ describe('Session', () => {
         it.each(['default', 'allowed', 'blocked'])(
           'handles command-like delegated text in the %s case',
           async (mode) => {
+            const attended = vi.fn();
+            onMcpEventAttendance(mockConfig, attended);
             const handleSlashCommand = vi.mocked(
               nonInteractiveCliCommands.handleSlashCommand,
             );
@@ -665,6 +693,7 @@ describe('Session', () => {
                 },
               },
             });
+            expect(attended).not.toHaveBeenCalled();
 
             if (mode === 'default') {
               expect(handleSlashCommand).toHaveBeenCalledOnce();

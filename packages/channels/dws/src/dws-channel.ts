@@ -1767,6 +1767,7 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
       messageId: `todo-${fingerprint}`,
       text: `Process this DingTalk todo:\n${truncateCodePoints(title, MAX_COMMENT_CHARS)}`,
       bypassMessageRoutes: true,
+      automated: true,
       isGroup: true,
       isMentioned: true,
       isReplyToBot: false,
@@ -2365,6 +2366,9 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
     }
 
     const envelope = this.createImEnvelope(source, message, text);
+    if (this.cursor.inboundFailures?.some((failure) => failure.key === key)) {
+      envelope.automated = true;
+    }
     this.rememberInboundReactionTarget(
       message.conversationId,
       message.messageId,
@@ -2671,6 +2675,11 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
         messageId: message.messageId,
         text: truncateCodePoints(notification.request, MAX_COMMENT_CHARS),
         bypassMessageRoutes: true,
+        ...(this.cursor.inboundFailures?.some(
+          (failure) => failure.key === notificationKey,
+        )
+          ? { automated: true }
+          : {}),
         isGroup: true,
         isMentioned: true,
         isReplyToBot: false,

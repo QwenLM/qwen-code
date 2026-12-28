@@ -4241,7 +4241,9 @@ describe('DwsChannel', () => {
           { eventTime: Date.now() },
         ),
       ];
-      channel.inboundHandler = async () => {
+      const automation: Array<boolean | undefined> = [];
+      channel.inboundHandler = async ({ automated }) => {
+        automation.push(automated);
         throw new Error('agent unavailable');
       };
 
@@ -4251,6 +4253,7 @@ describe('DwsChannel', () => {
       }
 
       expect(channel.inboundAttempts).toBe(5);
+      expect(automation).toEqual([undefined, true, true, true, true]);
     } finally {
       vi.useRealTimers();
     }
@@ -5140,7 +5143,16 @@ describe('DwsChannel', () => {
 
     await channel.poll();
 
-    expect(bridge.prompt).toHaveBeenCalledOnce();
+    expect(bridge.prompt).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({
+        workflowOrigin: expect.objectContaining({
+          userInitiated: true,
+          automated: true,
+        }),
+      }),
+    );
     expect(client.addTodoComment).toHaveBeenCalledWith('task-new', 'response');
   });
 
@@ -8237,6 +8249,7 @@ describe('DwsChannel', () => {
       expect.objectContaining({
         chatId: 'cid-1',
         messageId: 'direct-retry',
+        automated: true,
       }),
     ]);
   });
@@ -8267,6 +8280,7 @@ describe('DwsChannel', () => {
       expect.objectContaining({
         chatId: 'cid-1',
         messageId: 'direct-restart-retry',
+        automated: true,
       }),
     ]);
   });

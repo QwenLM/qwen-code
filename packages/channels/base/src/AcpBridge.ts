@@ -64,6 +64,8 @@ import {
 export type { AvailableCommand, ToolCallEvent } from './ChannelAgentBridge.js';
 
 const MID_TURN_QUEUE_DRAIN_METHOD = 'craft/drainMidTurnQueue';
+const USER_MESSAGE_ACCEPTED_METHOD =
+  'qwen/control/session/user_message_accepted';
 /**
  * Opt-in trace of the session→owner resolution the channel tool surface
  * depends on. An unresolvable session silently narrows `tools/list` to no
@@ -676,6 +678,18 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     queue.push(text);
     this.midTurnMessageQueues.set(sessionId, queue);
     return { accepted: true };
+  }
+
+  async reportUserMessageAccepted(sessionId: string): Promise<boolean> {
+    if (!this.connection || !this.knownSessionIds.has(sessionId)) return false;
+    try {
+      await this.connection.extMethod(USER_MESSAGE_ACCEPTED_METHOD, {
+        sessionId,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   takeUndrainedMidTurnMessages(sessionId: string): string[] {

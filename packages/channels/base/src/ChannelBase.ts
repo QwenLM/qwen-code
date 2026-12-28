@@ -40,6 +40,10 @@ import {
 } from './ChannelProactiveDeliveryError.js';
 import { appendChannelEvent } from './channel-events.js';
 import type { ChannelEventInput } from './channel-events.js';
+import {
+  ChannelMessageAttendance,
+  isAutomatedEnvelope,
+} from './channel-message-attendance.js';
 import { GroupGate } from './GroupGate.js';
 import { DmGate } from './DmGate.js';
 import { GroupHistoryStore } from './group-history-store.js';
@@ -401,6 +405,7 @@ type CollectBufferEntry = {
   /** Admitted by the bounded inject-rejection fallback, not plain `collect`. */
   injectFallback?: boolean;
 };
+
 /** A message handed to the running turn's mid-turn queue, in arrival order. */
 type PendingInjectedMessage = {
   text: string;
@@ -562,6 +567,7 @@ export abstract class ChannelBase {
   /** Per-session promise chain to serialize prompt + send (followup mode). */
   private sessionQueues: Map<string, Promise<void>> = new Map();
   private queuedTurns: Map<string, number> = new Map();
+  private readonly messageAttendance = new ChannelMessageAttendance();
   private namedTurnBindings = new WeakMap<Envelope, NamedTurnBinding>();
   private readonly inboundErrorSourceLabels = new WeakMap<Envelope, string>();
   private readonly registerBridgeEvents: boolean;
@@ -2395,6 +2401,7 @@ export abstract class ChannelBase {
     this.notifyPromptBufferDrained(lastEnvelope.chatId, sessionId, buffer);
     const syntheticEnvelope: Envelope = {
       ...lastEnvelope,
+      automated: buffer.every(({ envelope }) => isAutomatedEnvelope(envelope)),
       text: coalesced,
       alreadyPrefixed: true,
       // The replay must become its own turn; `inject` skips it by this marker.
@@ -2406,6 +2413,10 @@ export abstract class ChannelBase {
       imageBase64: undefined,
       imageMimeType: undefined,
     };
+    this.messageAttendance.coalesce(
+      syntheticEnvelope,
+      buffer.map(({ envelope }) => envelope),
+    );
     if (this.namedSessions) {
       this.bindNamedTurn(syntheticEnvelope, sessionId);
     }
@@ -7821,6 +7832,11 @@ export abstract class ChannelBase {
                   injectText,
                 );
                 if (receipt.accepted) {
+                  this.messageAttendance.record(
+                    this.bridge,
+                    sessionId,
+                    envelope,
+                  );
                   // Consume the history this injection carried. No await
                   // between the accepted queue call and this drain, so no other
                   // turn can deliver the same backfill. The consumed entries
@@ -7919,6 +7935,9 @@ export abstract class ChannelBase {
             };
             if (injectFallback) entry.injectFallback = true;
             buffer.push(entry);
+            if (!envelope.collectReplay) {
+              this.messageAttendance.record(this.bridge, sessionId, envelope);
+            }
             // A parked message gates the rest of the turn: a later injection
             // would overtake it, so every follower parks here too.
             this.injectOrderLockedSessions.add(sessionId);
@@ -8039,6 +8058,13 @@ export abstract class ChannelBase {
       // a fresh Promise.resolve()) is what guarantees this turn never runs while the
       // turn it supersedes is still active — see the steer branch above.
       const prev = this.sessionQueues.get(sessionId) ?? Promise.resolve();
+      if (
+        !envelope.collectReplay &&
+        (active || (this.queuedTurns.get(sessionId) ?? 0) > (namedTurn ? 1 : 0))
+      ) {
+        this.messageAttendance.record(this.bridge, sessionId, envelope);
+      }
+      const attendanceReport = this.messageAttendance.forEnvelope(envelope);
       // Fresh turns snapshot the generation at enqueue time. A collected re-entry
       // keeps the generation captured when its buffer drained, so /clear cannot
       // resurrect it while preprocessing runs before this queue.
@@ -8054,6 +8080,7 @@ export abstract class ChannelBase {
         // chained turn is no longer wedged behind it. No-op when unarmed (the timer is
         // only set on the steer path).
         clearTimeout(steerWatchdog);
+        const attendanceReported = attendanceReport && (await attendanceReport);
         // A /clear (or reset/new) while we were queued bumps the generation; the
         // captured session is cleared, so don't run the prompt against it.
         if (this.dropQueuedTurnIfStale(sessionId, generation, envelope)) {
@@ -8278,6 +8305,8 @@ export abstract class ChannelBase {
             workflowOrigin: {
               ...workflowTarget,
               userInitiated: true,
+              ...(isAutomatedEnvelope(envelope) ? { automated: true } : {}),
+              ...(attendanceReported ? { attendanceReported: true } : {}),
               ...(!this.canDeliverBackgroundWorkflow(workflowTarget)
                 ? { backgroundWorkflowBlocked: true }
                 : {}),

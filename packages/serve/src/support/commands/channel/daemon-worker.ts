@@ -254,6 +254,10 @@ export interface RunChannelDaemonWorkerOptions {
   reportStartup?: (message: ChannelStartupReportMessage) => Promise<void>;
   startupSignal?: AbortSignal;
   channelLoopMcpHost?: DaemonChannelLoopMcpHost;
+  reportUserMessageAccepted?: (
+    sessionId: string,
+    clientId: string,
+  ) => Promise<boolean>;
   promptAuthorization?: string;
 }
 
@@ -780,6 +784,10 @@ export function createDaemonChannelBridgeFacade(
   if (opts.exposeBtw && bridge.btw) {
     facade.btw = bridge.btw.bind(bridge);
   }
+  if (bridge.reportUserMessageAccepted) {
+    facade.reportUserMessageAccepted =
+      bridge.reportUserMessageAccepted.bind(bridge);
+  }
 
   if (bridge.respondToPermission) {
     facade.respondToPermission = bridge.respondToPermission.bind(bridge);
@@ -1105,6 +1113,7 @@ export async function runChannelDaemonWorker(
     ...(opts.channelLoopMcpHost
       ? { channelLoopMcpHost: opts.channelLoopMcpHost }
       : {}),
+    reportUserMessageAccepted: opts.reportUserMessageAccepted,
   });
 
   const channels = new Map<string, ChannelBase>();
@@ -1716,6 +1725,8 @@ export const daemonWorkerCommand: CommandModule<unknown, DaemonWorkerArgs> = {
             subscribeMessage,
           ),
         channelLoopMcpHost,
+        reportUserMessageAccepted:
+          channelLoopMcpHost.reportUserMessageAccepted.bind(channelLoopMcpHost),
         sendReady: (ready) => {
           process.send?.({ type: 'ready', ...ready });
         },

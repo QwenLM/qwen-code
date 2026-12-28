@@ -119,6 +119,8 @@ export interface Envelope {
   channelName: string;
   senderId: string;
   senderName: string;
+  /** The platform or a machine generated this input. */
+  automated?: boolean;
   /**
    * Adapter-supplied marker identifying an automated sender (e.g. a peer bot
    * in a bot-to-bot conversation), rendered as `[tag] ` in front of the

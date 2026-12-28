@@ -36,9 +36,9 @@ The worst case falls from 800 turns to 28: 20 notices and 8 endings.
 
 A message that a person sends in the terminal, in Web Shell, in an IDE or in a channel, including one sent while a turn is running.
 
-Not: scheduled tasks, notices of background tasks, automatic continuations of a Goal, retries, prompts submitted by a mod, and messages from other sessions.
+Scheduled tasks, background notices, automatic Goal continuations, retries, Mod prompts, messages from other sessions, and automated channel inputs leave the count alone.
 
-Every surface already passes exactly these messages to `runUserPromptSubmit`, whether or not a `UserPromptSubmit` hook is configured. The count is reset there, in one place. A message from another session carries a `source` and is left out.
+The terminal and ACP hosts record a human message when they accept it, including messages queued during a turn. A daemon tells the owning session when it accepts the message. Later delivery of a queued message leaves the count alone. The channel adapters pass along whether the input came from automation so the same session can handle channel work without resuming its subscription notices.
 
 ## Decisions
 
@@ -59,7 +59,7 @@ Every surface already passes exactly these messages to `runUserPromptSubmit`, wh
 ## Validation
 
 - **Subscriptions:** the text of the 20th notice; none after it, reminders included; one count for several subscriptions; a message and an approval resume; a message before the limit resets the count and sends nothing; an ending is still reported; a full buffer while paused loses nothing.
-- **Sources:** a message from a person resumes and one from another session does not, without any hook configured. Tests of the prompt hook cover which other messages do not reach it.
+- **Sources:** human input resumes without any hook configured. Tests cover queued input and speculative replies, and verify that retries, delegated messages, and automated channel inputs leave the count alone.
 - **Real processes:** a terminal session and an ACP session with events that keep arriving. The turns stop at the limit, go on after a message, and no event is missing.
 
 ## Acceptance criteria

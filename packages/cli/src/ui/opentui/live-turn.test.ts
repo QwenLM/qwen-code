@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { afterAll, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
+import { onMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import {
   LoopReason,
   LoopType,
@@ -209,8 +210,10 @@ describe('useOpenTuiLiveTurn submit paths', () => {
     live.holdAfterEvents.clear();
   });
 
-  it('queues a recorded video notice behind the current turn without a user row', async () => {
+  it('queues a recorded video notice without a user row or attendance', async () => {
     const config = {} as Config;
+    const attended = vi.fn();
+    onMcpEventAttendance(config, attended);
     const hook = renderHook(() => useOpenTuiLiveTurn({ config }));
     try {
       await act(async () => {
@@ -221,6 +224,7 @@ describe('useOpenTuiLiveTurn submit paths', () => {
         });
       });
       expect(live.turns).toHaveLength(1);
+      expect(attended).toHaveBeenCalledOnce();
       await act(async () => live.waiters.shift()?.());
       expect(live.turns[1].options).toMatchObject({
         recordedVideoTaskId: 'video:completed',
@@ -229,6 +233,7 @@ describe('useOpenTuiLiveTurn submit paths', () => {
       expect(
         hook.result.current.items.filter((i) => i.kind === 'user'),
       ).toHaveLength(1);
+      expect(attended).toHaveBeenCalledOnce();
     } finally {
       await act(async () => live.waiters.shift()?.());
       hook.unmount();
@@ -1226,9 +1231,10 @@ describe('useOpenTuiLiveTurn submit paths', () => {
   it('returns late restored steering with image ownership at cancel settlement without resending', async () => {
     const path = join(dir, 'cancel.png');
     writeFileSync(path, png);
-    const { result } = renderHook(() =>
-      useOpenTuiLiveTurn({ config: {} as Config }),
-    );
+    const config = {} as Config;
+    const attended = vi.fn();
+    onMcpEventAttendance(config, attended);
+    const { result } = renderHook(() => useOpenTuiLiveTurn({ config }));
     act(() => {
       result.current.submit('original', [path], {
         submittedPrompt: 'typed original',
@@ -1247,6 +1253,7 @@ describe('useOpenTuiLiveTurn submit paths', () => {
       result.current.interrupt(settled);
       result.current.submit('queued after cancel');
     });
+    expect(attended).toHaveBeenCalledTimes(4);
     expect(settled).not.toHaveBeenCalled();
     expect(live.signals[0].aborted).toBe(true);
     await act(async () => {

@@ -128,7 +128,12 @@ export interface PermissionResolvedEvent {
 }
 
 export type ChannelWorkflowOrigin = Readonly<
-  SessionTarget & { userInitiated?: true; backgroundWorkflowBlocked?: true }
+  SessionTarget & {
+    userInitiated?: true;
+    automated?: true;
+    attendanceReported?: true;
+    backgroundWorkflowBlocked?: true;
+  }
 >;
 
 export function parseChannelWorkflowOrigin(
@@ -145,6 +150,8 @@ export function parseChannelWorkflowOrigin(
     isGroup,
     messageRoute,
     userInitiated,
+    automated,
+    attendanceReported,
     backgroundWorkflowBlocked,
   } = value as Record<string, unknown>;
   if (
@@ -159,6 +166,8 @@ export function parseChannelWorkflowOrigin(
     (messageRoute !== undefined &&
       (typeof messageRoute !== 'string' || !messageRoute)) ||
     (userInitiated !== undefined && userInitiated !== true) ||
+    (automated !== undefined && automated !== true) ||
+    (attendanceReported !== undefined && attendanceReported !== true) ||
     (backgroundWorkflowBlocked !== undefined &&
       backgroundWorkflowBlocked !== true)
   ) {
@@ -172,6 +181,8 @@ export function parseChannelWorkflowOrigin(
     ...(isGroup !== undefined ? { isGroup } : {}),
     ...(messageRoute !== undefined ? { messageRoute } : {}),
     ...(userInitiated === true ? { userInitiated } : {}),
+    ...(automated === true ? { automated } : {}),
+    ...(attendanceReported === true ? { attendanceReported } : {}),
     ...(backgroundWorkflowBlocked === true
       ? { backgroundWorkflowBlocked }
       : {}),
@@ -424,6 +435,7 @@ export interface ChannelAgentBridge {
    * directly.
    */
   queueMidTurnMessage?(sessionId: string, text: string): MidTurnQueueReceipt;
+  reportUserMessageAccepted?(sessionId: string): Promise<boolean>;
   /**
    * Take back accepted mid-turn messages the owning turn never drained, at its
    * turn boundary, so the channel can replay them as a new turn instead of
