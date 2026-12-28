@@ -2309,12 +2309,32 @@ export class ContentGenerationPipeline {
               configSamplingParams['reasoning_effort'],
             ) ||
               isReasoningEffortPlaceholder(rawEffort))));
-      const samplingParams = {
+      const samplingParams: Record<string, unknown> = {
         ...(needsReasoningDefaults
           ? this.buildReasoningConfig(request)
           : undefined),
         ...configSamplingParams,
       };
+      // Preserve explicit request-level sampling overrides (e.g. Auto Mode's
+      // classifier requesting `temperature: 0`) whenever `samplingParams` does
+      // not configure that key, while keeping `config > request` precedence and
+      // avoiding unsolicited provider defaults.
+      const requestSamplingEntries: ReadonlyArray<readonly [string, unknown]> =
+        [
+          ['temperature', request.config?.temperature],
+          ['top_p', request.config?.topP],
+          ['top_k', request.config?.topK],
+          ['presence_penalty', request.config?.presencePenalty],
+          ['frequency_penalty', request.config?.frequencyPenalty],
+        ];
+      for (const [wireKey, requestValue] of requestSamplingEntries) {
+        if (
+          samplingParams[wireKey] === undefined &&
+          requestValue !== undefined
+        ) {
+          samplingParams[wireKey] = requestValue;
+        }
+      }
       const requestMaxTokens = request.config?.maxOutputTokens;
       const maxTokens =
         reconcileMaxTokens(configSamplingParams.max_tokens, requestMaxTokens) ??
