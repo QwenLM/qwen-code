@@ -68,8 +68,12 @@ final class RuntimeBindingRegistry {
     }
 
     <T> T handoffDeployment(Supplier<T> send) {
+        return handoffDeployment(true, send);
+    }
+
+    <T> T handoffDeployment(boolean enforce, Supplier<T> send) {
         DeploymentEvidence selected = evidence;
-        return selected == null ? send.get() : selected.handoff(send);
+        return !enforce || selected == null ? send.get() : selected.handoff(send);
     }
 
     void handleFailedConfirm(BindingContext context, boolean invalidate, Throwable cause) {
