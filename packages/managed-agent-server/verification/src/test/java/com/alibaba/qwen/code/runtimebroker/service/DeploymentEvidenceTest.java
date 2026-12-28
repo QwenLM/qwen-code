@@ -514,6 +514,24 @@ class DeploymentEvidenceTest {
     }
 
     @Test
+    void withdrawalStillAllowsParkedMcpReclaim() {
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        when(transport.reclaimMcp(any(), any())).thenReturn(completedFuture(null));
+        when(transport.releaseMount(any(), any())).thenReturn(completedFuture(true));
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            var binding = broker.warm("harness").toCompletableFuture().join();
+            broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+            startup.evidence.replace(2, null);
+            assertTrue(broker.reclaimParkedMcp(binding.getBindingId(), binding.getGeneration(),
+                    "session", () -> true).toCompletableFuture().join());
+            verify(transport, times(1)).reclaimMcp(any(), any());
+        }
+    }
+
+    @Test
     void savedSessionRecoveryChecksEvidence() {
         when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
         when(transport.reclaimRecoveryMount(any(), any())).thenReturn(completedFuture(null));
