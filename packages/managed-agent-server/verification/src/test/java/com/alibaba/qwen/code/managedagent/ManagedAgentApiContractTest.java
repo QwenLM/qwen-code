@@ -2205,6 +2205,13 @@ class ManagedAgentApiContractTest {
         exchange(drift, "webShellWorkspaceGitHubPrsList", 404,
                 post(WEB_SHELL + "/workspaces/github/prs/list").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"workspaceId\":\"ws-missing\"}");
+        String preview = "{\"workspaceId\":\"ws-missing\",\"version\":1,\"clientId\":\"client\",\"cwdRelative\":\".\"";
+        exchange(drift, "webShellWorkspaceGitHubPrPreview", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/preview").header(TENANT, tenant).principal(actor(tenant)),
+                preview + "}");
+        exchange(drift, "webShellWorkspaceGitHubPrPreviewChecks", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/preview-checks").header(TENANT, tenant).principal(actor(tenant)),
+                preview + ",\"previewId\":\"missing\",\"number\":1,\"headSha\":\"" + "a".repeat(40) + "\"}");
         exchange(drift, "webShellWorkspaceGitHubPrResolve", 404,
                 post(WEB_SHELL + "/workspaces/github/prs/resolve").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"workspaceId\":\"ws-missing\",\"ref\":\"#1\"}");
