@@ -353,6 +353,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.result.emptyStream': 'مخرجات فارغة (0 بايت)',
   'managed.result.close': 'إغلاق المخرجات',
   'managed.result.refresh': 'تحديث المخرجات',
+  'managed.result.catalog.itemId': 'معرّف العنصر',
+  'managed.result.catalog.turnId': 'معرّف الدور',
+  'managed.result.catalog.reasonCode': 'رمز السبب',
+  'managed.result.catalog.stdoutArtifact': 'أثر stdout موجود',
+  'managed.result.catalog.noStdoutArtifact': 'لا يوجد أثر stdout',
   // `المخرجات` is already the panel title (`environment.artifacts`), so reuse
   // the `workflow.deliverables.title` term to keep the two headings apart.
   'managed.deliverables.groupDeliverables': (v) =>
@@ -3161,6 +3166,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'queue.insertTip': 'إدراج في الدور الحالي',
   'queue.insertCommandDisabled': 'لا يمكن إدراج الأوامر في منتصف الدور',
   'queue.sendNow': 'إرسال الآن',
+  'queue.sendingNow': 'جارٍ الإرسال...',
+  'queue.sendNowPending':
+    'تم طلب الإرسال الآن — بانتظار أن تصبح الخطوة الحالية جاهزة للاستلام.',
   'queue.sendNowTip':
     'أرسِل الرسائل المنتظرة الآن مع إيقاف رد النموذج الحالي ما لم يبدأ استدعاء أداة؛ تنتهي الأدوات الجارية أولًا',
   'queue.sendNowFailed': 'فشل إرسال الرسائل المنتظرة الآن',
