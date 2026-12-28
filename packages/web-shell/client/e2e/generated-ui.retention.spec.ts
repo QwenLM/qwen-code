@@ -578,7 +578,7 @@ async function openNavigationPage(page: Page, name: string) {
     await direct.click();
     return;
   }
-  await rail.getByRole('button', { name: 'More', exact: true }).click();
+  await page.locator('[data-web-shell-rail-more-trigger]').click();
   await page
     .locator('[data-web-shell-sidebar-more]')
     .getByRole('button', { name, exact: true })

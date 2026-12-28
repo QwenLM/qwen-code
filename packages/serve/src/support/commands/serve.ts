@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isAbsolute } from 'node:path';
+import { isLoopbackBind } from '../../loopback-binds.js';
 import { serveCommandMetadata } from './serve-command-metadata.js';
 import { parseJoinLink } from '../../agent-host-join.js';
 import { listExplicitCandidates } from '../../local-control/lan-interfaces.js';
@@ -204,6 +206,19 @@ function primaryWorkspaceArg(
   return Array.isArray(workspace) ? workspace[0] : workspace;
 }
 
+function stripBackupConfigArgs(argv: readonly string[]): string[] {
+  const result: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (/^--(?:backup-config|backupConfig)(?:=|$)/.test(arg)) {
+      if (!arg.includes('=')) i++;
+      continue;
+    }
+    result.push(arg);
+  }
+  return result;
+}
+
 export const serveCommand: CommandModule<unknown, ServeArgs> = {
   ...serveCommandMetadata.serve,
   builder: (yargs: Argv) =>
@@ -213,6 +228,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         default: 4170,
         description:
           'TCP port to bind (use 0 for an OS-assigned ephemeral port)',
+      })
+      .option('backup-config', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'Schedule backups to initialized repositories (loopback only). Pass an absolute private JSON file outside workspaces and data roots. Restart manually with this flag to keep scheduling.',
       })
       .option('hostname', {
         type: 'string',
@@ -489,6 +510,25 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Allow unencrypted Agent Host HTTP connections outside loopback (trusted demo networks only).',
       })
       .check((argv) => {
+        const file = argv['backup-config'];
+        if (
+          file !== undefined &&
+          (typeof file !== 'string' ||
+            !isAbsolute(file) ||
+            !isLoopbackBind(argv.hostname) ||
+            argv.profile !== 'default' ||
+            argv['managed-only'] ||
+            argv['managed-web-config'] !== undefined ||
+            argv['local-control'] ||
+            argv['agent-host-server'] ||
+            argv['experimental-managed-runtime-worker'] ||
+            argv['experimental-managed-runtime-url'] !== undefined ||
+            argv['join'])
+        ) {
+          throw new Error(
+            '--backup-config requires one absolute file and a local loopback daemon.',
+          );
+        }
         if (Array.isArray(argv['conversations-dir'])) {
           throw new Error('pass --conversations-dir once.');
         }
@@ -883,6 +923,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Requires --rate-limit.',
       }) as unknown as Argv<ServeArgs>,
   handler: async (argv) => {
+    const backupConfigFile = argv['backup-config'];
+    const launchDeps = {
+      updateRestartArgv: stripBackupConfigArgs(process.argv.slice(2)),
+      ...(backupConfigFile !== undefined ? { backupConfigFile } : {}),
+    };
     if (
       (argv['managed-web-config'] !== undefined || argv.managed) &&
       validateExecutionSandboxSelection(readOperatorSandboxSettings())
@@ -954,9 +999,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         const { runManagedLocalServe } = await import(
           '../../managed-local-serve.js'
         );
-        const handle = await runManagedLocalServe(managedOptions, {
-          updateRestartArgv: process.argv.slice(2),
-        });
+        const handle = await runManagedLocalServe(managedOptions, launchDeps);
         await maybeOpenWebShellBrowser(
           handle,
           argv.open || argv['open-with-auth'],
@@ -1376,9 +1419,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'tools.executionSandbox does not support qwen serve with local control, agent host join, or managed runtime flags.',
         );
       }
-      const handle = await runQwenServe(serveOptions, {
-        updateRestartArgv: process.argv.slice(2),
-      });
+      const handle = await runQwenServe(serveOptions, launchDeps);
       const joined = argv['join'] ? parseJoinLink(argv['join']) : undefined;
       const hostTarget = joined
         ? { ...joined, token: agentHostEnrollmentToken }

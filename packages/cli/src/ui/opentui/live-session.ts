@@ -261,6 +261,8 @@ export interface WaitingCallInfo {
   callId: string;
   name: string;
   confirmationDetails: ToolCallConfirmationDetails;
+  /** The agent that made the call, when it was not the main conversation. */
+  requestedBy?: string;
 }
 
 export interface ExecutingShellCall {
