@@ -1755,7 +1755,7 @@
   align-items: center;
   gap: 6px;
   padding-inline-start: 24px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 18px;
   color: var(--secondary-foreground);
 }
