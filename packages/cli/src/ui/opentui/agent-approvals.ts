@@ -37,6 +37,7 @@ const NO_CALLS: readonly WaitingCallInfo[] = [];
 interface AgentCall extends WaitingCallInfo {
   requestedBy: string;
   owner: string;
+  teamSessionId?: string;
 }
 
 /** Call ids are unique only within one conversation. */
@@ -78,10 +79,12 @@ function agentCall(
  */
 export function useAgentApprovals({
   config,
+  sessionId,
   composer,
   notify,
 }: {
   config: Config;
+  sessionId: string;
   composer: RefObject<OpenTuiComposerHandle | null>;
   notify: (text: string) => void;
 }): {
@@ -89,7 +92,7 @@ export function useAgentApprovals({
   settleAgentCall: (callId: string) => void;
 } {
   const [calls, setCalls] = useState<readonly AgentCall[]>([]);
-  const [shown, setShown] = useState(false);
+  const [shownSessionId, setShownSessionId] = useState<string>();
 
   const settleAgentCall = useCallback(
     (callId: string) =>
@@ -155,38 +158,49 @@ export function useAgentApprovals({
       );
     });
 
-    let team: TeamManager | null = null;
-    const onRequest = (event: TeammateApprovalRequestEvent) => {
-      const { teammateName, toolName, confirmationDetails } = event;
-      if (!confirmationDetails) {
-        void event.respond(ToolConfirmationOutcome.Cancel).catch(() => {});
-        return;
-      }
-      add([
-        agentCall(
-          TEAMMATE + teammateName,
-          teammateName,
-          { callId: event.callId, name: toolName, confirmationDetails },
-          event.respond,
-        ),
-      ]);
-    };
-    const onResolved = ({
-      teammateName,
-      callId,
-    }: TeammateApprovalResolvedEvent) =>
-      settleAgentCall(keyOf(TEAMMATE + teammateName, { callId }));
-    const onTeamChange = (next: TeamManager | null) => {
-      const previous = team?.getEventEmitter();
-      previous?.off(TeamEventType.TEAMMATE_APPROVAL_REQUEST, onRequest);
-      previous?.off(TeamEventType.TEAMMATE_APPROVAL_RESOLVED, onResolved);
+    let stopTeamApprovals: (() => void) | undefined;
+    const onTeamChange = (team: TeamManager | null) => {
+      stopTeamApprovals?.();
+      stopTeamApprovals = undefined;
       setCalls((prev) =>
         prev.filter(({ owner }) => !owner.startsWith(TEAMMATE)),
       );
-      team = next;
-      const emitter = next?.getEventEmitter();
-      emitter?.on(TeamEventType.TEAMMATE_APPROVAL_REQUEST, onRequest);
-      emitter?.on(TeamEventType.TEAMMATE_APPROVAL_RESOLVED, onResolved);
+      if (!team) return;
+      const teamSessionId = team.getTeamFile().leadSessionId;
+      const ownerOf = (name: string) => `${TEAMMATE}${teamSessionId}:${name}`;
+      const onRequest = (event: TeammateApprovalRequestEvent) => {
+        const { teammateName, toolName, confirmationDetails } = event;
+        if (!confirmationDetails || !teamSessionId) {
+          void event.respond(ToolConfirmationOutcome.Cancel).catch(() => {});
+          return;
+        }
+        add([
+          {
+            ...agentCall(
+              ownerOf(teammateName),
+              teammateName,
+              { callId: event.callId, name: toolName, confirmationDetails },
+              (outcome, payload) =>
+                teamSessionId === config.getSessionId()
+                  ? event.respond(outcome, payload)
+                  : event.respond(ToolConfirmationOutcome.Cancel),
+            ),
+            teamSessionId,
+          },
+        ]);
+      };
+      const onResolved = ({
+        teammateName,
+        callId,
+      }: TeammateApprovalResolvedEvent) =>
+        settleAgentCall(keyOf(ownerOf(teammateName), { callId }));
+      const emitter = team.getEventEmitter();
+      emitter.on(TeamEventType.TEAMMATE_APPROVAL_REQUEST, onRequest);
+      emitter.on(TeamEventType.TEAMMATE_APPROVAL_RESOLVED, onResolved);
+      stopTeamApprovals = () => {
+        emitter.off(TeamEventType.TEAMMATE_APPROVAL_REQUEST, onRequest);
+        emitter.off(TeamEventType.TEAMMATE_APPROVAL_RESOLVED, onResolved);
+      };
     };
     config.onTeamManagerChange(onTeamChange);
     onTeamChange(config.getTeamManager());
@@ -199,21 +213,41 @@ export function useAgentApprovals({
     };
   }, [config, settleAgentCall]);
 
-  const requestedBy = calls[0]?.requestedBy;
+  const sessionIsCurrent = config.getSessionId() === sessionId;
+  // A failed session switch can still return to the current transcript.
+  useEffect(() => {
+    if (!sessionIsCurrent || config.getSessionId() !== sessionId) return;
+    const stale = calls.filter(
+      ({ teamSessionId }) => teamSessionId && teamSessionId !== sessionId,
+    );
+    if (!stale.length) return;
+    setCalls((prev) => prev.filter((call) => !stale.includes(call)));
+    for (const call of stale) {
+      void call.confirmationDetails.onConfirm(ToolConfirmationOutcome.Cancel);
+    }
+  }, [calls, config, sessionId, sessionIsCurrent]);
+
+  const currentCalls = calls.filter(
+    ({ teamSessionId }) =>
+      teamSessionId === undefined ||
+      (sessionIsCurrent && teamSessionId === sessionId),
+  );
+  const requestedBy = currentCalls[0]?.requestedBy;
   const waiting = requestedBy !== undefined;
   const requestedByRef = useRef(requestedBy);
   requestedByRef.current = requestedBy;
   useEffect(() => {
     if (!waiting) {
-      setShown(false);
+      setShownSessionId(undefined);
       return undefined;
     }
     let notified = false;
     const show = () => {
-      const text = composer.current?.getText();
-      if (text === '') {
+      const input = composer.current;
+      const text = input?.getText();
+      if (text === '' && !input?.hasPendingSubmission?.()) {
         clearInterval(timer);
-        setShown(true);
+        setShownSessionId(sessionId);
       } else if (text && !notified) {
         notified = true;
         notify(
@@ -227,7 +261,10 @@ export function useAgentApprovals({
     const timer = setInterval(show, COMPOSER_POLL_MS);
     show();
     return () => clearInterval(timer);
-  }, [waiting, composer, notify]);
+  }, [waiting, composer, notify, sessionId]);
 
-  return { agentCalls: shown ? calls : NO_CALLS, settleAgentCall };
+  return {
+    agentCalls: shownSessionId === sessionId ? currentCalls : NO_CALLS,
+    settleAgentCall,
+  };
 }

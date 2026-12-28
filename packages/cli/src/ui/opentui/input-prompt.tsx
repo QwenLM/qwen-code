@@ -1132,6 +1132,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     if (!props.composerHandle) return;
     props.composerHandle.current = {
       getText: () => bufferRef.current.text,
+      hasPendingSubmission: () => claimedDraftRef.current !== null,
       setText: (text) => {
         replaceText(text);
       },

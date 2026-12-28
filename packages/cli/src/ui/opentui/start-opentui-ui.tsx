@@ -207,28 +207,7 @@ function OpenTuiEntryApp({
     },
     [applyEvent],
   );
-  const { agentCalls, settleAgentCall } = useAgentApprovals({
-    config,
-    composer: composerHandle,
-    notify: useCallback(
-      (text) => void applyEvent({ type: 'info', text }),
-      [applyEvent],
-    ),
-  });
-  // An open confirmation stays in front of the ones that come later.
-  const waitingCalls = useMemo(
-    () => [...agentCalls, ...live.waitingCalls],
-    [agentCalls, live.waitingCalls],
-  );
-  const settleWaitingCall = useCallback(
-    (callId: string) => {
-      settleLiveCall(callId);
-      settleAgentCall(callId);
-    },
-    [settleLiveCall, settleAgentCall],
-  );
-  // The session the transcript belongs to, taken each time it is replaced:
-  // a session switch replaces it after the core adopted the new session.
+  // The transcript changes sessions after the core adopts the new session.
   const [transcriptSessionId, setTranscriptSessionId] = useState(() =>
     config.getSessionId(),
   );
@@ -238,6 +217,24 @@ function OpenTuiEntryApp({
       setTranscriptSessionId(config.getSessionId());
     },
     [config, resetLiveTranscript],
+  );
+  const { agentCalls, settleAgentCall } = useAgentApprovals({
+    config,
+    sessionId: transcriptSessionId,
+    composer: composerHandle,
+    notify: useCallback(
+      (text) => void applyEvent({ type: 'info', text }),
+      [applyEvent],
+    ),
+  });
+  const agentToolCall = agentCalls[0];
+  const activeToolCall = agentToolCall ?? live.waitingCalls[0];
+  const settleWaitingCall = useCallback(
+    (callId: string) => {
+      settleLiveCall(callId);
+      settleAgentCall(callId);
+    },
+    [settleLiveCall, settleAgentCall],
   );
   // The Mods' band above the prompt. OpenTUI has no session survey.
   useEffect(() => {
@@ -409,10 +406,10 @@ function OpenTuiEntryApp({
   useEffect(() => {
     streamingRef.current = live.streaming;
   }, [live.streaming]);
-  const waitingCallsRef = useRef(waitingCalls);
+  const activeToolCallRef = useRef(activeToolCall);
   useEffect(() => {
-    waitingCallsRef.current = waitingCalls;
-  }, [waitingCalls]);
+    activeToolCallRef.current = activeToolCall;
+  }, [activeToolCall]);
   // ink AppContainer's ctrl+O / alt+T toggle: one app-wide flag that forces
   // every committed thought open. It lives here rather than in the transcript
   // so the keystroke still lands while a dialog or a confirmation owns the
@@ -432,7 +429,7 @@ function OpenTuiEntryApp({
     if (slashGateway.isCommitInProgress()) return;
     if (key.name === 'd' && composerHandle.current?.getText()) return;
     const guardKey = key.name === 'd' ? 'ctrl-d' : 'ctrl-c';
-    const parked = waitingCallsRef.current[0];
+    const parked = activeToolCallRef.current;
     // Ink pre-arms C before cleanup; D only arms at an idle/confirmation boundary.
     if (key.name === 'c' || parked || !streamingRef.current) {
       if (exitGuard.press(guardKey) === 'exit') {
@@ -489,14 +486,14 @@ function OpenTuiEntryApp({
             settings.merged.ui?.showToolCallDetails !== false
           }
           mouseTracking={settings.merged.ui?.mouseTracking !== false}
-          awaitingCallId={waitingCalls[0]?.callId}
+          awaitingCallId={activeToolCall?.callId}
           activeShellCallId={shell?.owner?.callId}
           focusedShellCallId={shell?.focused ? shell.owner?.callId : undefined}
         />
       </box>
     ),
     [
-      waitingCalls,
+      activeToolCall,
       width,
       height,
       thoughtsExpanded,
@@ -643,7 +640,8 @@ function OpenTuiEntryApp({
       messageQueue={live.messageQueue}
       onPopQueue={live.popQueue}
       foregroundShellControl={live}
-      waitingToolCalls={waitingCalls}
+      waitingToolCalls={live.waitingCalls}
+      agentToolCall={agentToolCall}
       onToolCallSettled={settleWaitingCall}
       onRenderError={handleRenderError}
       composerHandle={composerHandle}

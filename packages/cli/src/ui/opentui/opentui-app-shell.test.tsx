@@ -1363,7 +1363,7 @@ describe('OpenTuiApp shell wiring', () => {
       originalHeadCommit: 'a'.repeat(40),
     };
     try {
-      renderApp({ streaming: true, waitingToolCalls: [parkedCall] });
+      renderApp({ streaming: true, agentToolCall: parkedCall });
       await settle();
       expect(mocks.state.statusLineState).toMatchObject({
         streamingState: StreamingState.WaitingForConfirmation,
@@ -5342,36 +5342,59 @@ describe('OpenTuiApp approval-mode cycling (F-2)', () => {
     expect(writes).toEqual([ApprovalMode.PLAN]);
   });
 
-  it('releases a parked call when the cycle reaches YOLO', async () => {
-    // ink pairs the mode switch with confirming whatever is already parked.
-    // Which calls qualify is selectAutoApprovals' rule, covered in
-    // live-session.test.ts; this pins the wiring, which had no caller.
-    const onToolCallSettled = vi.fn();
-    const onConfirm = vi.fn().mockResolvedValue(undefined);
-    const { config } = fakeConfig(ApprovalMode.AUTO_EDIT);
-    renderApp({
-      config,
-      approvalMode: ApprovalMode.AUTO_EDIT,
-      waitingToolCalls: [
-        {
-          callId: 'call-1',
-          name: 'run_shell_command',
-          confirmationDetails: { type: 'info', title: 'ok?', onConfirm },
-        } as never,
-      ],
-      onToolCallSettled,
-    });
-    await settle();
-    // AUTO_EDIT → AUTO releases nothing: ink's rule names only AUTO_EDIT and
-    // YOLO, and a shell call is not an edit either way.
-    await pressShiftTab();
-    expect(onConfirm).not.toHaveBeenCalled();
-    expect(onToolCallSettled).not.toHaveBeenCalled();
-    // AUTO → YOLO does.
-    await pressShiftTab();
-    expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.ProceedOnce);
-    expect(onToolCallSettled).toHaveBeenCalledWith('call-1');
-  });
+  it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO_EDIT])(
+    'releases only main-session calls when cycling from %s',
+    async (approvalMode) => {
+      const onToolCallSettled = vi.fn();
+      const onMainConfirm = vi.fn().mockResolvedValue(undefined);
+      const onAgentConfirm = vi.fn().mockResolvedValue(undefined);
+      const mainCall = {
+        callId: 'main-call',
+        name: 'write_file',
+        confirmationDetails: {
+          type: 'edit' as const,
+          title: 'Save notes?',
+          fileName: 'notes.txt',
+          filePath: '/project/notes.txt',
+          fileDiff: '',
+          originalContent: '',
+          newContent: 'example',
+          onConfirm: onMainConfirm,
+        },
+      };
+      const agentCall = {
+        ...mainCall,
+        callId: 'agent-call',
+        requestedBy: 'helper',
+        confirmationDetails: {
+          ...mainCall.confirmationDetails,
+          onConfirm: onAgentConfirm,
+        },
+      };
+      const { config } = fakeConfig(approvalMode);
+      renderApp({
+        config,
+        approvalMode,
+        waitingToolCalls: [mainCall],
+        agentToolCall: agentCall,
+        onToolCallSettled,
+      });
+      await settle();
+      if (approvalMode === ApprovalMode.AUTO_EDIT) {
+        await pressShiftTab();
+        expect(onMainConfirm).not.toHaveBeenCalled();
+        expect(onToolCallSettled).not.toHaveBeenCalled();
+      }
+      await pressShiftTab();
+      expect(onMainConfirm).toHaveBeenCalledExactlyOnceWith(
+        ToolConfirmationOutcome.ProceedOnce,
+      );
+      expect(onAgentConfirm).not.toHaveBeenCalled();
+      expect(onToolCallSettled).toHaveBeenCalledExactlyOnceWith('main-call');
+      expect(screen.getByText('tool-confirm')).toBeTruthy();
+      expect(mocks.state.toolConfirmProps?.['call']).toBe(agentCall);
+    },
+  );
 
   it('writes the next mode and repaints both chrome rows', async () => {
     const { config, writes } = fakeConfig(ApprovalMode.DEFAULT);

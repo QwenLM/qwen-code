@@ -276,12 +276,10 @@ export interface OpenTuiAppProps {
   /** Mid-turn queued prompts (queue rows + badge + Esc pop-back). */
   messageQueue?: readonly string[];
   onPopQueue?: () => OpenTuiInputSubmission | null;
-  /**
-   * Scheduler calls parked in `awaiting_approval`. The shell renders the
-   * first one as a modal dialog; settlement flows through the call's own
-   * `onConfirm` and is reported back via {@link onToolCallSettled}.
-   */
+  /** Main-session calls that are waiting for approval. */
   waitingToolCalls?: readonly WaitingCallInfo[];
+  /** The agent request that is ready to display. */
+  agentToolCall?: WaitingCallInfo;
   foregroundShellControl?: Pick<
     OpenTuiLiveTurn,
     | 'foregroundShell'
@@ -443,9 +441,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
       ) {
         emitAutoModeEntryNotices({ config, settings, addItem: addInfoItem });
       }
-      // ink's handleApprovalModeChange pairs the switch with releasing what is
-      // already parked: entering an auto-approving mode confirms those calls
-      // instead of leaving a dialog up over a mode that would not have asked.
+      // Release waiting main-session calls that the new mode auto-approves.
       for (const call of selectAutoApprovals(next, waitingToolCalls ?? [])) {
         void call.confirmationDetails
           .onConfirm(ToolConfirmationOutcome.ProceedOnce)
@@ -776,7 +772,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     [],
   );
 
-  const activeToolCall = waitingToolCalls?.[0] ?? null;
+  const activeToolCall = props.agentToolCall ?? waitingToolCalls?.[0] ?? null;
 
   // ink drives the gated-server approval queue from a renderer-agnostic hook at
   // app level; without it a `.mcp.json` checked into the project is never
@@ -1181,7 +1177,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     currentModel,
     branchName,
     activeWorktree,
-    streamingState: props.waitingToolCalls?.length
+    streamingState: activeToolCall
       ? StreamingState.WaitingForConfirmation
       : streaming
         ? StreamingState.Responding

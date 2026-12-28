@@ -3406,16 +3406,19 @@ describe('composer admission and attachment ownership', () => {
       .fn()
       .mockReturnValueOnce(admission.promise)
       .mockReturnValue(true);
-    render(<OpenTuiInputPrompt onSubmit={onSubmit} userMessages={[]} />);
+    const composerHandle: OpenTuiComposerSlot = { current: null };
+    renderPrompt({ onSubmit, composerHandle });
     await press('v', true);
     await typeText('old');
     await press('return');
     expect(currentEditor().plainText).toBe('');
+    expect(composerHandle.current?.hasPendingSubmission?.()).toBe(true);
     await typeText('new');
     await press('return');
     expect(onSubmit).toHaveBeenCalledTimes(1);
     await act(async () => admission.resolve(false));
     expect(currentEditor().plainText).toBe('old\n\nnew');
+    expect(composerHandle.current?.hasPendingSubmission?.()).toBe(false);
     await press('return');
     expect(onSubmit).toHaveBeenCalledTimes(2);
     expect(onSubmit.mock.calls[1]).toEqual([
@@ -3456,10 +3459,13 @@ describe('composer admission and attachment ownership', () => {
     const saved = pending<string | null>();
     mocks.state.saveClipboardImage.mockReturnValueOnce(saved.promise);
     const onSubmit = vi.fn(() => true);
-    render(<OpenTuiInputPrompt onSubmit={onSubmit} userMessages={[]} />);
+    const composerHandle: OpenTuiComposerSlot = { current: null };
+    renderPrompt({ onSubmit, composerHandle });
     await typeText('old');
     await press('v', true);
     await press('return');
+    expect(composerHandle.current?.getText()).toBe('');
+    expect(composerHandle.current?.hasPendingSubmission?.()).toBe(true);
     await typeText('next');
     expect(onSubmit).not.toHaveBeenCalled();
     await act(async () => saved.resolve('/tmp/old.png'));
@@ -3472,6 +3478,7 @@ describe('composer admission and attachment ownership', () => {
       }),
     );
     expect(currentEditor().plainText).toBe('next');
+    expect(composerHandle.current?.hasPendingSubmission?.()).toBe(false);
     await press('return');
     expect(onSubmit.mock.calls[1]).toEqual([
       'next',

@@ -26,14 +26,18 @@ describe('useAgentApprovals', () => {
   let registry: BackgroundTaskRegistry;
   let team: TeamEventEmitter;
   let changeTeam: (manager: TeamManager | null) => void;
+  let coreSessionId: string;
   let input: string | null;
+  let submissionPending: boolean;
   let notify: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.useFakeTimers();
     registry = new BackgroundTaskRegistry();
     team = new TeamEventEmitter();
+    coreSessionId = 'session-1';
     input = '';
+    submissionPending = false;
     notify = vi.fn();
   });
 
@@ -41,9 +45,20 @@ describe('useAgentApprovals', () => {
     vi.useRealTimers();
   });
 
+  const mountTeam = (sessionId: string | undefined) => {
+    const emitter = team;
+    act(() =>
+      changeTeam({
+        getEventEmitter: () => emitter,
+        getTeamFile: () => ({ leadSessionId: sessionId }),
+      } as unknown as TeamManager),
+    );
+  };
+
   const mount = () => {
     const config = {
       getBackgroundTaskRegistry: () => registry,
+      getSessionId: () => coreSessionId,
       getTeamManager: () => null,
       onTeamManagerChange: (callback: typeof changeTeam | null) => {
         if (callback) changeTeam = callback;
@@ -53,16 +68,24 @@ describe('useAgentApprovals', () => {
       get current() {
         return input === null
           ? null
-          : { getText: () => input!, setText: () => {} };
+          : {
+              getText: () => input!,
+              hasPendingSubmission: () => submissionPending,
+              setText: () => {},
+            };
       },
     };
-    const { result } = renderHook(() =>
-      useAgentApprovals({ config, composer, notify }),
+    const { result, rerender } = renderHook(
+      ({ sessionId }) =>
+        useAgentApprovals({ config, sessionId, composer, notify }),
+      { initialProps: { sessionId: coreSessionId } },
     );
-    act(() =>
-      changeTeam({ getEventEmitter: () => team } as unknown as TeamManager),
-    );
+    mountTeam(coreSessionId);
     return {
+      swapSession: (next: string, transcriptSessionId = next) => {
+        coreSessionId = next;
+        rerender({ sessionId: transcriptSessionId });
+      },
       shown: () =>
         result.current.agentCalls.map(
           ({ requestedBy, name }) => `${requestedBy} > ${name}`,
@@ -122,11 +145,11 @@ describe('useAgentApprovals', () => {
     };
   };
 
-  const askTeammate = (callId: string) => {
+  const askTeammate = (callId: string, teammateName = 'helper') => {
     const respond = vi.fn().mockResolvedValue(undefined);
     act(() =>
       team.emit(TeamEventType.TEAMMATE_APPROVAL_REQUEST, {
-        teammateName: 'helper',
+        teammateName,
         callId,
         toolName: 'Shell',
         toolInput: {},
@@ -193,6 +216,103 @@ describe('useAgentApprovals', () => {
     expect(view.shown()).toEqual(['inner: Write a > Shell', 'helper > Shell']);
     act(() => changeTeam(null));
     expect(view.shown()).toEqual(['inner: Write a > Shell']);
+  });
+
+  it.each(['', 'a draft'])(
+    'cancels approvals from the outgoing team with input %j',
+    async (draft) => {
+      input = draft;
+      const view = mount();
+      const helper = askTeammate('call-1');
+      const reviewer = askTeammate('call-1', 'reviewer');
+      expect(view.shown()).toHaveLength(draft ? 0 : 2);
+
+      view.swapSession('session-2');
+      const late = askTeammate('call-2');
+      expect(view.shown()).toEqual([]);
+      for (const respond of [helper, reviewer, late]) {
+        expect(respond).toHaveBeenCalledExactlyOnceWith(
+          ToolConfirmationOutcome.Cancel,
+        );
+      }
+
+      input = '';
+      team = new TeamEventEmitter();
+      mountTeam('session-2');
+      const current = askTeammate('call-1');
+      expect(view.shown()).toEqual(['helper > Shell']);
+      await view.answer();
+      expect(current).toHaveBeenCalledExactlyOnceWith(
+        ToolConfirmationOutcome.ProceedOnce,
+        undefined,
+      );
+    },
+  );
+
+  it('preserves queued approvals when a provisional session switch rolls back', () => {
+    const view = mount();
+    const first = askTeammate('call-1');
+    expect(view.shown()).toHaveLength(1);
+
+    view.swapSession('session-2', 'session-1');
+    const second = askTeammate('call-2');
+    expect(view.shown()).toEqual([]);
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+
+    view.swapSession('session-1');
+    expect(view.shown()).toHaveLength(2);
+  });
+
+  it('settles a late request after rollback to a different session', () => {
+    const view = mount();
+    view.swapSession('session-2');
+    view.swapSession('session-3', 'session-2');
+    const respond = askTeammate('call-1');
+    expect(view.shown()).toEqual([]);
+    expect(respond).not.toHaveBeenCalled();
+
+    view.swapSession('session-2');
+    expect(view.shown()).toEqual([]);
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      ToolConfirmationOutcome.Cancel,
+    );
+  });
+
+  it('cancels a stale dialog response after the core switches sessions', async () => {
+    const view = mount();
+    const respond = askTeammate('call-1');
+    coreSessionId = 'session-2';
+
+    await view.answer();
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      ToolConfirmationOutcome.Cancel,
+    );
+  });
+
+  it('cancels a request when the team has no owning session', () => {
+    const view = mount();
+    mountTeam(undefined);
+    const respond = askTeammate('call-1');
+
+    expect(view.shown()).toEqual([]);
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      ToolConfirmationOutcome.Cancel,
+    );
+  });
+
+  it('waits for a claimed submission before showing any agent approval', () => {
+    submissionPending = true;
+    const view = mount();
+    startAgent('inner', false).ask('call-1');
+    startAgent('fork', true).ask('call-1');
+    askTeammate('call-1');
+    act(() => vi.advanceTimersByTime(1000));
+    expect(view.shown()).toEqual([]);
+
+    submissionPending = false;
+    act(() => vi.advanceTimersByTime(1000));
+    expect(view.shown()).toHaveLength(3);
   });
 
   it('waits until nothing else uses the composer', () => {
