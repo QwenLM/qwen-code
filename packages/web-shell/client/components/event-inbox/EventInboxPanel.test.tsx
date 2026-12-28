@@ -28,6 +28,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 
+vi.mock('../../navigation', () => ({
+  useWebShellNavigation: () => ({ basePath: '' }),
+}));
+
 const mocks = vi.hoisted(() => ({
   scopedSessions: [] as DaemonSessionSummary[],
   available: true,

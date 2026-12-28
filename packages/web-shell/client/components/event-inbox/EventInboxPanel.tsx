@@ -51,6 +51,7 @@ import { isPageOriginDaemon } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { useWebShellNavigation } from '../../navigation';
 import { useWebShellPortalRoot } from '../../portalRoot';
+import { readNavigationUrl } from '../../utils/navigationUrl';
 import {
   SESSION_LIST_PAGE_SIZE,
   SESSION_ORGANIZATION_FEATURE,
@@ -122,12 +123,7 @@ import type {
 } from './event-inbox-types';
 import { InboxAgent, useInboxAgent } from './InboxAgent';
 import { InboxAskDrawer } from './InboxAskDrawer';
-import {
-  InboxRecords,
-  inboxNumber,
-  isInboxPath,
-  linkedInboxQuery,
-} from './InboxNumber';
+import { InboxRecords, inboxNumber, linkedInboxQuery } from './InboxNumber';
 import type {
   InboxAnalysisRequestGate,
   InboxAskManualHandoff,
@@ -188,6 +184,14 @@ export interface EventInboxPanelProps {
   initialFocusRef?: Ref<HTMLHeadingElement>;
 }
 
+function isInboxRoute(basePath: string | undefined) {
+  return (
+    basePath !== undefined &&
+    readNavigationUrl(new URL(window.location.href), basePath)?.page ===
+      'event-inbox'
+  );
+}
+
 export function EventInboxPanel({
   onClose,
   onOpenSession,
@@ -205,10 +209,9 @@ export function EventInboxPanel({
   const portalRoot = useWebShellPortalRoot();
   const connection = useConnection();
   const workspace = useWorkspace();
-  const urlNavigation = useWebShellNavigation();
+  const basePath = useWebShellNavigation()?.basePath;
   const allowNumberLink =
-    urlNavigation?.basePath !== undefined &&
-    isPageOriginDaemon(workspace.baseUrl);
+    isInboxRoute(basePath) && isPageOriginDaemon(workspace.baseUrl);
   const watches = useAutofixPrOptional();
   const scope = resolveInboxDecisionScope(
     connection.capabilities?.workspaces ?? workspace.capabilities?.workspaces,
@@ -265,10 +268,13 @@ export function EventInboxPanel({
   const mountSnapshotRef = useRef(decisions);
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
-  const [filtersOpen, setFiltersOpen] = useState(() =>
-    Boolean(linkedInboxQuery()),
+  const [searchQuery, setSearchQuery] = useState(() =>
+    isInboxRoute(basePath) ? linkedInboxQuery() : '',
   );
-  const [searchQuery, setSearchQuery] = useState(linkedInboxQuery);
+  const [filtersOpen, setFiltersOpen] = useState<boolean | undefined>(
+    searchQuery ? true : undefined,
+  );
+  const filtersExpanded = filtersOpen ?? !decisions.available;
   const eventNumber = inboxNumber(searchQuery);
   const snapshotFailure = Boolean(
     agent && decisions.reason === 'failed' && !showingAgent,
@@ -433,12 +439,12 @@ export function EventInboxPanel({
     if (!workspaceCwd) return undefined;
     return [
       ...new Set(
-        (registeredWorkspaces ?? [])
-          .filter((entry) => entry.trusted && entry.cwd === workspaceCwd)
+        (visibleWorkspaces ?? [])
+          .filter((entry) => entry.trusted)
           .map((entry) => entry.id),
       ),
     ].sort();
-  }, [registeredWorkspaces, workspaceCwd]);
+  }, [visibleWorkspaces, workspaceCwd]);
 
   const resolveOpenSessionCwd = useCallback(
     (workspaceId: string): string | undefined => {
@@ -748,8 +754,9 @@ export function EventInboxPanel({
   );
   const [recordsOpen, setRecordsOpen] = useState(false);
   useEffect(() => {
+    if (basePath === undefined) return;
     function syncLink() {
-      if (!isInboxPath(window.location.pathname)) return;
+      if (!isInboxRoute(basePath)) return;
       const query = linkedInboxQuery();
       setSearchQuery(query);
       if (!query) return;
@@ -764,15 +771,16 @@ export function EventInboxPanel({
     window.addEventListener('popstate', syncLink);
     return () => {
       window.removeEventListener('popstate', syncLink);
-      if (isInboxPath(window.location.pathname)) return;
       const url = new URL(window.location.href);
+      const route = readNavigationUrl(url, basePath);
+      if (!route || route.page === 'event-inbox') return;
       if (!url.searchParams.has('inboxEvent')) return;
       url.searchParams.delete('inboxEvent');
       window.history.replaceState(window.history.state, '', url);
     };
-  }, []);
+  }, [basePath]);
   useEffect(() => {
-    if (!isInboxPath(window.location.pathname)) return;
+    if (!isInboxRoute(basePath)) return;
     const url = new URL(window.location.href);
     const value = eventNumber ? `E${eventNumber}` : '';
     const params = url.searchParams.getAll('inboxEvent');
@@ -784,7 +792,7 @@ export function EventInboxPanel({
     if (value) url.searchParams.set('inboxEvent', value);
     else url.searchParams.delete('inboxEvent');
     window.history.replaceState(window.history.state, '', url);
-  }, [eventNumber]);
+  }, [eventNumber, basePath]);
   const [selectedEventId, setSelectedEventId] = useState<string | undefined>(
     undefined,
   );
@@ -1509,7 +1517,7 @@ export function EventInboxPanel({
           <InboxAgent
             client={workspace.client}
             initial={agent}
-            workspaces={registeredWorkspaces}
+            workspaces={visibleWorkspaces}
             narrow={isNarrow}
             allowNumberLink={allowNumberLink}
             decisions={decisions}
@@ -1598,7 +1606,7 @@ export function EventInboxPanel({
           onClose={() => setAskOpen(false)}
           client={workspace.client}
           initial={agent}
-          workspaces={registeredWorkspaces}
+          workspaces={visibleWorkspaces}
           scopeDefault={askScopeDefault}
           target={askTarget}
           narrow={isNarrow}
@@ -1782,15 +1790,11 @@ export function EventInboxPanel({
               </div>
             )}
 
-            <details
-              className={styles.filters}
-              open={!decisions.available || filtersOpen || recordsOpen}
-            >
+            <details className={styles.filters} open={filtersExpanded}>
               <summary
                 onClick={(event) => {
                   event.preventDefault();
-                  if (!decisions.available || recordsOpen) return;
-                  setFiltersOpen(!filtersOpen);
+                  setFiltersOpen(!filtersExpanded);
                 }}
               >
                 {t('eventInbox.home.filters')}
@@ -1902,7 +1906,10 @@ export function EventInboxPanel({
                   size="sm"
                   variant="outline"
                   aria-expanded={recordsOpen}
-                  onClick={() => setRecordsOpen(!recordsOpen)}
+                  onClick={() => {
+                    if (!recordsOpen) setFiltersOpen(true);
+                    setRecordsOpen(!recordsOpen);
+                  }}
                 >
                   {t('eventInbox.number.title')}
                 </Button>

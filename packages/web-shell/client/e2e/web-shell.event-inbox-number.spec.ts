@@ -11,7 +11,9 @@ import {
 } from './utils/mockDaemon';
 
 for (const width of [375, 1360]) {
-  test(`numbered event snapshot at ${width}px`, async ({ page }, testInfo) => {
+  test(`numbered event snapshot at ${width}px @smoke`, async ({
+    page,
+  }, testInfo) => {
     await page.setViewportSize({ width, height: 812 });
     const scenario = createWebShellDaemonScenario({
       workspaceCwd: '/tmp/inbox-number',

@@ -20,7 +20,7 @@ import { I18nProvider } from '../../i18n';
 
 const mocks = vi.hoisted(() => ({
   workspaceBaseUrl: undefined as string | undefined,
-  navigationEnabled: true,
+  basePath: '' as string | undefined,
   containerWidth: 1280,
   outerConnection: {
     status: 'connected' as const,
@@ -113,7 +113,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 
 vi.mock('../../navigation', () => ({
   useWebShellNavigation: () =>
-    mocks.navigationEnabled ? { basePath: '/agentic-code' } : undefined,
+    mocks.basePath === undefined ? undefined : { basePath: mocks.basePath },
 }));
 
 vi.mock('../../daemon/availability-context.js', () => ({
@@ -218,7 +218,7 @@ describe('EventInboxPanel numbered records boundaries', () => {
     window.localStorage.clear();
     window.history.replaceState(null, '', '/event-inbox');
     mocks.workspaceBaseUrl = undefined;
-    mocks.navigationEnabled = true;
+    mocks.basePath = '';
     mocks.containerWidth = 1280;
     mockScopedSessionsResult.sessions = [];
     mockClient.getInboxAgent.mockReset();
@@ -336,7 +336,7 @@ describe('EventInboxPanel numbered records boundaries', () => {
     expect(screen.getByRole('button', { name: 'Copy link E123' })).toBeTruthy();
 
     cleanup();
-    mocks.navigationEnabled = false;
+    mocks.basePath = undefined;
     renderPanel({
       includeOtherWorkspaces: false,
       workspaceCwd: '/repo/alpha',
@@ -349,7 +349,7 @@ describe('EventInboxPanel numbered records boundaries', () => {
     expect(screen.queryByRole('button', { name: 'Copy link E123' })).toBeNull();
 
     cleanup();
-    mocks.navigationEnabled = true;
+    mocks.basePath = '';
     mocks.workspaceBaseUrl = 'https://remote.example';
     renderPanel({
       includeOtherWorkspaces: false,
@@ -361,6 +361,86 @@ describe('EventInboxPanel numbered records boundaries', () => {
       screen.getByRole('button', { name: 'Copy number E123' }),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Copy link E123' })).toBeNull();
+  });
+
+  it.each([undefined, '/shell'])(
+    'leaves host-owned URLs alone with navigation base %s',
+    async (basePath) => {
+      mocks.basePath = basePath;
+      window.history.replaceState(
+        null,
+        '',
+        '/host/event-inbox?inboxEvent=E124',
+      );
+      mockClient.getInboxEvent.mockResolvedValue({ event: alphaEvent });
+      const view = renderPanel();
+      const input = screen.getByTestId<HTMLInputElement>('event-inbox-search');
+      expect(input.value).toBe('');
+      fireEvent.change(input, { target: { value: 'E123' } });
+      expect(await screen.findByText('Alpha numbered')).toBeTruthy();
+      expect(
+        screen.queryByRole('button', { name: 'Copy link E123' }),
+      ).toBeNull();
+      expect(location.search).toBe('?inboxEvent=E124');
+      window.history.replaceState(
+        null,
+        '',
+        '/host/event-inbox?inboxEvent=E125',
+      );
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      expect(input.value).toBe('E123');
+      fireEvent.change(input, { target: { value: '' } });
+      expect(location.search).toBe('?inboxEvent=E125');
+      window.history.replaceState(null, '', '/host/session/x?inboxEvent=E126');
+      view.unmount();
+      expect(location.search).toBe('?inboxEvent=E126');
+    },
+  );
+
+  it('only shares Ask AI sources inside the locked workspace', async () => {
+    mocks.basePath = '/shell';
+    window.history.replaceState(null, '', '/shell/event-inbox');
+    mockClient.getInboxAgent.mockResolvedValue({
+      models: [{ id: 'model', label: 'Model' }],
+      defaultModelId: 'model',
+      messages: [],
+    });
+    mockClient.analyzeInbox.mockResolvedValue({
+      answer: 'Two sources',
+      events: [alphaEvent, betaEvent],
+      groups: [
+        {
+          title: 'Sources',
+          disposition: 'info',
+          reason: 'Two workspaces',
+          eventIds: [alphaEvent.id, betaEvent.id],
+        },
+      ],
+    });
+    const view = renderPanel({
+      workspaceCwd: '/repo/alpha',
+      includeOtherWorkspaces: false,
+    });
+    fireEvent.click(await screen.findByTestId('event-inbox-ask-ai-button'));
+    fireEvent.click(screen.getByTestId('inbox-ask-scope-all'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'List all events' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await screen.findByTestId('inbox-ask-event-ev-alpha');
+    expect(screen.getByRole('button', { name: 'Copy link E123' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Copy number E124' }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Copy link E124' })).toBeNull();
+    view.rerender(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'Copy link E124' })).toBeTruthy();
   });
 
   it('omits copy-link on an exact numbered deep link for a remote daemon', async () => {
@@ -399,10 +479,11 @@ describe('EventInboxPanel numbered records boundaries', () => {
   });
 
   it('clears selected side pane when popstate enters a numbered deep link', async () => {
+    mocks.basePath = '/shell';
     mocks.containerWidth = 360;
     mockScopedSessionsResult.sessions = [makeSession({ hasTurnError: true })];
     mockClient.getInboxEvent.mockResolvedValue({ event: alphaEvent });
-    window.history.replaceState(null, '', '/event-inbox');
+    window.history.replaceState(null, '', '/shell/event-inbox');
     renderPanel();
     const card = await screen.findByTestId('event-inbox-card');
     fireEvent.click(card);
@@ -411,7 +492,11 @@ describe('EventInboxPanel numbered records boundaries', () => {
     ).toBeTruthy();
     expect(screen.getByTestId('event-inbox-side-pane')).toBeTruthy();
 
-    window.history.replaceState(null, '', '/event-inbox?inboxEvent=E123');
+    window.history.replaceState(
+      null,
+      '',
+      '/shell/event-inbox/?inboxEvent=E123',
+    );
     act(() => {
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
@@ -443,5 +528,8 @@ describe('EventInboxPanel numbered records boundaries', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(screen.queryByRole('region', { name: 'Inbox Agent' })).toBeNull();
+    expect(screen.queryByTestId('event-inbox-ask-ai-button')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Inbox Agent' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Model settings' })).toBeNull();
   });
 });

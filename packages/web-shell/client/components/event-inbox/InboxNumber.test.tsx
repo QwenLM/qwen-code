@@ -98,8 +98,11 @@ it('loads one snapshot, skips unnumbered and invalid rows and copies only a clea
   });
   const getInboxEvent = vi.fn();
   render(records({ requestRest, getInboxEvent }));
-  fireEvent.click(await screen.findByText('E123'));
-  expect(await screen.findByText('Copied!')).toBeTruthy();
+  const number = await screen.findByText('E123');
+  await act(async () => {
+    fireEvent.click(number);
+  });
+  expect(screen.getByRole('status').textContent).toBe('Copied!');
   expect(writeText).toHaveBeenCalledWith('E123');
   writeText.mockRejectedValueOnce(new Error());
   fireEvent.click(screen.getByText('Copy link'));
@@ -350,8 +353,11 @@ it('falls back to execCommand when the Clipboard API is unavailable', async () =
         }),
       }),
     );
-    fireEvent.click(await screen.findByText('E123'));
-    expect(await screen.findByText('Copied!')).toBeTruthy();
+    const number = await screen.findByText('E123');
+    await act(async () => {
+      fireEvent.click(number);
+    });
+    expect(screen.getByRole('status').textContent).toBe('Copied!');
     expect(execCommand).toHaveBeenCalledWith('copy');
   } finally {
     if (descriptor) Object.defineProperty(document, 'execCommand', descriptor);

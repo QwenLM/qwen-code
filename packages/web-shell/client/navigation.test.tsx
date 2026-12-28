@@ -86,6 +86,13 @@ describe('navigation protocol', () => {
     expect(
       buildNavigationUrl(
         inbox,
+        { page: 'event-inbox' },
+        '/other',
+      ).searchParams.has('inboxEvent'),
+    ).toBe(false);
+    expect(
+      buildNavigationUrl(
+        inbox,
         { page: 'chat', sessionId: 's1' },
         '/agentic-code',
       ).searchParams.has('inboxEvent'),

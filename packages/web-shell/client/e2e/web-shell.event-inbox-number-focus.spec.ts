@@ -34,6 +34,43 @@ function sessions() {
   ];
 }
 
+test('Filters can be collapsed and reopened without Assist @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await installMockDaemon(
+    page,
+    createWebShellDaemonScenario({
+      workspaceCwd,
+      sessionId: 'idle-session',
+      sessions: sessions(),
+    }),
+    { baseURL },
+  );
+  await page.route('**/daemon/inbox/agent', (route) =>
+    route.fulfill({ json: { models: [], messages: [] } }),
+  );
+  await page.route('**/daemon/inbox', (route) =>
+    route.fulfill({ json: { events: [] } }),
+  );
+  await page.goto('/event-inbox');
+  const search = page.getByTestId('event-inbox-search');
+  const summary = page
+    .locator('details')
+    .filter({ has: search })
+    .locator('summary');
+  await expect(search).toBeVisible();
+  await summary.click();
+  await expect(search).toBeHidden();
+  await summary.press('Enter');
+  await expect(search).toBeVisible();
+  await page.getByRole('button', { name: 'Numbered events' }).click();
+  await expect(search).toBeVisible();
+  await summary.press('Enter');
+  await expect(search).toBeHidden();
+});
+
 for (const width of [375, 1360]) {
   test(`Event Inbox search keeps filters open and focus after clearing at ${width}px`, async ({
     page,

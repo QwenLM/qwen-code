@@ -136,7 +136,7 @@ export function buildNavigationUrl(
   url.searchParams.delete('scope');
   if (
     route.page !== 'event-inbox' ||
-    !/\/event-inbox\/?$/.test(current.pathname)
+    readNavigationUrl(current, base)?.page !== 'event-inbox'
   ) {
     url.searchParams.delete('inboxEvent');
   }
