@@ -165,7 +165,7 @@ export type ChildRequestHandlers = {
   ): Promise<ResultOf<DaemonToChildRequests, M>>;
   ```
 
-  现有的 `requestSessionStatus`、`requestWorkspaceStatus`、`invokeWorkspaceCommand` 把 `method: string` 加调用方自填的 `<T>` 改成 `M extends ...`，返回类型由方法表推出。serve 里写了 `<T>` 的调用点删掉类型参数。方法所在的家族还没有类型时，`invokeWorkspaceCommand` 对它返回 `unknown`，由调用点收窄。之后协议里改一个字段，读这个字段的 bridge 或 serve 代码就编译不过。
+  现有的 `requestSessionStatus`、`requestWorkspaceStatus`、`invokeWorkspaceCommand` 把 `method: string` 加调用方自填的 `<T>` 改成 `M extends ...`，返回类型由方法表推出。serve 里写了 `<T>` 的调用点删掉类型参数。方法所在的家族还没有类型时，`invokeWorkspaceCommand` 对它返回 `unknown`，由调用点收窄；`queryWorkspaceStatus` 则返回调用点为“没有子进程在运行”准备的那个答案的类型。之后协议里改一个字段，读这个字段的 bridge 或 serve 代码就编译不过。
 
 - **旧子进程一端。** 只做两件事：私有方法返回处的 `as unknown as Record<string, unknown>` 换成带类型的小函数 `childResult(method, value)`，它要求 `value` 是 `ResultOf<...>`，返回 `Record<string, unknown>`，唯一一处转换在它里面（只写 `satisfies` 不行：接口类型没有索引签名，不能赋给 `Record<string, unknown>`，这也是现在到处要转换的原因）【核实，最小样例】；发通知和反向请求的地方改用带类型的小包装 `notifyDaemon(connection, method, params)`、`requestDaemon(connection, method, params)`。参数的手写校验（`acpAgent.ts` 里有 293 处 `RequestError.invalidParams`）不动，分发函数的签名不动。`acpAgent.ts` 超过 5000 行，按规定不能变长；这些改动不增加行数，新的包装放在新模块里。
 - **新子进程一端。** 用 `Partial<ChildRequestHandlers>` 写处理表，参数和返回值都有类型；没写的键就是不支持。
@@ -218,7 +218,7 @@ export interface ChildUnderTest {
   launch(sandbox: {
     home: string;
     cwd: string;
-    /** 所有模型请求都必须发到这里。 */
+    /** 所有模型请求都必须发到这里。要配两个模型，供用例切换。 */
     modelBaseUrl: string;
     /** 一个 OpenAI Videos 服务；`env` 让 Node.js 信任它的证书。 */
     videoBaseUrl: string;
@@ -306,7 +306,7 @@ conformance.childToDaemonNotification(
 
 **CI。** 对旧子进程的运行加一个根脚本 `test:acp-conformance`，放进 `ci.yml` 里 `Integration Tests (no-AK)` 任务的第二个分片：那里已有构建产物，用的也是假模型，不需要密钥。对新子进程的运行由负责新子进程的团队加进 `harness-ci.yml`。两个坏子进程的元测试不需要构建产物，随包自己的单测运行。
 
-**规模和时间。** 步骤 4 落地时夹具约 1,100 行，是原先估计的两倍；加上轮次控制后约 1,500 行，含元测试和坏子进程。生命周期文件的 14 个用例约 430 行，轮次控制文件的 18 个约 580 行。【测量】三张方法表合计 146 项，每项一个 15–40 行的用例，还会增加约 3,000–4,500 行，随家族分批到位。【假设】这 32 个用例在 10 核 Mac 上对旧子进程跑约 4 秒，对坏子进程跑一遍 2 到 5 秒。【测量】全部用例的运行时间目标仍是 5 分钟以内。
+**规模和时间。** 步骤 4 落地时夹具约 1,100 行，是原先估计的两倍；加上轮次控制后约 1,500 行，含元测试和坏子进程。生命周期文件的 14 个用例约 430 行，轮次控制文件的 18 个约 580 行，批次 6 的 18 个分在两个文件里，约 600 行，历史文件的 9 个约 440 行。【测量】三张方法表合计 146 项，每项一个 15–40 行的用例，还会增加约 3,000–4,500 行，随家族分批到位。【假设】这 59 个用例在 10 核 Mac 上对旧子进程跑约 6 秒，对坏子进程跑一遍 2 到 5 秒。对新子进程跑约 85 秒，几乎都花在等清单里那些不会来的通知上，每条等 10 秒。【测量】全部用例的运行时间目标仍是 5 分钟以内。
 
 ### 为客户端层留的位置
 

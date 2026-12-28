@@ -22,6 +22,8 @@ export type OptionalCapability =
 /** What a case needs the model to do. Each child has tools of its own for it. */
 export interface Actions {
   readFile: { path: string };
+  /** The file does not exist yet. */
+  createFile: { path: string; content: string };
   /** Starts the shell command and ends the tool call while it still runs. */
   runInBackground: { command: string };
   generateVideo: { prompt: string };
@@ -52,7 +54,7 @@ export interface ChildUnderTest {
   launch(sandbox: {
     home: string;
     cwd: string;
-    /** Every model request must go here. */
+    /** Every model request must go here. Set up two models, for a switch. */
     modelBaseUrl: string;
     /** An OpenAI Videos service; `env` makes Node.js trust its certificate. */
     videoBaseUrl: string;

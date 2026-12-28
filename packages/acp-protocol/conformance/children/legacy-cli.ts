@@ -31,6 +31,11 @@ const legacyCli: ChildUnderTest = {
         modelProviders: {
           openai: [
             {
+              id: 'other-fake-model',
+              baseUrl: modelBaseUrl,
+              envKey: 'OPENAI_API_KEY',
+            },
+            {
               id: 'fake-video-model',
               videoOnly: true,
               videoProtocol: 'openai-videos',
@@ -58,6 +63,10 @@ const legacyCli: ChildUnderTest = {
     readFile: (input) => ({
       name: 'read_file',
       input: { file_path: input.path },
+    }),
+    createFile: (input) => ({
+      name: 'write_file',
+      input: { file_path: input.path, content: input.content },
     }),
     runInBackground: ({ command }) => ({
       name: 'run_shell_command',

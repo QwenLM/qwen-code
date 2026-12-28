@@ -15,8 +15,10 @@ import {
   ndJsonStream,
   RequestError,
   type InitializeRequest,
+  type NewSessionResponse,
   type PromptResponse,
   type SessionNotification,
+  type SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import {
   MID_TURN_GOAL_HANDOFF_METHOD,
@@ -160,6 +162,10 @@ export async function startDaemon(
             : { outcome: 'cancelled' },
         };
       },
+      writeTextFile: async ({ path, content }) => {
+        await writeFile(path, content);
+        return {};
+      },
       extMethod: async (method, params) => {
         record('request', method, params);
         const answer = answers.get(method);
@@ -288,6 +294,18 @@ export async function startDaemon(
     ): Promise<Params> =>
       (await nextMessage(kind, method, matches, withinMs)).params;
 
+  /** The child's whole answer to a new session. */
+  const openSession = (
+    requestedId: string = randomUUID(),
+  ): Promise<NewSessionResponse> =>
+    settled(
+      connection.newSession({
+        cwd: sandbox.project,
+        mcpServers: [],
+        _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId },
+      }),
+    );
+
   return {
     /** The child's answer to the handshake. */
     handshake: settled(
@@ -312,16 +330,31 @@ export async function startDaemon(
       notImplemented.clear();
     },
 
+    openSession,
+
     /** Opens a session, under this id as the daemon can ask for one. */
-    async newSession(requestedId: string = randomUUID()): Promise<string> {
-      const { sessionId } = await settled(
-        connection.newSession({
+    newSession: async (requestedId?: string): Promise<string> =>
+      (await openSession(requestedId)).sessionId,
+
+    /** The child sends the history as updates. */
+    async loadSession(sessionId: string): Promise<void> {
+      await settled(
+        connection.loadSession({
+          sessionId,
           cwd: sandbox.project,
           mcpServers: [],
-          _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId },
         }),
       );
-      return sessionId;
+    },
+
+    async setMode(sessionId: string, modeId: string): Promise<void> {
+      await settled(connection.setSessionMode({ sessionId, modeId }));
+    },
+
+    async setModel(sessionId: string, modelId: string): Promise<void> {
+      await settled(
+        connection.unstable_setSessionModel({ sessionId, modelId }),
+      );
     },
 
     prompt(
@@ -357,6 +390,12 @@ export async function startDaemon(
 
     cancel: (sessionId: string): Promise<void> =>
       connection.cancel({ sessionId }),
+
+    /** The standard updates of this session during this case. */
+    updates: (sessionId: string): SessionUpdate[] =>
+      updates
+        .filter((update) => update.sessionId === sessionId)
+        .map(({ update }) => update),
 
     /** The agent's text in this session during this case. */
     answerText: (sessionId: string): string =>
