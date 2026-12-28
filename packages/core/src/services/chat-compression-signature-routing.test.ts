@@ -368,6 +368,11 @@ describe('cold compression signature routing', () => {
         plaintext: true,
       }),
     };
+    const signedThoughtTextPart = {
+      text: 'short thought',
+      thought: true as const,
+      thoughtSignature: 'gAAAAAB' + 'd'.repeat(40_000),
+    };
 
     // Unknown route stays conservative (#9455).
     expect(isThoughtSignatureSentOnWire(opaqueThoughtPart)).toBe(true);
@@ -412,6 +417,15 @@ describe('cold compression signature routing', () => {
           authType,
         ),
       ).toBeGreaterThan(40_000);
+      // Thought text is sent as reasoning_content; only the signature is dropped.
+      expect(
+        estimatePartChars(
+          signedThoughtTextPart,
+          DEFAULT_IMAGE_TOKEN_ESTIMATE,
+          undefined,
+          authType,
+        ),
+      ).toBe(signedThoughtTextPart.text.length);
     }
 
     // OpenAI Responses API: only encrypted Responses reasoning payloads are sent.
@@ -466,6 +480,35 @@ describe('cold compression signature routing', () => {
         AuthType.USE_ANTHROPIC,
       ),
     ).toBeLessThan(200);
+    // Native thought text keeps billing alongside its on-wire signature; a
+    // foreign Responses signature is dropped while its text is still counted.
+    expect(
+      estimatePartChars(
+        signedThoughtTextPart,
+        DEFAULT_IMAGE_TOKEN_ESTIMATE,
+        undefined,
+        AuthType.USE_ANTHROPIC,
+      ),
+    ).toBe(
+      signedThoughtTextPart.text.length +
+        signedThoughtTextPart.thoughtSignature.length,
+    );
+    const responsesForeignTextPart = {
+      text: 'foreign reasoning text',
+      thought: true as const,
+      thoughtSignature: JSON.stringify({
+        id: 'rs_3',
+        encrypted_content: 'e'.repeat(40_000),
+      }),
+    };
+    expect(
+      estimatePartChars(
+        responsesForeignTextPart,
+        DEFAULT_IMAGE_TOKEN_ESTIMATE,
+        undefined,
+        AuthType.USE_ANTHROPIC,
+      ),
+    ).toBe(responsesForeignTextPart.text.length);
 
     // Gemini / Vertex: native thought & functionCall signatures are sent; Responses payloads are stripped.
     for (const authType of [AuthType.USE_GEMINI, AuthType.USE_VERTEX_AI]) {
@@ -530,5 +573,45 @@ describe('cold compression signature routing', () => {
     expect(warn).not.toHaveBeenCalledWith(
       expect.stringContaining('is too small for the current payload'),
     );
+  });
+
+  it('does not bill unsent signatures when admitting manual compression without a usage anchor', async () => {
+    const config = fakeConfig({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://proxy.example.org/v1',
+    });
+    const generateContentStream = vi
+      .fn()
+      .mockResolvedValue(streamOf(modelChunk([{ text: 'answer' }], 'STOP')));
+    vi.mocked(config.getContentGenerator).mockReturnValue({
+      generateContentStream,
+    } as unknown as ContentGenerator);
+    const sent = mockSideQuery(config);
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory([
+      userText('original request: port the parser'),
+      content(
+        'model',
+        {
+          text: '',
+          thought: true,
+          thoughtSignature: 'gAAAAAB' + 's'.repeat(WINDOW * 4),
+        },
+        { text: 'visible old answer '.repeat(400) },
+      ),
+      userText('follow up'),
+      modelText('visible final answer '.repeat(400)),
+    ]);
+    expect(chat.getLastPromptTokenCount()).toBe(0);
+
+    const info = await chat.tryCompress('manual', true);
+
+    expect(info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    // Wire-aware OpenAI history estimate (~4K visible tokens), not the ~65K
+    // tokens of unsent Anthropic signatures.
+    expect(info.originalTokenCount).toBeLessThan(10_000);
+    expect(sent).toHaveLength(1);
+    expect(signatureChars(sent[0]!.contents)).toBe(0);
   });
 });

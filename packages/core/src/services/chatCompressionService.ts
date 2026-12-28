@@ -2237,6 +2237,10 @@ export class ChatCompressionService {
         // restoration/temporal context, not the retained tail, a second time.
         newTokenCount += restorationTokenCount;
       } else {
+        // Keep the pre-compression visible estimate on the conservative basis
+        // (all recorded signatures counted) so it still matches an
+        // `originalTokenCount` that may have been reported by an earlier route
+        // or included stripped signatures.
         const estimatedOriginalVisibleTokenCount = estimateContentTokens(
           curatedHistory,
           slimmingConfig.imageTokenEstimate,

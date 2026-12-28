@@ -3176,7 +3176,7 @@ export class LlmChat {
         ? originalTokenCountOverride.isEstimated
         : options?.precomputedEffectiveTokens !== undefined ||
           this.promptCountIsEstimateDerived();
-    const activeAuthType = this.config.getContentGeneratorConfig()?.authType;
+    const activeAuthType = this.config.getContentGeneratorConfig?.()?.authType;
     const originalTokenCount =
       originalTokenCountOverride !== undefined
         ? originalTokenCountOverride.count
@@ -3392,7 +3392,7 @@ export class LlmChat {
     // Use the same estimator on both sides so the NOOP gate compares
     // apples to apples. The API-authoritative lastPromptTokenCount is
     // then adjusted by the estimated delta — never replaced wholesale.
-    const activeAuthType = this.config.getContentGeneratorConfig()?.authType;
+    const activeAuthType = this.config.getContentGeneratorConfig?.()?.authType;
     const beforeEstimate = estimateContentTokens(
       this.history,
       undefined,
@@ -6119,7 +6119,7 @@ export class LlmChat {
               imageTokenEstimate: resolveSlimmingConfig(
                 self.config.getChatCompression(),
               ).imageTokenEstimate,
-              authType: requestAuthType,
+              authType: retryRoute.cgConfig?.authType ?? requestAuthType,
               getRecoveryContents: () => {
                 self.history.push(recoveryUserContent);
                 const contents = self.getRequestHistoryForRoute(
