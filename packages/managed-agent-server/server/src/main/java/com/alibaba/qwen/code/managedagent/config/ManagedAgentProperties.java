@@ -1054,6 +1054,7 @@ public class ManagedAgentProperties
         private List<String> subagentApprovalModeAllowedActors = List.of();
         private List<String> subagentApprovalModeAllowedSources = List.of();
         private String subagentApprovalModeMax = "default";
+        private String platformPackagesFile = "";
 
         public void setAllowedActors(List<String> value) { allowedActors = List.copyOf(value); }
 
@@ -1097,6 +1098,10 @@ public class ManagedAgentProperties
                 throw new IllegalStateException(
                         "Invalid qwen.managed-agent.extensions.subagent-approval-mode-max: "
                                 + subagentApprovalModeMax);
+            }
+            if (!platformPackagesFile.isBlank() && !enabled) {
+                throw new IllegalStateException("qwen.managed-agent.extensions.platform-packages-file"
+                        + " requires qwen.managed-agent.extensions.enabled");
             }
         }
     }

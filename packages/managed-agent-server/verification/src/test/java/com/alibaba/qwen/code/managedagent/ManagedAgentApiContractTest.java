@@ -2179,12 +2179,22 @@ class ManagedAgentApiContractTest {
         exchange(drift, "refreshWebShellSessionPrs", 404,
                 post(WEB_SHELL + "/sessions/prs/refresh").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\"}");
+        exchange(drift, "webShellWorkspaceGitInspect", 404,
+                post(WEB_SHELL + "/workspaces/git/inspect").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"changes\"}");
         exchange(drift, "webShellWorkspaceGitRead", 404,
                 post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
         exchange(drift, "webShellWorkspaceGitHubPrsList", 404,
                 post(WEB_SHELL + "/workspaces/github/prs/list").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"workspaceId\":\"ws-missing\"}");
+        String preview = "{\"workspaceId\":\"ws-missing\",\"version\":1,\"clientId\":\"client\",\"cwdRelative\":\".\"";
+        exchange(drift, "webShellWorkspaceGitHubPrPreview", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/preview").header(TENANT, tenant).principal(actor(tenant)),
+                preview + "}");
+        exchange(drift, "webShellWorkspaceGitHubPrPreviewChecks", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/preview-checks").header(TENANT, tenant).principal(actor(tenant)),
+                preview + ",\"previewId\":\"missing\",\"number\":1,\"headSha\":\"" + "a".repeat(40) + "\"}");
         exchange(drift, "webShellWorkspaceGitHubPrResolve", 404,
                 post(WEB_SHELL + "/workspaces/github/prs/resolve").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"workspaceId\":\"ws-missing\",\"ref\":\"#1\"}");
@@ -3848,6 +3858,20 @@ class ManagedAgentApiContractTest {
                     .at("/error/code").asText())
                     .isEqualTo("session_not_found");
         }
+    }
+
+    @Test
+    void gitInspectRequiresOnlySessionAndOperationSpecificFields() {
+        String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitInspect"));
+        var request = objectMapper.createObjectNode().put("sessionId", "s").put("operation", "changes");
+        assertThat(CONTRACT.validate(pointer, request)).isEmpty();
+        for (String field : List.of("baseCommit", "scopeVersion", "workspaceId", "cwdRelative", "snapshot")) {
+            assertThat(CONTRACT.validate(pointer, request.deepCopy().put(field, "a".repeat(64)))).as(field).isNotEmpty();
+        }
+        assertThat(CONTRACT.validate(pointer, request.put("operation", "patch"))).isNotEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("snapshot", "A".repeat(64)))).isNotEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("snapshot", "a".repeat(64)))).isEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("sessionId", ""))).isNotEmpty();
     }
 
     @Test

@@ -405,7 +405,9 @@ describe('ACP child session sharding (single-factory)', () => {
     });
 
     await bridge.invokeWorkspaceCommand('qwen/permissions/setRules', {
+      cwd: WS_A,
       scope: 'workspace',
+      ruleType: 'allow',
       rules: [],
     });
     expect(

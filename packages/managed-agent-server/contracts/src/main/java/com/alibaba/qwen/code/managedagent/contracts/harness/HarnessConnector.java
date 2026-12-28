@@ -367,9 +367,17 @@ public interface HarnessConnector extends AutoCloseable {
     public record RecoveryStatus(String state, String reasonCode, String promptId,
             boolean inputSettled, boolean continuationReady, boolean nextTurnAllowed) {}
 
-    /** Inspects an existing attachment without loading or acquiring anything. */
+    /**
+     * Inspects an existing attachment for a Session view, without loading or acquiring anything.
+     * The read fails early when the holder does not answer, so that the view does not hang.
+     */
     public default RecoveryStatus inspectRecovery(String tenantId, String sessionId, String promptId) {
         return null;
+    }
+
+    /** The same inspection for a caller that acts on the answer: the holder gets the full request timeout. */
+    public default RecoveryStatus confirmRecovery(String tenantId, String sessionId, String promptId) {
+        return inspectRecovery(tenantId, sessionId, promptId);
     }
 
     /**

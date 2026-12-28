@@ -635,9 +635,10 @@ jobs:
           MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
         run: 'mvn --batch-mode --no-transfer-progress -DskipTests -Dgpg.skip=true package'
 
-  # The Flyway duplicate-version guard is the fast filename scan. Server
-  # resources and Java migrations share one version sequence, including any
-  # migrations supplied by its compile-scope SDK dependency.
+  # The Flyway duplicate-version guard is the fast filename scan. Managed
+  # schema SQL migrations under classpath:db/managed-schema share one version
+  # sequence across the server and any migrations supplied by its compile-scope
+  # SDK dependency.
   #
   # Trusted triggers run on the ECS pool (#13245): a five-second scan sat 26
   # minutes in the hosted queue. Untrusted fork PRs stay hosted, and the
@@ -1689,14 +1690,19 @@ jobs:
     # the FG13c remaining prompt-Hook and lifecycle-DELETE Harness-kill cells
     # in HostedHookFaultGatesIT add 75 s (2x their measured 37.5 s warm Linux
     # samples on JDK 21 + MySQL 8.0.46: 17.1 s plus 20.4 s), moving the fork
-    # to 14432 s and Verify to 251 minutes; HostedShellEnvironmentProcessIT
-    # adds 47 s (2x its measured 23.5 s on Linux JDK 21), moving the fork to
-    # 14479 s and Verify to 252 minutes;
+    # to 14432 s and Verify to 251 minutes; the FG8c Broker-restart
+    # held-Runtime backfill cell
+    # (HostedMonitorRunFaultGatesIT.fg8cBrokerRestartBackfillRetiresUnprovenHoldOnMySql)
+    # adds 60 s (2x its ~30 s Linux budget covering Spring restart and the
+    # 10 s writer-lease lapse), moving the fork to 14492 s and Verify to
+    # 252 minutes;
+    # HostedShellEnvironmentProcessIT adds 47 s (2x its measured 23.5 s on
+    # Linux JDK 21), moving the fork to 14539 s and Verify to 253 minutes;
     # the Broker fault gates use 20,
-    # and admission plus O4 keep per-fork ceilings) plus an 18-minute
+    # and admission plus O4 keep per-fork ceilings) plus a 17-minute
     # allowance for the uncapped setup steps (Checkout.. cgroup delegation,
     # the report checks), which took under 10 minutes on every nightly from
-    # 10-14 to 10-30: 342 + 18. A Verify that timed out used to skip
+    # 10-14 to 10-30: 343 + 17. A Verify that timed out used to skip
     # admission, leaving that path 50 minutes spare; admission now runs
     # after it, so that path too can fill all four capped ceilings. The
     # allowance leaves time for slow setup and CLI install retries.
@@ -1932,10 +1938,10 @@ jobs:
         # fork leaves no per-test failure lines, so the main-CI failure
         # analyzer can only file an undiagnosable per-commit issue (#13503).
         # hosted-process-ci.test.js pins this ordering; the fork budget is
-        # 14479 s, so the step wraps to fork + 600 s plus margin (252 min,
+        # 14539 s, so the step wraps to fork + 600 s plus margin (253 min,
         # 41 s left before the step must move), including provisional
         # reservations for the pool fixture and Action parking slice cases.
-        timeout-minutes: 252
+        timeout-minutes: 253
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
           HOSTED_SELECTOR: '${{ steps.hosted_selector.outputs.selector }}'

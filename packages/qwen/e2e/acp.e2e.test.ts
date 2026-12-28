@@ -17,6 +17,7 @@ import {
   type SessionNotification,
 } from '@agentclientprotocol/sdk';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import conformanceChild from './conformance-child.js';
 import {
   reply,
   startFakeModel,
@@ -913,6 +914,19 @@ describe('W1 core conversation seams and ext methods', () => {
         state: 'cancelled',
         cancelReason: 'user',
       },
+    });
+
+    const { daemonToChildRequests, childToDaemonNotifications } =
+      conformanceChild.unsupported;
+    expect({
+      cancelPendingPrompt: daemonToChildRequests?.['craft/cancelPendingPrompt'],
+      turnStatus: daemonToChildRequests?.['qwen/control/session/turn_status'],
+      lastUserPrompt:
+        childToDaemonNotifications?.['qwen/notify/session/last-user-prompt'],
+    }).toEqual({
+      cancelPendingPrompt: undefined,
+      turnStatus: undefined,
+      lastUserPrompt: undefined,
     });
   });
 });
