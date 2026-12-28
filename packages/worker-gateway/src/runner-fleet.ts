@@ -37,7 +37,7 @@ function parseReport(body: Record<string, unknown>) {
     !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(poolId) ||
     !Array.isArray(labels) ||
     !labels.length ||
-    labels.length > 64 ||
+    labels.length > 100 ||
     !labels.every(
       (label) => typeof label === 'string' && /^[\w-]{1,63}$/.test(label),
     ) ||

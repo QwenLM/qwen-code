@@ -161,6 +161,9 @@ export interface ComputeNodesMessages {
   errPairingConflict: string;
   errPairingRateLimited: string;
   errWorkerOffline: string;
+  errRunnerChanged: string;
+  errRunnerPoolUnavailable: string;
+  errWorkerRevoked: string;
   errLocalPolicyDenied: string;
   errManagementUnauthorized: string;
   errActorRequired: string;
@@ -352,6 +355,11 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   errPairingConflict: 'Pairing state changed concurrently. Please try again.',
   errPairingRateLimited: 'Too many pairing requests. Please wait and retry.',
   errWorkerOffline: 'The worker device is currently offline.',
+  errRunnerChanged:
+    'The runner report expired or changed. Refresh nodes and review the settings before enabling.',
+  errRunnerPoolUnavailable:
+    'This node or pool is already paired elsewhere. Restore the original repository and pool ID, or pair a new node with a new pool ID.',
+  errWorkerRevoked: 'This worker has been revoked. Refresh nodes.',
   errLocalPolicyDenied: 'The worker host policy rejected this directory path.',
   errManagementUnauthorized:
     'Management authentication is required for this worker gateway.',
@@ -537,6 +545,10 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   errPairingConflict: '配对状态已变更，请重试。',
   errPairingRateLimited: '配对请求过于频繁，请稍后重试。',
   errWorkerOffline: '目标 Worker 设备当前离线。',
+  errRunnerChanged: 'Runner 报告已过期或已变更。请刷新节点并核对配置后再启用。',
+  errRunnerPoolUnavailable:
+    '节点或资源池已有其他绑定。请恢复原仓库和池 ID，或使用新池 ID 配对新节点。',
+  errWorkerRevoked: '该 Worker 已被撤销，请刷新节点。',
   errLocalPolicyDenied: '远端设备本地安全策略拒绝访问该目录。',
   errManagementUnauthorized: '访问 Worker 网关管理接口需要有效的管理凭据。',
   errActorRequired: '缺少租户或操作者身份请求头。',
@@ -577,6 +589,12 @@ export function formatWorkerGatewayError(
         return copy.errPairingRateLimited;
       case 'personal_worker_offline':
         return copy.errWorkerOffline;
+      case 'runner_changed':
+        return copy.errRunnerChanged;
+      case 'runner_pool_unavailable':
+        return copy.errRunnerPoolUnavailable;
+      case 'worker_revoked':
+        return copy.errWorkerRevoked;
       case 'local_policy_denied':
         return copy.errLocalPolicyDenied;
       case 'management_unauthorized':

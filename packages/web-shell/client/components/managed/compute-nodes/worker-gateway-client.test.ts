@@ -459,6 +459,20 @@ describe('worker-gateway-client', () => {
     );
   });
 
+  it.each([
+    ['runner_changed', 'Refresh nodes', '刷新节点'],
+    ['runner_pool_unavailable', 'new pool ID', '新池 ID'],
+    ['worker_revoked', 'revoked', '已被撤销'],
+  ])('explains %s even when Serve replaces the message', (code, en, zh) => {
+    const error = new WorkerGatewayClientError(409, code, 'Request failed');
+    expect(
+      formatWorkerGatewayError(error, COMPUTE_NODES_MESSAGES_EN),
+    ).toContain(en);
+    expect(
+      formatWorkerGatewayError(error, COMPUTE_NODES_MESSAGES_ZH),
+    ).toContain(zh);
+  });
+
   it('keeps EN and ZH message catalogs symmetric and formats helper outputs', () => {
     expect(Object.keys(COMPUTE_NODES_MESSAGES_ZH).sort()).toEqual(
       Object.keys(COMPUTE_NODES_MESSAGES_EN).sort(),

@@ -14,6 +14,11 @@ import type {
   LifecycleRequests,
 } from './families/lifecycle.js';
 import type {
+  McpNotifications,
+  McpRequests,
+  McpRequestsToDaemon,
+} from './families/mcp.js';
+import type {
   ModeModelNotifications,
   ModeModelRequests,
 } from './families/mode-model.js';
@@ -35,13 +40,17 @@ export interface DaemonToChildRequests
     TurnControlRequests,
     ContextStatusRequests,
     ModeModelRequests,
-    HistoryRequests {}
-export type ChildToDaemonRequests = TurnControlRequestsToDaemon;
+    HistoryRequests,
+    McpRequests {}
+export interface ChildToDaemonRequests
+  extends TurnControlRequestsToDaemon,
+    McpRequestsToDaemon {}
 export interface ChildToDaemonNotifications
   extends LifecycleNotifications,
     TurnControlNotifications,
     ModeModelNotifications,
-    HistoryNotifications {}
+    HistoryNotifications,
+    McpNotifications {}
 
 export type ParamsOf<Map, M extends keyof Map> = Map[M] extends {
   params: infer P;

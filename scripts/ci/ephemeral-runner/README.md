@@ -353,18 +353,36 @@ automatic restarts before removing the stale `manager.lock` file.
 ## Optional managed fleet (local execution host)
 
 Use `fleet.mjs` **instead of** the standalone `manager.mjs` command/service.
-Stop the existing service first. Use one paired node and one unique pool ID
+If the standalone unit is installed, run
+`sudo systemctl disable --now qwen-ephemeral-runner.service` and wait for
+drain to finish. Skip the standalone service instructions below. Otherwise
+the service can restart on boot and compete with fleet for the pool lock.
+Use one paired node and one unique pool ID
 per dedicated host. Give each pool its own persistent, host-local `stateDir`;
 never share or copy it between nodes. Use local Docker (`dockerHost` is
 rejected). Keep both scripts together. The repository, restricted
 runner group, labels, image and slot limit come only from the local manager
 configuration. Obtain operator approval before allowing real registration.
 
-Pair once as the manager account (skip this step if already paired):
+For **Runner Fleet Smoke**, use an approved isolated repository and a runner
+group restricted to that workflow. Confirm the restriction with the operator
+before registering. Replace the example labels with
+`["self-hosted", "Linux", "qwen-managed"]` and use the approved group ID.
+The manual job checks Linux and Node.js 22 or newer.
 
-```sh
+For a new host, have the control host operator issue a one-time enrollment
+token for the intended owner. Use **Pair device → Enrollment token** in
+the full remote compute nodes card, or send an authenticated
+`POST /v1/personal-workers/enrollment-tokens` with body `{}` to the local
+Serve management endpoint using the primary credential. Transfer only the
+returned `enrollmentToken` to the manager account over a private channel.
+In Bash on the runner host, enter it at the prompt (skip if already paired).
+
+```bash
 mkdir -m 700 "$HOME/runner-empty-root"
-qwen worker connect --server https://gateway.example.org --no-shell --root "$HOME/runner-empty-root"
+read -rs -p 'Enrollment token: ' enrollment_token
+printf '%s' "$enrollment_token" | qwen worker connect --server https://gateway.example.org --no-shell --root "$HOME/runner-empty-root" --token-stdin
+unset enrollment_token
 ```
 
 No `qwen worker start` or worker service is needed. Keep the paired JSON and
@@ -394,7 +412,12 @@ while draining; re-enabling requires a fresh grant after cleanup. SIGTERM or
 SIGINT drains and exits without changing the saved enablement. If cleanup
 verification fails during shutdown, fleet retries once and exits nonzero if
 resources still cannot be verified clean. Restart after changing either
-configuration or rotating the device token.
+configuration or rotating the device token. After a label or slot change or
+token rotation, refresh **Local service status** and enable the host again.
+Recovery also cleans up slots above a reduced limit before starting new ones.
+Within a gateway database, the first enable permanently pairs a node with
+one repository and pool ID. Drain and revocation keep this binding. To replace
+a node or switch pools, use a new pairing and a new pool ID.
 
 ## Install and operate
 

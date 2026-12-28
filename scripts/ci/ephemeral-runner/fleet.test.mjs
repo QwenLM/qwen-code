@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { runFleet } from './fleet.mjs';
+import { createManager } from './manager.mjs';
+import { managerFixture } from './manager-test-fixture.mjs';
 
 const config = {
   repo: 'owner/repo',
@@ -56,6 +59,58 @@ function fixture(cleanup = async () => {}) {
     });
   return { shutdown, requests, events, managers, run };
 }
+
+test('locked cleanup only touches local leftovers and retries failed shutdown cleanup', async (t) => {
+  const f = await managerFixture(t);
+  f.setRunner({ id: 99, name: 'ecs-qwen-trial-01' });
+  const recover = () => createManager(f.config, f).start({ cleanupOnly: true });
+  await recover();
+  assert.ok(!f.calls.some((c) => c.program === 'gh'));
+  f.setFailDelete(true);
+  const command = (program, args, options) => {
+    if (args[0] === 'start') manager.stop();
+    return f.command(program, args, options);
+  };
+  const manager = createManager(f.config, { command });
+  await manager.start();
+  f.calls.length = 0;
+  await assert.rejects(recover(), /deletion was rejected/);
+  f.setFailDelete(false);
+  await recover();
+  assert.deepEqual(f.runnerList(), []);
+  const interrupted = createManager(f.config, {
+    ...f,
+    statfs: async () => {
+      interrupted.stop();
+      return { bavail: 100, bsize: 4096 };
+    },
+  });
+  await interrupted.cycle(1);
+  assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+  assert.ok(!(await readdir(f.config.stateDir)).includes('slot-1.json'));
+});
+
+test('recovery cleans every old slot after shrinking without replenishing', async (t) => {
+  const f = await managerFixture(t);
+  const manager = createManager({ ...f.config, slots: 2 }, f);
+  f.setFailRemove(true);
+  await assert.rejects(manager.cycle(1), /docker unavailable/);
+  const [first] = f.runnerList();
+  await assert.rejects(manager.cycle(2), /docker unavailable/);
+  f.setExtraRunners([first]);
+  assert.equal(f.networkIds().length, 2);
+  f.setFailRemove(false);
+  f.calls.length = 0;
+  const smaller = createManager(f.config, f);
+  await assert.rejects(smaller.start(), /outside configured slots/);
+  await smaller.start({ cleanupOnly: true });
+  assert.deepEqual(f.runnerList(), []);
+  assert.deepEqual(f.networkIds(), []);
+  assert.equal(f.calls.filter((c) => c.args[0] === 'rm').length, 2);
+  assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+  const files = await readdir(f.config.stateDir);
+  assert.ok(!files.some((s) => s.startsWith('slot-')));
+});
 
 test('reports only local capacity and selectors; no overlapping restart during drain', async () => {
   const f = fixture();
@@ -128,6 +183,29 @@ for (const [reason, reply] of [
     assert.deepEqual(f.events, ['start', 'stop']);
   });
 }
+
+test('a stalled report cannot extend the running manager lease', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const done = f.run([
+    true,
+    () => {
+      started.resolve();
+      return pending.promise;
+    },
+  ]);
+  await started.promise;
+  t.mock.timers.tick(14_999);
+  assert.deepEqual(f.events, ['start']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(f.events, ['start', 'stop']);
+  f.managers[0]();
+  pending.resolve(Response.json({ enabled: true }));
+  await done;
+  assert.deepEqual(f.events, ['start', 'stop']);
+});
 
 test('signal interrupts a report and discards a late grant', async () => {
   const f = fixture();

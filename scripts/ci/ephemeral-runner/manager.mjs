@@ -17,6 +17,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
+const MAX_SLOTS = 64;
 
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
@@ -118,11 +119,12 @@ function validate(c) {
     ) ||
     !Number.isInteger(c.slots) ||
     c.slots < 1 ||
-    c.slots > 64 ||
+    c.slots > MAX_SLOTS ||
     !Number.isInteger(c.runnerGroupId) ||
     c.runnerGroupId < 1 ||
     !Array.isArray(c.labels) ||
     !c.labels.length ||
+    c.labels.length > 100 ||
     !c.labels.every(
       (label) =>
         typeof label === 'string' && /^[a-zA-Z0-9_-]{1,63}$/.test(label),
@@ -1433,13 +1435,12 @@ export function createManager(config, dependencies = {}) {
           ).trim(),
         ),
       );
-      const localSlots = [...slots, ...states, ...networkSlots];
+      // Recovery must retire old slots even if the operator lowered capacity.
+      const localSlots = [...new Set([...slots, ...states, ...networkSlots])];
+      const limit = cleanupOnly ? MAX_SLOTS : config.slots;
       if (
         localSlots.some(
-          (slot) =>
-            !/^\d+$/.test(slot) ||
-            Number(slot) < 1 ||
-            Number(slot) > config.slots,
+          (slot) => !/^[1-9]\d*$/.test(slot) || Number(slot) > limit,
         )
       ) {
         throw new Error(
@@ -1448,14 +1449,14 @@ export function createManager(config, dependencies = {}) {
       }
       // A failed slot must not clear the ownership check while sibling slots
       // are still returning from GitHub or Docker.
+      const targetSlots = cleanupOnly
+        ? localSlots.map(Number)
+        : Array.from({ length: config.slots }, (_, i) => i + 1);
       const results = await Promise.allSettled(
-        Array.from({ length: config.slots }, async (_, i) => {
-          const slot = i + 1;
+        targetSlots.map(async (slot) => {
           if (cleanupOnly) {
-            if (localSlots.includes(String(slot))) {
-              await assertStillOwner();
-              await cleanup(slot, await load(slot));
-            }
+            await assertStillOwner();
+            await cleanup(slot, await load(slot));
             return;
           }
           let failures = 0;

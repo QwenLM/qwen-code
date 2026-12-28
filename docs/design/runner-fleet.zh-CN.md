@@ -17,7 +17,9 @@
 
 在同一 Gateway 数据库内，首次启用后，一个节点与一个仓库/池 ID 永久绑定。排空和撤销不释放这个身份，因为断联的管理器可能仍在清理。更换设备时使用新 ID 并重新配对。禁止复制设备配置。报告在 30 秒后过期；启用需要当前版本号。令牌轮换、标签、仓库、池或槽位变更都会使授权失效。管理器上报 `running` 不代表 GitHub 有空闲 Runner。
 
-冒烟验证需要在专用主机上配置 `self-hosted`、`Linux`、`qwen-managed` 标签。参见[操作说明](../../scripts/ci/ephemeral-runner/README.md#optional-managed-fleet-local-execution-host)。首次上报后在 managed-only 模式打开本地服务状态，刷新查看实际状态。
+恢复时检查池内所有已有槽位，包括缩容后超出新上限的槽位。新上限仅用于补位。主机最多可上报 100 个标签。
+
+冒烟验证需要在专用主机上配置 `self-hosted`、`Linux`、`qwen-managed` 标签，Runner 镜像内需有 Node.js 22 或更新版本。参见[操作说明](../../scripts/ci/ephemeral-runner/README.md#optional-managed-fleet-local-execution-host)。在 managed-only 模式打开本地服务状态。首次加载失败或列表为空时，手动刷新也能发现主机。
 
 ## 验收
 
