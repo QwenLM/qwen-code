@@ -11,7 +11,9 @@ import { REPORTED_MIGRATIONS_ENV } from './shared-env-keys.js';
 import { StartupDiagnostics } from './startup-diagnostics.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 
-vi.mock('../utils/stdioHelpers.js', () => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: vi.fn(),
+}));
 
 function report(
   scope: SettingScope,
