@@ -130,6 +130,7 @@ export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
 ]);
 
 export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
+  '--backup-config',
   '--managed',
   '--managed-only',
   '--no-managed-only',

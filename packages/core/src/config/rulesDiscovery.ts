@@ -23,6 +23,7 @@ import { QWEN_DIR } from '../utils/paths.js';
 import { Storage } from './storage.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { resolveSymlinkAwareRelativePaths } from '../utils/projectPath.js';
+import { escapeSystemReminderTags } from '../utils/xml.js';
 
 const logger = createDebugLogger('RULES_DISCOVERY');
 
@@ -235,7 +236,7 @@ interface CompiledRule {
  * Registry that holds conditional rules and injects them on-demand when
  * the model accesses a file matching a rule's `paths:` patterns.
  *
- * Each rule is injected at most once per session. Patterns are pre-compiled
+ * Each rule is injected at most once per context. Patterns are pre-compiled
  * with picomatch for efficient repeated matching.
  */
 export class ConditionalRulesRegistry {
@@ -243,7 +244,17 @@ export class ConditionalRulesRegistry {
   private readonly injected = new Set<string>();
   private readonly projectRoot: string;
 
-  constructor(rules: RuleFile[], projectRoot: string) {
+  constructor(
+    ...args:
+      | [rules: RuleFile[], projectRoot: string]
+      | [source: ConditionalRulesRegistry]
+  ) {
+    if (args.length === 1) {
+      this.projectRoot = args[0].projectRoot;
+      this.compiledRules = args[0].compiledRules;
+      return;
+    }
+    const [rules, projectRoot] = args;
     this.projectRoot = projectRoot;
     this.compiledRules = rules.map((rule) => ({
       rule,
@@ -252,6 +263,18 @@ export class ConditionalRulesRegistry {
     logger.debug(
       `ConditionalRulesRegistry created with ${rules.length} rule(s)`,
     );
+  }
+
+  /** Seed only rules whose current source and content survived in this agent's history. */
+  restoreReminders(reminders: readonly string[]): void {
+    for (const { rule } of this.compiledRules) {
+      const block = escapeSystemReminderTags(
+        formatRules([rule], this.projectRoot),
+      );
+      if (reminders.some((reminder) => reminder.includes(block))) {
+        this.injected.add(rule.filePath);
+      }
+    }
   }
 
   /**

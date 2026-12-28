@@ -23,6 +23,9 @@ import {
   LlmContentGenerator,
   createLlmContentGenerator,
 } from './core/llm-content-generator/index.js';
+import { isValidNonThoughtTextPart as rootValidityHelper } from './index.js';
+import { isValidNonThoughtTextPart as llmChatPathValidityHelper } from './core/llm-chat.js';
+import { isValidNonThoughtTextPart as definingModuleValidityHelper } from './core/response-validity.js';
 
 describe('deprecated LLM rename aliases', () => {
   it('keeps the published class, enum, and module-path aliases', () => {
@@ -33,5 +36,12 @@ describe('deprecated LLM rename aliases', () => {
     expect(LegacyPathGeminiContentGenerator).toBe(LlmContentGenerator);
     expect(LegacyLeafGeminiContentGenerator).toBe(LlmContentGenerator);
     expect(legacyCreateGeminiContentGenerator).toBe(createLlmContentGenerator);
+  });
+});
+
+describe('moved helpers', () => {
+  it('keeps isValidNonThoughtTextPart on the paths that published it', () => {
+    expect(rootValidityHelper).toBe(definingModuleValidityHelper);
+    expect(llmChatPathValidityHelper).toBe(definingModuleValidityHelper);
   });
 });

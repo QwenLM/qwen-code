@@ -728,6 +728,15 @@ export function registerHostedSessionOpenRoutes({
       error(res, 400, 'invalid_hosted_foreground_only');
       return;
     }
+    const requestedAskUserQuestionEnabled = body?.['askUserQuestionEnabled'];
+    if (
+      requestedAskUserQuestionEnabled !== undefined &&
+      typeof requestedAskUserQuestionEnabled !== 'boolean'
+    ) {
+      error(res, 400, 'invalid_hosted_ask_user_question_enabled');
+      return;
+    }
+    let askUserQuestionEnabled = requestedAskUserQuestionEnabled !== false;
     if (
       foregroundOnly &&
       ((toolProfile !== undefined &&
@@ -987,6 +996,14 @@ export function registerHostedSessionOpenRoutes({
       resident &&
       requestedForegroundOnly !== undefined &&
       (resident.foregroundOnly === true) !== foregroundOnly
+    ) {
+      error(res, 409, 'hosted_tool_profile_conflict');
+      return;
+    }
+    if (
+      resident &&
+      requestedAskUserQuestionEnabled !== undefined &&
+      (resident.askUserQuestionEnabled !== false) !== askUserQuestionEnabled
     ) {
       error(res, 409, 'hosted_tool_profile_conflict');
       return;
@@ -2069,6 +2086,9 @@ export function registerHostedSessionOpenRoutes({
                   ...(userInstructionsRef ? { userInstructionsRef } : {}),
                   ...(toolProfile ? { toolProfile } : {}),
                   ...(foregroundOnly ? { foregroundOnly: true } : {}),
+                  ...(askUserQuestionEnabled
+                    ? {}
+                    : { askUserQuestionEnabled: false }),
                   ...(mcpServers ? { mcpServers } : {}),
                   ...(hookCatalog ? { hookCatalog } : {}),
                   ...(isHostedWorkspaceShellProfile(toolProfile) ||
@@ -2270,7 +2290,12 @@ export function registerHostedSessionOpenRoutes({
         (definition?.['foregroundOnly'] !== undefined &&
           typeof definition['foregroundOnly'] !== 'boolean') ||
         (requestedForegroundOnly !== undefined &&
-          foregroundOnly !== (definition?.['foregroundOnly'] === true))
+          foregroundOnly !== (definition?.['foregroundOnly'] === true)) ||
+        (definition?.['askUserQuestionEnabled'] !== undefined &&
+          typeof definition['askUserQuestionEnabled'] !== 'boolean') ||
+        (requestedAskUserQuestionEnabled !== undefined &&
+          askUserQuestionEnabled !==
+            (definition?.['askUserQuestionEnabled'] !== false))
       ) {
         await managed.close();
         error(res, 409, 'hosted_tool_profile_conflict');
@@ -2304,6 +2329,7 @@ export function registerHostedSessionOpenRoutes({
         return;
       }
       foregroundOnly = definition?.['foregroundOnly'] === true;
+      askUserQuestionEnabled = definition?.['askUserQuestionEnabled'] !== false;
       if (
         !create &&
         toolProfile === undefined &&
@@ -2445,6 +2471,7 @@ export function registerHostedSessionOpenRoutes({
         ...(childSnapshots ? { childSnapshots: true } : {}),
         ...(toolProfile ? { toolProfile } : {}),
         ...(foregroundOnly ? { foregroundOnly: true } : {}),
+        ...(askUserQuestionEnabled ? {} : { askUserQuestionEnabled: false }),
         ...((isHostedWorkspaceShellProfile(toolProfile) ||
           isHostedWorkspaceExternalShellProfile(toolProfile)) &&
         captureBytes !== undefined

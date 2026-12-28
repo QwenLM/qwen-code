@@ -2171,9 +2171,19 @@ class ManagedAgentApiContractTest {
         exchange(drift, "refreshWebShellSessionPrs", 404,
                 post(WEB_SHELL + "/sessions/prs/refresh").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\"}");
+        exchange(drift, "webShellWorkspaceGitRead", 404,
+                post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
         exchange(drift, "webShellWorkspaceGitHubPrsList", 404,
                 post(WEB_SHELL + "/workspaces/github/prs/list").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"workspaceId\":\"ws-missing\"}");
+        String preview = "{\"workspaceId\":\"ws-missing\",\"version\":1,\"clientId\":\"client\",\"cwdRelative\":\".\"";
+        exchange(drift, "webShellWorkspaceGitHubPrPreview", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/preview").header(TENANT, tenant).principal(actor(tenant)),
+                preview + "}");
+        exchange(drift, "webShellWorkspaceGitHubPrPreviewChecks", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/preview-checks").header(TENANT, tenant).principal(actor(tenant)),
+                preview + ",\"previewId\":\"missing\",\"number\":1,\"headSha\":\"" + "a".repeat(40) + "\"}");
         exchange(drift, "webShellWorkspaceGitHubPrResolve", 404,
                 post(WEB_SHELL + "/workspaces/github/prs/resolve").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"workspaceId\":\"ws-missing\",\"ref\":\"#1\"}");
@@ -2669,6 +2679,28 @@ class ManagedAgentApiContractTest {
                 .header(TENANT, tenant).principal(actor).header(IDEMPOTENCY_KEY, "contract-answer"), body);
         exchange(drift, "respondWebShellAction", 202, post(WEB_SHELL + "/actions/respond").header(TENANT, tenant).principal(actor),
                 "{\"sessionId\":\"%s\",\"actionId\":\"%s\",\"requestId\":\"action-trace\",\"idempotencyKey\":\"contract-answer\",\"response\":{\"kind\":\"permission\",\"inputRevision\":1,\"policyRevision\":\"hosted-tool-approval/1\",\"optionId\":\"allow\"}}".formatted(session, journal.id));
+        jdbc.update("UPDATE ma_operation SET state='FAILED', phase='SETTLED', delivery_state='CONFIRMED',"
+                        + " admission_stage='JAVA_DURABLE', receipt_id='rcpt-contract-fail',"
+                        + " failure_code='action_response_delivery_failed', completed_at=?"
+                        + " WHERE tenant_id=? AND session_id=? AND action_id=? AND operation_kind='ACTION_RESPONSE'",
+                System.currentTimeMillis(), tenant, session, journal.id);
+        JsonNode failedPublicList = json(exchange(drift, "listSessionActions", 200,
+                get(path).header(TENANT, tenant), null));
+        assertThat(failedPublicList.at("/data/0/response_failure_code").asText())
+                .isEqualTo("action_response_delivery_failed");
+        JsonNode failedPublicGet = json(exchange(drift, "getSessionAction", 200,
+                get(path + "/" + journal.id).header(TENANT, tenant), null));
+        assertThat(failedPublicGet.path("response_failure_code").asText())
+                .isEqualTo("action_response_delivery_failed");
+        JsonNode failedWebList = json(exchange(drift, "queryWebShellActions", 200,
+                post(WEB_SHELL + "/actions/query").header(TENANT, tenant),
+                "{\"sessionId\":\"%s\"}".formatted(session)));
+        assertThat(failedWebList.at("/data/0/responseFailureCode").asText())
+                .isEqualTo("action_response_delivery_failed");
+        JsonNode failedWebGet = json(exchange(drift, "getWebShellAction", 200,
+                post(WEB_SHELL + "/actions/get").header(TENANT, tenant), lookup));
+        assertThat(failedWebGet.path("responseFailureCode").asText())
+                .isEqualTo("action_response_delivery_failed");
         journal.change("cancelled", null);
     }
 
@@ -3814,6 +3846,34 @@ class ManagedAgentApiContractTest {
                             StandardCharsets.UTF_8))
                     .at("/error/code").asText())
                     .isEqualTo("session_not_found");
+        }
+    }
+
+    @Test
+    void gitReadsRequireExactlyOneLocatorAndOnlyOperationFields() throws Exception {
+        String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitRead"));
+        for (var locator : List.of(Map.of("sessionId", "s"), Map.of("workspaceId", "ws", "cwdRelative", "."))) {
+            for (String op : List.of("status", "diff", "diffFile", "log")) {
+                ObjectNode request = objectMapper.valueToTree(locator);
+                request.put("operation", op);
+                if ("diffFile".equals(op)) {
+                    assertThat(CONTRACT.validate(pointer, request)).isNotEmpty();
+                    assertThat(CONTRACT.validate(pointer, request.put("path", "a\nb"))).isNotEmpty();
+                    assertThat(CONTRACT.validate(pointer, request.put("path", "x".repeat(1025)))).isNotEmpty();
+                    request.put("path", "src/a.ts");
+                } else if ("log".equals(op)) {
+                    request.put("skip", 0).put("limit", 50);
+                }
+                assertThat(CONTRACT.validate(pointer, request)).as(request.toString()).isEmpty();
+                assertThat(CONTRACT.validate(pointer, request.put("auth", "extra"))).isNotEmpty();
+            }
+        }
+        for (String invalid : List.of(
+                "{\"sessionId\":\"s\",\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"operation\":\"status\"}",
+                "{\"sessionId\":\"s\",\"cwdRelative\":\".\",\"operation\":\"diff\"}",
+                "{\"workspaceId\":\"ws\",\"operation\":\"log\"}",
+                "{\"sessionId\":\"s\",\"operation\":\"status\",\"skip\":0}")) {
+            assertThat(CONTRACT.validate(pointer, json(invalid))).as(invalid).isNotEmpty();
         }
     }
 
