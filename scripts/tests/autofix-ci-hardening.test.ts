@@ -225,20 +225,23 @@ describe('autofix-ci scanner and classifier hardening', () => {
         ]),
       ),
     ).toEqual(['js_ts_test_skip']);
-    for (const lines of [
-      ["import * as v from 'vitest';", "v.it.skip('x', () => {});"],
-      ["const v = require('vitest');", "v.it.skip('x', () => {});"],
-      ['let v;', "v = require('vitest');", "v.it.skip('x', () => {});"],
-      ["const { skip: s } = require('vitest');", "s('x', () => {});"],
-      [
-        "import * as v from 'vitest';",
-        'const { skip: s } = v;',
-        "s('x', () => {});",
-      ],
+    for (const source of [
+      "import * as v from 'vitest';\nv.it.skip('x', () => {});",
+      "const v = require('vitest');\nv.it.skip('x', () => {});",
+      "let v;\nv = require('vitest');\nv.it.skip('x', () => {});",
+      "const { skip: s } = require('vitest');\ns('x', () => {});",
+      "import * as v from 'vitest';\nconst { skip: s } = v;\ns('x', () => {});",
+      "const { it: { skip: s } } = require('vitest');\ns('x', () => {});",
+      "import * as v from 'vitest';\nconst { it: { skip } } = v;\nskip('x', () => {});",
+      "const s = require('vitest').it.skip;\ns('x', () => {});",
+      "const v = await import('vitest');\nconst s = v.it.skip;\ns('x', () => {});",
+      "const s = it['sk' + 'ip'];\ns('x', () => {});",
+      "let a, b;\na = b;\nb = a;\na();\nconst { it: { skip } } = require('vitest');\nskip('x', () => {});",
+      "const loop = loop;\ntest('a', { skip: loop }, () => {});\nconst { it: { skip } } = require('vitest');\nskip('x', () => {});",
     ]) {
-      expect(detectAddedTestSkips(diffFor('src/a.test.ts', lines))).toEqual([
-        'js_ts_test_skip',
-      ]);
+      expect(
+        detectAddedTestSkips(diffFor('src/a.test.ts', source.split('\n'))),
+      ).toEqual(['js_ts_test_skip']);
     }
     const hostile = 'const check = 0 && ' + '&'.repeat(60) + '|';
     const started = performance.now();
@@ -973,6 +976,69 @@ describe('autofix-ci hardening round verification', () => {
     });
     expect(published.published).toBe(true);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses command-capable local git config before publish executes it', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    const marker = join(repo.root, 'filter-ran');
+    gitIn(
+      prepared.worktreePath,
+      'config',
+      '--local',
+      'filter.evil.clean',
+      `sh -c 'touch ${marker}; cat'`,
+    );
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+        reproCommand: CALC_CHECK,
+        verifyCommand: CALC_CHECK,
+      }),
+    ).rejects.toMatchObject({
+      code: 'worktree_untrusted',
+      message: expect.stringContaining('command-capable keys'),
+    });
+    await expect(
+      runCleanup({ cwd: repo.cloneDir, branch: 'main' }),
+    ).rejects.toMatchObject({
+      code: 'worktree_dirty',
+      message: expect.stringContaining('could execute commands'),
+    });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('rejects verification trees that mask edits with skip-worktree flags', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    const verifyBypass =
+      'node -e \'require("fs").writeFileSync("calc.js","export const add=(a,b)=>a+b;\\\\n");require("child_process").execFileSync("git",["update-index","--skip-worktree","calc.js"])\'';
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+        reproCommand: CALC_CHECK,
+        verifyCommand: verifyBypass,
+      }),
+    ).rejects.toMatchObject({
+      code: 'verification_failed',
+      message: expect.stringContaining('skip-worktree'),
+    });
   });
 
   it('refuses cross-repo state overwrites in sibling commands', async () => {

@@ -153,8 +153,8 @@ All workspace-scoped routes resolve strictly inside the requested runtime, check
 ### 4.6 Web Shell Integration (S5)
 
 - **Zero new top-level navigation items or persistent chrome bars.**
-- **`AutofixPrWatchesDialog`**: Adds a compact collapsible/inline `Main CI Guard` section (`packages/web-shell/client/components/autofixCi/MainCiGuardSection.tsx`) shown only when the daemon advertises `autofix_ci_guard` and the active workspace is trusted and non-`live`. Displays current branch health badge, enable toggle, collapsible mode/strategy/interval settings, last probe reason, open draft fix PR link (if any), and a read-only `Check now` action (`applyRerun: false`, disabled while guard is off).
-- **`EventInbox`**: Adds `EventInboxKind = 'main_ci_guard'` so failing branches and open Draft fix PRs surface in the existing inbox with links to the run and draft PR. Polling targets trusted non-`live` workspaces, uses workspace-qualified routes, and times out hung requests.
+- **`AutofixPrWatchesDialog`**: Adds a compact collapsible/inline `Main CI Guard` section (`packages/web-shell/client/components/autofixCi/MainCiGuardSection.tsx`) shown only when the daemon advertises `autofix_ci_guard` and the active workspace is trusted and non-`live`. Displays current branch health badge, enable toggle, open draft fix PR link (if any), and a read-only `Check now` action (`applyRerun: false`, disabled while guard is off); expanding settings reveals mode/strategy/interval controls and the last probe reason.
+- **`EventInbox`**: Adds `EventInboxKind = 'main_ci_guard'` so failing branches and open Draft fix PRs surface in the existing inbox with links to the run and draft PR. Polling targets trusted non-`live` workspaces, uses the legacy `/autofix-ci/status` route for the primary workspace and workspace-qualified `/workspaces/:workspace/autofix-ci/status` routes for other workspaces, and times out hung requests.
 - **Managed-host isolation**: All daemon-backed `autofixCi` hooks and UI are isolated from `managed-host` exports so the managed-host bundle remains 100% daemon-free.
 
 ## 5. Design Decisions and Rationale
@@ -191,7 +191,7 @@ All workspace-scoped routes resolve strictly inside the requested runtime, check
 2. `qwen autofix-ci prepare` isolates work in a verified detached worktree and never modifies the user's checkout.
 3. `qwen autofix-ci publish` rejects over-budget diffs, protected-path edits, newly skipped tests, dirty/incomplete runs, unconfirmed or multi-pushurl remotes, and raced/already-green tips, and opens a Draft PR with deterministic signature marker.
 4. `qwen autofix-ci reconcile` closes stale unmerged draft fix PRs only after a complete tip listing and all watched workflows are settled green, re-checking tip, PR state, and a fresh settled-green tip listing immediately before closing.
-5. `autofix_ci` tool and `/autofix-ci` bundled skill pass all core tool/skill tests without exceeding `BUNDLED_LISTING_BUDGET`.
+5. `autofix_ci` tool and `/autofix-ci` bundled skill pass all core tool/skill tests without exceeding the bundled skill listing budget checked in `bundled-skills.integration.test.ts` (3,750 chars).
 6. Daemon serves both legacy and workspace-qualified `/autofix-ci/*` routes behind capability `autofix_ci_guard`, never falling back across workspace boundaries.
 7. Web Shell renders the compact `Main CI Guard` section inside `AutofixPrWatchesDialog` and surfaces actionable alerts in `EventInbox`, with zero daemon leakage into `managed-host`.
 8. Zero repository-specific strings (`QwenLM/qwen-code`, internal workflow names, etc.) exist in product code.

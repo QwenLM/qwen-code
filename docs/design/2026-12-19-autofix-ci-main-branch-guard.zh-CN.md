@@ -153,8 +153,8 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
 ### 4.6 Web Shell 集成（S5）
 
 - **不新增顶层导航项，不新增常驻占屏横幅。**
-- **`AutofixPrWatchesDialog`**：在对话框内嵌入紧凑的「主干 CI 守护」区段（`packages/web-shell/client/components/autofixCi/MainCiGuardSection.tsx`），仅在 daemon 声明 `autofix_ci_guard` 能力且当前工作区已信任且非 `live` 时挂载。展示目标分支健康状态徽标、启停开关、可折叠的模式/策略/间隔设置、最近探测原因、关联 Draft PR 链接与只读「立即检查」按钮（`applyRerun: false`，关闭态禁用）。
-- **`EventInbox`**：新增 `EventInboxKind = 'main_ci_guard'`，将分支失败与已打开的 Draft 修复 PR 汇总进现有收件箱，并链接到对应 run 与 Draft PR。轮询仅针对已信任且非 `live` 的工作区，走工作区限定路由，并对挂起请求设置超时。
+- **`AutofixPrWatchesDialog`**：在对话框内嵌入紧凑的「主干 CI 守护」区段（`packages/web-shell/client/components/autofixCi/MainCiGuardSection.tsx`），仅在 daemon 声明 `autofix_ci_guard` 能力且当前工作区已信任且非 `live` 时挂载。展示目标分支健康状态徽标、启停开关、关联 Draft PR 链接与只读「立即检查」按钮（`applyRerun: false`，关闭态禁用）；展开设置后展示模式/策略/间隔控件与最近探测原因。
+- **`EventInbox`**：新增 `EventInboxKind = 'main_ci_guard'`，将分支失败与已打开的 Draft 修复 PR 汇总进现有收件箱，并链接到对应 run 与 Draft PR。轮询仅针对已信任且非 `live` 的工作区，primary 工作区走 legacy `/autofix-ci/status` 路由，其他工作区走工作区限定 `/workspaces/:workspace/autofix-ci/status` 路由，并对挂起请求设置超时。
 - **Managed-host 隔离**：所有 daemon 耦合的 `autofixCi` hooks 与 UI 组件均与 `managed-host` 导出彻底隔离，保持 `managed-host` 产物零 daemon 依赖。
 
 ## 5. 设计决策与依据
@@ -191,7 +191,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
 2. `qwen autofix-ci prepare` 在经过安全核验的 detached worktree 中准备工作区，绝不改动用户当前检出。
 3. `qwen autofix-ci publish` 拒绝超预算 diff、受保护路径改动、新增跳过测试、脏/不完整 run 列表、未确认或多 pushurl 的 remote 以及竞态已转绿场景，并创建带确定性签名标记的 Draft PR。
 4. `qwen autofix-ci reconcile` 仅在 tip 列表完整且全部受监控 workflow 均已落定绿灯后，于关闭前复查分支尖端、PR 状态与全新一份落定绿灯 tip 列表并收口陈旧 Draft 修复 PR。
-5. `autofix_ci` 工具与 `/autofix-ci` 内置技能通过全部 core 测试且不突破 `BUNDLED_LISTING_BUDGET`。
+5. `autofix_ci` 工具与 `/autofix-ci` 内置技能通过全部 core 测试且不突破 `bundled-skills.integration.test.ts` 检查的内置技能清单预算（3,750 字符）。
 6. Daemon 在 `autofix_ci_guard` 能力下提供 legacy 与工作区限定 `/autofix-ci/*` 路由，绝不跨工作区边界回退。
 7. Web Shell 在 `AutofixPrWatchesDialog` 内渲染紧凑的「主干 CI 守护」区段，在 `EventInbox` 呈现主干告警，且零 daemon 代码泄漏到 `managed-host`。
 8. 产品代码中不存在任何仓库专属硬编码（如 `QwenLM/qwen-code`、内部 workflow 名称等）。

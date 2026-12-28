@@ -1033,6 +1033,10 @@ export function matchesSearchQuery(
   }
   if (item.ciGuardAlert) {
     const alert = item.ciGuardAlert;
+    haystacks.push(alert.workspaceCwd);
+    if (workspaceNameForCwd) {
+      haystacks.push(workspaceNameForCwd(alert.workspaceCwd));
+    }
     haystacks.push(
       alert.repoLabel,
       alert.branch,

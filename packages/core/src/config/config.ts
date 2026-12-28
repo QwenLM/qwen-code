@@ -11772,22 +11772,20 @@ export class Config {
   }
 
   async enableAutofixCiTool(prompt?: string): Promise<void> {
+    if (!this.isCronEnabled()) return;
     if (prompt !== undefined && !shouldAutoEnableAutofixCiTool(prompt)) return;
     if (!this.canEnableAutofixHelperTool()) return;
     const registry = this.getToolRegistry();
     if (!registry) return;
-    if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
-      this.autofixCiSessionActive = true;
-      return;
-    }
-    await this.registerLazyTool(registry, ToolNames.AUTOFIX_CI, async () => {
-      const { AutofixCiTool } = await import('../tools/autofix-ci.js');
-      return new AutofixCiTool(this);
-    });
-    if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
-      this.autofixCiSessionActive = true;
+    if (!registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
+      await this.registerLazyTool(registry, ToolNames.AUTOFIX_CI, async () => {
+        const { AutofixCiTool } = await import('../tools/autofix-ci.js');
+        return new AutofixCiTool(this);
+      });
+      if (!registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) return;
       await this.getLlmClient()?.setTools();
     }
+    this.autofixCiSessionActive = true;
   }
 
   /**

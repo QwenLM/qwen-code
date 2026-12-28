@@ -711,6 +711,7 @@ export function EventInboxPanel({
       ? [{ cwd: fallbackCwd }]
       : [];
   }, [includeOtherWorkspaces, primaryCwd, visibleWorkspaces, workspaceCwd]);
+  const [ciGuardRefreshNonce, setCiGuardRefreshNonce] = useState(0);
   const {
     alerts: ciGuardAlerts,
     loaded: ciGuardLoaded,
@@ -722,6 +723,7 @@ export function EventInboxPanel({
     baseUrl: workspace.baseUrl,
     token: workspace.token,
     restFetch: workspace.restFetch,
+    refreshNonce: ciGuardRefreshNonce,
   });
 
   const statusReportLoaded = statusReport !== undefined;
@@ -1142,6 +1144,7 @@ export function EventInboxPanel({
   const [recoveryRevision, setRecoveryRevision] = useState(0);
   const handleRefreshAll = useCallback(() => {
     setRecoveryRevision((value) => value + 1);
+    setCiGuardRefreshNonce((value) => value + 1);
     refreshDecisions();
     void reload();
     void reloadOther();
@@ -1949,7 +1952,9 @@ export function EventInboxPanel({
                       ? t('eventInbox.workspaceStandalone')
                       : card?.workspaceCwd
                         ? workspaceLabelOf(card.workspaceCwd)
-                        : undefined;
+                        : item.ciGuardAlert
+                          ? workspaceLabelOf(item.ciGuardAlert.workspaceCwd)
+                          : undefined;
 
                   return (
                     <div

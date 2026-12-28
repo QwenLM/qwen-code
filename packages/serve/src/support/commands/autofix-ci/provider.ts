@@ -235,7 +235,7 @@ function asNumber(v: unknown, fallback = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
-const GIT_HEX_SHA_RE = /^[0-9a-f]{4,40}$/i;
+const GIT_HEX_SHA_RE = /^(?:[0-9a-f]{4,40}|[0-9a-f]{64})$/i;
 
 const MAX_TIP_RUN_PAGES = 10;
 

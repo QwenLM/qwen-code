@@ -21,6 +21,7 @@ const KNOWN_EVENT_KINDS = new Set([
   'pr_ready_to_merge',
   'pr_merged_cleanup',
   'daemon_issue',
+  'main_ci_guard',
 ]);
 
 const KNOWN_PR_SIGNALS = new Set([

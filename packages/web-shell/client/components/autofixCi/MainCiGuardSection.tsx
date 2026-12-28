@@ -6,6 +6,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type {
+  DaemonAutofixCiConfig,
   DaemonAutofixCiConfigPatch,
   DaemonAutofixCiFixStrategy,
   DaemonAutofixCiHealth,
@@ -305,6 +306,17 @@ function healthBadgeClass(health: DaemonAutofixCiHealth): string {
   }
 }
 
+function mergeConfigPatch(
+  config: DaemonAutofixCiConfig,
+  patch: DaemonAutofixCiConfigPatch,
+): DaemonAutofixCiConfig {
+  const next: Record<string, unknown> = { ...config };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) next[key] = value;
+  }
+  return next as unknown as DaemonAutofixCiConfig;
+}
+
 /**
  * Compact workspace branch CI guard row mounted inside AutofixPrWatchesDialog
  * when the daemon advertises `autofix_ci_guard`. Renders nothing otherwise.
@@ -318,11 +330,13 @@ export function MainCiGuardSection({
 }: MainCiGuardSectionProps) {
   const openExternalLink = useExternalLinkOpener();
   const copy = copyForLocale(locale);
-  const [status, setStatus] = useState<DaemonAutofixCiStatus | null>(null);
+  const [statusState, setStatus] = useState<DaemonAutofixCiStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [optimisticConfig, setOptimisticConfig] =
+    useState<DaemonAutofixCiConfig | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [intervalResetNonce, setIntervalResetNonce] = useState(0);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -332,7 +346,13 @@ export function MainCiGuardSection({
   const saveEpochRef = useRef(0);
   const savingRef = useRef(false);
   const patchQueueRef = useRef<DaemonAutofixCiConfigPatch[]>([]);
+  const optimisticConfigRef = useRef<DaemonAutofixCiConfig | null>(null);
+  const statusWorkspaceRef = useRef<string | undefined>(workspaceId);
   const mountedRef = useRef(true);
+  const status =
+    statusState && statusWorkspaceRef.current === workspaceId
+      ? statusState
+      : null;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -357,8 +377,11 @@ export function MainCiGuardSection({
     setSaving(false);
     savingRef.current = false;
     patchQueueRef.current = [];
+    optimisticConfigRef.current = null;
+    setOptimisticConfig(null);
     if (!canQuery || !actions.getAutofixCiStatus) return;
     let cancelled = false;
+    statusWorkspaceRef.current = undefined;
     setStatus(null);
     setLoadError(false);
     setLoading(true);
@@ -369,7 +392,10 @@ export function MainCiGuardSection({
     void actions
       .getAutofixCiStatus(workspaceId)
       .then((next) => {
-        if (isCurrent()) setStatus(next);
+        if (isCurrent()) {
+          statusWorkspaceRef.current = workspaceId;
+          setStatus(next);
+        }
       })
       .catch((err) => {
         if (isCurrent()) {
@@ -392,6 +418,12 @@ export function MainCiGuardSection({
   const handlePatch = async (patch: DaemonAutofixCiConfigPatch) => {
     if (!actions.updateAutofixCiConfig) return;
     patchQueueRef.current.push(patch);
+    const baseConfig = optimisticConfigRef.current ?? status?.config;
+    if (baseConfig) {
+      const merged = mergeConfigPatch(baseConfig, patch);
+      optimisticConfigRef.current = merged;
+      setOptimisticConfig(merged);
+    }
     contentVersionRef.current += 1;
     if (savingRef.current) return;
     const reloadEpoch = reloadEpochRef.current;
@@ -409,6 +441,7 @@ export function MainCiGuardSection({
         if (reloadEpoch !== reloadEpochRef.current) break;
         contentVersionRef.current += 1;
         if (mountedRef.current) {
+          statusWorkspaceRef.current = workspaceId;
           setStatus(next);
           if (
             inFlight.pollIntervalMinutes !== undefined &&
@@ -417,11 +450,22 @@ export function MainCiGuardSection({
             setIntervalResetNonce((n) => n + 1);
           }
         }
+        const remaining = patchQueueRef.current;
+        const optimistic = remaining.length
+          ? remaining.reduce<DaemonAutofixCiConfig>(
+              (cfg, queued) => mergeConfigPatch(cfg, queued),
+              next.config,
+            )
+          : null;
+        optimisticConfigRef.current = optimistic;
+        if (mountedRef.current) setOptimisticConfig(optimistic);
       }
     } catch (err) {
       if (reloadEpoch === reloadEpochRef.current) {
         patchQueueRef.current = [];
         contentVersionRef.current += 1;
+        optimisticConfigRef.current = null;
+        setOptimisticConfig(null);
         if (mountedRef.current) {
           if (inFlight?.pollIntervalMinutes !== undefined) {
             setIntervalResetNonce((n) => n + 1);
@@ -454,7 +498,10 @@ export function MainCiGuardSection({
         { applyRerun: false },
         workspaceId,
       );
-      if (isCurrent()) setStatus(res.status);
+      if (isCurrent()) {
+        statusWorkspaceRef.current = workspaceId;
+        setStatus(res.status);
+      }
     } catch (err) {
       if (isCurrent()) onError?.(err, copy.probeFailed);
     } finally {
@@ -468,6 +515,7 @@ export function MainCiGuardSection({
     status?.available && status.owner && status.repo
       ? `${status.owner}/${status.repo}@${status.branch ?? 'main'}`
       : null;
+  const effectiveConfig = status ? (optimisticConfig ?? status.config) : null;
 
   return (
     <section
@@ -526,28 +574,28 @@ export function MainCiGuardSection({
             </a>
           );
         })()}
-        {status?.available && (
+        {status?.available && effectiveConfig && (
           <div className="ms-auto flex items-center gap-1.5">
             <Button
               type="button"
               size="sm"
-              variant={status.config.enabled ? 'default' : 'outline'}
+              variant={effectiveConfig.enabled ? 'default' : 'outline'}
               role="switch"
-              aria-checked={status.config.enabled}
-              aria-label={`${copy.title}: ${status.config.enabled ? copy.disable : copy.enable}`}
+              aria-checked={effectiveConfig.enabled}
+              aria-label={`${copy.title}: ${effectiveConfig.enabled ? copy.disable : copy.enable}`}
               data-testid="main-ci-guard-toggle"
               className="h-7 px-2 text-xs"
               onClick={() =>
-                void handlePatch({ enabled: !status.config.enabled })
+                void handlePatch({ enabled: !effectiveConfig.enabled })
               }
             >
-              {status.config.enabled ? copy.disable : copy.enable}
+              {effectiveConfig.enabled ? copy.disable : copy.enable}
             </Button>
             <Button
               type="button"
               size="sm"
               variant="outline"
-              disabled={probing || !status.config.enabled}
+              disabled={probing || !effectiveConfig.enabled}
               data-testid="main-ci-guard-probe"
               className="h-7 px-2 text-xs"
               onClick={() => void handleProbe()}
@@ -569,7 +617,7 @@ export function MainCiGuardSection({
         )}
       </div>
 
-      {expanded && status?.available && (
+      {expanded && status?.available && effectiveConfig && (
         <div
           data-testid="main-ci-guard-settings"
           className="mt-2 flex flex-wrap items-center gap-3 border-t border-border/60 pt-2"
@@ -578,7 +626,7 @@ export function MainCiGuardSection({
             <span>{copy.modeLabel}</span>
             <select
               aria-label={copy.modeLabel}
-              value={status.config.mode}
+              value={effectiveConfig.mode}
               className="h-7 rounded border border-border bg-background px-1.5 text-xs text-foreground"
               onChange={(e) =>
                 void handlePatch({
@@ -599,7 +647,7 @@ export function MainCiGuardSection({
             <span>{copy.strategyLabel}</span>
             <select
               aria-label={copy.strategyLabel}
-              value={status.config.fixStrategy}
+              value={effectiveConfig.fixStrategy}
               className="h-7 rounded border border-border bg-background px-1.5 text-xs text-foreground"
               onChange={(e) =>
                 void handlePatch({
@@ -619,18 +667,18 @@ export function MainCiGuardSection({
           <label className="flex items-center gap-1.5 text-muted-foreground">
             <span>{copy.intervalLabel}</span>
             <input
-              key={`${workspaceId ?? 'primary'}:${status.config.pollIntervalMinutes}:${intervalResetNonce}`}
+              key={`${workspaceId ?? 'primary'}:${effectiveConfig.pollIntervalMinutes}:${intervalResetNonce}`}
               type="number"
               min={5}
               max={1440}
               aria-label={copy.intervalLabel}
-              defaultValue={status.config.pollIntervalMinutes}
+              defaultValue={effectiveConfig.pollIntervalMinutes}
               disabled={saving}
               className="h-7 w-16 rounded border border-border bg-background px-1.5 text-xs text-foreground"
               onBlur={(e) => {
                 const raw = e.target.value.trim();
                 const parsed = Number.parseInt(raw, 10);
-                const current = status.config.pollIntervalMinutes;
+                const current = effectiveConfig.pollIntervalMinutes;
                 if (
                   /^\d+$/.test(raw) &&
                   Number.isFinite(parsed) &&

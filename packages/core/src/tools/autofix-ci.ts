@@ -152,7 +152,6 @@ class AutofixCiInvocation extends BaseToolInvocation<
   private shellDenial: string | null = null;
   private shellAsks = false;
   private confirmed = false;
-  private confirmationRequested = false;
 
   constructor(
     private readonly config: Config,
@@ -236,7 +235,6 @@ class AutofixCiInvocation extends BaseToolInvocation<
   }
 
   override async getConfirmationDetails(): Promise<ToolCallConfirmationDetails> {
-    this.confirmationRequested = true;
     const command = this.virtualShellCommand();
     // Always omit persistent tool-wide rules so confirming a read-only helper
     // cannot persist a blanket `AutofixCi` allow rule covering mutating calls.
@@ -264,22 +262,6 @@ class AutofixCiInvocation extends BaseToolInvocation<
     const pm = this.config.getPermissionManager?.();
     if (!pm) return null;
     const cwd = this.config.getTargetDir();
-    const mode = this.config.getApprovalMode();
-    if (mode === ApprovalMode.AUTO) {
-      const toolDecision = await pm.evaluate(
-        buildPermissionCheckContext(
-          ToolNames.AUTOFIX_CI,
-          this.params as unknown as Record<string, unknown>,
-          cwd,
-        ),
-      );
-      // Only a direct classifier allow skips shell allow-rule checks. If a
-      // confirmation flow was entered (hook or portable auto-confirm), the
-      // publish commands still need explicit shell allow rules.
-      if (toolDecision === 'allow' && !this.confirmationRequested) {
-        return null;
-      }
-    }
     const shellCommands = [
       this.params.repro_cmd?.trim(),
       this.params.verify_cmd?.trim(),

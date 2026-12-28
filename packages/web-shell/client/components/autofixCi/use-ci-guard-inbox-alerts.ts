@@ -20,13 +20,31 @@ export function mapCiGuardStatusToAlert(
   if (!status.available || !status.branch || !status.config.enabled) {
     return null;
   }
-  const openPr = status.openFixPrs[0];
+  const failure = status.lastProbe?.failure;
   const isFailing = status.health === 'failing' || status.health === 'fixing';
-  if (!isFailing && !openPr) return null;
+  const openPr = isFailing
+    ? failure
+      ? status.openFixPrs.find((pr) => pr.sig12 === failure.sig12)
+      : status.openFixPrs[0]
+    : status.openFixPrs[0];
   const repoLabel =
     status.owner && status.repo
       ? `${status.owner}/${status.repo}`
       : workspaceCwd;
+  if (!isFailing) {
+    if (!openPr) return null;
+    return {
+      workspaceCwd,
+      repoLabel,
+      branch: status.branch,
+      sig12: openPr.sig12,
+      tipSha: openPr.baseSha,
+      reason: `Open Draft PR #${openPr.number} for ${status.branch}`,
+      prNumber: openPr.number,
+      prUrl: openPr.url,
+      severity: 'p1',
+    };
+  }
   const reason =
     status.lastProbe?.reason ??
     (openPr
@@ -36,13 +54,13 @@ export function mapCiGuardStatusToAlert(
     workspaceCwd,
     repoLabel,
     branch: status.branch,
-    sig12: status.lastProbe?.failure?.sig12 ?? openPr?.sig12,
+    sig12: failure?.sig12 ?? openPr?.sig12,
     tipSha: status.lastProbe?.tipSha ?? openPr?.baseSha,
     reason,
-    runUrl: status.lastProbe?.failure?.runUrl,
+    runUrl: failure?.runUrl,
     prNumber: openPr?.number,
     prUrl: openPr?.url,
-    severity: isFailing && !openPr ? 'p0' : 'p1',
+    severity: openPr ? 'p1' : 'p0',
   };
 }
 
@@ -65,13 +83,14 @@ export function useCiGuardInboxAlerts(input: {
   baseUrl?: string;
   token?: string;
   restFetch?: typeof globalThis.fetch;
+  refreshNonce?: number;
 }): {
   alerts: EventInboxCiGuardAlert[];
   loaded: boolean;
   loadedCwds: readonly string[];
   scopeKey: string;
 } {
-  const { enabled, targets, baseUrl, token, restFetch } = input;
+  const { enabled, targets, baseUrl, token, restFetch, refreshNonce } = input;
   const scopeKey = `${baseUrl ?? ''}\0${token ?? ''}\0${enabled ? '1' : '0'}`;
   const targetKey = useMemo(
     () => targets.map((t) => `${t.id ?? ''}:${t.cwd}`).join('|'),
@@ -165,7 +184,9 @@ export function useCiGuardInboxAlerts(input: {
                 buildStatusUrl(baseUrl ?? '', target.id),
                 { headers, signal: controller.signal },
               );
-              if (!res.ok) return { target, ok: false as const };
+              if (!res.ok) {
+                return { target, ok: false as const, status: res.status };
+              }
               const status = (await res.json()) as DaemonAutofixCiStatus;
               return {
                 target,
@@ -173,7 +194,7 @@ export function useCiGuardInboxAlerts(input: {
                 alert: mapCiGuardStatusToAlert(target.cwd, status),
               };
             } catch {
-              return { target, ok: false as const };
+              return { target, ok: false as const, status: undefined };
             } finally {
               clearTimeout(timeout);
               activeControllers.delete(controller);
@@ -191,6 +212,16 @@ export function useCiGuardInboxAlerts(input: {
             if (result.ok) {
               nextLoadedSet.add(result.target.cwd);
               if (result.alert) alerts.push(result.alert);
+              continue;
+            }
+            const authoritativeRejection =
+              result.status !== undefined &&
+              result.status >= 400 &&
+              result.status < 500 &&
+              result.status !== 408 &&
+              result.status !== 429;
+            if (authoritativeRejection) {
+              nextLoadedSet.add(result.target.cwd);
               continue;
             }
             // Keep the last known alert for this workspace on a transient
@@ -244,7 +275,7 @@ export function useCiGuardInboxAlerts(input: {
         document.removeEventListener('visibilitychange', onVisibility);
       }
     };
-  }, [baseUrl, enabled, restFetch, scopeKey, targetKey, token]);
+  }, [baseUrl, enabled, refreshNonce, restFetch, scopeKey, targetKey, token]);
 
   // Project synchronously for the current render's scope/target props with
   // memoized stable array references so callers never observe a 1-frame stale

@@ -283,6 +283,12 @@ export function EventInboxSidePane({
             </span>
           </div>
           <div className={styles.metaRow}>
+            <Badge variant="outline">
+              {workspaceLabelForCwd(
+                item.ciGuardAlert.workspaceCwd,
+                registeredWorkspaces,
+              )}
+            </Badge>
             {item.ciGuardAlert.sig12 ? (
               <Badge variant="secondary">sig {item.ciGuardAlert.sig12}</Badge>
             ) : null}

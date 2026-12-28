@@ -444,18 +444,62 @@ function resolveCiGuardEnv(
   }
 }
 
+const CI_GUARD_BOOLEAN_FIELDS = [
+  'enabled',
+  'autoRerunInfra',
+  'closeStaleDraftOnGreen',
+] as const;
+const CI_GUARD_INTEGER_FIELDS = [
+  'pollIntervalMinutes',
+  'maxOpenFixPrs',
+  'maxChangedFiles',
+  'maxNetLines',
+] as const;
+
+function coerceCiGuardEnvValues(
+  block: Record<string, unknown>,
+  strict: boolean,
+): Record<string, unknown> | null {
+  const out: Record<string, unknown> = { ...block };
+  for (const key of CI_GUARD_BOOLEAN_FIELDS) {
+    const value = out[key];
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase();
+      if (normalized === 'true') out[key] = true;
+      else if (normalized === 'false') out[key] = false;
+      else if (strict) return null;
+    } else if (strict && value !== undefined && typeof value !== 'boolean') {
+      return null;
+    }
+  }
+  for (const key of CI_GUARD_INTEGER_FIELDS) {
+    const value = out[key];
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+      out[key] = Number.parseInt(value.trim(), 10);
+    } else if (strict && value !== undefined && typeof value !== 'number') {
+      return null;
+    }
+  }
+  return out;
+}
+
 function readOperatorCiGuardLayer(settingsPath: string): OperatorCiGuardLayer {
   const read = readTrustLayerRaw(settingsPath);
   if (read.error) return { block: null, error: true };
   if (read.missing) return { block: null, error: false };
   const parsed = parseSettingsJsonObject(read.raw!);
   if (!parsed) return { block: null, error: true };
-  const block = resolveCiGuardEnv(parsed)['ciGuard'];
-  if (block === undefined) return { block: null, error: false };
-  if (!block || typeof block !== 'object' || Array.isArray(block)) {
+  const rawBlock = resolveCiGuardEnv(parsed)['ciGuard'];
+  if (rawBlock === undefined) return { block: null, error: false };
+  if (!rawBlock || typeof rawBlock !== 'object' || Array.isArray(rawBlock)) {
     return { block: null, error: true };
   }
-  return { block: block as Record<string, unknown>, error: false };
+  const block = coerceCiGuardEnvValues(
+    rawBlock as Record<string, unknown>,
+    true,
+  );
+  if (!block) return { block: null, error: true };
+  return { block, error: false };
 }
 
 const FAIL_CLOSED_OPERATOR_CI_GUARD: Record<string, unknown> = {
@@ -481,11 +525,11 @@ function readWorkspaceCiGuardBlock(
   if (raw === null) return null;
   const parsed = parseSettingsJsonObject(raw);
   if (!parsed) return null;
-  const block = resolveCiGuardEnv(parsed)['ciGuard'];
-  if (!block || typeof block !== 'object' || Array.isArray(block)) {
+  const rawBlock = resolveCiGuardEnv(parsed)['ciGuard'];
+  if (!rawBlock || typeof rawBlock !== 'object' || Array.isArray(rawBlock)) {
     return null;
   }
-  return block as Record<string, unknown>;
+  return coerceCiGuardEnvValues(rawBlock as Record<string, unknown>, false);
 }
 
 function readTrustLayerRaw(settingsPath: string): {
@@ -860,7 +904,7 @@ export function loadCiGuardConfig(
   };
 }
 
-const GIT_SHA_HEX_RE = /^[0-9a-f]{4,40}$/i;
+const GIT_SHA_HEX_RE = /^(?:[0-9a-f]{4,40}|[0-9a-f]{64})$/i;
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

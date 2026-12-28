@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
@@ -315,6 +314,7 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       card: undefined,
       ciGuardAlert: {
         repoLabel: 'acme/alpha',
+        workspaceCwd: '/repo/alpha',
         branch: 'main',
         runUrl,
         prNumber: 91,

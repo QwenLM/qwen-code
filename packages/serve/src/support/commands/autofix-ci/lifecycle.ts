@@ -319,6 +319,7 @@ export async function runPrepare(options: {
   const provider = options.provider ?? new GitHubActionsCiProvider();
   const now = options.now ?? (() => Date.now());
   const root = resolveWorkspaceRoot(options.cwd);
+  assertSafeLocalGitConfig(root, root);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -904,6 +905,77 @@ function verificationTreeFingerprint(
   return hash.digest('hex');
 }
 
+function hiddenIndexFlagProblem(worktreePath: string): string | null {
+  const listing = safeGitOpt('-C', worktreePath, 'ls-files', '-v', '-z');
+  if (listing === null) return 'git index flags could not be inspected';
+  for (const entry of listing.split('\0')) {
+    if (!entry) continue;
+    if (entry[0] !== 'H') {
+      return `git index masks ${entry.slice(2, 80)} with skip-worktree or assume-unchanged flags`;
+    }
+  }
+  return null;
+}
+
+const UNSAFE_LOCAL_GIT_CONFIG = [
+  /^filter\..*\.(clean|smudge|process)$/,
+  /^core\.(sshcommand|askpass|pager|editor|gitproxy)$/,
+  /^credential(\..*)?\.helper$/,
+  /^diff\.external$/,
+  /^diff\..*\.(textconv|command)$/,
+  /^merge\..*\.driver$/,
+  /^gpg\.program$/,
+  /^remote\..*\.(uploadpack|receivepack|proxy)$/,
+  /^protocol\..*\.allow$/,
+  /^include(?:if\..*)?\.path$/,
+];
+
+function unsafeLocalGitConfigKeys(
+  root: string,
+  worktreePath: string,
+): string[] | null {
+  const keys = new Set<string>();
+  for (const target of [root, worktreePath]) {
+    const listing = safeGitOpt(
+      '-C',
+      target,
+      'config',
+      '--list',
+      '--name-only',
+      '--show-scope',
+      '--no-includes',
+    );
+    if (listing === null) return null;
+    for (const line of listing.split('\n')) {
+      const tab = line.indexOf('\t');
+      if (tab < 0) continue;
+      const scope = line.slice(0, tab);
+      if (scope !== 'local' && scope !== 'worktree') continue;
+      const key = line.slice(tab + 1).toLowerCase();
+      if (UNSAFE_LOCAL_GIT_CONFIG.some((pattern) => pattern.test(key))) {
+        keys.add(key);
+      }
+    }
+  }
+  return [...keys];
+}
+
+function assertSafeLocalGitConfig(root: string, worktreePath: string): void {
+  const keys = unsafeLocalGitConfigKeys(root, worktreePath);
+  if (keys === null) {
+    throw new AutofixCiRefusal(
+      'worktree_untrusted',
+      'Could not inspect repository git configuration before running git; refusing to continue.',
+    );
+  }
+  if (keys.length > 0) {
+    throw new AutofixCiRefusal(
+      'worktree_untrusted',
+      `Repository git configuration defines command-capable keys (${keys.join(', ')}); refusing to run git operations that would execute them.`,
+    );
+  }
+}
+
 function createVerificationTree(
   root: string,
   targetPath: string,
@@ -1167,12 +1239,13 @@ function validateRevertCandidate(
   if (!message) {
     return { ok: false, reason: 'unable to read candidate commit message' };
   }
-  const match = /This reverts commit ([0-9a-fA-F]{40})\b/.exec(message);
+  const match =
+    /This reverts commit ((?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64}))\b/.exec(message);
   if (!match) {
     return {
       ok: false,
       reason:
-        'commit message does not contain "This reverts commit <40-hex sha>"',
+        'commit message does not contain "This reverts commit <40- or 64-hex sha>"',
     };
   }
   const revertedSha = match[1]!.toLowerCase();
@@ -1408,6 +1481,7 @@ export async function runPublish(options: {
   const provider = options.provider ?? new GitHubActionsCiProvider();
   const now = options.now ?? (() => Date.now());
   const root = resolveWorkspaceRoot(options.cwd);
+  assertSafeLocalGitConfig(root, root);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -1445,6 +1519,7 @@ export async function runPublish(options: {
       );
     }
     const safeWorktreePath = assertManagedWorktreePath(root, active.path);
+    assertSafeLocalGitConfig(root, safeWorktreePath);
     const strategy: 'fix' | 'revert' = options.strategy ?? 'fix';
     if (strategy === 'revert' && config.fixStrategy === 'fix_only') {
       throw new AutofixCiRefusal(
@@ -1846,6 +1921,14 @@ export async function runPublish(options: {
         throw new AutofixCiRefusal(
           'verification_failed',
           `Verification tree git configuration or hooks changed during ${phase}; refusing to rely on verification evidence.`,
+          'triage_only',
+        );
+      }
+      const hiddenIndex = hiddenIndexFlagProblem(worktreePath);
+      if (hiddenIndex) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Verification worktree ${hiddenIndex} during ${phase}; refusing to rely on verification evidence.`,
           'triage_only',
         );
       }
@@ -2814,6 +2897,14 @@ export async function runCleanup(options: {
         throw new AutofixCiRefusal(
           'worktree_dirty',
           `Active worktree at ${safePath} cannot be inspected safely (${submoduleProblem}); keeping it and its state. Pass --all to discard explicitly.`,
+          'report',
+        );
+      }
+      const unsafeConfig = unsafeLocalGitConfigKeys(root, safePath);
+      if (unsafeConfig === null || unsafeConfig.length > 0) {
+        throw new AutofixCiRefusal(
+          'worktree_dirty',
+          `Active worktree at ${safePath} has repository git configuration that could execute commands (${unsafeConfig?.join(', ') ?? 'unreadable'}); keeping it and its state. Pass --all to discard explicitly.`,
           'report',
         );
       }

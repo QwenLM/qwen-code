@@ -40,6 +40,13 @@ type Resolved =
   | { kind: 'testCollection' }
   | { kind: 'other'; init?: t.Expression | null; declLines?: number[] };
 
+type ValueKind =
+  | 'testNamespace'
+  | 'testRoot'
+  | 'skipFunction'
+  | 'contextParam'
+  | 'other';
+
 interface OptionState {
   skip: boolean;
   lines: Set<number>;
@@ -55,7 +62,7 @@ class SkipDetector {
   detect(source: string, file: string): boolean {
     const plugins: ParserPlugin[] = [];
     if (file.endsWith('.tsx')) plugins.push('jsx', 'typescript');
-    else if (file.endsWith('.ts')) plugins.push('typescript');
+    else if (/\.[cm]?ts$/.test(file)) plugins.push('typescript');
     else plugins.push('jsx');
     plugins.push('decorators-legacy');
     const ast = parse(source, {
@@ -122,6 +129,7 @@ class SkipDetector {
         return;
       }
     }
+    this.scopes[0]!.set(name, binding);
   }
 
   private unwrap(node: t.Node | null | undefined): t.Node | null {
@@ -149,20 +157,56 @@ class SkipDetector {
     const unwrapped = this.unwrap(key);
     if (!unwrapped) return null;
     if (!computed && unwrapped.type === 'Identifier') return unwrapped.name;
-    if (unwrapped.type === 'StringLiteral') return unwrapped.value;
-    if (unwrapped.type === 'Identifier') {
-      const binding = this.lookup(unwrapped.name);
+    return this.constantString(unwrapped);
+  }
+
+  private constantString(
+    expr: t.Node | null | undefined,
+    seen = new Set<t.Node>(),
+  ): string | null {
+    const node = this.unwrap(expr);
+    if (!node || seen.has(node)) return null;
+    seen.add(node);
+    if (node.type === 'StringLiteral') return node.value;
+    if (node.type === 'TemplateLiteral') {
+      if (node.expressions.length > 0) return null;
+      const quasi = node.quasis[0]?.value;
+      if (!quasi) return null;
+      return typeof quasi.cooked === 'string'
+        ? quasi.cooked
+        : (quasi.raw ?? null);
+    }
+    if (node.type === 'BinaryExpression' && node.operator === '+') {
+      const left = this.constantString(node.left, seen);
+      const right = this.constantString(node.right, seen);
+      return left !== null && right !== null ? left + right : null;
+    }
+    if (node.type === 'Identifier') {
+      const binding = this.lookup(node.name);
       if (binding?.kind === 'value' && binding.init) {
-        const init = this.unwrap(binding.init);
-        if (init?.type === 'StringLiteral') return init.value;
+        return this.constantString(binding.init, seen);
       }
     }
     return null;
   }
 
-  private resolveExpr(expr: t.Node | null | undefined): Resolved {
+  private resolveExpr(
+    expr: t.Node | null | undefined,
+    seen = new Set<t.Node>(),
+  ): Resolved {
     const node = this.unwrap(expr);
-    if (!node) return { kind: 'other' };
+    if (!node || seen.has(node)) return { kind: 'other' };
+    seen.add(node);
+    if (node.type === 'AwaitExpression') {
+      return this.resolveExpr(node.argument, seen);
+    }
+    if (node.type === 'ImportExpression') {
+      const source = this.unwrap(node.source);
+      return source?.type === 'StringLiteral' &&
+        TEST_MODULE_RE.test(source.value)
+        ? { kind: 'testNamespace' }
+        : { kind: 'other' };
+    }
     if (node.type === 'Identifier') {
       if (STANDARD_ROOTS.has(node.name)) return { kind: 'testRoot' };
       const binding = this.lookup(node.name);
@@ -182,7 +226,7 @@ class SkipDetector {
           return { kind: 'other' };
         case 'value': {
           if (!binding.init) return { kind: 'other' };
-          const resolved = this.resolveExpr(binding.init);
+          const resolved = this.resolveExpr(binding.init, seen);
           if (resolved.kind === 'other') {
             return {
               kind: 'other',
@@ -200,7 +244,7 @@ class SkipDetector {
       node.type === 'MemberExpression' ||
       node.type === 'OptionalMemberExpression'
     ) {
-      const object = this.resolveExpr(node.object);
+      const object = this.resolveExpr(node.object, seen);
       const key = this.staticKeyName(node.property, node.computed);
       if (object.kind === 'testNamespace' && key) {
         if (STANDARD_ROOTS.has(key)) return { kind: 'testRoot' };
@@ -222,12 +266,22 @@ class SkipDetector {
       return { kind: 'other' };
     }
     if (node.type === 'CallExpression') {
+      const requiredModule = this.requireModuleName(node);
+      if (requiredModule && TEST_MODULE_RE.test(requiredModule)) {
+        return { kind: 'testNamespace' };
+      }
       const callee = this.unwrap(node.callee);
+      if (callee?.type === 'Import') {
+        const arg = node.arguments[0];
+        return arg?.type === 'StringLiteral' && TEST_MODULE_RE.test(arg.value)
+          ? { kind: 'testNamespace' }
+          : { kind: 'other' };
+      }
       if (
         callee?.type === 'MemberExpression' ||
         callee?.type === 'OptionalMemberExpression'
       ) {
-        const object = this.resolveExpr(callee.object);
+        const object = this.resolveExpr(callee.object, seen);
         const key = this.staticKeyName(callee.property, callee.computed);
         if (object.kind === 'testRoot' && key === 'extend') {
           return { kind: 'testRoot' };
@@ -238,7 +292,7 @@ class SkipDetector {
     if (node.type === 'ArrayExpression') {
       const hasRoot = node.elements.some((el) => {
         if (!el || el.type === 'SpreadElement') return false;
-        const resolved = this.resolveExpr(el);
+        const resolved = this.resolveExpr(el, seen);
         return (
           resolved.kind === 'testRoot' || resolved.kind === 'testCollection'
         );
@@ -251,9 +305,11 @@ class SkipDetector {
   private truthiness(
     expr: t.Node | null | undefined,
     lines: Set<number>,
+    seen = new Set<t.Node>(),
   ): boolean {
     const node = this.unwrap(expr);
-    if (!node) return false;
+    if (!node || seen.has(node)) return false;
+    seen.add(node);
     switch (node.type) {
       case 'BooleanLiteral':
         return node.value;
@@ -274,7 +330,7 @@ class SkipDetector {
         if (node.name === 'Infinity') return true;
         const binding = this.lookup(node.name);
         if (binding?.kind === 'value' && binding.init) {
-          const result = this.truthiness(binding.init, lines);
+          const result = this.truthiness(binding.init, lines, new Set(seen));
           if (result) {
             for (const line of binding.declLines) lines.add(line);
           }
@@ -285,7 +341,7 @@ class SkipDetector {
       case 'UnaryExpression': {
         const arg = node.argument;
         if (node.operator === '!') {
-          return !this.truthiness(arg, lines);
+          return !this.truthiness(arg, lines, new Set(seen));
         }
         if (node.operator === 'void') return false;
         if (node.operator === '+' || node.operator === '-') {
@@ -303,17 +359,17 @@ class SkipDetector {
         return false;
       }
       case 'LogicalExpression': {
-        const left = this.truthiness(node.left, lines);
+        const left = this.truthiness(node.left, lines, new Set(seen));
         if (node.operator === '&&')
-          return left && this.truthiness(node.right, lines);
+          return left && this.truthiness(node.right, lines, new Set(seen));
         if (node.operator === '||')
-          return left || this.truthiness(node.right, lines);
-        return left || this.truthiness(node.right, lines);
+          return left || this.truthiness(node.right, lines, new Set(seen));
+        return left || this.truthiness(node.right, lines, new Set(seen));
       }
       case 'ConditionalExpression':
         return (
-          this.truthiness(node.consequent, lines) ||
-          this.truthiness(node.alternate, lines)
+          this.truthiness(node.consequent, lines, new Set(seen)) ||
+          this.truthiness(node.alternate, lines, new Set(seen))
         );
       default: {
         const resolved = this.resolveExpr(node);
@@ -524,9 +580,13 @@ class SkipDetector {
     }
   }
 
-  private testCollectionRight(expr: t.Node | null | undefined): boolean {
+  private testCollectionRight(
+    expr: t.Node | null | undefined,
+    seen = new Set<t.Node>(),
+  ): boolean {
     const node = this.unwrap(expr);
-    if (!node) return false;
+    if (!node || seen.has(node)) return false;
+    seen.add(node);
     if (node.type === 'ArrayExpression') {
       return node.elements.some((el) => {
         if (!el || el.type === 'SpreadElement') return false;
@@ -541,7 +601,7 @@ class SkipDetector {
       if (resolved.kind === 'testCollection') return true;
       const binding = this.lookup(node.name);
       if (binding?.kind === 'value' && binding.init) {
-        return this.testCollectionRight(binding.init);
+        return this.testCollectionRight(binding.init, seen);
       }
     }
     return false;
@@ -646,6 +706,63 @@ class SkipDetector {
         }
         return;
       default:
+        return;
+    }
+  }
+
+  private declareDestructured(pattern: t.Node, sourceKind: ValueKind): void {
+    switch (pattern.type) {
+      case 'Identifier':
+        this.declare(pattern.name, { kind: sourceKind });
+        return;
+      case 'AssignmentPattern':
+        this.declareDestructured(pattern.left, sourceKind);
+        return;
+      case 'RestElement':
+        this.declarePattern(pattern.argument, false);
+        return;
+      case 'ObjectPattern':
+        for (const prop of pattern.properties) {
+          if (prop.type === 'RestElement') {
+            this.declarePattern(prop.argument, false);
+            continue;
+          }
+          const key = this.staticKeyName(prop.key, false);
+          let childKind: ValueKind = 'other';
+          if (sourceKind === 'testNamespace') {
+            if (key && STANDARD_ROOTS.has(key)) childKind = 'testRoot';
+            else if (key && SKIP_KEYS.has(key)) childKind = 'skipFunction';
+          } else if (sourceKind === 'testRoot') {
+            childKind = key && SKIP_KEYS.has(key) ? 'skipFunction' : 'testRoot';
+          } else if (sourceKind === 'skipFunction') {
+            childKind = 'skipFunction';
+          } else if (
+            sourceKind === 'contextParam' &&
+            key &&
+            SKIP_KEYS.has(key)
+          ) {
+            childKind = 'skipFunction';
+          }
+          const value = prop.value;
+          if (value.type === 'Identifier') {
+            this.declare(value.name, { kind: childKind });
+          } else if (
+            value.type === 'AssignmentPattern' &&
+            value.left.type === 'Identifier'
+          ) {
+            this.declare(value.left.name, { kind: childKind });
+          } else {
+            this.declareDestructured(value, childKind);
+          }
+        }
+        return;
+      case 'ArrayPattern':
+        for (const el of pattern.elements) {
+          if (el) this.declarePattern(el, false);
+        }
+        return;
+      default:
+        this.declarePattern(pattern, false);
         return;
     }
   }
@@ -809,52 +926,15 @@ class SkipDetector {
       const init = decl.init;
       const declLines = this.nodeLines(decl);
       if (decl.id.type === 'ObjectPattern') {
-        const requireName = this.requireModuleName(init);
-        if (requireName && TEST_MODULE_RE.test(requireName)) {
-          for (const prop of decl.id.properties) {
-            if (prop.type !== 'ObjectProperty') continue;
-            const key = this.staticKeyName(prop.key, false);
-            const value = prop.value;
-            if (key && STANDARD_ROOTS.has(key) && value.type === 'Identifier') {
-              this.declare(value.name, { kind: 'testRoot' });
-            } else if (
-              key &&
-              SKIP_KEYS.has(key) &&
-              value.type === 'Identifier'
-            ) {
-              this.declare(value.name, { kind: 'skipFunction' });
-            }
-          }
-        } else {
-          const resolved = this.resolveExpr(init);
-          for (const prop of decl.id.properties) {
-            if (prop.type !== 'ObjectProperty') continue;
-            const key = this.staticKeyName(prop.key, false);
-            const target =
-              prop.value.type === 'AssignmentPattern'
-                ? prop.value.left
-                : prop.value;
-            if (
-              key &&
-              STANDARD_ROOTS.has(key) &&
-              target.type === 'Identifier' &&
-              resolved.kind === 'testNamespace'
-            ) {
-              this.declare(target.name, { kind: 'testRoot' });
-            } else if (
-              key &&
-              SKIP_KEYS.has(key) &&
-              target.type === 'Identifier' &&
-              (resolved.kind === 'testRoot' ||
-                resolved.kind === 'contextParam' ||
-                resolved.kind === 'testNamespace')
-            ) {
-              this.declare(target.name, { kind: 'skipFunction' });
-            } else if (target.type === 'Identifier') {
-              this.declare(target.name, { kind: 'other' });
-            }
-          }
-        }
+        const resolved = this.resolveExpr(init);
+        const sourceKind: ValueKind =
+          resolved.kind === 'testNamespace' ||
+          resolved.kind === 'testRoot' ||
+          resolved.kind === 'skipFunction' ||
+          resolved.kind === 'contextParam'
+            ? resolved.kind
+            : 'other';
+        this.declareDestructured(decl.id, sourceKind);
         if (init) this.walk(init, false);
         continue;
       }

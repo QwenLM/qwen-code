@@ -69,6 +69,27 @@ describe('ciGuard settings loading', () => {
       pushRemote: 'origin',
     });
   });
+  it('coerces interpolated boolean env values and keeps operator false authoritative', () => {
+    const home = makeTempDir('autofix-ci-bool-home-');
+    const repo = makeTempDir('autofix-ci-bool-repo-');
+    writeJson(join(home, '.qwen', 'settings.json'), {
+      ciGuard: {
+        enabled: '${CI_GUARD_ENABLED}',
+        autoRerunInfra: '${CI_GUARD_AUTORERUN}',
+      },
+    });
+    writeJson(join(repo, '.qwen', 'settings.json'), {
+      ciGuard: { enabled: true, autoRerunInfra: true },
+    });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('QWEN_HOME', join(home, '.qwen'));
+    vi.stubEnv('CI_GUARD_ENABLED', 'false');
+    vi.stubEnv('CI_GUARD_AUTORERUN', 'false');
+    expect(loadCiGuardConfig(repo)).toMatchObject({
+      enabled: false,
+      autoRerunInfra: false,
+    });
+  });
   it.skipIf(process.platform === 'win32')(
     'supports symlinked user settings',
     () => {

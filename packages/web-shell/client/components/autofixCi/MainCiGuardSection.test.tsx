@@ -150,6 +150,9 @@ describe('MainCiGuardSection', () => {
     fireEvent.change(screen.getByLabelText('Mode'), {
       target: { value: 'draft_pr_and_watch' },
     });
+    expect((screen.getByLabelText('Mode') as HTMLSelectElement).value).toBe(
+      'draft_pr_and_watch',
+    );
     a.resolve(makeCiGuardStatus({ config: { ...config, enabled: false } }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     b.resolve(
@@ -211,5 +214,10 @@ describe('MainCiGuardSection', () => {
     await waitFor(() => expect(update).toHaveBeenCalledTimes(3));
     const wsCalls = update.mock.calls.map(([, ws]) => ws);
     expect(wsCalls).toEqual(['ws-a', 'ws-b', 'ws-b']);
+    expect(update.mock.calls.map(([patch]) => patch)).toEqual([
+      { enabled: false },
+      { enabled: false },
+      { enabled: true },
+    ]);
   });
 });

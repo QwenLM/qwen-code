@@ -167,6 +167,14 @@ const labels: Record<
     'تنبيه الخدمة',
     'デーモンアラート',
   ],
+  'event.main_ci_guard': [
+    'Branch CI guard',
+    '主干 CI 守护',
+    '主幹 CI 守護',
+    'Защита CI ветки',
+    'حماية CI للفرع',
+    'ブランチ CI ガード',
+  ],
   'signal.conflict': [
     'Merge conflict',
     '合并冲突',
