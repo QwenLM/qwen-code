@@ -227,7 +227,7 @@ export async function handleResumeSession(
       try {
         resetBackgroundStateForSessionSwitch(config);
         getInteractiveModSession(config)?.invalidateTools();
-        config.startNewSession(oldSessionId, undefined);
+        config.startNewSession(oldSessionId, undefined, { rollback: true });
         if (oldWorkflowMode) config.restoreWorkflowModeState(oldWorkflowMode);
         await config.loadPausedBackgroundAgents(oldSessionId).catch(() => {});
         // Re-hydrate the client against the restored session, mirroring the
@@ -458,7 +458,9 @@ export async function handleBranchSession(
     if (coreSwapped && !uiSwapped) {
       try {
         getInteractiveModSession(config)?.invalidateTools();
-        config.startNewSession(oldSessionId, prevSessionData);
+        config.startNewSession(oldSessionId, prevSessionData, {
+          rollback: true,
+        });
         if (oldWorkflowMode) config.restoreWorkflowModeState(oldWorkflowMode);
         await config.getGeminiClient()?.initialize?.();
       } catch (rollbackErr) {

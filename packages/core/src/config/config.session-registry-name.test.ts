@@ -428,6 +428,111 @@ describe('session registry name lifecycle', () => {
     },
   );
 
+  it.each(['auto', 'manual'] as const)(
+    'restores the %s handle on rollback and ignores a late title from the abandoned session',
+    async (source) => {
+      const config = await registeredConfig();
+      const original = config.getSessionId();
+      const cwd = config.getTargetDir();
+      const abandoned = deferred<string>();
+      const lookup = vi
+        .spyOn(titles, 'manualSessionDisplayName')
+        .mockResolvedValue('stale')
+        .mockReturnValueOnce(abandoned.promise);
+      const patch = spyPatch().mockResolvedValue(true);
+      config.updateSessionRegistryName('alpha', source);
+      config.startNewSession('550e8400-e29b-41d4-a716-446655440011');
+      config.startNewSession(original, undefined, { rollback: true });
+      abandoned.resolve('beta');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await config.whenSessionRegistered();
+      const restored = { sessionId: original, cwd, name: 'alpha' };
+      expect(patch.mock.calls.at(-1)?.[0]).toEqual(restored);
+      expect(lookup).toHaveBeenCalledTimes(1);
+      await config.reassertSessionRegistryRecord();
+      expect(patch.mock.calls.at(-1)?.[0]).toEqual(restored);
+
+      // Only a manual name survives a directory change.
+      const target = path.join(cwd, 'after-rollback');
+      await config['refreshCurrentRuntimeStatus'](target);
+      await config.whenSessionRegistered();
+      expect(patch.mock.calls.at(-1)?.[0].name).toBe(
+        source === 'manual'
+          ? 'alpha'
+          : sessionRegistry.deriveSessionName(target, original),
+      );
+      expect(lookup).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('rolls back an already published branch title without reusing the snapshot on a normal return', async () => {
+    const config = await registeredConfig();
+    const original = config.getSessionId();
+    const branch = '550e8400-e29b-41d4-a716-446655440012';
+    const patch = spyPatch().mockResolvedValue(true);
+    vi.spyOn(titles, 'manualSessionDisplayName').mockResolvedValue(undefined);
+    config.updateSessionRegistryName('alpha', 'auto');
+    config.startNewSession(branch);
+    config.updateSessionRegistryName('beta');
+    config.startNewSession(original, undefined, { rollback: true });
+    await config.whenSessionRegistered();
+    expect(patch.mock.calls.at(-1)?.[0].name).toBe('alpha');
+
+    config.startNewSession(branch);
+    config.startNewSession(original);
+    await config.whenSessionRegistered();
+    expect(patch.mock.calls.at(-1)?.[0]).toEqual({
+      sessionId: original,
+      cwd: config.getTargetDir(),
+    });
+  });
+
+  it.each(['other session', 'new registration'])(
+    'does not restore a saved name into a different owner (%s)',
+    async (change) => {
+      const config = await registeredConfig();
+      const original = config.getSessionId();
+      const patch = spyPatch().mockResolvedValue(true);
+      vi.spyOn(titles, 'manualSessionDisplayName').mockResolvedValue(undefined);
+      config.updateSessionRegistryName('alpha', 'auto');
+      config.startNewSession('550e8400-e29b-41d4-a716-446655440014');
+      if (change === 'new registration') {
+        config.trackSessionRegistration(
+          Promise.resolve({
+            registered: true,
+            slot: sessionRegistry.SHARED_RECORD_SLOT,
+          }),
+        );
+      }
+      const target =
+        change === 'new registration'
+          ? original
+          : '550e8400-e29b-41d4-a716-446655440015';
+      config.startNewSession(target, undefined, { rollback: true });
+      await config.whenSessionRegistered();
+      expect(patch.mock.calls.at(-1)?.[0]).toEqual({
+        sessionId: target,
+        cwd: config.getTargetDir(),
+      });
+    },
+  );
+
+  it('restarts a pending manual title lookup for the restored session', async () => {
+    const pending = deferred<string>();
+    const config = await registeredConfig(pending.promise);
+    const original = config.getSessionId();
+    const patch = spyPatch().mockResolvedValue(true);
+    vi.spyOn(titles, 'manualSessionDisplayName')
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce('current');
+    config.startNewSession('550e8400-e29b-41d4-a716-446655440013');
+    config.startNewSession(original, undefined, { rollback: true });
+    pending.resolve('stale');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await config.whenSessionRegistered();
+    expect(patch.mock.calls.at(-1)?.[0]).toEqual({ name: 'current' });
+  });
+
   it('ignores a stale manual title across repeated /cd after /rename --auto', async () => {
     const config = await registeredConfig();
     const patch = spyPatch().mockResolvedValue(true);

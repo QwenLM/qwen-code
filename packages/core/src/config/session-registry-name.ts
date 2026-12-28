@@ -17,6 +17,11 @@ import { manualSessionDisplayName } from '../services/session-title-sidecar.js';
 export class SessionRegistryName {
   private name?: string;
   private source?: TitleSource | 'directory';
+  private outgoing?: {
+    sessionId: string;
+    name: string;
+    source: TitleSource | 'directory' | undefined;
+  };
   private revision = 0;
 
   constructor(private readonly publish: (name: string) => void) {}
@@ -26,6 +31,7 @@ export class SessionRegistryName {
   }
 
   reset(title?: Promise<string | undefined>): void {
+    this.outgoing = undefined;
     this.name = undefined;
     this.source = undefined;
     this.observe(title);
@@ -43,13 +49,33 @@ export class SessionRegistryName {
   switchSession(
     cwd: string,
     sessionId: string,
-    projectDir?: string,
+    transition: {
+      previousSessionId: string;
+      projectDir?: string;
+      rollback?: boolean;
+    },
   ): { name?: string } {
+    const { previousSessionId, projectDir, rollback } = transition;
+    // Returning to the same ID later via /resume is a new visit. Only the
+    // failed switch can ask to restore its immediate predecessor.
+    const saved =
+      rollback && this.outgoing?.sessionId === sessionId
+        ? this.outgoing
+        : undefined;
+    this.outgoing =
+      !rollback && projectDir && this.name
+        ? { sessionId: previousSessionId, name: this.name, source: this.source }
+        : undefined;
     this.observe(
-      projectDir
+      projectDir && !saved?.source
         ? manualSessionDisplayName(path.join(projectDir, 'chats'), sessionId)
         : undefined,
     );
+    if (saved) {
+      this.name = saved.name;
+      this.source = saved.source;
+      return this.patch;
+    }
     // A rename belongs to one conversation. Leave a plain directory handle
     // stable when switching between otherwise unnamed sessions.
     const previous = this.source;

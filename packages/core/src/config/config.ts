@@ -6456,6 +6456,7 @@ export class Config {
   startNewSession(
     sessionId?: string,
     sessionData?: ResumedSessionData,
+    options?: { rollback?: boolean },
   ): string {
     if (isDerivedConfig(this)) {
       throw new Error('Derived Configs cannot start new sessions');
@@ -6572,7 +6573,11 @@ export class Config {
       const handle = this.sessionRegistryName.switchSession(
         this.targetDir,
         nextSessionId,
-        sessionId ? this.storage.getProjectDir() : undefined,
+        {
+          previousSessionId,
+          projectDir: sessionId ? this.storage.getProjectDir() : undefined,
+          rollback: options?.rollback,
+        },
       );
       this.queueRetriedSessionRegistryPatch(
         { sessionId: nextSessionId, cwd: this.targetDir, ...handle },
