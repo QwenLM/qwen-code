@@ -1,4 +1,4 @@
--- Managed Agent schema V15: per-tenant runtime host model catalog and per-session / per-turn
+-- Managed Agent schema V16: per-tenant runtime host model catalog and per-session / per-turn
 -- frozen model context-window and reasoning-capability snapshots.
 
 CREATE TABLE ma_model_catalog (

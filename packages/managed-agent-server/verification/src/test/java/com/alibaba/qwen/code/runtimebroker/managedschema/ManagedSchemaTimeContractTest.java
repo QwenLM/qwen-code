@@ -99,7 +99,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(138, count);
+        assertEquals(140, count);
         assertAll(checks);
     }
 
