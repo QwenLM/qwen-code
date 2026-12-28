@@ -196,6 +196,24 @@ public final class StoreModels {
     public record LeasedTurn(TurnRecord turn, boolean leaseLive) {
     }
 
+    /** Frozen catalog model metadata persisted on a Session or Turn for Hosted execution. */
+    public record TurnModelSelection(
+            String modelId,
+            long revision,
+            String reasoningEffort,
+            Long contextWindowSize,
+            List<String> reasoningEfforts,
+            boolean hostCatalog) {
+        public TurnModelSelection {
+            reasoningEfforts = reasoningEfforts == null || reasoningEfforts.isEmpty()
+                    ? null : List.copyOf(reasoningEfforts);
+        }
+
+        public boolean requiresHostModelCatalog() {
+            return hostCatalog || contextWindowSize != null;
+        }
+    }
+
     public record EventRecord(String tenantId, String sessionId,
             long sequence, String eventId, String turnId, String type,
             Map<String, Object> data, boolean terminal, String sourceKey,
