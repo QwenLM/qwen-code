@@ -34,6 +34,12 @@ type Mutation = { expectedHead: string; refsVersion: string; name: string } & (
   | { operation: 'addRemote' | 'setRemote'; url: string }
 );
 export type Input = { operation: 'refs' } | Mutation;
+const configLimit = 1024 * 1024;
+const refsLimit = 1024 * 1024;
+const gitBufferLimit = 64 * 1024 * 1024;
+const deadlineMs = 15000;
+const rowLimit = 1000;
+
 type Branch = {
   name: string;
   oid: string;
@@ -189,7 +195,7 @@ async function worker(
       (input.operation !== 'refs' && input.operation !== 'switchBranch'),
     400,
   );
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]);
   const gitArgs = [
     '--no-optional-locks',
     '--no-replace-objects',
@@ -222,7 +228,7 @@ async function worker(
   async function git(...args: string[]) {
     const { stdout } = await exec('git', [...gitArgs, ...args], {
       ...gitOptions,
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: gitBufferLimit,
     });
     requireState(!stdout.includes('\uFFFD'));
     return stdout.replace(/\n$/, '');
@@ -357,11 +363,13 @@ async function worker(
       .filter(Boolean)
       .map((line) => line.split('\0'));
     requireState(
-      rows.length <= 1000 &&
+      rows.length <= rowLimit &&
         rows.every((row) => row.length === 6 && oid.test(row[1])),
     );
     const tips = new Map(rows.map(([ref, tip]) => [ref, tip]));
     const branches: Branch[] = [];
+    const divergence: Array<{ branch: Branch; tip: string; other: string }> =
+      [];
     for (const [ref, tip, marker, path, upstream, symbolic] of rows) {
       if (!ref.startsWith('refs/heads/')) continue;
       requireState(!symbolic);
@@ -375,7 +383,15 @@ async function worker(
       if (upstream) {
         branch.upstream = upstream.replace(/^refs\/(heads|remotes)\//, '');
         const other = tips.get(upstream);
-        if (input.operation === 'refs' && other && !shallow) {
+        if (input.operation === 'refs' && other && !shallow)
+          divergence.push({ branch, tip, other });
+      }
+      branches.push(branch);
+    }
+    for (let i = 0; i < divergence.length; i += 32) {
+      deadline.throwIfAborted();
+      await Promise.all(
+        divergence.slice(i, i + 32).map(async ({ branch, tip, other }) => {
           const counts = await git(
             'rev-list',
             '--left-right',
@@ -387,14 +403,13 @@ async function worker(
             Number.isSafeInteger(ahead) && Number.isSafeInteger(behind),
           );
           Object.assign(branch, { ahead, behind });
-        }
-      }
-      branches.push(branch);
+        }),
+      );
     }
     const head = await git('rev-parse', '--verify', 'HEAD^{commit}');
     const file = join(common, 'config');
     const info = await lstat(file);
-    requireState(info.isFile() && info.size <= 1024 * 1024);
+    requireState(info.isFile() && info.size <= configLimit);
     const original = await readFile(file);
     const readAllRefs = () =>
       git('for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)');
@@ -412,7 +427,7 @@ async function worker(
       };
     const { name } = input;
     const digestRefs = (lines: string[]) => {
-      requireState(Buffer.byteLength(lines.join('\n')) + 1 <= 1024 * 1024);
+      requireState(Buffer.byteLength(lines.join('\n')) + 1 <= refsLimit);
       return hash(JSON.stringify(lines.sort()));
     };
     if (operation !== 'switchBranch') digestRefs(allRefs);
@@ -502,7 +517,7 @@ async function worker(
         );
         const ref = `refs/heads/${name}`;
         requireState(
-          rows.length < 1000 &&
+          rows.length < rowLimit &&
             !(await exists(join(common, `${ref}.lock`))) &&
             !branches.some(
               (branch) =>
@@ -642,6 +657,16 @@ async function worker(
             ),
           );
         }
+        const checkRemoteTree = async (target: string): Promise<void> => {
+          deadline.throwIfAborted();
+          const stat = await exists(target);
+          if (!stat) return;
+          requireState(stat.isDirectory());
+          for (const child of await readdir(target)) {
+            await checkRemoteTree(join(target, child));
+          }
+        };
+        await checkRemoteTree(join(common, 'refs/remotes', name));
       }
       const lock = `${file}.lock`;
       requireState(
@@ -683,7 +708,7 @@ async function worker(
         }
         const candidateBytes = await readFile(candidate);
         requireState(
-          candidateBytes.length <= 1024 * 1024 &&
+          candidateBytes.length <= configLimit &&
             !candidateBytes.equals(original),
         );
         const candidateEntries = (await edit('--no-includes', '-z', '--list'))

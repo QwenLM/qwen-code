@@ -1081,3 +1081,189 @@ it('removes origin without touching sibling dotted remote origin.dev', async () 
   expect(git('remote')).toBe('origin.dev');
   expect(git('config', 'remote.origin.dev.url')).toBe(url);
 });
+it('refuses removeRemote when a dangling remote HEAD symref remains loose', async () => {
+  git('remote', 'add', 'origin', url);
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  git('update-ref', '-d', 'refs/remotes/origin/main');
+  expect(existsSync(join(root, '.git/refs/remotes/origin/HEAD'))).toBe(true);
+  expect(git('for-each-ref', '--format=%(refname)', 'refs/remotes')).toBe('');
+  const configBefore = readFileSync(join(root, '.git/config'));
+  const input: Input = {
+    operation: 'removeRemote',
+    name: 'origin',
+    ...(await guard()),
+  };
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(readFileSync(join(root, '.git/config'))).toEqual(configBefore);
+});
+it('computes ahead/behind in bounded parallel batches', async () => {
+  git('branch', 'base');
+  for (const b of ['b1', 'b2']) {
+    git('branch', b);
+    git('config', `branch.${b}.remote`, '.');
+    git('config', `branch.${b}.merge`, 'refs/heads/base');
+  }
+  const c1 = git(
+    'commit-tree',
+    git('rev-parse', 'b1^{tree}'),
+    '-p',
+    git('rev-parse', 'b1'),
+    '-m',
+    'ahead-b1',
+  );
+  git('update-ref', 'refs/heads/b1', c1);
+  let revListCalls = 0;
+  const processes = channel('child_process');
+  function count(message: unknown) {
+    const { process } = message as { process: ChildProcess };
+    process.once('exit', () => {
+      if (process.spawnargs?.includes?.('rev-list')) revListCalls++;
+    });
+  }
+  processes.subscribe(count);
+  try {
+    const snap = await inspect();
+    expect(snap.branches.find((b) => b.name === 'b1')).toMatchObject({
+      upstream: 'base',
+      ahead: 1,
+      behind: 0,
+    });
+    expect(snap.branches.find((b) => b.name === 'b2')).toMatchObject({
+      ahead: 0,
+      behind: 0,
+    });
+  } finally {
+    processes.unsubscribe(count);
+  }
+  expect(revListCalls).toBe(2);
+});
+it('refuses createBranch and remote writes during state files and after recovery', async () => {
+  const fileStates = [
+    'CHERRY_PICK_HEAD',
+    'REVERT_HEAD',
+    'BISECT_LOG',
+    'index.lock',
+  ];
+  const dirStates = ['rebase-apply', 'rebase-merge', 'sequencer'];
+  for (const state of [...fileStates, ...dirStates]) {
+    const path = join(root, '.git', state);
+    if (dirStates.includes(state)) mkdirSync(path);
+    else writeFileSync(path, `${git('rev-parse', 'HEAD')}\n`);
+    try {
+      await expect(
+        run(ctx(), {
+          operation: 'createBranch',
+          name: 'state-branch',
+          ...(await guard()),
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      await expect(
+        run(ctx(), {
+          operation: 'addRemote',
+          name: 'origin',
+          url,
+          ...(await guard()),
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(git('branch', '--list', 'state-branch')).toBe('');
+    } finally {
+      rmSync(path, { recursive: true, force: true });
+    }
+  }
+});
+it('refuses writes during a real conflicting merge and works after abort', async () => {
+  writeFileSync(join(root, 'f'), 'base');
+  git('add', 'f');
+  git('commit', '-qm', 'base');
+  git('branch', 'side');
+  writeFileSync(join(root, 'f'), 'main');
+  git('commit', '-qam', 'main');
+  git('switch', '-q', 'side');
+  writeFileSync(join(root, 'f'), 'side');
+  git('commit', '-qam', 'side');
+  git('switch', '-q', 'main');
+  expect(() => git('merge', 'side')).toThrow();
+  expect(existsSync(join(root, '.git/MERGE_HEAD'))).toBe(true);
+  const head = git('rev-parse', 'HEAD');
+  await expect(
+    run(ctx(), {
+      operation: 'createBranch',
+      name: 'inmerge',
+      ...(await guard()),
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(
+    run(ctx(), {
+      operation: 'addRemote',
+      name: 'origin',
+      url,
+      ...(await guard()),
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  expect(git('rev-parse', 'HEAD')).toBe(head);
+  git('merge', '--abort');
+  await run(ctx(), {
+    operation: 'addRemote',
+    name: 'origin',
+    url,
+    ...(await guard()),
+  });
+  expect(git('remote')).toBe('origin');
+});
+it('refuses switching from a clean current index that holds a gitlink', async () => {
+  git('branch', 'topic');
+  const head = git('rev-parse', 'HEAD');
+  git('update-index', '--add', '--cacheinfo', `160000,${head},module`);
+  git('commit', '-qm', 'gitlink');
+  mkdirSync(join(root, 'module'));
+  expect(git('status', '--porcelain')).toBe('');
+  expect(git('ls-tree', '-r', 'topic')).not.toContain('160000');
+  await expect(
+    run(ctx(), {
+      operation: 'switchBranch',
+      name: 'topic',
+      ...(await guard()),
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+});
+it.each([
+  ['^refs/heads/secret', false],
+  ['+refs/heads/*', true],
+  ['+refs/heads/*:notes/*', true],
+  ['+refs/heads/*:refs/a/*/b/*', true],
+])('removeRemote with fetch refspec %s (fails=%s)', async (spec, fails) => {
+  git('remote', 'add', 'origin', url);
+  git('config', '--replace-all', 'remote.origin.fetch', spec as string);
+  let common: { expectedHead: string; refsVersion: string };
+  try {
+    common = await guard();
+  } catch {
+    common = {
+      expectedHead: git('rev-parse', 'HEAD'),
+      refsVersion: '0'.repeat(64),
+    };
+  }
+  const input: Input = {
+    operation: 'removeRemote',
+    name: 'origin',
+    ...common,
+  };
+  if (fails) {
+    const before = readFileSync(join(root, '.git/config'));
+    await expect(
+      plan(ctx(), { phase: 'prepare', input }),
+    ).rejects.toMatchObject({
+      status: 409,
+    });
+    await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+    expect(readFileSync(join(root, '.git/config'))).toEqual(before);
+  } else {
+    await run(ctx(), input);
+    expect(git('remote')).toBe('');
+  }
+});
