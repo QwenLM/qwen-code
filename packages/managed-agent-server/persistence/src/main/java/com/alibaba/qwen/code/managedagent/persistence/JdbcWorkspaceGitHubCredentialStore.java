@@ -78,7 +78,7 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
 
         List<ActiveChannelRow> activeChannels = jdbc.query(
                 "SELECT channel_id, account_generation FROM ma_channel_instance"
-                        + " WHERE tenant_id = ? AND workspace_id = ? AND platform = 'github'"
+                        + " WHERE tenant_id = ? AND workspace_id = ? AND LOWER(platform) = 'github'"
                         + " AND state <> 'disconnected' ORDER BY gmt_modified DESC, channel_id ASC",
                 (rs, index) -> new ActiveChannelRow(rs.getString(1), rs.getLong(2)),
                 tenantId, workspaceId);

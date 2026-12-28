@@ -345,7 +345,7 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     expect(errStderr).toContain(
       'base cache admission: rust=io_error js=io_error',
     );
-  }, 60_000);
+  });
 
   it('completes warm-up, rounds, and incremental Managed append on a valid Managed --file session with external resources', async () => {
     const coreDistSrc = path.join(repoRoot, 'packages/core/dist/src');
@@ -419,7 +419,7 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       { encoding: 'utf8', timeout: 60_000 },
     );
     expect(res.stdout).toContain('| 100% |');
-  }, 60_000);
+  });
 
   it('exercises the synthetic --size-mb workload and verifies non-empty turn parity (R3-8)', async () => {
     const res = await execFileAsync(
@@ -428,7 +428,7 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       { encoding: 'utf8', timeout: 60_000 },
     );
     expect(res.stdout).toContain('| 100% |');
-  }, 60_000);
+  });
 
   it('trims an in-progress Managed --file session to its last committed prefix before incremental verification and honors --runtime-dir', async () => {
     const coreDistSrc = path.join(repoRoot, 'packages/core/dist/src');
@@ -508,5 +508,5 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       { encoding: 'utf8', timeout: 60_000 },
     );
     expect(res.stdout).toContain('| 100% |');
-  }, 60_000);
+  });
 });

@@ -265,6 +265,27 @@ test('shadow-hosted result cards copy selected cells as one TSV grid @smoke', as
     .toEqual({ text: expected, html: '', prevented: true });
 });
 
+test('stages independent snapshots from the active Managed output without sending', async ({
+  page,
+}) => {
+  await setupScenario(page);
+  const submits: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/turns/submit')) submits.push(request.url());
+  });
+  const panel = await openOutputPanel(page, undefined, { shadow: true });
+  const add = panel.getByRole('button', { name: 'Reference result' });
+  const tags = page.locator('[data-web-shell-composer-tag]');
+  await add.click();
+  await add.click();
+  await expect(tags).toHaveCount(2);
+  const [first, second] = await tags.allTextContents();
+  expect(first).not.toBe(second);
+  await tags.first().getByRole('button').click();
+  await expect(tags).toHaveText([second]);
+  expect(submits).toEqual([]);
+});
+
 for (const expanded of [false, true]) {
   test(`undoes paste-as-text in shadow-hosted ${expanded ? 'expanded' : 'regular'} touch composer @smoke`, async ({
     browser,
