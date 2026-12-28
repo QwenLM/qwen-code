@@ -170,7 +170,7 @@ that never used the feature still shows the Worker's variables, as today.
 
 ### 4. Storage and binding to the Turn
 
-Migration `V15__managed_shell_environment.sql` adds:
+Migration `V16__managed_shell_environment.sql` adds:
 
 - `ma_session.shell_environment_json` (null: never used) and
   `ma_session.shell_environment_revision`;
@@ -273,7 +273,7 @@ output. This is why the feature is not for secrets.
 
 ## Constraints and risks
 
-- Rolling back to a server without V15 is refused by the schema check. The
+- Rolling back to a server without V16 is refused by the schema check. The
   feature can be turned off by emptying the setting instead.
 - With the setting enabled, each Turn admission adds one read, and one update
   when values exist. Each wake Turn adds one request and one receipt.

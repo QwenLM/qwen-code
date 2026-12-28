@@ -35,6 +35,7 @@ import {
   type ServeWorkspaceSkillsStatus,
 } from '@qwen-code/acp-bridge/status';
 import type { WorkspaceReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type { WorkspaceMcpRestartParams } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 
 import {
@@ -1735,18 +1736,18 @@ export function createDaemonWorkspaceService(
       opts?: { entryIndex?: number },
     ) {
       assertActiveGeneration();
-      const params: Record<string, unknown> = { serverName };
+      const params: WorkspaceMcpRestartParams = { serverName };
       if (opts?.entryIndex !== undefined) {
-        params['entryIndex'] = opts.entryIndex;
+        params.entryIndex = opts.entryIndex;
       }
 
       let result: RestartMcpServerResult;
       try {
-        result = (await invokeWorkspaceCommand(
+        result = await invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
           params,
           { timeoutMs: MCP_RESTART_SERVER_DEADLINE_MS },
-        )) as RestartMcpServerResult;
+        );
       } catch (err) {
         const data = (err as { data?: unknown })?.data;
         if (data && typeof data === 'object') {
