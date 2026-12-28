@@ -796,7 +796,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.advisor': '審查模型',
   'toolName.skill': '檢視技能',
   'toolName.enter_plan_mode': '進入計劃模式',
-  'toolName.exit_plan_mode': '退出計劃模式',
+  'toolName.exit_plan_mode': '確認執行計劃',
   'toolName.web_fetch': '網路搜尋',
   'toolName.webfetch': '網路搜尋',
   'toolName.fetch': '網路搜尋',
@@ -1276,6 +1276,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'approval.option.rejectOnce': '拒絕',
   'approval.option.allowAllEdits': '允許所有編輯',
   'approval.option.allowAlwaysProject': '專案內始終允許',
+  'approval.option.sessionWorkspace': '本次工作階段一律允許存取此工作區',
+  'approval.option.sessionDirectory': '本次工作階段一律允許存取此目錄',
   'approval.option.allowAlwaysUser': '對此使用者始終允許',
   'approval.option.allowAlwaysServer': '對此服務始終允許',
   'approval.option.allowAlwaysTool': '對此工具始終允許',
@@ -4413,6 +4415,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'plan.toggle.on': '執行前先制定計劃',
   'plan.toggle.off': (v) => `規劃中，批准後按${v?.mode}執行。點選退出規劃。`,
   'approval.option.executePlan': (v) => `批准並執行 · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `在目前工作階段執行 · ${v?.mode}`,
+  'approval.planSubSessionFailed':
+    '無法確認子工作階段是否啟動。請先查看工具結果再重試。',
+  'approval.option.executeInSubSession': (v) =>
+    `在新子工作階段執行（僅帶入計畫） · ${v?.mode}`,
   'mode.label.plan': '計劃',
   'mode.label.default': '請求批准',
   'mode.label.auto-edit': '自動編輯',
@@ -5783,6 +5790,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.platform.name.dingtalk': '釘釘',
   'channels.platform.name.feishu': '飛書',
   'channels.platform.name.wecom': '企業微信',
+  'channels.platform.name.generic-webhook': '通用 Webhook',
   'channels.method.title': (v) => `選擇${v?.platform ?? '此頻道'}的連線方式`,
   'channels.method.description': (v) =>
     `選擇此頻道連線${v?.platform ?? '平臺'}的方式。`,

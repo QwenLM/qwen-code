@@ -51,6 +51,7 @@ export type ServeChannelSelection =
   | { mode: 'names'; names: string[] };
 
 export interface ServeArgs {
+  'backup-config'?: string;
   port: number;
   hostname: string;
   profile: 'default' | 'hosted-harness';

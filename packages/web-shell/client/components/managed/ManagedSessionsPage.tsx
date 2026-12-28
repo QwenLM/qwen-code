@@ -1100,6 +1100,7 @@ function ManagedSessionsContent({
   useEffect(() => setArtifactLibraryWorkspace(undefined), [provider]);
   const githubPrs = useManagedGitHubPrs({
     provider,
+    workspaceId,
     interactive,
     clientId,
     t,
@@ -3296,6 +3297,7 @@ function ManagedSessionsContent({
           }
           onOpenGit={openGit}
           onOpenGitHubPrs={githubPrs.openWorkspace}
+          onInvalidatePrPreview={githubPrs.invalidatePreview}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
