@@ -135,16 +135,55 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
 
   it('hides acknowledgement controls when no handler is supplied', () => {
     const failed = makeSubSession({ id: 'f', status: 'failed' });
-    renderChips({ tasks: [failed], fleet: { subSessions: [failed] } });
+    const failed2 = makeSubSession({ id: 'g', status: 'failed' });
+    renderChips({
+      tasks: [failed, failed2],
+      fleet: { subSessions: [failed, failed2] },
+    });
     act(() =>
       container.querySelector<HTMLButtonElement>('button[data-fleet]')!.click(),
     );
     expect(container.textContent).toContain('Failed');
     expect(
-      Array.from(container.querySelectorAll('button')).some(
-        (button) => button.textContent === 'Acknowledge',
+      Array.from(container.querySelectorAll('button')).filter((button) =>
+        button.textContent?.startsWith('Acknowledge'),
       ),
-    ).toBe(false);
+    ).toHaveLength(0);
+  });
+
+  it('labels an issue-only fleet with progress counts and warning tone', () => {
+    const interrupted = makeSubSession({ id: 'i', status: 'interrupted' });
+    renderChips({
+      tasks: [interrupted],
+      fleet: { subSessions: [interrupted] },
+    });
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    expect(chip.textContent).toBe('Sub-session fleet (0/1) · Interrupted 1');
+    expect(chip.hasAttribute('data-warning')).toBe(true);
+    expect(chip.hasAttribute('data-failed')).toBe(false);
+  });
+
+  it('shows the reconnecting label for a waiting task whose stream dropped', () => {
+    const waiting = makeSubSession({
+      id: 'w',
+      waitingForInput: true,
+      trackingStatus: 'lost-contact',
+    });
+    const completed = makeSubSession({ id: 'd', status: 'completed' });
+    const tasks = [waiting, completed];
+    renderChips({ tasks, fleet: { subSessions: tasks } });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[data-kind="session"]')!
+        .click(),
+    );
+    const row = container.querySelector(
+      `[data-testid="composer-task-row"][data-session-id="${waiting.sessionId}"]`,
+    )!;
+    expect(row.textContent).toContain('reconnecting to task stream');
+    expect(row.textContent).not.toContain('Needs your answer');
   });
 
   it('reclaims keyboard focus when acknowledging the focused row removes it', () => {
@@ -305,8 +344,16 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
         .querySelector<HTMLButtonElement>('button[data-kind="session"]')!
         .click(),
     );
-    expect(container.textContent).toContain('Status unknown');
-    expect(container.textContent).toContain('Interrupted');
+    const rowText = (task: DaemonSessionSubSessionTaskStatus) =>
+      container.querySelector(
+        `[data-testid="composer-task-row"][data-session-id="${task.sessionId}"]`,
+      )?.textContent ?? '';
+    expect(rowText(interrupted)).toContain('Interrupted');
+    expect(rowText(interrupted)).not.toContain('Status unknown');
+    expect(rowText(tasks[4]!)).toContain('Status unknown');
+    expect(rowText(tasks[4]!)).not.toContain('Interrupted');
+    expect(rowText(tasks[2]!)).toContain('Needs your answer');
+    expect(rowText(tasks[3]!)).toContain('reconnecting to task stream');
     expect(onAcknowledge).not.toHaveBeenCalled();
     const buttons = Array.from(container.querySelectorAll('button'));
     const single = buttons.filter((b) => b.textContent === 'Acknowledge');

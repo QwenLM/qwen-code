@@ -64,8 +64,16 @@ describe('sub-session-fleet-model', () => {
       classifySubSessionBucket({
         status: 'running',
         waitingForInput: true,
+        lostContact: true,
       }),
     ).toBe('waiting');
+    expect(
+      classifySubSessionBucket({
+        status: 'running',
+        waitingForInput: false,
+        lostContact: true,
+      }),
+    ).toBe('running');
     expect(
       classifySubSessionBucket({
         status: 'failed',
@@ -180,6 +188,26 @@ describe('sub-session-fleet-model', () => {
     expect(
       filterSubSessionFleet(entries, 'failed').map((e) => e.task.id),
     ).toEqual(['fail-1']);
+    expect(
+      filterSubSessionFleet(entries, 'issues').map((e) => e.task.id),
+    ).toEqual(['fail-1']);
+  });
+
+  it('includes failed, interrupted and unknown attempts under the Issues filter', () => {
+    const entries = buildSubSessionFleetEntries([
+      makeTask('done', { status: 'completed', endTime: 1200 }),
+      makeTask('failed', { status: 'failed', endTime: 1200 }),
+      makeTask('interrupted', { status: 'interrupted', endTime: 1200 }),
+      makeTask('unknown', {
+        status: 'failed',
+        endTime: 1200,
+        lostContact: true,
+      }),
+      makeTask('waiting', { status: 'running', waitingForInput: true }),
+    ]);
+    expect(
+      new Set(filterSubSessionFleet(entries, 'issues').map((e) => e.task.id)),
+    ).toEqual(new Set(['failed', 'interrupted', 'unknown']));
   });
 
   it('disables inline cancel for remote daemonLink launches and omits banner when all settled or < 2', () => {

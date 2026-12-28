@@ -62,6 +62,15 @@ describe('SubSessionFleetPanel', () => {
         </I18nProvider>,
       ),
     );
+    expect(container.textContent).not.toContain(
+      'No sub-sessions match this status.',
+    );
+    const panel = container.querySelector(
+      '[data-testid="sub-session-fleet-panel"]',
+    )!;
+    expect(
+      Array.from(panel.children).some((child) => child.tagName === 'UL'),
+    ).toBe(false);
     const history = container.querySelector('details')!;
     expect(history.open).toBe(false);
     expect(history.textContent).toContain('Acknowledged issues · 1');
@@ -161,18 +170,85 @@ describe('SubSessionFleetPanel', () => {
       'Slice d1',
     );
 
-    renderPanel([doneA]);
-    expect(container.querySelector('ul')!.textContent).toContain('Slice d1');
+    renderPanel([interrupted]);
+    expect(container.querySelector('ul')!.textContent).toContain('Slice i');
 
-    renderPanel([doneA, doneB]);
+    renderPanel([interrupted, doneB]);
     expect(
       container
         .querySelector('[data-testid="sub-session-fleet-filter-all"]')!
         .getAttribute('aria-pressed'),
     ).toBe('true');
     const list = container.querySelector('ul')!.textContent;
-    expect(list).toContain('Slice d1');
+    expect(list).toContain('Slice i');
     expect(list).toContain('Slice d2');
+  });
+
+  it('resets the active filter when acknowledging empties its matched rows', () => {
+    const failed = makeTask('failed', { status: 'failed', endTime: 1200 });
+    const doneA = makeTask('done-a', { status: 'completed', endTime: 1200 });
+    const doneB = makeTask('done-b', { status: 'completed', endTime: 1200 });
+    const renderPanel = (
+      acknowledged?: ReadonlySet<DaemonSessionSubSessionTaskStatus>,
+    ) =>
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SubSessionFleetPanel
+              subSessions={[failed, doneA, doneB]}
+              acknowledged={acknowledged}
+            />
+          </I18nProvider>,
+        ),
+      );
+    renderPanel();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="sub-session-fleet-filter-issues"]',
+        )!
+        .click(),
+    );
+    expect(container.querySelector('ul')!.textContent).toContain(
+      'Slice failed',
+    );
+    expect(container.querySelector('ul')!.textContent).not.toContain(
+      'Slice done-a',
+    );
+
+    renderPanel(new Set([failed]));
+    expect(
+      container
+        .querySelector('[data-testid="sub-session-fleet-filter-all"]')!
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+    const list = container.querySelector('ul')!.textContent;
+    expect(list).toContain('Slice done-a');
+    expect(list).toContain('Slice done-b');
+    expect(container.textContent).not.toContain(
+      'No sub-sessions match this status.',
+    );
+  });
+
+  it('shows the reconnecting label for a waiting row with degraded tracking', () => {
+    const waiting = makeTask('waiting', {
+      status: 'running',
+      waitingForInput: true,
+      trackingStatus: 'lost-contact',
+    });
+    const done = makeTask('done', { status: 'completed', endTime: 1200 });
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionFleetPanel subSessions={[waiting, done]} />
+        </I18nProvider>,
+      ),
+    );
+    const row = container.querySelector(
+      '[data-testid="sub-session-fleet-row"][data-bucket="waiting"]',
+    )!;
+    expect(row.textContent).toContain('reconnecting to task stream');
+    expect(row.textContent).not.toContain('Needs your answer');
   });
 
   it('renders aggregate progress bar, status filters, branch/PR signals, and inline stop controls', () => {

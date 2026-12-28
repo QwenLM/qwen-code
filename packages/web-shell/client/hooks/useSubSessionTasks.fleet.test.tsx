@@ -167,9 +167,12 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     await act(async () => root!.render(<Probe />));
     expect(ref.current!.currentTasks).toEqual([waiting]);
     expect(ref.current!.props.subSessions).toEqual(tasks);
-    expect(ref.current!.props.acknowledgedSubSessions).toEqual(
-      new Set([failed, interrupted]),
-    );
+    expect(ref.current!.props.subSessions[0]).toBe(failed);
+    const acknowledged = ref.current!.props.acknowledgedSubSessions!;
+    expect(acknowledged.size).toBe(2);
+    expect(acknowledged.has(failed)).toBe(true);
+    expect(acknowledged.has(interrupted)).toBe(true);
+    expect(acknowledged.has(waiting)).toBe(false);
     const retry = { ...failed, endTime: 300 };
     harness.getTasksMock.mockResolvedValue({
       sessionId: 'parent-1',

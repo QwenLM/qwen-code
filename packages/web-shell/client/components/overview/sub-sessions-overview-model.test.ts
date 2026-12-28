@@ -688,7 +688,7 @@ describe('sub-sessions-overview-model rows, isolation and grouping', () => {
     expect(matchesSubSessionFilter(lostRow, 'error')).toBe(true);
   });
 
-  it('folds interrupted into failed and preserves degraded tracking on running tasks', () => {
+  it('keeps interrupted distinct and preserves degraded tracking on running tasks', () => {
     const parent = makeCard({ sessionId: 'p1', workspaceCwd: '/ws/a' });
     const tracked = makeCard({
       sessionId: 'tracked-child',
@@ -754,7 +754,7 @@ describe('sub-sessions-overview-model rows, isolation and grouping', () => {
     const interruptedRow = rows.find(
       (row) => row.sessionId === 'interrupted-child',
     )!;
-    expect(interruptedRow.task.kind).toBe('failed');
+    expect(interruptedRow.task.kind).toBe('interrupted');
     expect(interruptedRow.task.task?.status).toBe('interrupted');
     expect(matchesSubSessionFilter(interruptedRow, 'error')).toBe(true);
     expect(countSubSessionFilters(rows)).toMatchObject({

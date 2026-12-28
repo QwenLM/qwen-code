@@ -111,6 +111,23 @@ describe('useSubSessionAttention', () => {
     ).toBeNull();
   });
 
+  it('withholds the acknowledgement control while the parent key is unresolved', () => {
+    const failed = makeTask('f');
+    const api: { current?: Attention } = {};
+    act(() =>
+      root!.render(
+        <Probe
+          tasks={[failed]}
+          daemon="https://daemon-a"
+          parent={undefined}
+          api={api}
+        />,
+      ),
+    );
+    expect(api.current!.acknowledge).toBeUndefined();
+    expect(api.current!.acknowledged.size).toBe(0);
+  });
+
   it('syncs acknowledgements from another tab and keeps them when switching back', () => {
     const first = makeTask('f1');
     const second = makeTask('f2');

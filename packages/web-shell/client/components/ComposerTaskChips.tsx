@@ -296,19 +296,22 @@ function FleetEntryStatus({
   now: number;
 }) {
   const { t } = useI18n();
+  if (
+    entry.task.status === 'running' &&
+    entry.task.trackingStatus === 'lost-contact'
+  ) {
+    return (
+      <span className={styles.waitingTag}>
+        {t('sessionsOverview.subSessions.tracking.lostContact')}
+      </span>
+    );
+  }
   switch (entry.bucket) {
     case 'waiting':
       return (
         <span className={styles.waitingTag}>{t('tasks.waitingForInput')}</span>
       );
     case 'running': {
-      if (entry.task.trackingStatus === 'lost-contact') {
-        return (
-          <span className={styles.waitingTag}>
-            {t('sessionsOverview.subSessions.tracking.lostContact')}
-          </span>
-        );
-      }
       const ms = Math.max(entry.task.runtimeMs, now - entry.task.startTime);
       return <span className={styles.elapsed}>{formatRuntime(ms)}</span>;
     }

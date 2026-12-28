@@ -324,7 +324,8 @@ button.row:disabled {
 
 .taskStatus[data-status='unknown'],
 .taskStatus[data-status='interrupted'],
-.taskStatus[data-status='running'][data-tracking-status='lost-contact'] {
+.taskStatus[data-status='running'][data-tracking-status='lost-contact'],
+.taskStatus[data-status='waiting'][data-tracking-status='lost-contact'] {
   color: var(--warning-color);
 }
 

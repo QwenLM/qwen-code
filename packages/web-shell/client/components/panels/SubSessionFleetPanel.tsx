@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionSummary,
@@ -90,6 +90,7 @@ export function SubSessionFleetPanel({
 }: SubSessionFleetPanelProps) {
   const { t } = useI18n();
   const [filter, setFilter] = useState<SubSessionFleetFilter>('all');
+  const selectionHadMatchesRef = useRef(false);
 
   const entries = useMemo(
     () =>
@@ -103,12 +104,22 @@ export function SubSessionFleetPanel({
   const history = entries.filter(({ task }) => acknowledged?.has(task));
   const current = entries.filter(({ task }) => !acknowledged?.has(task));
   const summary = summarizeSubSessionFleet(current);
-  const effectiveFilter: SubSessionFleetFilter =
-    summary.total < 2 ? 'all' : filter;
-  useEffect(() => {
-    if (summary.total < 2 && filter !== 'all') setFilter('all');
-  }, [filter, summary.total]);
-  const filteredEntries = filterSubSessionFleet(current, effectiveFilter);
+  const filteredEntries = filterSubSessionFleet(current, filter);
+  const selectFilter = (nextFilter: SubSessionFleetFilter) => {
+    selectionHadMatchesRef.current =
+      nextFilter === 'all' ||
+      filterSubSessionFleet(current, nextFilter).length > 0;
+    setFilter(nextFilter);
+  };
+  useLayoutEffect(() => {
+    if (filter === 'all') return;
+    if (
+      summary.total < 2 ||
+      (selectionHadMatchesRef.current && filteredEntries.length === 0)
+    ) {
+      setFilter('all');
+    }
+  }, [filter, filteredEntries.length, summary.total]);
 
   const notes = fleetStatusNotes(summary, t);
   const showFleetOverview = summary.total >= 2;
@@ -248,7 +259,7 @@ export function SubSessionFleetPanel({
             aria-label={t('environment.subSessions')}
           >
             {filterChips.map((chip) => {
-              const active = effectiveFilter === chip.id;
+              const active = filter === chip.id;
               return (
                 <button
                   key={chip.id}
@@ -260,7 +271,7 @@ export function SubSessionFleetPanel({
                       ? 'border-primary bg-primary text-primary-foreground'
                       : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground'
                   }`}
-                  onClick={() => setFilter(chip.id)}
+                  onClick={() => selectFilter(chip.id)}
                 >
                   <span>{chip.label}</span>
                   <span>{chip.count}</span>
@@ -271,22 +282,22 @@ export function SubSessionFleetPanel({
         </div>
       )}
 
-      {summary.total > 0 && filteredEntries.length === 0 ? (
+      {filteredEntries.length > 0 ? (
+        renderRows(filteredEntries)
+      ) : summary.total > 0 ? (
         <div className="space-y-1.5 py-2 text-center text-xs text-muted-foreground">
           <p>{t('subSessionFleet.filterEmpty')}</p>
           {filter !== 'all' && (
             <button
               type="button"
               className="text-xs font-medium text-primary hover:underline"
-              onClick={() => setFilter('all')}
+              onClick={() => selectFilter('all')}
             >
               {t('subSessionFleet.filterReset')}
             </button>
           )}
         </div>
-      ) : (
-        renderRows(filteredEntries)
-      )}
+      ) : null}
       {history.length > 0 && (
         <details className="mt-2 text-xs text-muted-foreground">
           <summary className="cursor-pointer py-2">
@@ -304,7 +315,7 @@ export function SubSessionFleetPanel({
         {rows.map((entry) => {
           const { task, bucket } = entry;
           const statusText = t(
-            bucket === 'running' && task.trackingStatus === 'lost-contact'
+            task.status === 'running' && task.trackingStatus === 'lost-contact'
               ? 'sessionsOverview.subSessions.tracking.lostContact'
               : statusLabelKey(bucket),
           );

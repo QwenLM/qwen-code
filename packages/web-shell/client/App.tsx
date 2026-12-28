@@ -27087,7 +27087,12 @@ export function App({
     () =>
       environmentPanelReachable && environmentPanelItems.includes('subSessions')
         ? subSessions.fleet
-        : { ...subSessions.fleet, onOpenPanel: undefined },
+        : {
+            ...subSessions.fleet,
+            // Keep acknowledgement available without the history panel so
+            // reminders can still be dismissed.
+            onOpenPanel: undefined,
+          },
     [environmentPanelItems, environmentPanelReachable, subSessions.fleet],
   );
   useEffect(() => {
