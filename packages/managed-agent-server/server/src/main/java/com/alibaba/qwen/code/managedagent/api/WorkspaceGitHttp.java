@@ -34,7 +34,6 @@ final class WorkspaceGitHttp {
             } else {
                 keys.addAll(Set.of("workspaceId", "cwdRelative"));
                 String cwd = text(request, "cwdRelative");
-                require(cwd.length() <= 1024);
                 try {
                     require(cwd.equals(new WorkspaceFileStore.Locator(null, text(request, "workspaceId"), cwd).cwdRelative()));
                 } catch (ManagedAgentException failure) {

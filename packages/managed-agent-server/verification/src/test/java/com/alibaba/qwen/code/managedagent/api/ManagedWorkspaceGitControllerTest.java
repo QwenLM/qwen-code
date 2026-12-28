@@ -265,7 +265,7 @@ class ManagedWorkspaceGitControllerTest {
         send("clone", CLONE.replace("/o/", "/a--b/"), 400);
         send("clone", CLONE.replace("{", "{\"credentialWorkspaceId\":\"w\","), 400);
         for (String name : List.of(".", "..", ".git", ".GIT", "a/b", "a\\b")) {
-            send("clone", CLONE.replace("\"n\"", "\"" + name + "\""), 400);
+            send("clone", CLONE.replace("\"n\"", mapper.writeValueAsString(name)), 400);
         }
         send("mutate", STAGE.replace("a b", "a\uFFFD"), 400);
         String commit = "{" + COMMON + "\"operation\":\"commit\",\"previewId\":\"" + HASH
@@ -330,23 +330,61 @@ class ManagedWorkspaceGitControllerTest {
 
     @Test
     void rejectsNonUtf8BodiesBeforeDispatchAndAcceptsUtf8Bom() throws Exception {
-        when(commands.handle(eq("t"), eq("a"), anyMap()))
-                .thenReturn(Map.of("operation", "stage", "data", Map.of("v", 1, "head", HEAD)));
-        byte[] stage = STAGE.getBytes(StandardCharsets.UTF_8);
-        byte[] malformed = concat("{\"operation\":\"preview\",\"sessionId\":\"s".getBytes(StandardCharsets.UTF_8),
-                new byte[] {(byte) 0xFF}, "\"}".getBytes(StandardCharsets.UTF_8));
-        for (byte[] body : List.of(concat(new byte[] {(byte) 0xFF, (byte) 0xFE}, STAGE.getBytes(StandardCharsets.UTF_16LE)),
-                concat(new byte[] {(byte) 0xFE, (byte) 0xFF}, STAGE.getBytes(StandardCharsets.UTF_16BE)), malformed)) {
-            mvc.perform(post(BASE + "mutate").requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+        when(commands.handle(eq("t"), eq("a"), anyMap())).thenAnswer(call -> {
+            Map<String, Object> req = call.getArgument(2);
+            String op = (String) req.get("operation");
+            return Map.of("operation", op, "data", Map.of("v", 1, "jobId", JOB, "state", "queued"));
+        });
+        String statusJson = "{\"operation\":\"cloneStatus\",\"jobId\":\"" + JOB + "\"}";
+        String startPrefix = "{\"operation\":\"cloneStart\",\"name\":\"n";
+        String startSuffix = "\",\"requestId\":\"r\",\"url\":\"https://github.com/o/r\"}";
+        byte[] malformed = concat(startPrefix.getBytes(StandardCharsets.UTF_8),
+                new byte[] {(byte) 0xFF}, startSuffix.getBytes(StandardCharsets.UTF_8));
+        for (byte[] body : List.of(concat(new byte[] {(byte) 0xFF, (byte) 0xFE}, statusJson.getBytes(StandardCharsets.UTF_16LE)),
+                concat(new byte[] {(byte) 0xFE, (byte) 0xFF}, statusJson.getBytes(StandardCharsets.UTF_16BE)), malformed)) {
+            mvc.perform(post(BASE + "clone").requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
                     .contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.error.code").value("invalid_request"));
         }
-        mvc.perform(post(BASE + "mutate").requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(concat(new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF}, stage)))
+        verifyNoInteractions(commands);
+
+        String replacementName = "{\"operation\":\"cloneStart\",\"name\":\"n\uFFFD\",\"requestId\":\"r\",\"url\":\"https://github.com/o/r\"}";
+        mvc.perform(post(BASE + "clone").requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                .contentType(MediaType.APPLICATION_JSON).content(replacementName))
                 .andExpect(status().isOk());
-        verify(commands, times(1)).handle(eq("t"), eq("a"), anyMap());
+        mvc.perform(post(BASE + "clone").requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(concat(new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF}, statusJson.getBytes(StandardCharsets.UTF_8))))
+                .andExpect(status().isOk());
+        verify(commands, times(2)).handle(eq("t"), eq("a"), anyMap());
+        verifyNoInteractions(files, inspector);
+    }
+
+    @Test
+    void acceptsCodePointPathsAtCanonicalLimit() throws Exception {
+        MockMvc noExecutor = http(files, inspector, mapper);
+        String s = "a".repeat(127);
+        String cwd = (s + "/").repeat(7) + s + "😀";
+        assertThat(cwd.codePointCount(0, cwd.length())).isEqualTo(1024);
+        List<Map<String, Object>> payloads = List.of(
+                Map.of("operation", "preview", "workspaceId", "ws", "cwdRelative", cwd),
+                Map.of("operation", "refs", "workspaceId", "ws", "cwdRelative", cwd),
+                Map.of("operation", "createBranch", "workspaceId", "ws", "cwdRelative", cwd,
+                        "requestId", "r", "target", HASH, "expectedHead", HEAD, "refsVersion", HASH, "name", "topic"));
+        List<String> routes = List.of("inspect", "inspect", "mutate");
+        for (int i = 0; i < routes.size(); i++) {
+            noExecutor.perform(post(BASE + routes.get(i)).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                            .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(payloads.get(i))))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.error.code").value("workspace_git_unsupported"));
+            var tooLong = new LinkedHashMap<>(payloads.get(i));
+            tooLong.put("cwdRelative", cwd + "b");
+            noExecutor.perform(post(BASE + routes.get(i)).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                            .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(tooLong)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("invalid_request"));
+        }
         verifyNoInteractions(files, inspector);
     }
 

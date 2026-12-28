@@ -1920,7 +1920,7 @@ export interface paths {
         put?: never;
         /**
          * Inspect Session changes, an index preview or repository refs
-         * @description Changes and patch require a visible READY local Session worktree, Workspace create access and workspaceGitInspect v1. Base commit and scope version are server-only. Preview and refs require independent write authorization and workspaceGitIndex or workspaceGitRefs v1 respectively. No SSH or caching.
+         * @description Changes and patch require a visible READY local Session worktree, Workspace create access and workspaceGitInspect v1. Base commit and scope version are server-only. Preview and refs require independent write authorization and workspaceGitIndex or workspaceGitRefs v1 respectively; without command support deployed, preview and refs return 409 workspace_git_unsupported. No SSH or caching.
          */
         post: operations["webShellWorkspaceGitInspect"];
         delete?: never;

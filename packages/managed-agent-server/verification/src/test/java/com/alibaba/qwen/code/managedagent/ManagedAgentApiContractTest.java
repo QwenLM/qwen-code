@@ -3900,6 +3900,13 @@ class ManagedAgentApiContractTest {
         assertThat(CONTRACT.validate(clone, job.put("operation", "cloneRetry"))).isNotEmpty();
         assertThat(CONTRACT.validate(clone, job.put("requestId", "r"))).isEmpty();
         assertThat(CONTRACT.validate(clone, job.put("actor", "other"))).isNotEmpty();
+        String prefix = "a".repeat(127);
+        String cwd = (prefix + "/").repeat(7) + prefix + "😀";
+        var pathRequest = objectMapper.createObjectNode().put("operation", "preview")
+                .put("workspaceId", "ws").put("cwdRelative", cwd);
+        assertThat(CONTRACT.validate(inspect, pathRequest)).isEmpty();
+        pathRequest.put("cwdRelative", cwd + "b");
+        assertThat(CONTRACT.validate(inspect, pathRequest)).isNotEmpty();
     }
 
     @Test
