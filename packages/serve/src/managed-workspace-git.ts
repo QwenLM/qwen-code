@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { Input } from './managed-git/changes/changes.js';
+import type { Input, Output } from './managed-git/changes/changes.js';
 import type { GitReader, Query } from './workspace-git-read.js';
 import {
   isPrivateWorkspaceSegment,
@@ -244,6 +244,7 @@ async function checkout(
   base: string,
   scope: SessionWorkspaceFileScope | undefined,
   deadline: number,
+  forInspect = false,
 ) {
   const boundary = scope
     ? path.join(root, '.qwen-managed-worktrees', scope.worktreeId)
@@ -305,7 +306,30 @@ async function checkout(
     }
   }
   await verifyReftableTables(common, git);
-  identity.push(await metadataIdentity(common, git, deadline));
+  if (forInspect) {
+    // Git freshens shared object mtimes during a read; bind only private checkout metadata here.
+    const stats: string[] = [];
+    for (const name of [
+      'HEAD',
+      'commondir',
+      'gitdir',
+      'index',
+      'config',
+      'config.worktree',
+    ]) {
+      const info = await stat(path.join(git, name));
+      if (name === 'HEAD' || name === 'commondir' || name === 'gitdir')
+        requireScope(info?.isFile());
+      else if (info) requireScope(info.isFile());
+      stats.push(`${name}:${info ? signature(info) : 'absent'}`);
+    }
+    const commonConfig = await stat(path.join(common, 'config'));
+    requireScope(commonConfig && commonConfig.isFile());
+    stats.push(`common-config:${signature(commonConfig)}`);
+    identity.push(...stats);
+  } else {
+    identity.push(await metadataIdentity(common, git, deadline));
+  }
   return { repo, identity: JSON.stringify(identity) };
 }
 
@@ -319,15 +343,16 @@ async function verifiedCheckout(
   expected: { device: string; inode: string },
   scope: SessionWorkspaceFileScope | undefined,
   deadline: number,
+  forInspect = false,
 ) {
   const dirs = await workspaceFileDirectories(
     root,
     cwdRelative,
     expected,
     scope,
-    true,
+    !forInspect,
   );
-  const before = await checkout(root, dirs.base, scope, deadline);
+  const before = await checkout(root, dirs.base, scope, deadline, forInspect);
   if (!before) return;
   return {
     repo: before.repo,
@@ -335,7 +360,8 @@ async function verifiedCheckout(
       await dirs.verify();
       requireScope(
         before.identity ===
-          (await checkout(root, dirs.base, scope, deadline))?.identity,
+          (await checkout(root, dirs.base, scope, deadline, forInspect))
+            ?.identity,
       );
     },
   };
@@ -385,29 +411,43 @@ export async function inspectSessionGit(
       expected,
       scope,
       deadline,
+      true,
     );
     requireScope(target);
     const { checkedGitDirectory } = await import('./workspace-git-read.js');
     await checkedGitDirectory(target.repo, deadline);
-    const { run, PatchTooLarge } = await import(
+    const { run, PatchTooLarge, StaleSnapshot } = await import(
       './managed-git/changes/changes.js'
     );
-    const result = await run(
-      { root: target.repo, baseCommit, scopeVersion, signal },
-      query,
-    ).catch((error: unknown) =>
-      failure(
+    let result: Output;
+    try {
+      result = await run(
+        { root: target.repo, baseCommit, scopeVersion, deadline, signal },
+        query,
+      );
+    } catch (error) {
+      return failure(
         error instanceof PatchTooLarge
           ? 'workspace_git_too_large'
-          : 'workspace_git_conflict',
-      ),
-    );
+          : error instanceof StaleSnapshot && query.operation === 'patch'
+            ? 'workspace_git_conflict'
+            : 'workspace_git_unavailable',
+      );
+    }
+    if (signal.aborted) return failure('workspace_git_unavailable');
     await target.verify();
     return { protocolVersion: 1, ...result };
   } catch (error) {
+    const code =
+      error instanceof Error && 'code' in error ? error.code : undefined;
+    if (code === 'workspace_git_not_repository') return failure(code);
     if (
       error instanceof MetadataLimitError ||
-      error instanceof MetadataBudgetError
+      error instanceof MetadataBudgetError ||
+      code === 'workspace_git_unavailable' ||
+      signal.aborted ||
+      (typeof code === 'string' &&
+        /^(?:EACCES|EPERM|EIO|EMFILE|ENFILE)$/.test(code))
     )
       return failure('workspace_git_unavailable');
     return failure('workspace_git_scope_invalid');

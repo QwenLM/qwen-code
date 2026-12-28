@@ -965,6 +965,12 @@ export async function executeSshBootstrap(
       const { inspectSessionGit } = await import('./managed-workspace-git.js');
       try {
         const expected = object(request['localRootIdentity']);
+        if (
+          Object.keys(expected).length !== 2 ||
+          !('device' in expected) ||
+          !('inode' in expected)
+        )
+          return fail('invalid_request');
         const cwd = text(request['cwdRelative']);
         const inspect = await inspectSessionGit(
           root,
@@ -978,11 +984,14 @@ export async function executeSshBootstrap(
           ? fail('workspace_git_too_large')
           : result;
       } catch (error) {
-        if (
-          error instanceof WorkspaceFileError ||
-          error instanceof SshBootstrapError
-        )
-          return fail('workspace_git_scope_invalid');
+        if (error instanceof WorkspaceFileError)
+          return fail(
+            error.code === 'ssh_runtime_file_invalid_request' ||
+              error.code === 'ssh_runtime_file_invalid_path'
+              ? 'invalid_request'
+              : 'workspace_git_scope_invalid',
+          );
+        if (error instanceof SshBootstrapError) return fail('invalid_request');
         throw error;
       }
     }

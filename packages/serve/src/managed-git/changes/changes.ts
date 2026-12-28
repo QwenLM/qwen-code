@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   lstat,
@@ -29,6 +29,7 @@ export type Context = {
   signal: AbortSignal;
   baseCommit: string;
   scopeVersion: string;
+  deadline?: number;
 };
 export type Input =
   | { operation: 'changes' }
@@ -60,6 +61,14 @@ export class PatchTooLarge extends Error {
 
   constructor() {
     super('Session changes exceed 2 MiB');
+  }
+}
+
+export class StaleSnapshot extends Error {
+  readonly status = 409;
+
+  constructor() {
+    super('Session snapshot is stale');
   }
 }
 
@@ -143,7 +152,7 @@ function envQuote(path: string) {
 }
 
 async function inspect(
-  { root, baseCommit, scopeVersion, signal }: Context,
+  { root, baseCommit, scopeVersion, signal, deadline }: Context,
   temp: string,
   input: Input,
 ): Promise<Output> {
@@ -171,8 +180,9 @@ async function inspect(
     } = opts;
     signal.throwIfAborted();
     const isPatchDiff = args.includes('-p');
+    const maxBytes = isPatchDiff ? replyLimit : limit;
     return new Promise((resolve, reject) => {
-      const child = execFile(
+      const child = spawn(
         'git',
         [
           `--git-dir=${gitDir}`,
@@ -190,16 +200,16 @@ async function inspect(
           '-c',
           `core.hooksPath=${devNull}`,
           '-c',
+          `core.attributesFile=${devNull}`,
+          '-c',
           'core.untrackedCache=false',
           ...args,
         ],
         {
           cwd,
           windowsHide: true,
-          signal,
-          timeout: 10000,
-          maxBuffer: isPatchDiff ? replyLimit : limit,
-          encoding: 'buffer',
+          detached: process.platform !== 'win32',
+          stdio: ['pipe', 'pipe', 'pipe'],
           env: {
             ...(index ? { GIT_INDEX_FILE: index } : {}),
             ...(objectsAlt
@@ -213,6 +223,8 @@ async function inspect(
                 }
               : {}),
             PATH: process.env['PATH'],
+            HOME: devNull,
+            XDG_CONFIG_HOME: devNull,
             SYSTEMROOT: process.env['SYSTEMROOT'],
             LC_ALL: 'C',
             GIT_CONFIG_GLOBAL: devNull,
@@ -225,20 +237,68 @@ async function inspect(
             GIT_CEILING_DIRECTORIES: dirname(cwd),
           },
         },
-        (error, stdout) => {
-          if (
-            isPatchDiff &&
-            error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-          )
-            reject(new PatchTooLarge());
-          else if (error && !(allowOne && error.code === 1))
-            reject(
-              new Error(`git ${args[0]} failed (code ${String(error?.code)})`),
-            );
-          else resolve(stdout);
-        },
       );
-      // The child can close stdin before exiting; execFile's result is authoritative.
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let settled = false;
+      const killTree = () => {
+        if (process.platform !== 'win32' && child.pid) {
+          try {
+            process.kill(-child.pid, 'SIGKILL');
+          } catch {
+            // Group may already be gone.
+          }
+        }
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill('SIGKILL');
+      };
+      const finish = (error?: Error, output?: Buffer) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        if (error) {
+          killTree();
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          reject(error);
+        } else {
+          resolve(output ?? Buffer.alloc(0));
+        }
+      };
+      const onAbort = () => finish(new Error('git aborted'));
+      const remaining =
+        deadline === undefined ? 10000 : Math.max(1, deadline - Date.now());
+      const timer = setTimeout(
+        () => finish(new Error('git timeout')),
+        Math.min(10000, remaining),
+      );
+      signal.addEventListener('abort', onAbort, { once: true });
+      child.stdout?.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > maxBytes)
+          return finish(
+            isPatchDiff
+              ? new PatchTooLarge()
+              : new Error('git output limit exceeded'),
+          );
+        chunks.push(chunk);
+      });
+      child.stderr?.resume();
+      child.on('error', () =>
+        finish(new Error(`git ${args[0]} failed to start`)),
+      );
+      child.on('exit', (code) => {
+        if (code !== 0 && !(allowOne && code === 1))
+          finish(new Error(`git ${args[0]} failed (code ${String(code)})`));
+      });
+      child.on('close', (code) => {
+        if (signal.aborted) return finish(new Error('git aborted'));
+        if (code !== 0 && !(allowOne && code === 1))
+          finish(new Error(`git ${args[0]} failed (code ${String(code)})`));
+        else finish(undefined, Buffer.concat(chunks, size));
+      });
+      // The child can close stdin before exiting; process result is authoritative.
       child.stdin?.on('error', () => undefined).end(stdin);
     });
   }
@@ -282,10 +342,13 @@ async function inspect(
   let captureSeq = 0;
   async function capture() {
     signal.throwIfAborted();
-    const checkedDir = await checkedGitDirectory(root, Date.now() + 10000);
+    const checkedDir = await checkedGitDirectory(
+      root,
+      Math.min(Date.now() + 10000, deadline ?? Number.POSITIVE_INFINITY),
+    );
     signal.throwIfAborted();
     const sourceIndex = join(temp, `source-index-${captureSeq}`);
-    await copyIndex(checkedDir, sourceIndex);
+    await copyIndex(checkedDir, sourceIndex, signal);
     signal.throwIfAborted();
     const identity = (
       await git(
@@ -302,8 +365,8 @@ async function inspect(
     ).toString();
     const [top, dir, head] = identity.split('\n');
     if (
-      top !== (await realpath(root)) ||
-      dir !== checkedDir ||
+      (await realpath(top)) !== (await realpath(root)) ||
+      resolve(dir) !== resolve(checkedDir) ||
       !head ||
       !oid.test(head) ||
       head.length !== baseCommit.length
@@ -557,6 +620,31 @@ async function inspect(
       .toString('utf8')
       .trim();
     if (!oid.test(netTree)) unavailable();
+    const infoAttrPath = join(commonDir, 'info', 'attributes');
+    const infoAttrStat = await statIfPresent(infoAttrPath);
+    let infoAttrBytes: Buffer | undefined;
+    if (infoAttrStat) {
+      if (
+        !infoAttrStat.isFile() ||
+        infoAttrStat.nlink !== 1 ||
+        infoAttrStat.size > limit
+      )
+        unavailable();
+      infoAttrBytes = await readVerified(infoAttrPath, infoAttrStat);
+    }
+    const attrHash = createHash('sha256');
+    if (infoAttrBytes) attrHash.update(infoAttrBytes);
+    attrHash.update('\0');
+    for (const [rel, item] of [...materialize].sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    )) {
+      if (rel === '.gitattributes' || rel.endsWith('/.gitattributes')) {
+        attrHash.update(rel);
+        attrHash.update('\0');
+        attrHash.update(item.bytes);
+        attrHash.update('\0');
+      }
+    }
     const snapshot = createHash('sha256')
       .update(
         JSON.stringify([
@@ -567,6 +655,7 @@ async function inspect(
           index,
           flags,
           netTree,
+          attrHash.digest('hex'),
         ]),
       )
       .digest('hex');
@@ -574,7 +663,9 @@ async function inspect(
   }
 
   const { head, snapshot, netTree, diskFiles } = await capture();
-  if (input.operation === 'patch' && snapshot !== input.snapshot) unavailable();
+  signal.throwIfAborted();
+  if (input.operation === 'patch' && snapshot !== input.snapshot)
+    throw new StaleSnapshot();
   const diffArgs = [
     'diff',
     '--no-ext-diff',
@@ -744,15 +835,18 @@ async function inspect(
       netTree,
     ]);
     if (!patch.length || !isUtf8(patch)) unavailable();
+    const patchText = patch.toString();
     const checkIndex = join(temp, 'apply-check-index');
     await git(['read-tree', baseTree], { index: checkIndex });
     await git(['apply', '--check', '--cached', '--whitespace=nowarn', '-'], {
       index: checkIndex,
-      stdin: patch.toString(),
+      stdin: patchText,
     });
-    output = { operation: 'patch', data: { v: 1, patch: patch.toString() } };
+    output = { operation: 'patch', data: { v: 1, patch: patchText } };
   }
-  if ((await capture()).snapshot !== snapshot) unavailable();
+  signal.throwIfAborted();
+  if ((await capture()).snapshot !== snapshot) throw new StaleSnapshot();
+  signal.throwIfAborted();
   return output;
 }
 
@@ -781,17 +875,35 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
     const root = await realpath(ctx.root);
     const temp = await mkdtemp(join(tmpdir(), 'session-diff-'));
     try {
-      output = await inspect({ ...ctx, signal, root }, temp, input);
+      output = await inspect(
+        {
+          ...ctx,
+          signal,
+          root,
+          deadline: Math.min(
+            ctx.deadline ?? Number.POSITIVE_INFINITY,
+            Date.now() + 30000,
+          ),
+        },
+        temp,
+        input,
+      );
     } finally {
       await rm(temp, {
         recursive: true,
         force: true,
         maxRetries: 5,
         retryDelay: 50,
-      }).catch(() => {});
+      }).catch((error: unknown) => {
+        log.warn(
+          'Session changes temporary cleanup failed: %s',
+          error instanceof Error ? error.message : String(error),
+        );
+      });
     }
   } catch (error) {
-    if (error instanceof PatchTooLarge) throw error;
+    if (error instanceof PatchTooLarge || error instanceof StaleSnapshot)
+      throw error;
     log.warn(
       'Session changes unavailable: %s',
       error instanceof Error ? error.message : String(error),

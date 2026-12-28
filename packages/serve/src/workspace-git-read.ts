@@ -264,7 +264,12 @@ async function canDiffFile(root: string, path: string) {
   return true;
 }
 
-export async function copyIndex(dir: string, target: string) {
+export async function copyIndex(
+  dir: string,
+  target: string,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   const source = join(dir, 'index');
   const info = await readIndexFingerprint(source);
   if (!info) {
@@ -285,12 +290,14 @@ export async function copyIndex(dir: string, target: string) {
     await pipeline(
       handle.createReadStream({ end: size - 1, autoClose: false }),
       output,
+      signal ? { signal } : {},
     );
     if (output.bytesWritten !== size) throw new ReadError();
   } finally {
     await handle.close();
   }
   // Git uses the index timestamp to decide when to recheck equal-size edits.
+  signal?.throwIfAborted();
   const seconds = Number(info.mtimeNs / 1_000_000_000n);
   await utimes(target, seconds, seconds);
 

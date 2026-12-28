@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  appendFile,
   mkdir,
   mkdtemp,
   realpath,
@@ -180,6 +181,8 @@ setInterval(() => {}, 1000);
     const git = (...args: string[]) =>
       execFileSync('git', args, { cwd: workspace, encoding: 'utf8' }).trim();
     git('init', '-q', '-b', 'main');
+    await writeFile(path.join(workspace, 'tracked.txt'), 'base\n');
+    git('add', 'tracked.txt');
     git(
       '-c',
       'user.name=test',
@@ -188,7 +191,6 @@ setInterval(() => {}, 1000);
       'commit',
       '-qm',
       'base',
-      '--allow-empty',
     );
     const cwdRelative = '.qwen-managed-worktrees/one';
     git('worktree', 'add', '-q', '--detach', cwdRelative);
@@ -226,8 +228,14 @@ setInterval(() => {}, 1000);
 
   it('exports only the bound Session and rejects stale content or scope', async () => {
     const probe = await sessionProbe();
-    const file = path.join(workspace, probe.cwdRelative, 'change');
     await writeFile(path.join(workspace, 'outside'), 'outside');
+    const cleanFirst = await executeSshBootstrap(probe);
+    const cleanSecond = await executeSshBootstrap(probe);
+    expect(cleanFirst).toEqual(cleanSecond);
+    expect(cleanFirst).toMatchObject({
+      inspect: { operation: 'changes', data: { files: [] } },
+    });
+    const file = path.join(workspace, probe.cwdRelative, 'change');
     await writeFile(file, 'session\n');
     const result = await executeSshBootstrap(probe);
     expect(result).toEqual({
@@ -322,13 +330,102 @@ setInterval(() => {}, 1000);
     expect(await executeSshBootstrap({ ...probe, gitPlan: {} })).toMatchObject({
       inspect: { error: { code: 'invalid_request' } },
     });
+    for (const extra of [
+      { sessionFileScope: { ...probe.sessionFileScope, sessionId: '' } },
+      { localRootIdentity: { ...probe.localRootIdentity, extra: '1' } },
+      { localRootIdentity: { device: 1, inode: '2' } },
+    ])
+      expect(await executeSshBootstrap({ ...probe, ...extra })).toMatchObject({
+        inspect: { error: { code: 'invalid_request' } },
+      });
     execFileSync('git', ['config', 'core.excludesFile', '/dev/null'], {
       cwd: workspace,
     });
     expect(await executeSshBootstrap(probe)).toMatchObject({
-      inspect: { error: { code: 'workspace_git_scope_invalid' } },
+      inspect: { error: { code: 'workspace_git_unavailable' } },
     });
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it('binds ignored attributes into the snapshot and rejects old patches after attribute drift', async () => {
+    const probe = await sessionProbe();
+    const wt = path.join(workspace, probe.cwdRelative);
+    await appendFile(
+      path.join(workspace, '.git/info/exclude'),
+      '.gitattributes\n',
+    );
+    await writeFile(path.join(wt, 'tracked.txt'), 'modified\n');
+    const attr = path.join(wt, '.gitattributes');
+    await writeFile(attr, 'tracked.txt -diff\n');
+    const first = await executeSshBootstrap(probe);
+    const snapshot = (first['inspect'] as { data: { snapshot: string } }).data
+      .snapshot;
+    expect(first).toMatchObject({
+      inspect: { data: { files: [{ path: 'tracked.txt', status: 'binary' }] } },
+    });
+    await writeFile(attr, '\n');
+    const second = await executeSshBootstrap(probe);
+    const next = (second['inspect'] as { data: { snapshot: string } }).data
+      .snapshot;
+    expect(next).not.toBe(snapshot);
+    expect(
+      await executeSshBootstrap({
+        ...probe,
+        inspect: { ...probe.inspect, operation: 'patch', snapshot },
+      }),
+    ).toMatchObject({
+      inspect: { error: { code: 'workspace_git_conflict' } },
+    });
+    expect(
+      await executeSshBootstrap({
+        ...probe,
+        inspect: { ...probe.inspect, operation: 'patch', snapshot: next },
+      }),
+    ).toMatchObject({
+      inspect: {
+        operation: 'patch',
+        data: { patch: expect.stringContaining('+modified') },
+      },
+    });
+  });
+
+  it('separates stale snapshots from engine failures and preserves original errors', async () => {
+    const probe = await sessionProbe();
+    const changes = await import('./managed-git/changes/changes.js');
+    const run = vi.spyOn(changes, 'run');
+    const call = (operation: 'changes' | 'patch') =>
+      executeSshBootstrap({
+        ...probe,
+        inspect: {
+          ...probe.inspect,
+          ...(operation === 'patch'
+            ? { operation, snapshot: 'd'.repeat(64) }
+            : { operation }),
+        },
+      });
+    const unavailable = {
+      inspect: { error: { code: 'workspace_git_unavailable' } },
+    };
+    run.mockRejectedValueOnce(
+      Object.assign(new Error('limit'), { status: 409 }),
+    );
+    expect(await call('changes')).toMatchObject(unavailable);
+    run.mockRejectedValueOnce(new Error('engine failure'));
+    expect(await call('patch')).toMatchObject(unavailable);
+    run.mockRejectedValueOnce(new changes.StaleSnapshot());
+    expect(await call('patch')).toMatchObject({
+      inspect: { error: { code: 'workspace_git_conflict' } },
+    });
+    run.mockRejectedValueOnce(new changes.StaleSnapshot());
+    expect(await call('changes')).toMatchObject(unavailable);
+    run.mockImplementationOnce(async () => {
+      await writeFile(
+        path.join(workspace, '.git', 'worktrees', 'one', 'HEAD'),
+        'changed',
+      );
+      throw new Error('failed after drift');
+    });
+    expect(await call('patch')).toMatchObject(unavailable);
   });
 
   it('counts escaped UTF-8, the envelope and LF, and rechecks the checkout after inspection', async () => {
