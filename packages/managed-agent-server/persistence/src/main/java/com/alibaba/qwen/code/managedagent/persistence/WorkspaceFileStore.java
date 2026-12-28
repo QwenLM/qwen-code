@@ -466,13 +466,11 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
 
     public Map<String, Object> git(String tenant, String actor, Locator locator, Map<String, Object> query) {
         var git = WorkspaceGitProtocol.request(query);
-        boolean discovery = "capabilities".equals(git.get("operation"));
-        Scope authorized = discovery ? null : gitScope(tenant, actor, locator);
+        Scope before = gitScope(tenant, actor, locator);
         if (!reads.tryAcquire()) {
             throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
         }
         try {
-            Scope before = discovery ? gitScope(tenant, actor, locator) : authorized;
             Map<String, Object> result;
             boolean inspect = false;
             if ("SSH_LOCAL".equals(before.kind())) {
@@ -481,10 +479,11 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             } else if ("LOCAL".equals(before.kind())) {
                 var root = guard.fileRoot(before.binding());
                 var broker = properties.getRuntimeBroker();
-                if (discovery) {
+                if ("capabilities".equals(git.get("operation"))) {
                     var support = localFiles.gitSupport(broker.getNodeExecutable(), broker.getWorkerEntry());
                     inspect = support == LocalWorkspaceFiles.GitSupport.READ_AND_INSPECT && before.sessionFileScope() != null;
-                    result = support == null ? Map.of() : Map.of("workspaceGit", 1);
+                    if (support == null) throw WorkspaceGitProtocol.unsupported();
+                    result = Map.of("workspaceGit", 1);
                 } else {
                     var request = localProbe(root, before.binding(), before.sessionFileScope());
                     request.put("git", git);
@@ -504,8 +503,9 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             if ("SSH_LOCAL".equals(after.kind())) {
                 verifySshGitWorktree(tenant, actor, locator, after);
             }
-            return discovery ? WorkspaceGitProtocol.capabilities(locator, after, result,
-                    target != null && WorkspaceGitInspect.oid(target.baseCommit())) : WorkspaceGitProtocol.result(git, result);
+            return "capabilities".equals(git.get("operation")) ? WorkspaceGitProtocol.capabilities(locator, after, result, target != null && WorkspaceGitInspect.oid(target.baseCommit())) : WorkspaceGitProtocol.result(git, result);
+        } catch (ManagedAgentException failure) {
+            throw gitScopeFailure(failure);
         } catch (RuntimeBrokerException failure) {
             if (failure.getStatusCode() == 400 && "invalid_request".equals(failure.getCode())) {
                 throw WorkspaceGitProtocol.invalid();

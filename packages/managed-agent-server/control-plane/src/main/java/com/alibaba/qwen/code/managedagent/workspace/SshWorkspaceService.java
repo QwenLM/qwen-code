@@ -249,7 +249,14 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
             if (!target.qwenVersion().equals(configuredNode(runtimeStorage(binding).nodeId()).qwenVersion())) {
                 throw unavailable();
             }
-            verify(binding);
+            try {
+                verify(binding);
+            } catch (ManagedAgentException failure) {
+                if ("ssh_runtime_version_mismatch".equals(failure.getCode())) {
+                    throw new ManagedAgentException(502, "workspace_git_unavailable", "Workspace Git worker version mismatch.");
+                }
+                throw failure;
+            }
             return result;
         }
         if (!target.qwenVersion().equals(result.get("qwenVersion"))) {

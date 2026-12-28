@@ -90,10 +90,16 @@ class WorkspaceFileProcessTest {
                     Duration.ofSeconds(15))).thenReturn(
                     gitHelp("\"workspaceGitInspect\":1"), gitHelp("\"workspaceGit\":1,\"workspaceGitInspect\":2"),
                     gitHelp("\"workspaceGit\":1,\"workspaceGitInspect\":1"), gitHelp("\"workspaceGit\":1,\"workspaceGit\":1"));
-            assertThatThrownBy(() -> process.gitSupport("node", "entry")).isInstanceOf(RuntimeBrokerException.class);
+            assertThatThrownBy(() -> process.gitSupport("node", "entry")).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                    error -> {
+                        assertThat(error.getCode()).isEqualTo("workspace_files_unsupported");
+                        assertThat(error.getStatusCode()).isEqualTo(409);
+                        assertThat(error.isRetryable()).isFalse();
+                    });
             assertThat(process.gitSupport("node", "entry")).isEqualTo(WorkspaceFileProcess.GitSupport.READ);
             assertThat(process.gitSupport("node", "entry")).isEqualTo(WorkspaceFileProcess.GitSupport.READ_AND_INSPECT);
-            assertThatThrownBy(() -> process.gitSupport("node", "entry")).isInstanceOf(RuntimeBrokerException.class);
+            assertThatThrownBy(() -> process.gitSupport("node", "entry")).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
             runner.verify(() -> HostCommandRunner.probe(any(), any()), times(4));
             runner.verifyNoMoreInteractions();
         }

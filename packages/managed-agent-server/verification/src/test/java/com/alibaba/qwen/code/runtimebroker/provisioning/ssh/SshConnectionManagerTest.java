@@ -98,13 +98,20 @@ class SshConnectionManagerTest {
             assertFalse(unsupported.isRetryable());
             assertEquals(0, calls.get());
             Map<String, Object> discovery = Map.of("git", Map.of("protocolVersion", 1, "operation", "capabilities"));
-            assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, discovery));
+            var discoveryRefused = assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, discovery));
+            assertEquals("workspace_files_unsupported", discoveryRefused.getCode());
+            assertEquals(409, discoveryRefused.getStatusCode());
+            assertFalse(discoveryRefused.isRetryable());
             enabled.set(true);
             assertEquals(Map.of("workspaceGit", 1), manager.bootstrap(NODE, discovery));
             assertEquals(0, calls.get());
             assertEquals("workspace_git_unavailable", assertThrows(RuntimeBrokerException.class,
                     () -> manager.bootstrap(NODE, request)).getCode());
             assertEquals("test", manager.bootstrap(NODE, request).get("qwenVersion"));
+            var withExtra = manager.bootstrap(NODE, Map.of("git", Map.of(
+                    "protocolVersion", 1, "operation", "capabilities", "extra", true)));
+            assertEquals("test", withExtra.get("qwenVersion"));
+            assertEquals(3, calls.get());
         }
     }
 

@@ -260,9 +260,13 @@ class SshSessionWorktreeTest {
         assertThat(data.get("gitRead")).isEqualTo(true);
         assertThat(data.get("gitInspect")).isEqualTo(false);
         assertThat(data.get("sessionId")).isEqualTo(SESSION_ID);
+        assertThat(data.get("worktreeId")).isEqualTo(fileStore.scope(TENANT, ACTOR, locator).sessionFileScope().get("worktreeId"));
         connections.gitQwenVersion = "0.31.0";
         assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
-                error -> assertThat(error.getCode()).isEqualTo("ssh_runtime_version_mismatch"));
+                error -> {
+                    assertThat(error.getStatus()).isEqualTo(502);
+                    assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
+                });
     }
 
     @Test
@@ -280,6 +284,8 @@ class SshSessionWorktreeTest {
                     assertThat(e.getStatus()).isEqualTo(503);
                     assertThat(e.getCode()).isEqualTo("workspace_files_busy");
                 });
+        assertThatThrownBy(() -> fileStore.git(TENANT, "other", locator, Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(404));
         assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, Map.of("operation", "capabilities")))
                 .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(503));
         assertThat(connections.operations).isEmpty();
@@ -803,7 +809,7 @@ class SshSessionWorktreeTest {
                 return Map.of("qwenVersion", gitQwenVersion, "git", Map.of("protocolVersion", 1, "operation", "log",
                         "data", Map.of("v", 1, "available", false, "entries", List.of(), "hasMore", false)));
             }
-            if ("probe".equals(op) && gitRequest != null && !request.containsKey("github")) {
+            if ("probe".equals(op) && gitRequest != null && !request.containsKey("github") && !request.containsKey("files")) {
                 return Map.of("qwenVersion", gitQwenVersion, "identity", gitRequest.get("identity"), "marker", gitRequest.get("marker"));
             }
             if (request.containsKey("github")) {

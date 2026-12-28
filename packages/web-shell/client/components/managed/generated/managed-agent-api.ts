@@ -6063,6 +6063,24 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
+        /** @description Trusted actor required. */
+        TrustedActorRequired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Unknown or unreadable resource. */
+        UnreadableResource: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
         /** @description A dependency such as the Hosted Harness is unavailable; retry later. */
         Unavailable: {
             headers: {
@@ -7060,25 +7078,9 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description Trusted actor required. */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            401: components["responses"]["TrustedActorRequired"];
             403: components["responses"]["Forbidden"];
-            /** @description Unknown or unreadable resource. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            404: components["responses"]["UnreadableResource"];
             413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["TemporarilyUnavailable"];
         };
@@ -7107,25 +7109,9 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description Trusted actor required. */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            401: components["responses"]["TrustedActorRequired"];
             403: components["responses"]["Forbidden"];
-            /** @description Unknown or unreadable resource. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            404: components["responses"]["UnreadableResource"];
             413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["TemporarilyUnavailable"];
         };
@@ -7154,25 +7140,9 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description Trusted actor required. */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            401: components["responses"]["TrustedActorRequired"];
             403: components["responses"]["Forbidden"];
-            /** @description Unknown or unreadable resource. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            404: components["responses"]["UnreadableResource"];
             413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["TemporarilyUnavailable"];
         };
@@ -7319,15 +7289,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description Trusted actor required. */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            401: components["responses"]["TrustedActorRequired"];
             403: components["responses"]["Forbidden"];
             /** @description Unknown or unreadable Workspace, or artifact reads disabled. */
             404: {
@@ -8122,25 +8084,9 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description Trusted actor required. */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            401: components["responses"]["TrustedActorRequired"];
             403: components["responses"]["Forbidden"];
-            /** @description Unknown or unreadable resource. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            404: components["responses"]["UnreadableResource"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["TemporarilyUnavailable"];
