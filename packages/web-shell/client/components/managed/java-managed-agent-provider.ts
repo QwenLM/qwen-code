@@ -54,6 +54,7 @@ export interface JavaManagedAgentProviderOptions
   enableWorkspaceBinding?: boolean;
   /** Opt in only when the server and workers support Managed Git reads. */
   enableWorkspaceGit?: boolean;
+  discoverWorkspaceGit?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;
   /**
@@ -1631,18 +1632,26 @@ export function createJavaManagedAgentProvider(
           },
         }
       : {}),
-    ...(options.enableWorkspaceGit === true
+    ...(options.discoverWorkspaceGit === true
       ? {
-          workspaceGit: {
-            readWorkspaceGit: client.readWorkspaceGit.bind(client),
+          gitDiscovery: {
+            capabilities: client.workspaceGitCapabilities.bind(client),
             inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
-            getWorkspaceGitHubCredentialStatus:
-              client.getWorkspaceGitHubCredentialStatus.bind(client),
-            setWorkspaceGitHubCredential:
-              client.setWorkspaceGitHubCredential.bind(client),
+            readWorkspaceGit: client.readWorkspaceGit.bind(client),
           },
         }
-      : {}),
+      : options.enableWorkspaceGit === true
+        ? {
+            workspaceGit: {
+              readWorkspaceGit: client.readWorkspaceGit.bind(client),
+              inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
+              getWorkspaceGitHubCredentialStatus:
+                client.getWorkspaceGitHubCredentialStatus.bind(client),
+              setWorkspaceGitHubCredential:
+                client.setWorkspaceGitHubCredential.bind(client),
+            },
+          }
+        : {}),
     githubPrs: {
       preview: {
         list: (request, signal) => client.previewPrs(request, signal),

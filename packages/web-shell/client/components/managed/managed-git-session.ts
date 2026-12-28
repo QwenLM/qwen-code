@@ -11,13 +11,17 @@ import type {
 } from './managed-agent-provider';
 
 export function useManagedGitCatalog(provider: ManagedAgentProvider) {
+  // Sidebar reconciliation can replace a newer worktree revision with cached detail.
   const [gitCatalog, setGitCatalog] = useState(
     new Map<string, ManagedAgentSessionSummary>(),
   );
   const clearGitCatalog = useCallback(() => setGitCatalog(new Map()), []);
   const recordGitPage = useCallback(
     (rows: ManagedAgentSessionSummary[]) => {
-      if (!provider.workspaceGit?.inspectWorkspaceGit) return;
+      if (
+        !(provider.gitDiscovery ?? provider.workspaceGit)?.inspectWorkspaceGit
+      )
+        return;
       setGitCatalog((previous) => mergeManagedGitCatalog(previous, rows));
     },
     [provider],
@@ -42,6 +46,7 @@ export function mergeManagedGitCatalog(
 export function resolveManagedGitSession(
   target: ManagedAgentSessionSummary | undefined,
   listed: ManagedAgentSessionSummary | undefined,
+  discovery = false,
 ) {
   if (!listed) return target;
   const tree = listed.worktree;
@@ -55,9 +60,9 @@ export function resolveManagedGitSession(
     tree.cwdRelative !== detail.cwdRelative ||
     tree.baseCommit !== detail.baseCommit ||
     tree.revision !== detail.revision ||
-    tree.gitInspect !== true ||
+    (!discovery && tree.gitInspect !== true) ||
     tree.state !== 'ready' ||
-    detail.gitInspect !== true ||
+    (discovery ? detail.gitInspect === false : detail.gitInspect !== true) ||
     detail.state !== 'ready' ||
     target.workspace?.workspaceId !== tree.workspaceId ||
     target.workspace.cwdRelative !== tree.cwdRelative ||

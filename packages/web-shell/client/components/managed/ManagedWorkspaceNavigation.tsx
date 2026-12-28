@@ -73,8 +73,10 @@ export function ManagedWorkspaceNavigation({
   onOpenGitHubPrs,
   onInvalidatePrPreview,
   onOpenGit,
+  gitWorkspace,
   renderSessionActions,
 }: {
+  gitWorkspace?: { workspaceId: string; cwdRelative: string };
   provider: ManagedAgentProvider;
   onInvalidatePrPreview?: () => void;
   clientId: string;
@@ -309,6 +311,12 @@ export function ManagedWorkspaceNavigation({
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={onOpenArtifactLibrary}
+            gitScope={
+              provider.gitDiscovery && group.workspace?.state === 'active'
+                ? gitWorkspace
+                : undefined
+            }
+            gitDiscoveryEnabled={Boolean(provider.gitDiscovery)}
             onOpenGit={group.workspace ? onOpenGit : undefined}
             onOpenGitHubPrs={
               !provider.githubPrs
@@ -343,6 +351,8 @@ function ManagedWorkspaceGroup({
   label,
   workerMeta,
   showExecutionBadge,
+  gitScope,
+  gitDiscoveryEnabled,
   cwdRelative,
   sessions,
   sessionId,
@@ -363,6 +373,8 @@ function ManagedWorkspaceGroup({
   label: string;
   workerMeta?: PersonalWorkerWorkspaceMeta;
   showExecutionBadge: boolean;
+  gitScope?: { workspaceId: string; cwdRelative: string };
+  gitDiscoveryEnabled: boolean;
   cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
@@ -389,6 +401,11 @@ function ManagedWorkspaceGroup({
   const { t } = useI18n();
   const gitTrigger = useRef<HTMLButtonElement>(null);
   const gitMenu = useManagedGitMenu();
+  const groupGit =
+    gitDiscoveryEnabled && gitScope?.workspaceId === workspaceId
+      ? gitScope
+      : undefined;
+  const showGitMenu = Boolean(onOpenGit && (!gitDiscoveryEnabled || groupGit));
   const workerCopy = useWorkerWorkspaceMessages();
   const containsSelection = sessions.some(
     (item) => item.sessionId === sessionId,
@@ -454,14 +471,14 @@ function ManagedWorkspaceGroup({
       headerActions={
         workspaceId &&
         (onSelectWorkspace ||
-          onOpenGit ||
+          showGitMenu ||
           onOpenGitHubPrs ||
           (onOpenArtifactLibrary && canOpenLibrary)) ? (
           <div
             className={`${sidebarStyles.workspaceHeaderActions} pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100`}
             data-workspace-actions=""
           >
-            {onOpenGit && (
+            {showGitMenu && onOpenGit && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild ref={gitTrigger}>
                   <button
@@ -488,7 +505,8 @@ function ManagedWorkspaceGroup({
                       onOpenGit(
                         {
                           workspaceId,
-                          cwdRelative: cwdRelative ?? '.',
+                          cwdRelative:
+                            groupGit?.cwdRelative ?? cwdRelative ?? '.',
                         },
                         gitTrigger.current,
                       );
@@ -496,17 +514,19 @@ function ManagedWorkspaceGroup({
                   >
                     {t('branchPicker.label')}
                   </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      gitMenu.beginHandoff();
-                      onOpenGit(
-                        { credentialsFor: workspaceId },
-                        gitTrigger.current,
-                      );
-                    }}
-                  >
-                    {t('managed.githubPrs.credential.title')}
-                  </DropdownMenuItem>
+                  {!gitDiscoveryEnabled && (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        gitMenu.beginHandoff();
+                        onOpenGit(
+                          { credentialsFor: workspaceId },
+                          gitTrigger.current,
+                        );
+                      }}
+                    >
+                      {t('managed.githubPrs.credential.title')}
+                    </DropdownMenuItem>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}

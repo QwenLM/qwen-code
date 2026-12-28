@@ -799,7 +799,6 @@ function ManagedSessionsContent({
   const [unfilteredSessions, setUnfilteredSessions] = useState<
     ManagedAgentSessionSummary[]
   >([]);
-  // Sidebar reconciliation can replace a newer worktree revision with cached detail.
   const { gitCatalog, recordGitPage, clearGitCatalog } =
     useManagedGitCatalog(provider);
   const [archivedSummaries, setArchivedSummaries] = useState<
@@ -1242,16 +1241,27 @@ function ManagedSessionsContent({
     ],
     [archivedSummaries, navigationSummaries],
   );
-  const { openGit, gitDialog } = useManagedGitDialog({
+  const git = useManagedGitDialog({
     provider,
     workspaceId,
     sessionId,
     interactive,
+    summary:
+      sessionEnded ||
+      detail.signals?.session?.final ||
+      detail.stoppedLeg ||
+      Object.values(detail.signals ?? {}).some((signal) => signal.authFailure)
+        ? undefined
+        : summary,
     findSession: (id) => {
       const target =
         lifecycleSummaries.find((s) => s.sessionId === id) ??
         unfilteredSessions.find((s) => s.sessionId === id);
-      return resolveManagedGitSession(target, gitCatalog.get(id));
+      return resolveManagedGitSession(
+        target,
+        gitCatalog.get(id),
+        Boolean(provider.gitDiscovery),
+      );
     },
   });
   const lifecycle = useManagedSessionLifecycle(
@@ -1342,11 +1352,7 @@ function ManagedSessionsContent({
       onHooks={
         provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
       }
-      onGit={
-        openGit && session.workspace
-          ? (trigger) => openGit({ sessionId: session.sessionId }, trigger)
-          : undefined
-      }
+      onGit={git.sessionAction(session)}
       {...githubPrs.sessionActions(session)}
       onExport={
         provider.exportSnapshot
@@ -3295,7 +3301,8 @@ function ManagedSessionsContent({
                   setArtifactLibraryWorkspace({ workspaceId, label })
               : undefined
           }
-          onOpenGit={openGit}
+          onOpenGit={git.openGit}
+          gitWorkspace={git.gitWorkspace}
           onOpenGitHubPrs={githubPrs.openWorkspace}
           onInvalidatePrPreview={githubPrs.invalidatePreview}
         />
@@ -3602,7 +3609,7 @@ function ManagedSessionsContent({
           }}
         />
       )}
-      {gitDialog}
+      {git.gitDialog}
       {hooksOwner?.provider === provider && provider.hooks && (
         <ManagedSessionHooksDialog
           key={hooksOwner.session.sessionId}
@@ -3994,6 +4001,7 @@ function ManagedSessionsContent({
                 daemonWorkspaces={daemonWorkspaces}
                 onSelectDaemonWorkspace={onSelectDaemonWorkspace}
                 creationOnly={Boolean(sessionId)}
+                onGitSelection={git.onGitSelection}
                 clientId={clientId}
                 workspaceId={workspaceId}
                 onSelectWorkspace={
