@@ -343,6 +343,36 @@ describe('MCPOAuthTokenStorage', () => {
         await tokenStorage.deleteCredentials('test-server');
         expectErrorLogged('Failed to remove MCP OAuth token');
       });
+
+      it('only removes the credential issued to the requested endpoint', async () => {
+        const bound = {
+          ...mockCredentials,
+          mcpServerUrl: 'https://mcp.example/mcp/',
+        };
+        const other = { ...mockCredentials, serverName: 'unbound' };
+        mockFile(bound, other);
+        vi.mocked(atomicWriteFile).mockResolvedValue(undefined);
+        await expect(
+          tokenStorage.deleteCredentialsForEndpoint(
+            bound.serverName,
+            'https://other.example/mcp',
+          ),
+        ).resolves.toBeNull();
+        await expect(
+          tokenStorage.deleteCredentialsForEndpoint(
+            other.serverName,
+            'https://mcp.example/mcp',
+          ),
+        ).resolves.toBeNull();
+        expect(atomicWriteFile).not.toHaveBeenCalled();
+        await expect(
+          tokenStorage.deleteCredentialsForEndpoint(
+            bound.serverName,
+            'https://mcp.example/mcp',
+          ),
+        ).resolves.toEqual(bound);
+        expect(firstWrite()).toEqual([other]);
+      });
     });
 
     describe('isTokenExpired', () => {
@@ -451,6 +481,40 @@ describe('MCPOAuthTokenStorage', () => {
     it('should use HybridTokenStorage to delete credentials', async () => {
       await tokenStorage.deleteCredentials('server1');
       expect(hybrid.deleteCredentials).toHaveBeenCalledWith('server1');
+    });
+
+    it('checks the current endpoint before deleting from the secure backend', async () => {
+      const bound = {
+        ...mockCredentials,
+        token: { ...mockToken, expiresAt: Date.now() - ONE_HR_MS },
+        mcpServerUrl: 'https://mcp.example/sse',
+      };
+      hybrid.getCredentials.mockResolvedValue(bound);
+      await expect(
+        tokenStorage.deleteCredentialsForEndpoint(
+          bound.serverName,
+          'https://other.example/sse',
+        ),
+      ).resolves.toBeNull();
+      await expect(
+        tokenStorage.deleteCredentialsForEndpoint(
+          'other-name',
+          bound.mcpServerUrl,
+        ),
+      ).resolves.toBeNull();
+      expect(hybrid.deleteCredentials).not.toHaveBeenCalled();
+      await expect(
+        tokenStorage.deleteCredentialsForEndpoint(
+          bound.serverName,
+          'https://mcp.example/sse',
+        ),
+      ).resolves.toBe(bound);
+      expect(hybrid.getCredentials).toHaveBeenLastCalledWith(bound.serverName, {
+        includeExpired: true,
+        allowMissing: true,
+      });
+      expect(hybrid.deleteCredentials).toHaveBeenCalledOnce();
+      expect(hybrid.deleteCredentials).toHaveBeenCalledWith(bound.serverName);
     });
 
     it('should use HybridTokenStorage to clear all tokens', async () => {

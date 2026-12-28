@@ -1313,6 +1313,25 @@ describe('McpTransportPool', () => {
   });
 
   describe('getSnapshot', () => {
+    it('only counts connections to the selected OAuth endpoint for its authentication status', async () => {
+      mockMcpSuccess();
+      const pool = mkPool();
+      const current = httpCfg('https://current.example/mcp', 'Bearer current');
+      const other = httpCfg('https://other.example/mcp', 'Bearer other');
+      await acquire(pool, 'srv', other, 's1');
+      expect(pool.aggregateStatusByName('srv')).toBe(MCPServerStatus.CONNECTED);
+      expect(pool.aggregateStatusByName('srv', current)).toBe(
+        MCPServerStatus.DISCONNECTED,
+      );
+      await acquire(pool, 'srv', current, 's2');
+      expect(
+        pool.aggregateStatusByName('srv', {
+          httpUrl: 'https://current.example/mcp/',
+        } as MCPServerConfig),
+      ).toBe(MCPServerStatus.CONNECTED);
+      await pool.drainAll();
+    });
+
     it('reports subprocessCount as live stdio+websocket entries', async () => {
       const { pool } = await acquireOne();
       const snap = pool.getSnapshot();

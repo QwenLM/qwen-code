@@ -8,7 +8,6 @@ import {
   mockConnectionState,
   mockMcpPoolDrainAll,
   mockMcpApprovals,
-  mockMcpServerRequiresOAuth,
 } from './__tests__/acp-agent-mocks.js';
 import {
   setupSessionMocks,
@@ -26,6 +25,10 @@ import {
 import { describe, it, expect, vi } from 'vitest';
 import * as path from 'node:path';
 import { runAcpAgent } from './acpAgent.js';
+import {
+  oauthRecoveryKey,
+  probeMcpServerForOAuth,
+} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import {
   MCPServerConfig,
   type SessionService,
@@ -1563,12 +1566,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       >;
     };
     agentStatusState.workspaceMcpDiscoveryError = 'workspace discovery failed';
-    agentStatusState.pendingMcpAuthentications.set('session-mcp', {});
-    agentStatusState.mcpAuthenticationResults.set('session-mcp', {
+    const authServer = { httpUrl: 'https://workspace.example.com/mcp' };
+    const authKey = oauthRecoveryKey('session-mcp', authServer);
+    agentStatusState.pendingMcpAuthentications.set(authKey, {});
+    agentStatusState.mcpAuthenticationResults.set(authKey, {
       state: 'failed',
       error: 'other session authentication failed',
     });
-    mockMcpServerRequiresOAuth.set('session-mcp', true);
+    await probeMcpServerForOAuth('session-mcp', authServer, { status: 401 });
 
     const mcp = await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
@@ -1594,7 +1599,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       SERVE_STATUS_EXT_METHODS.sessionResources,
       { sessionId: 'session-only' },
     );
-    agentStatusState.pendingMcpAuthentications.delete('session-mcp');
+    agentStatusState.pendingMcpAuthentications.delete(authKey);
     const sessionResourcesAfterAuthFailure = await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.sessionResources,
       { sessionId: 'session-only' },

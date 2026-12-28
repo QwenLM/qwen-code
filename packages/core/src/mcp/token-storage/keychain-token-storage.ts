@@ -51,7 +51,10 @@ export class KeychainTokenStorage extends BaseTokenStorage {
     return this.keytarModule;
   }
 
-  async getCredentials(serverName: string): Promise<OAuthCredentials | null> {
+  async getCredentials(
+    serverName: string,
+    { includeExpired = false } = {},
+  ): Promise<OAuthCredentials | null> {
     if (!(await this.checkKeychainAvailability())) {
       throw new Error('Keychain is not available');
     }
@@ -71,7 +74,7 @@ export class KeychainTokenStorage extends BaseTokenStorage {
 
       const credentials = JSON.parse(data) as OAuthCredentials;
 
-      if (this.isTokenExpired(credentials)) {
+      if (!includeExpired && this.isTokenExpired(credentials)) {
         return null;
       }
 

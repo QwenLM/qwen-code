@@ -10,6 +10,7 @@ import { Storage } from '../config/storage.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { credentialsBindToConfiguredUrl } from './oauth-utils.js';
 import type {
   OAuthToken,
   OAuthCredentials,
@@ -185,32 +186,69 @@ export class MCPOAuthTokenStorage implements TokenStorage {
    * @param serverName The name of the MCP server
    */
   async deleteCredentials(serverName: string): Promise<void> {
+    await this.deleteStoredCredentials(serverName);
+  }
+
+  async deleteCredentialsForEndpoint(
+    serverName: string,
+    endpoint: string,
+  ): Promise<OAuthCredentials | null> {
+    return this.deleteStoredCredentials(serverName, endpoint);
+  }
+
+  private async deleteStoredCredentials(
+    serverName: string,
+    endpoint?: string,
+  ): Promise<OAuthCredentials | null> {
     if (this.useEncryptedFile) {
-      return this.hybridTokenStorage.deleteCredentials(serverName);
+      const credentials =
+        endpoint === undefined
+          ? null
+          : await this.hybridTokenStorage.getCredentials(serverName, {
+              includeExpired: true,
+              allowMissing: true,
+            });
+      if (
+        endpoint !== undefined &&
+        (credentials?.serverName !== serverName ||
+          !credentialsBindToConfiguredUrl(credentials, { httpUrl: endpoint }))
+      ) {
+        return null;
+      }
+      await this.hybridTokenStorage.deleteCredentials(serverName);
+      return credentials;
     }
     const tokens = await this.getAllCredentials();
+    const credentials = tokens.get(serverName);
+    if (
+      !credentials ||
+      (endpoint !== undefined &&
+        !credentialsBindToConfiguredUrl(credentials, { httpUrl: endpoint }))
+    ) {
+      return null;
+    }
 
-    if (tokens.delete(serverName)) {
-      const tokenArray = Array.from(tokens.values());
-      const tokenFile = this.getTokenFilePath();
-
-      try {
-        if (tokenArray.length === 0) {
-          // Remove file if no tokens left
-          await fs.unlink(tokenFile);
-        } else {
-          await atomicWriteFile(
-            tokenFile,
-            JSON.stringify(tokenArray, null, 2),
-            { mode: 0o600, forceMode: true, noFollow: true },
-          );
-          warnPlaintextTokenStorage(tokenFile);
-        }
-      } catch (error) {
-        debugLogger.error(
-          `Failed to remove MCP OAuth token: ${getErrorMessage(error)}`,
-        );
+    tokens.delete(serverName);
+    const tokenFile = this.getTokenFilePath();
+    try {
+      if (tokens.size === 0) {
+        await fs.unlink(tokenFile);
+      } else {
+        const tokenArray = Array.from(tokens.values());
+        await atomicWriteFile(tokenFile, JSON.stringify(tokenArray, null, 2), {
+          mode: 0o600,
+          forceMode: true,
+          noFollow: true,
+        });
+        warnPlaintextTokenStorage(tokenFile);
       }
+      return credentials;
+    } catch (error) {
+      debugLogger.error(
+        `Failed to remove MCP OAuth token: ${getErrorMessage(error)}`,
+      );
+      if (endpoint !== undefined) throw error;
+      return null;
     }
   }
 

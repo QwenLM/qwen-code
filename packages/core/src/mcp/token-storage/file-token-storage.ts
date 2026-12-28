@@ -155,15 +155,18 @@ export class FileTokenStorage
     });
   }
 
-  async getCredentials(serverName: string): Promise<OAuthCredentials | null> {
-    const tokens = await this.loadTokens();
+  async getCredentials(
+    serverName: string,
+    { includeExpired = false, allowMissing = false } = {},
+  ): Promise<OAuthCredentials | null> {
+    const tokens = await this.loadTokens(allowMissing);
     const credentials = tokens.get(serverName);
 
     if (!credentials) {
       return null;
     }
 
-    if (this.isTokenExpired(credentials)) {
+    if (!includeExpired && this.isTokenExpired(credentials)) {
       return null;
     }
 

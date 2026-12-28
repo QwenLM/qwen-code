@@ -6,6 +6,7 @@
 
 import { EventEmitter } from 'node:events';
 import type { Config, MCPServerConfig } from '../config/config.js';
+import { credentialsBindToConfiguredUrl } from '../mcp/oauth-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
 import {
@@ -547,6 +548,13 @@ export class PoolEntry {
 
   get generation(): number {
     return this._generation;
+  }
+
+  matchesOAuthEndpoint(config: MCPServerConfig): boolean {
+    return credentialsBindToConfiguredUrl(
+      { mcpServerUrl: this.cfg.httpUrl ?? this.cfg.url },
+      config,
+    );
   }
 
   get currentState(): PoolEntryState {

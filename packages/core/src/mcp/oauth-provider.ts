@@ -1521,12 +1521,14 @@ export class MCPOAuthProvider {
 
     // Save token
     try {
-      await this.tokenStorage.saveToken(
-        serverName,
-        token,
-        effectiveConfig.clientId,
-        effectiveConfig.tokenUrl,
-        mcpServerUrl,
+      await withMcpOAuthRefreshLock(Storage.getMcpOAuthTokensPath(), () =>
+        this.tokenStorage.saveToken(
+          serverName,
+          token,
+          effectiveConfig.clientId,
+          effectiveConfig.tokenUrl,
+          mcpServerUrl,
+        ),
       );
       debugLogger.debug('✓ Authentication successful! Token saved.');
 
@@ -1594,18 +1596,12 @@ export class MCPOAuthProvider {
     }
 
     if (credentials) {
-      try {
-        await revokeMcpRemoteTokens(
-          serverName,
-          credentials,
-          config,
-          mcpServerUrl,
-        );
-      } catch (error) {
-        debugLogger.debug(
-          `Remote OAuth token revocation failed for '${serverName}': ${getErrorMessage(error)}`,
-        );
-      }
+      await this.revokeStoredCredentials(
+        serverName,
+        credentials,
+        config,
+        mcpServerUrl,
+      );
     }
 
     try {
@@ -1614,6 +1610,51 @@ export class MCPOAuthProvider {
       if (!/no credentials found/i.test(getErrorMessage(error))) {
         throw error;
       }
+    }
+  }
+
+  async revokeAndClearCredentialsForEndpoint(
+    serverName: string,
+    config: MCPOAuthConfig | undefined,
+    mcpServerUrl: string | undefined,
+  ): Promise<boolean> {
+    if (!mcpServerUrl) return false;
+    // A new login saved while network revocation is in progress survives.
+    const credentials = await withMcpOAuthRefreshLock(
+      Storage.getMcpOAuthTokensPath(),
+      () =>
+        this.tokenStorage.deleteCredentialsForEndpoint(
+          serverName,
+          mcpServerUrl,
+        ),
+    );
+    if (!credentials) return false;
+    await this.revokeStoredCredentials(
+      serverName,
+      credentials,
+      config,
+      mcpServerUrl,
+    );
+    return true;
+  }
+
+  private async revokeStoredCredentials(
+    serverName: string,
+    credentials: OAuthCredentials,
+    config?: MCPOAuthConfig,
+    mcpServerUrl?: string,
+  ): Promise<void> {
+    try {
+      await revokeMcpRemoteTokens(
+        serverName,
+        credentials,
+        config,
+        mcpServerUrl,
+      );
+    } catch (error) {
+      debugLogger.debug(
+        `Remote OAuth token revocation failed for '${serverName}': ${getErrorMessage(error)}`,
+      );
     }
   }
 
@@ -1690,8 +1731,8 @@ export class MCPOAuthProvider {
               newToken.expiresAt = Date.now() + expiresIn * 1000;
             }
 
-            // An interactive re-authentication does not take this lock, so a
-            // newer generation may have landed while the endpoint was answering.
+            // A storage backend can receive a newer generation while the
+            // endpoint is answering, for example from an older CLI process.
             // Writing our response would discard it and, on a rotating IdP,
             // consume a refresh token the re-auth already invalidated.
             const beforeWrite =

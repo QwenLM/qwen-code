@@ -651,10 +651,14 @@ export class McpTransportPool {
    * wins" rule. Called by individual `PoolEntry` instances
    * via the callback wired in their constructor.
    */
-  aggregateStatusByName(serverName: string): MCPServerStatus {
+  aggregateStatusByName(
+    serverName: string,
+    oauthServer?: MCPServerConfig,
+  ): MCPServerStatus {
     let sawConnecting = false;
     for (const entry of [...this.entries.values(), ...this.connecting]) {
       if (entry.serverName !== serverName || !entry.speaksForName) continue;
+      if (oauthServer && !entry.matchesOAuthEndpoint(oauthServer)) continue;
       const s = entry.getLocalStatus();
       if (s === MCPServerStatus.CONNECTED) return MCPServerStatus.CONNECTED;
       if (s === MCPServerStatus.CONNECTING) sawConnecting = true;

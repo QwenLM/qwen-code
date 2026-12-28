@@ -108,19 +108,24 @@ describe('FileTokenStorage', () => {
       await expect(storage.getCredentials('test-server')).rejects.toThrow(
         'Token file does not exist',
       );
+      await expect(
+        storage.getCredentials('test-server', { allowMissing: true }),
+      ).resolves.toBeNull();
     });
 
     it('should return null for expired tokens', async () => {
-      mockFile({
-        'test-server': bearer({
-          serverName: 'test-server',
-          accessToken: 'access-token',
-          expiresAt: Date.now() - 3600000,
-        }),
+      const credentials = bearer({
+        serverName: 'test-server',
+        accessToken: 'access-token',
+        expiresAt: Date.now() - 3600000,
       });
+      mockFile({ 'test-server': credentials });
 
       const result = await storage.getCredentials('test-server');
       expect(result).toBeNull();
+      await expect(
+        storage.getCredentials('test-server', { includeExpired: true }),
+      ).resolves.toEqual(credentials);
     });
 
     it('should return credentials for valid tokens', async () => {

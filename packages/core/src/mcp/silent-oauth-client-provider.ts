@@ -15,48 +15,16 @@ import {
   type OAuthRefreshFailureKind,
 } from './oauth-provider.js';
 import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
+import { credentialsBindToConfiguredUrl } from './oauth-utils.js';
 import type { OAuthCredentials } from './token-storage/types.js';
+
+export { credentialsBindToConfiguredUrl } from './oauth-utils.js';
 
 export type SilentOAuthUnauthorizedContext = Parameters<
   NonNullable<AuthProvider['onUnauthorized']>
 >[0];
 
 const debugLogger = createDebugLogger('MCP_SILENT_OAUTH');
-
-/**
- * Normalizes an MCP endpoint URL for credential binding. Stored OAuth
- * credentials are recorded against the endpoint they were issued for
- * (`OAuthCredentials.mcpServerUrl`); only that exact endpoint may read, refresh
- * or delete them, because the credential store is keyed by the bare server
- * name and an agent-declared spec can shadow a session spec under that name.
- */
-function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed = new URL(raw);
-    parsed.hash = '';
-    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
-    return parsed.toString();
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * True when the stored credentials were issued for the endpoint this server
- * config currently points at. Credentials with no recorded URL cannot be
- * verified and are treated as unbound (fail closed).
- */
-export function credentialsBindToConfiguredUrl(
-  credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
-  config: MCPServerConfig,
-): boolean {
-  const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
-  const issued = normalizeMcpEndpointUrl(credentials.mcpServerUrl);
-  return (
-    configured !== undefined && issued !== undefined && configured === issued
-  );
-}
 
 export class McpOAuthReauthRequiredError extends Error {
   readonly serverName: string;
@@ -125,8 +93,6 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
   private lastRefreshedTo?: string;
   /** Whether a 401 arrived after that refreshed token became current. */
   private sawUnauthorizedSinceRefresh = false;
-  /** Stored access token when a refresh last failed transiently. */
-  private transientFailureForToken?: string;
   /**
    * Last resolved generation, so a steady-state request does not re-read (and
    * on encrypted storage re-decrypt) the whole token file. Only cached when no
@@ -213,14 +179,12 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
     );
     if (!accessToken) {
       this.cachedCredentials = undefined;
-      this.transientFailureForToken =
-        failureKind === 'transient'
-          ? credentials?.token?.accessToken
-          : undefined;
+      if (failureKind === 'transient') {
+        throw new McpOAuthRefreshUnavailableError(this.serverName);
+      }
       return undefined;
     }
 
-    this.transientFailureForToken = undefined;
     // Only when nothing rotated: then the snapshot's expiry is authoritative.
     this.cachedCredentials =
       credentials && credentials.token.accessToken === accessToken
@@ -278,18 +242,6 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
 
     const storedAccessToken = credentials?.token?.accessToken;
 
-    // `tokens()` already tried and failed transiently for this exact stored
-    // token; do not spend a second token-endpoint POST on the same outage.
-    if (
-      this.transientFailureForToken !== undefined &&
-      this.transientFailureForToken === storedAccessToken
-    ) {
-      // The compatibility fetch already flagged this 401; an outage is not a
-      // re-authentication requirement, so drop that transient flag.
-      this.onAuthRecovered?.();
-      throw new McpOAuthRefreshUnavailableError(this.serverName);
-    }
-
     // A refresh already produced the token that is current now. The SDK retries
     // once per request, so a sibling request that was still in flight with the
     // old token reports its 401 after that retry; forcing another refresh here
@@ -318,8 +270,6 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
 
     if (!refreshedToken) {
       if (failureKind === 'transient') {
-        this.transientFailureForToken = storedAccessToken;
-        this.onAuthRecovered?.();
         throw new McpOAuthRefreshUnavailableError(this.serverName);
       }
       this.redirectToAuthorization(ctx.serverUrl, wwwAuthenticate);

@@ -65,9 +65,11 @@ export class HybridTokenStorage
     return await this.storageInitPromise;
   }
 
-  async getCredentials(serverName: string): Promise<OAuthCredentials | null> {
+  async getCredentials(
+    ...args: Parameters<TokenStorage['getCredentials']>
+  ): Promise<OAuthCredentials | null> {
     const storage = await this.getStorage();
-    return storage.getCredentials(serverName);
+    return storage.getCredentials(...args);
   }
 
   async setCredentials(credentials: OAuthCredentials): Promise<void> {

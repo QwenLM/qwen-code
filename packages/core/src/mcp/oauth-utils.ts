@@ -5,10 +5,36 @@
  */
 
 import type { MCPOAuthConfig } from './oauth-provider.js';
+import type { MCPServerConfig } from '../config/config.js';
+import type { OAuthCredentials } from './token-storage/types.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('MCP_OAUTH');
+
+function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    parsed.hash = '';
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/** The name-keyed store can contain a login for a different MCP endpoint. */
+export function credentialsBindToConfiguredUrl(
+  credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
+  config: Pick<MCPServerConfig, 'httpUrl' | 'url'>,
+): boolean {
+  const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
+  return (
+    configured !== undefined &&
+    configured === normalizeMcpEndpointUrl(credentials.mcpServerUrl)
+  );
+}
 
 function splitAuthParams(value: string): string[] {
   const params: string[] = [];

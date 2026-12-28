@@ -1255,7 +1255,7 @@ export class McpClientManager {
    * consumer (transport, pool key, OAuth set/clear) so oauthRecoveryKey stays
    * consistent; never mix raw and expanded configs across those consumers.
    */
-  private getEffectiveMcpServers(): Record<string, MCPServerConfig> {
+  getEffectiveMcpServers(): Record<string, MCPServerConfig> {
     const configured = this.cliConfig.getMcpServers() || {};
     const isUntrusted = this.cliConfig.isTrustedFolder?.() === false;
     let resolvedServers = configured;

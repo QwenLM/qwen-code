@@ -28,7 +28,7 @@ import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import {
   mcpServerRequiresOAuth,
   MCPServerStatus,
-  type McpClient,
+  McpClient,
 } from './mcp-client.js';
 import { defaultPoolEntryOptions } from './mcp-pool-entry.js';
 import { removeMCPServerStatus } from './mcp-status.js';
@@ -43,7 +43,8 @@ const tokens = vi.hoisted(() => ({
 vi.mock('../mcp/oauth-token-storage.js', () => ({
   MCPOAuthTokenStorage: vi.fn(() => ({
     getCredentials: async () => tokens.credentials,
-    isTokenExpired: () => false,
+    isTokenExpired: () =>
+      tokens.failure === 'transient' && tokens.valid === null,
   })),
 }));
 vi.mock('../mcp/oauth-provider.js', async (importOriginal) => ({
@@ -438,20 +439,33 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
     ['later', 401],
     ['later', 403],
   ] as const)(
-    'retries after the %s page returns %s during an OAuth refresh outage',
+    'retries the %s page after a refresh outage when an anonymous request would return %s',
     async (page, status) => {
       const { state, url } = await serve(era);
       Object.assign(tokens, {
         credentials: { mcpServerUrl: url, token: { accessToken: 'old' } },
-        failure: 'transient',
+        valid: 'old',
       });
+      const expireToken = () =>
+        Object.assign(tokens, { valid: null, failure: 'transient' });
+      if (page === 'first') {
+        const discover = McpClient.prototype.discoverAndReturn;
+        vi.spyOn(McpClient.prototype, 'discoverAndReturn').mockImplementation(
+          function (this: McpClient, ...args) {
+            if (tokens.valid === 'old') expireToken();
+            return discover.apply(this, args);
+          },
+        );
+      }
       const cursor = page === 'later' ? 'second-page' : undefined;
       state.list = (asked, requestedCursor) => {
         if (asked !== 'prompts/list')
           return { [asked.replace('/list', '')]: [] };
-        return cursor && requestedCursor === undefined
-          ? { prompts: [], nextCursor: cursor }
-          : { prompts: [{ name: 'ready' }] };
+        if (cursor && requestedCursor === undefined) {
+          if (tokens.valid === 'old') expireToken();
+          return { prompts: [], nextCursor: cursor };
+        }
+        return { prompts: [{ name: 'ready' }] };
       };
       const refuse = vi.fn(
         (asked: string, authorization?: string, requestedCursor?: string) =>
@@ -465,7 +479,18 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
 
       const s = session(configOf(url));
       await s.connect();
-      expect(refuse).toHaveBeenCalledWith('prompts/list', undefined, cursor);
+      expect(refuse).not.toHaveBeenCalledWith(
+        'prompts/list',
+        undefined,
+        cursor,
+      );
+      if (cursor) {
+        expect(refuse).toHaveBeenCalledWith(
+          'prompts/list',
+          'Bearer old',
+          undefined,
+        );
+      }
       expect(s.status()).toBe(MCPServerStatus.DISCONNECTED);
 
       Object.assign(tokens, { valid: 't', failure: undefined });
@@ -635,6 +660,8 @@ describe('a server with a stored login', () => {
     state.refuse = () => 401;
     const s = session({ httpUrl: url });
     await s.connect();
+    expect(state.requests).toEqual([]);
+    expect(s.status()).toBe(MCPServerStatus.DISCONNECTED);
     await attempts();
     expect(s.tools()).toEqual([]);
 

@@ -27,13 +27,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE } from '@qwen-code/acp-bridge/bridgeErrors';
 import { runAcpAgent } from './acpAgent.js';
+import { probeMcpServerForOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import {
   type SessionService,
   MCPDiscoveryState,
   MCPServerStatus,
   type McpTransportPool,
-  mcpServerRequiresOAuth,
   APPROVAL_MODES,
   type Config,
 } from '@qwen-code/qwen-code-core';
@@ -1259,7 +1259,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         getMcpClientManager: vi.fn().mockReturnValue(manager),
       }),
     } as unknown as Config);
-    mcpServerRequiresOAuth.set('oauth', true);
+    await probeMcpServerForOAuth('oauth', server, { status: 401 });
     const { agent, agentPromise } = await bootAcpAgent();
 
     await expect(
@@ -1284,7 +1284,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       reason: 'authentication_required',
     });
 
-    mcpServerRequiresOAuth.delete('oauth');
+    server.httpUrl = 'https://other.example.com/mcp';
     await expect(
       agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceMcp, {}),
     ).resolves.toMatchObject({
@@ -1298,7 +1298,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       servers: [expect.objectContaining({ requiresAuth: true })],
     });
 
-    mcpServerRequiresOAuth.set('oauth', true);
     manager.getServerStatus.mockReturnValue(MCPServerStatus.CONNECTED);
     await expect(
       agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceMcp, {}),

@@ -12,6 +12,11 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
+import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
+import {
+  isMcpOAuthRequired,
+  oauthRecoveryKey,
+} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
 import { handleChapterTitle } from './chapter-title.js';
@@ -119,7 +124,6 @@ import {
   runManagedAutoMemoryDream,
   runManagedRememberByAgent,
   matchesAnyServerPattern,
-  mcpServerRequiresOAuth,
   IMAGE_CAPABILITY,
   registerAcpEventLoopLagGauge,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
@@ -368,7 +372,9 @@ import {
   summarizeProjectHooks,
 } from '../config/hook-approvals.js';
 import { assembleMcpServers } from '../config/mcpServers.js';
+import { startMcpAuthentication } from './mcp-authentication.js';
 import {
+  aggregateMcpStatuses,
   aggregatePoolRowStatus,
   classifyMcpServerOrigin,
   projectDisplayServerConfig,
@@ -561,7 +567,6 @@ import {
 } from '../peerMessaging/peer-messaging.js';
 import { isCrossSessionMessagingActive } from '../peerMessaging/enabled.js';
 import { startNonInteractiveOpenAILogHousekeeping } from '../services/housekeeping/scheduler.js';
-import { appEvents, AppEvent } from '../utils/events.js';
 import {
   setLanguageAsync,
   getCurrentLanguage,
@@ -858,7 +863,6 @@ const POSIX_TMP_LOCAL_READ_ROOT = '/tmp';
 // Must be less than SESSION_BTW_TIMEOUT_MS (60s) in bridge.ts so the child
 // aborts before the bridge's backstop timer fires.
 const BTW_CHILD_TIMEOUT_MS = 55_000;
-const MCP_OAUTH_START_TIMEOUT_MS = 30_000;
 const SESSION_DRAIN_TIMEOUT_MS = 30_000;
 const SESSION_ID_RE = /^[0-9a-fA-F-]{32,36}$/;
 // Must be less than WORKSPACE_MEMORY_REMEMBER_TIMEOUT_MS (300s) in bridge.ts.
@@ -3900,13 +3904,6 @@ interface TranscriptReplayConfigCacheEntry {
   pending?: Promise<Config>;
 }
 
-interface PendingMcpAuthentication {
-  started: Promise<{
-    authUrl: string;
-    messages: string[];
-  }>;
-}
-
 interface ActivePromptCall {
   controller: AbortController;
   settled: Promise<void>;
@@ -4241,7 +4238,7 @@ class QwenAgent implements Agent {
   >();
   private readonly pendingMcpAuthentications = new Map<
     string,
-    PendingMcpAuthentication
+    ReturnType<typeof startMcpAuthentication>
   >();
   private readonly mcpAuthenticationResults = new Map<
     string,
@@ -4680,11 +4677,27 @@ class QwenAgent implements Agent {
   private async reconcileMcpServerAcrossLiveConfigs(
     serverName: string,
     operation: 'discover' | 'disable' | 'disconnect',
+    oauthEndpoint?: string,
   ): Promise<void> {
     const errors: unknown[] = [];
     for (const config of this.getLiveMcpConfigs(serverName)) {
       try {
         const registry = config.getToolRegistry();
+        if (oauthEndpoint) {
+          const server =
+            registry?.getMcpClientManager?.()?.getEffectiveMcpServers?.()[
+              serverName
+            ] ?? config.getMcpServers()?.[serverName];
+          if (
+            !server ||
+            !credentialsBindToConfiguredUrl(
+              { mcpServerUrl: oauthEndpoint },
+              server,
+            )
+          ) {
+            continue;
+          }
+        }
         if (operation === 'discover') {
           await registry?.discoverToolsForServer(serverName);
           const llmClient = config.getLlmClient?.();
@@ -8977,42 +8990,56 @@ class QwenAgent implements Agent {
 
       const sharedTokenStorage =
         scope === 'workspace' ? new MCPOAuthTokenStorage() : undefined;
-      const manager = config.getToolRegistry()?.getMcpClientManager() as
-        | {
-            getServerTransportState?: (
-              name: string,
-            ) => 'live' | 'standby' | undefined;
-          }
-        | undefined;
+      const manager = config.getToolRegistry()?.getMcpClientManager();
+      const oauthServers =
+        sharedTokenStorage && manager?.getEffectiveMcpServers?.();
 
       const configuredServers = await Promise.all(
         Object.entries(servers).map(async ([name, server]) => {
           const disabled = config.isMcpServerDisabled(name);
+          const oauthServer = oauthServers?.[name] ?? server;
           let hasOAuthTokens: boolean | undefined;
           if (sharedTokenStorage) {
             hasOAuthTokens = false;
             try {
               const credentials = await sharedTokenStorage.getCredentials(name);
-              hasOAuthTokens = credentials !== null;
+              hasOAuthTokens =
+                !!credentials &&
+                credentialsBindToConfiguredUrl(credentials, oauthServer);
             } catch {
               // Match CLI: token lookup errors should not break /mcp status.
             }
           }
           const poolRow = poolByName[name];
-          const rawStatus = poolRow
-            ? aggregatePoolRowStatus(poolRow)
-            : this.getMcpServerStatus(config, name);
-          const transportState = resolveMcpTransportState({
-            rawStatus,
-            poolRow,
-            manager,
-            serverName: name,
-          });
+          const pooledEndpointStatus =
+            poolRow && (oauthServer.httpUrl || oauthServer.url)
+              ? this.mcpPool?.aggregateStatusByName?.(name, oauthServer)
+              : undefined;
+          const rawStatus =
+            pooledEndpointStatus !== undefined
+              ? aggregateMcpStatuses([
+                  pooledEndpointStatus,
+                  manager?.getServerStatus?.(name) ??
+                    MCPServerStatus.DISCONNECTED,
+                ])
+              : poolRow
+                ? aggregatePoolRowStatus(poolRow)
+                : this.getMcpServerStatus(config, name);
+          const transportState =
+            pooledEndpointStatus !== undefined &&
+            rawStatus === MCPServerStatus.CONNECTED
+              ? 'live'
+              : resolveMcpTransportState({
+                  rawStatus,
+                  poolRow,
+                  manager,
+                  serverName: name,
+                });
           const requiresAuth =
             scope === 'workspace' &&
             rawStatus !== MCPServerStatus.CONNECTED &&
-            (mcpServerRequiresOAuth.get(name) === true ||
-              (server.oauth?.enabled === true && !hasOAuthTokens));
+            (isMcpOAuthRequired(name, oauthServer) ||
+              (oauthServer.oauth?.enabled === true && !hasOAuthTokens));
           const refusedByBudget = refusedSet.has(name);
           // Config-disable takes precedence over budget-refusal.
           const effectivelyRefused = refusedByBudget && !disabled;
@@ -9051,11 +9078,15 @@ class QwenAgent implements Agent {
             }
           }
           if (scope === 'workspace') {
-            if (this.pendingMcpAuthentications.has(name)) {
+            const authKey = oauthRecoveryKey(name, oauthServer);
+            if (this.pendingMcpAuthentications.has(authKey)) {
               out.authenticationState = 'pending';
             } else {
-              const authentication = this.mcpAuthenticationResults.get(name);
-              if (authentication) {
+              const authentication = this.mcpAuthenticationResults.get(authKey);
+              if (
+                authentication &&
+                (!requiresAuth || authentication.state === 'failed')
+              ) {
                 out.authenticationState = authentication.state;
                 if (authentication.error) {
                   out.authenticationError = authentication.error;
@@ -12574,13 +12605,28 @@ class QwenAgent implements Agent {
             reason: 'disabled' as const,
           };
         }
-        const server = servers[serverName]!;
-        let requiresAuth = mcpServerRequiresOAuth.get(serverName) === true;
-        if (!requiresAuth && server.oauth?.enabled === true) {
+        const manager = config.getToolRegistry()?.getMcpClientManager();
+        const server =
+          manager?.getEffectiveMcpServers?.()[serverName] ??
+          servers[serverName]!;
+        const targetsPoolEntry =
+          entryIndex !== undefined &&
+          (this.mcpPool?.getSnapshot()?.byName[serverName]?.entryCount ?? 0) >
+            0;
+        let requiresAuth =
+          !targetsPoolEntry && isMcpOAuthRequired(serverName, server);
+        if (
+          !targetsPoolEntry &&
+          !requiresAuth &&
+          server.oauth?.enabled === true
+        ) {
           try {
+            const credentials = await new MCPOAuthTokenStorage().getCredentials(
+              serverName,
+            );
             requiresAuth =
-              (await new MCPOAuthTokenStorage().getCredentials(serverName)) ===
-              null;
+              !credentials ||
+              !credentialsBindToConfiguredUrl(credentials, server);
           } catch {
             // A token-storage read failure is not proof that authentication is
             // required; let reconnect surface the underlying connection error.
@@ -12588,7 +12634,9 @@ class QwenAgent implements Agent {
         }
         if (
           requiresAuth &&
-          this.getMcpServerStatus(config, serverName) !==
+          manager?.getServerStatus?.(serverName) !==
+            MCPServerStatus.CONNECTED &&
+          this.mcpPool?.aggregateStatusByName?.(serverName, server) !==
             MCPServerStatus.CONNECTED
         ) {
           return {
@@ -12598,7 +12646,6 @@ class QwenAgent implements Agent {
             reason: 'authentication_required' as const,
           };
         }
-        const manager = config.getToolRegistry()?.getMcpClientManager();
         if (!manager) {
           throw RequestError.internalError(
             undefined,
@@ -12949,94 +12996,59 @@ class QwenAgent implements Agent {
           };
         }
 
+        const oauthServer =
+          toolRegistry.getMcpClientManager?.()?.getEffectiveMcpServers?.()[
+            serverName
+          ] ?? server;
+        const mcpServerUrl = oauthServer.httpUrl ?? oauthServer.url;
+        const authKey = oauthRecoveryKey(serverName, oauthServer);
         if (action === 'clear-auth') {
+          const previousResult = this.mcpAuthenticationResults.get(authKey);
           const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
-          await authProvider.revokeAndClearCredentials(
-            serverName,
-            server.oauth,
-            server.httpUrl || server.url,
-          );
-          await this.reconcileMcpServerAcrossLiveConfigs(
-            serverName,
-            'disconnect',
-          );
-          return { serverName, action, ok: true, changed: true };
+          const changed =
+            await authProvider.revokeAndClearCredentialsForEndpoint(
+              serverName,
+              oauthServer.oauth,
+              mcpServerUrl,
+            );
+          if (changed) {
+            // Waiting for the issuer to revoke the old grant can overlap a new login.
+            const currentResult = this.mcpAuthenticationResults.get(authKey);
+            if (currentResult === previousResult) {
+              this.mcpAuthenticationResults.delete(authKey);
+            }
+            if (
+              currentResult === previousResult ||
+              currentResult?.state !== 'succeeded'
+            ) {
+              await this.reconcileMcpServerAcrossLiveConfigs(
+                serverName,
+                'disconnect',
+                mcpServerUrl,
+              );
+            }
+          }
+          return { serverName, action, ok: true, changed };
         }
 
-        let pending = this.pendingMcpAuthentications.get(serverName);
+        let pending = this.pendingMcpAuthentications.get(authKey);
         if (!pending) {
-          this.mcpAuthenticationResults.delete(serverName);
-          const messages: string[] = [];
-          let resolveStarted!: (value: {
-            authUrl: string;
-            messages: string[];
-          }) => void;
-          let rejectStarted!: (reason: unknown) => void;
-          let startedTimer!: NodeJS.Timeout;
-          const started = new Promise<{
-            authUrl: string;
-            messages: string[];
-          }>((resolve, reject) => {
-            resolveStarted = (value) => {
-              clearTimeout(startedTimer);
-              resolve(value);
-            };
-            rejectStarted = (reason) => {
-              clearTimeout(startedTimer);
-              reject(reason);
-            };
-            startedTimer = setTimeout(
-              () =>
-                rejectStarted(
-                  new Error(
-                    `MCP OAuth authentication did not provide a URL within ${MCP_OAUTH_START_TIMEOUT_MS / 1000} seconds`,
-                  ),
-                ),
-              MCP_OAUTH_START_TIMEOUT_MS,
-            );
-            startedTimer.unref();
-          });
-          pending = { started };
-          this.pendingMcpAuthentications.set(serverName, pending);
-
-          const displayListener = (message: unknown) => {
-            if (typeof message === 'string') {
-              messages.push(message);
-            } else if (message && typeof message === 'object') {
-              const key = (message as { key?: unknown }).key;
-              if (typeof key === 'string') messages.push(key);
-            }
-          };
-          const authUrlListener = (url: unknown) => {
-            if (typeof url === 'string') {
-              resolveStarted({ authUrl: url, messages: [...messages] });
-            }
-          };
-          appEvents.on(AppEvent.OauthDisplayMessage, displayListener);
-          appEvents.on(AppEvent.OauthAuthUrl, authUrlListener);
+          this.mcpAuthenticationResults.delete(authKey);
+          const attempt = startMcpAuthentication(serverName, oauthServer);
+          pending = attempt;
+          this.pendingMcpAuthentications.set(authKey, attempt);
           void (async () => {
             try {
               try {
-                const oauthConfig = server.oauth ?? { enabled: false };
-                const mcpServerUrl = server.httpUrl || server.url;
-                const authProvider = new MCPOAuthProvider(
-                  new MCPOAuthTokenStorage(),
-                );
-                await authProvider.authenticate(
-                  serverName,
-                  oauthConfig,
-                  mcpServerUrl,
-                  appEvents,
-                );
-                this.mcpAuthenticationResults.set(serverName, {
+                await attempt.completed;
+                this.mcpAuthenticationResults.set(authKey, {
                   state: 'succeeded',
                 });
               } catch (error) {
-                this.mcpAuthenticationResults.set(serverName, {
+                this.mcpAuthenticationResults.set(authKey, {
                   state: 'failed',
                   error: error instanceof Error ? error.message : String(error),
                 });
-                rejectStarted(error);
                 debugLogger.warn(
                   `MCP OAuth authentication failed for ${serverName}:`,
                   error,
@@ -13047,6 +13059,7 @@ class QwenAgent implements Agent {
                 await this.reconcileMcpServerAcrossLiveConfigs(
                   serverName,
                   'discover',
+                  mcpServerUrl,
                 );
               } catch (error) {
                 debugLogger.warn(
@@ -13055,12 +13068,7 @@ class QwenAgent implements Agent {
                 );
               }
             } finally {
-              appEvents.removeListener(
-                AppEvent.OauthDisplayMessage,
-                displayListener,
-              );
-              appEvents.removeListener(AppEvent.OauthAuthUrl, authUrlListener);
-              this.pendingMcpAuthentications.delete(serverName);
+              this.pendingMcpAuthentications.delete(authKey);
             }
           })();
         }

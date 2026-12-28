@@ -160,9 +160,13 @@ describe('KeychainTokenStorage', () => {
       });
 
       it('should return null if credentials have expired', async () => {
-        mockKeytar.getPassword.mockResolvedValue(JSON.stringify(expired()));
+        const credentials = expired();
+        mockKeytar.getPassword.mockResolvedValue(JSON.stringify(credentials));
         const result = await storage.getCredentials('test-server');
         expect(result).toBeNull();
+        await expect(
+          storage.getCredentials('test-server', { includeExpired: true }),
+        ).resolves.toEqual(credentials);
       });
 
       it('should throw if stored data is corrupted JSON', async () => {

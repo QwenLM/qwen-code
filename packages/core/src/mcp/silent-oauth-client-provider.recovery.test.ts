@@ -177,8 +177,7 @@ describe('SilentMcpOAuthClientProvider state resets', () => {
 
   it('lets a server recover once the token-endpoint outage ends', async () => {
     const state = { up: false, posts: 0 };
-    // Reissues the SAME access token, so the stored generation still matches
-    // the one the transient failure was recorded against.
+    // Reissue the same access token that was already stored.
     const server = await startHttpServer(async (req, res) => {
       if (req.url === '/token' && req.method === 'POST') {
         state.posts += 1;
@@ -217,15 +216,10 @@ describe('SilentMcpOAuthClientProvider state resets', () => {
       fetchFn: fetch,
     });
 
-    // Outage: tokens() sees a transient failure and records the stored token.
-    expect(await provider.token()).toBeUndefined();
-    await expect(provider.onUnauthorized(ctx())).rejects.toThrow(
-      /temporarily unavailable/i,
-    );
+    await expect(provider.token()).rejects.toThrow(/temporarily unavailable/i);
     const postsDuringOutage = state.posts;
 
-    // The outage ends. The recorded transient failure must not keep the
-    // server pinned as unavailable forever.
+    // A separate attempt can use the stored login once the issuer is back.
     state.up = true;
     expect(await provider.token()).toBe('tok-1');
     expect(state.posts).toBeGreaterThan(postsDuringOutage);

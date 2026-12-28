@@ -5,6 +5,10 @@
  */
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Storage } from '../config/storage.js';
 
 const mockDebugLogger = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -19,7 +23,7 @@ vi.mock('../utils/debugLogger.js', () => ({
 
 import { MCPOAuthProvider } from './oauth-provider.js';
 import type { MCPOAuthConfig } from './oauth-provider.js';
-import type { MCPOAuthTokenStorage } from './oauth-token-storage.js';
+import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
 import type { OAuthCredentials } from './token-storage/types.js';
 
 const METADATA_URL =
@@ -110,6 +114,69 @@ describe('MCPOAuthProvider.revokeAndClearCredentials', () => {
 
   afterAll(() => {
     global.fetch = originalFetch;
+  });
+
+  it('only revokes the selected endpoint and keeps a login saved during revocation', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mcp-endpoint-clear-'));
+    const pathSpy = vi
+      .spyOn(Storage, 'getMcpOAuthTokensPath')
+      .mockReturnValue(join(dir, 'tokens.json'));
+    vi.stubEnv('QWEN_CODE_FORCE_ENCRYPTED_FILE_STORAGE', 'false');
+    try {
+      const storage = new MCPOAuthTokenStorage();
+      const provider = new MCPOAuthProvider(storage);
+      const endpoint = 'https://mcp.example.com/mcp';
+      const otherEndpoint = 'https://other.example.com/mcp';
+      const original = defaultCredentials({ mcpServerUrl: endpoint });
+      const replacement = defaultCredentials({
+        mcpServerUrl: otherEndpoint,
+        token: {
+          ...original.token,
+          accessToken: 'next-access-token',
+          refreshToken: 'next-refresh-token',
+        },
+        updatedAt: 2,
+      });
+      await storage.setCredentials(original);
+      await expect(
+        provider.revokeAndClearCredentialsForEndpoint(
+          'srv',
+          defaultConfig,
+          otherEndpoint,
+        ),
+      ).resolves.toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await storage.getCredentials('srv')).toEqual(original);
+
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+        const url = urlOf(input);
+        if (url === METADATA_URL) return jsonResponse(defaultMetadata);
+        if (url === REVOCATION_URL) {
+          await storage.setCredentials(replacement);
+          return statusResponse(200);
+        }
+        return statusResponse(404);
+      });
+      await expect(
+        provider.revokeAndClearCredentialsForEndpoint(
+          'srv',
+          defaultConfig,
+          endpoint,
+        ),
+      ).resolves.toBe(true);
+      const revokedTokens = fetchMock.mock.calls
+        .filter(([input]) => urlOf(input) === REVOCATION_URL)
+        .map(([, init]) => parseBody(init).get('token'));
+      expect(revokedTokens).toEqual([
+        original.token.refreshToken,
+        original.token.accessToken,
+      ]);
+      expect(await storage.getCredentials('srv')).toEqual(replacement);
+    } finally {
+      pathSpy.mockRestore();
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('revokes refresh and access tokens with basic auth and deletes locally', async () => {

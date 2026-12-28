@@ -25,6 +25,7 @@ import type { CliArgs } from '../config/config.js';
 import {
   MCPDiscoveryState,
   MCPServerStatus,
+  MCPOAuthTokenStorage,
   getMCPServerStatus,
   McpBudgetWouldExceedError,
   sessionIdContext,
@@ -1053,31 +1054,306 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
-  it('revokes stored credentials on MCP clear-auth', async () => {
-    const { MCPOAuthProvider } = await import(
+  it.each([true, false])(
+    'disconnects after MCP clear-auth only when the endpoint login was removed (%s)',
+    async (changed) => {
+      const { MCPOAuthProvider } = await import(
+        '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
+      );
+      const revoke = vi
+        .spyOn(
+          MCPOAuthProvider.prototype,
+          'revokeAndClearCredentialsForEndpoint',
+        )
+        .mockResolvedValue(changed);
+      const disconnectServer = vi.fn().mockResolvedValue(undefined);
+      const oauth = { enabled: true, clientId: 'cid' };
+      const url = 'https://mcp.example/mcp';
+      mockConfig = {
+        ...mockConfig,
+        getMcpServers: vi
+          .fn()
+          .mockReturnValue({ docs: { httpUrl: url, oauth } }),
+        getToolRegistry: vi.fn().mockReturnValue({ disconnectServer }),
+      } as unknown as Config;
+      const { agent, agentPromise } = await getAgent();
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+          serverName: 'docs',
+          action: 'clear-auth',
+        }),
+      ).resolves.toMatchObject({ changed, ok: true });
+      expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
+      expect(disconnectServer.mock.calls).toEqual(changed ? [['docs']] : []);
+      revoke.mockRestore();
+      mockConnectionState.resolve();
+      await agentPromise;
+    },
+  );
+
+  it.each([
+    ['the expanded endpoint', 'https://mcp.example/mcp/', true, 'in_flight'],
+    [
+      'a different endpoint',
+      'https://elsewhere.example/mcp',
+      false,
+      'authentication_required',
+    ],
+    ['no endpoint', undefined, false, 'authentication_required'],
+  ] as const)(
+    'uses the configured endpoint for status and restart with credentials for %s',
+    async (_label, mcpServerUrl, hasOAuthTokens, reason) => {
+      const server = {
+        httpUrl: '${MCP_ORIGIN}/mcp',
+        oauth: { enabled: true },
+        scope: 'project' as const,
+      };
+      const manager = {
+        ...mockManager,
+        getEffectiveMcpServers: () => ({
+          docs: { ...server, httpUrl: 'https://mcp.example/mcp' },
+        }),
+        getServerStatus: () => MCPServerStatus.DISCONNECTED,
+        getMcpClientAccounting: () => ({ total: 0 }),
+        getMcpClientBudget: () => undefined,
+        getMcpBudgetMode: () => 'off',
+        getDiscoveryState: () => MCPDiscoveryState.COMPLETED,
+        isServerDiscovering: () => true,
+      };
+      mockConfig = {
+        ...mockConfig,
+        getMcpServers: vi.fn().mockReturnValue({ docs: server }),
+        getWorkingDir: () => '/tmp',
+        isMcpServerDisabled: () => false,
+        getToolRegistry: vi.fn().mockReturnValue({
+          ...mockConfig.getToolRegistry(),
+          getMcpClientManager: () => manager,
+        }),
+      } as unknown as Config;
+      const { agent, agentPromise } = await getAgent();
+      const mockStorage = () =>
+        ({
+          getCredentials: vi.fn().mockResolvedValue({ mcpServerUrl }),
+        }) as unknown as MCPOAuthTokenStorage;
+      vi.mocked(MCPOAuthTokenStorage)
+        .mockImplementationOnce(mockStorage)
+        .mockImplementationOnce(mockStorage);
+      const workspace = await agent.extMethod(
+        SERVE_STATUS_EXT_METHODS.workspaceMcp,
+        {},
+      );
+      expect(workspace).toMatchObject({
+        servers: [{ name: 'docs', mcpStatus: 'disconnected', hasOAuthTokens }],
+      });
+      const [row] = workspace['servers'] as Array<{ requiresAuth?: boolean }>;
+      expect(row?.requiresAuth).toBe(hasOAuthTokens ? undefined : true);
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+          serverName: 'docs',
+        }),
+      ).resolves.toMatchObject({ skipped: true, reason });
+      mockConnectionState.resolve();
+      await agentPromise;
+    },
+  );
+
+  it('keeps pending and completed MCP logins scoped to the selected endpoint', async () => {
+    const { MCPOAuthProvider, OAUTH_AUTH_URL_EVENT } = await import(
       '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
     );
-    const revoke = vi
-      .spyOn(MCPOAuthProvider.prototype, 'revokeAndClearCredentials')
-      .mockResolvedValue(undefined);
-    const disconnectServer = vi.fn().mockResolvedValue(undefined);
-    const oauth = { enabled: true, clientId: 'cid' };
-    const url = 'https://mcp.example/mcp';
-    mockConfig = {
-      ...mockConfig,
-      getMcpServers: vi.fn().mockReturnValue({ docs: { httpUrl: url, oauth } }),
-      getToolRegistry: vi.fn().mockReturnValue({ disconnectServer }),
-    } as unknown as Config;
-    const { agent, agentPromise } = await getAgent();
-    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
-      serverName: 'docs',
-      action: 'clear-auth',
+    const first = 'https://first.example/mcp';
+    const second = 'https://second.example/mcp';
+    let endpoint = first;
+    let credential: string | undefined;
+    let completeLogin!: () => void;
+    let completeRevoke!: () => void;
+    const authenticate = vi
+      .spyOn(MCPOAuthProvider.prototype, 'authenticate')
+      .mockImplementation(async (_name, _settings, url, events) => {
+        events?.emit(OAUTH_AUTH_URL_EVENT, `${url}/authorize`);
+        await new Promise<void>((resolve) => {
+          completeLogin = resolve;
+        });
+        credential = url;
+        return { accessToken: 'fixture', tokenType: 'Bearer' };
+      });
+    const clear = vi
+      .spyOn(MCPOAuthProvider.prototype, 'revokeAndClearCredentialsForEndpoint')
+      .mockImplementation(async () => {
+        credential = undefined;
+        return true;
+      });
+    const getServers = () => ({
+      docs: { httpUrl: endpoint, oauth: { enabled: true } },
     });
-    expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
-    expect(disconnectServer).toHaveBeenCalledWith('docs');
-    revoke.mockRestore();
-    mockConnectionState.resolve();
-    await agentPromise;
+    Object.assign(mockManager, {
+      getServerStatus: () => MCPServerStatus.DISCONNECTED,
+      getDiscoveryState: () => MCPDiscoveryState.COMPLETED,
+      getMcpClientAccounting: () => ({ total: 0 }),
+      getMcpClientBudget: () => undefined,
+      getMcpBudgetMode: () => 'off',
+    });
+    const disconnectServer = vi.fn().mockResolvedValue(undefined);
+    Object.assign(mockConfig, {
+      getMcpServers: getServers,
+      isMcpServerDisabled: () => false,
+      getToolRegistry: () => ({
+        getMcpClientManager: () => mockManager,
+        disconnectServer,
+        discoverToolsForServer: vi.fn().mockResolvedValue(undefined),
+      }),
+    });
+    const { agent, agentPromise } = await getAgent();
+    const storage = vi.mocked(MCPOAuthTokenStorage);
+    const previousStorage = storage.getMockImplementation();
+    storage.mockImplementation(
+      () =>
+        ({
+          getCredentials: async () =>
+            credential ? { mcpServerUrl: credential } : null,
+        }) as unknown as MCPOAuthTokenStorage,
+    );
+    const manage = (action: 'authenticate' | 'clear-auth') =>
+      agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+        serverName: 'docs',
+        action,
+      });
+    const status = async () => {
+      const result = await agent.extMethod(
+        SERVE_STATUS_EXT_METHODS.workspaceMcp,
+        {},
+      );
+      return (result['servers'] as Array<Record<string, unknown>>)[0];
+    };
+    try {
+      await expect(manage('authenticate')).resolves.toMatchObject({
+        authUrl: `${first}/authorize`,
+      });
+      expect(await status()).toMatchObject({ authenticationState: 'pending' });
+      endpoint = second;
+      expect(await status()).toMatchObject({
+        hasOAuthTokens: false,
+        requiresAuth: true,
+      });
+      expect(await status()).not.toHaveProperty('authenticationState');
+      completeLogin();
+      await vi.waitFor(async () => {
+        expect(credential).toBe(first);
+      });
+      expect(await status()).not.toHaveProperty('authenticationState');
+
+      await expect(manage('authenticate')).resolves.toMatchObject({
+        authUrl: `${second}/authorize`,
+      });
+      completeLogin();
+      await vi.waitFor(async () => {
+        expect(await status()).toMatchObject({
+          hasOAuthTokens: true,
+          authenticationState: 'succeeded',
+        });
+      });
+      clear.mockImplementationOnce(async () => {
+        credential = undefined;
+        await new Promise<void>((resolve) => {
+          completeRevoke = resolve;
+        });
+        return true;
+      });
+      const oldClear = manage('clear-auth');
+      await vi.waitFor(() => expect(completeRevoke).toBeTypeOf('function'));
+      await expect(manage('authenticate')).resolves.toHaveProperty('authUrl');
+      completeLogin();
+      await vi.waitFor(async () => {
+        expect(await status()).toMatchObject({
+          hasOAuthTokens: true,
+          authenticationState: 'succeeded',
+        });
+      });
+      completeRevoke?.();
+      await expect(oldClear).resolves.toMatchObject({ changed: true });
+      expect(disconnectServer).not.toHaveBeenCalled();
+
+      await expect(manage('clear-auth')).resolves.toMatchObject({
+        changed: true,
+      });
+      expect(disconnectServer).toHaveBeenCalledOnce();
+      expect(await status()).toMatchObject({
+        hasOAuthTokens: false,
+        requiresAuth: true,
+      });
+      expect(await status()).not.toHaveProperty('authenticationState');
+    } finally {
+      completeLogin?.();
+      completeRevoke?.();
+      authenticate.mockRestore();
+      clear.mockRestore();
+      if (previousStorage) storage.mockImplementation(previousStorage);
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('shows the configured endpoint as disconnected and restarts a selected live pool entry', async () => {
+    const server = { httpUrl: 'https://current.example/mcp' };
+    const getServers = () => ({ docs: server });
+    Object.assign(mockManager, {
+      getServerStatus: () => MCPServerStatus.DISCONNECTED,
+      getDiscoveryState: () => MCPDiscoveryState.COMPLETED,
+      getMcpClientAccounting: () => ({ total: 1 }),
+      getMcpClientBudget: () => undefined,
+      getMcpBudgetMode: () => 'off',
+      isServerDiscovering: () => false,
+    });
+    Object.assign(mockConfig, {
+      getMcpServers: getServers,
+      isMcpServerDisabled: () => false,
+      setDisabledTools: vi.fn(),
+    });
+    const { agent, agentPromise } = await getAgent();
+    const entry = { entryIndex: 1, refs: 1, status: MCPServerStatus.CONNECTED };
+    const restart = vi
+      .fn()
+      .mockResolvedValue([{ entryIndex: 1, restarted: true }]);
+    const endpointStatus = vi
+      .fn()
+      .mockReturnValue(MCPServerStatus.DISCONNECTED);
+    Object.assign(agent, {
+      mcpPool: {
+        getSnapshot: () => ({
+          total: 1,
+          byName: { docs: { entryCount: 1, entrySummary: [entry] } },
+        }),
+        aggregateStatusByName: endpointStatus,
+        restartByName: restart,
+        drainAll: vi
+          .fn()
+          .mockResolvedValue({ drained: 0, forced: 0, errors: [] }),
+      },
+    });
+    const workspaceStatus = () =>
+      agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceMcp, {});
+    try {
+      await expect(workspaceStatus()).resolves.toMatchObject({
+        servers: [{ mcpStatus: 'disconnected', entrySummary: [entry] }],
+      });
+      expect(endpointStatus).toHaveBeenCalledWith('docs', server);
+      Object.assign(server, { oauth: { enabled: true } });
+      await expect(workspaceStatus()).resolves.toMatchObject({
+        servers: [{ mcpStatus: 'disconnected', requiresAuth: true }],
+      });
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+          serverName: 'docs',
+          entryIndex: 1,
+        }),
+      ).resolves.toMatchObject({
+        entries: [{ entryIndex: 1, restarted: true }],
+      });
+      expect(restart).toHaveBeenCalledWith('docs', { entryIndex: 1 });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
   });
 
   it('runtime-remove forwards to manager and returns success result', async () => {

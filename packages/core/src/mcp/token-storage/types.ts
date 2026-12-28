@@ -28,7 +28,10 @@ export interface OAuthCredentials {
 }
 
 export interface TokenStorage {
-  getCredentials(serverName: string): Promise<OAuthCredentials | null>;
+  getCredentials(
+    serverName: string,
+    options?: { includeExpired?: boolean; allowMissing?: boolean },
+  ): Promise<OAuthCredentials | null>;
   setCredentials(credentials: OAuthCredentials): Promise<void>;
   deleteCredentials(serverName: string): Promise<void>;
   listServers(): Promise<string[]>;

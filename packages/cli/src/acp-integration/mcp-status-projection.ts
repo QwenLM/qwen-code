@@ -88,18 +88,18 @@ export function classifyMcpServerOrigin(params: {
 export function aggregatePoolRowStatus(
   poolRow: PoolSnapshotByNameRow,
 ): MCPServerStatus {
-  if (
-    poolRow.entrySummary.some(
-      (entry) => entry.status === MCPServerStatus.CONNECTED,
-    )
-  ) {
+  return aggregateMcpStatuses(
+    poolRow.entrySummary.map((entry) => entry.status),
+  );
+}
+
+export function aggregateMcpStatuses(
+  statuses: readonly MCPServerStatus[],
+): MCPServerStatus {
+  if (statuses.includes(MCPServerStatus.CONNECTED)) {
     return MCPServerStatus.CONNECTED;
   }
-  if (
-    poolRow.entrySummary.some(
-      (entry) => entry.status === MCPServerStatus.CONNECTING,
-    )
-  ) {
+  if (statuses.includes(MCPServerStatus.CONNECTING)) {
     return MCPServerStatus.CONNECTING;
   }
   return MCPServerStatus.DISCONNECTED;
