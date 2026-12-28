@@ -3,9 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 // @vitest-environment jsdom
-
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,9 +13,7 @@ import {
   runNavigationWithGuard,
   runNavigationWithGuardAsync,
 } from '../../unsaved-navigation-guard';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 const { connectionState, skillsState, workspaceState } = vi.hoisted(() => ({
   connectionState: {
     current: {
@@ -64,7 +60,6 @@ const { connectionState, skillsState, workspaceState } = vi.hoisted(() => ({
     },
   },
 }));
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => connectionState.current,
   useSkills: () => ({
@@ -73,13 +68,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   }),
   useWorkspace: () => workspaceState.current,
 }));
-
 const { SkillsManagerPage } = await import('./SkillsManagerPage');
 const { I18nProvider } = await import('../../i18n');
-
 let container: HTMLDivElement;
 let root: Root;
-
 function setInputValue(
   element: HTMLInputElement | HTMLTextAreaElement,
   value: string,
@@ -92,20 +84,17 @@ function setInputValue(
   element.dispatchEvent(new Event('input', { bubbles: true }));
   element.dispatchEvent(new Event('change', { bubbles: true }));
 }
-
 function findButton(label: string, scope: ParentNode = document.body) {
   return Array.from(scope.querySelectorAll('button')).find(
     (button) => button.textContent?.trim() === label,
   );
 }
-
 async function flush(): Promise<void> {
   await act(async () => {
     await Promise.resolve();
     await Promise.resolve();
   });
 }
-
 async function renderPage(onUseSkill = vi.fn()): Promise<void> {
   await act(async () => {
     root.render(
@@ -115,7 +104,6 @@ async function renderPage(onUseSkill = vi.fn()): Promise<void> {
     );
   });
 }
-
 beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -156,14 +144,12 @@ beforeEach(() => {
   skillsState.current.deleteFile.mockReset();
   skillsState.current.refreshFromSource.mockReset();
 });
-
 afterEach(async () => {
   await act(async () => {
     root.unmount();
   });
   container.remove();
 });
-
 describe('SkillsManagerPage inline editor, create, and refresh integration', () => {
   it('shows Refresh from source only for skills with GitHub metadata and guards unsaved leave', async () => {
     skillsState.current.listFiles.mockImplementation(async (name: string) => ({
@@ -189,11 +175,8 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       size: 40,
       writable: true,
     });
-
     await renderPage();
-
     expect(findButton('New skill', container)).toBeDefined();
-
     // Open local-skill -> no Refresh from source button
     await act(async () => {
       container
@@ -202,7 +185,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     });
     await flush();
     expect(findButton('Refresh from source', container)).toBeUndefined();
-
     // Return to list cleanly and open gh-skill -> Refresh from source shown
     await act(async () => {
       findButton('Skills', container)!.click();
@@ -212,7 +194,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     });
     await flush();
     expect(findButton('Refresh from source', container)).toBeDefined();
-
     // Dirty editor blocks navigating back until confirmed
     const editor = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="skill-file-editor-textarea"]',
@@ -227,7 +208,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(
       container.querySelector('[data-testid="skill-file-editor-textarea"]'),
     ).not.toBeNull();
-
     await act(async () => {
       findButton('Discard changes')!.click();
     });
@@ -235,7 +215,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       container.querySelector('[data-testid="skill-file-editor-textarea"]'),
     ).toBeNull();
   });
-
   it('does not open a shadowing higher-priority skill after creating a global duplicate', async () => {
     skillsState.current.create.mockResolvedValue({
       skillName: 'gh-skill',
@@ -271,12 +250,9 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       container.querySelector('[data-testid="skill-file-editor-textarea"]'),
     ).toBeNull();
   });
-
   it('hides create and inline editor surfaces when daemon lacks workspace_skill_files', async () => {
     workspaceState.current.capabilities.features = ['workspace_skill_manage'];
-
     await renderPage();
-
     expect(findButton('New skill', container)).toBeUndefined();
     await act(async () => {
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
@@ -287,7 +263,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     ).toBeNull();
     expect(findButton('New file', container)).toBeUndefined();
   });
-
   it('guards dirty edits before Run and hides the editor in an untrusted workspace', async () => {
     skillsState.current.listFiles.mockImplementation(async (name: string) => ({
       skillName: name,
@@ -324,7 +299,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       findButton('Discard changes')!.click();
     });
     expect(onUseSkill).toHaveBeenCalledWith('gh-skill');
-
     await act(async () => {
       root.unmount();
     });
@@ -347,7 +321,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     ).toBeNull();
     expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
   });
-
   it('guards app-level navigation while the editor is dirty', async () => {
     skillsState.current.listFiles.mockResolvedValue({
       skillName: 'gh-skill',
@@ -385,7 +358,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     });
     expect(proceed).toHaveBeenCalledTimes(1);
   });
-
   const mockSkillFiles = (source?: Record<string, unknown>) => {
     skillsState.current.listFiles.mockResolvedValue({
       skillName: 'gh-skill',
@@ -413,7 +385,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       '[data-testid="skill-file-editor-textarea"]',
     )!;
   };
-
   it('cancels a pending async guarded action when the user keeps editing', async () => {
     mockSkillFiles();
     const editor = await renderAndOpenSkill();
@@ -433,7 +404,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(await pending).toMatchObject({ name: 'AbortError' });
     expect(editor.value).toContain('unsaved async change');
   });
-
   it('does not intercept navigation while adding a file with a clean buffer', async () => {
     mockSkillFiles();
     let resolveWrite!: (value: {
@@ -480,7 +450,24 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     });
     await flush();
   });
-
+  it('cancels a pending leave when the selected skill disappears', async () => {
+    mockSkillFiles();
+    const editor = await renderAndOpenSkill();
+    await act(async () => {
+      setInputValue(editor, `${editor.value}\nunsaved selection`);
+    });
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = runNavigationWithGuardAsync(async () => 'continued').catch(
+        (error) => error,
+      );
+    });
+    expect(document.body.textContent).toContain('Discard unsaved changes?');
+    skillsState.current.skills = [];
+    await renderPage();
+    expect(await pending).toMatchObject({ name: 'AbortError' });
+    expect(document.body.textContent).not.toContain('Discard unsaved changes?');
+  });
   it('cancels a pending leave when a workspace switch resets the dialog', async () => {
     mockSkillFiles();
     const editor = await renderAndOpenSkill();
@@ -520,7 +507,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     await act(async () => findButton('Discard changes')!.click());
     expect(proceed).toHaveBeenCalledOnce();
   });
-
   it('keeps the dirty draft when a source refresh makes no changes', async () => {
     const source = {
       type: 'github',
@@ -548,5 +534,49 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     await flush();
     expect(editor.value).toContain('local draft');
     expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
+  });
+  it('reloads the editor after a source refresh that changes SKILL.md', async () => {
+    const source = {
+      type: 'github',
+      url: 'https://raw.githubusercontent.com/o/r/main/SKILL.md',
+      installedAt: '2026-12-21T00:00:00.000Z',
+    };
+    mockSkillFiles(source);
+    const updated =
+      '---\nname: gh-skill\ndescription: From GitHub\n---\n\nRefreshed body\n';
+    skillsState.current.refreshFromSource.mockResolvedValue({
+      skillName: 'gh-skill',
+      scope: 'workspace',
+      source,
+      changes: { added: [], updated: ['SKILL.md'], removed: [], unchanged: 0 },
+    });
+    const editor = await renderAndOpenSkill();
+    await act(async () => {
+      setInputValue(editor, `${editor.value}\nlocal draft`);
+    });
+    skillsState.current.readFile.mockResolvedValue({
+      skillName: 'gh-skill',
+      path: 'SKILL.md',
+      content: updated,
+      size: updated.length,
+      writable: true,
+    });
+    await act(async () =>
+      findButton('Refresh from source', container)!.click(),
+    );
+    expect(document.body.textContent).toContain(
+      'You have unsaved edits in the editor.',
+    );
+    await act(async () => findButton('Refresh now')!.click());
+    await flush();
+    await flush();
+    expect(skillsState.current.listFiles).toHaveBeenCalledTimes(2);
+    expect(skillsState.current.readFile).toHaveBeenCalledTimes(2);
+    await act(async () => findButton('Done')!.click());
+    await flush();
+    const reloaded = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    )!;
+    expect(reloaded.value).toBe(updated);
   });
 });

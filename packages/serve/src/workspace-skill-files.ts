@@ -5,7 +5,13 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, promises as fs, type Stats } from 'node:fs';
+import {
+  constants as fsConstants,
+  createReadStream,
+  promises as fs,
+  type Stats,
+} from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 
 import type { Config } from '@qwen-code/qwen-code-core';
@@ -536,6 +542,263 @@ async function resolveContainedFilePath(
   return { targetPath: leafReal, existingStats: leafStats };
 }
 
+const FD_ANCHOR_SUPPORTED = process.platform === 'linux';
+
+interface AnchoredDirectory {
+  handle?: FileHandle;
+  expectedPath: string;
+}
+
+function anchoredEntryPath(directory: AnchoredDirectory, name: string): string {
+  return directory.handle
+    ? `/proc/self/fd/${directory.handle.fd}/${name}`
+    : path.join(directory.expectedPath, name);
+}
+
+async function openedPathForHandle(
+  handle: FileHandle,
+  fallbackPath: string,
+): Promise<string> {
+  if (!FD_ANCHOR_SUPPORTED) return fallbackPath;
+  const linked = await fs
+    .readlink(`/proc/self/fd/${handle.fd}`)
+    .catch(() => undefined);
+  return linked?.replace(/ \(deleted\)$/, '') ?? fallbackPath;
+}
+
+async function assertDirectoryWithinRoot(
+  rootRealPath: string,
+  directory: AnchoredDirectory,
+): Promise<void> {
+  if (!directory.handle) {
+    const realDirectory = await fs
+      .realpath(directory.expectedPath)
+      .catch(() => undefined);
+    if (!realDirectory || !isWithinRoot(rootRealPath, realDirectory)) {
+      fileError(
+        'unsafe_skill_path',
+        'Target directory escapes skill directory',
+      );
+    }
+    return;
+  }
+  const openedDirectory = await openedPathForHandle(
+    directory.handle,
+    directory.expectedPath,
+  );
+  if (!isWithinRoot(rootRealPath, openedDirectory)) {
+    fileError('unsafe_skill_path', 'Target directory escapes skill directory');
+  }
+  const visibleDirectory = await fs
+    .realpath(directory.expectedPath)
+    .catch(() => undefined);
+  if (!visibleDirectory || visibleDirectory !== openedDirectory) {
+    fileError('unsafe_skill_path', 'Target directory changed during operation');
+  }
+}
+
+async function assertOpenedFileWithinRoot(
+  rootRealPath: string,
+  handle: FileHandle,
+  relativePath: string,
+  fallbackPath: string,
+): Promise<void> {
+  if (!FD_ANCHOR_SUPPORTED) return;
+  const openedPath = await openedPathForHandle(handle, fallbackPath);
+  if (!isWithinRoot(rootRealPath, openedPath)) {
+    fileError(
+      'unsafe_skill_path',
+      `Skill file path escapes skill directory: ${relativePath}`,
+    );
+  }
+}
+
+async function openContainedParentDirectory(
+  rootRealPath: string,
+  parentSegments: string[],
+  relativePath: string,
+  options: { allowCreate: boolean; assertGenerationOpen?: () => void },
+): Promise<AnchoredDirectory> {
+  let current: AnchoredDirectory;
+  if (FD_ANCHOR_SUPPORTED) {
+    const handle = await fs.open(
+      rootRealPath,
+      fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0),
+    );
+    current = { handle, expectedPath: rootRealPath };
+  } else {
+    current = { expectedPath: rootRealPath };
+  }
+  try {
+    await assertDirectoryWithinRoot(rootRealPath, current);
+    for (const segment of parentSegments) {
+      const entryPath = anchoredEntryPath(current, segment);
+      let stats: Stats;
+      try {
+        stats = await fs.lstat(entryPath);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT') {
+          if (code === 'ENOTDIR') {
+            fileError(
+              'invalid_skill_file_path',
+              `Parent path is not a directory: ${relativePath}`,
+              409,
+            );
+          }
+          throw error;
+        }
+        if (!options.allowCreate) {
+          fileError(
+            'skill_file_not_found',
+            `Skill file not found: ${relativePath}`,
+            404,
+          );
+        }
+        options.assertGenerationOpen?.();
+        await fs.mkdir(entryPath).catch((mkdirError) => {
+          if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') {
+            throw mkdirError;
+          }
+        });
+        stats = await fs.lstat(entryPath);
+      }
+      if (stats.isSymbolicLink()) {
+        fileError(
+          'unsafe_skill_path',
+          `Refusing to traverse symbolic link: ${relativePath}`,
+        );
+      }
+      if (!stats.isDirectory()) {
+        fileError(
+          'invalid_skill_file_path',
+          `Parent path is not a directory: ${relativePath}`,
+          409,
+        );
+      }
+      let nextHandle: FileHandle | undefined;
+      if (FD_ANCHOR_SUPPORTED) {
+        try {
+          nextHandle = await fs.open(
+            entryPath,
+            fsConstants.O_RDONLY |
+              (fsConstants.O_DIRECTORY ?? 0) |
+              (fsConstants.O_NOFOLLOW ?? 0),
+          );
+          if (!(await nextHandle.stat()).isDirectory()) {
+            fileError(
+              'invalid_skill_file_path',
+              `Parent path is not a directory: ${relativePath}`,
+              409,
+            );
+          }
+        } catch (error) {
+          await nextHandle?.close().catch(() => undefined);
+          if (error instanceof WorkspaceSkillManagementError) throw error;
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === 'ELOOP' || code === 'ENOTDIR') {
+            fileError(
+              'unsafe_skill_path',
+              `Refusing to traverse symbolic link: ${relativePath}`,
+            );
+          }
+          if (code === 'ENOENT') {
+            fileError(
+              'skill_file_not_found',
+              `Skill file not found: ${relativePath}`,
+              404,
+            );
+          }
+          throw error;
+        }
+      }
+      const previous = current;
+      current = {
+        ...(nextHandle ? { handle: nextHandle } : {}),
+        expectedPath: path.join(previous.expectedPath, segment),
+      };
+      if (previous.handle) {
+        await previous.handle.close().catch(() => undefined);
+      }
+      await assertDirectoryWithinRoot(rootRealPath, current);
+    }
+    return current;
+  } catch (error) {
+    await current.handle?.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function openExistingLeafAtParent(
+  rootRealPath: string,
+  parent: AnchoredDirectory,
+  relativePath: string,
+  leafName: string,
+  existingStats: Stats,
+  options: { flags: number; allowHardLinks?: boolean },
+): Promise<{ handle: FileHandle; stats: Stats; leafPath: string }> {
+  const leafPath = anchoredEntryPath(parent, leafName);
+  let handle: FileHandle | undefined;
+  try {
+    handle = await fs.open(leafPath, options.flags);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      fileError(
+        'skill_file_not_found',
+        `Skill file not found: ${relativePath}`,
+        404,
+      );
+    }
+    if (code === 'ELOOP') {
+      fileError(
+        'unsafe_skill_path',
+        `Refusing to access symbolic link: ${relativePath}`,
+      );
+    }
+    if (code === 'EISDIR' || code === 'ENOTDIR') {
+      fileError(
+        'invalid_skill_file_path',
+        `Skill path is not a regular file: ${relativePath}`,
+        409,
+      );
+    }
+    throw error;
+  }
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile()) {
+      fileError(
+        'invalid_skill_file_path',
+        `Skill path is not a regular file: ${relativePath}`,
+        409,
+      );
+    }
+    if (!options.allowHardLinks && stats.nlink !== 1) {
+      fileError(
+        'unsafe_skill_path',
+        `Refusing to access hard-linked skill file: ${relativePath}`,
+      );
+    }
+    if (stats.dev !== existingStats.dev || stats.ino !== existingStats.ino) {
+      fileError(
+        'unsafe_skill_path',
+        `Skill file changed during operation: ${relativePath}`,
+      );
+    }
+    await assertOpenedFileWithinRoot(
+      rootRealPath,
+      handle,
+      relativePath,
+      path.join(rootRealPath, ...relativePath.split('/')),
+    );
+    return { handle, stats, leafPath };
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
 async function isBinaryFile(filePath: string, size: number): Promise<boolean> {
   if (size === 0) return false;
   const handle = await fs.open(filePath, 'r');
@@ -692,7 +955,7 @@ export async function readWorkspaceSkillFile(
 ): Promise<WorkspaceSkillFileContent> {
   const normalizedPath = normalizeSkillFilePath(rawFilePath);
   const root = await resolveSkillRoot(workspaceCwd, skill);
-  const { targetPath, existingStats } = await resolveContainedFilePath(
+  const { existingStats } = await resolveContainedFilePath(
     root.realRoot,
     normalizedPath,
     {
@@ -700,79 +963,75 @@ export async function readWorkspaceSkillFile(
       allowHardLinks: isBuiltinSkillLevel(root.level),
     },
   );
-  const size = existingStats!.size;
-  if (size > MAX_EDITABLE_SKILL_FILE_BYTES) {
-    fileError(
-      'skill_file_too_large',
-      `Skill file exceeds the ${MAX_EDITABLE_SKILL_FILE_BYTES}-byte editor limit`,
-      413,
-    );
-  }
-  const buffer = await fs.readFile(targetPath);
-  if (buffer.includes(0)) {
-    fileError(
-      'skill_file_binary',
-      'Binary skill files cannot be opened in the text editor',
-      415,
-    );
-  }
-  let content: string;
+  const segments = normalizedPath.split('/');
+  const leafName = segments[segments.length - 1]!;
+  const parent = await openContainedParentDirectory(
+    root.realRoot,
+    segments.slice(0, -1),
+    normalizedPath,
+    { allowCreate: false },
+  );
   try {
-    content = new TextDecoder('utf-8', {
-      fatal: true,
-      ignoreBOM: true,
-    }).decode(buffer);
-  } catch {
-    fileError(
-      'skill_file_binary',
-      'Non-UTF-8 skill files cannot be opened in the text editor',
-      415,
+    await assertDirectoryWithinRoot(root.realRoot, parent);
+    const { handle, stats } = await openExistingLeafAtParent(
+      root.realRoot,
+      parent,
+      normalizedPath,
+      leafName,
+      existingStats!,
+      {
+        flags: fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
+        allowHardLinks: isBuiltinSkillLevel(root.level),
+      },
     );
-  }
-  return {
-    skillName: root.skillName,
-    path: normalizedPath,
-    content,
-    size: buffer.byteLength,
-    writable: root.writable,
-  };
-}
-
-async function ensureChildDirectoriesWithoutSymlinks(
-  rootRealPath: string,
-  relativeDirSegments: string[],
-  assertGenerationOpen?: () => void,
-): Promise<void> {
-  let current = rootRealPath;
-  for (const segment of relativeDirSegments) {
-    current = path.join(current, segment);
     try {
-      const stats = await fs.lstat(current);
-      if (stats.isSymbolicLink()) {
+      if (stats.size > MAX_EDITABLE_SKILL_FILE_BYTES) {
         fileError(
-          'unsafe_skill_path',
-          'Refusing to write through a symbolic link directory',
+          'skill_file_too_large',
+          `Skill file exceeds the ${MAX_EDITABLE_SKILL_FILE_BYTES}-byte editor limit`,
+          413,
         );
       }
-      if (!stats.isDirectory()) {
+      const buffer = await handle.readFile();
+      if (buffer.byteLength > MAX_EDITABLE_SKILL_FILE_BYTES) {
         fileError(
-          'invalid_skill_file_path',
-          'Parent path is occupied by a file',
-          409,
+          'skill_file_too_large',
+          `Skill file exceeds the ${MAX_EDITABLE_SKILL_FILE_BYTES}-byte editor limit`,
+          413,
         );
       }
-      const realCurrent = await fs.realpath(current);
-      if (!isWithinRoot(rootRealPath, realCurrent)) {
+      if (buffer.includes(0)) {
         fileError(
-          'unsafe_skill_path',
-          'Target directory escapes skill directory',
+          'skill_file_binary',
+          'Binary skill files cannot be opened in the text editor',
+          415,
         );
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      assertGenerationOpen?.();
-      await fs.mkdir(current);
+      let content: string;
+      try {
+        content = new TextDecoder('utf-8', {
+          fatal: true,
+          ignoreBOM: true,
+        }).decode(buffer);
+      } catch {
+        fileError(
+          'skill_file_binary',
+          'Non-UTF-8 skill files cannot be opened in the text editor',
+          415,
+        );
+      }
+      return {
+        skillName: root.skillName,
+        path: normalizedPath,
+        content,
+        size: buffer.byteLength,
+        writable: root.writable,
+      };
+    } finally {
+      await handle.close().catch(() => undefined);
     }
+  } finally {
+    await parent.handle?.close().catch(() => undefined);
   }
 }
 
@@ -883,47 +1142,92 @@ export async function writeWorkspaceSkillFile(
   }
 
   const segments = normalizedPath.split('/');
-  await ensureChildDirectoriesWithoutSymlinks(
+  const leafName = segments[segments.length - 1]!;
+  const parent = await openContainedParentDirectory(
     root.realRoot,
     segments.slice(0, -1),
-    assertGenerationOpen,
-  );
-
-  const parentDir = path.dirname(targetPath);
-  const tempPath = path.join(
-    parentDir,
-    `${TEMP_EDIT_PREFIX}${process.pid}-${randomUUID().slice(0, 8)}.tmp`,
+    normalizedPath,
+    { allowCreate: true, assertGenerationOpen },
   );
   try {
-    assertGenerationOpen?.();
-    await fs.writeFile(tempPath, contentBuffer, {
-      flag: 'wx',
-      ...(existingStats ? { mode: existingStats.mode & 0o777 } : {}),
-    });
+    await assertDirectoryWithinRoot(root.realRoot, parent);
+    const leafPath = anchoredEntryPath(parent, leafName);
     if (existingStats) {
-      await fs.chmod(tempPath, existingStats.mode & 0o777);
-    }
-    assertGenerationOpen?.();
-    if (options?.createOnly) {
+      const { handle } = await openExistingLeafAtParent(
+        root.realRoot,
+        parent,
+        normalizedPath,
+        leafName,
+        existingStats,
+        {
+          flags: fsConstants.O_RDWR | (fsConstants.O_NOFOLLOW ?? 0),
+        },
+      );
       try {
-        await fs.link(tempPath, targetPath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        assertGenerationOpen?.();
+        await handle.truncate(0);
+        await handle.writeFile(contentBuffer);
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
+    } else {
+      let handle: FileHandle | undefined;
+      let createdFile = false;
+      try {
+        try {
+          handle = await fs.open(
+            leafPath,
+            fsConstants.O_WRONLY |
+              fsConstants.O_CREAT |
+              fsConstants.O_EXCL |
+              (fsConstants.O_NOFOLLOW ?? 0),
+            0o666,
+          );
+          createdFile = true;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === 'EEXIST') {
+            fileError(
+              'skill_file_exists',
+              `Skill file already exists: ${normalizedPath}`,
+              409,
+            );
+          }
+          if (code === 'ELOOP') {
+            fileError(
+              'unsafe_skill_path',
+              `Refusing to access symbolic link: ${normalizedPath}`,
+            );
+          }
+          throw error;
+        }
+        const stats = await handle.stat();
+        if (!stats.isFile()) {
           fileError(
-            'skill_file_exists',
-            `Skill file already exists: ${normalizedPath}`,
+            'invalid_skill_file_path',
+            `Skill path is not a regular file: ${normalizedPath}`,
             409,
           );
         }
+        await assertOpenedFileWithinRoot(
+          root.realRoot,
+          handle,
+          normalizedPath,
+          targetPath,
+        );
+        assertGenerationOpen?.();
+        await handle.writeFile(contentBuffer);
+      } catch (error) {
+        if (handle) await handle.close().catch(() => undefined);
+        if (createdFile) {
+          await fs.unlink(leafPath).catch(() => undefined);
+        }
         throw error;
       }
-      await fs.rm(tempPath, { force: true }).catch(() => undefined);
-    } else {
-      await fs.rename(tempPath, targetPath);
+      if (handle) await handle.close().catch(() => undefined);
     }
-  } catch (error) {
-    await fs.rm(tempPath, { force: true }).catch(() => undefined);
-    throw error;
+  } finally {
+    await parent.handle?.close().catch(() => undefined);
   }
 
   return {
@@ -955,24 +1259,73 @@ export async function deleteWorkspaceSkillFile(
   const root = await resolveSkillRoot(workspaceCwd, skill);
   assertWritableSkillRoot(root, scope);
 
-  const { targetPath } = await resolveContainedFilePath(
+  const { existingStats } = await resolveContainedFilePath(
     root.realRoot,
     normalizedPath,
     { requireExists: true },
   );
+  const segments = normalizedPath.split('/');
+  const leafName = segments[segments.length - 1]!;
+  const parent = await openContainedParentDirectory(
+    root.realRoot,
+    segments.slice(0, -1),
+    normalizedPath,
+    { allowCreate: false },
+  );
+  try {
+    await assertDirectoryWithinRoot(root.realRoot, parent);
+    const { handle, leafPath } = await openExistingLeafAtParent(
+      root.realRoot,
+      parent,
+      normalizedPath,
+      leafName,
+      existingStats!,
+      {
+        flags: fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
+      },
+    );
+    try {
+      assertGenerationOpen?.();
+      await fs.unlink(leafPath);
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
+  } finally {
+    await parent.handle?.close().catch(() => undefined);
+  }
 
-  assertGenerationOpen?.();
-  await fs.unlink(targetPath);
-
-  let parentDir = path.dirname(targetPath);
-  while (
-    parentDir !== root.realRoot &&
-    isWithinRoot(root.realRoot, parentDir)
-  ) {
-    const remaining = await fs.readdir(parentDir).catch(() => undefined);
-    if (!remaining || remaining.length > 0) break;
-    await fs.rmdir(parentDir).catch(() => undefined);
-    parentDir = path.dirname(parentDir);
+  let pruneSegments = segments.slice(0, -1);
+  while (pruneSegments.length > 0) {
+    let grandparent: AnchoredDirectory | undefined;
+    try {
+      grandparent = await openContainedParentDirectory(
+        root.realRoot,
+        pruneSegments.slice(0, -1),
+        normalizedPath,
+        { allowCreate: false },
+      );
+      await assertDirectoryWithinRoot(root.realRoot, grandparent);
+      const dirPath = anchoredEntryPath(
+        grandparent,
+        pruneSegments[pruneSegments.length - 1]!,
+      );
+      const dirStats = await fs.lstat(dirPath).catch(() => undefined);
+      if (!dirStats || dirStats.isSymbolicLink() || !dirStats.isDirectory()) {
+        break;
+      }
+      const remaining = await fs.readdir(dirPath).catch(() => undefined);
+      if (!remaining || remaining.length > 0) break;
+      try {
+        await fs.rmdir(dirPath);
+      } catch {
+        break;
+      }
+      pruneSegments = pruneSegments.slice(0, -1);
+    } catch {
+      break;
+    } finally {
+      await grandparent?.handle?.close().catch(() => undefined);
+    }
   }
 
   return {

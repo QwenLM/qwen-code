@@ -18,6 +18,10 @@ export function registerUnsavedNavigationGuard(
   };
 }
 
+export function hasUnsavedNavigationGuard(): boolean {
+  return bypassDepth === 0 && activeGuard !== null;
+}
+
 function dispatchNavigationWithGuard(
   proceed: () => void,
   cancel: () => void,

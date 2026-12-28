@@ -3,9 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 // @vitest-environment jsdom
-
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,12 +18,9 @@ import { I18nProvider } from '../../i18n';
 import { SkillCreateDialog } from './SkillCreateDialog';
 import { SkillFilesEditor } from './SkillFilesEditor';
 import { SkillRefreshDialog } from './SkillRefreshDialog';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 let container: HTMLDivElement;
 let root: Root;
-
 function setInputValue(
   element: HTMLInputElement | HTMLTextAreaElement,
   value: string,
@@ -39,26 +34,22 @@ function setInputValue(
   element.dispatchEvent(new Event('input', { bubbles: true }));
   element.dispatchEvent(new Event('change', { bubbles: true }));
 }
-
 function findButton(label: string, scope: ParentNode = document.body) {
   return Array.from(scope.querySelectorAll('button')).find(
     (button) => button.textContent?.trim() === label,
   );
 }
-
 async function flush(): Promise<void> {
   await act(async () => {
     await Promise.resolve();
     await Promise.resolve();
   });
 }
-
 beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
 });
-
 afterEach(async () => {
   await act(async () => {
     root.unmount();
@@ -66,7 +57,6 @@ afterEach(async () => {
   container.remove();
   vi.restoreAllMocks();
 });
-
 const writableSkill: DaemonWorkspaceSkillStatus = {
   kind: 'skill',
   status: 'ok',
@@ -75,7 +65,6 @@ const writableSkill: DaemonWorkspaceSkillStatus = {
   level: 'project',
   modelInvocable: true,
 };
-
 const bundledSkill: DaemonWorkspaceSkillStatus = {
   kind: 'skill',
   status: 'ok',
@@ -84,7 +73,6 @@ const bundledSkill: DaemonWorkspaceSkillStatus = {
   level: 'bundled',
   modelInvocable: true,
 };
-
 async function renderEditor(
   props: Partial<ComponentProps<typeof SkillFilesEditor>> &
     Pick<ComponentProps<typeof SkillFilesEditor>, 'listFiles' | 'readFile'>,
@@ -104,7 +92,6 @@ async function renderEditor(
   });
   await flush();
 }
-
 describe('SkillFilesEditor', () => {
   it('renders a read-only file tree and editor for bundled skills', async () => {
     const listFiles = vi.fn().mockResolvedValue({
@@ -120,9 +107,7 @@ describe('SkillFilesEditor', () => {
       size: 48,
       writable: false,
     } satisfies DaemonSkillFileContent);
-
     await renderEditor({ skill: bundledSkill, listFiles, readFile });
-
     expect(container.textContent).toContain('Read-only');
     expect(findButton('New file', container)).toBeUndefined();
     expect(findButton('Save', container)).toBeUndefined();
@@ -133,7 +118,6 @@ describe('SkillFilesEditor', () => {
     expect(textarea!.readOnly).toBe(true);
     expect(textarea!.value).toContain('builtin-skill');
   });
-
   it('edits, saves, guards unsaved switches, creates, and deletes companion files', async () => {
     const listFiles = vi.fn().mockResolvedValue({
       skillName: 'demo-skill',
@@ -176,7 +160,6 @@ describe('SkillFilesEditor', () => {
     });
     const onDirtyChange = vi.fn();
     const onManifestSaved = vi.fn();
-
     await renderEditor({
       listFiles,
       readFile,
@@ -185,7 +168,6 @@ describe('SkillFilesEditor', () => {
       onDirtyChange,
       onManifestSaved,
     });
-
     // Edit SKILL.md -> becomes dirty
     const textarea = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="skill-file-editor-textarea"]',
@@ -197,7 +179,6 @@ describe('SkillFilesEditor', () => {
       );
     });
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
-
     // Switching files while dirty triggers confirmation dialog
     const guideBtn = container.querySelector<HTMLButtonElement>(
       '[data-skill-file-path="references/guide.md"]',
@@ -210,7 +191,6 @@ describe('SkillFilesEditor', () => {
       findButton('Keep editing')!.click();
     });
     expect(readFile).toHaveBeenCalledTimes(1);
-
     // Save SKILL.md
     await act(async () => {
       findButton('Save', container)!.click();
@@ -223,7 +203,6 @@ describe('SkillFilesEditor', () => {
     });
     expect(onManifestSaved).toHaveBeenCalledTimes(1);
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
-
     // Create a new companion file (invalid path rejected first)
     await act(async () => {
       findButton('New file', container)!.click();
@@ -238,7 +217,6 @@ describe('SkillFilesEditor', () => {
       findButton('Add', container)!.click();
     });
     expect(container.textContent).toContain('relative file path');
-
     await act(async () => {
       setInputValue(newInput, 'scripts/run.sh');
     });
@@ -252,7 +230,6 @@ describe('SkillFilesEditor', () => {
       content: '',
       createOnly: true,
     });
-
     // Delete companion file with confirmation dialog
     const deleteGuideBtn = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Delete file: references/guide.md"]',
@@ -274,7 +251,6 @@ describe('SkillFilesEditor', () => {
       'workspace',
     );
   });
-
   it('does not let a stale save response overwrite the newly selected file', async () => {
     const listFiles = vi.fn().mockResolvedValue({
       skillName: 'demo-skill',
@@ -335,7 +311,6 @@ describe('SkillFilesEditor', () => {
         '[data-testid="skill-file-editor-textarea"]',
       )!.value,
     ).toBe('# Guide\n');
-
     await act(async () => {
       resolveWrite({
         skillName: 'demo-skill',
@@ -354,7 +329,6 @@ describe('SkillFilesEditor', () => {
     expect(container.textContent).not.toContain('Unsaved');
     expect(findButton('Save', container)!.disabled).toBe(true);
   });
-
   it('guards edits made after opening the new-file form', async () => {
     const listFiles = vi.fn().mockResolvedValue({
       skillName: 'demo-skill',
@@ -412,7 +386,6 @@ describe('SkillFilesEditor', () => {
       createOnly: true,
     });
   });
-
   it('refreshes the file tree when create-only finds an existing file', async () => {
     const listFiles = vi
       .fn()
@@ -476,7 +449,6 @@ describe('SkillFilesEditor', () => {
       container.querySelector('[data-skill-file-path="notes.md"]'),
     ).not.toBeNull();
   });
-
   it('ignores a file-list response that arrives after unmount', async () => {
     let resolveList!: (value: DaemonSkillFilesResult) => void;
     const listFiles = vi.fn(
@@ -509,11 +481,13 @@ describe('SkillFilesEditor', () => {
     expect(onSourceLoaded).not.toHaveBeenCalled();
   });
 });
-
 describe('SkillCreateDialog & SkillRefreshDialog', () => {
   it('validates bounds, clears errors, maps description rejection, and creates a new skill', async () => {
     const onCreate = vi
       .fn()
+      .mockRejectedValueOnce({
+        body: { code: 'skill_file_too_large', error: 'too large' },
+      })
       .mockRejectedValueOnce({
         body: { code: 'invalid_skill_description', error: 'invalid' },
       })
@@ -560,7 +534,7 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
       submit.click();
     });
     expect(document.body.textContent).toContain(
-      'instructions exceed the 1 MiB limit',
+      'instructions exceed the size limit',
     );
     expect(document.body.textContent).not.toContain('inline editor');
     expect(onCreate).not.toHaveBeenCalled();
@@ -569,21 +543,28 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
       submit.click();
     });
     await flush();
+    expect(document.body.textContent).toContain(
+      'instructions exceed the size limit',
+    );
+    expect(document.body.textContent).not.toContain('inline editor');
     expect(onCreate).toHaveBeenCalledWith({
       name: 'valid-name',
       description: 'Valid description',
       body: 'Instructions',
       scope: 'workspace',
     });
+    await act(async () => {
+      submit.click();
+    });
+    await flush();
     expect(document.body.textContent).toContain('1 to 1024');
     await act(async () => {
       submit.click();
     });
     await flush();
-    expect(onCreate).toHaveBeenCalledTimes(2);
+    expect(onCreate).toHaveBeenCalledTimes(3);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
-
   it('shows unsaved warning and displays diff summary in SkillRefreshDialog', async () => {
     const refreshResult: DaemonSkillSourceRefreshResult = {
       skillName: 'remote-skill',
@@ -602,7 +583,6 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
       },
     };
     const onRefresh = vi.fn().mockResolvedValue(refreshResult);
-
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -621,13 +601,11 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
         </I18nProvider>,
       );
     });
-
     expect(document.body.textContent).toContain('unsaved edits');
     await act(async () => {
       findButton('Refresh now')!.click();
     });
     await flush();
-
     expect(onRefresh).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).toContain(
       '1 added, 1 updated, 1 removed, 2 unchanged',
@@ -637,7 +615,6 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
     expect(document.body.textContent).toContain('- old.md');
   });
 });
-
 describe('SkillFilesEditor review regressions', () => {
   const filesResult = (files = [{ path: 'SKILL.md', size: 20 }]) =>
     ({
@@ -651,7 +628,6 @@ describe('SkillFilesEditor review regressions', () => {
     container.querySelector<HTMLTextAreaElement>(
       '[data-testid="skill-file-editor-textarea"]',
     )!;
-
   it('preserves the draft when opening a new file and when create fails after discard', async () => {
     const listFiles = vi.fn().mockResolvedValue(filesResult());
     const readFile = vi.fn().mockResolvedValue({
@@ -695,7 +671,6 @@ describe('SkillFilesEditor review regressions', () => {
     });
     expect(textarea().value).toBe('my local draft');
   });
-
   it('exposes an ARIA tree with keyboard navigation and touch-visible delete controls', async () => {
     const listFiles = vi.fn().mockResolvedValue(
       filesResult([

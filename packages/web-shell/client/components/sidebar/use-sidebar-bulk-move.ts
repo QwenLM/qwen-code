@@ -26,7 +26,10 @@ import {
   type SessionMoveTarget,
 } from '../../utils/session-move-targets';
 import { requestToast } from '../ToastHost';
-import { continueGuardedNavigation } from '../../unsaved-navigation-guard';
+import {
+  hasUnsavedNavigationGuard,
+  runNavigationWithGuardAsync,
+} from '../../unsaved-navigation-guard';
 
 export interface SidebarBulkMoveCandidate {
   readonly sessions: readonly DaemonSessionSummary[];
@@ -60,6 +63,7 @@ export interface SidebarMoveFollowState {
     workspaceCwd?: string,
     extra?: undefined,
     historyMode?: 'replace',
+    approvedNavigation?: boolean,
   ) => void;
 }
 
@@ -160,11 +164,20 @@ export async function executeSidebarSingleMove(params: {
     : undefined;
   setMoveSubmitting(true);
   setMoveError(undefined);
+  let navigationApproved = false;
   try {
-    const result = await client.moveSession(sessionId, {
-      targetCwd,
-      ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
-    });
+    const move = () =>
+      client.moveSession(sessionId, {
+        targetCwd,
+        ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
+      });
+    const result =
+      openInSource && hasUnsavedNavigationGuard()
+        ? await runNavigationWithGuardAsync(async () => {
+            navigationApproved = true;
+            return move();
+          })
+        : await move();
     setMoveCandidate(null);
     const current = moveFollowStateRef.current;
     if (current.client !== client || getDaemonBaseUrl() !== daemon) return;
@@ -204,16 +217,19 @@ export async function executeSidebarSingleMove(params: {
         !current.currentSessionId) &&
       (!releaseSource || releaseSource(true))
     ) {
-      continueGuardedNavigation(() => {
-        current.handleLoadSession(
-          startingId,
-          result.workspaceCwd,
-          undefined,
-          releaseSource ? 'replace' : undefined,
-        );
-      });
+      current.handleLoadSession(
+        startingId,
+        result.workspaceCwd,
+        undefined,
+        releaseSource ? 'replace' : undefined,
+        navigationApproved ? true : undefined,
+      );
     }
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      setMoveCandidate(session);
+      return;
+    }
     setMoveCandidate(session);
     const body = (err as { body?: { code?: unknown } } | null)?.body;
     setMoveError(
@@ -407,11 +423,20 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
           const releaseSource = openInSource
             ? navigation?.holdSessionForMove(startingId)
             : undefined;
+          let navigationApproved = false;
           try {
-            const result = await client.moveSession(session.sessionId, {
-              targetCwd,
-              ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
-            });
+            const move = () =>
+              client.moveSession(session.sessionId, {
+                targetCwd,
+                ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
+              });
+            const result =
+              openInSource && hasUnsavedNavigationGuard()
+                ? await runNavigationWithGuardAsync(async () => {
+                    navigationApproved = true;
+                    return move();
+                  })
+                : await move();
             const movedIds = result.movedSessionIds ?? [session.sessionId];
             recordMovedGroup(sourceCwd, movedIds);
             if (sourceCwd) affectedCwds.add(sourceCwd);
@@ -447,16 +472,18 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
                 !current.currentSessionId) &&
               (!releaseSource || releaseSource(true))
             ) {
-              continueGuardedNavigation(() => {
-                current.handleLoadSession(
-                  startingId,
-                  result.workspaceCwd,
-                  undefined,
-                  releaseSource ? 'replace' : undefined,
-                );
-              });
+              current.handleLoadSession(
+                startingId,
+                result.workspaceCwd,
+                undefined,
+                releaseSource ? 'replace' : undefined,
+                navigationApproved ? true : undefined,
+              );
             }
           } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              break;
+            }
             failed.add(session);
             if (!firstError) {
               const body = (err as { body?: { code?: unknown } } | null)?.body;

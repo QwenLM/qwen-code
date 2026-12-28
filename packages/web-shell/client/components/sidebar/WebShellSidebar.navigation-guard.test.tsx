@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ComponentProps, type Root } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -19,11 +18,9 @@ import {
   continueGuardedNavigation,
   registerUnsavedNavigationGuard,
 } from '../../unsaved-navigation-guard';
-
 const mocks = createSidebarMocks({
   connectionCapabilities: { qwenCodeVersion: '1.2.3', features: [] },
 });
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   DAEMON_APPROVAL_MODES,
   useConnection: () => mocks.connection,
@@ -34,7 +31,6 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useSessions: (options?: { archiveState?: string; group?: string }) =>
     sidebarSessionPage(mocks, options),
 }));
-
 vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useWebShellSessions: (options?: { archiveState?: string; group?: string }) =>
     sidebarSessionPage(mocks, options),
@@ -48,12 +44,9 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogQuery: () => staticSidebarSessionCatalogQuery(),
   useSessionCatalogQueries: mocks.useSessionCatalogQueries,
 }));
-
 const { I18nProvider } = await import('../../i18n');
 const { WebShellSidebar } = await import('./WebShellSidebar');
-
 installSidebarDomShims();
-
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 const defaultProps: ComponentProps<typeof WebShellSidebar> = {
   collapsed: false,
@@ -69,7 +62,6 @@ const defaultProps: ComponentProps<typeof WebShellSidebar> = {
   onLoadSession: vi.fn(),
   onError: () => {},
 };
-
 function renderSidebar(
   props: Partial<ComponentProps<typeof WebShellSidebar>> = {},
 ) {
@@ -86,14 +78,12 @@ function renderSidebar(
   mounted.push({ root, container });
   return container;
 }
-
 afterEach(() => {
   for (const entry of mounted.splice(0)) {
     act(() => entry.root.unmount());
     entry.container.remove();
   }
 });
-
 describe('WebShellSidebar unsaved navigation guard', () => {
   it('intercepts Scheduled Tasks navigation while a guard is active and resumes after cleanup', () => {
     const onOpenScheduledTasks = vi.fn();
@@ -110,10 +100,8 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       act(() => scheduled!.click());
       expect(onOpenScheduledTasks).not.toHaveBeenCalled();
       expect(guarded).toHaveLength(1);
-
       act(() => continueGuardedNavigation(guarded[0]!));
       expect(onOpenScheduledTasks).toHaveBeenCalledTimes(1);
-
       unregister();
       act(() => scheduled!.click());
       expect(onOpenScheduledTasks).toHaveBeenCalledTimes(2);
@@ -121,7 +109,6 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       unregister();
     }
   });
-
   it('intercepts Plugins navigation while a guard is active and resumes after cleanup', () => {
     const onOpenPlugins = vi.fn();
     const guarded: Array<() => void> = [];
@@ -137,10 +124,8 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       act(() => plugins!.click());
       expect(onOpenPlugins).not.toHaveBeenCalled();
       expect(guarded).toHaveLength(1);
-
       act(() => continueGuardedNavigation(guarded[0]!));
       expect(onOpenPlugins).toHaveBeenCalledTimes(1);
-
       unregister();
       act(() => plugins!.click());
       expect(onOpenPlugins).toHaveBeenCalledTimes(2);
@@ -148,7 +133,6 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       unregister();
     }
   });
-
   it('intercepts New session creation while a guard is active', async () => {
     const onNewSession = vi.fn().mockResolvedValue(true);
     const guarded: Array<() => void> = [];
@@ -164,7 +148,6 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       act(() => newSession!.click());
       expect(onNewSession).not.toHaveBeenCalled();
       expect(guarded).toHaveLength(1);
-
       await act(async () => {
         continueGuardedNavigation(guarded[0]!);
         await Promise.resolve();

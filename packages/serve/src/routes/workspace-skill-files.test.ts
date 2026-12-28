@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -29,15 +28,12 @@ import {
   registerWorkspaceQualifiedSkillsRoutes,
   registerWorkspaceSkillsRoutes,
 } from './workspace-skills.js';
-
 const tempDirs: string[] = [];
-
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
-
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -46,7 +42,6 @@ afterEach(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 });
-
 function buildRuntime(
   workspaceCwd: string,
   trusted: boolean,
@@ -86,7 +81,6 @@ function buildRuntime(
     },
   } as unknown as WorkspaceRuntime;
 }
-
 function createRouteHarness(options: {
   primaryCwd: string;
   secondaryCwd: string;
@@ -109,7 +103,6 @@ function createRouteHarness(options: {
       _options?: { beforePublish?: () => void },
     ) => installWorkspaceSkill(options.secondaryCwd, req),
   );
-
   const primaryRuntime = buildRuntime(
     options.primaryCwd,
     options.primaryTrusted ?? true,
@@ -121,9 +114,7 @@ function createRouteHarness(options: {
     options.secondaryTrusted ?? true,
     secondaryInstall,
   );
-
   const registry = createWorkspaceRegistry([primaryRuntime, secondaryRuntime]);
-
   const getSkillsConfigStatus = vi.fn(
     async (workspaceCwd: string, trusted: boolean) => {
       const all = options.skillsByCwd[workspaceCwd] ?? [];
@@ -149,7 +140,6 @@ function createRouteHarness(options: {
       ? (req.body as Record<string, unknown>)
       : {};
   const archiveInstalls = new SkillInstallAttemptStore();
-
   const app = express();
   app.use(express.json());
   registerWorkspaceSkillsRoutes(app, {
@@ -174,7 +164,6 @@ function createRouteHarness(options: {
     getSkillsConfigStatus,
     invalidateSkillsConfigStatus,
   });
-
   return {
     app,
     registry,
@@ -185,7 +174,6 @@ function createRouteHarness(options: {
     mutateCalls,
   };
 }
-
 describe('workspace-skill-files routes & ownership', () => {
   it('supports create, list, read, write, delete, and refresh on selected-runtime workspace routes without touching primary', async () => {
     const primaryCwd = await makeTempDir('qwen-primary-ws-');
@@ -200,7 +188,6 @@ describe('workspace-skill-files routes & ownership', () => {
       skillsByCwd,
     });
     const encodedSecondary = encodeURIComponent(secondaryCwd);
-
     const created = await request(harness.app)
       .post(`/workspaces/${encodedSecondary}/config/skills/create`)
       .send({
@@ -210,7 +197,6 @@ describe('workspace-skill-files routes & ownership', () => {
       });
     expect(created.status).toBe(200);
     expect(created.body.skillName).toBe('sec-skill');
-
     const manifestPath = path.join(
       secondaryCwd,
       '.qwen',
@@ -227,7 +213,6 @@ describe('workspace-skill-files routes & ownership', () => {
       modelInvocable: true,
       installedPath: manifestPath,
     });
-
     const filesRes = await request(harness.app).get(
       `/workspaces/${encodedSecondary}/config/skills/sec-skill/files`,
     );
@@ -236,7 +221,6 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(filesRes.body.files.map((f: { path: string }) => f.path)).toEqual([
       'SKILL.md',
     ]);
-
     const writeRes = await request(harness.app)
       .put(`/workspaces/${encodedSecondary}/config/skills/sec-skill/file`)
       .send({
@@ -246,19 +230,16 @@ describe('workspace-skill-files routes & ownership', () => {
       });
     expect(writeRes.status).toBe(200);
     expect(writeRes.body.created).toBe(true);
-
     const readRes = await request(harness.app).get(
       `/workspaces/${encodedSecondary}/config/skills/sec-skill/file?path=${encodeURIComponent('notes/readme.md')}`,
     );
     expect(readRes.status).toBe(200);
     expect(readRes.body.content).toBe('Hello secondary');
-
     const deleteRes = await request(harness.app).delete(
       `/workspaces/${encodedSecondary}/config/skills/sec-skill/file?scope=workspace&path=${encodeURIComponent('notes/readme.md')}`,
     );
     expect(deleteRes.status).toBe(200);
     expect(deleteRes.body.deleted).toBe(true);
-
     // Primary workspace directory was never written to.
     await expect(
       fs.access(path.join(primaryCwd, '.qwen', 'skills', 'sec-skill')),
@@ -268,7 +249,6 @@ describe('workspace-skill-files routes & ownership', () => {
       true,
     );
   });
-
   it('enforces scope ownership, rejects bundled writes with 403, and never falls back to primary runtime', async () => {
     const primaryCwd = await makeTempDir('qwen-primary-iso-');
     const secondaryCwd = await makeTempDir('qwen-secondary-iso-');
@@ -280,7 +260,6 @@ describe('workspace-skill-files routes & ownership', () => {
       '---\nname: sys-skill\ndescription: Bundled\n---\n\nSystem\n',
       'utf8',
     );
-
     const harness = createRouteHarness({
       primaryCwd,
       secondaryCwd,
@@ -300,7 +279,6 @@ describe('workspace-skill-files routes & ownership', () => {
       },
     });
     const encodedSecondary = encodeURIComponent(secondaryCwd);
-
     // Singular route rejects workspace scope.
     const singularWrongScope = await request(harness.app)
       .post('/workspace/config/skills/create')
@@ -309,7 +287,6 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(singularWrongScope.body.code).toBe(
       'workspace_scope_requires_qualified_workspace',
     );
-
     // Qualified route rejects global scope.
     const qualifiedWrongScope = await request(harness.app)
       .post(`/workspaces/${encodedSecondary}/config/skills/create`)
@@ -362,20 +339,17 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(singularDeleteWorkspace.body.code).toBe(
       'workspace_scope_requires_qualified_workspace',
     );
-
     // Bundled skill is readable but rejects edits with 403 skill_read_only.
     const bundledRead = await request(harness.app).get(
       `/workspaces/${encodedSecondary}/config/skills/sys-skill/files`,
     );
     expect(bundledRead.status).toBe(200);
     expect(bundledRead.body.writable).toBe(false);
-
     const bundledWrite = await request(harness.app)
       .put(`/workspaces/${encodedSecondary}/config/skills/sys-skill/file`)
       .send({ scope: 'workspace', path: 'extra.md', content: 'nope' });
     expect(bundledWrite.status).toBe(403);
     expect(bundledWrite.body.code).toBe('skill_read_only');
-
     // Unknown workspace never falls back to primary runtime.
     const unknownWs = encodeURIComponent('/nonexistent/workspace');
     const unknownFiles = await request(harness.app).get(
@@ -383,7 +357,6 @@ describe('workspace-skill-files routes & ownership', () => {
     );
     expect(unknownFiles.status).toBe(400);
     expect(unknownFiles.body.code).toBe('workspace_mismatch');
-
     // Untrusted secondary workspace fails closed on write and hides project skills.
     const projectSkillDir = path.join(
       secondaryCwd,
@@ -461,7 +434,6 @@ describe('workspace-skill-files routes & ownership', () => {
       .send({ scope: 'workspace' });
     expect(untrustedRefresh.status).toBe(403);
     expect(untrustedRefresh.body.code).toBe('untrusted_workspace');
-
     // Draining and removed workspaces fail closed and never fall back to primary.
     expect(harness.registry.beginDrain(harness.secondaryRuntime)).toBe(true);
     const drainingRes = await request(harness.app).get(
@@ -470,7 +442,6 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(drainingRes.status).toBe(503);
     expect(drainingRes.headers['retry-after']).toBe('1');
     expect(drainingRes.body.code).toBe('workspace_runtime_unavailable');
-
     harness.registry.completeDrain(harness.secondaryRuntime);
     const removedRes = await request(harness.app).get(
       `/workspaces/${encodedSecondary}/config/skills/sys-skill/files`,
@@ -478,7 +449,6 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(removedRes.status).toBe(400);
     expect(removedRes.body.code).toBe('workspace_mismatch');
   });
-
   it('refreshes a GitHub-installed skill on the selected workspace runtime', async () => {
     const primaryCwd = await makeTempDir('qwen-primary-ref-');
     const secondaryCwd = await makeTempDir('qwen-secondary-ref-');
@@ -488,13 +458,11 @@ describe('workspace-skill-files routes & ownership', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(
       async () => new Response(bodyText, { status: 200 }),
     );
-
     const installed = await installWorkspaceSkill(secondaryCwd, {
       name: 'ref-skill',
       scope: 'workspace',
       source: { type: 'github', url: rawUrl },
     });
-
     const harness = createRouteHarness({
       primaryCwd,
       secondaryCwd,
@@ -513,7 +481,6 @@ describe('workspace-skill-files routes & ownership', () => {
         ],
       },
     });
-
     bodyText = '---\nname: ref-skill\ndescription: Updated\n---\n\nTwo\n';
     const res = await request(harness.app)
       .post(
@@ -533,7 +500,6 @@ describe('workspace-skill-files routes & ownership', () => {
     ).toBe('function');
     expect(harness.primaryInstall).not.toHaveBeenCalled();
   });
-
   it('supports singular global create, files, write, create-only conflict, delete, and refresh', async () => {
     const qwenHome = await makeTempDir('qwen-global-home-');
     const primaryCwd = await makeTempDir('qwen-primary-global-');
@@ -554,7 +520,6 @@ describe('workspace-skill-files routes & ownership', () => {
       secondaryCwd,
       skillsByCwd,
     });
-
     const created = await request(harness.app)
       .post('/workspace/config/skills/create')
       .send({
@@ -568,7 +533,6 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(await fs.readFile(manifestPath, 'utf8')).toContain(
       'name: "global-skill"',
     );
-
     skillsByCwd[primaryCwd]!.push({
       kind: 'skill',
       status: 'ok',
@@ -578,7 +542,6 @@ describe('workspace-skill-files routes & ownership', () => {
       modelInvocable: true,
       installedPath: manifestPath,
     });
-
     const listed = await request(harness.app).get(
       '/workspace/config/skills/global-skill/files?level=user',
     );
@@ -587,7 +550,6 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(listed.body.files.map((f: { path: string }) => f.path)).toContain(
       'SKILL.md',
     );
-
     const written = await request(harness.app)
       .put('/workspace/config/skills/global-skill/file')
       .send({
@@ -597,7 +559,6 @@ describe('workspace-skill-files routes & ownership', () => {
       });
     expect(written.status).toBe(200);
     expect(written.body.created).toBe(true);
-
     const conflict = await request(harness.app)
       .put('/workspace/config/skills/global-skill/file')
       .send({
@@ -608,19 +569,16 @@ describe('workspace-skill-files routes & ownership', () => {
       });
     expect(conflict.status).toBe(409);
     expect(conflict.body.code).toBe('skill_file_exists');
-
     const read = await request(harness.app).get(
       '/workspace/config/skills/global-skill/file?level=user&path=references%2Fguide.md',
     );
     expect(read.status).toBe(200);
     expect(read.body.content).toBe('hello');
-
     const removed = await request(harness.app).delete(
       '/workspace/config/skills/global-skill/file?scope=global&path=references%2Fguide.md',
     );
     expect(removed.status).toBe(200);
     expect(removed.body.deleted).toBe(true);
-
     await fs.writeFile(
       path.join(globalSkillDir, '.qwen-skill-source.json'),
       JSON.stringify({
@@ -641,7 +599,6 @@ describe('workspace-skill-files routes & ownership', () => {
     ).toBe('function');
     expect(await fs.readFile(manifestPath, 'utf8')).toContain('Two');
   });
-
   it('fails closed on singular writes while only bundled skills stay readable when primary is untrusted', async () => {
     const primaryCwd = await makeTempDir('qwen-primary-untrusted-');
     const secondaryCwd = await makeTempDir('qwen-secondary-untrusted-');
@@ -715,7 +672,6 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(projectRead.status).toBe(404);
     expect(projectRead.body.code).toBe('skill_not_found');
   });
-
   it('matches skill file routes ahead of install-attempts on both owners', async () => {
     const primaryCwd = await makeTempDir('qwen-order-primary-');
     const secondaryCwd = await makeTempDir('qwen-order-secondary-');

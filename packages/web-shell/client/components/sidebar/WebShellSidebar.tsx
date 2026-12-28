@@ -4383,13 +4383,15 @@ export function WebShellSidebar({
       workspaceCwd?: string,
       artifactCount?: number,
       historyMode?: 'replace',
+      approvedNavigation?: boolean,
     ) => {
       const sessionIdentity = getSessionIdentity(
         sessionId,
         workspaceCwd || primaryWorkspaceCwd,
       );
       if (sessionIdentity === currentSessionIdentity) {
-        runNavigationWithGuard(() => onSelectCurrentSession?.());
+        if (approvedNavigation) onSelectCurrentSession?.();
+        else runNavigationWithGuard(() => onSelectCurrentSession?.());
         return;
       }
       if (busySessionIdsRef.current.has(sessionIdentity)) return;
@@ -4434,7 +4436,8 @@ export function WebShellSidebar({
           }
         })();
       };
-      runNavigationWithGuard(beginLoad);
+      if (approvedNavigation) beginLoad();
+      else runNavigationWithGuard(beginLoad);
     },
     [
       currentSessionIdentity,
