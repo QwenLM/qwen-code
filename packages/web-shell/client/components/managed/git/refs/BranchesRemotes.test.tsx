@@ -356,10 +356,15 @@ it('renders zh-CN labels, controls and accessible names in the refs panel', asyn
     expect(section?.textContent).toContain(label);
   }
   expect(container.querySelector('[aria-label="新分支"]')).not.toBeNull();
+  await fill('新分支', 'topic');
   const createButton = Array.from(container.querySelectorAll('button')).find(
     (b) => b.textContent === '创建分支',
   );
   await act(async () => createButton!.click());
+  expect(document.querySelector('[role=alertdialog]')).not.toBeNull();
+  expect(document.querySelector('[role=alertdialog]')?.textContent).toContain(
+    '？',
+  );
 });
 
 function buttonIfPresent(text: string) {

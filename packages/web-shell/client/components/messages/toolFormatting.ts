@@ -119,7 +119,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
 // reorder or spoof its extension (bidi/"trojan source" style attacks).
 /* eslint-disable no-control-regex */
 const CONTROL_CHARS_REGEX =
-  /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+  /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 /* eslint-enable no-control-regex */
 
 export function sanitizeControlChars(text: string): string {

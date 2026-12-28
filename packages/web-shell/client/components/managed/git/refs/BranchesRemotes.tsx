@@ -90,7 +90,7 @@ function Panel({
   switchDisabled,
   unavailable,
 }: Props) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [retry, setRetry] = useState<Exclude<Request, { operation: 'refs' }>>();
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [busy, setBusy] = useState(true);
@@ -289,7 +289,10 @@ function Panel({
             }
           }}
         >
-          <AlertDialogTitle>{label}?</AlertDialogTitle>
+          <AlertDialogTitle>
+            {label}
+            {language === 'en' ? '?' : '？'}
+          </AlertDialogTitle>
           <AlertDialogDescription className="break-all">
             {sanitizeControlChars(change.name)}
             {'url' in change && ` → ${sanitizeControlChars(change.url)}`}

@@ -606,6 +606,18 @@ describe('Managed workspace Git', () => {
     await vi.waitFor(() =>
       expect(document.activeElement?.textContent).toBe('Refresh'),
     );
+    await click('Remove remote');
+    await act(async () => {
+      Array.from(portal.querySelectorAll<HTMLButtonElement>('button'))
+        .find((b) => b.textContent === 'Confirm')!
+        .click();
+      await Promise.resolve();
+      portal.querySelector<HTMLElement>('[data-slot="dialog-close"]')!.focus();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(document.activeElement?.getAttribute('data-slot')).toBe(
+      'dialog-close',
+    );
   });
 
   it('revokes only the refs panel on refs 403 and preserves an index retry', async () => {

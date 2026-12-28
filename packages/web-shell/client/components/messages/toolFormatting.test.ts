@@ -148,6 +148,15 @@ describe('toolFormatting', () => {
       );
     });
 
+    it('escapes bidi marks while preserving joiners and zero-width formatting text', () => {
+      expect(sanitizeControlChars('a\u061cb\u200ec\u200fd')).toBe(
+        'a\\u061cb\\u200ec\\u200fd',
+      );
+      expect(sanitizeControlChars('👩\u200d💻')).toBe('👩\u200d💻');
+      expect(sanitizeControlChars('می\u200cخواهم')).toBe('می\u200cخواهم');
+      expect(sanitizeControlChars('a\u200bb\ufeffc')).toBe('a\u200bb\ufeffc');
+    });
+
     it('leaves ordinary text, tabs, and newlines untouched', () => {
       expect(sanitizeControlChars('git log --oneline')).toBe(
         'git log --oneline',
