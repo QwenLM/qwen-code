@@ -1170,6 +1170,10 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       }),
     );
     expect(
+      dialog.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+    expect(findButtonByText(dialog, 'Create workspace')!.disabled).toBe(true);
+    expect(
       container.querySelector('[data-testid="bound-external-workspaces"]')
         ?.textContent,
     ).toContain('/srv/repos/app');

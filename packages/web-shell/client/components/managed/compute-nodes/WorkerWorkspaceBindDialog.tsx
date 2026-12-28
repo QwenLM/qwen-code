@@ -350,7 +350,8 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     Boolean(cleanTargetPath) &&
     cleanTargetPath.length <= 1024 &&
     !probeBlocked &&
-    (!fromWizard || (probeAllowed && !createdWorkspace));
+    !createdWorkspace &&
+    (!fromWizard || probeAllowed);
 
   const probeReason = probeBlockedReason ?? 'local_policy_denied';
 

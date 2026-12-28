@@ -1026,7 +1026,7 @@ export function WorkspaceBindingCreator({
     Boolean(selectedPersonalWorkerNode?.draining) ||
     selectedPersonalWorkerNode?.status !== 'ACTIVE' ||
     !personalWorkerPath.trim() ||
-    personalWorkerPath.length > 1024 ||
+    personalWorkerPath.trim().length > 1024 ||
     (workspaceName.trim().length > 0 &&
       !validWorkspaceName(workspaceName.trim()));
 
@@ -1744,7 +1744,7 @@ export function WorkspaceBindingCreator({
       if (!attempt) {
         if (workerProbeError) return;
         const node = selectedPersonalWorkerNode;
-        const cleanPath = personalWorkerPath;
+        const cleanPath = personalWorkerPath.trim();
         if (cleanPath.length > 1024) {
           setWorkspaceError(
             computeCopy.workspaceProbeBlocked('path_exceeds_1024_characters'),
@@ -1756,7 +1756,7 @@ export function WorkspaceBindingCreator({
           !node.online ||
           node.draining ||
           node.status !== 'ACTIVE' ||
-          !cleanPath.trim()
+          !cleanPath
         )
           return;
         workspaceCreatingRef.current = true;
