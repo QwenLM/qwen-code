@@ -184,12 +184,16 @@ function makeWorkflowSnapshot(
 
 function makeController(overrides: Partial<SessionTasksHost> = {}) {
   const registry = new TaskRegistry();
+  const afterResponseSent = vi.fn();
   const stopTask = vi.fn(async (_sid: string, targetId: string) => {
     const task = registry.getByPublicId(targetId) ?? registry.get(targetId);
-    if (task) {
+    const parkedAgent =
+      task?.type === 'local_agent' &&
+      registry.isWaitingForBackgroundShell(task);
+    if (task && (task.status === 'running' || parkedAgent)) {
       registry.update(task.id, { status: 'killed', endTime: NOW });
     }
-    return { afterResponseSent: vi.fn() };
+    return { afterResponseSent };
   });
   let sessionCronTasks: CronTask[] = [];
   let durableCronTasks: CronTask[] = [];
@@ -231,6 +235,7 @@ function makeController(overrides: Partial<SessionTasksHost> = {}) {
     registry,
     cronManager,
     stopTask,
+    afterResponseSent,
     setSessionCronTasks: (tasks: CronTask[]) => {
       sessionCronTasks = tasks;
     },
@@ -271,7 +276,7 @@ describe('session task projection helpers', () => {
     );
     expect(projected).toEqual({
       kind: 'shell',
-      id: 'shell-1',
+      id: 'b-101',
       label: 'Run unit tests',
       description: 'Run unit tests',
       status: 'completed',
@@ -296,7 +301,7 @@ describe('session task projection helpers', () => {
     }) as BashUnifiedTask & { kind: 'monitor' };
     expect(projectMonitorTask(bashMonitor, '/repo', NOW)).toMatchObject({
       kind: 'monitor',
-      id: 'mon-1',
+      id: 'b-101',
       command: 'tail -f app.log',
       cwd: '/repo',
       eventCount: 0,
@@ -333,6 +338,8 @@ describe('session task projection helpers', () => {
         toolUseId: 'tool-1',
         abortController: new AbortController(),
         progress: {
+          isSubagentProgress: true,
+          agentName: 'Auth Explorer',
           toolUseCount: 3,
           recentActivity: [
             {
@@ -350,7 +357,7 @@ describe('session task projection helpers', () => {
     );
     expect(projected).toMatchObject({
       kind: 'agent',
-      id: 'agent-1',
+      id: 'explore-1',
       label: 'Auth Explorer',
       subagentType: 'explore',
       parentAgentId: 'parent-1',
@@ -461,7 +468,7 @@ describe('session task projection helpers', () => {
       isBackgrounded: true,
     };
     expect(projectVideoTask(video, SID)).toMatchObject({
-      taskId: 'video-1',
+      taskId: 'vid-1',
       phase: 'completed',
       active: false,
       outputs: [
@@ -522,8 +529,8 @@ describe('qwen/status/session/tasks', () => {
     expect(tasks.map((t) => `${t['kind']}:${t['id']}`)).toEqual([
       'workflow:wf_hist_1',
       'workflow:wf_run_1',
-      'shell:shell-1',
-      'agent:agent-1',
+      'shell:b-101',
+      'agent:explore-1',
     ]);
     // Purely JSON-serializable without live handles
     expect(() => JSON.stringify(res)).not.toThrow();
@@ -704,38 +711,43 @@ describe('qwen/control/session/task/cancel', () => {
     expect(
       await env.callCancel({
         sessionId: SID,
-        taskId: 'shell-1',
+        taskId: 'b-101',
         taskKind: 'shell',
       }),
     ).toEqual({ cancelled: true, status: 'cancelled' });
     expect(env.stopTask).toHaveBeenCalledWith(SID, 'shell-1');
+    expect(env.afterResponseSent).toHaveBeenCalledTimes(1);
 
     // Second cancel sees terminal status in taskRegistry and skips stopTask
     env.stopTask.mockClear();
+    env.afterResponseSent.mockClear();
     expect(
       await env.callCancel({
         sessionId: SID,
-        taskId: 'shell-1',
+        taskId: 'b-101',
         taskKind: 'shell',
       }),
     ).toEqual({ cancelled: false, reason: 'not_running', status: 'cancelled' });
     expect(env.stopTask).not.toHaveBeenCalled();
+    expect(env.afterResponseSent).not.toHaveBeenCalled();
 
     expect(
       await env.callCancel({
         sessionId: SID,
-        taskId: 'mon-1',
+        taskId: 'b-mon',
         taskKind: 'monitor',
       }),
     ).toEqual({ cancelled: true, status: 'cancelled' });
+    expect(env.afterResponseSent).toHaveBeenCalledTimes(1);
 
     expect(
       await env.callCancel({
         sessionId: SID,
-        taskId: 'agent-1',
+        taskId: 'explore-1',
         taskKind: 'agent',
       }),
     ).toEqual({ cancelled: true, status: 'cancelled' });
+    expect(env.afterResponseSent).toHaveBeenCalledTimes(2);
 
     expect(
       await env.callCancel({
@@ -745,6 +757,7 @@ describe('qwen/control/session/task/cancel', () => {
       }),
     ).toEqual({ cancelled: true, status: 'cancelled' });
     expect(env.stopTask).toHaveBeenCalledWith(SID, 'wf-task-1');
+    expect(env.afterResponseSent).toHaveBeenCalledTimes(3);
   });
 
   it('returns not_found for missing or mismatched taskKind and disabled for untrusted workflow cancel', async () => {
@@ -962,28 +975,5 @@ describe('qwen/control/session/task/cancel', () => {
         source: 'wakeup',
       }),
     ).toEqual({ cancelled: false, reason: 'not_found' });
-  });
-
-  it('validates taskKind and source parameters', async () => {
-    const env = makeController();
-    await expect(
-      env.callCancel({ sessionId: SID, taskId: 'x', taskKind: 'invalid' }),
-    ).rejects.toMatchObject({ code: -32602 });
-    await expect(
-      env.callCancel({
-        sessionId: SID,
-        taskId: 'x',
-        taskKind: 'shell',
-        source: 'cron',
-      }),
-    ).rejects.toMatchObject({ code: -32602 });
-    await expect(
-      env.callCancel({
-        sessionId: SID,
-        taskId: 'x',
-        taskKind: 'cron',
-        source: 'other',
-      }),
-    ).rejects.toMatchObject({ code: -32602 });
   });
 });

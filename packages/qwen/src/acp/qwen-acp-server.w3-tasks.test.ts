@@ -24,6 +24,7 @@ const SID = '11111111-1111-4111-8111-11111111111a';
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   await disposeCreatedQwenAcpServers();
   while (tempDirs.length > 0) {
     await rm(tempDirs.pop()!, { recursive: true, force: true });
@@ -31,7 +32,7 @@ afterEach(async () => {
 });
 
 describe('QwenAcpServer W3-B tasks and saved workflow wiring', () => {
-  it('wires session/tasks, session/task_runtime, session/task/cancel, and session/saved_workflow', async () => {
+  it('wires session/tasks, session/task_runtime, session/task/cancel, and session/saved_workflow while keeping supported_commands workflowsEnabled false', async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), 'qwen-acp-w3-tasks-'));
     tempDirs.push(projectRoot);
     const workflowsDir = join(projectRoot, '.qwen', 'workflows');
@@ -91,6 +92,7 @@ return { ok: true };
       getActiveSessionTranscriptPath: () => undefined,
       getCronManager: () => cronManager,
       getSkillManager: () => ({ getAllSkills: () => [] }),
+      isWorkflowToolAvailable: () => true,
     };
 
     const { server, live, manager } = setupQwenAcpServer();
@@ -99,12 +101,13 @@ return { ok: true };
       'getCallContext',
     ).mockReturnValue({ signal: new AbortController().signal });
     live.add(SID);
+    const afterResponseSent = vi.fn();
     const stopTask = vi.fn(async (_ctx: unknown, _sid: string, id: string) => {
       const task = registry.getByPublicId(id) ?? registry.get(id);
-      if (task) {
+      if (task && task.status === 'running') {
         registry.update(task.id, { status: 'killed', endTime: Date.now() });
       }
-      return { payload: undefined, afterResponseSent: vi.fn() };
+      return { payload: undefined, afterResponseSent };
     });
     manager['get'] = (id: string) =>
       id === SID
@@ -130,7 +133,7 @@ return { ok: true };
     expect(tasksRes['tasks']).toEqual([
       expect.objectContaining({
         kind: 'shell',
-        id: 'shell-bg-1',
+        id: 'b-1',
         status: 'running',
         command: 'sleep 30',
         cwd: projectRoot,
@@ -147,7 +150,7 @@ return { ok: true };
 
     const runtimeRes = await server.extMethod(
       SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
-      { sessionId: SID, taskId: 'shell-bg-1' },
+      { sessionId: SID, taskId: 'b-1' },
     );
     expect(runtimeRes['runtime']).toMatchObject({
       outputTail: 'hello from shell',
@@ -156,10 +159,11 @@ return { ok: true };
 
     const cancelShellRes = await server.extMethod(
       SERVE_CONTROL_EXT_METHODS.sessionTaskCancel,
-      { sessionId: SID, taskId: 'shell-bg-1', taskKind: 'shell' },
+      { sessionId: SID, taskId: 'b-1', taskKind: 'shell' },
     );
     expect(cancelShellRes).toEqual({ cancelled: true, status: 'cancelled' });
     expect(stopTask).toHaveBeenCalledWith(expect.anything(), SID, 'shell-bg-1');
+    expect(afterResponseSent).toHaveBeenCalledTimes(1);
 
     const cancelWakeupRes = await server.extMethod(
       SERVE_CONTROL_EXT_METHODS.sessionTaskCancel,
@@ -172,14 +176,18 @@ return { ok: true };
     );
     expect(cancelWakeupRes).toEqual({ cancelled: true });
 
+    // supported_commands keeps workflowsEnabled false while sessionWorkflowTaskAction is unregistered
     const supportedCommands = await server.extMethod(
       SERVE_STATUS_EXT_METHODS.sessionSupportedCommands,
       { sessionId: SID },
     );
-    expect(supportedCommands['workflowsEnabled']).toBe(true);
-    expect(supportedCommands['savedWorkflows']).toEqual(
-      expect.arrayContaining([{ name: 'smoke', source: 'project' }]),
-    );
+    expect(supportedCommands['workflowsEnabled']).toBe(false);
+    expect(supportedCommands['savedWorkflows']).toEqual([]);
+    await expect(
+      server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction, {
+        sessionId: SID,
+      }),
+    ).rejects.toMatchObject({ code: -32601 });
 
     const savedWorkflowRes = await server.extMethod(
       SERVE_STATUS_EXT_METHODS.sessionSavedWorkflow,
@@ -196,6 +204,61 @@ return { ok: true };
         phases: [{ title: 'Run' }],
       },
     });
+  });
+
+  it('clears wakeupFirstSeen on sessionClosed so a reopened session recomputes createdAt', async () => {
+    vi.useFakeTimers();
+    const T1 = 1_700_000_010_000;
+    const T2 = 1_700_000_020_000;
+    vi.setSystemTime(T1);
+
+    const wakeup = { scheduledAt: T1 + 60_000, prompt: 'Keep watching' };
+    const cronManager = {
+      getSessionTasks: () => [],
+      getWakeupDetails: () => wakeup,
+      removeTasks: vi.fn(async () => {}),
+      cancelWakeup: vi.fn(() => false),
+    };
+    const registry = new TaskRegistry();
+    const config = {
+      getWorkingDir: () => '/repo',
+      getTargetDir: () => '/repo',
+      getSessionArtifactProjectRoot: () => '/repo',
+      getCronManager: () => cronManager,
+    };
+
+    const { server, live, manager, emitManagerEvent } = setupQwenAcpServer();
+    live.add(SID);
+    manager['get'] = (id: string) =>
+      id === SID
+        ? { taskRegistry: registry, requireConfig: () => config }
+        : undefined;
+
+    const first = await server.extMethod(
+      SERVE_STATUS_EXT_METHODS.sessionTasks,
+      { sessionId: SID },
+    );
+    expect(
+      (first['scheduledTasks'] as Array<Record<string, unknown>>)[0]?.[
+        'createdAt'
+      ],
+    ).toBe(T1);
+
+    // Close session, advance clock to T2, and reopen the same session id
+    live.delete(SID);
+    emitManagerEvent({ type: 'sessionClosed', sessionId: SID });
+    vi.setSystemTime(T2);
+    live.add(SID);
+
+    const reopened = await server.extMethod(
+      SERVE_STATUS_EXT_METHODS.sessionTasks,
+      { sessionId: SID },
+    );
+    expect(
+      (reopened['scheduledTasks'] as Array<Record<string, unknown>>)[0]?.[
+        'createdAt'
+      ],
+    ).toBe(T2);
   });
 
   it('aligns multi-byte UTF-8 disk tails and refuses symlinked output files through QwenAcpServer', async () => {
@@ -258,7 +321,7 @@ return { ok: true };
 
     const utf8Res = await server.extMethod(
       SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
-      { sessionId: SID, taskId: 'shell-utf8', tailBytes: 5 },
+      { sessionId: SID, taskId: 'b-utf8', tailBytes: 5 },
     );
     expect(utf8Res['runtime']).toMatchObject({
       outputBytes: 12,
@@ -271,15 +334,15 @@ return { ok: true };
 
     const linkRes = await server.extMethod(
       SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
-      { sessionId: SID, taskId: 'shell-link' },
+      { sessionId: SID, taskId: 'b-link' },
     );
     expect(linkRes['runtime']).toEqual({});
 
-    // Verify Windows no-O_NOFOLLOW lstat -> open -> fstat fallback directly
-    expect(() => openReadOnlyNoFollow(linkPath, undefined)).toThrow(
+    // Explicitly pass null to exercise the Windows no-O_NOFOLLOW lstat -> open -> fstat fallback
+    expect(() => openReadOnlyNoFollow(linkPath, null)).toThrow(
       expect.objectContaining({ code: 'ELOOP' }),
     );
-    const fd = openReadOnlyNoFollow(secretPath, undefined);
+    const fd = openReadOnlyNoFollow(secretPath, null);
     closeSync(fd);
   });
 });

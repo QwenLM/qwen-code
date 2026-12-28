@@ -44,6 +44,7 @@ import { normalizeSessionId } from '../session-id.js';
 const STATUS_SCHEMA_VERSION = 1 as const;
 const DEFAULT_OUTPUT_TAIL_BYTES = 8 * 1024;
 const MAX_OUTPUT_TAIL_BYTES = 64 * 1024;
+const MAX_RETAINED_WORKFLOW_SNAPSHOTS = 30;
 
 export type SessionTaskLifecycleStatus =
   | 'running'
@@ -88,6 +89,7 @@ export interface SessionTasksHost {
   getLiveTranscriptPath?(sessionId: string): string | undefined;
   isTrusted(workspaceCwd: string): boolean;
   isWorkflowsEnabled?(): boolean;
+  isWorkflowToolAvailable?(sessionId: string): boolean;
   listWorkflowRunSnapshots?(
     projectRoot: string,
     sessionId: string,
@@ -181,9 +183,25 @@ function belongsToSession(task: UnifiedTask, sessionId: string): boolean {
   );
 }
 
+function buildAgentTaskLabel(task: AgentUnifiedTask): string {
+  if (task.agentName && task.agentName !== task.agentType) {
+    return task.agentName;
+  }
+  if (task.agentType && task.description) {
+    return `${task.agentType}: ${task.description}`;
+  }
+  return task.description || task.agentName || task.agentType;
+}
+
+export interface AgentTaskLineage {
+  readonly parentName?: string;
+  readonly depth?: number;
+}
+
 export function projectAgentTask(
   task: AgentUnifiedTask,
   now: number,
+  lineage?: AgentTaskLineage,
 ): Record<string, unknown> {
   const runtimeMs = computeRuntimeMs(task.startTime, task.endTime, now);
   const activityTimestamp = task.endTime ?? task.startTime;
@@ -199,8 +217,8 @@ export function projectAgentTask(
 
   return {
     kind: 'agent',
-    id: task.publicId ?? task.id,
-    label: task.agentName || task.description || task.agentType,
+    id: task.agentId || task.id,
+    label: buildAgentTaskLabel(task),
     description: task.description,
     status: mapTaskLifecycleStatus(task.status),
     startTime: task.startTime,
@@ -210,6 +228,10 @@ export function projectAgentTask(
     ...(task.agentType ? { subagentType: task.agentType } : {}),
     isBackgrounded: task.isBackgrounded,
     ...(task.ownerAgentId ? { parentAgentId: task.ownerAgentId } : {}),
+    ...(lineage?.parentName ? { parentName: lineage.parentName } : {}),
+    ...(lineage?.depth !== undefined && lineage.depth > 0
+      ? { depth: lineage.depth }
+      : {}),
     ...(task.error ? { error: task.error } : {}),
     ...(task.progress?.toolUseCount !== undefined
       ? {
@@ -235,7 +257,7 @@ export function projectShellTask(
 ): Record<string, unknown> {
   return {
     kind: 'shell',
-    id: task.publicId ?? task.id,
+    id: task.id,
     label: task.description || task.command,
     description: task.description,
     status: mapProcessTaskLifecycleStatus(task.status),
@@ -259,7 +281,7 @@ export function projectMonitorTask(
   const isBashMonitor = task.type === 'local_bash';
   return {
     kind: 'monitor',
-    id: task.publicId ?? task.id,
+    id: task.id,
     label: task.description,
     description: task.description,
     status: mapProcessTaskLifecycleStatus(task.status),
@@ -282,25 +304,57 @@ export function projectMonitorTask(
   };
 }
 
-function summarizeWorkflowProgress(progress: readonly WorkflowProgressItem[]): {
+function summarizeWorkflowProgress(
+  progress: readonly WorkflowProgressItem[],
+  seededPhases?: readonly WorkflowPhaseSeed[],
+): {
   currentPhase: string | null;
   agentsObserved: number;
   agentsCompleted: number;
 } {
-  let currentPhase: string | null = null;
-  let agentsObserved = 0;
-  let agentsCompleted = 0;
+  const seededTitles = new Set(
+    (seededPhases ?? []).map((phase) => phase.title),
+  );
+  const seenPhaseTitles = new Set<string>();
+  let latestAgentPhase: string | null = null;
+  let latestNonSeededPhase: string | null = null;
+  let latestAnyPhase: string | null = null;
+  const agentStateByIndex = new Map<
+    number,
+    Extract<WorkflowProgressItem, { type: 'workflow_agent' }>['state']
+  >();
   for (const item of progress) {
     if (item.type === 'workflow_phase') {
-      currentPhase = item.title;
+      seenPhaseTitles.add(item.title);
+      latestAnyPhase = item.title;
+      if (!seededTitles.has(item.title)) {
+        latestNonSeededPhase = item.title;
+      }
     } else if (item.type === 'workflow_agent') {
-      agentsObserved += 1;
-      if (item.state === 'done' || item.state === 'skipped') {
-        agentsCompleted += 1;
+      agentStateByIndex.set(item.index, item.state);
+      if (item.phaseTitle) {
+        latestAgentPhase = item.phaseTitle;
       }
     }
   }
-  return { currentPhase, agentsObserved, agentsCompleted };
+  let agentsCompleted = 0;
+  for (const state of agentStateByIndex.values()) {
+    if (state === 'done' || state === 'error' || state === 'skipped') {
+      agentsCompleted += 1;
+    }
+  }
+  const allSeededEmitted =
+    seededTitles.size > 1 &&
+    [...seededTitles].every((title) => seenPhaseTitles.has(title));
+  const currentPhase =
+    latestAgentPhase ??
+    latestNonSeededPhase ??
+    (allSeededEmitted ? null : latestAnyPhase);
+  return {
+    currentPhase,
+    agentsObserved: agentStateByIndex.size,
+    agentsCompleted,
+  };
 }
 
 function projectPlannedPhases(
@@ -318,7 +372,7 @@ export function projectWorkflowTask(
   now: number,
 ): Record<string, unknown> {
   const id = task.workflowRunId || task.publicId || task.id;
-  const summary = summarizeWorkflowProgress(task.progress);
+  const summary = summarizeWorkflowProgress(task.progress, task.phases);
   const plannedPhases = projectPlannedPhases(task.phases);
   return {
     kind: 'workflow',
@@ -354,7 +408,7 @@ export function projectWorkflowRunSnapshot(
   snapshot: WorkflowRunSnapshot,
   sessionId: string,
 ): Record<string, unknown> {
-  const summary = summarizeWorkflowProgress(snapshot.progress);
+  const summary = summarizeWorkflowProgress(snapshot.progress, snapshot.phases);
   const plannedPhases = projectPlannedPhases(snapshot.phases);
   return {
     kind: 'workflow',
@@ -407,7 +461,7 @@ export function projectVideoTask(
           : 'running';
   const active = task.status === 'pending' || task.status === 'running';
   return {
-    taskId: task.publicId ?? task.videoId ?? task.id,
+    taskId: task.id,
     toolCallId: task.toolUseId ?? '',
     sessionId: task.sessionId ?? sessionId,
     operation: task.description || task.prompt,
@@ -426,6 +480,11 @@ export function projectCronTask(
   task: CronTask,
   now: number,
 ): Record<string, unknown> {
+  const rawAnchor =
+    task.recurring === true
+      ? (task.lastFiredAt ?? task.createdAt)
+      : task.createdAt;
+  const anchor = Number.isFinite(rawAnchor) ? rawAnchor : now;
   return {
     id: task.id,
     source: 'cron',
@@ -441,7 +500,7 @@ export function projectCronTask(
       typeof task.lastFiredAt === 'number' && Number.isFinite(task.lastFiredAt)
         ? task.lastFiredAt
         : null,
-    nextRunAt: nextCronRunMs(task.cron, now),
+    nextRunAt: nextCronRunMs(task.cron, anchor),
     enabled: true,
   };
 }
@@ -528,7 +587,7 @@ function clampTailBytes(tailBytes: number | undefined): number {
 
 export function openReadOnlyNoFollow(
   filePath: string,
-  noFollowFlag: number | undefined = fsConstants.O_NOFOLLOW,
+  noFollowFlag: number | null = fsConstants.O_NOFOLLOW ?? null,
 ): number {
   const baseFlags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
   if (typeof noFollowFlag === 'number') {
@@ -671,12 +730,24 @@ export async function readShellTaskRuntime(
     runtime['outputTail'] === undefined &&
     task.output.length > 0
   ) {
-    const buffer = Buffer.from(task.output, 'utf8');
-    runtime['outputBytes'] = buffer.byteLength;
-    const tail = sliceBufferTail(buffer, maxBytes);
+    runtime['outputBytes'] = Buffer.byteLength(task.output, 'utf8');
+    // Each UTF-16 code unit encodes to at least 1 UTF-8 byte, so slicing the
+    // last (maxBytes + 1) code units preserves at least maxBytes of UTF-8 tail
+    // without allocating a multi-megabyte Buffer on every poll.
+    const suffixStart = Math.max(0, task.output.length - (maxBytes + 1));
+    let suffix = suffixStart > 0 ? task.output.slice(suffixStart) : task.output;
+    if (suffixStart > 0 && suffix.length > 0) {
+      const firstCode = suffix.charCodeAt(0);
+      if (firstCode >= 0xdc00 && firstCode <= 0xdfff) {
+        suffix = suffix.slice(1);
+      }
+    }
+    const tail = sliceBufferTail(Buffer.from(suffix, 'utf8'), maxBytes);
     if (tail) {
       runtime['outputTail'] = tail.text;
-      if (tail.truncated) runtime['outputTailTruncated'] = true;
+      if (tail.truncated || suffixStart > 0) {
+        runtime['outputTailTruncated'] = true;
+      }
     }
   }
 
@@ -706,12 +777,38 @@ function findRegistryTaskByKind(
     }
   };
 
-  const direct = registry.getByPublicId(taskId) ?? registry.get(taskId);
-  if (direct && belongsToSession(direct, sessionId) && matchesKind(direct)) {
-    return direct;
+  const directById = registry.get(taskId);
+  if (
+    directById &&
+    belongsToSession(directById, sessionId) &&
+    matchesKind(directById)
+  ) {
+    return directById;
   }
 
   const all = registry.all();
+  if (taskKind === 'agent') {
+    for (let i = all.length - 1; i >= 0; i -= 1) {
+      const task = all[i]!;
+      if (
+        belongsToSession(task, sessionId) &&
+        isAgentTask(task) &&
+        task.agentId === taskId
+      ) {
+        return task;
+      }
+    }
+  }
+
+  const directByPublicId = registry.getByPublicId(taskId);
+  if (
+    directByPublicId &&
+    belongsToSession(directByPublicId, sessionId) &&
+    matchesKind(directByPublicId)
+  ) {
+    return directByPublicId;
+  }
+
   for (let i = all.length - 1; i >= 0; i -= 1) {
     const task = all[i]!;
     if (!belongsToSession(task, sessionId) || !matchesKind(task)) continue;
@@ -750,12 +847,38 @@ function isWorkflowAllowedForSession(
 ): boolean {
   const enabled = host.isWorkflowsEnabled
     ? host.isWorkflowsEnabled()
-    : resolveWorkflowsEnabled();
+    : process.env['QWEN_CODE_DISABLE_WORKFLOWS'] !== '1' &&
+      resolveWorkflowsEnabled();
   if (!enabled) return false;
+  if (host.isWorkflowToolAvailable?.(sessionId) === false) return false;
   const cwd = host.getWorkspaceCwd(sessionId);
   if (!host.isTrusted(cwd)) return false;
   const projectRoot = host.getProjectRoot(sessionId);
   return projectRoot === cwd || host.isTrusted(projectRoot);
+}
+
+function resolveAgentLineage(
+  task: AgentUnifiedTask,
+  agentById: ReadonlyMap<string, AgentUnifiedTask>,
+): AgentTaskLineage | undefined {
+  if (!task.ownerAgentId) return undefined;
+  const parent = agentById.get(task.ownerAgentId);
+  const parentName = parent
+    ? parent.agentName || parent.agentType || parent.description
+    : undefined;
+  let depth = 1;
+  let cursor = parent;
+  const visited = new Set<string>([task.agentId, task.ownerAgentId]);
+  while (cursor?.ownerAgentId) {
+    if (visited.has(cursor.ownerAgentId)) break;
+    visited.add(cursor.ownerAgentId);
+    depth += 1;
+    cursor = agentById.get(cursor.ownerAgentId);
+  }
+  return {
+    ...(parentName ? { parentName } : {}),
+    depth,
+  };
 }
 
 export interface SessionTaskController {
@@ -815,10 +938,18 @@ export function createSessionTaskController(
     const tasks: Array<Record<string, unknown>> = [];
     const videoTasks: Array<Record<string, unknown>> = [];
     const liveWorkflowRunIds = new Set<string>();
+    const agentById = new Map<string, AgentUnifiedTask>();
+    for (const task of rawTasks) {
+      if (isAgentTask(task) && task.agentId) {
+        agentById.set(task.agentId, task);
+      }
+    }
 
     for (const task of rawTasks) {
       if (isAgentTask(task)) {
-        tasks.push(projectAgentTask(task, now));
+        tasks.push(
+          projectAgentTask(task, now, resolveAgentLineage(task, agentById)),
+        );
       } else if (isShellTask(task)) {
         tasks.push(projectShellTask(task, cwd, now));
       } else if (isMonitorTask(task)) {
@@ -842,8 +973,11 @@ export function createSessionTaskController(
           sessionId,
           host.getLiveTranscriptPath?.(sessionId),
         );
-        for (const snapshot of snapshots) {
-          if (liveWorkflowRunIds.has(snapshot.runId)) continue;
+        const retained = [...snapshots]
+          .sort((a, b) => b.startTime - a.startTime)
+          .filter((snapshot) => !liveWorkflowRunIds.has(snapshot.runId))
+          .slice(0, MAX_RETAINED_WORKFLOW_SNAPSHOTS);
+        for (const snapshot of retained) {
           tasks.push(projectWorkflowRunSnapshot(snapshot, sessionId));
         }
       } catch {

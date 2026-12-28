@@ -82,24 +82,6 @@ describe('handleSessionSupportedCommands', () => {
     expect(res['availableSkills']).toEqual(['commit', 'rename']);
   });
 
-  it('includes workflowsEnabled and savedWorkflows when provided by getWorkflowCatalog', async () => {
-    const host: SessionSupportedCommandsHost = {
-      isLive: (id) => id === ID,
-      getCachedCommands: () => [],
-      getSkills: () => [],
-      getWorkflowCatalog: async () => ({
-        workflowsEnabled: true,
-        savedWorkflows: [{ name: 'deploy-check', source: 'project' }],
-      }),
-    };
-
-    const res = await handleSessionSupportedCommands({ sessionId: ID }, host);
-    expect(res['workflowsEnabled']).toBe(true);
-    expect(res['savedWorkflows']).toEqual([
-      { name: 'deploy-check', source: 'project' },
-    ]);
-  });
-
   it('rejects missing or unknown sessionId', async () => {
     const host: SessionSupportedCommandsHost = {
       isLive: () => false,

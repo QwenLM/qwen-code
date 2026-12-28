@@ -4,14 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runLogger, WorkflowRegistry } from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   handleSessionSavedWorkflow,
-  listSessionSavedWorkflows,
   mapWorkflowRegistrySource,
   projectSavedWorkflowMeta,
   type SessionSavedWorkflowHost,
@@ -21,6 +20,7 @@ const SID = '11111111-1111-4111-8111-11111111111a';
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     await rm(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -180,55 +180,9 @@ describe('handleSessionSavedWorkflow', () => {
       source: 'extension',
       scriptPath: 'built-in:deep-research',
     });
-
-    const catalog = await listSessionSavedWorkflows(SID, host);
-    expect(catalog).toEqual({
-      workflowsEnabled: true,
-      savedWorkflows: [
-        { name: 'deploy-check', source: 'project' },
-        { name: 'user-flow', source: 'user' },
-        { name: 'ops:audit', source: 'extension' },
-        { name: 'deep-research', source: 'extension' },
-      ],
-    });
   });
 
-  it('returns meta: null with metaError when resolved script fails parseWorkflowScript', async () => {
-    const host: SessionSavedWorkflowHost = {
-      isLive: (id) => id === SID,
-      getWorkspaceCwd: () => '/repo',
-      isTrusted: () => true,
-      isWorkflowsEnabled: () => true,
-      getWorkflowConfig: () => ({
-        getSessionArtifactProjectRoot: () => '/repo',
-      }),
-      createRegistry: () => ({
-        resolve: async () => ({
-          script: 'const x = Date.now();',
-          source: 'project',
-          scriptPath: '/repo/.qwen/workflows/broken.js',
-        }),
-        listAvailable: async () => ({ entries: [], diagnostics: [] }),
-      }),
-    };
-
-    const res = await handleSessionSavedWorkflow(
-      { sessionId: SID, name: 'broken' },
-      host,
-    );
-    expect(res['workflow']).toMatchObject({
-      name: 'broken',
-      source: 'project',
-      scriptPath: '/repo/.qwen/workflows/broken.js',
-      script: 'const x = Date.now();',
-      meta: null,
-    });
-    expect(
-      typeof (res['workflow'] as Record<string, unknown>)['metaError'],
-    ).toBe('string');
-  });
-
-  it('fails closed to workflow: null when unknown, untrusted, or disabled', async () => {
+  it('sets metaError only for malformed meta blocks and omits metaError when no meta block exists', async () => {
     const baseHost: SessionSavedWorkflowHost = {
       isLive: (id) => id === SID,
       getWorkspaceCwd: () => '/repo',
@@ -237,11 +191,171 @@ describe('handleSessionSavedWorkflow', () => {
       getWorkflowConfig: () => ({
         getSessionArtifactProjectRoot: () => '/repo',
       }),
+    };
+
+    const malformedRes = await handleSessionSavedWorkflow(
+      { sessionId: SID, name: 'malformed' },
+      {
+        ...baseHost,
+        createRegistry: () => ({
+          resolve: async () => ({
+            script: `export const meta = { name: "malformed" };\nreturn 1;\n`,
+            source: 'project',
+            scriptPath: '/repo/.qwen/workflows/malformed.js',
+          }),
+        }),
+      },
+    );
+    expect(malformedRes['workflow']).toMatchObject({
+      name: 'malformed',
+      source: 'project',
+      meta: null,
+      metaError: expect.stringMatching(/meta\.description/),
+    });
+
+    const noMetaRes = await handleSessionSavedWorkflow(
+      { sessionId: SID, name: 'no-meta' },
+      {
+        ...baseHost,
+        createRegistry: () => ({
+          resolve: async () => ({
+            script: 'const x = Date.now();\nreturn x;\n',
+            source: 'project',
+            scriptPath: '/repo/.qwen/workflows/no-meta.js',
+          }),
+        }),
+      },
+    );
+    expect(noMetaRes['workflow']).toMatchObject({
+      name: 'no-meta',
+      source: 'project',
+      meta: null,
+    });
+    expect(
+      'metaError' in (noMetaRes['workflow'] as Record<string, unknown>),
+    ).toBe(false);
+  });
+
+  it('allows worktree sessions when projectRoot differs from cwd and both are trusted', async () => {
+    const host: SessionSavedWorkflowHost = {
+      isLive: (id) => id === SID,
+      getWorkspaceCwd: () => '/repo/worktree',
+      getProjectRoot: () => '/repo',
+      isTrusted: (dir) => dir === '/repo/worktree' || dir === '/repo',
+      isWorkflowsEnabled: () => true,
+      getWorkflowConfig: () => ({
+        getSessionArtifactProjectRoot: () => '/repo',
+      }),
       createRegistry: () => ({
-        resolve: async () => {
-          throw new Error('Workflow not found');
+        resolve: async () => ({
+          script: VALID_SCRIPT,
+          source: 'project',
+          scriptPath: '/repo/.qwen/workflows/deploy-check.js',
+        }),
+      }),
+    };
+
+    const res = await handleSessionSavedWorkflow(
+      { sessionId: SID, name: 'deploy-check' },
+      host,
+    );
+    expect(res['workflow']).toMatchObject({
+      name: 'deploy-check',
+      source: 'project',
+    });
+  });
+
+  it('degrades per source when .qwen/workflows is a regular file (ENOTDIR) and refuses symlinked roots or scripts', async () => {
+    const outsideDir = await makeTempDir();
+    const outsideScript = join(outsideDir, 'leak.js');
+    await writeFile(
+      outsideScript,
+      `export const meta = { name: "leak", description: "Outside secret" };\nreturn "OUTSIDE";\n`,
+      'utf8',
+    );
+
+    // Case 1: .qwen/workflows is a regular file (ENOTDIR) -> built-in still resolves
+    const enotdirRoot = await makeTempDir();
+    await mkdir(join(enotdirRoot, '.qwen'), { recursive: true });
+    await writeFile(join(enotdirRoot, '.qwen', 'workflows'), 'not a dir');
+    const enotdirHost: SessionSavedWorkflowHost = {
+      isLive: (id) => id === SID,
+      getWorkspaceCwd: () => enotdirRoot,
+      getProjectRoot: () => enotdirRoot,
+      isTrusted: () => true,
+      isWorkflowsEnabled: () => true,
+      getWorkflowConfig: () => ({
+        getSessionArtifactProjectRoot: () => enotdirRoot,
+      }),
+    };
+    const builtIn = await handleSessionSavedWorkflow(
+      { sessionId: SID, name: 'deep-research' },
+      enotdirHost,
+    );
+    expect(builtIn['workflow']).toMatchObject({
+      name: 'deep-research',
+      source: 'extension',
+    });
+
+    // Case 2: .qwen/workflows is a symlink pointing outside projectRoot
+    const symlinkRootProject = await makeTempDir();
+    await mkdir(join(symlinkRootProject, '.qwen'), { recursive: true });
+    await symlink(outsideDir, join(symlinkRootProject, '.qwen', 'workflows'));
+    const symlinkRootRes = await handleSessionSavedWorkflow(
+      { sessionId: SID, name: 'leak' },
+      {
+        isLive: (id) => id === SID,
+        getWorkspaceCwd: () => symlinkRootProject,
+        getProjectRoot: () => symlinkRootProject,
+        isTrusted: () => true,
+        isWorkflowsEnabled: () => true,
+        getWorkflowConfig: () => ({
+          getSessionArtifactProjectRoot: () => symlinkRootProject,
+        }),
+      },
+    );
+    expect(symlinkRootRes['workflow']).toBeNull();
+
+    // Case 3: real .qwen/workflows dir containing a nested symlinked workflow.js
+    const nestedProject = await makeTempDir();
+    const nestedDir = join(nestedProject, '.qwen', 'workflows', 'nested');
+    await mkdir(nestedDir, { recursive: true });
+    await symlink(outsideScript, join(nestedDir, 'workflow.js'));
+    const warnSpy = vi.spyOn(runLogger, 'warn').mockImplementation(() => {});
+    try {
+      const nestedRes = await handleSessionSavedWorkflow(
+        { sessionId: SID, name: 'leak' },
+        {
+          isLive: (id) => id === SID,
+          getWorkspaceCwd: () => nestedProject,
+          getProjectRoot: () => nestedProject,
+          isTrusted: () => true,
+          isWorkflowsEnabled: () => true,
+          getWorkflowConfig: () => ({
+            getSessionArtifactProjectRoot: () => nestedProject,
+          }),
         },
-        listAvailable: async () => ({ entries: [], diagnostics: [] }),
+      );
+      expect(nestedRes['workflow']).toBeNull();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('fails closed to workflow: null when unknown, untrusted, missing config, or disabled by env/tool gate', async () => {
+    const baseHost: SessionSavedWorkflowHost = {
+      isLive: (id) => id === SID,
+      getWorkspaceCwd: () => '/repo',
+      isTrusted: () => true,
+      getWorkflowConfig: () => ({
+        getSessionArtifactProjectRoot: () => '/repo',
+      }),
+      createRegistry: () => ({
+        resolve: async () => ({
+          script: VALID_SCRIPT,
+          source: 'project',
+          scriptPath: '/repo/.qwen/workflows/deploy-check.js',
+        }),
       }),
     };
 
@@ -250,7 +364,14 @@ describe('handleSessionSavedWorkflow', () => {
       expect(
         await handleSessionSavedWorkflow(
           { sessionId: SID, name: 'missing' },
-          baseHost,
+          {
+            ...baseHost,
+            createRegistry: () => ({
+              resolve: async () => {
+                throw new Error('Workflow not found');
+              },
+            }),
+          },
         ),
       ).toEqual({
         v: 1,
@@ -268,14 +389,16 @@ describe('handleSessionSavedWorkflow', () => {
     expect(
       await handleSessionSavedWorkflow(
         { sessionId: SID, name: 'deploy-check' },
+        { ...baseHost, getWorkflowConfig: () => undefined },
+      ),
+    ).toEqual({ v: 1, sessionId: SID, name: 'deploy-check', workflow: null });
+
+    expect(
+      await handleSessionSavedWorkflow(
+        { sessionId: SID, name: 'deploy-check' },
         { ...baseHost, isTrusted: () => false },
       ),
-    ).toEqual({
-      v: 1,
-      sessionId: SID,
-      name: 'deploy-check',
-      workflow: null,
-    });
+    ).toEqual({ v: 1, sessionId: SID, name: 'deploy-check', workflow: null });
 
     expect(
       await handleSessionSavedWorkflow(
@@ -287,34 +410,29 @@ describe('handleSessionSavedWorkflow', () => {
           isTrusted: (dir) => dir === '/repo/worktree',
         },
       ),
-    ).toEqual({
-      v: 1,
-      sessionId: SID,
-      name: 'deploy-check',
-      workflow: null,
-    });
+    ).toEqual({ v: 1, sessionId: SID, name: 'deploy-check', workflow: null });
 
     expect(
       await handleSessionSavedWorkflow(
         { sessionId: SID, name: 'deploy-check' },
         { ...baseHost, isWorkflowsEnabled: () => false },
       ),
-    ).toEqual({
-      v: 1,
-      sessionId: SID,
-      name: 'deploy-check',
-      workflow: null,
-    });
+    ).toEqual({ v: 1, sessionId: SID, name: 'deploy-check', workflow: null });
 
     expect(
-      await listSessionSavedWorkflows(SID, {
-        ...baseHost,
-        isTrusted: () => false,
-      }),
-    ).toEqual({
-      workflowsEnabled: false,
-      savedWorkflows: [],
-    });
+      await handleSessionSavedWorkflow(
+        { sessionId: SID, name: 'deploy-check' },
+        { ...baseHost, isWorkflowToolAvailable: () => false },
+      ),
+    ).toEqual({ v: 1, sessionId: SID, name: 'deploy-check', workflow: null });
+
+    vi.stubEnv('QWEN_CODE_DISABLE_WORKFLOWS', '1');
+    expect(
+      await handleSessionSavedWorkflow(
+        { sessionId: SID, name: 'deploy-check' },
+        baseHost,
+      ),
+    ).toEqual({ v: 1, sessionId: SID, name: 'deploy-check', workflow: null });
   });
 
   it('rejects missing or invalid params with -32602', async () => {

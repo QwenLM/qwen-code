@@ -73,10 +73,7 @@ import {
   createSessionRewindController,
   type SessionRewindController,
 } from './ext/session-rewind.js';
-import {
-  handleSessionSavedWorkflow,
-  listSessionSavedWorkflows,
-} from './ext/session-saved-workflow.js';
+import { handleSessionSavedWorkflow } from './ext/session-saved-workflow.js';
 import {
   createSessionSideActionsController,
   type SessionSideActionsController,
@@ -328,11 +325,16 @@ export class QwenAcpServer extends AcpServer {
         getSessionWorkspaceCwd(sessionId)
       );
     };
+    const isSessionWorkflowToolAvailable = (sessionId: string) => {
+      const config = this.manager.get?.(sessionId)?.requireConfig?.();
+      return config?.isWorkflowToolAvailable?.() !== false;
+    };
     const savedWorkflowHost = {
       isLive: (sessionId: string) => this.manager.isLive(sessionId),
       getWorkspaceCwd: getSessionWorkspaceCwd,
       getProjectRoot: getSessionProjectRoot,
       isTrusted: isWorkspaceTrusted,
+      isWorkflowToolAvailable: isSessionWorkflowToolAvailable,
       getWorkflowConfig: (sessionId: string) =>
         this.manager.get?.(sessionId)?.requireConfig?.(),
     };
@@ -350,6 +352,7 @@ export class QwenAcpServer extends AcpServer {
           ?.requireConfig?.()
           ?.getActiveSessionTranscriptPath?.(),
       isTrusted: isWorkspaceTrusted,
+      isWorkflowToolAvailable: isSessionWorkflowToolAvailable,
       stopTask: (sessionId, taskId) =>
         this.manager.stopTask(
           this.getCallContext(sessionId),
@@ -775,8 +778,6 @@ export class QwenAcpServer extends AcpServer {
                   name: skill.name,
                   description: skill.description,
                 })),
-            getWorkflowCatalog: (sessionId) =>
-              listSessionSavedWorkflows(sessionId, savedWorkflowHost),
           }),
       ],
       [

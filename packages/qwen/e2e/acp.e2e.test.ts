@@ -859,7 +859,7 @@ describe('W1 core conversation seams and ext methods', () => {
       formattedText: expect.stringContaining('## Context Usage'),
     });
 
-    // 5. supported_commands returns availableCommands and saved workflow catalog
+    // 5. supported_commands returns availableCommands
     const commands = await acp.connection.extMethod(
       'qwen/status/session/supported_commands',
       { sessionId: ID },
@@ -871,10 +871,8 @@ describe('W1 core conversation seams and ext methods', () => {
         expect.objectContaining({ name: 'rename' }),
       ]),
       availableSkills: expect.any(Array),
-      workflowsEnabled: true,
-      savedWorkflows: expect.arrayContaining([
-        { name: 'deep-research', source: 'extension' },
-      ]),
+      workflowsEnabled: false,
+      savedWorkflows: [],
     });
 
     // 5b. W3-B session tasks, task_runtime, and saved_workflow ext methods
