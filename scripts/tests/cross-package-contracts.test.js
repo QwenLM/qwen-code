@@ -81,6 +81,16 @@ const imports = [
   ],
   [
     'MAX_SUB_SESSION_PROMPT_CHARS',
+    'packages/core/src/tools/sub-session-constants.ts',
+    '@qwen-code/acp-protocol/child/sub-session-limits.js',
+  ],
+  [
+    'MAX_SUB_SESSION_PROMPT_CHARS',
+    'packages/qwen/src/acp/daemon-sub-sessions.ts',
+    '@qwen-code/acp-protocol/child/sub-session-limits.js',
+  ],
+  [
+    'MAX_SUB_SESSION_PROMPT_CHARS',
     'packages/core/src/tools/create-sub-session.ts',
     './sub-session-constants.js',
   ],
@@ -93,6 +103,16 @@ const imports = [
     'MAX_SUB_SESSION_PROMPT_CHARS',
     'packages/acp-bridge/src/bridgeClient.ts',
     './bridgeOptions.js',
+  ],
+  [
+    'MAX_SUB_SESSION_WORKSPACE_CHARS',
+    'packages/core/src/tools/sub-session-constants.ts',
+    '@qwen-code/acp-protocol/child/sub-session-limits.js',
+  ],
+  [
+    'MAX_SUB_SESSION_WORKSPACE_CHARS',
+    'packages/qwen/src/acp/daemon-sub-sessions.ts',
+    '@qwen-code/acp-protocol/child/sub-session-limits.js',
   ],
   [
     'MAX_SUB_SESSION_WORKSPACE_CHARS',
