@@ -330,6 +330,25 @@ function scoreDocument(
   return lexicalScore + typeBoost;
 }
 
+// CJK edges and neighbors split non-CJK tokens without a separator; other
+// edges still need boundaries so Git文档 cannot match inside Legit文档.
+export function includesMemoryTerm(
+  text: string,
+  value: string,
+  cjkNeighbors: boolean,
+): boolean {
+  if (!value || !text.includes(value)) return false;
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const boundary = cjkNeighbors
+    ? `(?:${CJK_CLASS}|[^\\p{L}\\p{N}])`
+    : '[^\\p{L}\\p{N}]';
+  const leftBoundary = CJK_RUN_START.test(value) ? '' : `(?:^|${boundary})`;
+  const rightBoundary = CJK_RUN_END.test(value) ? '' : `(?:$|${boundary})`;
+  return new RegExp(`${leftBoundary}${escaped}${rightBoundary}`, 'u').test(
+    text,
+  );
+}
+
 function matchesTitleOrKeyword(
   query: string,
   doc: ScannedAutoMemoryDocument,
@@ -349,19 +368,8 @@ function matchesTitleOrKeyword(
   const keywords = doc.keywords
     .map((keyword) => normalizeRecallText(keyword).trim())
     .filter(Boolean);
-  // CJK edges and neighbors split non-CJK tokens without a separator; other
-  // edges still need boundaries so Git文档 cannot match inside Legit文档.
-  const includesValue = (value: string) => {
-    const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const boundary = requireTokenBoundary
-      ? `(?:${CJK_CLASS}|[^\\p{L}\\p{N}])`
-      : '[^\\p{L}\\p{N}]';
-    const leftBoundary = CJK_RUN_START.test(value) ? '' : `(?:^|${boundary})`;
-    const rightBoundary = CJK_RUN_END.test(value) ? '' : `(?:$|${boundary})`;
-    return new RegExp(`${leftBoundary}${escaped}${rightBoundary}`, 'u').test(
-      normalizedQuery,
-    );
-  };
+  const includesValue = (value: string) =>
+    includesMemoryTerm(normalizedQuery, value, requireTokenBoundary);
   const includesKeyword = (keyword: string) =>
     requireTokenBoundary || /^[a-z0-9]{1,2}$/.test(keyword)
       ? includesValue(keyword)
