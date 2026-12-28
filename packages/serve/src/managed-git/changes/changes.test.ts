@@ -897,7 +897,7 @@ it
           'for arg do',
           '  if [ "$arg" = --name-status ]; then',
           change === 'core.filemode'
-            ? `    "${rg}" config core.filemode false`
+            ? `    "${rg}" -C ${JSON.stringify(dir)} config core.filemode false`
             : `    printf 'mutated-during-export\\n' > ${JSON.stringify(join(dir, 'edited'))}`,
           '    break',
           '  fi',
