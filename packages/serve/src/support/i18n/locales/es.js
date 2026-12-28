@@ -2361,6 +2361,9 @@ export default {
   'Approve or deny the request above':
     'Aprueba o deniega la solicitud de arriba',
   'from nested agent': 'de un agente anidado',
+  'Requested by {{agent}}': 'Solicitado por {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" necesita tu aprobación. Envía o borra tu entrada para responder.',
   Running: 'En ejecución',
   Pausing: 'Pausando',
   Paused: 'En pausa',
