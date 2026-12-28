@@ -6547,6 +6547,7 @@ describe('ShellTool', () => {
       ['asks for an escaped command on the next line', 'ls\n\\touch x'],
       ['asks for a line after a backslash and a CRLF', 'ls \\\r\ntouch x'],
       ['asks for a substitution after a lone dollar', 'echo "$ $(touch x)"'],
+      ['asks for an option that touches a heredoc', 'find . -delete<<E\nE'],
       ['asks for output written by a bash wrapper', "bash -c 'ls' > x"],
       ['asks for a variable before a bash wrapper', "PATH=. bash -c 'ls'"],
       ['asks for a shell from the workspace', "./bash -c 'ls'"],
