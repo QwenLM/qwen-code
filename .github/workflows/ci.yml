@@ -1602,16 +1602,16 @@ jobs:
         #
         # The cap has to clear the slowest honest shard, not the healthy one:
         # under the earlier eight-way split a 1/8 slice measured ~7 minutes on
-        # an idle host and ~36 on a contended one (#10490). A 1/2 slice does
+        # an idle host and ~36 on a contended one (#10490). A 1/3 slice does
         # more file work but the slowest leg is still bounded by single test
-        # files, and cutting the shard count to two cuts the burst concurrency
-        # that produced the contended tail. Even with two shards, main runs
-        # 48267801289 and 48271296421 hit the 45-minute cap before completing
-        # all workspace suites. Main run 51747409153 finished a shard in 54m58s,
-        # and 51757197448 lost a shard while core was still running. Allow 60
-        # minutes, leaving 15 minutes in the job budget for setup and diagnostics.
-        # A cold install can use that margin before tests start. See
-        # docs/developers/development/ci-variables.md for the measurements.
+        # files, and three shards stay well below the burst concurrency that
+        # produced the eight-way split's contended tail. The cap is priced from
+        # two-shard main runs: 48267801289 and 48271296421 hit the 45-minute
+        # cap before completing all workspace suites, 51747409153 finished a
+        # shard in 54m58s, and 51757197448 lost a shard while core was still
+        # running. Allow 60 minutes, leaving 15 minutes in the job budget for
+        # setup and diagnostics. A cold install can use that margin before
+        # tests start. See docs/developers/development/ci-variables.md.
         timeout-minutes: 60
         env:
           NO_COLOR: true
