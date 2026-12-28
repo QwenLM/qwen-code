@@ -447,7 +447,7 @@ class ManagedStatusApiTest {
                         .content(retryBody(channelA, deliveryFailed, "idem-reader-1")))
                 .andExpect(status().isForbidden())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
-        assertRetryPlans();
+        assertRejectedRetry("idem-reader-1");
 
         // Cross-tenant caller receives 404 fail-closed.
         mvc.perform(post(BASE + "/channel-deliveries/retry")
@@ -456,7 +456,7 @@ class ManagedStatusApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(retryBody(channelA, deliveryFailed, "idem-cross-1")))
                 .andExpect(status().isNotFound());
-        assertRetryPlans();
+        assertRejectedRetry("idem-cross-1");
 
         // OPERATOR cannot retry a delivery belonging to another actor's owner_only session.
         mvc.perform(post(BASE + "/channel-deliveries/retry")
@@ -465,16 +465,19 @@ class ManagedStatusApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(retryBody(channelA, deliveryOwnerOnly, "idem-owner-only-1")))
                 .andExpect(status().isNotFound());
-        assertRetryPlans();
+        assertRejectedRetry("idem-owner-only-1");
 
         // Delivered record is not retryable -> 409.
-        mvc.perform(post(BASE + "/channel-deliveries/retry")
+        MvcResult delivered = mvc.perform(post(BASE + "/channel-deliveries/retry")
                         .header(TenantContextFilter.HEADER, tenantA)
                         .header(ACTOR_HEADER, actorOperator)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(retryBody(channelA, deliveryDelivered, "idem-delivered-1")))
-                .andExpect(status().isConflict());
-        assertRetryPlans();
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(objectMapper.readTree(delivered.getResponse().getContentAsByteArray())
+                .path("error").path("code").asText()).isEqualTo("delivery_not_retryable");
+        assertRejectedRetry("idem-delivered-1");
 
         // OPERATOR retry succeeds first time and replays identically on same idempotencyKey.
         MvcResult first = mvc.perform(post(BASE + "/channel-deliveries/retry")
@@ -508,25 +511,38 @@ class ManagedStatusApiTest {
         assertRetryPlans(resentId);
 
         // Same idempotencyKey with a different deliveryId fails with 409 idempotency_conflict.
-        mvc.perform(post(BASE + "/channel-deliveries/retry")
+        MvcResult conflict = mvc.perform(post(BASE + "/channel-deliveries/retry")
                         .header(TenantContextFilter.HEADER, tenantA)
                         .header(ACTOR_HEADER, actorOperator)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(retryBody(channelA, deliveryDelivered, "idem-op-1")))
-                .andExpect(status().isConflict());
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(objectMapper.readTree(conflict.getResponse().getContentAsByteArray())
+                .path("error").path("code").asText()).isEqualTo("idempotency_conflict");
         assertRetryPlans(resentId);
+    }
+
+    private void assertRejectedRetry(String key) {
+        for (String tenant : List.of(tenantA, tenantB)) {
+            assertThat(statusQueryStore.findDeliveryRetryReceipt(tenant, channelA, key)).isEmpty();
+        }
+        assertRetryPlans();
     }
 
     private void assertRetryPlans(String... expectedIds) {
         verify(statusQueryStore, times(expectedIds.length))
                 .enqueuePlannedDeliveryRetry(anyString(), any(), anyString(), anyLong());
         List<String> plannedIds = jdbc.query(
-                "SELECT tenant_id, channel_id, source_session_id, delivery_id FROM ma_delivery"
+                "SELECT tenant_id, channel_id, source_session_id, delivery_id, delivery_kind, segment_id"
+                        + " FROM ma_delivery"
                         + " WHERE tenant_id IN (?, ?) AND transport_state = 'planned'",
                 (rs, row) -> {
                     assertThat(rs.getString("tenant_id")).isEqualTo(tenantA);
                     assertThat(rs.getString("channel_id")).isEqualTo(channelA);
                     assertThat(rs.getString("source_session_id")).isEqualTo(sessionShared);
+                    assertThat(rs.getString("delivery_kind")).isEqualTo("CHANNEL");
+                    assertThat(rs.getString("segment_id")).isEqualTo("seg-" + deliveryFailed);
                     return rs.getString("delivery_id");
                 }, tenantA, tenantB);
         assertThat(plannedIds).containsExactly(expectedIds);

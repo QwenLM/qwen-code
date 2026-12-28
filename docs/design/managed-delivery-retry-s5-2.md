@@ -8,4 +8,6 @@ Extend `ManagedStatusApiTest.channelDeliveryRetryEnforcesRbacOwnerOnlyAndIdempot
 
 ## Acceptance
 
-Check both fixture tenants before and after each request. The same-workspace `READER`, the other tenant, the `OPERATOR` targeting another actor’s private session and the already delivered target leave zero `planned` rows in `ma_delivery` and zero enqueue calls. The shared-session `OPERATOR` retry produces one call and one row matching tenant A, its channel, the shared session and `resentDeliveryId`. Replay and key conflict preserve that row identity and cumulative call count.
+Check both fixture tenants before and after each request. The same-workspace `READER`, the other tenant, the `OPERATOR` targeting another actor’s private session and the already delivered target leave zero `planned` rows in `ma_delivery` and zero enqueue calls. The shared-session `OPERATOR` retry produces one call and one row matching tenant A, its channel, the shared session and `resentDeliveryId`. The row must be a `CHANNEL` delivery with the original `segment_id`. Replay and key conflict preserve that row identity and cumulative call count.
+
+Neither tenant retains a receipt for any of the four rejected keys. For the delivered target, a fresh key yields `delivery_not_retryable`, while reusing the successful key yields `idempotency_conflict` (both HTTP 409).
