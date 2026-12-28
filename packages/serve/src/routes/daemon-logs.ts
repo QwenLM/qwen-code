@@ -2618,7 +2618,7 @@ const MIXED_QUOTED_SENSITIVE_PREFIX_RE = new RegExp(
   'gi',
 );
 const REDACTED_MARKER_PREFIX_RE = new RegExp(
-  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*\\[REDACTED\\])`,
+  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization|(?:set-)?cookie)["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*\\[REDACTED\\])`,
   'gi',
 );
 const AUTH_SCHEME_NAME_RE =
@@ -2773,7 +2773,7 @@ function redactEscapedQuotedSensitiveValues(line: string): string {
 
 function isRedactedMarkerDelimiter(ch: string | undefined): boolean {
   if (ch === undefined) return true;
-  return /\s/.test(ch) || ',;})]"'.includes(ch) || ch === ']';
+  return /\s/.test(ch) || ',;})]"'.includes(ch) || ch === "'" || ch === ']';
 }
 
 function redactRedactedMarkerTails(line: string): string {
@@ -2797,7 +2797,10 @@ function redactRedactedMarkerTails(line: string): string {
       match = REDACTED_MARKER_PREFIX_RE.exec(line);
       continue;
     }
-    if (line[after] === ' ' && /authorization/i.test(prefix)) {
+    if (
+      (line[after] === ' ' || line[after] === '\t') &&
+      /authorization|cookie/i.test(prefix)
+    ) {
       match = REDACTED_MARKER_PREFIX_RE.exec(line);
       continue;
     }
@@ -2805,6 +2808,22 @@ function redactRedactedMarkerTails(line: string): string {
       let end = after;
       while (!isRedactedMarkerDelimiter(line[end])) {
         end += 1;
+      }
+      let next = end;
+      while (next < line.length && /\s/.test(line[next]!)) {
+        next += 1;
+      }
+      if (
+        line[after] === '\\' &&
+        next < line.length &&
+        next > end &&
+        !isRedactedMarkerDelimiter(line[next]) &&
+        !/^[A-Za-z_][A-Za-z0-9_.-]*\s*[:=]/.test(line.slice(next))
+      ) {
+        out += line.slice(cursor, match.index) + prefix;
+        cursor = line.length;
+        changed = true;
+        break;
       }
       out += line.slice(cursor, match.index) + prefix;
       cursor = end;

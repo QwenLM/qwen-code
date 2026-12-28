@@ -853,6 +853,10 @@ describe('daemon log route redaction matrix', () => {
       String.raw`note=\uhttps://user:routeUrlSchemeSecret2@example.com/p status=200`,
       String.raw`note=\\xhttps://user:routeUrlSchemeSecret3@example.com/p status=200`,
       String.raw`note=\xms://user:routeUrlSchemeSecret4@example.com/p status=200`,
+      `cookie: [REDACTED]\u000brouteCookieMarkerTailSecret1 status=200`,
+      `set-cookie: [REDACTED]\u2003routeCookieMarkerTailSecret2 status=200`,
+      `cookie: [REDACTED]\u00a0 routeCookieMarkerTailSecret3 status=200`,
+      String.raw`set-cookie: [REDACTED]\u000b routeCookieMarkerTailSecret4 status=200`,
     ];
     await fs.writeFile(
       logPath,
@@ -1023,6 +1027,10 @@ describe('daemon log route redaction matrix', () => {
       'routeUrlSchemeSecret2',
       'routeUrlSchemeSecret3',
       'routeUrlSchemeSecret4',
+      'routeCookieMarkerTailSecret1',
+      'routeCookieMarkerTailSecret2',
+      'routeCookieMarkerTailSecret3',
+      'routeCookieMarkerTailSecret4',
       'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);

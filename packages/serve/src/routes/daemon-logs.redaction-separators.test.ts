@@ -601,4 +601,29 @@ describe('daemon log redaction separator rounds', () => {
       String.raw`note=\xhttps://[REDACTED]:[REDACTED]@example.com/p status=200`,
     );
   });
+
+  it('redacts round-91 cookie and set-cookie marker tails while preserving ASCII prose', () => {
+    const redacted = redactDaemonLogText(
+      [
+        `cookie: [REDACTED]\u000bcookieMarkerTailSecret1 status=200`,
+        `set-cookie: [REDACTED]\u2003cookieMarkerTailSecret2 status=200`,
+        `cookie: [REDACTED]\u00a0 cookieMarkerTailSecret3 status=200`,
+        String.raw`set-cookie: [REDACTED]\u000b cookieMarkerTailSecret4 status=200`,
+        String.raw`note="Cookie: [REDACTED] it's" status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'cookieMarkerTailSecret1',
+      'cookieMarkerTailSecret2',
+      'cookieMarkerTailSecret3',
+      'cookieMarkerTailSecret4',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain(
+      String.raw`note="Cookie: [REDACTED] it's" status=200`,
+    );
+    expect(redacted).toContain('cookie: [REDACTED]');
+    expect(redacted).toContain('set-cookie: [REDACTED]');
+  });
 });
