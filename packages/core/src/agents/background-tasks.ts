@@ -409,6 +409,12 @@ export interface AgentTask extends TaskBase {
   result?: string;
   error?: string;
   /**
+   * True when a cancelled task's `result` is the text of an error it threw,
+   * not text it produced. No transcript holds a thrown error, so the task
+   * notification keeps the start of it instead of pointing at a transcript.
+   */
+  resultIsError?: boolean;
+  /**
    * Present when the task cannot accept input or be continued, including
    * one-shot executors and paused tasks blocked from recovery.
    */
@@ -1245,10 +1251,13 @@ export class BackgroundTaskRegistry {
   // abort (terminateMode === CANCELLED). Attaches the partial result and
   // stats so the parent model still sees whatever work the agent had
   // captured before the abort landed, instead of a bare "cancelled" line.
+  // `options.error` marks the text as an error the agent threw while the
+  // abort landed, which no transcript holds.
   finalizeCancelled(
     agentId: string,
     partialResult: string,
     stats?: AgentCompletionStats,
+    options?: { error?: boolean },
   ): void {
     const entry = this.agents.get(agentId);
     if (!entry) return;
@@ -1257,7 +1266,10 @@ export class BackgroundTaskRegistry {
 
     entry.status = 'cancelled';
     entry.endTime ??= Date.now();
-    if (partialResult) entry.result = partialResult;
+    if (partialResult) {
+      entry.result = partialResult;
+      if (options?.error) entry.resultIsError = true;
+    }
     entry.stats = stats;
     this.releaseFinishingWaiters(agentId, true);
     this.rejectPendingApprovals(entry);
@@ -2165,7 +2177,9 @@ export class BackgroundTaskRegistry {
     );
     if (entry.result) {
       xmlParts.push(
-        `<result>${notificationResultXml(entry.result, entry.outputFile)}</result>`,
+        entry.resultIsError
+          ? `<result>${notificationErrorXml(entry.result)}</result>`
+          : `<result>${notificationResultXml(entry.result, entry.outputFile)}</result>`,
       );
     }
     if (entry.error) {

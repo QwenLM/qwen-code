@@ -4672,6 +4672,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                 hookOpts.agentId,
                 errorMsg,
                 completionStats,
+                { error: true },
               );
               persistBackgroundCancellation(
                 metaPath,

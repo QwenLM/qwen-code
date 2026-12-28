@@ -196,6 +196,39 @@ describe('the result a task notification carries', () => {
     expect(modelText.split('</task-notification>').length).toBe(2);
   });
 
+  it('keeps the start of an error the agent threw while it was being cancelled', () => {
+    const callback = notify();
+    const error = `REASON-FIRST ${'e'.repeat(40_000)}`;
+
+    registry.finalizeCancelled('bg-1', error, undefined, { error: true });
+
+    const carried = resultText(callback);
+    expect(carried.startsWith('Error: REASON-FIRST eeee')).toBe(true);
+    // No transcript holds a thrown error, so none is named.
+    expect(carried).not.toContain('The full output is in');
+    expect(carried.length).toBe(BUDGET);
+    // The agent is still reported as cancelled, not as failed.
+    const modelText: string = callback.mock.calls[0]![1];
+    expect(modelText).toContain('<status>cancelled</status>');
+    expect(registry.get('bg-1')!.result).toBe(error);
+  });
+
+  it('escapes an error the agent threw while it was being cancelled, when it fits', () => {
+    const callback = notify();
+
+    registry.finalizeCancelled('bg-1', 'a < b & c', undefined, { error: true });
+
+    expect(resultText(callback)).toBe('Error: a &lt; b &amp; c');
+  });
+
+  it('still points at the transcript for the partial result of a cancelled agent', () => {
+    const callback = notify();
+
+    registry.finalizeCancelled('bg-1', 'x'.repeat(40_000));
+
+    expect(resultText(callback).startsWith(MARKER)).toBe(true);
+  });
+
   it('carries a longer result whole when the agent has no output file', () => {
     const callback = notify('');
     const result = 'x'.repeat(40_000);

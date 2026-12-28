@@ -1455,7 +1455,9 @@ export class BackgroundAgentResumeService {
           );
           if (turnAbortController.signal.aborted) {
             const stats = getCompletionStats(subagent, liveToolCallCount);
-            registry.finalizeCancelled(meta.agentId, errorMessage, stats);
+            registry.finalizeCancelled(meta.agentId, errorMessage, stats, {
+              error: true,
+            });
             persistBackgroundCancellation(
               metaPath,
               registry.get(meta.agentId)?.persistedCancellationStatus ??
@@ -1629,7 +1631,9 @@ export class BackgroundAgentResumeService {
       const latest = registry.get(agentId);
       if (latest?.status === 'running') {
         if (latest.abortController.signal.aborted) {
-          registry.finalizeCancelled(agentId, errorMessage);
+          registry.finalizeCancelled(agentId, errorMessage, undefined, {
+            error: true,
+          });
         } else {
           this.restorePausedEntry(agentId, { error: errorMessage });
         }
