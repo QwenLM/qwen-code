@@ -156,12 +156,18 @@ export interface HostedSession {
   recoveryReason?: string;
   /** Original prompt parked by a Broker that has yet to adopt its Runtime. */
   runtimeRecoveryPromptId?: string;
-  /** `turnProgress` of the parked Turn when a recovery last took it up. */
-  recheckedProgress?: number;
+  /** The Turn a recovery last took up, with its `turnProgress` at that time. */
+  takenUp?: {
+    promptId: string;
+    progress: number;
+    /** The recovery replaced a writer that had stopped. */
+    replacedWriter: boolean;
+  };
   /** The one A6 block whose pre-aborted managed cancel can still settle. */
   recoveryCancelPromptId?: string;
   toolProfile?: HostedWorkspaceToolProfile | typeof HOSTED_MCP_PROFILE;
   foregroundOnly?: boolean;
+  askUserQuestionEnabled?: boolean;
   publicChildAgentsVersion?: 1;
   externalPackageChildren?: true;
   publicChildModelRoute?: PublicChildModelRoute;

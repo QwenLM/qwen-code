@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { IRouter, RequestHandler } from 'express';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import {
   inboxAgentSettingsSchema,
   type InboxAgentSettings,
@@ -23,7 +24,10 @@ import {
   startInboxAgentRunner,
   type InboxRunnerOptions,
 } from './agent-runner.js';
-import { createInboxAgentSettingsService } from './agent-settings.js';
+import {
+  createInboxAgentSettingsService,
+  resolveInboxAgentSettings,
+} from './agent-settings.js';
 import {
   createInboxCaseExecution,
   type InboxExecutionDeps,
@@ -140,6 +144,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   const routesFor = (config: InboxModelConfig) =>
     boot ? [...boot.routes] : inboxRoutes(config);
   const models = () => routesFor(deps.config());
+  const readEffectiveSettings = () =>
+    resolveInboxAgentSettings(
+      readUserInboxAgentSettings(),
+      routesFor(deps.config()).map((route) => route.id),
+    ).settings;
   let restrictedRuntime: InboxRestrictedRuntime | undefined;
   const reconcileRestrictedAuthorization = () => {
     const runtime = restrictedRuntime;
@@ -271,7 +280,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       registry,
       stateDir,
       requestedSessionIdAdmission: deps.requestedSessionIdAdmission,
-      readAgentSettings: readUserInboxAgentSettings,
+      readAgentSettings: readEffectiveSettings,
       readUserSettings: deps.userSettings ?? (() => ({})),
       readEnv: () => deps.config().env,
       isClosing: closing,
@@ -312,12 +321,13 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     gate,
     inbox,
     models,
+    readEffectiveSettings,
     resolveDefaultModelId: () => {
       const config = deps.config();
       const routes = routesFor(config);
       return config.fastModel
         ? resolveInboxFastModelId(routes, config.fastModel)
-        : routes[0]?.id;
+        : routes.find((route) => !isInboxHttpModelId(route.id))?.id;
     },
     onSettingsUpdated: () => {
       reconcileRestrictedAuthorization();
@@ -373,6 +383,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     result: (id, receipt) => adapters.result?.(id, receipt),
     targetCurrent: (...args) =>
       !closing() && adapters.targetCurrent?.(...args) === true,
+    readPreferences: learning.readPreferences,
     readActiveExperience: learning.readActiveExperience,
     onCaseOutcome: learning.recordOutcome,
   });

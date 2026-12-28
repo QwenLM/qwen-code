@@ -835,6 +835,7 @@ export type AutofixPrWatchesBatchMember =
       workspaceId: string;
       cwd: string;
       available: false;
+      reason?: 'not-a-repository';
     }
   | BatchMemberFailure;
 
@@ -1467,6 +1468,9 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
             workspaceId: target.runtime.workspaceId,
             cwd: target.runtime.workspaceCwd,
             available: false,
+            ...(view.reason === 'not-a-repository'
+              ? { reason: 'not-a-repository' as const }
+              : {}),
           };
           return;
         }
@@ -1545,7 +1549,12 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           resolved?.definitelyNotRepo &&
           isConfirmedNonGitWorkspace(resolved.realCwd)
         ) {
-          recordAvailable(target, { v: 1, available: false, watches: [] });
+          recordAvailable(target, {
+            v: 1,
+            available: false,
+            reason: 'not-a-repository',
+            watches: [],
+          });
         } else {
           ungrouped.push(target);
         }

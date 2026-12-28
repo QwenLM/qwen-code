@@ -61,6 +61,9 @@ export class QwenAcpAppFramework extends AcpAppFramework {
         toolGuardInstalled: this.toolGuard !== undefined,
         midTurn: this.midTurn,
         updateMeta: tracker,
+        flagSettings: this.input?.settings?.flag?.settings as
+          | Record<string, unknown>
+          | undefined,
       },
     );
   }

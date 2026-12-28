@@ -401,6 +401,64 @@ describe('WatchCompactRow', () => {
     expect(actionClick).toHaveBeenCalledTimes(1);
   });
 
+  it('gives catalog-only open-session buttons distinct accessible names per PR', async () => {
+    const onOpenFirst = vi.fn();
+    const onOpenSecond = vi.fn();
+    await render(
+      <>
+        <WatchCompactRow
+          kind="catalog-only"
+          item={makeCatalogItem({
+            prKey: 'github.com/o/r#8',
+            prUrl: 'https://github.com/o/r/pull/8',
+          })}
+          onOpenSession={onOpenFirst}
+        />
+        <WatchCompactRow
+          kind="catalog-only"
+          item={makeCatalogItem({
+            prKey: 'github.com/o/r#9',
+            prNumber: 9,
+            prUrl: 'https://github.com/o/r/pull/9',
+          })}
+          onOpenSession={onOpenSecond}
+        />
+      </>,
+    );
+    const rows = Array.from(
+      container!.querySelectorAll<HTMLElement>(
+        '[data-testid="watch-compact-row"]',
+      ),
+    );
+    expect(rows).toHaveLength(2);
+    for (const item of rows) {
+      await click(
+        item.querySelector<HTMLButtonElement>(
+          '[data-testid="watch-compact-toggle"]',
+        ),
+      );
+    }
+    const buttons = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="watch-catalog-open-session"]',
+      ),
+    );
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]!.getAttribute('aria-label')).toBe(
+      'Open session github.com/o/r#8',
+    );
+    expect(buttons[1]!.getAttribute('aria-label')).toBe(
+      'Open session github.com/o/r#9',
+    );
+    expect(buttons[0]!.getAttribute('aria-label')).not.toBe(
+      buttons[1]!.getAttribute('aria-label'),
+    );
+    await click(buttons[0]);
+    await click(buttons[1]);
+    expect(onOpenFirst).toHaveBeenCalledTimes(1);
+    expect(onOpenSecond).toHaveBeenCalledTimes(1);
+  });
+
   it('uses existing localized expand/collapse labels', async () => {
     await render(
       <WatchCompactRow kind="watch" row={makeWatchRow()} />,

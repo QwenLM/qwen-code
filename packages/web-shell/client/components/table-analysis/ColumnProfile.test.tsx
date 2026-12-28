@@ -58,6 +58,48 @@ it('omits the column profile when the sample has no columns', async () => {
   ).toBeNull();
 });
 
+it('summarizes sampled columns without rereading cells or treating blanks as mixed', async () => {
+  const values = [
+    ['0', '1', '001', ' ', 'A'],
+    ['', 'n/a', '002', '\t', 'B'],
+    ['2', ' ', '', '\u00a0', 'NULL'],
+  ];
+  const value = vi.fn((i: number, c: number) => values[i]![c]!);
+  await renderProfile(
+    chartSample({
+      source: 'CSV',
+      columns: [0, 1, 2, 3, 4],
+      rowCount: values.length,
+      sourceRow: (i) => i + 1,
+      heading: () => 'Value',
+      value,
+    }),
+  );
+  const overview = () =>
+    host.querySelector('[data-web-shell-dataset-overview]');
+  expect(overview()).toBeNull();
+  act(() => host.querySelector('button')!.click());
+  expect(overview()!.textContent).toContain('Sample 3 × 5 (rows × columns)');
+  expect(overview()!.textContent).toContain('Blank + NULL 6 / 15');
+  expect(
+    Array.from(overview()!.querySelectorAll('li'), (li) => li.textContent),
+  ).toEqual([
+    'Plottable numbers only 1',
+    'Other values only 2',
+    'All blank 1',
+    'Mixed 1',
+  ]);
+  expect(overview()!.textContent).toContain(
+    'both plottable numbers and other nonblank values',
+  );
+  expect(value).toHaveBeenCalledTimes(15);
+
+  await renderProfile(sampleFor(['', '0']), 'zh-CN');
+  expect(overview()!.textContent).toContain('空白单元格 + NULL 1 / 2');
+  expect(overview()!.textContent).toContain('混合 0');
+  expect(overview()!.querySelector('p')).toBeNull();
+});
+
 it('names the not-applicable numeric ratio for an all-blank column', async () => {
   await renderProfile(sampleFor([' ', '\t', '']));
   const toggle = host.querySelector<HTMLButtonElement>(

@@ -382,6 +382,8 @@ export interface RewindResponse {
 
 export interface BridgeSpawnRequest {
   startupConfig?: SessionStartupConfig;
+  /** Persist `startupConfig.reasoningEffort` as the model's preference (best-effort). */
+  persistReasoningPreference?: boolean;
   /** Absolute path to the workspace root the child inherits as cwd. */
   workspaceCwd: string;
   /** Optional explicit model service id; falls back to settings default. */
@@ -1416,6 +1418,8 @@ export interface BridgeSessionGoal {
     /** Why the Goal last stopped, or the verifier's most recent reason. */
     lastReason?: string;
   } | null;
+  /** True when read from persisted disk state because the live engine does not support goal methods (`-32601`). */
+  readOnly?: true;
 }
 
 export interface SessionPrCommentActivityInfo {

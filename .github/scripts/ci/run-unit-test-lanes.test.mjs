@@ -25,6 +25,10 @@ import {
   resolveAffectedWorkspacesForShard,
 } from './resolve-affected-shard.mjs';
 import {
+  buildImportGraph,
+  selectAffectedTests,
+} from '../../../scripts/ci/select-affected-tests.mjs';
+import {
   computeWorkspaceTestSignatures,
   defaultRuntimeContext,
   recordPassedWorkspaces,
@@ -136,6 +140,25 @@ test('resolveAffectedWorkspacesForShard partitions small file lists cleanly acro
       shardSpec: '2/2',
     },
   ]);
+});
+
+test('generated UI server changes select the test that launches the built servers', () => {
+  const workspace = 'integrations/generated-ui';
+  const graph = buildImportGraph(repoRoot, { workspaces: [workspace] });
+  for (const file of ['main.ts', 'bundled-main.ts', 'mcp.ts']) {
+    const data = selectAffectedTests([`${workspace}/src/${file}`], repoRoot, {
+      graph,
+    });
+    const plan = resolveAffectedWorkspacesForShard({
+      data,
+      workspaceTokens: [workspace],
+      root: repoRoot,
+    });
+    assert.ok(
+      plan.selected[0]?.files.includes('src/mcp.integration.test.ts'),
+      file,
+    );
+  }
 });
 
 test('resolveAffectedWorkspacesForShard fails closed on path traversal or wrong workspace prefix', () => {

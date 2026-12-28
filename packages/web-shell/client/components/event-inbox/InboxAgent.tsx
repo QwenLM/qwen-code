@@ -872,6 +872,7 @@ export function InboxAgent({
         </header>
         <InboxScheduler
           client={client}
+          models={initial.models}
           decisions={decisions}
           start={start}
           attention={attention}
