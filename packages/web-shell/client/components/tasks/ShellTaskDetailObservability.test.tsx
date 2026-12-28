@@ -173,6 +173,17 @@ afterEach(() => {
 });
 
 describe('ShellTaskDetail observability enhancements', () => {
+  it('shows the termination signal separately from the exit code', async () => {
+    actions.getTaskRuntime.mockResolvedValue(runtimeResponse(null));
+    const { container } = mount(
+      makeShellTask({ status: 'failed', signal: 'SIGTERM', exitCode: 143 }),
+    );
+    await flush();
+    expect(container.textContent).toContain('Signal');
+    expect(container.textContent).toContain('SIGTERM');
+    expect(container.textContent).toContain('143');
+  });
+
   it('renders health strip, truncated child count, redirection hint, and still shows the quiet warning', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);

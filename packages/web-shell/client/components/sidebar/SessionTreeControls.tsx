@@ -140,10 +140,8 @@ export interface SessionTreeToggleButtonProps {
 }
 
 /**
- * Inline parent-row toggle pill showing the derived-session count, an optional
- * collapsed child-status indicator, and the expand/collapse chevron. Keeping
- * the control after the title preserves left-edge alignment across all
- * top-level sessions.
+ * The chevron and count share one keyboard stop even when the chevron
+ * occupies the leading gutter in compact rows.
  */
 export function SessionTreeToggleButton({
   tree,
@@ -192,16 +190,13 @@ export function SessionTreeToggleButton({
         {statusCount ? `${statusCount}/` : ''}
         {tree.childCount}
       </span>
-      {tree.expanded ? (
-        <ChevronDownIcon size={11} strokeWidth={2} aria-hidden="true" />
-      ) : (
-        <ChevronRightIcon
-          size={11}
-          strokeWidth={2}
-          className="rtl:-scale-x-100"
-          aria-hidden="true"
-        />
-      )}
+      <span className={styles.sessionTreeChevron} aria-hidden="true">
+        {tree.expanded ? (
+          <ChevronDownIcon size={11} />
+        ) : (
+          <ChevronRightIcon size={11} className="rtl:-scale-x-100" />
+        )}
+      </span>
     </button>
   );
 }

@@ -53,6 +53,18 @@ export const MAX_MANAGED_SESSION_TERMINALS = 4;
  */
 export const TERMINAL_RELEASE_EXIT_CODE = 143;
 
+/**
+ * Thrown when a user-shell command is rejected before admission into
+ * `commands` and before any process is spawned, so the control plane can
+ * safely abandon and release its terminal hold.
+ */
+export class UserShellNotStartedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserShellNotStartedError';
+  }
+}
+
 const MAX_SELECTOR_LENGTH = 256;
 const COMMAND_START_WINDOW_MS = 60_000;
 const COMMAND_CLOCK_SKEW_MS = 60_000;
@@ -176,13 +188,15 @@ export class ManagedRuntimeTerminals {
     cancellation: AbortSignal,
   ) {
     const deadline = commandDeadline(id);
+    if (this.commands.has(id)) {
+      throw new Error('User Shell command already admitted');
+    }
     if (
       this.disposed ||
       cancellation.aborted ||
       deadline === undefined ||
       deadline <= Date.now() ||
       deadline > Date.now() + COMMAND_START_WINDOW_MS + COMMAND_CLOCK_SKEW_MS ||
-      this.commands.has(id) ||
       [...this.commands.values()].some(
         (state) => state.owner === owner && state.exitCode === undefined,
       ) ||
@@ -194,7 +208,7 @@ export class ManagedRuntimeTerminals {
               !part || part === '.' || part === '..' || /[\\\0:]/.test(part),
           ))
     ) {
-      throw new Error('User Shell admission refused');
+      throw new UserShellNotStartedError('User Shell admission refused');
     }
     const state: { owner: string; exitCode?: number; output?: string } = {
       owner,
