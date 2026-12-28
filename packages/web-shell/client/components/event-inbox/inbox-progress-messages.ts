@@ -62,6 +62,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'لم يتم التسليم',
       '未配信',
     ],
+    dispatchFailed: [
+      'Dispatch failed',
+      '派发失败',
+      '派送失敗',
+      'Отправка не удалась',
+      'فشل الإرسال',
+      '配信に失敗',
+    ],
   };
 
 export function progressMessages(index: number) {

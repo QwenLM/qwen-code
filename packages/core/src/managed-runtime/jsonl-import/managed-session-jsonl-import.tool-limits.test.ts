@@ -932,7 +932,6 @@ describe('managed-session-jsonl-import tool & resume bounds', () => {
       const hex = i.toString(16).padStart(8, '0');
       uuids.push(`${hex}-${hex.slice(0, 4)}-${hex.slice(4)}-0000-000000000000`);
     }
-    const startMs = performance.now();
     for (let i = 0; i < uuids.length; i += 1) {
       table.upsert(uuids[i]!, i);
     }
@@ -941,9 +940,11 @@ describe('managed-session-jsonl-import tool & resume bounds', () => {
       if (table.lookupFirstIdx(uuids[i]!) !== i) mismatches += 1;
     }
     expect(mismatches).toBe(0);
-    expect(performance.now() - startMs).toBeLessThan(250);
+    // A colliding XOR hash forms a single 20,000-slot cluster; well-mixed keys stay well under 256.
+    expect(table.maxClusterLength()).toBeLessThan(256);
     // clear() must leave lookup/upsert safe to reuse without spinning.
     table.clear();
+    expect(table.maxClusterLength()).toBe(0);
     expect(table.lookupFirstIdx(uuids[0]!)).toBe(-1);
     table.upsert(uuids[0]!, 42);
     expect(table.lookupFirstIdx(uuids[0]!)).toBe(42);

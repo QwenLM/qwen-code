@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatEditor } from '../components/ChatEditor';
 import type { ComposerIntegrations } from '../components/composer/composer-integrations';
 import { I18nProvider } from '../i18n';
+import { createReplyQuote } from '../utils/reply-quote';
 import {
   createComposerMount,
   mockComposerPointerDevice,
@@ -35,7 +36,28 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function startSend(
+async function startSend(...args: Parameters<typeof mountDictation>) {
+  const mounted = await mountDictation(...args);
+  mounted.begin();
+  return mounted;
+}
+
+it.each([
+  { planMode: true },
+  { currentMode: 'yolo' },
+  { workflowMode: { requested: true, available: true, effective: true } },
+  { workflowMode: { requested: true, available: false, effective: false } },
+])('requires review for collapsed dictation in %j', async (props) => {
+  const { directSend, insertVoice, onSubmit, onTranscriptInserted, ref } =
+    await mountDictation(true, false, '', true, undefined, props);
+  expect(directSend).toBeUndefined();
+  act(() => insertVoice('transcript', { focus: false }));
+  expect(ref.current!.getText()).toBe('transcript ');
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(onTranscriptInserted).toHaveBeenCalledOnce();
+});
+
+async function mountDictation(
   touch = false,
   enter = false,
   initial = 'draft',
@@ -111,26 +133,6 @@ async function startSend(
     ref.current!.setText(initial);
     active(true);
   });
-  act(() => {
-    if (collapsed) {
-      directSend!();
-    } else if (enter) {
-      editor.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Enter',
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    } else {
-      send.click();
-    }
-    expect(flush).toHaveBeenCalledOnce();
-    send.click();
-  });
-  expect(flush).toHaveBeenCalledOnce();
-  expect(onSubmit).not.toHaveBeenCalled();
-  expect(send.disabled).toBe(true);
   return {
     ref,
     send,
@@ -140,6 +142,29 @@ async function startSend(
     onTranscriptInserted,
     insertVoice,
     render,
+    directSend,
+    begin: () => {
+      act(() => {
+        if (collapsed) {
+          directSend!();
+        } else if (enter) {
+          editor.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'Enter',
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        } else {
+          send.click();
+        }
+        expect(flush).toHaveBeenCalledOnce();
+        send.click();
+      });
+      expect(flush).toHaveBeenCalledOnce();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(send.disabled).toBe(true);
+    },
     finish: async (text = ' transcript ') => {
       await act(async () => {
         active(false);
@@ -210,6 +235,80 @@ describe.each([
     await finish();
     expect(onSubmit).not.toHaveBeenCalled();
     expect(ref.current!.getText()).toBe('draft transcript ');
+  });
+
+  it('does not submit when adding a quote while waiting', async () => {
+    const { ref, onSubmit, finish } = await startSend(touch);
+    const quote = createReplyQuote({
+      messageId: 'assistant-dictation-add',
+      text: 'Added quote during dictation',
+    })!;
+
+    act(() => {
+      ref.current!.addReplyQuote?.(quote);
+    });
+    expect(ref.current!.getReplyQuotes?.()).toEqual([quote]);
+
+    await finish();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(ref.current!.getText()).toBe('draft transcript ');
+    expect(ref.current!.getReplyQuotes?.()).toEqual([quote]);
+
+    const removeButton = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-quotes] [data-reply-quote-chip] button:last-child',
+    );
+    expect(removeButton).not.toBeNull();
+    act(() => removeButton!.click());
+    expect(ref.current!.getReplyQuotes?.()).toEqual([]);
+  });
+
+  it('does not submit after adding then removing the only quote while waiting', async () => {
+    const { ref, onSubmit, finish } = await startSend(touch);
+    const quote = createReplyQuote({
+      messageId: 'assistant-dictation-toggle',
+      text: 'Toggled quote during dictation',
+    })!;
+    act(() => {
+      ref.current!.addReplyQuote?.(quote);
+    });
+    const removeButton = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-quotes] [data-reply-quote-chip] button:last-child',
+    );
+    expect(removeButton).not.toBeNull();
+    act(() => removeButton!.click());
+    expect(ref.current!.getReplyQuotes?.()).toEqual([]);
+
+    await finish();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(ref.current!.getText()).toBe('draft transcript ');
+    expect(ref.current!.getReplyQuotes?.()).toEqual([]);
+  });
+
+  it('does not submit when removing a quote while waiting', async () => {
+    const quote = createReplyQuote({
+      messageId: 'assistant-dictation-remove',
+      text: 'Removed quote during dictation',
+    })!;
+    const { ref, onSubmit, finish } = await startSend(
+      touch,
+      false,
+      'draft',
+      false,
+      (handle) => handle.addReplyQuote?.(quote),
+    );
+    expect(ref.current!.getReplyQuotes?.()).toEqual([quote]);
+
+    const removeButton = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-quotes] [data-reply-quote-chip] button:last-child',
+    );
+    expect(removeButton).not.toBeNull();
+    act(() => removeButton!.click());
+    expect(ref.current!.getReplyQuotes?.()).toEqual([]);
+
+    await finish();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(ref.current!.getText()).toBe('draft transcript ');
+    expect(ref.current!.getReplyQuotes?.()).toEqual([]);
   });
 });
 
@@ -446,18 +545,21 @@ it('holds a collapsed direct send when an attachment arrives while waiting', asy
   expect(onTranscriptInserted).toHaveBeenCalledOnce();
 });
 
-it('does not auto-submit a collapsed command transcript', async () => {
-  const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
-    true,
-    false,
-    '',
-    true,
-  );
-  await finish('!pwd');
-  expect(onSubmit).not.toHaveBeenCalled();
-  expect(ref.current!.getText()).toBe('!pwd ');
-  expect(onTranscriptInserted).toHaveBeenCalledOnce();
-});
+it.each(['!pwd', '！pwd', '/clear'])(
+  'does not auto-submit a collapsed command transcript %s',
+  async (command) => {
+    const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
+      true,
+      false,
+      '',
+      true,
+    );
+    await finish(command);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(ref.current!.getText()).toBe(`${command} `);
+    expect(onTranscriptInserted).toHaveBeenCalledOnce();
+  },
+);
 
 it('ignores a mobile final arriving after unmount', async () => {
   const { onInputTextChange, onSubmit, finish } = await startSend(true);

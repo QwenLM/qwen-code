@@ -324,6 +324,12 @@ export function mountHostedHarnessRoutes(
     const resolved = await mountedPromise.catch(() => undefined);
     await resolved?.mounted.stopHostedPackagePreparation?.();
   };
+  const stopHostedSessionImport = async (): Promise<void> => {
+    stopped = true;
+    if (!mountedPromise) return;
+    const resolved = await mountedPromise.catch(() => undefined);
+    await resolved?.mounted.stopHostedSessionImport?.();
+  };
   const stopHostedWorkPoll = async (): Promise<void> => {
     stopped = true;
     if (!mountedPromise) return;
@@ -344,11 +350,15 @@ export function mountHostedHarnessRoutes(
           await resolved.mounted.stopHostedPackagePreparation?.();
         } finally {
           try {
-            await resolved.mounted.stopHostedWorkPoll?.();
+            await resolved.mounted.stopHostedSessionImport?.();
           } finally {
-            (
-              app.locals as { stopHostedMountHandbacks?: () => void }
-            ).stopHostedMountHandbacks?.();
+            try {
+              await resolved.mounted.stopHostedWorkPoll?.();
+            } finally {
+              (
+                app.locals as { stopHostedMountHandbacks?: () => void }
+              ).stopHostedMountHandbacks?.();
+            }
           }
         }
       }
@@ -386,6 +396,7 @@ export function mountHostedHarnessRoutes(
   });
   return {
     stopHostedPackagePreparation,
+    stopHostedSessionImport,
     stopHostedWorkPoll,
     drainHostedHarness,
   };

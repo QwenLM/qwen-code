@@ -19,6 +19,7 @@ import type {
   DaemonInboxAgentPolicy,
   DaemonInboxAgentSettings,
   DaemonInboxAgentSettingsView,
+  DaemonInboxAgentState,
   DaemonInboxAgentStatus,
   DaemonInboxCase,
   DaemonInboxCasePage,
@@ -46,7 +47,9 @@ import {
 } from './inbox-case-wake';
 import { InboxBriefingBar } from './InboxBriefingBar';
 import type { InboxBriefing } from './inbox-briefing';
+import { isInboxDeliveryBoundary } from './inbox-case-outcome';
 import { InboxCaseLayout } from './InboxCaseLayout';
+import { InboxCaseOutcomeCard } from './InboxCaseOutcomeCard';
 import { InboxCaseProgress } from './InboxCaseProgress';
 import { InboxCaseWakePicker } from './InboxCaseWakePicker';
 import { InboxDecisionCard } from './InboxDecisionCard';
@@ -69,6 +72,25 @@ import {
   syncInboxDecisionCase,
   type InboxDecisionSnapshot,
 } from './use-inbox-decision-snapshot';
+
+const manualHistoryReasons = new Set([
+  'human_review',
+  'pr_ready_to_merge',
+  'pr_merged_cleanup',
+  'pr_merged_before_verification',
+  'pr_closed_before_verification',
+]);
+const manualResetReasons = new Set(['review_required', 'evidence']);
+function historyShowsManualAttention(
+  history: ReadonlyArray<{ reason: string }>,
+): boolean {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const reason = history[index]?.reason;
+    if (reason && manualHistoryReasons.has(reason)) return true;
+    if (reason && manualResetReasons.has(reason)) return false;
+  }
+  return false;
+}
 
 const buckets = {
   decisions: ['awaiting_user'],
@@ -182,16 +204,24 @@ function isPreferenceTrackingEnabled(
 const row = 'flex flex-wrap items-center gap-1';
 
 function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
+  let boundarySeen = false;
   for (let i = history.length - 1; i >= 0; i--) {
     const reason = history[i]?.reason;
+    if (reason === 'retry') return false;
+    if (isInboxDeliveryBoundary(reason)) {
+      boundarySeen = true;
+      continue;
+    }
     if (
       reason === 'not_delivered' ||
+      reason === 'dispatch_failed' ||
       reason === 'receipt' ||
       reason === 'bound' ||
       reason === 'late_receipt'
     )
       return false;
-    if (reason === 'intent' || reason === 'receipt_unknown') return true;
+    if (reason === 'receipt_unknown') return true;
+    if (reason === 'intent') return !boundarySeen;
   }
   return false;
 }
@@ -231,6 +261,7 @@ export function InboxViews({
 
 export function InboxScheduler({
   client,
+  models,
   open,
   onOpen,
   onEvents,
@@ -243,6 +274,8 @@ export function InboxScheduler({
   onDismissBriefing,
   onRetryDecisions,
   onRefreshSessions,
+  onOpenSession,
+  resolveOpenSessionCwd,
   onSelectedCaseChange,
   onViewContextChange,
   onStatusChange,
@@ -257,10 +290,13 @@ export function InboxScheduler({
   onDismissBriefing?: () => void;
   onRetryDecisions?: () => void;
   onRefreshSessions?: () => void;
+  onOpenSession?: (workspaceId: string, sessionId: string) => void;
+  resolveOpenSessionCwd?: (workspaceId: string) => string | undefined;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   client: DaemonClient;
+  models?: DaemonInboxAgentState['models'];
   open: boolean;
   onOpen: (open: boolean) => void;
   onEvents: () => void;
@@ -276,6 +312,7 @@ export function InboxScheduler({
   const daemonOrigin = daemonTarget?.activeOrigin ?? daemonWorkspace?.baseUrl;
   const preferenceState = usePreferenceStoreState(open, daemonOrigin);
   const [view, setView] = useState<DaemonInboxAgentSettingsView>();
+  const configuredMode = view?.unavailableModels?.mode ?? view?.settings.mode;
   const [status, setStatus] = useState<DaemonInboxAgentStatus>();
   const [page, setPage] = useState<DaemonInboxCasePage>();
   const [bucket, setBucket] = useState<Bucket>(start);
@@ -317,6 +354,10 @@ export function InboxScheduler({
   const settingsPanel = useRef<HTMLDivElement>(null);
   const selectionRef = useRef(0);
   const activeSelectionRef = useRef<number | null>(null);
+  const detailRef = useRef(detail);
+  detailRef.current = detail;
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const decisionsRef = useRef(decisions);
   decisionsRef.current = decisions;
   const openRef = useRef(open);
@@ -353,11 +394,7 @@ export function InboxScheduler({
     item?.state === 'awaiting_user' &&
     !!proposal &&
     (rejected || proposal.caseRevision === item.revision);
-  const manualNotice =
-    !proposal &&
-    (lastReason === 'human_review' ||
-      lastReason === 'pr_ready_to_merge' ||
-      lastReason === 'pr_merged_cleanup');
+  const manualNotice = historyShowsManualAttention(detail?.history ?? []);
   const diagnosisReady =
     item?.state === 'awaiting_user' &&
     !proposal &&
@@ -572,7 +609,9 @@ export function InboxScheduler({
       preferenceTrackingEnabledRef.current =
         isPreferenceTrackingEnabled(snapshot);
       setView(snapshot);
-      if (discover && snapshot.settings.mode === 'off') {
+      const savedMode =
+        snapshot.unavailableModels?.mode ?? snapshot.settings.mode;
+      if (discover && savedMode === 'off') {
         await probeLearning(signal);
         return;
       }
@@ -584,7 +623,8 @@ export function InboxScheduler({
         probeLearning(signal),
       ]);
       if (signal.aborted) return;
-      if (discover && stats.mode !== 'off') onOpen(true);
+      if (discover && (stats.mode !== 'off' || snapshot.unavailableModels))
+        onOpen(true);
       setStatus(stats);
       if (cases) setPage(cases);
       if (selected && selection !== null) {
@@ -798,6 +838,33 @@ export function InboxScheduler({
         setStaleDetail(false);
         setDetail(selected);
       }
+    });
+  }
+
+  function recheckCase(workspaceId: string, id: string) {
+    const workspaceVisible = Boolean(
+      view?.settings.workspaceIds.includes(workspaceId),
+    );
+    void run(async (signal) => {
+      const selected = await client.getInboxCase(id, signal);
+      if (
+        signal.aborted ||
+        !workspaceVisible ||
+        !viewRef.current?.settings.workspaceIds.includes(workspaceId)
+      ) {
+        return;
+      }
+      const current = detailRef.current;
+      if (
+        !current ||
+        current.case.workspaceId !== workspaceId ||
+        current.case.id !== id
+      ) {
+        return;
+      }
+      syncInboxDecisionCase(client, selected.case);
+      setStaleDetail(false);
+      setDetail(selected);
     });
   }
 
@@ -1059,6 +1126,13 @@ export function InboxScheduler({
           clearCaseWake((wakeItem ?? detail.case).workspaceId, detail.case.id)
         }
       />
+      <InboxCaseOutcomeCard
+        detail={detail}
+        busy={busy}
+        onRecheck={() => recheckCase(detail.case.workspaceId, detail.case.id)}
+        onOpenSession={onOpenSession}
+        resolveOpenSessionCwd={resolveOpenSessionCwd}
+      />
       <InboxCaseProgress item={detail.case} history={detail.history} />
     </div>
   ) : undefined;
@@ -1150,8 +1224,11 @@ export function InboxScheduler({
           <div className={`${row} shrink-0 text-xs text-muted-foreground`}>
             {(view || status) && (
               <span data-testid="inbox-scheduler-status">
+                {view?.unavailableModels && configuredMode !== 'off' && (
+                  <>{label('modelUnavailable')} · </>
+                )}
                 {t(
-                  `eventInbox.schedulerSettings.${view?.settings.mode ?? status?.mode}`,
+                  `eventInbox.schedulerSettings.${configuredMode ?? status?.mode}`,
                 )}
                 {status && (
                   <>
@@ -1163,12 +1240,18 @@ export function InboxScheduler({
                 )}
               </span>
             )}
-            {view && view.settings.mode !== 'off' && (
+            {view && configuredMode !== 'off' && (
               <Button
                 size="sm"
                 variant="outline"
                 disabled={busy || tab === 'settings'}
-                onClick={() => save({ ...view.settings, mode: 'off' })}
+                onClick={() =>
+                  save({
+                    ...view.settings,
+                    ...view.unavailableModels,
+                    mode: 'off',
+                  })
+                }
               >
                 {label('pause')}
               </Button>
@@ -1206,9 +1289,11 @@ export function InboxScheduler({
             <div
               ref={settingsPanel}
               className="min-h-0 flex-1 space-y-2 overflow-y-auto"
+              data-testid="inbox-scheduler-settings-panel"
             >
               <InboxSchedulerSettings
                 view={view}
+                models={models}
                 busy={busy}
                 draftPolicy={pendingDraftPolicy}
                 refs={refs}

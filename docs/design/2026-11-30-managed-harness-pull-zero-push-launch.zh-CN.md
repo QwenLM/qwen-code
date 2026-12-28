@@ -106,6 +106,7 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 - 等待 churn 上限仍作为外层上限。
 - 其他调用方保持现有处理。wake recovery、决定、消息 / 子结果 / channel relay 和 automation 扫描器把该错误码当作没有终态的等待，因为它们的工作是持久的，有认领后就会继续。生命周期操作把它当作可自行消除的等待（§6）。Side query 以现有的中断结束（§7）。
 - Turn 在提交之前失败或被取消时，在结束它的同一个事务里清除该 Session 的 demand。候选按 demand 从旧到新处理，留下的 demand 会让 poller 去打开 Turn 已经结束的 Session，而较新的 Turn 则等到超时（#19580）。已为该 Turn 预留的认领仍留在 Session 上，但没有 demand 就不再计入 poller 的占用槽位，否则会一直占到 30 秒预留结束（#21906）。如果 poller 在 Turn 结束之前就把该 Session 读成了候选，它的认领会被拒绝，并继续处理下一个候选。一个 Session 同时只有一个活动 Turn，等待同一 Session 的其他工作会在重试时重新记录 demand。已提交的 Turn 失败时保留 demand，因为它可能留下只有再次打开才能结清的状态。
+- 有些调用需要一个既没有 journal 也没有活动 Turn 的 Session，例如读取从未启动的 Session 的 MCP 配置。这类调用同样会记录 demand，并在认领等待结束后放弃。没有 Turn 会结束，也就没有事务来清除这条 demand，poller 会为早已离开的调用方一次又一次地预留该 Session，每次 30 秒（#22650）。因此，这种 demand 只维持一次完整的预留：当 poller 再次选中该 Session，而上一次预留已经到期且未被使用时，认领事务会丢弃 demand，不再预留，poller 继续处理下一个候选。调用方放弃时不丢弃，因为 demand 没有记录是谁登记的，而且重试仍可能用上这次认领。发放认领时也不丢弃，因为在 create 到达之前，只有预留能防止同一个槽位被重复发放。丢弃之后再来的调用方会记录新的 demand。活动 Turn 的 demand 及其排队位置保持不变。
 - 截止时间必须长于部署补充容量所需的时间，在负载门槛中调整。
 - 公共 OpenAPI 合约没有枚举 Turn 错误码，所以新错误码不需要修改合约。README 与配置项一起说明它。
 

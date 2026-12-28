@@ -114,7 +114,7 @@ function applyHarnessGoal(
   };
 }
 
-test('sidebar shows lifecycle-tinted goal markers from the catalog @smoke', async ({
+test('sidebar shows lifecycle-tinted goal markers from the catalog', async ({
   page,
   baseURL,
 }) => {
@@ -186,10 +186,7 @@ test('sidebar shows lifecycle-tinted goal markers from the catalog @smoke', asyn
   );
 });
 
-test('clicking a goal marker opens its session @smoke', async ({
-  page,
-  baseURL,
-}) => {
+test('clicking a goal marker opens its session', async ({ page, baseURL }) => {
   await openSidebar(page, baseURL!);
 
   await row(page, 'Paused Goal Session')
@@ -201,7 +198,7 @@ test('clicking a goal marker opens its session @smoke', async ({
   });
 });
 
-test('a goal-changed catalog bump repaints the marker without a reload @smoke', async ({
+test('a goal-changed catalog bump repaints the marker without a reload', async ({
   page,
   baseURL,
 }) => {
@@ -237,7 +234,7 @@ test('a goal-changed catalog bump repaints the marker without a reload @smoke', 
   );
 });
 
-test('a goal-changed catalog bump removes the marker when the goal is cleared @smoke', async ({
+test('a goal-changed catalog bump removes the marker when the goal is cleared', async ({
   page,
   baseURL,
 }) => {

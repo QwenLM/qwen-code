@@ -175,6 +175,8 @@ export interface DaemonConnectionState {
   tokenUsage?: DaemonTokenUsage;
   /** Authoritative Goal v2 state for the current session. */
   goalState?: GoalSnapshotV2;
+  /** True when `goalState` came from persisted disk state on a `-32601` engine. */
+  goalReadOnly?: boolean;
   backgroundTurn?: DaemonBackgroundTurn;
   /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
   retryStatus?: DaemonConnectionRetryStatus;
@@ -714,7 +716,7 @@ export interface DaemonSessionActions {
       workspaceCwd: string;
       sessionId?: string;
     }) => void | Promise<void>,
-    options?: { reloadProviders?: boolean },
+    options?: { reloadProviders?: boolean; observeConfig?: boolean },
   ): Promise<void>;
 
   setWorkflowMode(requested: boolean): Promise<void>;
@@ -755,12 +757,16 @@ export interface DaemonSessionActions {
        * in the header before the load response lands. Omit when unknown. */
       displayNameHint?: string;
       /**
-       * Hydrated client returned by restoreWorktreeSession. Ownership moves
-       * to this load; the provider consumes its replay instead of loading again.
+       * Hydrated client from a prior load. Ownership moves to this load;
+       * the provider consumes its replay instead of loading again.
        */
       restoredSession?: DaemonSessionClient;
     },
   ): Promise<void>;
+  prepareSessionLoad(
+    sessionId: string,
+    context: Exclude<DaemonProductSessionContext, { kind: 'standalone' }>,
+  ): Promise<{ session: DaemonSessionClient; discard(): Promise<void> }>;
   /**
    * Restore a retained worktree into a hydrated client without binding it to
    * this provider. Pass the result to loadSession, or detach it if navigation
@@ -815,6 +821,7 @@ export interface DaemonSessionActions {
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
     startupConfig?: CreateSessionRequest['startupConfig'];
+    persistReasoningPreference?: boolean;
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
@@ -1049,7 +1056,9 @@ export interface DaemonSessionActions {
   addArtifact(
     artifact: DaemonSessionArtifactInput,
   ): Promise<DaemonSessionArtifactMutationResult>;
-  listSources(): Promise<SessionSourcesResult>;
+  listSources(options?: {
+    includeSessions?: boolean;
+  }): Promise<SessionSourcesResult>;
   upsertSource(source: SessionSourceInput): Promise<SessionSourceUpsertResult>;
   removeSource(sourceId: string): Promise<SessionSourceRemoveResult>;
   branchSession(options?: DaemonBranchSessionRequest): Promise<{
@@ -1082,6 +1091,7 @@ export interface DaemonWorkspaceEventSignals {
   toolsVersion: number;
   settingsVersion: number;
   voiceSettingsVersion?: number;
+  modelPreferencesVersion?: number;
   skillsVersion: number;
   lastSkillMutation?: DaemonSkillToggleMutation;
   skillMutationsByCwd?: Record<string, DaemonSkillToggleMutation[]>;

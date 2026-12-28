@@ -849,6 +849,24 @@ describe('ChatEditor simple composer', () => {
     );
   });
 
+  it('keeps simple dictation available beside Continue', () => {
+    composerCoreState.hasContent = false;
+    const container = renderChatEditor({
+      customization: simple,
+      visibleToolbarActions: ['voice'],
+      continueAction: { label: 'Continue', pending: false, onClick: vi.fn() },
+    });
+    const play = () =>
+      container.querySelector('[data-web-shell-composer-continue]');
+    expect(play()).not.toBeNull();
+    expect(
+      container.querySelector<HTMLElement>('[data-web-shell-simple-voice]')
+        ?.hidden,
+    ).toBe(false);
+    act(() => voiceButtonState.onActiveChange?.(true));
+    expect(play()).toBeNull();
+  });
+
   it('keeps the editor and controls mounted throughout simple voice capture', () => {
     const container = renderChatEditor({
       customization: simple,
@@ -3871,9 +3889,9 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-mode-button]',
     )!;
-    expect(trigger.textContent).toBe('');
+    expect(trigger.textContent).toBe('Full Access');
     expect(trigger.getAttribute('aria-description')).toBe('Full Access');
-    expect(trigger.querySelector('[class*="toolBtnArrow"]')).toBeNull();
+    expect(trigger.querySelector('[class*="toolBtnArrow"]')).not.toBeNull();
     act(() => trigger.click());
     const labels = Array.from(
       document.querySelectorAll('[data-web-shell-toolbar-popover] button'),

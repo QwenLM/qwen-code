@@ -8,11 +8,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { diag, ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import type { Config } from '../config/config.js';
 import {
+  forceFlushTraces,
   initializeTelemetry,
   isTelemetrySdkInitialized,
   shutdownTelemetry,
   refreshSessionContext,
 } from './sdk.js';
+import { LocalSessionLlmSpanProcessor } from './local-session-llm-exporter.js';
 import { resolveHttpOtlpUrl } from './otlp-urls.js';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-grpc';
@@ -81,7 +83,10 @@ import {
 import { setShellTracePropagation } from './trace-context.js';
 import { createSessionRootContext } from './tracer.js';
 import { emitSessionEnd, emitSessionStart } from './session-events.js';
-import { extractDaemonHttpTraceContext } from './daemon-tracing.js';
+import {
+  extractDaemonHttpTraceContext,
+  setDaemonFallbackPropagator,
+} from './daemon-tracing.js';
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
@@ -104,6 +109,7 @@ const baseConfig = () => ({
   getSessionId: () => 'test-session',
   getCliVersion: () => '1.0.0-test',
   getOutboundCorrelationPropagateTraceContext: () => false,
+  getLocalSessionTraceDir: () => undefined,
   isInteractive: () => false,
 });
 
@@ -222,7 +228,7 @@ describe('Telemetry SDK', () => {
   });
 
   /** Stubs mockConfig getters to return the given values. */
-  const stub = (values: Partial<Record<keyof Config, unknown>>) => {
+  const stub = (values: Partial<Record<string, unknown>>) => {
     for (const [getter, value] of Object.entries(values)) {
       vi.spyOn(
         mockConfig as unknown as Record<string, () => unknown>,
@@ -772,6 +778,170 @@ describe('Telemetry SDK', () => {
     }
   });
 
+  it('warns that external OTLP export was skipped while continuing local capture without instrumentation or sampling', async () => {
+    const diagWarnSpy = vi.spyOn(diag, 'warn').mockImplementation(() => {});
+    try {
+      stub({
+        getTelemetryOtlpProtocol: 'grpc',
+        getTelemetryOtlpEndpoint: '',
+        ...TRACES_ONLY,
+        getLocalSessionTraceDir: path.join(
+          os.tmpdir(),
+          'qwen-sdk-local-capture',
+        ),
+      });
+      await initializeTelemetry(mockConfig);
+
+      expect(diagWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('External OTLP export was skipped'),
+      );
+      expect(diagWarnSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining('Telemetry SDK startup was skipped'),
+      );
+      expect(isTelemetrySdkInitialized()).toBe(true);
+      const options = sdkOptions() as {
+        instrumentations?: unknown[];
+        sampler?: {
+          shouldSample: (...args: unknown[]) => { decision: number };
+        };
+      };
+      expect(options.instrumentations).toEqual([]);
+      expect(
+        options.sampler?.shouldSample({}, 'trace', 'other.span', 0, {}, [])
+          .decision,
+      ).toBe(0);
+    } finally {
+      diagWarnSpy.mockRestore();
+    }
+  });
+
+  it('installs the daemon fallback propagator for local-only capture without external instrumentation', async () => {
+    const diagWarnSpy = vi.spyOn(diag, 'warn').mockImplementation(() => {});
+    try {
+      setDaemonFallbackPropagator({
+        inject() {},
+        extract() {
+          return ROOT_CONTEXT;
+        },
+        fields: () => [],
+      });
+      stub({
+        getTelemetryEnabled: false,
+        getTelemetryResourceAttributeWarnings: [
+          'Skipping malformed OTEL_RESOURCE_ATTRIBUTES entry: "bogus"',
+        ],
+        getLocalSessionTraceDir: path.join(os.tmpdir(), 'qwen-sdk-local-only'),
+      });
+      const consoleWarnSpy = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      try {
+        await initializeTelemetry(mockConfig);
+        expect(consoleWarnSpy).not.toHaveBeenCalled();
+      } finally {
+        consoleWarnSpy.mockRestore();
+      }
+
+      expect(diagWarnSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining('External OTLP export was skipped'),
+      );
+      expect(isTelemetrySdkInitialized()).toBe(true);
+      const options = sdkOptions() as { instrumentations?: unknown[] };
+      expect(options.instrumentations).toEqual([]);
+      const extracted = extractDaemonHttpTraceContext({
+        traceparent: `00-${'5'.repeat(32)}-${'6'.repeat(16)}-01`,
+      });
+      expect(trace.getSpanContext(extracted!)?.traceId).toBe('5'.repeat(32));
+    } finally {
+      diagWarnSpy.mockRestore();
+    }
+  });
+
+  it('logs a warning when forceFlushTraces times out before local flush finishes', async () => {
+    const appendFileSpy = vi
+      .spyOn(fs, 'appendFile')
+      .mockResolvedValue(undefined);
+    const mkdirSpy = vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
+    const unlinkSpy = vi.spyOn(fs, 'unlink').mockResolvedValue(undefined);
+    const symlinkSpy = vi.spyOn(fs, 'symlink').mockResolvedValue(undefined);
+    const flushSpy = vi
+      .spyOn(LocalSessionLlmSpanProcessor.prototype, 'forceFlush')
+      .mockImplementation(() => new Promise(() => {}));
+    try {
+      stub({
+        getTelemetryEnabled: false,
+        getLocalSessionTraceDir: path.join(os.tmpdir(), 'qwen-sdk-flush-to'),
+      });
+      await initializeTelemetry(mockConfig);
+      await withDebugLogFile('flush-timeout-session', async () => {
+        await forceFlushTraces(5);
+        await vi.waitFor(() => {
+          expect(appendFileSpy).toHaveBeenCalledWith(
+            expect.stringContaining('flush-timeout-session'),
+            expectOtelDebugLogLine(
+              'WARN',
+              'Timed out flushing local traces after 5ms',
+            ),
+            'utf8',
+          );
+        });
+      });
+    } finally {
+      flushSpy.mockRestore();
+      appendFileSpy.mockRestore();
+      mkdirSpy.mockRestore();
+      unlinkSpy.mockRestore();
+      symlinkSpy.mockRestore();
+    }
+  });
+
+  it('does not log a timeout warning when forceFlushTraces completes in time', async () => {
+    const appendFileSpy = vi
+      .spyOn(fs, 'appendFile')
+      .mockResolvedValue(undefined);
+    const mkdirSpy = vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
+    const flushSpy = vi
+      .spyOn(LocalSessionLlmSpanProcessor.prototype, 'forceFlush')
+      .mockResolvedValue(undefined);
+    try {
+      stub({
+        getTelemetryEnabled: false,
+        getLocalSessionTraceDir: path.join(os.tmpdir(), 'qwen-sdk-flush-ok'),
+      });
+      await initializeTelemetry(mockConfig);
+      await withDebugLogFile('flush-ok-session', async () => {
+        await forceFlushTraces(50);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const timeoutWrites = appendFileSpy.mock.calls.filter((call) =>
+          String(call[1]).includes('Timed out flushing local traces'),
+        );
+        expect(timeoutWrites).toEqual([]);
+      });
+    } finally {
+      flushSpy.mockRestore();
+      appendFileSpy.mockRestore();
+      mkdirSpy.mockRestore();
+    }
+  });
+
+  it('keeps instrumentation and traceparent extraction with only a logs OTLP endpoint', async () => {
+    stub({
+      getTelemetryEnabled: true,
+      getTelemetryOtlpProtocol: 'http',
+      getTelemetryOtlpEndpoint: '',
+      getTelemetryOtlpLogsEndpoint: 'http://logs-host/v1/logs',
+    });
+    await initializeTelemetry(mockConfig);
+
+    expect(isTelemetrySdkInitialized()).toBe(true);
+    const options = sdkOptions() as { instrumentations?: unknown[] };
+    expect(options.instrumentations?.length).toBeGreaterThan(0);
+    const extracted = extractDaemonHttpTraceContext({
+      traceparent: `00-${'7'.repeat(32)}-${'8'.repeat(16)}-01`,
+    });
+    expect(trace.getSpanContext(extracted!)?.traceId).toBe('7'.repeat(32));
+  });
+
   it('explicitly disables metrics when no HTTP metrics endpoint is configured', async () => {
     viaHttp('', {
       getTelemetryOtlpTracesEndpoint: 'http://traces-host/v1/traces',
@@ -1175,10 +1345,9 @@ describe('Telemetry SDK', () => {
       // prefix `"http"`, which startsWith-matched every outbound request and
       // silently disabled all instrumentation. Now: undefined + diag warning.
       const warnSpy = vi.spyOn(diag, 'warn').mockImplementation(() => {});
-      const ignores = await undiciIgnores(
-        'not-a-valid-url',
-        NO_SIGNAL_ENDPOINTS,
-      );
+      const ignores = await undiciIgnores('not-a-valid-url', {
+        getTelemetryOtlpTracesEndpoint: 'http://traces-host/v1/traces',
+      });
       // No prefix → hook is a no-op, so outbound LLM requests are NOT masked
       // (the old "http" fallback masked everything).
       expect(ignores(...OPENAI)).toBe(false);

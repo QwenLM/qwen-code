@@ -24,11 +24,42 @@ export interface ScheduledRunDelivery {
   targets: ReadonlyArray<CronTaskDelivery['target']>;
 }
 
+interface LaterReply {
+  text: string;
+  activeJobId?: string;
+}
+
 interface OpenRun {
   delivery: ScheduledRunDelivery;
   interim: Promise<void>;
-  laterReplies?: string;
+  laterReplies: LaterReply[];
+}
+
+const REPLY_SEPARATOR = '\n\n';
+
+/** Joins the replies; over the size limit, the oldest text goes. */
+function joinReplies(replies: readonly LaterReply[]): {
+  text: string;
   replyStarts: number[];
+} {
+  let text = '';
+  const starts: number[] = [];
+  for (const reply of replies) {
+    if (text) {
+      text += REPLY_SEPARATOR;
+      starts.push(text.length);
+    }
+    text += reply.text;
+  }
+  let dropped = Math.max(0, text.length - MAX_CHANNEL_DELIVERY_TEXT_LENGTH);
+  // A code point starting just before the cut may span both sides of it.
+  if ((text.codePointAt(dropped - 1) ?? 0) > 0xffff) dropped++;
+  return {
+    text: text.slice(dropped),
+    replyStarts: starts
+      .filter((offset) => offset > dropped)
+      .map((offset) => offset - dropped),
+  };
 }
 
 /**
@@ -85,39 +116,41 @@ export class SessionChannelDeliveries {
       return;
     }
     const interim = this.#submitScheduled(delivery, reply, 'interim');
-    this.#openRuns.set(workChainId, { delivery, interim, replyStarts: [] });
+    this.#openRuns.set(workChainId, { delivery, interim, laterReplies: [] });
   }
 
   owesLastReply(workChainId: string | undefined): boolean {
     return workChainId !== undefined && this.#openRuns.has(workChainId);
   }
 
-  recordReply(workChainId: string | undefined, reply: string): void {
+  /**
+   * `activeJobId` names the recurring job whose check wrote the reply, if that
+   * job stays scheduled. Such a reply reports progress, so the next check of
+   * the same job replaces it. The check that ends the job replaces nothing: the
+   * report may have come one check earlier.
+   */
+  recordReply(
+    workChainId: string | undefined,
+    reply: string,
+    activeJobId?: string,
+  ): void {
     const run =
       workChainId === undefined ? undefined : this.#openRuns.get(workChainId);
     if (!run || !reply.trim()) return;
     // The report may not be the last reply: a late notice from other work of
-    // the run can start one more turn. Over the limit, the oldest text goes.
-    const previous = run.laterReplies;
-    if (!previous) {
-      run.laterReplies = reply;
-      return;
-    }
-    const combined = `${previous}\n\n${reply}`;
-    let dropped = Math.max(
-      0,
-      combined.length - MAX_CHANNEL_DELIVERY_TEXT_LENGTH,
+    // the run can start one more turn.
+    const replies = run.laterReplies.filter(
+      (earlier) =>
+        activeJobId === undefined || earlier.activeJobId !== activeJobId,
     );
-    // A code point starting just before the cut may span both sides of it.
-    if ((combined.codePointAt(dropped - 1) ?? 0) > 0xffff) dropped++;
-    run.laterReplies = combined.slice(dropped);
-    const start = run.laterReplies.length - reply.length;
-    if (dropped > 0) {
-      run.replyStarts = run.replyStarts
-        .filter((offset) => offset > dropped)
-        .map((offset) => offset - dropped);
+    replies.push({ text: reply, activeJobId });
+    // Text that the size limit would cut anyway is not retained.
+    let size = 0;
+    let first = replies.length;
+    while (first > 0 && size < MAX_CHANNEL_DELIVERY_TEXT_LENGTH) {
+      size += replies[--first]!.text.length;
     }
-    if (start > 0) run.replyStarts.push(start);
+    run.laterReplies = replies.slice(first);
   }
 
   /** Sends the later replies of every open run whose work has settled. */
@@ -131,10 +164,11 @@ export class SessionChannelDeliveries {
       for (const [workChainId, run] of this.#openRuns) {
         if (this.host.hasPendingWork(workChainId)) continue;
         this.#openRuns.delete(workChainId);
-        const { delivery, interim, laterReplies, replyStarts } = run;
-        if (laterReplies) {
+        const { delivery, interim, laterReplies } = run;
+        if (laterReplies.length > 0) {
+          const { text, replyStarts } = joinReplies(laterReplies);
           void interim.then(() =>
-            this.#submitScheduled(delivery, laterReplies, 'final', replyStarts),
+            this.#submitScheduled(delivery, text, 'final', replyStarts),
           );
         }
       }

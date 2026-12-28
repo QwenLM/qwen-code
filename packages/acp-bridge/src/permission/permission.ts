@@ -53,6 +53,8 @@ export interface PermissionRequestRecord {
   readonly sessionId: string;
   /** Admitted prompt that produced this permission request, when known. */
   readonly promptId?: string;
+  /** Child's id for withdrawing this specific permission request. */
+  readonly childRequestId?: string;
   /** ACP tool call that owns this permission for a detached workflow. */
   readonly workflowApprovalToolCallId?: string;
   readonly desktopProject?: true;
@@ -214,6 +216,8 @@ export interface PermissionMediator {
    * which carry their app call id rather than the turn's, end with it.
    */
   cancelForTurnCancel(sessionId: string): void;
+
+  cancelChildPermission?(sessionId: string, childRequestId: string): void;
 
   /** Withdraw the detached workflow's approval when its tool call ends. */
   cancelWorkflowApproval(sessionId: string, toolCallId: string): void;

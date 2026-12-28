@@ -20,8 +20,6 @@ import type {
   RefObject,
   DragEvent as ReactDragEvent,
   ChangeEvent as ReactChangeEvent,
-  MouseEvent as ReactMouseEvent,
-  PointerEvent as ReactPointerEvent,
 } from 'react';
 import { Tooltip as TooltipPrimitive } from 'radix-ui';
 import { useOptionalComposerWorkspace } from '../hooks/useComposerWorkspace.js';
@@ -135,6 +133,10 @@ import {
 } from '../utils/composerTag';
 import { isSafeImageSrc } from './messages/Markdown';
 import { ModeIcon } from './ModeIcon';
+import {
+  ApprovalModeContent,
+  ApprovalModeMeasurements,
+} from './ChatEditor-approval-mode';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
@@ -185,6 +187,7 @@ import {
   ComposerVoiceControls,
   useComposerVoiceBridge,
 } from './composer/ComposerVoiceControls';
+import { useComposerButtonPress } from './composer/useComposerButtonPress';
 import { useSimpleComposerPress } from './composer/useSimpleComposerPress';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
@@ -198,6 +201,7 @@ import {
   ChevronRightIcon,
   GitBranchIcon,
   PanelBottomCloseIcon,
+  PlayIcon,
   SettingsIcon,
   Settings2Icon,
   FolderClosedIcon,
@@ -211,6 +215,8 @@ import {
   XIcon,
 } from 'lucide-react';
 import { FileTypeIcon } from './FileTypeIcon';
+import { ComposerReplyQuotes } from './composer/ComposerReplyQuotes';
+import type { ReplyQuote } from '../utils/reply-quote';
 import { FileAttachmentContent } from './FileAttachmentContent';
 import {
   WorkspaceSelector,
@@ -317,7 +323,10 @@ interface ChatEditorProps {
     commitAccepted?: import('../hooks/useComposerCore').ComposerSubmitCommit,
     metadata?: ComposerSubmitMetadata,
   ) => boolean | void;
-  onInputTextChange?: (text: string) => void;
+  onInputTextChange?: (
+    text: string,
+    suppressSessionSuggestion?: boolean,
+  ) => void;
   onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
   onDraftReplaced?: () => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
@@ -326,6 +335,7 @@ interface ChatEditorProps {
   cycleModeOnTab?: boolean;
   onToggleShortcuts?: () => void;
   onCancel?: () => void;
+  continueAction?: { label: string; pending: boolean; onClick: () => void };
   isRunning?: boolean;
   isPreparing?: boolean;
   /** First Esc armed a cancel — the send button shows an "Esc to stop" hint. */
@@ -335,6 +345,8 @@ interface ChatEditorProps {
   submitDisabled?: boolean;
   placeholderText?: string;
   commands: CommandInfo[];
+  reservedSlashCommandNames?: readonly string[];
+  resolveSlashCommand?: (input: string) => boolean;
   skills?: SkillInfo[];
   onSkillsOpenChange?: (open: boolean) => void;
   skillsLoading?: boolean;
@@ -516,11 +528,13 @@ interface ChatEditorProps {
   composerInputVersion?: number;
   builtinAtProviders?: WebShellBuiltinAtProvidersConfig;
   atProviders?: readonly WebShellAtProvider[];
+  assetSource?: import('../hooks/use-asset-reference').AssetSource;
   composerTagIcons?: WebShellComposerTagIconMap;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
   preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
@@ -1957,6 +1971,8 @@ export const ChatEditor = memo(
       submitDisabled = false,
       placeholderText = 'Type a message...',
       commands,
+      reservedSlashCommandNames,
+      resolveSlashCommand,
       skills = [],
       onSkillsOpenChange,
       skillsLoading = false,
@@ -2080,6 +2096,7 @@ export const ChatEditor = memo(
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
+      onLocateReplyQuote,
       preparePastedImage,
       onImagePreview,
       draftImagePreviewInComposer,
@@ -2270,6 +2287,8 @@ export const ChatEditor = memo(
       fileDragEnabled: attachmentsEnabled,
       placeholderText,
       commands,
+      reservedSlashCommandNames,
+      resolveSlashCommand,
       skills,
       allowEmptySlashMenu:
         Boolean(onSkillsOpenChange) &&
@@ -2293,6 +2312,7 @@ export const ChatEditor = memo(
       composerInputVersion,
       builtinAtProviders: resolvedBuiltinAtProviders,
       atProviders: resolvedAtProviders,
+      assetSource: props.assetSource,
       atWorkspaceCwd,
       composerScopeKey,
       disableLegacyHistoryFallback:
@@ -2891,30 +2911,8 @@ export const ChatEditor = memo(
     const gitModeDraft = gitModeDraftProp ?? internalGitModeDraft;
     const setGitModeDraft = onGitModeDraftChange ?? setInternalGitModeDraft;
     const isMobile = Boolean(core.mobileComposer);
-    // Touch-down blur guard shared by the mobile Send and Stop controls. Do
-    // not dismiss the software keyboard between touch-down and click: the
-    // resulting viewport resize would move the control out from under the same
-    // tap before its click is dispatched (#12462).
-    //
-    // Gate it on the pointer that started the press, not the composer backend:
-    // the history-search panel closes on an *unprevented* window `mousedown`
-    // (useComposerCore's outside handler bails on `defaultPrevented`), so
-    // swallowing a real mouse press would leave the panel open over the
-    // just-sent draft. A finger always emits `touchstart` first — which closes
-    // the panel — before the compatibility `mousedown`, so only touch presses
-    // suppress the blur.
-    const pressWasTouchRef = useRef(false);
-    const touchDownGuard = {
-      onTouchStart: () => {
-        pressWasTouchRef.current = true;
-      },
-      onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
-        pressWasTouchRef.current = event.pointerType !== 'mouse';
-      },
-      onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => {
-        if (pressWasTouchRef.current) event.preventDefault();
-      },
-    };
+    const { touchDownGuard, recordContinuePress, isRepeatedStopPress } =
+      useComposerButtonPress();
     const [mobileFocused, setMobileFocused] = useState(false);
     const mobileFocus = useMobileEditingFocus();
     const [expandedEditor, setExpandedEditor] = useState(false);
@@ -2947,6 +2945,7 @@ export const ChatEditor = memo(
       workspace: false,
       gitBranchDetails: false,
       gitBranch: false,
+      mode: false,
       plan: false,
       workflow: false,
       model: false,
@@ -3278,13 +3277,19 @@ export const ChatEditor = memo(
     // must stay usable throughout (mobile/simple have no other composer exit).
     const cancelPreparing = isPreparing || core.pendingImageBatchCount > 0;
     const composerPreparing = cancelPreparing || core.submitPreparing;
-    const simpleIdle =
-      isSimple && !core.hasContent && !isRunning && !composerPreparing;
+    const idle = !core.hasContent && !isRunning && !composerPreparing;
+    const continueAction =
+      idle && !voiceActive ? props.continueAction : undefined;
+    const showPrimaryButton = !idle || voiceActive || Boolean(continueAction);
+    const simpleIdle = isSimple && idle;
+    const replyQuotes = core.replyQuotes ?? [];
     const simpleEditing =
       isSimple &&
       isMobile &&
       !voiceActive &&
-      (mobileFocused || Boolean(core.mobileComposer?.value));
+      (mobileFocused ||
+        Boolean(core.mobileComposer?.value) ||
+        replyQuotes.length > 0);
     const canHold =
       simpleIdle &&
       core.mobileComposer?.value === '' &&
@@ -3839,6 +3844,9 @@ export const ChatEditor = memo(
                 },
               ]
             : []),
+          ...(showModeAction
+            ? [{ id: 'mode', expansionWidth: expansionWidth('mode') }]
+            : []),
           ...(showPlanToolbarControl
             ? [{ id: 'plan', expansionWidth: expansionWidth('plan') }]
             : []),
@@ -3883,6 +3891,9 @@ export const ChatEditor = memo(
             showAddMenuAction: Boolean(showAddMenuAction),
             mobileVoiceActive,
             liveVoiceSupported: voiceBridge.liveVoiceSupported,
+            liveInlineAllowed:
+              voiceBridge.liveVoiceSupported &&
+              (!showPrimaryButton || voiceBridge.liveVoiceActive),
           });
         const itemVisibility = getToolbarItemVisibilityWithHysteresis({
           availableWidth: labelBudget,
@@ -3907,6 +3918,7 @@ export const ChatEditor = memo(
           workspace: itemVisibility.workspace ?? false,
           gitBranchDetails: itemVisibility.gitBranchDetails ?? false,
           gitBranch: itemVisibility.gitBranch ?? false,
+          mode: itemVisibility.mode ?? false,
           plan: itemVisibility.plan ?? false,
           workflow: itemVisibility.workflow ?? false,
           model: itemVisibility.model ?? false,
@@ -3972,12 +3984,14 @@ export const ChatEditor = memo(
       voiceActive,
       mobileVoiceActive,
       showMobileStopButton,
+      showPrimaryButton,
       voiceBridge.liveVoiceSupported,
       voiceBridge.liveVoiceActive,
       modelLabelReady,
       isSimple,
       isMobile,
       showMobileControlsRow,
+      modeLabel,
       planLabel,
       normalizedModelChipLabel,
       sessionName,
@@ -4125,7 +4139,8 @@ export const ChatEditor = memo(
               ? {
                   onSelect: handleAddMenuBtw,
                   disabledReason:
-                    core.hasAttachments || core.pendingImageBatchCount > 0
+                    core.handle.hasAttachments() ||
+                    core.pendingImageBatchCount > 0
                       ? t('composerAdd.btw.textOnly')
                       : isPreparing
                         ? t('common.loading')
@@ -4153,11 +4168,14 @@ export const ChatEditor = memo(
         />
       );
 
+    const showModeLabel = !showMobileControlsRow && toolbarLabelVisibility.mode;
     const sessionControls = (
       <>
         {showModeAction && (
           <div
-            className={`${styles.dropdownWrapper} ${styles.dropdownWrapperCompact}`}
+            className={`${styles.dropdownWrapper} ${
+              showModeLabel ? '' : styles.dropdownWrapperCompact
+            }`}
             onFocus={(event) => {
               modeControlHadFocusRef.current = true;
               if (event.target instanceof HTMLElement) {
@@ -4191,7 +4209,9 @@ export const ChatEditor = memo(
               tooltip={modeLabel}
               trigger={
                 <button
-                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${styles.toolBtnCompact} ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
+                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${
+                    showModeLabel ? '' : styles.toolBtnCompact
+                  } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
                   data-web-shell-mode-button
                   {...touchDownGuard}
                   disabled={modeControlGone}
@@ -4204,9 +4224,10 @@ export const ChatEditor = memo(
                   aria-label={t('status.mode')}
                   aria-description={modeLabel}
                 >
-                  <span className={styles.toolBtnModeIcon}>
-                    <ModeIcon mode={currentMode} />
-                  </span>
+                  <ApprovalModeContent
+                    mode={currentMode}
+                    label={showModeLabel ? modeLabel : undefined}
+                  />
                 </button>
               }
             />
@@ -4826,6 +4847,7 @@ export const ChatEditor = memo(
                   liveVoicePortalContainer={liveVoicePortalContainer}
                   liveVoicePortalVariant={collapsedVoice?.livePortalVariant}
                   hideInactiveLiveTrigger={
+                    showPrimaryButton ||
                     isSimple ||
                     (isMobile &&
                       Boolean(showAddMenuAction) &&
@@ -4875,6 +4897,10 @@ export const ChatEditor = memo(
               </button>
             )}
             <button
+              type="button"
+              hidden={!showPrimaryButton}
+              data-web-shell-composer-continue={continueAction ? '' : undefined}
+              aria-disabled={continueAction?.pending || undefined}
               className={
                 submitLoading || stopAffordance
                   ? `${styles.sendBtn} ${styles.sendBtnRunning}${
@@ -4883,42 +4909,59 @@ export const ChatEditor = memo(
                   : styles.sendBtn
               }
               disabled={
-                submitLoading
-                  ? true
-                  : stopAffordance
-                    ? !onCancel
-                    : core.submitBlocked || (!core.hasContent && !voiceActive)
+                continueAction
+                  ? disabled
+                  : submitLoading ||
+                    (stopAffordance
+                      ? !onCancel
+                      : core.submitBlocked ||
+                        (!core.hasContent && !voiceActive))
               }
-              data-web-shell-composer-submit
+              data-web-shell-composer-submit={continueAction ? undefined : true}
               {...touchDownGuard}
+              onKeyDown={(e) => {
+                // Key auto-repeat must not activate the Stop button that replaces Play.
+                if (e.repeat && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault();
+                }
+              }}
               onClick={(e) => {
                 e.stopPropagation();
+                if (continueAction) {
+                  if (continueAction.pending) return;
+                  recordContinuePress(e);
+                  continueAction.onClick();
+                  return;
+                }
                 if (submitLoading) {
                   return;
                 }
                 if (stopAffordance) {
-                  onCancel?.();
+                  if (!isRepeatedStopPress(e)) onCancel?.();
                   return;
                 }
                 core.submitText();
               }}
               aria-label={
-                submitLoading
+                continueAction?.label ??
+                (submitLoading
                   ? t('common.loading')
                   : stopAffordance
                     ? cancelArmed && !isMobile
                       ? t('stream.cancelArmed')
                       : t(isMobile ? 'composerMobile.stop' : 'stream.cancel')
-                    : t('editor.send')
+                    : t('editor.send'))
               }
               title={
                 isRunning && cancelArmed && !isMobile
                   ? t('stream.cancelArmed')
-                  : undefined
+                  : continueAction?.label
               }
             >
-              {submitLoading ? (
+              {submitLoading || continueAction?.pending ? (
                 <LoadingIcon />
+              ) : continueAction ? (
+                <PlayIcon size={16} fill="currentColor" aria-hidden="true" />
               ) : stopAffordance ? (
                 cancelArmed && !isMobile ? (
                   <span className={styles.escLabel} aria-hidden="true">
@@ -5221,11 +5264,23 @@ export const ChatEditor = memo(
                 })}
               </div>
             )}
-            {(core.composerTags.length > 0 || core.pastedFiles.length > 0) && (
+            {(replyQuotes.length > 0 ||
+              core.composerTags.length > 0 ||
+              core.pastedFiles.length > 0) && (
               <div
                 className={styles.attachments}
                 data-web-shell-composer-attachments
               >
+                <ComposerReplyQuotes
+                  quotes={replyQuotes}
+                  isMobile={isMobile}
+                  disabled={disabled}
+                  onLocate={onLocateReplyQuote}
+                  onRemove={(i) => {
+                    core.removeReplyQuote?.(i);
+                    core.focus();
+                  }}
+                />
                 {core.composerTags.length > 0 && (
                   <TooltipPrimitive.Provider
                     delayDuration={0}
@@ -5265,7 +5320,8 @@ export const ChatEditor = memo(
                                 : undefined
                             }
                             onRemove={
-                              tag.removable !== false
+                              tag.removable !== false &&
+                              (!disabled || tag.kind !== 'table-selection')
                                 ? () => {
                                     core.removeTopTag(tag.id);
                                     core.viewRef.current?.focus();
@@ -5781,6 +5837,12 @@ export const ChatEditor = memo(
                   {renderGitBranchMeasure(false, false, 'gitBranch:label')}
                   {renderGitBranchMeasure(false, true, 'gitBranch:expanded')}
                 </>
+              )}
+              {showModeAction && (
+                <ApprovalModeMeasurements
+                  mode={currentMode}
+                  label={modeLabel}
+                />
               )}
               {showPlanChip && (
                 <>

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isCsiFilesCapability } from './managed-csi-file-profile.js';
 import {
   ManagedToolExecutor,
@@ -22,8 +22,10 @@ import {
   constants,
   promises as fs,
   mkdirSync,
+  readdirSync,
   type BigIntStats,
 } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type express from 'express';
 import type { Application, Response } from 'express';
@@ -42,10 +44,18 @@ import {
   type ManagedContextOutcome,
 } from './managed-context-envelope.js';
 import { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { RemoteShellResultPublisher } from './remote-shell-result-publication.js';
 import type { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
-import { ManagedRuntimeLedger } from './managed-runtime-ledger.js';
-import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
+import type { ManagedExtensionProcessOwners } from './managed-extension-process.js';
+import {
+  ManagedRuntimeLedger,
+  processNamespace,
+} from './managed-runtime-ledger.js';
+import {
+  registerManagedRuntimeFenceRoute,
+  registerManagedRuntimeToolRoutes,
+} from './managed-runtime-tool-routes.js';
 import { registerManagedRuntimeToolV3Routes } from './managed-runtime-tool-v3-routes.js';
 import { registerManagedRuntimeToolV4Routes } from './managed-runtime-tool-v4-routes.js';
 import {
@@ -202,6 +212,11 @@ export async function prepareManagedContextDependencies(
   };
 }
 
+const debugLogger = createDebugLogger('MANAGED_CONTEXT_WORKER');
+
+/** `ledger.json` is the name that workers used before they kept one each. */
+const WORKER_LEDGER_FILE = /^ledger(-[0-9a-f-]+)?\.json$/u;
+
 const REFUSAL_MESSAGES = Object.freeze({
   managed_runtime_attestation_invalid:
     'Managed Runtime attestation request is invalid.',
@@ -239,13 +254,36 @@ export class ManagedContextMount {
    * that path below the pinned root, with no symbolic link on the way.
    */
   async resolve(cwdRelative: string): Promise<string | undefined> {
+    return this.resolveDirectory(cwdRelative, true);
+  }
+
+  /**
+   * Re-check a previously resolved directory after an asynchronous lazy tool
+   * load without repeating the storage verification already performed at entry
+   * (and without adding an extra O(N) mount verification to the hot path).
+   */
+  async revalidateDirectory(cwdRelative: string): Promise<boolean> {
+    return (await this.resolveDirectory(cwdRelative, false)) !== undefined;
+  }
+
+  private async resolveDirectory(
+    cwdRelative: string,
+    verifyStorage: boolean,
+  ): Promise<string | undefined> {
     if (!isHostAbsolute(this.#mountRoot)) {
       return undefined;
+    }
+    if (cwdRelative !== '') {
+      try {
+        normalizeWorkspaceRelativePath(cwdRelative);
+      } catch {
+        return undefined;
+      }
     }
     let rootStats: BigIntStats;
     let directory: string;
     try {
-      await this.verifyStorage?.();
+      if (verifyStorage) await this.verifyStorage?.();
       const root = await fs.realpath(this.#mountRoot);
       rootStats = await fs.stat(root, { bigint: true });
       directory = path.join(root, ...cwdRelative.split('/'));
@@ -462,6 +500,9 @@ export function selectShellCapturePublisher(
         publisher: selected,
       };
     },
+    discardWorkerRun(executionCallId) {
+      remotePublishers.discardWorkerRun?.(executionCallId);
+    },
     releaseExecution(executionCallId) {
       remotePublishers.releaseExecution(executionCallId);
     },
@@ -482,6 +523,12 @@ function wrapExternalPublicationPublisher(
     get hasInstalledPublication() {
       return fallback.hasInstalledPublication;
     },
+    get retiresOnDrainProof() {
+      return (
+        externalPublication.retiresOnDrainProof === true ||
+        fallback.retiresOnDrainProof === true
+      );
+    },
     async prepare(request) {
       if (
         !request.capture.background &&
@@ -499,10 +546,15 @@ function wrapExternalPublicationPublisher(
         publisher: prepared.publisher ?? fallback,
       };
     },
-    discardWorkerRun(executionCallId) {
-      fallback.discardWorkerRun?.(executionCallId);
+    async discardWorkerRun(executionCallId) {
+      if (externalPublication.hasExecution(executionCallId)) {
+        await externalPublication.discardWorkerRun?.(executionCallId);
+        return;
+      }
+      await fallback.discardWorkerRun?.(executionCallId);
     },
     releaseExecution(executionCallId) {
+      externalPublication.releaseExecution?.(executionCallId);
       fallback.releaseExecution?.(executionCallId);
     },
   };
@@ -555,19 +607,36 @@ export function registerManagedContextRoutes(
           .digest('hex'),
       )
     : undefined;
+  // An external worker can be restarted in place on the same boot document, so
+  // each of its processes keeps a ledger that the next one can account for.
+  const restartable = transport === 'external';
+  // Background commands run in units that the ledger does not name.
+  const accountable =
+    restartable && !process.env['QWEN_MANAGED_HOOK_CGROUP_ROOT'];
+  let predecessors: string[] = [];
   if (extensionConfiguration && !ledger && processDirectory) {
     mkdirSync(processDirectory, { recursive: true, mode: 0o700 });
+    if (restartable)
+      predecessors = readdirSync(processDirectory)
+        .filter((file) => WORKER_LEDGER_FILE.test(file))
+        .map((file) => path.join(processDirectory, file));
     const pgid = readCurrentProcessGroupId();
     if (!Number.isSafeInteger(pgid) || pgid < 2)
       throw new Error('Worker process group is unavailable.');
     ledger = ManagedRuntimeLedger.create({
-      workFile: path.join(processDirectory, 'ledger.json'),
+      workFile: path.join(
+        processDirectory,
+        restartable ? `ledger-${randomUUID()}.json` : 'ledger.json',
+      ),
       worker: {
         pid: process.pid,
         pgid,
         groupOwned: false,
         incarnation: boot.runtimeIncarnation,
         startedAt: Date.now(),
+        ...(accountable
+          ? { uptimeMs: os.uptime() * 1000, namespace: processNamespace() }
+          : {}),
       },
     });
   }
@@ -857,11 +926,12 @@ export function registerManagedContextRoutes(
       return undefined;
     }
     const binding = installations.installed(sessionId);
-    const directory = binding && (await mount.resolve(binding.cwdRelative));
+    if (!binding) return undefined;
+    const directory = await mount.resolve(binding.cwdRelative);
     if (directory === undefined || !isActive()) {
       return undefined;
     }
-    return { directory, isActive };
+    return { directory, isActive, cwdRelative: binding.cwdRelative };
   };
   executor = new ManagedToolExecutor(
     async (reference, invocation) => {
@@ -869,7 +939,7 @@ export function registerManagedContextRoutes(
       if (!resolved) {
         return undefined;
       }
-      const { directory, isActive } = resolved;
+      const { directory, isActive, cwdRelative } = resolved;
       // Built lazily so failed extension admission or read-only asset tools
       // never register an orphaned base sessionProjectDir / sessionModel entry.
       const sessionId = runtimeSessionKey(
@@ -882,6 +952,18 @@ export function registerManagedContextRoutes(
       if (!cache || !isActive()) {
         return undefined;
       }
+      const revalidate = async () => {
+        if (!isActive()) return false;
+        const binding = installations.installed(reference.sessionId);
+        if (!binding || binding.cwdRelative !== cwdRelative) return false;
+        if (!(await mount.revalidateDirectory(cwdRelative))) return false;
+        const current = installations.installed(reference.sessionId);
+        return (
+          isActive() &&
+          current !== undefined &&
+          current.cwdRelative === cwdRelative
+        );
+      };
       const createBaseToolSet = async (): Promise<ManagedToolSet> => ({
         ...cache.getOrCreate({
           sessionId,
@@ -891,6 +973,7 @@ export function registerManagedContextRoutes(
           disableShell: shellDisabled,
         }),
         isActive,
+        revalidate,
       });
       let toolSet: ManagedToolSet;
       if (invocation) {
@@ -903,12 +986,9 @@ export function registerManagedContextRoutes(
           createBaseToolSet,
         );
         if (resident) {
-          const { restrictManagedToolMapToResident } =
+          const { restrictManagedToolSetToResident } =
             await loadManagedToolSetCacheModule();
-          toolSet = {
-            ...toolSet,
-            tools: restrictManagedToolMapToResident(toolSet.tools),
-          };
+          toolSet = restrictManagedToolSetToResident(toolSet);
         }
       } else {
         toolSet = await createBaseToolSet();
@@ -916,6 +996,7 @@ export function registerManagedContextRoutes(
       return {
         ...toolSet,
         isActive: toolSet.isActive ?? isActive,
+        revalidate: toolSet.revalidate ?? revalidate,
       };
     },
     publisher,
@@ -1142,6 +1223,14 @@ export function registerManagedContextRoutes(
   if (publisher) {
     registerManagedRuntimeToolV3Routes(app, boot, executor);
   }
+  if (restartable && extensionProcesses) {
+    registerManagedRuntimeFenceRoute(
+      app,
+      boot,
+      executor,
+      settlePredecessors(predecessors, extensionProcesses),
+    );
+  }
   remotePublishers?.register(
     app,
     boot,
@@ -1153,6 +1242,38 @@ export function registerManagedContextRoutes(
       installations.installed(sessionId) !== undefined,
   );
   return executor;
+}
+
+/**
+ * Stops what earlier processes of this worker left running. Resolves to the
+ * identity of that evidence, or to undefined when there was no earlier process
+ * or something of it may still run.
+ */
+async function settlePredecessors(
+  ledgers: readonly string[],
+  owners: ManagedExtensionProcessOwners,
+): Promise<string | undefined> {
+  if (ledgers.length === 0) return undefined;
+  try {
+    const settled = await Promise.all(
+      ledgers.map((ledger) => ManagedRuntimeLedger.settlePredecessor(ledger)),
+    );
+    // Extension processes have their own records, so an unproven ledger does not
+    // keep them running, unless its worker may still use them.
+    const exited = ledgers.every(
+      (ledger, index) =>
+        settled[index] || ManagedRuntimeLedger.predecessorExited(ledger),
+    );
+    if (exited && (await owners.stopRecovered()) && settled.every(Boolean))
+      return `external-worker-restart:${randomUUID()}`;
+  } catch (error) {
+    debugLogger.warn(
+      `Managed Runtime worker could not settle its predecessor: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+  return undefined;
 }
 
 /**

@@ -36,6 +36,7 @@ import {
   useManagedLocalOps,
   type ManagedLocalOpsControllerState,
 } from './managed-local-ops-diagnostics';
+import { ManagedLocalWorkerCard } from './ManagedLocalWorkerCard';
 import styles from './ManagedLocalOpsCard.module.css';
 
 export type {
@@ -515,6 +516,7 @@ function ManagedLocalOpsCardBody({
 
       {status && (
         <>
+          <ManagedLocalWorkerCard request={requester} />
           {liveTakeoverActive && (
             <div
               className={styles.takeoverBanner}

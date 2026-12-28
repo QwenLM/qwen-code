@@ -6,7 +6,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_HOSTED_HARNESS_DRAIN_TIMEOUT_MS,
+  DEFAULT_HOSTED_HARNESS_MAX_IMPORTS,
   hostedHarnessDrainTimeoutMs,
+  hostedHarnessMaxImports,
   hostedHarnessMaxSessions,
   hostedHarnessMaxTurns,
   hostedRecoveryImages,
@@ -230,6 +232,19 @@ describe('Hosted Harness profile', () => {
         );
       },
     );
+
+    it('defaults and validates QWEN_HOSTED_HARNESS_MAX_IMPORTS', () => {
+      expect(hostedHarnessMaxImports()).toBe(
+        DEFAULT_HOSTED_HARNESS_MAX_IMPORTS,
+      );
+      vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_IMPORTS', '4');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+      expect(hostedHarnessMaxImports()).toBe(4);
+      vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_IMPORTS', '0');
+      expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+        'QWEN_HOSTED_HARNESS_MAX_IMPORTS must be a positive integer',
+      );
+    });
 
     it('reads the recovery image mode and refuses an unknown one', () => {
       expect(hostedRecoveryImages()).toBeUndefined();

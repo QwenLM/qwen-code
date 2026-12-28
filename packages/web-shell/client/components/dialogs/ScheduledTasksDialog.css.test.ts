@@ -25,3 +25,21 @@ describe('ScheduledTasksDialog toggle', () => {
     );
   });
 });
+
+describe('ScheduledTasksDialog accessibility styles', () => {
+  it('renders each run diagnostic segment as its own block', () => {
+    expect(dialogCss).toMatch(
+      /\.runDescription > span\s*\{[^}]*display:\s*block/,
+    );
+    expect(dialogCss).toMatch(
+      /\.runDescription > span:first-child\s*\{[^}]*color:\s*var\(--foreground\)/,
+    );
+  });
+
+  it('mixes warning color with foreground for AA contrast', () => {
+    const warning = dialogCss.match(/(^|\n)\.warning\s*\{[^}]*\}/)?.[0];
+    expect(warning).toMatch(
+      /color:\s*color-mix\(in srgb, var\(--destructive\) 75%, var\(--foreground\)\)/,
+    );
+  });
+});

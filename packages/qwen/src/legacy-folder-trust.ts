@@ -17,7 +17,8 @@ import {
   resolveTrustDecision,
 } from '@qwen-code/settings/config/trust-precedence.js';
 import stripJsonComments from 'strip-json-comments';
-import { isRecord, stripJsonc } from './legacy-settings-migration.js';
+import { isRecord } from './legacy-settings-keys.js';
+import { stripJsonc } from './legacy-settings-migration.js';
 
 const TRUST_LEVELS = ['TRUST_FOLDER', 'TRUST_PARENT', 'DO_NOT_TRUST'];
 

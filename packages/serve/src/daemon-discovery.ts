@@ -78,6 +78,8 @@ export interface DaemonDiscoveryRecord {
    * Absent on records written before this field existed.
    */
   startupWorkspaces?: string[];
+  /** Explicit Managed-only imports, never the gateway's internal root. */
+  managedOnlyWorkspaces?: string[];
   /** Resolved configured Conversations root, retained across daemon restart. */
   conversationsDir?: string;
   /** Whether the Web Shell was enabled at startup. */
@@ -416,6 +418,9 @@ function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
         record['startupWorkspaces'].every(
           (workspace) => typeof workspace === 'string' && workspace.length > 0,
         ))) &&
+    (record['managedOnlyWorkspaces'] === undefined ||
+      (Array.isArray(record['managedOnlyWorkspaces']) &&
+        record['managedOnlyWorkspaces'].every(isValidAbsoluteDirPath))) &&
     (record['conversationsDir'] === undefined ||
       isValidAbsoluteDirPath(record['conversationsDir'])) &&
     (record['web'] === undefined || typeof record['web'] === 'boolean') &&
@@ -554,6 +559,32 @@ export function discoveryWorkspaceCwds(
     .listEntries()
     .map((entry) => entry.workspaceCwd)
     .filter((cwd) => cwd !== exclude);
+}
+
+/**
+ * Startup workspace paths currently registered with a live daemon (primary
+ * first, excluding removed, internal, and dynamically-added workspaces).
+ * Mirrors `startupWorkspaces` in `daemon-<port>.json` so an in-place update
+ * restart neither resurrects removed `--workspace` entries nor promotes
+ * forgettable dynamic registrations to startup workspaces.
+ */
+export function startupWorkspaceCwds(
+  registry: Pick<WorkspaceRegistry, 'listEntries'>,
+): string[] {
+  const entries = registry
+    .listEntries()
+    .filter(
+      (entry) =>
+        (entry.primary || entry.startup === true) &&
+        !entry.internal &&
+        entry.state !== 'removed',
+    );
+  const primary = entries.find((entry) => entry.primary);
+  const secondaries = entries.filter((entry) => !entry.primary);
+  return [
+    ...(primary ? [primary.workspaceCwd] : []),
+    ...secondaries.map((entry) => entry.workspaceCwd),
+  ];
 }
 
 export interface DaemonDiscoveryTracker {

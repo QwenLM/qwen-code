@@ -159,6 +159,7 @@ export interface AgentToolResponsesFinalizedEvent {
     callId: string;
     responseParts: Part[];
     ruleReminderDigest?: string;
+    success?: boolean;
     durationMs?: number;
   }>;
   timestamp: number;
@@ -199,6 +200,8 @@ export interface AgentApprovalRequestEvent {
    */
   args: Record<string, unknown>;
   confirmationDetails: AgentConfirmationDetails;
+  /** Aborted when this approval is no longer awaiting an answer. */
+  approvalSignal?: AbortSignal;
   respond: (
     outcome: ToolConfirmationOutcome,
     payload?: Parameters<ToolCallConfirmationDetails['onConfirm']>[1],

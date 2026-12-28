@@ -181,7 +181,7 @@ for (const width of [1280, 390]) {
     expect(errors).toEqual([]);
   });
 
-  test(`Managed activity and lazy child diagnostics at ${width}px @smoke`, async ({
+  test(`Managed activity and lazy child diagnostics at ${width}px`, async ({
     page,
   }, testInfo) => {
     type Schemas = components['schemas'];
