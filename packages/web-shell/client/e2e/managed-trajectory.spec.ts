@@ -47,7 +47,7 @@ for (const width of [1280, 390]) {
     });
   });
 
-  test(`Managed trajectory detail inspector at ${width}px @smoke`, async ({
+  test(`Managed trajectory detail inspector at ${width}px`, async ({
     page,
   }, testInfo) => {
     const unexpected = await routeManagedTrajectoryApi(page);
@@ -68,7 +68,7 @@ for (const width of [1280, 390]) {
     });
   });
 
-  test(`Managed trajectory filters at ${width}px @smoke`, async ({
+  test(`Managed trajectory filters at ${width}px`, async ({
     page,
   }, testInfo) => {
     const unexpected = await routeManagedTrajectoryApi(page);

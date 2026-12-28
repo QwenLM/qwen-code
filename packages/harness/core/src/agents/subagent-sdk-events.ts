@@ -8,11 +8,22 @@
 import { randomUUID } from 'node:crypto';
 import type { QueryEvent } from '../core/query-event.js';
 import type { SystemMessage } from '../protocol/transcript/message.js';
+import { enqueuePendingNotification } from '../services/messageQueueManager.js';
+import {
+  buildTaskNotificationXml,
+  type TaskNotificationParams,
+} from '../services/taskNotification.js';
 import type { TaskRegistry } from '../tasks/task-registry.js';
 
 const MAX_QUEUE_SIZE = 1000;
 
-type EventMatcher = (event: QueryEvent) => boolean;
+type EventMatcher = (event: QueryEvent, deliveryToolUseId?: string) => boolean;
+
+interface QueuedEvent {
+  event: QueryEvent;
+  /** The active tool call that caused delivery. The wire event retains its launch ID. */
+  deliveryToolUseId?: string;
+}
 
 interface PendingWaiter {
   matches: EventMatcher;
@@ -20,8 +31,9 @@ interface PendingWaiter {
 }
 
 interface SessionEventQueue {
-  events: QueryEvent[];
+  events: QueuedEvent[];
   waiters: PendingWaiter[];
+  listeners: Set<() => void>;
 }
 
 const sessionQueues = new Map<string, SessionEventQueue>();
@@ -30,7 +42,7 @@ const backgroundTaskSignatures = new Map<string, string>();
 function getQueue(sessionId: string): SessionEventQueue {
   let queue = sessionQueues.get(sessionId);
   if (!queue) {
-    queue = { events: [], waiters: [] };
+    queue = { events: [], waiters: [], listeners: new Set() };
     sessionQueues.set(sessionId, queue);
   }
   return queue;
@@ -41,7 +53,11 @@ function cleanupQueue(sessionId: string): void {
   if (!queue) {
     return;
   }
-  if (queue.events.length === 0 && queue.waiters.length === 0) {
+  if (
+    queue.events.length === 0 &&
+    queue.waiters.length === 0 &&
+    queue.listeners.size === 0
+  ) {
     sessionQueues.delete(sessionId);
   }
 }
@@ -63,13 +79,27 @@ export function disposeSessionEventQueue(sessionId: string): void {
   sessionQueues.delete(sessionId);
 }
 
+/** Observe events left in the queue after any active tool waiter has had first claim. */
+export function onQueuedSubagentSdkEvent(
+  sessionId: string,
+  notify: () => void,
+): () => void {
+  const queue = getQueue(sessionId);
+  queue.listeners.add(notify);
+  return () => {
+    queue.listeners.delete(notify);
+    cleanupQueue(sessionId);
+  };
+}
+
 export function enqueueSubagentSdkEvent(
   sessionId: string,
   event: QueryEvent,
+  deliveryToolUseId?: string,
 ): void {
   const queue = getQueue(sessionId);
   const waiterIndex = queue.waiters.findIndex((waiter) =>
-    waiter.matches(event),
+    waiter.matches(event, deliveryToolUseId),
   );
   if (waiterIndex >= 0) {
     const [waiter] = queue.waiters.splice(waiterIndex, 1);
@@ -78,10 +108,11 @@ export function enqueueSubagentSdkEvent(
     return;
   }
 
-  queue.events.push(event);
+  queue.events.push({ event, deliveryToolUseId });
   if (queue.events.length > MAX_QUEUE_SIZE) {
     queue.events.shift();
   }
+  for (const notify of queue.listeners) notify();
 }
 
 export function drainSubagentSdkEvents(
@@ -94,12 +125,12 @@ export function drainSubagentSdkEvents(
   }
 
   const drained: QueryEvent[] = [];
-  const remaining: QueryEvent[] = [];
-  for (const event of queue.events) {
-    if (matches(event)) {
-      drained.push(event);
+  const remaining: QueuedEvent[] = [];
+  for (const entry of queue.events) {
+    if (matches(entry.event, entry.deliveryToolUseId)) {
+      drained.push(entry.event);
     } else {
-      remaining.push(event);
+      remaining.push(entry);
     }
   }
   queue.events = remaining;
@@ -141,11 +172,13 @@ export function waitForSubagentSdkEvent(
   signal?: AbortSignal,
 ): Promise<QueryEvent | null> {
   const queue = getQueue(sessionId);
-  const immediateIndex = queue.events.findIndex((event) => matches(event));
+  const immediateIndex = queue.events.findIndex(({ event, deliveryToolUseId }) =>
+    matches(event, deliveryToolUseId),
+  );
   if (immediateIndex >= 0) {
     const [event] = queue.events.splice(immediateIndex, 1);
     cleanupQueue(sessionId);
-    return Promise.resolve(event ?? null);
+    return Promise.resolve(event?.event ?? null);
   }
 
   return new Promise<QueryEvent | null>((resolve) => {
@@ -362,23 +395,58 @@ export function createTaskNotificationEvent(params: {
   };
 }
 
-export function countUsageTotalTokens(
-  usage:
-    | {
-        input_tokens?: number;
-        output_tokens?: number;
-        cache_creation_input_tokens?: number;
-        cache_read_input_tokens?: number;
-      }
-    | undefined,
-): number {
-  if (!usage) {
-    return 0;
+export function publishBackgroundAgentResult(
+  notice: TaskNotificationParams,
+  delivery: {
+    sessionId: string;
+    targetAgentId?: string;
+    backgroundWakeBusinessId?: string;
+    continuationId?: string;
+    customContext?: Readonly<Record<string, string>>;
+  },
+): void {
+  if (notice.status) {
+    enqueueSubagentSdkEvent(
+      delivery.sessionId,
+      createTaskNotificationEvent({
+        sessionId: delivery.sessionId,
+        taskId: String(notice.taskId),
+        toolUseId: notice.toolUseId,
+        status: notice.status === 'killed' ? 'stopped' : notice.status,
+        outputFile: notice.outputPath,
+        summary: notice.summary,
+        usage: notice.usage
+          ? {
+              total_tokens: notice.usage.totalTokens,
+              tool_uses: notice.usage.toolUses,
+              duration_ms: notice.usage.durationMs,
+            }
+          : undefined,
+      }),
+    );
   }
-  return (
-    (usage.input_tokens ?? 0) +
-    (usage.output_tokens ?? 0) +
-    (usage.cache_creation_input_tokens ?? 0) +
-    (usage.cache_read_input_tokens ?? 0)
-  );
+  enqueuePendingNotification({
+    prompt: buildTaskNotificationXml(notice),
+    commandMode: 'task-notification',
+    origin: {
+      kind: 'task-notification',
+      taskType: 'local_agent',
+      producer: 'session-task',
+    },
+    priority: 'next',
+    sessionId: delivery.sessionId,
+    targetAgentId: delivery.targetAgentId,
+    backgroundWakeBusinessId: delivery.backgroundWakeBusinessId,
+    continuationId: delivery.continuationId,
+    ...(delivery.customContext !== undefined
+      ? { customContext: delivery.customContext }
+      : {}),
+  });
+}
+
+/** Cache counters are subsets of `input_tokens` and must not be added again. */
+export function countUsageTotalTokens(
+  usage: { input_tokens?: number; output_tokens?: number } | undefined,
+): number {
+  return (usage?.input_tokens ?? 0) + (usage?.output_tokens ?? 0);
 }

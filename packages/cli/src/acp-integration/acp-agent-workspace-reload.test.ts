@@ -1171,7 +1171,13 @@ describe('sessionLanguage multi-session propagation', () => {
   });
 
   it('userLanguage: refreshes sessions without rewriting project-bound files', async () => {
+    const setPath = vi.fn();
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-output-'));
     const cfgA = makeConfig({
+      storage: { getProjectRoot: () => '/proj-a', getQwenDir: () => dir },
+      getBareMode: () => false,
+      isSafeMode: () => false,
+      setOutputLanguageFilePath: setPath,
       getSessionId: vi.fn().mockReturnValue('s-a'),
       getOutputLanguageFilePath: vi
         .fn()
@@ -1179,6 +1185,7 @@ describe('sessionLanguage multi-session propagation', () => {
     });
     const cfgB = makeConfig({
       getSessionId: vi.fn().mockReturnValue('s-b'),
+      getBareMode: () => true,
       getOutputLanguageFilePath: vi.fn().mockReturnValue(undefined),
       refreshHierarchicalMemory: vi
         .fn()
@@ -1254,6 +1261,31 @@ describe('sessionLanguage multi-session propagation', () => {
     expect(
       vi.mocked(writeOutputLanguageAndRegisterPath),
     ).not.toHaveBeenCalled();
+
+    const refresh = () =>
+      agent.extMethod('qwen/control/user/language', {
+        language: 'zh',
+        syncOutputLanguage: true,
+        scope: 'workspace',
+        outputOnly: true,
+      });
+    const file = path.join(dir, 'output-language.md');
+    vi.mocked(setLanguageAsync).mockClear();
+    try {
+      await fs.writeFile(file, 'French');
+      await refresh();
+      expect(setPath).toHaveBeenLastCalledWith(file);
+      await fs.unlink(file);
+      await refresh();
+      expect(setPath).toHaveBeenLastCalledWith(
+        '/mock/.qwen/output-language.md',
+      );
+      expect(setLanguageAsync).not.toHaveBeenCalled();
+      expect(cfgA.refreshHierarchicalMemory).toHaveBeenCalledTimes(3);
+      expect(cfgB.refreshHierarchicalMemory).toHaveBeenCalledTimes(1);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
 
     mockConnectionState.resolve();
     await agentPromise;

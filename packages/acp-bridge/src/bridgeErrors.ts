@@ -24,7 +24,7 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
-import { MAX_WORKSPACE_PATH_LENGTH } from './workspacePaths.js';
+import { MAX_WORKSPACE_PATH_LENGTH } from './utils/workspacePaths.js';
 
 export const NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE =
   'Not currently generating' as const;

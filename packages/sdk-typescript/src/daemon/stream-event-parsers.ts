@@ -128,8 +128,14 @@ export function parseArtifactLibraryStreamEvent(
 
 /** Body of `POST /sessions/search/stream`. */
 export interface DaemonSessionSearchStreamRequest {
-  /** Trimmed query, 1–200 characters. */
+  /** Trimmed query, 1–200 characters. Use '' for recent references. */
   q: string;
+  /**
+   * Search referenceable session titles and IDs without scanning transcripts.
+   * Only send for workspaces advertising crossWorkspaceSessionReferences.
+   * Put the receiving workspace first to give its UUIDs precedence.
+   */
+  referencesOnly?: boolean;
   /**
    * Registered workspace ids or absolute cwds to search, in priority order.
    * Omit for every trusted registered workspace. Each entry is authorized

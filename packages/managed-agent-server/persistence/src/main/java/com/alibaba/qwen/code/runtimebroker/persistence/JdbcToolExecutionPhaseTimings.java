@@ -34,13 +34,16 @@ final class JdbcToolExecutionPhaseTimings {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final DataSource dataSource;
+    private final boolean persistenceEnabled;
 
-    JdbcToolExecutionPhaseTimings(DataSource dataSource) {
+    JdbcToolExecutionPhaseTimings(DataSource dataSource, boolean persistenceEnabled) {
         this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
+        this.persistenceEnabled = persistenceEnabled;
     }
 
     void mergePhaseTimings(String executionCallId, ToolPhaseTimings delta) {
-        if (executionCallId == null || executionCallId.isBlank()
+        if (!persistenceEnabled
+                || executionCallId == null || executionCallId.isBlank()
                 || delta == null || delta.isEmpty()) {
             return;
         }
@@ -103,7 +106,8 @@ final class JdbcToolExecutionPhaseTimings {
 
     int mergePhaseTimingsByToolCall(String harnessSessionId, String turnId,
             String toolCallId, ToolPhaseTimings delta) {
-        if (harnessSessionId == null || harnessSessionId.isBlank()
+        if (!persistenceEnabled
+                || harnessSessionId == null || harnessSessionId.isBlank()
                 || turnId == null || turnId.isBlank()
                 || toolCallId == null || toolCallId.isBlank()
                 || delta == null || delta.isEmpty()) {

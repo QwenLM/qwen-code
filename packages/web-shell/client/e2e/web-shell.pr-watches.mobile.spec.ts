@@ -87,7 +87,7 @@ test('pairs short navigation labels at 320px and shows the watch count once @smo
     .toBe(true);
 });
 
-test('keeps PR watches separate from Goals when Scheduled Tasks wraps @smoke', async ({
+test('keeps PR watches separate from Goals when Scheduled Tasks wraps', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 568 });
@@ -107,7 +107,7 @@ test('keeps PR watches separate from Goals when Scheduled Tasks wraps @smoke', a
   expect(goals).toBeLessThan(await top('Scheduled Tasks'));
 });
 
-test('inspects a watch in a bottom sheet and returns to its trigger @smoke', async ({
+test('inspects a watch in a bottom sheet and returns to its trigger', async ({
   page,
 }, testInfo) => {
   const daemon = await installWatch(page, String(testInfo.project.use.baseURL));

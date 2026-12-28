@@ -28,6 +28,7 @@ import {
 import { createAttachmentContext } from '../get-attachments.js';
 import { restoreAttachment } from '../transcript-conversion.js';
 import {
+  createStoppedBackgroundTaskAttachment,
   getBackgroundTaskStatusAttachments,
   getTaskReminderAttachments,
 } from './task-generators.js';
@@ -586,5 +587,145 @@ describe('getBackgroundTaskStatusAttachments', () => {
     expect(text).toContain('&lt;system-reminder&gt;inject&lt;/system-reminder&gt;');
     expect(text).toContain('Output: C:\\Users\\dev\\&lt;task&gt;.output.');
     expect(text).not.toContain('C:\\\\Users');
+  });
+});
+
+describe('createStoppedBackgroundTaskAttachment', () => {
+  it('builds killed attachments for main-thread background agent, shell, monitor, and workflow tasks with attribution', () => {
+    const agent = createStoppedBackgroundTaskAttachment(
+      makeAgentTask({
+        agentId: 'agent-stop-1',
+        description: `Inspect ${'x'.repeat(600)}`,
+        status: 'killed',
+      }),
+      'sdk',
+    );
+    expect(agent).toMatchObject({
+      kind: 'agent',
+      taskId: 'agent-stop-1',
+      status: 'killed',
+      stoppedBy: 'sdk',
+    });
+    expect(agent!.description.length).toBe(512);
+    const agentRendered = renderAttachmentText(agent!);
+    expect(agentRendered).toContain('Background agent "agent-stop-1"');
+    expect(agentRendered).toContain(
+      'was stopped by the user or by the app connected to this session. Do not start it again unless the user asks.',
+    );
+
+    const shell = createStoppedBackgroundTaskAttachment(
+      makeBashTask({
+        publicId: 'bshell123',
+        kind: 'bash',
+        description: 'Run dev server',
+        status: 'killed',
+      }),
+      'user',
+    );
+    expect(shell).toMatchObject({
+      kind: 'shell',
+      taskId: 'bshell123',
+      description: 'Run dev server',
+      status: 'killed',
+      stoppedBy: 'user',
+    });
+    expect(renderAttachmentText(shell!)).toContain(
+      'Background shell "bshell123" ("Run dev server") was stopped by the user. Do not start it again unless the user asks.',
+    );
+
+    expect(
+      createStoppedBackgroundTaskAttachment(
+        makeBashTask({
+          id: 'b-mon',
+          publicId: undefined,
+          kind: 'monitor',
+          description: 'Watch CI',
+          status: 'killed',
+        }),
+      ),
+    ).toMatchObject({
+      kind: 'monitor',
+      taskId: 'b-mon',
+      description: 'Watch CI',
+      status: 'killed',
+    });
+
+    const wsMonitor = createStoppedBackgroundTaskAttachment(
+      {
+        type: 'monitor_ws',
+        id: 'ws-mon-1',
+        publicId: 'ws-mon-1',
+        sessionId: 'session-1',
+        description: 'Watch socket',
+        status: 'killed',
+        startTime: Date.now(),
+        executionId: 88,
+        notified: true,
+        completionBehavior: 'notify',
+        isBackgrounded: true,
+        toolUseId: 'tu-ws',
+      },
+      'user',
+    );
+    expect(wsMonitor).toMatchObject({
+      kind: 'monitor',
+      taskId: 'ws-mon-1',
+      status: 'killed',
+      stoppedBy: 'user',
+    });
+
+    const workflow = createStoppedBackgroundTaskAttachment(
+      {
+        type: 'local_workflow',
+        id: 'wf-1',
+        publicId: 'wf-pub-1',
+        sessionId: 'session-1',
+        description: 'Deploy pipeline',
+        status: 'killed',
+        startTime: Date.now(),
+        executionId: 99,
+        notified: true,
+        completionBehavior: 'notify',
+        workflowRunId: 'run-1',
+        workflowName: 'deploy',
+        scriptPath: '/tmp/deploy.py',
+        transcriptDir: '/tmp/wf',
+        progress: [],
+        logs: [],
+        agentCount: 1,
+        totalTokens: 0,
+        totalToolCalls: 0,
+      },
+      'user',
+    );
+    expect(workflow).toMatchObject({
+      kind: 'workflow',
+      taskId: 'wf-pub-1',
+      status: 'killed',
+      stoppedBy: 'user',
+    });
+    expect(renderAttachmentText(workflow!)).toContain(
+      'Background workflow "wf-pub-1" ("Deploy pipeline") was stopped by the user. No result will follow unless the user has it resumed.',
+    );
+  });
+
+  it('ignores non-killed, non-background, silent, subagent-owned, non-tool bash, and unsupported tasks', () => {
+    const ignored = [
+      undefined,
+      makeAgentTask({ status: 'running' }),
+      makeAgentTask({ status: 'completed' }),
+      makeAgentTask({ status: 'failed' }),
+      makeBashTask({ status: 'running' }),
+      makeBashTask({ status: 'completed' }),
+      makeAgentTask({ status: 'killed', isBackgrounded: false }),
+      makeAgentTask({ status: 'killed', completionBehavior: 'silent' }),
+      makeAgentTask({ status: 'killed', ownerAgentId: 'parent-subagent' }),
+      makeBashTask({ status: 'killed', toolUseId: undefined }),
+      makeBashTask({ status: 'killed', ownerAgentId: 'parent-subagent' }),
+      { ...makeAgentTask({ status: 'killed' }), type: 'internal_agent' } as never,
+    ];
+    for (const task of ignored) {
+      expect(createStoppedBackgroundTaskAttachment(task)).toBeNull();
+    }
   });
 });

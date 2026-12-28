@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 
 import javax.sql.DataSource;
@@ -22,6 +23,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.function.Supplier;
 
 public final class RuntimeBrokerTestAccess {
@@ -51,6 +53,15 @@ public final class RuntimeBrokerTestAccess {
 
     public static <T> T transaction(DataSource source, SqlWork<T> work) {
         return JdbcRepositorySupport.transaction(source, work::run);
+    }
+
+    /** Keeps mount lease comparisons on the fixture clock while preserving other stored timestamps. */
+    public static String substituteRepositoryClock(String sql, Instant now) {
+        if (sql.equals("SELECT UNIX_TIMESTAMP(), EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))")) {
+            return "SELECT " + now.getEpochSecond() + ", " + now.getNano() / 1000;
+        }
+        String mountLeaseExpiry = "mount_operation_until > ";
+        return sql.replace(mountLeaseExpiry + ManagedSchemaTime.SQL_NOW, mountLeaseExpiry + now.toEpochMilli());
     }
 
     public static void setIdentity(PreparedStatement statement, int index, String value) throws SQLException {

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
+import { ModelChannelsEnabledContext } from '../../ModelChannelsEnabledContext';
 import { dp } from './dialogStyles';
 import { DialogShell } from './DialogShell';
 import { ThemeProvider } from '../../themeContext';
@@ -26,7 +27,7 @@ const { ModelDialog } = await import('./ModelDialog');
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function mount(node: React.ReactNode) {
+function mount(node: React.ReactNode, showModelChannels = false) {
   // A case may mount several times; without this the earlier roots leak into
   // the document and keep focus, which silences the global Enter listener.
   if (root) {
@@ -39,7 +40,17 @@ function mount(node: React.ReactNode) {
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
-    root!.render(<I18nProvider language="en">{node}</I18nProvider>);
+    root!.render(
+      <I18nProvider language="en">
+        {showModelChannels ? (
+          <ModelChannelsEnabledContext.Provider value>
+            {node}
+          </ModelChannelsEnabledContext.Provider>
+        ) : (
+          node
+        )}
+      </I18nProvider>,
+    );
   });
 }
 
@@ -109,6 +120,92 @@ describe('ModelDialog current marker', () => {
     const marked = options.filter((el) => el.className.includes(currentClass));
     expect(marked).toHaveLength(1);
     expect(marked[0].textContent).toContain('1.');
+  });
+
+  it('labels same-name channels with their short key in the main dialog', () => {
+    const first = 'a'.repeat(64);
+    const second = 'b'.repeat(64);
+    mount(
+      <ModelDialog
+        onSelect={vi.fn()}
+        models={[
+          {
+            id: 'studio',
+            label: 'Studio',
+            authType: 'openai',
+            baseUrl: 'https://a.example/v1',
+            channelKey: first,
+          },
+          {
+            id: 'studio',
+            label: 'Studio',
+            authType: 'openai',
+            baseUrl: 'https://b.example/v1',
+            channelKey: second,
+          },
+          { id: 'other', label: 'Other', channelKey: 'https://private' },
+        ]}
+      />,
+      true,
+    );
+    expect(
+      Array.from(container!.querySelectorAll('[data-model-channel-key]')).map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(['#aaaaaaaa', '#bbbbbbbb']);
+  });
+
+  it('hides channel badges by default when the channels setting is off', () => {
+    mount(
+      <ModelDialog
+        onSelect={vi.fn()}
+        models={[
+          {
+            id: 'studio',
+            label: 'Studio',
+            authType: 'openai',
+            baseUrl: 'https://a.example/v1',
+            channelKey: 'a'.repeat(64),
+          },
+        ]}
+      />,
+    );
+    expect(container!.querySelector('[data-model-channel-key]')).toBeNull();
+  });
+
+  it('keys rows that differ only by channelKey separately', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mount(
+        <ModelDialog
+          onSelect={vi.fn()}
+          models={[
+            {
+              id: 'studio',
+              label: 'Studio',
+              authType: 'openai',
+              baseUrl: 'https://same.example/v1',
+              envKey: 'STUDIO_KEY',
+              channelKey: 'a'.repeat(64),
+            },
+            {
+              id: 'studio',
+              label: 'Studio',
+              authType: 'openai',
+              baseUrl: 'https://same.example/v1',
+              envKey: 'STUDIO_KEY',
+              channelKey: 'b'.repeat(64),
+            },
+          ]}
+        />,
+      );
+      expect(container!.querySelectorAll('[role="option"]')).toHaveLength(2);
+      expect(
+        error.mock.calls.some((args) => String(args[0]).includes('same key')),
+      ).toBe(false);
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it('binds aria-selected to the current model, not the roving highlight', () => {
@@ -739,4 +836,48 @@ describe('ModelDialog connection.currentModel mode guard', () => {
     press('Enter', { cancelable: true });
     expect(onSelect).toHaveBeenCalledWith('gpt-4');
   });
+});
+
+it('edits a unique video configuration without selecting it or exposing its key', () => {
+  const onClick = vi.fn(),
+    onSelect = vi.fn();
+  const configuration = {
+    key: 'key',
+    modelId: 'clip',
+    authType: 'openai',
+    purpose: 'video' as const,
+    baseUrl: 'https://example.com/api/v1',
+    videoProtocol: 'dashscope-video' as const,
+    envKey: 'SECRET_REF',
+  };
+  const model = { ...configuration, id: 'openai:clip', baseModelId: 'clip' };
+  const render = (
+    configurations: (typeof configuration & {
+      canEditContextWindow?: boolean;
+    })[],
+  ) =>
+    mount(
+      <ModelDialog
+        mode="video"
+        currentModelId={model.id}
+        models={[model]}
+        editModel={{ configurations, onClick }}
+        onSelect={onSelect}
+      />,
+    );
+  render([configuration]);
+  expect(container!.textContent).toContain('DashScope Video');
+  expect(container!.textContent).not.toContain('SECRET_REF');
+  expect(container!.textContent).not.toContain('Text only');
+  const edit = () =>
+    container!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit configuration clip"]',
+    );
+  act(() => edit()!.click());
+  expect(onClick).toHaveBeenCalledWith(configuration);
+  expect(onSelect).not.toHaveBeenCalled();
+  render([configuration, configuration]);
+  expect(edit()).toBeNull();
+  render([{ ...configuration, canEditContextWindow: false }]);
+  expect(edit()).toBeNull();
 });

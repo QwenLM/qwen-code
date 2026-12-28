@@ -26,6 +26,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalOwnerLossDeclarer;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
@@ -91,9 +92,11 @@ public class RuntimeBrokerConfiguration {
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
     public ToolExecutionRepository toolExecutionRepository(
-            @Qualifier("managedAgentDataSource") DataSource dataSource, RuntimeBindingRepository bindings) {
+            @Qualifier("managedAgentDataSource") DataSource dataSource, RuntimeBindingRepository bindings,
+            ManagedAgentProperties properties) {
         return new JdbcToolExecutionRepository(dataSource,
-                bindings instanceof JdbcRuntimeBindingRepository original ? original : null);
+                bindings instanceof JdbcRuntimeBindingRepository original ? original : null,
+                properties.getDiagnostics().isPhaseTimingsPersistenceEnabled());
     }
 
     @Bean(destroyMethod = "close")
@@ -154,6 +157,14 @@ public class RuntimeBrokerConfiguration {
     public WorkspaceRuntimeResolver workspaceRuntimeResolver(
             EmbeddedRuntimeBroker broker) {
         return broker.workspaceRuntimeResolver();
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
+            name = "enabled", havingValue = "true")
+    public ExternalOwnerLossDeclarer externalOwnerLossDeclarer(
+            EmbeddedRuntimeBroker broker) {
+        return broker.externalOwnerLossDeclarer();
     }
 
     @Bean

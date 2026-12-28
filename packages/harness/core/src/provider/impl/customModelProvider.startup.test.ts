@@ -8,13 +8,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SettingsService } from '@qwen-code/resource';
+import { ProxyInstance } from '../../client/proxy/proxyInstance.js';
 import { HttpTransport } from '../../client/transport/httpTransport.js';
+import { makeFakeConfig } from '../../test-utils/config.js';
+import { CustomProviderManager } from '../custom/customProviderManager.js';
 import type { ModelProvider } from '../modelProvider.js';
 import { ModelTransportManager } from '../transport/modelTransportManager.js';
 import { ChatCompletionsTransport } from '../transport/impl/chatCompletionsTransport.js';
 import { MessagesTransport } from '../transport/impl/messagesTransport.js';
 import { ResponsesTransport } from '../transport/impl/responsesTransport.js';
-import { createCustomModelProviders } from './customModelProviderFactory.js';
+import {
+  createCustomModelProviders,
+  createCustomModelProvidersFromSettingsTexts,
+} from './customModelProviderFactory.js';
 
 const protocols = [
   {
@@ -90,6 +96,105 @@ afterEach(async () => {
   }
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it('shares the current daemon proxy across custom provider checks and inference', async () => {
+  const settingsService = new SettingsService();
+  const provider = {
+    baseUrl: 'https://gateway.invalid/v1',
+    apiKey: 'test-only-key',
+    model: 'm',
+  };
+  const userSettings = { gateway: provider };
+  const projectSettings = { project: provider };
+  vi.spyOn(settingsService, 'getProjectSettingsSources').mockReturnValue({
+    project: {
+      read: () => JSON.stringify({ providers: projectSettings }),
+    },
+    local: { read: () => undefined },
+  } as never);
+  const proxyInstance = new ProxyInstance({ settingsService });
+  const originalProxy = 'http://original-proxy.invalid:8080';
+  const updatedProxy = 'http://updated-proxy.invalid:8080';
+  proxyInstance.set(originalProxy);
+  const proxyRoutes: Array<string | undefined> = [];
+  const frames = [
+    ...protocols[0].metadata,
+    ...protocols[0].payload,
+    ...protocols[0].terminal,
+  ];
+  vi.spyOn(HttpTransport.prototype, 'invoke').mockImplementation(
+    async (request, response) => {
+      proxyRoutes.push(request.proxy);
+      response.raw = new Response(
+        frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''),
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    },
+  );
+  const transports = new ModelTransportManager([
+    new ChatCompletionsTransport(),
+  ]);
+  const customProviderManager = new CustomProviderManager(
+    settingsService,
+    proxyInstance,
+  );
+  const config = makeFakeConfig({
+    cwd: process.cwd(),
+    modelProviderFactory: () =>
+      createCustomModelProvidersFromSettingsTexts(
+        [JSON.stringify({ providers: userSettings })],
+        transports,
+        settingsService,
+        'user',
+        undefined,
+        proxyInstance,
+      ),
+    modelTransportManager: transports,
+    settingsService,
+    customProviderManager,
+  });
+  const manager = config.getModelProviderManager();
+  async function infer(modelKey: string) {
+    const model = (await manager.getModel(modelKey))!;
+    manager.setMainModel(model, false);
+    const resolution = await manager.select({ purpose: 'main' });
+    const response = await manager.inference({
+      resolution,
+      prompt: { messages: [{ role: 'user', content: 'hello' }] },
+    });
+    await response.completed;
+  }
+
+  vi.stubEnv('QODER_BYOK_CHECK_ENABLED', '1');
+  vi.stubEnv('NO_PROXY', '');
+  vi.stubEnv('no_proxy', '');
+  try {
+    await manager.start();
+    await customProviderManager.check({
+      ...provider,
+      providerId: 'gateway',
+    });
+    await infer('gateway/m');
+    await infer('project/m');
+    expect(proxyRoutes).toEqual([originalProxy, originalProxy, originalProxy]);
+
+    proxyInstance.set(updatedProxy);
+    await infer('gateway/m');
+    expect(proxyRoutes.at(-1)).toBe(updatedProxy);
+
+    await manager.replaceCustomProviders(userSettings, projectSettings);
+    await infer('gateway/m');
+    await infer('project/m');
+    expect(proxyRoutes.slice(-2)).toEqual([updatedProxy, updatedProxy]);
+
+    vi.stubEnv('NO_PROXY', 'gateway.invalid');
+    await infer('gateway/m');
+    expect(proxyRoutes.at(-1)).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+    await config.dispose();
+  }
 });
 
 /** Exercise settings → factory → Provider → real protocol/client/pipeline; replace only HTTP. */
@@ -177,6 +282,120 @@ async function setup(
   return { response, completed, caller, sends, write, finish };
 }
 
+const thinking = (value: string, signature = '') => ({
+  type: 'content_block_start',
+  index: 0,
+  content_block: { type: 'thinking', thinking: value, signature },
+});
+const restart = { type: 'message_start', message: { id: 'b', model: 'm' } };
+const closeThinking = { type: 'content_block_stop', index: 0 };
+
+describe('Messages in-stream replacements', () => {
+  it('keeps empty thinking and ping outside the effective payload budget', async () => {
+    const h = await setup(protocols[2], { firstPayloadTimeoutMs: 50 });
+    h.write([thinking(''), { type: 'ping' }, restart]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(h.sends[0].signal.aborted).toBe(true);
+    h.caller.abort();
+  });
+
+  it('fails closed after a tool without replaying or dispatching it twice', async () => {
+    const h = await setup(protocols[2]);
+    h.write([
+      {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'tool_use', id: 't1', name: 'Read', input: {} },
+      },
+      closeThinking,
+      restart,
+    ]);
+    h.sends[0].body.close();
+    await vi.runAllTimersAsync();
+    expect(await h.completed).toMatchObject({ kind: 'protocol' });
+    expect(h.sends).toHaveLength(1);
+    let completedBlocks = 0;
+    await expect(
+      (async () => {
+        for await (const event of h.response.events) {
+          if (event.type === 'content_block_complete') completedBlocks++;
+        }
+      })(),
+    ).rejects.toThrow();
+    expect(completedBlocks).toBe(1);
+  });
+
+  it('streams thinking before text and keeps the original timer cleared across a restart', async () => {
+    const h = await setup(protocols[2], { firstPayloadTimeoutMs: 50 });
+    const events = h.response.events[Symbol.asyncIterator]();
+    h.write([
+      thinking(''),
+      {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'thinking_delta', thinking: 'OLD' },
+      },
+    ]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.sends[0].signal.aborted).toBe(false);
+    await events.next();
+    await events.next();
+    expect((await events.next()).value).toMatchObject({
+      delta: { thinking: 'OLD' },
+    });
+    h.write([restart]);
+    await vi.advanceTimersByTimeAsync(100);
+    h.write(protocols[2].payload);
+    h.finish();
+    expect((await h.response.completed).blocks).toEqual([
+      { type: 'text', text: 'answer' },
+    ]);
+    expect(h.sends).toHaveLength(1);
+  });
+
+  it('does not publish a superseded start or empty thinking block', async () => {
+    const h = await setup(protocols[2]);
+    h.write([thinking(''), closeThinking, restart, ...protocols[2].payload]);
+    h.finish();
+    const events = [];
+    for await (const event of h.response.events) events.push(event);
+    expect(events[0]).toMatchObject({
+      type: 'message_start',
+      message: { id: 'b' },
+    });
+    expect(events.filter((e) => e.type === 'message_start')).toHaveLength(1);
+  });
+
+  it('cancels with only the replacement partial even without an event reader', async () => {
+    const h = await setup(protocols[2]);
+    h.write([thinking('OLD', 'SIG_A'), closeThinking, restart]);
+    await vi.advanceTimersByTimeAsync(0);
+    const error = new DOMException('cancel', 'AbortError');
+    h.caller.abort(error);
+    expect(await h.completed).toBe(error);
+    expect(await h.response.partial).toMatchObject({
+      messageId: 'b',
+      blocks: [],
+      openBlocks: new Map(),
+    });
+    expect(h.sends).toHaveLength(1);
+  });
+
+  it('counts reasoning before a restart against the existing replay budget', async () => {
+    const h = await setup(protocols[2]);
+    for (let i = 1; i <= 3; i++) {
+      expect(h.sends).toHaveLength(i);
+      h.write([thinking('OLD'), restart]);
+      h.sends.at(-1)!.body.close();
+      // Advance past backoff, not the next attempt's first payload timeout.
+      await vi.advanceTimersByTimeAsync(5000);
+    }
+    expect(h.sends).toHaveLength(3);
+    await expect(h.response.completed).rejects.toThrow();
+    expect((await h.response.partial).messageId).toBe('b');
+  });
+});
+
 describe('Custom Provider first effective payload budget', () => {
   it.each([
     { firstPayloadTimeoutMs: 120_000, type: undefined, budget: 120_000 },
@@ -203,7 +422,8 @@ describe('Custom Provider first effective payload budget', () => {
     async (protocol) => {
       const h = await setup(protocol, { firstPayloadTimeoutMs: 60_000 });
       await vi.advanceTimersByTimeAsync(40_000);
-      h.write(protocol.metadata);
+      // Messages requires a distinct id on a repeated start.
+      h.write(protocol.name === 'anthropic' ? [restart] : protocol.metadata);
       h.sends[0].body.enqueue(new TextEncoder().encode(':keepalive\n\n'));
       await vi.advanceTimersByTimeAsync(20_000);
       expect(h.sends[0].signal.aborted).toBe(true);

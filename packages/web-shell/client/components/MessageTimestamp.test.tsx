@@ -266,6 +266,12 @@ describe('MessageTimestamp', () => {
         <div>body</div>
       </MessageTimestamp>,
     );
+    const unbookmarkedRow = unbookmarked.querySelector(
+      '[data-message-chat-actions]',
+    );
+    expect(
+      unbookmarkedRow?.getAttribute('data-has-active-bookmark'),
+    ).toBeNull();
     const toggleBtn = unbookmarked.querySelector<HTMLButtonElement>(
       '[data-message-bookmark-toggle]',
     )!;
@@ -292,6 +298,7 @@ describe('MessageTimestamp', () => {
     );
     const actionsRow = bookmarked.querySelector('[data-message-chat-actions]');
     expect(actionsRow).not.toBeNull();
+    expect(actionsRow?.getAttribute('data-has-active-bookmark')).toBe('true');
     const activeBtn = bookmarked.querySelector<HTMLButtonElement>(
       '[data-message-bookmark-toggle]',
     )!;

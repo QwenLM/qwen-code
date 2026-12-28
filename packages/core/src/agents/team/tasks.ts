@@ -249,6 +249,7 @@ export async function createTask(
     description: string;
     activeForm?: string;
     owner?: string;
+    blockedBy?: string[];
     metadata?: Record<string, unknown>;
   },
 ): Promise<SwarmTask> {
@@ -272,7 +273,7 @@ export async function createTask(
       owner: opts.owner,
       status: 'pending',
       blocks: [],
-      blockedBy: [],
+      blockedBy: opts.blockedBy ? Array.from(new Set(opts.blockedBy)) : [],
       metadata: opts.metadata,
     };
 

@@ -175,11 +175,14 @@ async function openPullRequests(repo, gh, budget) {
 // the claim is reported as unread instead of guessed.
 async function headDocument(repo, sha, documentPath, gh) {
   try {
-    const body = JSON.parse(
-      await gh(['api', `repos/${repo}/contents/${documentPath}?ref=${sha}`]),
-    );
-    if (typeof body?.content !== 'string') return null;
-    return Buffer.from(body.content, 'base64').toString('utf8').trim();
+    // The default response omits inline content for files over 1 MiB.
+    const text = await gh([
+      'api',
+      `repos/${repo}/contents/${documentPath}?ref=${sha}`,
+      '-H',
+      'Accept: application/vnd.github.raw+json',
+    ]);
+    return text.trim();
   } catch {
     return null;
   }

@@ -88,6 +88,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const mockClient = {
+  getInboxAgent: vi.fn().mockResolvedValue(undefined),
+  getInboxAgentSettings: vi.fn(),
+  getInboxAgentStatus: vi.fn(),
+  listInboxCases: vi.fn(),
+  analyzeInbox: vi.fn(),
   cancel: mocks.cancelSession,
   closeSession: mocks.releaseSession,
   archiveSessionsData: mocks.archiveSessionsData,
@@ -121,9 +126,11 @@ const MockInnerSessionContext = createContext<{
   status: 'connected' | 'disconnected';
 }>({ sessionId: undefined, status: 'disconnected' });
 
+let baseUrl = 'https://external.example';
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => mocks.outerConnection,
   useWorkspace: () => ({
+    baseUrl,
     capabilities: mocks.outerConnection.capabilities,
     client: mockClient,
   }),
@@ -133,6 +140,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     loading: false,
     reload: mocks.reloadStatus,
   }),
+  useSettings: () => ({ status: undefined, settings: [] }),
   useSession: () => {
     const inner = useContext(MockInnerSessionContext);
     return {
@@ -286,6 +294,7 @@ describe('EventInboxPanel', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    baseUrl = 'https://external.example';
     mocks.scopedSessions = [];
     mocks.otherSessions = [];
     mocks.standaloneSessions = [];
@@ -332,6 +341,146 @@ describe('EventInboxPanel', () => {
     cleanup();
     rectSpy?.mockRestore();
     vi.unstubAllGlobals();
+  });
+
+  it.each(['assist', 'off', 'unsupported', 'failed'])(
+    'discovers %s without running analysis',
+    async (mode) => {
+      mocks.scopedSessions = [makeSession({ hasTurnError: true })];
+      mockClient.listInboxCases.mockClear();
+      mockClient.getInboxAgentSettings.mockClear();
+      mockClient.getInboxAgentStatus.mockClear();
+      mockClient.getInboxAgent.mockResolvedValueOnce({
+        models: [],
+        messages: [],
+      });
+      if (mode === 'unsupported') {
+        mockClient.getInboxAgentStatus.mockRejectedValueOnce({ status: 404 });
+        mockClient.getInboxAgentSettings.mockRejectedValueOnce({ status: 404 });
+      } else {
+        const activeMode = mode === 'failed' ? 'assist' : mode;
+        mockClient.getInboxAgentStatus.mockResolvedValue({ mode: activeMode });
+        mockClient.getInboxAgentSettings.mockResolvedValue({
+          settings: { mode: activeMode },
+        });
+      }
+      if (mode === 'failed')
+        mockClient.listInboxCases.mockRejectedValueOnce(new Error());
+      else mockClient.listInboxCases.mockResolvedValue({ items: [] });
+      await act(async () => {
+        render(
+          <I18nProvider language="en">
+            <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+      expect(mockClient.getInboxAgentStatus).toHaveBeenCalled();
+      expect(mockClient.listInboxCases).toHaveBeenCalledTimes(
+        mode === 'assist' || mode === 'failed' ? 1 : 0,
+      );
+      expect(mockClient.analyzeInbox).not.toHaveBeenCalled();
+      if (mode === 'assist') {
+        expect(screen.getByText('Needs my decision')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'All events' }));
+        expect(
+          screen
+            .getByTestId('event-inbox-tab-all')
+            .getAttribute('aria-selected'),
+        ).toBe('true');
+        const search = screen.getByTestId('event-inbox-search');
+        expect(search.closest('details')?.open).toBe(false);
+        fireEvent.click(screen.getByText('Filters'));
+        fireEvent.change(search, { target: { value: 'unmatched' } });
+        expect(screen.getByText('No matches')).toBeTruthy();
+        fireEvent.click(screen.getByText('Needs my decision'));
+        fireEvent.click(await screen.findByText(/Needs human attention/));
+        fireEvent.click(screen.getByRole('button', { name: /Alpha Session/ }));
+        expect(screen.getByTestId('event-inbox-side-archive')).toBeTruthy();
+        expect((search as HTMLInputElement).value).toBe('unmatched');
+        fireEvent.change(search, { target: { value: '' } });
+      }
+      expect(screen.queryByRole('region', { name: 'Inbox Agent' })).toBeNull();
+      expect(screen.getByTestId('event-inbox-card')).toBeTruthy();
+    },
+  );
+
+  it('loads only local alerts outside the inbox and hides unavailable snapshots', async () => {
+    let resolveAlerts!: (response: Response) => void;
+    const fetch = vi.fn().mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveAlerts = resolve;
+      }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const view = () => (
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>
+    );
+    const { rerender, container } = render(view());
+    expect(fetch).not.toHaveBeenCalled();
+    baseUrl = window.location.origin;
+    rerender(view());
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const liveRegion = container.querySelector(
+      '[aria-live="polite"][aria-atomic="true"]',
+    ) as HTMLElement | null;
+    expect(liveRegion).not.toBeNull();
+    expect(liveRegion!.textContent).toBe('');
+    await act(async () => {
+      resolveAlerts(
+        Response.json({
+          alerts: [
+            {
+              kind: 'new_remote',
+              sourceIp: '192.0.2.42',
+              timestamp: '2026-12-15T00:00:00Z',
+            },
+          ],
+        }),
+      );
+    });
+    expect(await screen.findByText('192.0.2.42')).toBeTruthy();
+    expect(liveRegion!.textContent).toContain('192.0.2.42');
+    const alertRegion = screen.getByRole('status', {
+      name: 'Local daemon alerts',
+    });
+    expect(alertRegion.textContent).toContain('192.0.2.42');
+    expect(alertRegion.tabIndex).toBe(0);
+    expect(screen.queryByTestId('event-inbox-card')).toBeNull();
+    expect(JSON.stringify(window.localStorage)).not.toContain('192.0.2.42');
+    for (const [status, body] of [
+      [
+        403,
+        {
+          alerts: [
+            {
+              kind: 'auth_failures',
+              sourceIp: '198.51.100.99',
+              timestamp: '2026-12-15T00:00:00Z',
+            },
+          ],
+        },
+      ],
+      [503, null],
+    ] as const) {
+      fetch.mockResolvedValueOnce(
+        body ? Response.json(body, { status }) : new Response(null, { status }),
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByText('Could not check local daemon alerts.'),
+        ).toBeTruthy(),
+      );
+      expect(screen.queryByText('192.0.2.42')).toBeNull();
+      expect(screen.queryByText('198.51.100.99')).toBeNull();
+    }
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
+      Array(3).fill(`${baseUrl}/daemon/audit?alerts=1`),
+    );
   });
 
   it('refuses a newly queued session after the archive confirmation opens', async () => {
@@ -866,11 +1015,16 @@ describe('EventInboxPanel', () => {
     );
 
     expect(screen.getByText('事件收件箱')).toBeTruthy();
-    const cards = await screen.findAllByTestId('event-inbox-card');
-    expect(cards).toHaveLength(3);
+    const primaryCards = await screen.findAllByTestId('event-inbox-card');
+    expect(primaryCards).toHaveLength(2);
+    expect(
+      screen
+        .getByTestId('event-inbox-merged-group')
+        .getAttribute('data-expanded'),
+    ).toBe('false');
 
     // Click voice error card -> fallback detail + Open in main view.
-    const voiceCard = cards.find(
+    const voiceCard = primaryCards.find(
       (el) => el.getAttribute('data-event-kind') === 'turn_errored',
     )!;
     fireEvent.click(voiceCard);
@@ -885,7 +1039,7 @@ describe('EventInboxPanel', () => {
     );
 
     // Click daemon issue card -> diagnostic card + Open Daemon Status.
-    const issueCard = cards.find(
+    const issueCard = primaryCards.find(
       (el) => el.getAttribute('data-event-kind') === 'daemon_issue',
     )!;
     fireEvent.click(issueCard);
@@ -895,7 +1049,9 @@ describe('EventInboxPanel', () => {
     fireEvent.click(screen.getByTestId('event-inbox-open-daemon-status'));
     expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
 
-    // Inline archive action on merged PR cleanup card.
+    // Expand merged PR cleanup group -> reveals merged card and inline archive action.
+    fireEvent.click(screen.getByTestId('event-inbox-merged-group-toggle'));
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(3);
     const archiveBtn = screen.getByTestId('event-inbox-card-archive');
     fireEvent.click(archiveBtn);
     expect(mocks.archiveSessionsData).not.toHaveBeenCalled();

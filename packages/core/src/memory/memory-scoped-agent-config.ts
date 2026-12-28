@@ -17,7 +17,7 @@ import type {
 } from '../permissions/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { isShellCommandReadOnlyASTInDirectory } from '../utils/shellAstParser.js';
-import { stripShellWrapper } from '../utils/shell-utils.js';
+import { unwrapPlainShell } from '../utils/shell-utils.js';
 import {
   AUTO_MEMORY_ARCHIVE_DIRNAME,
   AUTO_MEMORY_INDEX_FILENAME,
@@ -353,7 +353,7 @@ async function evaluateScopedDecision(
         return 'deny';
       }
       const isReadOnly = await isShellCommandReadOnlyASTInDirectory(
-        stripShellWrapper(ctx.command),
+        unwrapPlainShell(ctx.command),
         ctx.cwd ?? projectRoot,
       );
       return isReadOnly ? 'allow' : 'deny';

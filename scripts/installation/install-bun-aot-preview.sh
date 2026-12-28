@@ -13,6 +13,8 @@
 set -eu
 
 REPO="QwenLM/qwen-code"
+OSS_BASE="https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code"
+GITHUB_BASE="https://github.com/${REPO}/releases/download"
 
 fail() {
     printf 'error: %s\n' "$1" >&2
@@ -28,10 +30,11 @@ existing Node.js installation.
 Options:
   --tag TAG        Release tag, e.g. bun-aot-preview-v0.30.8 or
                    v0.30.8-preview.0. Required unless --archive or --rollback.
-  --target TARGET  linux-x64 | darwin-arm64. Defaults to, and must match, the
-                   current platform: the preview is activated and smoke-tested
-                   here. Public preview targets Linux x64 glibc; macOS arm64 is
-                   for local qualification. Windows remains on Node.js.
+  --target TARGET  linux-x64 | linux-arm64 | darwin-arm64. Defaults to, and
+                   must match, the current platform: the preview is activated
+                   and smoke-tested here. Opt-in previews cover Linux x64,
+                   Linux arm64 (glibc), and signed/notarized macOS arm64.
+                   Windows remains on Node.js.
   --dir DIR        Install directory. Defaults to ~/.qwen-aot-preview.
   --archive FILE   Install a local archive instead of downloading one.
   --sha256 HEX     Verify --archive against this 64-char SHA-256 hex digest.
@@ -276,10 +279,10 @@ if [ "${rollback}" -eq 1 ]; then
     [ -z "${tag}" ] && [ -z "${archive}" ] && [ -z "${expected_sha256}" ] && [ -z "${target}" ] ||
         fail "--rollback cannot be combined with --tag, --archive, --sha256, or --target"
     case "${host_target}" in
-        linux-x64 | darwin-arm64) ;;
-        *) fail "unsupported platform: ${host_os} ${host_arch} (--rollback restores a preview built for linux-x64 or darwin-arm64; keep using the Node.js CLI)" ;;
+        linux-x64 | linux-arm64 | darwin-arm64) ;;
+        *) fail "unsupported platform: ${host_os} ${host_arch} (--rollback restores a preview built for linux-x64, linux-arm64, or darwin-arm64; keep using the Node.js CLI)" ;;
     esac
-    if [ "${host_os}" = "Linux" ] && [ "${host_target}" = "linux-x64" ]; then
+    if [ "${host_os}" = "Linux" ]; then
         check_linux_glibc
     fi
     acquire_lock
@@ -367,21 +370,21 @@ fi
 
 if [ -z "${target}" ]; then
     [ -n "${host_os_norm}" ] ||
-        fail "unsupported platform: ${host_os} (Bun AOT preview supports Linux x64 glibc and local macOS arm64; keep using the Node.js CLI)"
+        fail "unsupported platform: ${host_os} (Bun AOT preview supports Linux x64/arm64 glibc and local macOS arm64; keep using the Node.js CLI)"
     [ -n "${host_arch_norm}" ] ||
-        fail "unsupported architecture: ${host_arch} (Bun AOT preview supports linux-x64 and darwin-arm64; keep using the Node.js CLI)"
+        fail "unsupported architecture: ${host_arch} (Bun AOT preview supports linux-x64, linux-arm64, and darwin-arm64; keep using the Node.js CLI)"
     target="${host_target}"
 fi
 
 case "${target}" in
-    linux-x64 | darwin-arm64) ;;
-    *) fail "unsupported --target: ${target} (Bun AOT preview supports linux-x64 and darwin-arm64; keep using the Node.js CLI)" ;;
+    linux-x64 | linux-arm64 | darwin-arm64) ;;
+    *) fail "unsupported --target: ${target} (Bun AOT preview supports linux-x64, linux-arm64, and darwin-arm64; keep using the Node.js CLI)" ;;
 esac
 
 [ "${target}" = "${host_target}" ] ||
     fail "--target ${target} does not match this host (${host_target:-unknown}); the preview is activated and smoke-tested locally, so install the archive built for this platform"
 
-if [ "${host_os}" = "Linux" ] && [ "${target}" = "linux-x64" ]; then
+if [ "${host_os}" = "Linux" ]; then
     check_linux_glibc
 fi
 
@@ -410,11 +413,20 @@ if [ -n "${archive}" ]; then
     fi
     archive_path="${archive}"
 else
-    base_url="https://github.com/${REPO}/releases/download/${tag}"
-    fetch "${base_url}/${archive_name}" "${work}/${archive_name}" ||
-        fail "download failed: ${base_url}/${archive_name} (was ${tag} published with the Bun AOT preview archive?)"
-    fetch "${base_url}/SHA256SUMS" "${work}/SHA256SUMS" ||
-        fail "download failed: ${base_url}/SHA256SUMS"
+    download_release_from() {
+        src_base="$1/${tag}"
+        rm -f "${work}/SHA256SUMS" "${work}/${archive_name}"
+        fetch "${src_base}/SHA256SUMS" "${work}/SHA256SUMS" || return 1
+        fetch "${src_base}/${archive_name}" "${work}/${archive_name}" || {
+            rm -f "${work}/SHA256SUMS" "${work}/${archive_name}"
+            return 1
+        }
+    }
+
+    if ! download_release_from "${OSS_BASE}"; then
+        download_release_from "${GITHUB_BASE}" ||
+            fail "download failed: ${GITHUB_BASE}/${tag}/${archive_name} (was ${tag} published with the Bun AOT preview archive?)"
+    fi
 
     expected=$(awk -v n="${archive_name}" '$2 == n || $2 == "*" n { print $1 }' "${work}/SHA256SUMS")
     [ -n "${expected}" ] || fail "${archive_name} is not listed in the release SHA256SUMS"

@@ -61,14 +61,14 @@ describe('PluginCommandLoader', () => {
       expect(post).toHaveBeenCalledTimes(2);
       const calls = post.mock.calls as unknown[][];
       expect(calls[0][3]).not.toBe(calls[1][3]);
-      expect(calls[0][11]).toMatchObject({
+      expect(calls[0][9]).toMatchObject({
         extensionExecution: {
           kind: 'plugin',
           name: 'demo',
           status: 'success'
         }
       });
-      expect(calls[0][11]).not.toHaveProperty('pluginCommand');
+      expect(calls[0][9]).not.toHaveProperty('pluginCommand');
     }
   );
 
@@ -117,7 +117,7 @@ describe('PluginCommandLoader', () => {
         ''
       )).rejects.toBe(originalError);
       expect(failure).toHaveBeenCalledOnce();
-      const attribution = failure.mock.calls[0][12] as {
+      const attribution = failure.mock.calls[0][10] as {
         extensionExecution: { name: string; errorCode?: string }
       };
       expect(attribution.extensionExecution.name).toBe('demo');

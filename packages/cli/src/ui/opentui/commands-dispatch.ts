@@ -58,7 +58,7 @@ import {
   parseStackedSlashCommands,
 } from '../commands/commands.js';
 import {
-  hasSlashCommandPathSeparator,
+  isSlashLedPlainText,
   isBtwCommand,
   isPrivateBuiltinSlashCommand,
 } from '../utils/commandUtils.js';
@@ -502,7 +502,7 @@ export class OpenTuiSlashDispatcher {
     if (!trimmed.startsWith('/') && !trimmed.startsWith('?')) {
       return false;
     }
-    return !(trimmed.startsWith('/') && hasSlashCommandPathSeparator(trimmed));
+    return !(trimmed.startsWith('/') && isSlashLedPlainText(trimmed));
   }
 
   isCommitInProgress(): boolean {

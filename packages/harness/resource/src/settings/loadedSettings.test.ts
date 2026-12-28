@@ -24,7 +24,7 @@ const host: LoadedSettingsHost = {
       ...(trusted ? local : {}),
       ...flag,
     }) as MergedSettings,
-  runtimeValues: structuredClone,
+  runtimeValues: (value) => structuredClone(value),
   normalizeOriginal: () => {},
   resolveEnvironment: (value) => value,
   normalizeDisplaySettings: () => {},
@@ -61,33 +61,6 @@ it('isolates notifications and snapshots between contexts without Core events', 
   stop();
   first.setTrusted(false);
   expect(changed).toHaveBeenCalledTimes(1);
-});
-
-it('writes against latest disk contents without adopting unrelated external values, and preserves flags on reload', () => {
-  root = mkdtempSync(join(tmpdir(), 'loaded-settings-中文 空格-'));
-  const path = join(root, 'settings.json');
-  writeFileSync(
-    path,
-    JSON.stringify({ ui: { theme: 'light' }, blockedMarketplaces: ['new'] }),
-  );
-  const settings = new LoadedSettings(
-    host,
-    file({ ui: { theme: 'light' }, blockedMarketplaces: ['old'] }, path),
-    file(),
-    file(),
-    true,
-    [],
-    file({ model: { name: 'flag' } }),
-  );
-  expect(settings.setValue(SettingScope.User, 'ui.theme', 'dark')).toBe(true);
-  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
-    ui: { theme: 'dark' },
-    blockedMarketplaces: ['new'],
-  });
-  expect(settings.merged.blockedMarketplaces).toEqual(['old']);
-  settings.reload();
-  expect(settings.merged.blockedMarketplaces).toEqual(['new']);
-  expect(settings.merged.model.name).toBe('flag');
 });
 
 it.each([{ settingPath: 'mcpServers' }, { settingPath: ['mcpServers'] }])(

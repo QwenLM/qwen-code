@@ -269,9 +269,12 @@ describe('TeamCreateTool', () => {
     const display = result.returnDisplay as {
       type: string;
       action: string;
+      createdAt?: number;
     };
     expect(display.type).toBe('team_result');
     expect(display.action).toBe('created');
+    expect(typeof display.createdAt).toBe('number');
+    expect(display.createdAt).toBeGreaterThan(0);
   });
 
   it('validates required params', () => {

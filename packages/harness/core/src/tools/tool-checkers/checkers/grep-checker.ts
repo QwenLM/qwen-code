@@ -13,7 +13,10 @@
  * keeps its own entry so every checker is a standalone file.
  */
 
-import { checkReadToolInput, logCheckedPaths } from '../file-check-flow.js';
+import {
+  checkReadToolInputAsync,
+  logCheckedPathsAsync,
+} from '../file-check-flow.js';
 import type { HostToolChecker } from '../rule-precedence.js';
 import { stringField } from '../content-checkers.js';
 import { GREP_TOOL_NAME } from '../../tool-names.js';
@@ -28,11 +31,14 @@ export function createGrepToolChecker(
   internalPaths: InternalPathDeps = qwenInternalPathDeps,
 ): HostToolChecker {
   return {
-    check: (input, context) => {
+    check: async (input, context) => {
       const ctx = {
         ...context,
         internalPaths:
-          context.internalPaths ?? internalPaths.resolve({ cwd: context.cwd }),
+          context.internalPaths ??
+          (internalPaths.resolveAsync
+            ? await internalPaths.resolveAsync({ cwd: context.cwd })
+            : internalPaths.resolve({ cwd: context.cwd })),
       };
       const resolvedInput = {
         ...input,
@@ -41,7 +47,7 @@ export function createGrepToolChecker(
           getSearchCwd?.() ?? ctx.cwd,
         ),
       };
-      logCheckedPaths(
+      const resolved = await logCheckedPathsAsync(
         GREP_TOOL_NAME,
         input,
         ctx,
@@ -49,7 +55,7 @@ export function createGrepToolChecker(
         'path',
         resolvedInput.path,
       );
-      return checkReadToolInput(resolvedInput, ctx);
+      return checkReadToolInputAsync(resolvedInput, ctx, resolved);
     },
   };
 }
