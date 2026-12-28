@@ -387,8 +387,11 @@ export class SharedTokenManager {
       );
       const fileModTime = stats.mtimeMs;
 
-      // Reload credentials if file has been modified since last cache
-      if (fileModTime > this.memoryCache.fileModTime) {
+      // Retry a failed read even if the file timestamp hasn't changed.
+      if (
+        !this.memoryCache.credentials ||
+        fileModTime > this.memoryCache.fileModTime
+      ) {
         await this.reloadCredentialsFromFile(qwenClient);
         // Update fileModTime only after successful reload
         this.memoryCache.fileModTime = fileModTime;
@@ -449,8 +452,7 @@ export class SharedTokenManager {
         );
       }
 
-      // For missing files (ENOENT), just reset file modification time
-      this.memoryCache.fileModTime = 0;
+      this.updateCacheState(null, 0, 0);
     }
   }
 
@@ -514,11 +516,9 @@ export class SharedTokenManager {
     let lockAcquired = false;
 
     try {
-      // Check if we have a refresh token before attempting refresh
-      if (
-        !this.memoryCache.credentials?.refresh_token &&
-        !qwenClient.getCredentials().refresh_token
-      ) {
+      // A live client can still hold the previous account's token after logout.
+      if (!this.memoryCache.credentials?.refresh_token) {
+        qwenClient.setCredentials({});
         throw new TokenManagerError(
           TokenError.NO_REFRESH_TOKEN,
           'No refresh token available for token refresh',
@@ -552,19 +552,15 @@ export class SharedTokenManager {
         return this.memoryCache.credentials;
       }
 
-      // A new client may have missed the file read. Use the credentials
-      // checked under the lock, including any rotation by another process.
-      if (this.memoryCache.fileModTime && this.memoryCache.credentials) {
-        qwenClient.setCredentials(this.memoryCache.credentials);
-      }
-      const currentCredentials = qwenClient.getCredentials();
-      if (!currentCredentials.refresh_token) {
+      const currentCredentials = this.memoryCache.credentials;
+      if (!currentCredentials?.refresh_token) {
+        qwenClient.setCredentials({});
         throw new TokenManagerError(
           TokenError.NO_REFRESH_TOKEN,
           'No refresh token available for token refresh',
         );
       }
-      const hadStoredCredentials = this.memoryCache.credentials !== null;
+      qwenClient.setCredentials(currentCredentials);
       const response = await qwenClient
         .refreshAccessToken()
         .catch((error: unknown) => {
@@ -587,23 +583,22 @@ export class SharedTokenManager {
         // flight, even within the same mtime tick. Compare both tokens.
         await this.reloadCredentialsFromFile();
         const latest = this.memoryCache.credentials;
-        if (
-          latest &&
-          (latest.access_token !== currentCredentials.access_token ||
-            latest.refresh_token !== currentCredentials.refresh_token)
-        ) {
-          qwenClient.setCredentials(latest);
-          return latest;
-        }
-        if (!latest && hadStoredCredentials) {
+        if (!latest) {
           qwenClient.setCredentials({});
           throw new TokenManagerError(
             TokenError.NO_REFRESH_TOKEN,
             'Credentials removed during refresh',
           );
         }
+        if (
+          latest.access_token !== currentCredentials.access_token ||
+          latest.refresh_token !== currentCredentials.refresh_token
+        ) {
+          qwenClient.setCredentials(latest);
+          return latest;
+        }
         if (response instanceof CredentialsClearRequiredError) {
-          if (latest) await fs.unlink(filePath);
+          await fs.unlink(filePath);
           this.updateCacheState(null, 0, 0);
           qwenClient.setCredentials({});
           throw new TokenManagerError(

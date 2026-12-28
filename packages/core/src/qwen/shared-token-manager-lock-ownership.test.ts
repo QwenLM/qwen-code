@@ -125,6 +125,67 @@ describe('SharedTokenManager lock ownership (real filesystem)', () => {
     },
   );
 
+  it('rejects a live client refreshing after logout', async () => {
+    const client = new QwenOAuth2Client();
+    await cacheQwenCredentials(account('A'));
+    client.setCredentials(await manager.getValidCredentials(client));
+    await clearQwenCredentials();
+    const refresh = vi.fn(async () =>
+      Response.json({ ...account('A-renewed'), expires_in: 3600 }),
+    );
+    vi.stubGlobal('fetch', refresh);
+
+    await expect(manager.getValidCredentials(client, true)).rejects.toThrow(
+      'No refresh token available',
+    );
+    expect(refresh).not.toHaveBeenCalled();
+    expect(client.getCredentials()).toEqual({});
+    expect(manager.getCurrentCredentials()).toBeNull();
+    await expect(
+      fs.stat(path.join(home, 'oauth_creds.json')),
+    ).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('rejects a second live client after logout while the first refresh is pending', async () => {
+    const first = new QwenOAuth2Client();
+    const second = new QwenOAuth2Client();
+    await cacheQwenCredentials(account('A'));
+    second.setCredentials(await manager.getValidCredentials(first));
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const refresh = vi.fn(async () => {
+      await pending;
+      return Response.json({ ...account('A-renewed'), expires_in: 3600 });
+    });
+    vi.stubGlobal('fetch', refresh);
+
+    const firstRefresh = manager.getValidCredentials(first, true);
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    await clearQwenCredentials();
+    const secondRefresh = manager.getValidCredentials(second, true);
+    release();
+
+    await Promise.all([
+      expect(firstRefresh).rejects.toThrow(
+        'Credentials removed during refresh',
+      ),
+      expect(secondRefresh).rejects.toThrow('No refresh token available'),
+    ]);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(first.getCredentials()).toEqual({});
+    expect(second.getCredentials()).toEqual({});
+    expect(manager.getCurrentCredentials()).toBeNull();
+    await expect(
+      fs.stat(path.join(home, 'oauth_creds.json')),
+    ).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
   it('removes the lock file it acquired when the process exits', async () => {
     let resolveRefresh!: (value: TokenRefreshData) => void;
     const refresh = new Promise<TokenRefreshData>((resolve) => {
@@ -137,6 +198,7 @@ describe('SharedTokenManager lock ownership (real filesystem)', () => {
       expiry_date: Date.now() - 1000,
       resource_url: 'https://example.com',
     };
+    await cacheQwenCredentials(credentials);
     const client: IQwenOAuth2Client = {
       getCredentials: vi.fn(() => credentials),
       setCredentials: vi.fn(),
