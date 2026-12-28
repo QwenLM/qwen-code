@@ -49,6 +49,15 @@ public class WorkspaceGitInspector {
 
     Map<String, Object> discoverCapabilities(String tenant, String actor, WorkspaceFileStore.Locator locator) {
         var before = store.gitScope(tenant, actor, locator);
+        // Discovery skips the worker's directory check. Only the verified worktree prefix is exempt.
+        String cwd = before.binding().getCwdRelative();
+        if (before.sessionFileScope() != null) {
+            String prefix = ".qwen-managed-worktrees/" + before.sessionFileScope().get("worktreeId");
+            cwd = cwd.equals(prefix) ? "." : cwd.substring(prefix.length() + 1);
+        }
+        if (!".".equals(cwd) && !WorkspaceFileStore.validPath(cwd)) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
         if (!store.reads.tryAcquire()) {
             throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
         }

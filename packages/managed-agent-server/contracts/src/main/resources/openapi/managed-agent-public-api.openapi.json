@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.182.3",
+    "version": "1.183.2",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -720,9 +720,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellStreamRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellStreamRequest" }
             }
           }
         },
@@ -2025,9 +2023,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellCreateRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellCreateRequest" }
             }
           }
         },
@@ -2091,9 +2087,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellExportRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellExportRequest" }
             }
           }
         },
@@ -2268,9 +2262,7 @@
             "description": "WebShell session page.",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebShellSessionPage"
-                }
+                "schema": { "$ref": "#/components/schemas/WebShellSessionPage" }
               }
             }
           },
@@ -2291,9 +2283,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellRenameRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellRenameRequest" }
             }
           }
         },
@@ -2863,9 +2853,7 @@
             "description": "Bounded saved input, output and error text of any recorded tool call, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch.",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebShellToolDetails"
-                }
+                "schema": { "$ref": "#/components/schemas/WebShellToolDetails" }
               }
             },
             "headers": {
@@ -3009,9 +2997,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellExportRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellExportRequest" }
             }
           }
         },
@@ -3080,9 +3066,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellCancelRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellCancelRequest" }
             }
           }
         },
@@ -3119,9 +3103,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellSubmitRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellSubmitRequest" }
             }
           }
         },
@@ -4973,9 +4955,7 @@
             },
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicAutomationRun"
-                }
+                "schema": { "$ref": "#/components/schemas/PublicAutomationRun" }
               }
             }
           },
@@ -5521,9 +5501,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActionResponseRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/ActionResponseRequest" }
             }
           }
         },
@@ -7351,9 +7329,7 @@
             "description": "Task events strictly after the cursor, oldest first, published as a committed prefix per task: no event may become visible at or before any previously returned event, page or output_cursor position. 400 invalid_event_cursor rejects a malformed cursor or one from another task. The durable retention floor is the position after the newest expired event, initially the stream start; only an oldest prefix expires. 409 cursor_expired means strictly below that floor, even when no events remain; equality is valid. Its replay_floor_sequence and snapshot_through_sequence stay absent because task cursors are opaque. Cursor identity, logical position, payload and accepted schema/projection versions survive rebuilds, restarts and archival; retention may still expire a cursor. Any output-producing task requires capabilities.artifacts. An output event holds back its own expiry and every later event until its full text is durably readable in an Artifact and discoverable by subsequent recovery reads, including through a potentially lagging task projection. Time retention is a target under healthy archival, not an unconditional deletion deadline. Archival failure pins the floor; H3 must bound durable backlog and apply producer backpressure and admission blocking before capacity is exhausted, or leave output-producing tasks disabled. Never silently discard accepted output. After cursor_expired, read one event page from the floor without after and save next_cursor; do not wait for has_more=false because an active producer may never catch up. Then read a fresh task view and discover/read its Artifacts, then resume from the saved page cursor, including events held back by the first page limit, not the new view's output_cursor. If the floor overtakes the reader, restart recovery; never treat another 409 as an empty page. Until older Artifacts can be enumerated and attributed to the task, H3 must prevent rotation beyond the 100 artifact_refs entries; afterward recovery must also enumerate older Artifacts. Recovery is guaranteed while the task and its Artifacts remain readable under their retention and authorization rules. Stage H3 defines stable output segments for joining Artifacts and events without overlap. 400 unsupported_feature when the Session does not serve tasks (capabilities.tasks is false).",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicTaskEventList"
-                }
+                "schema": { "$ref": "#/components/schemas/PublicTaskEventList" }
               }
             }
           },
@@ -7646,9 +7622,7 @@
             "description": "Authorized durable resource view; no Runtime startup required.",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicWorkspaceList"
-                }
+                "schema": { "$ref": "#/components/schemas/PublicWorkspaceList" }
               }
             }
           },
@@ -8404,9 +8378,7 @@
             "description": "Session worktree result.",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionWorktreePage"
-                }
+                "schema": { "$ref": "#/components/schemas/SessionWorktreePage" }
               }
             }
           },
@@ -8995,9 +8967,7 @@
         "description": "Persisted Workspace extension resource. Contains no settings values or executable recipes.",
         "content": {
           "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ManagedExtensionPackage"
-            }
+            "schema": { "$ref": "#/components/schemas/ManagedExtensionPackage" }
           }
         }
       },
@@ -9491,10 +9461,7 @@
             "minimum": 1,
             "maximum": 9007199254740991
           },
-          "definition_digest": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          }
+          "definition_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
         }
       },
       "AgentMcpServerPin": {
@@ -9512,10 +9479,7 @@
             "minimum": 1,
             "maximum": 9007199254740991
           },
-          "definition_digest": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          }
+          "definition_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
         }
       },
       "AgentStaticSkill": {
@@ -12019,10 +11983,7 @@
             "additionalProperties": false,
             "required": ["code"],
             "properties": {
-              "code": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_]{0,127}$"
-              }
+              "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,127}$" }
             }
           }
         }
@@ -12649,10 +12610,7 @@
             "additionalProperties": false,
             "required": ["code"],
             "properties": {
-              "code": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_]{0,127}$"
-              }
+              "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,127}$" }
             }
           }
         }
@@ -14159,9 +14117,7 @@
       },
       "ManagedStatusUsageDailySeries": {
         "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/ManagedStatusUsageDailyPoint"
-        }
+        "items": { "$ref": "#/components/schemas/ManagedStatusUsageDailyPoint" }
       },
       "ManagedStatusUsageQueryRequest": {
         "type": "object",
@@ -14745,9 +14701,7 @@
             "maxLength": 128
           },
           "tool_name": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "input_preview": {
-            "$ref": "#/components/schemas/ActionInputPreview"
-          }
+          "input_preview": { "$ref": "#/components/schemas/ActionInputPreview" }
         },
         "allOf": [
           {
@@ -15918,7 +15872,7 @@
       },
       "PublicEvent": {
         "type": "object",
-        "description": "A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no item_id or content_part_id, and that later deltas may name other Parts. Start a fresh Items query and retry message_projection_pending until the returned snapshot_through_sequence reaches the stream.reconciled sequence. Resume after that returned sequence, which bounds the initial live-message membership range; content is not frozen.",
+        "description": "A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no item_id or content_part_id, and that later deltas may name other Parts. Start a fresh Items query and retry message_projection_pending until the returned snapshot_through_sequence reaches the stream.reconciled sequence. Resume after that returned sequence, which bounds the initial live-message membership range; content is not frozen. A turn.recovery_blocked event means that the Turn stopped and waits for recovery. It is not terminal, and data.code is the error_code of the Turn at that point. It is sent once for a block, not again for each recheck that finds the same block. A later event of the Turn other than stream.reconciled shows that the Turn went on or, if terminal, that it ended. The recovery route of the Session gives the current state and the allowed actions.",
         "required": [
           "schema_version",
           "projection_version",
@@ -18832,11 +18786,7 @@
             "format": "int64",
             "minimum": 1
           },
-          "lastSequence": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1
-          }
+          "lastSequence": { "type": "integer", "format": "int64", "minimum": 1 }
         }
       },
       "WebShellContextCompressionOperation": {
@@ -18987,11 +18937,7 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "baseRef": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1024
-              }
+              "baseRef": { "type": "string", "minLength": 1, "maxLength": 1024 }
             },
             "required": [],
             "description": "Opt into a main Session worktree on supported LOCAL storage. Omission uses the current directory; an empty object freezes HEAD at first admission. Requires an explicit Workspace. Preparation is durable and gates Runtime execution; replay preserves the original commit, directory and branch."
@@ -19207,11 +19153,7 @@
         "required": ["sessionId", "deliverableId"],
         "properties": {
           "sessionId": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "deliverableId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          }
+          "deliverableId": { "type": "string", "minLength": 1, "maxLength": 64 }
         }
       },
       "WebShellDeliverableQueryRequest": {
@@ -19283,7 +19225,7 @@
       },
       "WebShellEvent": {
         "type": "object",
-        "description": "A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no itemId or contentPartId, and that later deltas may name other Parts. Reload the transcript and resume after its lastSequence.",
+        "description": "A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no itemId or contentPartId, and that later deltas may name other Parts. Reload the transcript and resume after its lastSequence. A turn.recovery_blocked event means that the Turn stopped and waits for recovery. It is not terminal, and data.code is the errorCode of the Turn at that point. It is sent once for a block, not again for each recheck that finds the same block. A later event of the Turn other than stream.reconciled shows that the Turn went on or, if terminal, that it ended. The Session recovery query gives the current state and the allowed actions.",
         "required": [
           "sequence",
           "eventId",
@@ -19908,9 +19850,7 @@
             "x-qwen-implementation-status": "implemented"
           },
           { "$ref": "#/components/schemas/WebShellCommandOperation" },
-          {
-            "$ref": "#/components/schemas/WebShellContextCompressionOperation"
-          }
+          { "$ref": "#/components/schemas/WebShellContextCompressionOperation" }
         ]
       },
       "WebShellOperationRequest": {
@@ -21081,11 +21021,7 @@
                 "type": "object",
                 "required": ["ref"],
                 "properties": {
-                  "ref": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 2048
-                  }
+                  "ref": { "type": "string", "minLength": 1, "maxLength": 2048 }
                 }
               },
               {
@@ -21156,9 +21092,7 @@
         "required": ["session", "match"],
         "properties": {
           "session": { "$ref": "#/components/schemas/WebShellSession" },
-          "match": {
-            "$ref": "#/components/schemas/WebShellSessionSearchMatch"
-          }
+          "match": { "$ref": "#/components/schemas/WebShellSessionSearchMatch" }
         }
       },
       "WebShellSessionSearchMatch": {
@@ -21233,9 +21167,7 @@
         "properties": {
           "data": {
             "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/WebShellSessionSearchHit"
-            }
+            "items": { "$ref": "#/components/schemas/WebShellSessionSearchHit" }
           },
           "truncated": { "type": "boolean" }
         }
