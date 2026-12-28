@@ -298,7 +298,6 @@ class SshSessionWorktreeTest {
                         "/var/lib/qwen-state", List.of("/data/work"), 41270, "0.31.0",
                         List.of(new SshRuntimeSettings.Access(TENANT, ACTOR)))));
         connections.gitQwenVersion = "0.31.0";
-        connections.worktreeQwenVersion = "0.31.0";
         assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null),
                 Map.of("operation", "capabilities")))
                 .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
