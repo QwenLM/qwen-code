@@ -23,6 +23,15 @@ export {
 };
 
 import { sessionFamilyEntries } from '../components/sidebar/session-family-time.js';
+import { WEB_SHELL_SESSION_SOURCE_TYPE } from '../constants/sessions.js';
+import {
+  hasCachedListingPage,
+  isDefaultCatalogRow,
+  isFreshLandedPage,
+  isFreshRevisionEntry,
+  isListingHeadOptions,
+  listingScopeTier,
+} from './session-catalog-listing.js';
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
@@ -174,6 +183,8 @@ interface CatalogEntry {
   waiters: Waiter[];
   retryAt?: number;
   invalidated: boolean;
+  /** Last `invalidateWorkspace` has not landed here yet (mutations, not polls). */
+  contentInvalidated: boolean;
   liveStateCatalogVerifiedAt?: number;
   lastCommittedSeq?: number;
   loadedRequest?: number;
@@ -648,6 +659,10 @@ export class SessionCatalogStore {
       }
     }
     if (!changed) return;
+    if (workspaceCwd) {
+      this.notifyWorkspacePageListeners(workspaceCwd);
+      return;
+    }
     this.catalogRevision += 1;
     for (const listener of [...this.catalogPageListeners]) {
       listener();
@@ -676,71 +691,77 @@ export class SessionCatalogStore {
       this.catalogPageListeners.delete(listener);
     };
   }
+
   /**
-   * Combine fresh, unfiltered active heads across page sizes, sorts and views
-   * without fetching. An optional session anchors the listing; other pages
-   * can supply missing siblings but cannot overwrite the preferred rows.
+   * Reads one coherent cached listing page without fetching, so stack
+   * derivation and PR-watch classification never splice rows from different
+   * snapshots into a graph no single page holds. With `sessionId`, only pages
+   * containing it qualify. Default listings (`default`, then unscoped), then
+   * fuller pages, then error-free pages rank first, breaking ties by the stable
+   * query key so refreshes never switch pages. A failed page only yields to a
+   * healthy candidate of the same listing tier and size; `invalidateWorkspace`
+   * invalidated pages and failed live merges are never served.
    */
   peekWorkspaceSessions(
     workspaceCwd: string,
     sessionId?: string,
   ): readonly DaemonSessionSummary[] {
     interface Ranked {
-      sessions: readonly DaemonSessionSummary[];
-      anchored: boolean;
-      commitSeq: number;
-      updatedAt: number;
+      sessions: DaemonSessionSummary[];
+      hasError: boolean;
+      scopeTier: number;
+      key: string;
     }
+    const normalizedCwd = normalizeWorkspaceRouteCwd(workspaceCwd);
     const pages: Ranked[] = [];
     for (const entry of this.entries.values()) {
-      const { options } = entry.query;
-      const { page, stale, error } = entry.snapshot;
       if (
         entry.query.workspaceCwd !== workspaceCwd ||
-        (options.archiveState ?? 'active') !== 'active' ||
-        options.cursor !== undefined ||
-        options.sourceType !== undefined ||
-        options.sourceId !== undefined ||
-        options.parentSessionId !== undefined ||
-        options.liveOnly ||
-        !page ||
-        entry.invalidated ||
-        stale ||
-        error !== undefined ||
-        entry.acceptedRevision < entry.desiredRevision
-      )
+        !isListingHeadOptions(entry.query.options) ||
+        !hasCachedListingPage(entry)
+      ) {
         continue;
-      // A page can hold sessions from another workspace (the daemon merges
-      // live runtime state), so keep only this workspace's rows.
-      const sessions = page.sessions.filter(
-        (session) =>
-          !session.workspaceCwd || session.workspaceCwd === workspaceCwd,
-      );
+      }
+      const defaultRows =
+        entry.query.options.sourceType === WEB_SHELL_SESSION_SOURCE_TYPE;
+      const sessions: DaemonSessionSummary[] = [];
+      for (const session of entry.snapshot.page.sessions) {
+        if (
+          (session.workspaceCwd &&
+            normalizeWorkspaceRouteCwd(session.workspaceCwd) !==
+              normalizedCwd) ||
+          (defaultRows && !isDefaultCatalogRow(session))
+        ) {
+          continue;
+        }
+        sessions.push(
+          session.workspaceCwd === undefined ||
+            session.workspaceCwd === normalizedCwd
+            ? session
+            : { ...session, workspaceCwd: normalizedCwd },
+        );
+      }
+      if (
+        sessionId !== undefined &&
+        !sessions.some((session) => session.sessionId === sessionId)
+      ) {
+        continue;
+      }
       pages.push({
         sessions,
-        anchored:
-          sessionId === undefined ||
-          sessions.some((session) => session.sessionId === sessionId),
-        commitSeq: entry.lastCommittedSeq ?? 0,
-        updatedAt: entry.snapshot.updatedAt ?? 0,
+        hasError: entry.snapshot.error !== undefined,
+        scopeTier: listingScopeTier(entry.query.options),
+        key: entry.key,
       });
     }
     pages.sort(
       (a, b) =>
-        Number(b.anchored) - Number(a.anchored) ||
+        b.scopeTier - a.scopeTier ||
         b.sessions.length - a.sessions.length ||
-        b.commitSeq - a.commitSeq ||
-        b.updatedAt - a.updatedAt,
+        Number(a.hasError) - Number(b.hasError) ||
+        (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
     );
-    if (!pages[0]?.anchored) return [];
-    const merged = new Map<string, DaemonSessionSummary>();
-    for (const page of pages) {
-      for (const session of page.sessions) {
-        if (!merged.has(session.sessionId))
-          merged.set(session.sessionId, session);
-      }
-    }
-    const sessions = [...merged.values()];
+    const sessions = pages[0]?.sessions ?? [];
     if (
       sessions.length === 0 ||
       (this.deletedSessionIds.size === 0 &&
@@ -800,22 +821,21 @@ export class SessionCatalogStore {
       }> = [];
       for (const entry of this.entries.values()) {
         const seen = seenByEntry.get(entry) ?? baseline;
+        const { page, error } = entry.snapshot;
         if (
           entry.loadedRequest === undefined ||
           entry.loadedRequest <= seen ||
           entry.query.routeKind !== 'qualified' ||
           entry.query.workspaceCwd !== workspaceCwd ||
           entry.query.options.cursor !== undefined ||
-          entry.invalidated ||
-          entry.snapshot.stale ||
-          entry.snapshot.error ||
-          entry.acceptedRevision < entry.desiredRevision ||
-          !entry.snapshot.page
+          !page ||
+          error !== undefined ||
+          !isFreshRevisionEntry(entry)
         )
           continue;
         ready.push({
           entry,
-          page: entry.snapshot.page,
+          page,
           options: entry.query.options,
           sequence: entry.loadedRequest,
         });
@@ -1241,10 +1261,13 @@ export class SessionCatalogStore {
         options.interactive === true,
       );
     }
+    let touchedEntry = false;
     for (const entry of this.entries.values()) {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      if (!entry.contentInvalidated) touchedEntry = true;
       entry.desiredRevision += 1;
       entry.invalidated = true;
+      entry.contentInvalidated = true;
       entry.liveStateCatalogVerifiedAt = undefined;
       entry.retryAt = undefined;
       this.setSnapshot(entry, { ...entry.snapshot, stale: true });
@@ -1274,6 +1297,12 @@ export class SessionCatalogStore {
           background ? PRIORITY.initial : PRIORITY.interactive,
           background,
         );
+      }
+    }
+    if (touchedEntry) {
+      this.catalogRevision += 1;
+      for (const listener of [...this.catalogPageListeners]) {
+        listener();
       }
     }
   }
@@ -1553,17 +1582,10 @@ export class SessionCatalogStore {
     for (const entry of this.entries.values()) {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
       if (entry.query.options.archiveState === 'archived') continue;
-      const page = entry.snapshot.page;
-      if (
-        entry.invalidated ||
-        entry.snapshot.stale ||
-        entry.snapshot.error !== undefined ||
-        page === undefined ||
-        page.liveMergeFailed ||
-        entry.acceptedRevision < entry.desiredRevision
-      ) {
+      if (!isFreshLandedPage(entry)) {
         continue;
       }
+      const { page } = entry.snapshot;
       if (
         page.nextCursor !== undefined &&
         liveSessions !== undefined &&
@@ -2040,6 +2062,7 @@ export class SessionCatalogStore {
     for (const { entry, stagedPage } of entries) {
       entry.acceptedRevision = stagedPage.revision;
       entry.invalidated = false;
+      entry.contentInvalidated = false;
       entry.retryAt = undefined;
       entry.lastCommittedSeq = ++this.commitSeq;
       entry.loadedRequest = entry.stagedRequest;
@@ -2194,6 +2217,7 @@ export class SessionCatalogStore {
       desiredRevision: 0,
       acceptedRevision: 0,
       invalidated: false,
+      contentInvalidated: false,
       waiters: [],
     };
     this.entries.set(key, entry);
@@ -2404,6 +2428,7 @@ export class SessionCatalogStore {
               entry.acceptedRevision = revision;
               entry.loadedRequest = sequence;
               entry.invalidated = false;
+              entry.contentInvalidated = false;
               entry.retryAt = undefined;
               this.setSnapshot(
                 entry,
@@ -2429,12 +2454,16 @@ export class SessionCatalogStore {
               return;
             }
             entry.retryAt = Date.now() + SESSION_CATALOG_ERROR_RETRY_MS;
-            this.setSnapshot(entry, {
-              ...entry.snapshot,
-              loading: false,
-              stale: true,
-              error: normalized,
-            });
+            this.setSnapshot(
+              entry,
+              {
+                ...entry.snapshot,
+                loading: false,
+                stale: true,
+                error: normalized,
+              },
+              { notifyWorkspacePages: true },
+            );
             this.rejectWaiters(entry, revision, normalized);
           },
         )
@@ -2713,10 +2742,14 @@ export class SessionCatalogStore {
         this.scheduleCleanup(entry);
         return;
       }
+      const hadPage = entry.snapshot.page !== undefined;
       this.entries.delete(entry.key);
       // Drop the index too: it is the last reference keeping the evicted
       // page's summaries alive between this cleanup and the next peek.
       this.peekIndex = null;
+      if (hadPage) {
+        this.notifyWorkspacePageListeners(entry.query.workspaceCwd);
+      }
     }, SESSION_CATALOG_RETENTION_MS);
   }
 
@@ -2771,15 +2804,7 @@ export class SessionCatalogStore {
         continue;
       }
       const { snapshot } = entry;
-      if (
-        entry.invalidated ||
-        snapshot.stale ||
-        snapshot.error !== undefined ||
-        snapshot.page === undefined ||
-        snapshot.page.liveMergeFailed ||
-        snapshot.updatedAt === undefined ||
-        entry.acceptedRevision < entry.desiredRevision
-      ) {
+      if (!isFreshLandedPage(entry) || snapshot.updatedAt === undefined) {
         continue;
       }
       const liveVerifiedAt =
@@ -3027,7 +3052,7 @@ export function subscribeSessionCatalogWorkspacePages(
   );
 }
 
-/** Sync read of the cached page listing `sessionId`; see `SessionCatalogStore.peekWorkspaceSessions`. */
+/** Sync read of one coherent cached listing page; see `SessionCatalogStore.peekWorkspaceSessions`. */
 export function peekSessionCatalogWorkspaceSessions(
   client: DaemonClient,
   workspaceCwd: string | undefined,

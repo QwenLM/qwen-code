@@ -212,6 +212,210 @@ describe('SessionStackHeaderEntry', () => {
     ).toBeNull();
   });
 
+  it('clears the pill when an upstream is marked deleted', async () => {
+    const client = stackedClient([
+      makeSession('a', { prs: [pr(101, 'feat/a')] }),
+      makeSession('b', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    ]);
+    await seedCatalog(client);
+    const store = getSessionCatalogStore(client);
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="b"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(view.textContent).toBe('2/2');
+
+    act(() => {
+      store.markSessionsDeleted(['a'], '/w');
+    });
+    expect(view.textContent).toBe('');
+  });
+
+  it('clears the pill after a background invalidateWorkspace without waiting for a fetch', async () => {
+    const client = stackedClient([
+      makeSession('a', { prs: [pr(101, 'feat/a')] }),
+      makeSession('b', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    ]);
+    await seedCatalog(client);
+    const store = getSessionCatalogStore(client);
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="b"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(view.textContent).toBe('2/2');
+
+    act(() => {
+      store.invalidateWorkspace('/w', { background: true });
+    });
+    expect(view.textContent).toBe('');
+  });
+
+  it('keeps the last-known-good pill during a failed refresh of the only listing', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [
+          makeSession('a', { prs: [pr(101, 'feat/a')] }),
+          makeSession('b', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+        ],
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    const client = {
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient;
+    await seedCatalog(client);
+    const store = getSessionCatalogStore(client);
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="b"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(view.textContent).toBe('2/2');
+
+    await act(async () => {
+      await expect(
+        store.refresh({
+          routeKind: 'legacy',
+          workspaceCwd: '/w',
+          options: { pageSize: 200 },
+        }),
+      ).rejects.toThrow('offline');
+    });
+    expect(view.textContent).toBe('2/2');
+  });
+
+  it('clears the pill when an unsubscribed cached page is evicted after retention expiry', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = stackedClient([
+        makeSession('a', { prs: [pr(101, 'feat/a')] }),
+        makeSession('b', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+      ]);
+      await seedCatalog(client);
+      const view = mount(
+        <SessionStackHeaderEntry
+          enabled
+          client={client}
+          sessionId="b"
+          workspaceCwd="/w"
+          ordinaryWorkspaces={TRUSTED}
+          onOpen={vi.fn()}
+        />,
+      );
+      expect(view.textContent).toBe('2/2');
+
+      act(() => {
+        vi.advanceTimersByTime(31_000);
+      });
+      expect(view.textContent).toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('distinguishes upstream ids that share the first 8 characters in the same name group', async () => {
+    const client = stackedClient([
+      makeSession('00000000-0000-4000-8000-000000000001', {
+        displayName: 'API',
+      }),
+      makeSession('00000000-0000-4000-8000-000000000002', {
+        displayName: 'API',
+      }),
+      makeSession('c', {
+        dependsOnSessionIds: [
+          '00000000-0000-4000-8000-000000000001',
+          '00000000-0000-4000-8000-000000000002',
+        ],
+      }),
+    ]);
+    await seedCatalog(client);
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="c"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      fireEvent.keyDown(view.querySelector('button')!, { key: 'Enter' });
+    });
+    const texts = [...document.querySelectorAll('[role="menuitem"]')].map(
+      (el) => el.textContent,
+    );
+    expect(texts.length).toBe(2);
+    expect(texts[0]).not.toBe(texts[1]);
+  });
+
+  it('appends short IDs when labels collide after whitespace collapsing', async () => {
+    const client = stackedClient([
+      makeSession('a', { displayName: 'Fix  auth' }),
+      makeSession('b', { displayName: 'Fix\u00a0auth' }),
+      makeSession('c', { dependsOnSessionIds: ['a', 'b'] }),
+    ]);
+    await seedCatalog(client);
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="c"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      fireEvent.keyDown(view.querySelector('button')!, { key: 'Enter' });
+    });
+    const items = [...document.querySelectorAll('[role="menuitem"]')];
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Fix auth (a)',
+      'Fix auth (b)',
+    ]);
+  });
+
+  it('keeps trailing-slash untrusted workspace spellings read-only', async () => {
+    const client = stackedClient([
+      makeSession('a', { prs: [pr(101, 'feat/a')] }),
+      makeSession('b', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    ]);
+    await seedCatalog(client);
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="b"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={[{ cwd: '/w/', trusted: false }]}
+        onOpen={vi.fn()}
+      />,
+    );
+    const readonly = view.querySelector(
+      '[data-testid="chat-header-session-stack-readonly"]',
+    );
+    expect(readonly).not.toBeNull();
+    expect(readonly?.getAttribute('aria-label')).toContain('2/2');
+  });
+
   it('renders nothing when the session is not stacked', async () => {
     const client = stackedClient([
       makeSession('a', { prs: [pr(101, 'feat/a', 'main')] }),
@@ -285,6 +489,69 @@ describe('SessionStackHeaderEntry', () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
+  it('removes a permanently missing upstream after a 404 jump but keeps it on transient failures', async () => {
+    const client = stackedClient([
+      makeSession('a', { prs: [pr(101, 'feat/a')] }),
+      makeSession('b', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    ]);
+    await seedCatalog(client);
+    const onError = vi.fn();
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="b"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={vi
+          .fn()
+          .mockRejectedValueOnce(
+            Object.assign(new Error('missing'), {
+              code: 'session_not_found',
+            }),
+          )
+          .mockRejectedValue(new Error('transient'))}
+        onError={onError}
+      />,
+    );
+
+    await act(async () => {
+      (view.querySelector('button') as HTMLButtonElement).click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(view.textContent).toBe('');
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a non-missing failed upstream in the cached stack', async () => {
+    const client = stackedClient([
+      makeSession('a', { prs: [pr(101, 'feat/a')] }),
+      makeSession('b', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    ]);
+    await seedCatalog(client);
+    const onError = vi.fn();
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="b"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={vi.fn().mockRejectedValue(new Error('HTTP 500'))}
+        onError={onError}
+      />,
+    );
+
+    await act(async () => {
+      (view.querySelector('button') as HTMLButtonElement).click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(view.textContent).toBe('2/2');
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a read-only position at the bottom of a stack', async () => {
     const client = stackedClient([
       makeSession('a', { prs: [pr(101, 'feat/a')] }),
@@ -307,6 +574,8 @@ describe('SessionStackHeaderEntry', () => {
       '[data-testid="chat-header-session-stack-readonly"]',
     );
     expect(pill?.textContent).toBe('1/2');
+    expect(pill?.getAttribute('role')).toBe('img');
+    expect(pill?.getAttribute('aria-label')).toBe('Stack 1/2');
     expect(pill?.getAttribute('title')).toBe('Stack 1/2');
   });
 

@@ -1,5 +1,6 @@
 import { DaemonStatusFooterButton } from './DaemonHealthIndicator';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
+import { sameWorkspacePath } from '../dialogs/worktree-cleanup/worktree-ownership-scope';
 import {
   SessionSortMenu,
   readSessionGroupBy,
@@ -6177,6 +6178,7 @@ export function WebShellSidebar({
   } = useSidebarSessionTree({
     storageId: primaryWorkspaceExpansionId,
     sessions: sourceScopedSessions,
+    stackPageSessions: stackSessions,
     connection,
     primaryWorkspaceCwd,
     editingSessionId: editingSessionIdForPrimaryTree,
@@ -6923,6 +6925,7 @@ export function WebShellSidebar({
         renameFormDisabled?: boolean;
         searchSnippet?: string | undefined;
         standalone?: StandaloneSessionRowAdapter;
+        stack?: SessionStackInfo;
         tree?: SessionTreeRenderOptions;
         recent?: boolean;
         ambiguousId?: boolean;
@@ -6978,9 +6981,9 @@ export function WebShellSidebar({
         session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
       const worktreeLabel =
         session.worktree?.branch || session.worktree?.slug || undefined;
-      // Stack membership is independent of the session tree depth. A root row
-      // can still be part of a stack when its parent is outside the page.
-      const stackInfo = tree?.stack;
+      // Tree rows and pinned rows share one derivation (`stackSessions`);
+      // other untreed surfaces only show a stack passed explicitly.
+      const stackInfo = tree ? tree.stack : options.stack;
       const stackPositionLabel = stackInfo
         ? t('sidebar.sessionStackPosition', {
             position: stackInfo.stackPosition,
@@ -10574,9 +10577,22 @@ export function WebShellSidebar({
                     onToggle={() => setPinnedExpanded((expanded) => !expanded)}
                   />
                   {pinnedExpanded && (
-                    <div className={styles.pinnedSessionList}>
+                    <div
+                      className={styles.pinnedSessionList}
+                      data-web-shell-pinned-list
+                    >
                       {pinnedSessions.map((session) =>
-                        renderSessionRow(session),
+                        renderSessionRow(session, {
+                          stack:
+                            primaryWorkspaceCwd !== undefined &&
+                            getSessionWorkspaceCwd(session) !== undefined &&
+                            sameWorkspacePath(
+                              getSessionWorkspaceCwd(session)!,
+                              primaryWorkspaceCwd,
+                            )
+                              ? stacksById.get(session.sessionId)
+                              : undefined,
+                        }),
                       )}
                     </div>
                   )}

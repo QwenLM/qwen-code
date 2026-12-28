@@ -44,7 +44,7 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
     `スタックされたセッションを開く: ${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) =>
     `アップストリームセッションを開く: ${v?.['name'] ?? ''}`,
-  'chatHeader.chooseStackUpstream': '上流セッションを選択',
+  'chatHeader.chooseStackUpstream': 'アップストリームセッションを選択',
   'sidebar.stackSync.retarget': 'アップストリームにマージ済み',
   'sidebar.stackSync.stale': 'ベースより遅れ',
   'sidebar.stackSync.blocked': 'アップストリームがブロック中',

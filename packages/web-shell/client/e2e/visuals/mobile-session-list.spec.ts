@@ -90,7 +90,7 @@ for (const theme of THEMES) {
         .filter({ hasText: LONG_TITLE });
       await expect(title).toHaveCount(1);
       const row = title.locator('..');
-      const prBadge = row.getByRole('button', {
+      const prBadge = row.getByRole(LEGACY_BASE_LAYOUT ? 'link' : 'button', {
         name: 'Pull Request #52484',
         exact: true,
       });
@@ -209,7 +209,7 @@ for (const theme of THEMES) {
     await expect(title).toHaveCount(1);
     const row = title.locator('..');
     await row.hover();
-    const prBadge = row.getByRole('button', {
+    const prBadge = row.getByRole(LEGACY_BASE_LAYOUT ? 'link' : 'button', {
       name: 'Pull Request #52484',
       exact: true,
     });

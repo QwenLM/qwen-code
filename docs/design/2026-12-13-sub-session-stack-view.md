@@ -179,19 +179,25 @@ the same derivation over the page unioned with the pinned rows.
 
 - **Sidebar.** `buildSessionTree` orders each parent's stacked children bottom
   → top and pins every other child to the exact index the page gave it. Depth
-  stays 1 for children. Roots keep activity order. Both levels show a stack pill
-  beside the tree toggle, outside the meta slot the row actions overlay, so it
-  neither hides on hover nor widens the sidebar. On touch the pill lives on the
+  stays 1 for children. Roots keep activity order. On desktop, both levels show
+  a stack pill outside the meta slot the row actions overlay, so it neither hides
+  on hover nor widens the sidebar or adds indent. On touch the pill lives on the
   secondary meta line and is deliberately **not** part of
   `hasMobileSecondaryMeta`: a stack marker alone must not turn a single-line
   phone row into two. Stacked sessions almost always carry a worktree badge, so
-  the line already exists.
+  the line already exists; on touch rows with no secondary line no pill renders.
+  The main tree and Pinned section share one `stackSessions` pool (`sourceScopedSessions`
+  unioned with `pinnedSessions`) for primary-workspace rows. In the Pinned section only
+  primary-workspace rows receive a pill; other pinned rows render no pill there (their
+  untreed detail surfaces still read `stacksById`). Secondary rows in workspace sections
+  use only their own workspace tree.
 - **Chat header.** `SessionStackHeaderEntry` renders a compact `2/3` pill after
   the title (and after the parent breadcrumb when there is one). It owns its
   catalog subscription, so a page refresh re-renders only the pill, not the app
-  shell. One accessible upstream opens directly; several open a chooser
-  with short IDs for matching labels. The full chain stays in details.
-  An untrusted workspace or no upstream leaves the pill read-only.
+  shell. Zero upstreams (stack bottom) or an untrusted workspace renders a
+  read-only pill; one upstream opens directly; several open a chooser with
+  short IDs for labels that match after whitespace collapsing. The full chain
+  stays in details.
 - **Details card, desktop dialog and mobile sheet.** `SessionDetailsContent`
   renders the whole chain (`#101 ← #102 (current) ← #103`) with a clickable
   member for every session the workspace gate allows, and marks the current
@@ -236,7 +242,8 @@ Client: `components/sidebar/session-stack.ts` (new), `sessionTree.ts`,
 `SessionDetailsTooltip.tsx`, `SessionActionSheet.tsx`,
 `components/ChatContextHeader.tsx`, `ChatContextHeader.module.css`,
 `components/SessionStackHeaderEntry.tsx` (new),
-`session-catalog/session-catalog-store.ts`, `App.tsx`, five i18n catalogs.
+`session-catalog/session-catalog-store.ts`,
+`session-catalog/session-catalog-listing.ts`, `App.tsx`, six i18n catalogs.
 Budget: `packages/web-templates/src/export-html/build.mjs` re-tracks the
 measured document-runtime size.
 
@@ -244,15 +251,13 @@ measured document-runtime size.
 
 - **Export renderer budget.** The sidebar and header components are not
   reachable from the document entry, but the catalog keys and the catalog
-  store's workspace-page peek are. On the integrated tree this PR ships, the
-  document renderer JS measures **2,197,862 bytes** against
-  `MEASURED_DOCUMENT_RUNTIME_BYTES` **2,197,696**, warning **2,198,409** and
-  ceiling **2,199,409** — 547 bytes below the warning line, with the existing
-  713 / 1,713 byte margins. Re-measure in CI before trusting it.
-- **TS file-size ratchet.** `App.tsx` measures **31351** lines against its
-  31354-line pin, so only 3 lines of headroom remain on the integrated tree.
-  New logic lives in `session-stack.ts` and `SessionStackHeaderEntry.tsx`
-  rather than in the pinned files.
+  store's workspace-page peek are. On this branch the document renderer JS
+  measures **2,162,952 bytes**, re-tracked to `MEASURED_DOCUMENT_RUNTIME_BYTES`
+  **2,162,952**, warning **2,163,665** and ceiling **2,164,665** with the
+  existing 713 / 1,713 byte margins. Re-measure in CI before trusting it.
+- **TS file-size ratchet.** Pinned files keep their net line growth at zero or
+  minimal. Header logic lives in `SessionStackHeaderEntry.tsx` rather than in
+  `App.tsx`.
 - **First sweep after upgrade.** Every bound PR gains refs on the first sweep,
   so `updated` counts one extra rewrite per binding once. Existing tests that
   assert exact counts seed the listed ref to keep measuring their own change.
@@ -262,15 +267,24 @@ measured document-runtime size.
   is a new field and a new call, out of scope here. The check runs on the short
   name, so every remote-qualified trunk spelling (`origin/main`, `origin/HEAD`)
   is excluded too.
-- **Cached workspace union.** The header, inbox and PR views read the union
-  of active first pages in the same workspace, including different page sizes,
-  sorts and layouts. Exclude source, parent and live-only filters, stale,
-  invalidated, failed and superseded snapshots. Prefer the fullest page,
-  then the latest commit for duplicates. The header prioritizes pages containing
-  the current session and returns nothing if none qualify. No extra fetches.
+- **One coherent cached page.** Readers read a single cached active listing
+  page, never a cross-page splice that forms a graph no page holds. Candidate
+  pages exclude archived, cursor, parent, source-id and live-only slices and
+  unknown future options. Explicit `default` listings rank first, then unscoped
+  (`sourceType` unset) listings, then fuller pages, then error-free pages,
+  breaking ties by the stable query key so refreshes never switch pages.
+  Specific-source (`channel`/`side_task`) or specific-group (`pinned`) pages sit
+  in a lowest tier and serve only when higher tiers lack the session. Only `'default'` pages filter rows
+  to default sources; `sourceType`-less pages keep every source so non-default
+  anchors stay reachable. Default listings (`default`, then unscoped), fuller
+  pages, then error-free pages rank first, so a fuller default listing keeps
+  serving last-landed rows on a 503 instead of yielding to a tiny lookup page.
+  Pages not re-fetched since `invalidateWorkspace` or with failed live merges
+  are never served. Background polls keep last-landed rows. No fetches.
 - **A failed jump is reported.** The pill wraps the loader the same way the
   parent breadcrumb does, so a rejected load surfaces an error instead of
-  doing nothing visible.
+  doing nothing visible; a `session_not_found` 404 also marks that upstream
+  deleted in the session catalog so the dead entry stops being offered.
 - **The stack marker reserves the hover actions' width.** It sits right before
   the meta slot, so a stack-only row without a PR badge must reserve too, or
   hovering slides the marker and the title left.
@@ -312,7 +326,7 @@ measured document-runtime size.
 
 ## Validation plan
 
-- Unit: `session-stack.test.ts` (30 cases: repo scoping, trunk exclusion,
+- Unit: `session-stack.test.ts` (repo scoping, trunk exclusion,
   self-edges, empty refs, latest-PR selection, all four branch pairings,
   explicit deps, malformed deps, two- and three-session cycles, diamond,
   sibling ordering and array identity), `sessionTree.test.ts` stack ordering,
@@ -323,7 +337,7 @@ measured document-runtime size.
   `SessionRowMeta.test.tsx` placement and phone-line density,
   `ChatContextHeader.test.tsx` slot order, `SessionDetailsTooltip.lineage.test.tsx`
   chain and jumps, `SessionStackHeaderEntry.test.tsx` navigation gates and
-  catalog refresh, `i18n.test.ts` catalog parity.
+  catalog refresh, `i18n.stack.test.ts` catalog parity.
 - Static: `npm run build`, `npm run typecheck`, `node scripts/ts-file-size-ratchet.mjs`,
   prettier and eslint on every changed file.
 - Real environment: a live `qwen serve` with a parent and stacked sub-sessions,
@@ -333,11 +347,12 @@ measured document-runtime size.
 
 1. A bound PR's `headRefName` and `baseRefName` reach the client after a sweep,
    and a sidecar written before this change still reads.
-2. Stacked rows show `position/size`. Roots keep activity order, stacked
+2. Stacked rows show `position/size` (root and child rows in the tree, plus
+   primary-workspace rows in Pinned). Roots keep activity order, stacked
    children run bottom → top at depth 1, and unrelated children keep their index.
 3. A phone row with no other secondary meta stays single-line.
-4. The header opens one accessible upstream directly, offers a choice for
-   multiple upstreams and stays read-only without accessible upstreams.
+4. The header opens a single upstream directly, offers a chooser for multiple
+   upstreams, and stays read-only with no upstreams or an untrusted workspace.
 5. The details card, the desktop dialog and the mobile sheet show the whole
    chain and jump to any permitted member.
 6. A cyclic dependency input neither hangs nor drops rows.

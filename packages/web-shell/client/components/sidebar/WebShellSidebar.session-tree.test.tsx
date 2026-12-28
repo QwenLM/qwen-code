@@ -941,6 +941,63 @@ describe('WebShellSidebar stacked sub-sessions', () => {
     expect(rows.map(rowStack)).toEqual(['2/2', '1/2']);
   });
 
+  it('shows stack pills on pinned section rows from the same stack pool as the main tree', async () => {
+    const a = makeSession('a', {
+      displayName: 'Stack A',
+      prs: [stackPr(101, 'feat/a')],
+    });
+    const b = makeSession('b', {
+      displayName: 'Stack B',
+      prs: [stackPr(102, 'feat/b', 'feat/a')],
+    });
+    const pinnedOnly = makeSession('c', {
+      displayName: 'Pinned Only C',
+      isPinned: true,
+      prs: [stackPr(103, 'feat/c', 'feat/b')],
+    });
+    const otherPinned = makeSession('d', {
+      displayName: 'Other Workspace Pinned',
+      workspaceCwd: '/other-workspace',
+      isPinned: true,
+      prs: [stackPr(109, 'feat/other', 'main')],
+    });
+    try {
+      connection.capabilities = organizationCapabilities;
+      workspace.capabilities = organizationCapabilities;
+      active.sessions = [a, b];
+      active.data = active.sessions;
+      (active as unknown as { nextCursor?: string }).nextCursor = 'page-2';
+      pinned.sessions = [pinnedOnly, otherPinned];
+      pinned.data = pinned.sessions;
+
+      renderSidebar();
+      await flushSidebar();
+
+      const rootRows = [
+        ...container.querySelectorAll<HTMLElement>(
+          '[data-session-tree-depth="0"]',
+        ),
+      ].filter((row) => ['Stack A', 'Stack B'].includes(rowTitle(row) ?? ''));
+      expect(rootRows.map(rowStack)).toEqual(['1/3', '2/3']);
+
+      const pinnedRows = [
+        ...container.querySelectorAll<HTMLElement>(
+          '[data-web-shell-pinned-list] [role="button"]',
+        ),
+      ];
+      const pinnedBadges = pinnedRows.map((row) => [
+        rowTitle(row),
+        rowStack(row),
+      ]);
+      expect(pinnedBadges).toContainEqual(['Pinned Only C', '3/3']);
+      expect(pinnedBadges).toContainEqual(['Other Workspace Pinned', null]);
+    } finally {
+      delete (active as unknown as Record<string, unknown>).nextCursor;
+      connection.capabilities = flatCapabilities;
+      workspace.capabilities = flatCapabilities;
+    }
+  });
+
   it('shows no stack pill when no child is stacked', async () => {
     active.sessions = [
       makeSession('parent', { displayName: 'Plain Parent' }),

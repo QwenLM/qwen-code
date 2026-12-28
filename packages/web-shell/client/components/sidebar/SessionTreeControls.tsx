@@ -802,6 +802,7 @@ export function useSidebarSessionTree(options: {
   editingSessionId?: string;
   isTouchActions?: boolean;
   sessions: readonly DaemonSessionSummary[];
+  stackPageSessions?: readonly DaemonSessionSummary[];
   connection: { sessionId?: string; workspaceCwd?: string };
   primaryWorkspaceCwd: string | undefined;
   isSessionUnread: (session: DaemonSessionSummary) => boolean;
@@ -823,6 +824,7 @@ export function useSidebarSessionTree(options: {
     editingSessionId: options.editingSessionId,
     isTouchActions: options.isTouchActions,
     isSessionUnread,
+    stackPageSessions: options.stackPageSessions,
   });
   const activeSessionIdFor = useCallback(
     (cwd: string | undefined) =>
