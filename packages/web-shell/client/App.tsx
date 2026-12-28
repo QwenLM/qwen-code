@@ -207,6 +207,7 @@ import {
   mergeSkillToggles,
   sessionSkillsReflectToggle,
   skillMutationsForWorkspace,
+  visibleComposerSkills,
 } from './utils/appSkills';
 import { useDaemonPromptSettled } from './daemon/session/DaemonSessionProvider';
 import {
@@ -23063,6 +23064,10 @@ export function App({
     loadedSkills,
     useWorkspaceSkillSnapshot,
   });
+  const visibleSkills = useMemo(
+    () => visibleComposerSkills(composerSkills, hiddenCommands),
+    [composerSkills, hiddenCommands],
+  );
   const artifactsCommandShadowed =
     additionalSlashCommands.some((command) => command.name === 'artifacts') ||
     retainedCommands.some(
@@ -32103,7 +32108,7 @@ export function App({
                             isPreparingPrompt || isStartingNewSessionSuggestion,
                           cancelArmed,
                           disabled: composerDisabled,
-                          skills: composerSkills,
+                          skills: visibleSkills,
                           onSkillsOpenChange: workspaceContextActive
                             ? setComposerSkillsOpen
                             : undefined,

@@ -863,22 +863,22 @@ function deferred<T>() {
 
 describe('ChatPane', () => {
   it.each([false, true])(
-    'updates hidden local and session commands without changing submission (embedded=%s)',
+    'updates command and skill suggestions and still forwards /approval-mode (embedded=%s)',
     (embedded) => {
-      connectionState.commands = [{ name: 'Deploy', source: 'project' }];
+      connectionState.commands = [{ name: 'Deploy', source: 'skill' }];
+      connectionState.skills = ['Deploy', 'review'];
       const visible = expect.arrayContaining(['approval-mode', 'Deploy']);
       const hiddenCommands = new Set(['approval-mode', 'deploy']);
-      const names = () =>
-        latestChatEditorProps.commands.map(
-          ({ name }: { name: string }) => name,
-        );
+      const names = (items: { name: string }[]) => items.map((c) => c.name);
       render({ embedded });
-      expect(names()).toEqual(visible);
+      expect(names(latestChatEditorProps.commands)).toEqual(visible);
 
       rerender({ embedded }, { hiddenCommands });
-      expect(names()).not.toContain('approval-mode');
-      expect(names()).not.toContain('Deploy');
-      expect(names()).toContain('help');
+      const commands = names(latestChatEditorProps.commands);
+      expect(commands).not.toContain('approval-mode');
+      expect(commands).not.toContain('Deploy');
+      expect(commands).toContain('help');
+      expect(names(latestChatEditorProps.skills)).toEqual(['review']);
       const input = '/approval-mode';
       act(() => {
         latestOnSubmit!(input);
@@ -887,7 +887,8 @@ describe('ChatPane', () => {
       expect(setApprovalMode).not.toHaveBeenCalled();
 
       rerender({ embedded });
-      expect(names()).toEqual(visible);
+      expect(names(latestChatEditorProps.commands)).toEqual(visible);
+      expect(names(latestChatEditorProps.skills)).toContain('Deploy');
     },
   );
 

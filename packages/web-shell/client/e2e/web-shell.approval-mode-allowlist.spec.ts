@@ -12,11 +12,16 @@ import {
   installMockDaemon,
   type MockDaemonController,
 } from './utils/mockDaemon';
-import { completeReplay, submitLocalCommand } from './visuals/harness';
+import {
+  completeReplay,
+  fillComposer,
+  submitLocalCommand,
+} from './visuals/harness';
 
 const modeButton = '[data-web-shell-mode-button]';
 const menuOptions = '[data-web-shell-toolbar-popover] button[title]';
 const dialogOptions = '[data-web-shell-approval-mode-option]';
+const slashOptions = '[data-web-shell-slash-menu] [role="option"]';
 
 async function openShell(
   page: Page,
@@ -155,7 +160,7 @@ test('host overrides settings and preserves an excluded current mode', async ({
   await expectCycle(page, daemon, ['default', 'yolo', 'default']);
 });
 
-test('empty host override disables selection and cycling', async ({
+test('empty host override disables selection and cycling but keeps /approval-mode discoverable @smoke', async ({
   page,
 }, info) => {
   const daemon = await openShell(page, info, {
@@ -165,6 +170,10 @@ test('empty host override disables selection and cycling', async ({
   await expect(page.locator(modeButton)).toBeDisabled();
   await page.locator('[data-web-shell-composer-editor] .cm-content').focus();
   await page.keyboard.press('Shift+Tab');
+  await fillComposer(page, '/approv');
+  await expect(
+    page.locator(slashOptions).filter({ hasText: '/approval-mode' }),
+  ).toBeVisible();
   await submitLocalCommand(page, '/approval-mode');
   await expect(
     page.locator('[data-web-shell-approval-mode-dialog]'),
@@ -291,7 +300,7 @@ test('emptying the allowlist under an open picker hands focus to the composer', 
 
 async function expectApprovalCommandHidden(page: Page, scope: Locator) {
   const editor = scope.locator('[data-web-shell-composer-editor] .cm-content');
-  const options = page.locator('[data-web-shell-slash-menu] [role="option"]');
+  const options = page.locator(slashOptions);
   await editor.click();
   await page.keyboard.type('/hel');
   await expect(options.filter({ hasText: '/help' }).first()).toBeVisible();
@@ -304,7 +313,7 @@ async function expectApprovalCommandHidden(page: Page, scope: Locator) {
   await page.keyboard.press('Backspace');
 }
 
-test('host mode choices and hidden commands apply to both split panes', async ({
+test('host mode choices and hidden commands apply to both split panes @smoke', async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -334,7 +343,7 @@ test('host mode choices and hidden commands apply to both split panes', async ({
   }
 });
 
-test('hides the approval command in the main composer, help and side tasks', async ({
+test('hides the approval command in the main composer, help and side tasks @smoke', async ({
   page,
 }, info) => {
   const daemon = await openShell(page, info, {

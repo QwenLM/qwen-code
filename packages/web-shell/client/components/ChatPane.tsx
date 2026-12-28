@@ -186,6 +186,10 @@ import {
 } from '../constants/localCommands';
 import { mergeCommands } from '../hooks/daemonSessionMappers';
 import {
+  availableSessionSkillInfos,
+  visibleComposerSkills,
+} from '../utils/appSkills';
+import {
   getCommandDisplayCategory,
   isHiddenCommand,
 } from '../utils/commandDisplay';
@@ -2347,23 +2351,14 @@ export function ChatPane({
     subscriptionAvailable,
     t,
   ]);
-  const skills = useMemo(() => {
-    const commandsByName = new Map(
-      commands.map((command) => [command.name.toLowerCase(), command]),
-    );
-    return (connection.skills ?? [])
-      .map((name) => {
-        const command = commandsByName.get(name.toLowerCase());
-        return {
-          name,
-          description: command?.description ?? '',
-          ...(command?.argumentHint
-            ? { argumentHint: command.argumentHint }
-            : {}),
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [commands, connection.skills]);
+  const skills = useMemo(
+    () =>
+      visibleComposerSkills(
+        availableSessionSkillInfos(connection.skills ?? [], commands),
+        hiddenCommands,
+      ),
+    [commands, connection.skills, hiddenCommands],
+  );
   const contextUsageAvailable =
     supportsContextUsage &&
     !shouldBlockComposerSubmit({
