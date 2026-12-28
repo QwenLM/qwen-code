@@ -41,6 +41,7 @@ function setup(stdin: Writable = new PassThrough()) {
 
 afterEach(async () => {
   await Promise.all(transports.splice(0).map((transport) => transport.close()));
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
@@ -71,8 +72,23 @@ describe('ProcessTransport stdin errors', () => {
     ).toHaveLength(1);
   });
 
+  it('allows a child to finish after closing its input pipe', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { child, stdin, transport } = setup();
+    const outcome = transport.waitForExit();
+    stdin.emit('error', new Error('write EPIPE'));
+    vi.advanceTimersByTime(300);
+    expect(child.kill).not.toHaveBeenCalled();
+    child.emit('close', 0, null);
+    await expect(outcome).resolves.toBeUndefined();
+    vi.advanceTimersByTime(1000);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(transport.exitError).toBeNull();
+  });
+
   it('retains an asynchronous write error through process termination', async () => {
     const error = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const stdin = new Writable({
       write(_chunk, _encoding, callback) {
         queueMicrotask(() => callback(error));
@@ -85,6 +101,8 @@ describe('ProcessTransport stdin errors', () => {
     transport.write('prompt\n');
     await failed;
     expect(transport.isReady).toBe(false);
+    expect(child.kill).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
     const outcome = transport.waitForExit();
     child.emit('close', 1, null);

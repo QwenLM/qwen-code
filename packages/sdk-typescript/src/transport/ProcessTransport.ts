@@ -30,6 +30,7 @@ export class ProcessTransport implements Transport {
   private inputClosed = false;
   private abortController: AbortController;
   private abortHandler: (() => void) | null = null;
+  private stdinExitTimer: ReturnType<typeof setTimeout> | null = null;
   private killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly sentSignals = new Set<NodeJS.Signals>();
 
@@ -217,7 +218,15 @@ export class ProcessTransport implements Transport {
     this.requestChildProcessExit();
   }
 
+  private clearStdinExitTimer(): void {
+    if (this.stdinExitTimer !== null) {
+      clearTimeout(this.stdinExitTimer);
+      this.stdinExitTimer = null;
+    }
+  }
+
   private requestChildProcessExit(): void {
+    this.clearStdinExitTimer();
     if (!this.childProcess || this.childProcess.exitCode !== null) {
       return;
     }
@@ -297,7 +306,17 @@ export class ProcessTransport implements Transport {
         );
         this._exitError = this.recoverableStdinError;
       }
-      this.requestChildProcessExit();
+      // A child may close stdin while flushing its final output. Give it a
+      // second to exit normally, without extending the deadline on more errors.
+      if (this.stdinExitTimer === null) {
+        this.stdinExitTimer = setTimeout(() => {
+          this.stdinExitTimer = null;
+          if (this.childProcess?.signalCode === null) {
+            this.requestChildProcessExit();
+          }
+        }, 1000);
+        this.stdinExitTimer.unref?.();
+      }
     });
 
     this.childProcess.on('error', (error) => {
@@ -315,6 +334,7 @@ export class ProcessTransport implements Transport {
     });
 
     this.childProcess.on('close', (code, signal) => {
+      this.clearStdinExitTimer();
       this.clearKillEscalationTimer();
       this.unregisterForProcessExit();
       this.ready = false;
