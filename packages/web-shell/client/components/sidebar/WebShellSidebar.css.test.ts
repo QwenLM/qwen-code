@@ -459,9 +459,9 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(sidebarCss).toMatch(
       /\.sessionRow\s*\{[^}]*padding-inline:\s*30px 0;/,
     );
-    expect(sidebarCss).toMatch(
-      /\.showAllSessions\s*\{[^}]*margin-inline-start:\s*30px;/,
-    );
+    const rootMore = declsOf('.showAllSessions');
+    expect(rootMore.get('--more-indent')).toBe('30px');
+    expect(rootMore.get('margin-inline-start')).toBe('var(--more-indent)');
     expect(sidebarCss).toMatch(
       /\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*8px;[^}]*width:\s*16px;/,
     );
@@ -501,7 +501,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(toggle.get('min-height')).toBe('var(--sidebar-touch-target)');
     expect(toggle.get('min-width')).toBe('var(--sidebar-touch-target)');
     const more = declsOf('.sidebar.mobileOpen .showAllSessions');
-    expect(more.get('width')).toBe('calc(100% - 30px)');
+    expect(more.get('width')).toBe('calc(100% - var(--more-indent))');
     expect(more.get('padding')).toBe('8px 0');
     expect(more.has('margin')).toBe(false);
     expect(
