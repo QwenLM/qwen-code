@@ -40,6 +40,7 @@ import type {
 } from '../overview/overview-model';
 import {
   FLEET_PROVIDER_FILTERS,
+  managedFleetActionKey,
   matchesManagedFleetFilter,
   matchesManagedFleetSearch,
   type FleetProviderFilter,
@@ -299,17 +300,19 @@ export const ManagedFleetSectionHeader = React.forwardRef<
 });
 
 export interface ManagedFleetPendingQueueProps {
+  readonly noMatches?: React.ReactElement;
   readonly items: readonly ManagedFleetPendingItem[];
   readonly searchQuery: string;
   readonly statusFilter: SessionOverviewFilter;
   readonly onOpenSession?: (sessionId: string, workspaceId?: string) => void;
+  readonly onOpenAction?: (item: ManagedFleetPendingItem) => void;
 }
 
 export const ManagedFleetPendingQueue = React.forwardRef<
   HTMLElement,
   ManagedFleetPendingQueueProps
 >(function ManagedFleetPendingQueue(
-  { items, searchQuery, statusFilter, onOpenSession },
+  { items, searchQuery, statusFilter, onOpenSession, onOpenAction, noMatches },
   ref,
 ) {
   const { t } = useI18n();
@@ -332,7 +335,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
       )
     : items;
 
-  if (visible.length === 0) return null;
+  if (visible.length === 0) return noMatches ?? null;
 
   return (
     <section
@@ -354,7 +357,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
       <div className={styles.pendingQueueList}>
         {visible.map((item) => (
           <div
-            key={`${item.ownerSessionId}:${item.actionId}`}
+            key={managedFleetActionKey(item)}
             className={styles.pendingQueueItem}
             data-web-shell-managed-pending-item={item.actionId}
             data-web-shell-managed-pending-kind={item.kind}
@@ -402,11 +405,13 @@ export const ManagedFleetPendingQueue = React.forwardRef<
               type="button"
               size="sm"
               variant="secondary"
-              disabled={!onOpenSession}
-              aria-label={`${t('sessionsOverview.fleet.respondAction')}: ${item.sessionTitle}`}
+              disabled={!onOpenSession && !onOpenAction}
+              aria-label={`${t('sessionsOverview.fleet.respondAction')}: ${item.sessionTitle}${onOpenAction ? ` · ${item.summary}` : ''}`}
               data-web-shell-managed-pending-open={item.ownerSessionId}
               onClick={() =>
-                onOpenSession?.(item.ownerSessionId, item.workspaceId)
+                onOpenAction
+                  ? onOpenAction(item)
+                  : onOpenSession?.(item.ownerSessionId, item.workspaceId)
               }
             >
               {t('sessionsOverview.fleet.respondAction')}

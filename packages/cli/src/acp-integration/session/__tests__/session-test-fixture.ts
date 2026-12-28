@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { Session } from '../Session.js';
@@ -1452,6 +1454,7 @@ export function setupSessionTests() {
       getOutputStyle: vi.fn(),
       getProjectMemoryOwner: vi.fn(),
       getSdkMode: vi.fn(),
+      getSessionExecutionEngine: vi.fn(),
       getShellExecutionSandbox: vi.fn(),
       getSkillManager: vi.fn(),
       getSkipNextSpeakerCheck: vi.fn(),
@@ -1488,11 +1491,20 @@ export function setupSessionTests() {
       extNotification: vi.fn().mockResolvedValue(undefined),
     } as unknown as SessionTestClient;
 
+    const settingsSuffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     mockSettings = {
       merged: {},
       isTrusted: false,
-      user: { settings: {}, originalSettings: {} },
-      workspace: { settings: {}, originalSettings: {} },
+      user: {
+        path: join(tmpdir(), `qwen-user-settings-${settingsSuffix}.json`),
+        settings: {},
+        originalSettings: {},
+      },
+      workspace: {
+        path: join(tmpdir(), `qwen-workspace-settings-${settingsSuffix}.json`),
+        settings: {},
+        originalSettings: {},
+      },
       recomputeMerged: vi.fn(),
       forScope: vi.fn((scope: SettingScope) =>
         scope === SettingScope.Workspace

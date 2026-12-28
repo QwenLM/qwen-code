@@ -490,6 +490,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
     ],
     [
+      './client/components/pr/pr-discussion-messages.ts',
+      './client/components/pr/pr-discussion-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/sidebar/session-stack-lifecycle-messages.ts',
       './client/components/sidebar/session-stack-lifecycle-messages.transcript-stub.ts',
     ],
@@ -817,6 +821,8 @@ export default defineConfig(({ mode }) => ({
           'remark-cjk-friendly',
           /^remark-cjk-friendly\//,
           'remark-gfm',
+          'remark-parse',
+          'unified',
           'hast-util-from-html-isomorphic',
           'katex',
           /^katex\/(?!dist\/katex\.min\.css$)/,

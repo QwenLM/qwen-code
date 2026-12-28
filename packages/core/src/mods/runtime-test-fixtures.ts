@@ -5,8 +5,8 @@
  */
 
 import { afterEach } from 'vitest';
-import type { ModRuntime } from './runtime.js';
-import type { ModLog } from './types.js';
+import { ModRuntime, type ModPromptQueue } from './runtime.js';
+import type { ModLog, ModOptions } from './types.js';
 
 export const signal = () => new AbortController().signal;
 export const fixture = (
@@ -36,4 +36,91 @@ export function setupRuntimeTests() {
     logs.length = 0;
   });
   return { runtimes, logs };
+}
+
+export const turnEnd = {
+  answer: 'Done.',
+  durationMs: 12,
+  isAborted: false,
+  turnId: 'turn-1',
+  reason: 'answer' as const,
+  usage: {
+    input_tokens: 10,
+    output_tokens: 5,
+    cache_read_input_tokens: 90,
+    cache_creation_input_tokens: 0,
+    model: 'qwen-max',
+  },
+};
+
+export const prompt = {
+  text: 'Fix it',
+  wait: false,
+  origin: { kind: 'composer' as const },
+};
+
+export function createModRuntimeHelpers(
+  runtimes: ModRuntime[],
+  logs: ModLog[],
+) {
+  const create = async (
+    source = fixture(),
+    abort = signal(),
+    options: ModOptions = {},
+  ) => {
+    const runtime = await ModRuntime.create(
+      { root: '/fixture', entry: '/fixture/mod.js', source },
+      '/workspace',
+      (log) => logs.push(log),
+      abort,
+      options,
+    );
+    runtimes.push(runtime);
+    return runtime;
+  };
+  const createTerminal = async (sources = [fixture()]) => {
+    const runtime = await ModRuntime.createGroup(
+      sources.map((source, index) => ({
+        id: `mod-${index}`,
+        name: `mod-${index}`,
+        source: { root: '/fixture', entry: '/fixture/mod.js', source },
+        options: {},
+      })),
+      '/workspace',
+      (log) => logs.push(log),
+      signal(),
+      undefined,
+      'terminal',
+    );
+    runtimes.push(runtime);
+    return runtime;
+  };
+  const createTurns = async (
+    sources: string[],
+    abortTurn?: (turnId: string) => void,
+    queuePrompt?: ModPromptQueue,
+  ) => {
+    const runtime = await ModRuntime.createGroup(
+      sources.map((source, index) => ({
+        id: `mod-${index}`,
+        name: `mod-${index}`,
+        source: { root: '/fixture', entry: '/fixture/mod.js', source },
+        options: {},
+      })),
+      '/workspace',
+      (log) => logs.push(log),
+      signal(),
+      undefined,
+      'terminal',
+      '1.2.3',
+      undefined,
+      abortTurn,
+      undefined,
+      true,
+      queuePrompt,
+    );
+    runtimes.push(runtime);
+    return runtime;
+  };
+  return { create, createTerminal, createTurns };
 }

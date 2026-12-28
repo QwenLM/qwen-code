@@ -786,7 +786,7 @@ async function assertUntrackedInGitAncestor(
   }
 }
 
-async function validateGitAncestors(canonical: string): Promise<string[]> {
+function assertManagedLocalGitPathShape(canonical: string): void {
   if (canonical.split(/[\\/]+/u).some((segment) => segment === '.git')) {
     throw new Error(
       `Managed data directory "${canonical}" cannot be inside a .git metadata directory. Use --managed-data-dir outside the repository metadata.`,
@@ -797,6 +797,10 @@ async function validateGitAncestors(canonical: string): Promise<string[]> {
       `Managed data directory "${canonical}" cannot contain "${path.delimiter}" because GIT_CEILING_DIRECTORIES uses it as the path list separator. Use a different --managed-data-dir.`,
     );
   }
+}
+
+async function validateGitAncestors(canonical: string): Promise<string[]> {
+  assertManagedLocalGitPathShape(canonical);
   const gitAncestors = await findGitAncestors(canonical);
   if (await isReservedDataRoot(canonical)) {
     throw new Error(
@@ -821,6 +825,48 @@ async function validateGitAncestors(canonical: string): Promise<string[]> {
     await assertUntrackedInGitAncestor(gitRoot, canonical);
   }
   return gitAncestors;
+}
+
+function assertValidH2DataPath(canonical: string): void {
+  if (canonical.includes(';')) {
+    throw new Error(
+      'Managed data directory path cannot contain ";" because it is embedded in the local H2 JDBC URL.',
+    );
+  }
+}
+
+function assertManagedLocalH2EdgeWhitespace(canonical: string): void {
+  if (canonical.trim() !== canonical) {
+    throw new Error(
+      `Managed data directory "${canonical}" must not have leading or trailing whitespace.`,
+    );
+  }
+}
+
+export function assertManagedLocalH2PathShape(canonical: string): void {
+  assertManagedLocalGitPathShape(canonical);
+  assertManagedLocalH2EdgeWhitespace(canonical);
+  assertValidH2DataPath(canonical);
+}
+
+export async function validateManagedLocalH2RestorePath(
+  canonical: string,
+): Promise<void> {
+  assertManagedLocalH2EdgeWhitespace(canonical);
+  // Stricter than startup: ambient Git roots have no launcher-written .gitignore here.
+  if ((await validateGitAncestors(canonical)).length > 0) {
+    throw new Error(
+      `Managed data directory "${canonical}" must be outside every Git worktree. Use a directory outside the project.`,
+    );
+  }
+  assertValidH2DataPath(canonical);
+}
+
+export async function validateManagedLocalH2RestoreTarget(
+  canonical: string,
+): Promise<void> {
+  await validateManagedLocalH2RestorePath(canonical);
+  await chmod(canonical, 0o700);
 }
 
 async function ensureManagedLocalGitignore(canonical: string): Promise<void> {
@@ -1069,10 +1115,8 @@ export async function openManagedLocalState(
     const database = options?.database ?? { engine: 'h2' as const };
     const databaseTarget =
       database.engine === 'mysql' ? database.displayTarget : undefined;
-    if (database.engine === 'h2' && canonical.includes(';')) {
-      throw new Error(
-        'Managed data directory path cannot contain ";" because it is embedded in the local H2 JDBC URL.',
-      );
+    if (database.engine === 'h2') {
+      assertValidH2DataPath(canonical);
     }
     const cliVersion =
       options?.cliVersion ?? (await getServeHost().getVersion());

@@ -177,6 +177,21 @@ describe('DaemonTargetProvider (#13727)', () => {
     }
   });
 
+  it('retains suggestion protection when handing off a draft', () => {
+    const ref = mountController();
+    const origin = 'https://alpha.example';
+    const handoff = {
+      kind: 'create' as const,
+      origin,
+      draftText: 'Analyze the release architecture',
+      suppressSessionSuggestion: true,
+    };
+    act(() => ref.current?.focusHostWithHandoff({ origin }, handoff));
+    act(() => {
+      expect(ref.current?.takePendingHandoff()).toEqual(handoff);
+    });
+  });
+
   it('hands an intent across a focus switch exactly once', () => {
     const ref = mountController();
     act(() => {

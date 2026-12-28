@@ -55,6 +55,7 @@ public class BrokerSecurity {
         InetAddress publicAddress = server.getAddress();
         boolean publicLoopback = publicAddress != null
                 && publicAddress.isLoopbackAddress();
+        properties.validateSecurityProfile(publicLoopback, configured);
         String contextPath = server.getServlet().getContextPath();
         if (StringUtils.isNotBlank(contextPath)
                 && !"/".equals(contextPath)) {

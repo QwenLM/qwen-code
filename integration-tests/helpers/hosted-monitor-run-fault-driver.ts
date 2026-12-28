@@ -15,7 +15,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, readFileSync, readdirSync, statSync } from 'node:fs';
+import {
+  constants,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { open, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -24,6 +33,10 @@ import { HostedHarnessProcess, waitUntil } from './hosted-harness-process.js';
 import { relayUpstream } from './hosted-relay-headers.js';
 import { SseObserver, projectEvents } from './hosted-sse-observer.js';
 import { quotePosix } from './hosted-shell-quote.js';
+import {
+  WORKER_HOLD_FILENAME,
+  WORKER_LOG_FILENAME,
+} from './hosted-worker-status-proxy.mjs';
 
 const configPath = process.argv[2];
 const config = JSON.parse(await readFile(configPath, 'utf8')) as {
@@ -41,10 +54,14 @@ const config = JSON.parse(await readFile(configPath, 'utf8')) as {
   resultFile: string;
 };
 
+let currentBrokerUrl = config.brokerUrl;
+let currentStoreUrl = config.storeUrl;
+
 async function probe<T>(
   sessionId: string,
   phase: string,
   body?: unknown,
+  timeoutMs = 20_000,
 ): Promise<T> {
   const response = await fetch(
     new URL(`/fg8/${sessionId}/${phase}`, config.statusGateUrl),
@@ -56,7 +73,7 @@ async function probe<T>(
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
     },
   );
   const text = await response.text();
@@ -436,7 +453,7 @@ const brokerProxy = createServer(async (req, res) => {
       return;
     }
     const body = Buffer.concat(chunks);
-    const url = new URL(req.url!, config.brokerUrl);
+    const url = new URL(req.url!, currentBrokerUrl);
     const operation =
       req.method === 'GET' ? 'status' : url.pathname.split(':').at(-1)!;
     let parsed: Record<string, unknown> | undefined;
@@ -655,7 +672,7 @@ const storeProxy = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = Buffer.concat(chunks);
-    const url = new URL(req.url!, config.storeUrl);
+    const url = new URL(req.url!, currentStoreUrl);
     let parsed: Record<string, unknown> | undefined;
     if (req.method === 'POST' && body.length > 0) {
       try {
@@ -1530,8 +1547,28 @@ async function runStoreFailureCase() {
 // trip it.
 const CANCEL_DRAIN_LEASE_MS = 10_000;
 
+type WorkerShellLogEntry = {
+  ts: number;
+  kind: string;
+  action: string;
+  targetOperationId: string | null;
+  operationId: string | null;
+  path: string;
+};
+
+function readWorkerShellLog(logFile: string): WorkerShellLogEntry[] {
+  if (!existsSync(logFile)) return [];
+  return readFileSync(logFile, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as WorkerShellLogEntry);
+}
+
 async function runCancelDrainCase() {
   const cli = await bootHarness();
+  let workerHoldFile: string | undefined;
+  let outageEvidence: Record<string, unknown> | undefined;
+  let postRestoreEvidence: Record<string, unknown> | undefined;
   try {
     const name = current.name;
     if (name === 'cancel-before-start') holdNextStart = true;
@@ -1622,16 +1659,15 @@ async function runCancelDrainCase() {
         assert(processRow, 'the mid-capture run has its :process row');
         const processCallId = processRow.execution_call_id;
         await awaitTurnHandback();
+        const workspaceRoot = realpathSync(path.dirname(current.directory));
+        workerHoldFile = path.join(workspaceRoot, WORKER_HOLD_FILENAME);
+        const workerShellLog = path.join(workspaceRoot, WORKER_LOG_FILENAME);
         pausedBrokerControls = true;
-        step('maintenance route held');
-        // Positive hold witness: a status read must actually be parked in
-        // the proxy, otherwise the held arm was never armed and the outage
-        // is fiction. A quiet Harness issues no status reads of its own on
-        // this lane, so the driver issues the one it would: the Harness's
-        // backgroundProcessStatus read (GET /executions/<call>:process,
-        // the Broker's real route) through the same proxy. It parks only
-        // if the arm truly swallows the call, and after the restore it
-        // must come back answered, not refused.
+        writeFileSync(workerHoldFile, 'hold\n', 'utf8');
+        step('Harness->Broker and Broker->Worker status links held');
+        // Positive witness on the Harness->Broker lane: park the Harness's
+        // backgroundProcessStatus read (GET /executions/<call>:process) on
+        // the broker proxy and verify it answers 200 after restore.
         const statusUrl = new URL(
           `/internal/runtime-broker/v1/executions/${encodeURIComponent(processCallId)}`,
           proxyUrl,
@@ -1672,22 +1708,116 @@ async function runCancelDrainCase() {
             heldControlReplies.length >= 1,
           60_000,
         );
-        step('the status read is really held');
-        const unFabricated = childRunOf(
-          await probe<ProbeState>(current.sessionId, 'state'),
+        step('the Harness->Broker status read is really held');
+        // Issue the drain under the real Broker->Worker shell-status outage.
+        // The worker wrapper parks POST /internal/managed-runtime/v3/shells
+        // (kind: shell-status) while the hold file exists; HttpRuntimeTransport
+        // hits its 30 s REQUEST_TIMEOUT, settleUnprovenBackgroundRows catches
+        // the failure in `.exceptionally(failure -> null)` without sending
+        // shell-terminate, and releaseSessionAfterSweep answers 409
+        // runtime_session_busy.
+        const logBeforeOutage = readWorkerShellLog(workerShellLog).length;
+        const drainStarted = Date.now();
+        const outageDrain = await brokerRelease(true, 90_000);
+        const drainElapsedMs = Date.now() - drainStarted;
+        step(
+          `drain release under Broker->Worker outage -> ${outageDrain.status} ${outageDrain.code} (${drainElapsedMs} ms)`,
         );
-        assert.equal(unFabricated?.run?.state, 'running');
-        assert.ok(unFabricated?.stopReason == null);
-        step('no fabricated terminal while status is unreachable');
-        const outletDrain = await brokerRelease(true);
-        step(`drain release under the outage -> ${outletDrain.status}`);
-        assert.equal(outletDrain.status, 200, JSON.stringify(outletDrain.body));
+        assert.equal(outageDrain.status, 409, JSON.stringify(outageDrain.body));
+        assert.equal(
+          outageDrain.code,
+          'runtime_session_busy',
+          JSON.stringify(outageDrain.body),
+        );
+        assert.ok(
+          drainElapsedMs >= 25_000,
+          `expected drain to wait out HttpRuntimeTransport.REQUEST_TIMEOUT, took ${drainElapsedMs} ms`,
+        );
+        const outageEntries =
+          readWorkerShellLog(workerShellLog).slice(logBeforeOutage);
+        const parkedShellStatusCount = outageEntries.filter(
+          (entry) => entry.kind === 'shell-status' && entry.action === 'parked',
+        ).length;
+        const outageTerminateCount = outageEntries.filter(
+          (entry) => entry.kind === 'shell-terminate',
+        ).length;
+        assert.ok(
+          parkedShellStatusCount >= 1,
+          `expected worker wrapper to witness a parked shell-status, saw ${JSON.stringify(outageEntries)}`,
+        );
+        assert.equal(
+          outageTerminateCount,
+          0,
+          `no shell-terminate may reach the worker during the outage, saw ${JSON.stringify(outageEntries)}`,
+        );
+        step(
+          `Broker->Worker shell-status parked (${parkedShellStatusCount}) with 0 shell-terminate`,
+        );
+        const duringOutageState = await probe<ProbeState>(
+          current.sessionId,
+          'state',
+        );
+        const duringRecord = childRunOf(duringOutageState);
+        const duringProcessRow = duringOutageState.executions.find((row) =>
+          row.execution_call_id.endsWith(':process'),
+        );
+        assert.equal(duringRecord?.run?.state, 'running');
+        assert.ok(duringRecord?.stopReason == null);
+        assert.notEqual(duringRecord?.stopRequested, true);
+        assert.equal(duringProcessRow?.execution_state, 'PREPARED');
+        outageEvidence = {
+          drainStatus: outageDrain.status,
+          drainCode: outageDrain.code,
+          drainElapsedMs,
+          parkedShellStatusCount,
+          terminateCount: outageTerminateCount,
+          recordState: duringRecord?.run?.state ?? null,
+          stopReason: duringRecord?.stopReason ?? null,
+          stopRequested: duringRecord?.stopRequested === true,
+          processRow: duringProcessRow?.execution_state ?? null,
+        };
+        step(
+          'no fabricated terminal while Broker->Worker status is unreachable',
+        );
+        rmSync(workerHoldFile, { force: true });
         releaseBrokerControls();
-        step('maintenance route restored');
+        step('Harness->Broker and Broker->Worker status links restored');
         const restored = await captiveStatus;
         assert.equal(restored.status, 200, JSON.stringify(restored.body));
         assert.equal(restored.body['executionCallId'], processCallId);
-        step('the held status read was answered after the restore');
+        step('the held Harness->Broker status read was answered after restore');
+        const logBeforeRestoreDrain = readWorkerShellLog(workerShellLog).length;
+        const restoredDrain = await brokerRelease(true, 60_000);
+        step(
+          `post-restore drain release -> ${restoredDrain.status} released=${String(restoredDrain.body['released'])}`,
+        );
+        assert.equal(
+          restoredDrain.status,
+          200,
+          JSON.stringify(restoredDrain.body),
+        );
+        assert.equal(
+          restoredDrain.body['released'],
+          true,
+          JSON.stringify(restoredDrain.body),
+        );
+        const postRestoreEntries = readWorkerShellLog(workerShellLog).slice(
+          logBeforeRestoreDrain,
+        );
+        const postRestoreTerminateCount = postRestoreEntries.filter(
+          (entry) =>
+            entry.kind === 'shell-terminate' && entry.action === 'forwarded',
+        ).length;
+        assert.ok(
+          postRestoreTerminateCount >= 1,
+          `expected post-restore drain to forward shell-terminate to worker, saw ${JSON.stringify(postRestoreEntries)}`,
+        );
+        postRestoreEvidence = {
+          drainStatus: restoredDrain.status,
+          released: restoredDrain.body['released'] === true,
+          terminateCount: postRestoreTerminateCount,
+        };
+        step('post-restore drain delivered shell-terminate to the worker');
       } else if (name === 'cancel-reply-lost') {
         await waitUntil(async () => {
           checkStoreProxy();
@@ -1805,6 +1935,8 @@ async function runCancelDrainCase() {
       ],
       operations: [...operations],
       record: childRunOf(terminal),
+      ...(outageEvidence ? { outage: outageEvidence } : {}),
+      ...(postRestoreEvidence ? { postRestore: postRestoreEvidence } : {}),
     };
   } catch (cause) {
     await diagnose(
@@ -1815,6 +1947,12 @@ async function runCancelDrainCase() {
     );
     throw cause;
   } finally {
+    if (workerHoldFile) {
+      rmSync(workerHoldFile, { force: true });
+    }
+    if (pausedBrokerControls || heldControlReplies.length > 0) {
+      releaseBrokerControls();
+    }
     await cli.close();
   }
 }
@@ -2180,7 +2318,7 @@ async function launchCrashRun(cli: HostedHarnessProcess, settle: boolean) {
   }
   const { clientId } = await createSession(
     cli,
-    config.storeUrl,
+    currentStoreUrl,
     CRASH_LEASE_MS,
   );
   const promptId = await submitPrompt(
@@ -2231,7 +2369,7 @@ async function reloadSession(cli: HostedHarnessProcess) {
       'POST',
       `/session/${current.sessionId}/load`,
       undefined,
-      sessionBody(cli, config.storeUrl, CRASH_LEASE_MS),
+      sessionBody(cli, currentStoreUrl, CRASH_LEASE_MS),
     );
     step(`reload -> ${loaded.status} ${JSON.stringify(loaded.body)}`);
     if (
@@ -2343,6 +2481,49 @@ async function runCrashCase() {
         // The restored drain's stop is the only thing that may end the run.
         await waitUntil(() => !pidAlive(bg!), 30_000).catch(() => undefined);
         report['bgAliveAfterClose'] = pidAlive(bg);
+      }
+    } else if (name === 'broker-restart-backfill') {
+      signals.push(await sigkillHarness(launched.cli));
+      const killedAt = Date.now();
+      const previousBrokerUrl = currentBrokerUrl;
+      const restarted = await probe<{ brokerUrl: string; storeUrl: string }>(
+        current.sessionId,
+        'restart-broker',
+        undefined,
+        120_000,
+      );
+      assert.notEqual(
+        restarted.brokerUrl,
+        previousBrokerUrl,
+        'Broker restarted on a fresh endpoint',
+      );
+      currentBrokerUrl = restarted.brokerUrl;
+      currentStoreUrl = restarted.storeUrl;
+      report['brokerRestarted'] = true;
+      step(`broker restarted on ${currentBrokerUrl}`);
+      // The killed writer's lease must lapse before another writer may
+      // open (the reload retries a writer conflict until it has).
+      const remainingLeaseMs = CRASH_LEASE_MS + 200 - (Date.now() - killedAt);
+      if (remainingLeaseMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, remainingLeaseMs));
+      }
+      const at = brokerAnswers.length;
+      const cli = await bootHarness();
+      harnesses.push(cli);
+      const loaded = await reloadSession(cli);
+      report['reload'] = {
+        status: loaded.status,
+        code: loaded.body['code'] ?? null,
+        reason: loaded.body['reason'] ?? null,
+      };
+      report['reloadOps'] = brokerAnswers
+        .slice(at)
+        .map(({ op, status, code }) => ({ op, status, code }));
+      if (loaded.status === 200) {
+        report['close'] = await closeCrashSession(
+          cli,
+          loaded.body['clientId'] as string,
+        );
       }
     } else if (name === 'worker-kill' || name === 'generation-remint') {
       await sigkillWorker(launched.worker, signals);
@@ -2565,7 +2746,10 @@ try {
       reports.push(await runStoreFailureCase());
     } else if (config.letter === 'fg8d') {
       reports.push(await runCancelDrainCase());
-    } else if (config.letter === 'fg8c') {
+    } else if (
+      config.letter === 'fg8c' ||
+      config.letter === 'fg8c-broker-restart'
+    ) {
       reports.push(await runCrashCase());
     } else if (config.letter === 'fg8f') {
       reports.push(await runPublishCase());
@@ -2591,7 +2775,8 @@ try {
             ? 'FG8_CANCEL_DRAIN_OK'
             : config.letter === 'fg8g'
               ? 'FG8_TASK_CANCEL_OK'
-              : config.letter === 'fg8c'
+              : config.letter === 'fg8c' ||
+                  config.letter === 'fg8c-broker-restart'
                 ? 'FG8_PROCESS_CRASH_OK'
                 : 'FG8_STREAM_GAPS_OK',
   );
