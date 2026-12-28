@@ -14,6 +14,7 @@ import {
 import {
   ACTIVE_WORK_NOTIFICATION_METHOD,
   CHILD_NOTIFICATIONS,
+  MCP_APP_METHODS,
   MID_TURN_GOAL_HANDOFF_METHOD,
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
   PERMISSIONS_SET_RULES_METHOD,
@@ -82,6 +83,8 @@ const child: ChildUnderTest = {
       [SERVE_STATUS_EXT_METHODS.sessionMessageGroups]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionMessagesDelete]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionBranch]: NOT_YET,
+      [MCP_APP_METHODS.call]: NOT_YET,
+      [MCP_APP_METHODS.cancel]: NOT_YET,
     },
     childToDaemonRequests: {
       [MID_TURN_GOAL_HANDOFF_METHOD]: NOT_YET,
@@ -95,6 +98,7 @@ const child: ChildUnderTest = {
       [CHILD_NOTIFICATIONS.recency]: NOT_YET,
       [CHILD_NOTIFICATIONS.recordingDegraded]: NOT_YET,
       [CHILD_NOTIFICATIONS.terminalSequence]: NOT_YET,
+      [CHILD_NOTIFICATIONS.mcpBudgetEvent]: NOT_YET,
       [RETRY_STATUS_NOTIFICATION_METHOD]: NOT_YET,
       [MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD]: NOT_YET,
       [START_TURN_METHOD]: NOT_YET,
