@@ -147,6 +147,27 @@ it('keeps waiting across fingerprint skips and a full reread, not a new head or 
     });
     previous = { ...state, inboxAttention: summary };
   }
+  const blocked: PrWatchState = {
+    ...previous,
+    checks: 'failing',
+    unresolvedReviewThreads: 1,
+  };
+  blocked.inboxAttention = derivePrAttention(previous, blocked, interval, {
+    ...request,
+    noThreads: undefined,
+    threadKey: 't1',
+  });
+  expect(blocked.inboxAttention?.reasons.map((reason) => reason.state)).toEqual(
+    ['action', 'action', 'action'],
+  );
+  expect(
+    derivePrAttention(
+      blocked,
+      { ...previous, checks: 'passing' },
+      interval,
+      request,
+    )?.reasons.map((reason) => reason.state),
+  ).toEqual(['waiting', 'cleared', 'cleared']);
   const failed = derivePrAttention(previous, previous, interval);
   expect(failed?.reasons[0]?.state).toBe('unknown');
   const recovered = { ...previous, inboxAttention: failed };

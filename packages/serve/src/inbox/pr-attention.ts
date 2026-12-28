@@ -60,14 +60,17 @@ export function derivePrAttention(
   }
   function incomplete(kind: Reason['kind']) {
     const last = old(kind);
-    if (last?.state === 'action') reasons.push(last);
-    else if (
+    if (
       kind === 'review' &&
-      prior?.headSha === headSha &&
       (last?.state === 'waiting' || last?.evidence === 'recheck_requested')
     ) {
-      record(kind, 'unknown', 'recheck_requested');
-    } else record(kind, 'unknown', 'incomplete');
+      record(
+        kind,
+        'unknown',
+        prior?.headSha === headSha ? 'recheck_requested' : 'incomplete',
+      );
+    } else if (last?.state === 'action') reasons.push(last);
+    else record(kind, 'unknown', 'incomplete');
   }
 
   const lastReview = old('review');
@@ -125,7 +128,9 @@ export function derivePrAttention(
       record(
         'review',
         'action',
-        'changes_requested',
+        confirmed && sample?.targetsCurrentHead === false
+          ? 'recheck_requested'
+          : 'changes_requested',
         sample?.requestKey ?? 'review',
       );
   } else if (sample?.noRequests) record('review', 'cleared', 'review_resolved');
