@@ -56,6 +56,15 @@ function captureGuard(): { action?: () => void; cancel?: () => void } {
   return captured;
 }
 const paletteCwd = () => testState.latestCommandPalette?.selectedWorkspaceCwd;
+const persistedPaneIds = (): string[] => {
+  const stored = JSON.parse(
+    window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
+      '{}',
+  );
+  return (stored['/tmp/project\0session-1']?.tabs ?? []).map(
+    (tab: { id: string }) => tab.id,
+  );
+};
 describe('App settings leave-guard regressions', () => {
   it('guards draft workspace switches from the command palette', async () => {
     draftContext();
@@ -75,6 +84,19 @@ describe('App settings leave-guard regressions', () => {
     expect(paletteCwd()).toBe('/tmp/project');
     await act(async () => guard.cancel?.());
     expect(paletteCwd()).toBe('/tmp/project');
+    const standaloneGuard = captureGuard();
+    await act(async () => {
+      await testState.latestChatEditorProps?.onSelectStandaloneTarget?.();
+      await Promise.resolve();
+    });
+    expect(standaloneGuard.action).toBeDefined();
+    expect(testState.latestChatEditorProps?.selectedWorkspaceCwd).toBe(
+      '/tmp/project',
+    );
+    await act(async () => standaloneGuard.cancel?.());
+    expect(testState.latestChatEditorProps?.selectedWorkspaceCwd).toBe(
+      '/tmp/project',
+    );
   });
   it('guards adding a workspace while Settings is open without a session', async () => {
     draftContext();
@@ -171,6 +193,24 @@ describe('App settings leave-guard regressions', () => {
     expect(toasts).toEqual([]);
     expect(mockSessionActions.createSession).not.toHaveBeenCalled();
     guard = captureGuard();
+    let inSession!: Promise<void>;
+    await act(async () => {
+      inSession = testState.autofixCtx!.startInSession!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        sessionId: 'session-1',
+        workspaceCwd: '/tmp/project',
+        surfaceFailure: true,
+      });
+      await Promise.resolve();
+    });
+    expect(guard.action).toBeDefined();
+    await act(async () => {
+      guard.cancel?.();
+      await inSession;
+    });
+    expect(toasts).toEqual([]);
+    expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
+    guard = captureGuard();
     mockSessionActions.clearSession.mockRejectedValueOnce(
       new Error('clear failed'),
     );
@@ -251,15 +291,7 @@ describe('App settings leave-guard regressions', () => {
       await act(async () => guard.cancel?.());
       await flush();
       expect(paneButton()).not.toBeNull();
-      const persisted = JSON.parse(
-        window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
-          '{}',
-      );
-      expect(
-        persisted['/tmp/project\0session-1'].tabs.map(
-          (item: { id: string }) => item.id,
-        ),
-      ).toContain('context-usage:pane-session');
+      expect(persistedPaneIds()).toContain('context-usage:pane-session');
       const leaveGuard = captureGuard();
       await act(async () =>
         container
@@ -273,15 +305,7 @@ describe('App settings leave-guard regressions', () => {
         await act(async () => leaveGuard.action?.());
         await flush();
       }
-      const afterLeave = JSON.parse(
-        window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
-          '{}',
-      );
-      expect(
-        afterLeave['/tmp/project\0session-1'].tabs.map(
-          (item: { id: string }) => item.id,
-        ),
-      ).not.toContain('context-usage:pane-session');
+      expect(persistedPaneIds()).not.toContain('context-usage:pane-session');
     } finally {
       window.history.replaceState(null, '', '/');
     }

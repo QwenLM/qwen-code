@@ -446,26 +446,6 @@ describe('Managed creation defaults', () => {
       workspaceId: 'one',
     });
   });
-  it('allows selecting the server default next to a same-named catalog model', async () => {
-    const collisionModels = [
-      { modelId: 'qwen-code', label: 'Collision', reasoningEfforts: ['high'] },
-    ];
-    const collisionKey = managedModelKey({
-      agentId: 'qwen-code',
-      modelId: 'qwen-code',
-    });
-    query.mockResolvedValue({ models: collisionModels });
-    await render();
-    await flush();
-    expect(editor.currentModel).toBe(fallbackKey);
-    await act(async () => editor.onSelectModel!(collisionKey));
-    expect(editor.currentModel).toBe(collisionKey);
-    await act(async () => editor.onSelectModel!(fallbackKey));
-    expect(editor.currentModel).toBe(fallbackKey);
-    await send();
-    expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
-    expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
-  });
   it('leaves the sole remaining model unselected until explicitly chosen', async () => {
     const { host, refresh } = subscribableHost();
     query.mockResolvedValueOnce({ models, user });

@@ -19790,18 +19790,25 @@ export function App({
         handleSelectComposerWorkspace(cwd);
         return;
       }
-      daemonTarget.focusHostWithHandoff(
-        { origin: hostOrigin },
-        {
-          kind: 'create',
-          origin: hostOrigin,
-          workspaceCwd: cwd,
-          draftText: composerTextRef.current.trim() || undefined,
-          suppressSessionSuggestion: suppressSessionSuggestionRef.current,
-        },
-      );
+      guardLeave(() => {
+        daemonTarget.focusHostWithHandoff(
+          { origin: hostOrigin },
+          {
+            kind: 'create',
+            origin: hostOrigin,
+            workspaceCwd: cwd,
+            draftText: composerTextRef.current.trim() || undefined,
+            suppressSessionSuggestion: suppressSessionSuggestionRef.current,
+          },
+        );
+      });
     },
-    [daemonTarget, focusedHostOrigin, handleSelectComposerWorkspace],
+    [
+      daemonTarget,
+      focusedHostOrigin,
+      guardLeave,
+      handleSelectComposerWorkspace,
+    ],
   );
   const handleSelectDaemonWorkspace = useCallback(
     (workspace: WorkspaceSelectorOption) => {
@@ -19867,22 +19874,32 @@ export function App({
       return;
     }
     const sameTarget = sessionIsStandalone;
-    if (!sameTarget) {
-      pendingManualTitleRef.current = undefined;
-      explicitWelcomeSelection.current = undefined;
-      await editorRef.current?.carryDraftToWorkspace?.('standalone');
+    const applyStandalone = async () => {
+      if (!sameTarget) {
+        pendingManualTitleRef.current = undefined;
+        explicitWelcomeSelection.current = undefined;
+        await editorRef.current?.carryDraftToWorkspace?.('standalone');
+      }
+      advanceComposerSource(!sameTarget);
+      selectedWorkspaceCwdRef.current = undefined;
+      setSelectedWorkspaceCwd(undefined);
+      setPendingSessionContext({ kind: 'standalone' });
+      if (!sameTarget) {
+        gitModeIntentRef.current = { mode: 'current' };
+        setGitModeIntent({ mode: 'current' });
+      }
+    };
+    if (sameTarget) {
+      await applyStandalone();
+      return;
     }
-    advanceComposerSource(!sameTarget);
-    selectedWorkspaceCwdRef.current = undefined;
-    setSelectedWorkspaceCwd(undefined);
-    setPendingSessionContext({ kind: 'standalone' });
-    if (!sameTarget) {
-      gitModeIntentRef.current = { mode: 'current' };
-      setGitModeIntent({ mode: 'current' });
-    }
+    guardLeave(() => {
+      void applyStandalone();
+    });
   }, [
     advanceComposerSource,
     createNewSession,
+    guardLeave,
     sessionIsStandalone,
     setPendingSessionContext,
   ]);
@@ -20415,6 +20432,7 @@ export function App({
       artifactCountHint?: number,
       restoredSession?: DaemonSessionClient,
       historyMode?: 'replace',
+      guardCancelError?: unknown,
     ) => {
       const load = async () => {
         // Suppress the generation bump for the jump's own load so a rejection
@@ -20522,7 +20540,11 @@ export function App({
           throw error;
         }
       };
-      return runOrBlock<Promise<boolean>>(load, Promise.resolve(false));
+      return runOrBlock<Promise<boolean>>(
+        load,
+        Promise.resolve(false),
+        guardCancelError,
+      );
     },
     [
       closeMobileDrawer,
@@ -21611,6 +21633,7 @@ export function App({
       workspaceCwd?: string,
       taskIsStale?: () => boolean,
       beforeTaskDispatch?: () => void | Promise<void>,
+      guardCancelError?: unknown,
     ): Promise<void> => {
       showChat();
       if (!sessionId) {
@@ -21689,7 +21712,15 @@ export function App({
           beforeTaskDispatch,
         };
         pendingBoundRunRef.current = pending;
-        loadSidebarSession(sessionId, workspaceCwd)
+        loadSidebarSession(
+          sessionId,
+          workspaceCwd,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          guardCancelError,
+        )
           // Fire immediately when the session was already active (no dep change
           // to trigger the effect); a no-op if the load is still settling, in
           // which case the effect picks it up.
@@ -22105,8 +22136,15 @@ export function App({
           request.prompt,
           request.sessionId,
           request.workspaceCwd,
+          undefined,
+          undefined,
+          createSettingsGuardCancelError(),
         );
       } catch (error) {
+        if (isSettingsGuardCancelError(error)) {
+          if (request.propagateGuardCancel) throw error;
+          return;
+        }
         // Only a deliberate drop of this attempt is silent. A refusal of the
         // click just made — notably "already dispatching" — starts nothing and
         // must still be reported. It is an AbortError, which the generic sink

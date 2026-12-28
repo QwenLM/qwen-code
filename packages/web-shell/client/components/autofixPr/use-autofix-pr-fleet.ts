@@ -474,6 +474,7 @@ export function useAutofixPrFleet({
               workspaceCwd: request.workspaceCwd,
               keepView: true,
               surfaceFailure: true,
+              propagateGuardCancel: true,
             }),
           );
           if (degraded && !options.suppressNotice && aliveRef.current) {

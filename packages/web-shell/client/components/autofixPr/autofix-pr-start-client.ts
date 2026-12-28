@@ -499,6 +499,7 @@ export async function executeBatchWatchStarts(args: {
   let queued = 0;
   let degradedCount = 0;
   let cancelled = 0;
+  let stopped = false;
   const failed: Array<{
     prNumber: number;
     prUrl: string;
@@ -513,6 +514,7 @@ export async function executeBatchWatchStarts(args: {
     completed += 1;
     if (outcome.cancelled) {
       cancelled += 1;
+      stopped = true;
       onProgress?.(completed, total);
       return;
     }
@@ -555,6 +557,7 @@ export async function executeBatchWatchStarts(args: {
   const useSequential = firstOutcome.transport !== 'rest';
   if (useSequential) {
     for (const target of rest) {
+      if (stopped) break;
       const outcome = await startOne(target);
       recordOutcome(target, outcome);
     }
@@ -574,7 +577,7 @@ export async function executeBatchWatchStarts(args: {
   );
   let cursor = 0;
   const worker = async () => {
-    while (cursor < rest.length) {
+    while (cursor < rest.length && !stopped) {
       const idx = cursor++;
       const target = rest[idx]!;
       const outcome = await startOne(target);

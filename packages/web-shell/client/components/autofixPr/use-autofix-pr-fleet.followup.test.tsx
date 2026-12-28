@@ -241,11 +241,9 @@ describe('useAutofixPrFleet follow-up review guards', () => {
     expect(fallbackStartInNewSession).toHaveBeenCalledWith(
       expect.objectContaining({ surfaceFailure: true }),
     );
-    expect(outcome).toMatchObject({
-      ok: false,
-      cancelled: true,
-      transport: 'legacy_new_session',
-    });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.cancelled).toBe(true);
+    expect(outcome.transport).toBe('legacy_new_session');
     expect(hook.current.lastNotice).toBeNull();
   });
   it('clears the local queued marker when the refresh turns fleet unsupported', async () => {
