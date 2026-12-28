@@ -18,6 +18,7 @@ import { getServeHost, resetServeHost } from '@qwen-code/serve/host.js';
 // Loaded here so that their cold import does not count against a test's timeout.
 import '@qwen-code/serve/fast-path.js';
 import '@qwen-code/serve/support/commands/serve.js';
+import '../legacy-tool-settings.js';
 import {
   afterEach,
   beforeEach,
@@ -63,9 +64,19 @@ class Exit extends Error {
 }
 
 let stderr = '';
+let isolatedHome = '';
 
 beforeEach(() => {
   stderr = '';
+  isolatedHome = mkdtempSync(path.join(tmpdir(), 'qwen-serve-test-home-'));
+  vi.stubEnv('HOME', isolatedHome);
+  vi.stubEnv('USERPROFILE', isolatedHome);
+  vi.stubEnv('QWEN_HOME', undefined);
+  vi.stubEnv('QWEN_CONFIG_DIR', undefined);
+  vi.stubEnv('QWEN_CLI_HOME', undefined);
+  vi.stubEnv('QWEN_CONFIG_DIR_NAME', undefined);
+  vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', '');
+  resetServeFastPathHomeEnvBootstrapForTesting();
   vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
     stderr += String(chunk);
     return true;
@@ -83,8 +94,10 @@ beforeEach(() => {
 afterEach(() => {
   process.removeListener('uncaughtException', handleUncaughtException);
   resetServeHost();
+  resetServeFastPathHomeEnvBootstrapForTesting();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  rmSync(isolatedHome, { recursive: true, force: true });
 });
 
 const serve = (...args: string[]) =>
@@ -129,6 +142,9 @@ describe('qwen serve', () => {
     ['--experimental-lsp', []],
     ['--restore-ask-user-question', []],
     ['--openai-logging-dir', ['logs']],
+    ['--standby-only', []],
+    ['--standby-pool-size', ['1']],
+    ['--standby-replenish', ['idle']],
   ])('refuses %s on both paths', async (flag, value) => {
     await expect(serve(flag, ...value)).rejects.toMatchObject({ code: 1 });
     expect(mocks.tryRunServeFastPath).not.toHaveBeenCalled();
@@ -164,6 +180,84 @@ describe('qwen serve', () => {
     );
     await expect(serve()).rejects.toMatchObject({ code: 52 });
     expect(stderr).toBe('bad sandbox\n');
+  });
+
+  it('fails fast with exit 52 when user settings have 0.28 hook matchers on fast and full paths', async () => {
+    const qwenDir = path.join(isolatedHome, '.qwen');
+    mkdirSync(qwenDir, { recursive: true });
+    writeFileSync(
+      path.join(qwenDir, 'settings.json'),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'run_shell_command',
+              hooks: [{ type: 'command', command: 'true' }],
+            },
+          ],
+        },
+      }),
+    );
+
+    await expect(serve('--port', '0')).rejects.toMatchObject({ code: 52 });
+    expect(mocks.tryRunServeFastPath).not.toHaveBeenCalled();
+    expect(stderr).toContain('Settings name 0.28 tools:');
+    expect(stderr).toContain('hooks.PreToolUse[0].matcher');
+    expect(stderr).toContain(
+      '`run_shell_command` is a 0.28 tool name; use `Bash` instead.',
+    );
+    expect(stderr).toContain(
+      'Please fix the configuration file(s) and try again.',
+    );
+
+    stderr = '';
+    mocks.tryRunServeFastPath.mockResolvedValue(false);
+    await expect(
+      serve('--profile', 'default', '--port', '0'),
+    ).rejects.toMatchObject({ code: 52 });
+    expect(mocks.serveHandler).not.toHaveBeenCalled();
+    expect(stderr).toContain('hooks.PreToolUse[0].matcher');
+  });
+
+  it('does not block --managed-only or --managed-web-config on local 0.28 tool settings', async () => {
+    const qwenDir = path.join(isolatedHome, '.qwen');
+    mkdirSync(qwenDir, { recursive: true });
+    writeFileSync(
+      path.join(qwenDir, 'settings.json'),
+      JSON.stringify({
+        hooks: { PreToolUse: [{ matcher: 'run_shell_command', hooks: [] }] },
+      }),
+    );
+    mocks.tryRunServeFastPath.mockResolvedValue(false);
+
+    await serve('--managed', '--managed-only');
+    await serve('--managed-only');
+    await serve('--managed-web-config', path.join(isolatedHome, 'web.json'));
+    expect(mocks.serveHandler).toHaveBeenCalledTimes(3);
+  });
+
+  it('still fails fast with exit 52 for plain --managed (dual-track) on 0.28 tool settings', async () => {
+    const qwenDir = path.join(isolatedHome, '.qwen');
+    mkdirSync(qwenDir, { recursive: true });
+    writeFileSync(
+      path.join(qwenDir, 'settings.json'),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'run_shell_command',
+              hooks: [{ type: 'command', command: 'true' }],
+            },
+          ],
+        },
+      }),
+    );
+    mocks.tryRunServeFastPath.mockResolvedValue(false);
+
+    await expect(serve('--managed')).rejects.toMatchObject({ code: 52 });
+    expect(mocks.serveHandler).not.toHaveBeenCalled();
+    expect(stderr).toContain('Settings name 0.28 tools:');
+    expect(stderr).toContain('hooks.PreToolUse[0].matcher');
   });
 
   it.each([

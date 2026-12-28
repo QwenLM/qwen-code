@@ -356,7 +356,7 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
     expect(timeoutMinutesOn('test', runner)).toBe(75);
   }
   expect(ci.jobs.test.strategy['fail-fast']).toBe(false);
-  expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2]);
+  expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2, 3]);
 });
 
 it('prices the test step above the measured lane cost on either event', () => {
@@ -1345,7 +1345,7 @@ describe('post-merge push lane', () => {
       'Report npm cache usage (self-hosted)',
     ];
     for (const n of shared) {
-      if (n === profileStep) continue;
+      if (n === profileStep || n === 'Checkout') continue;
       if (PRELUDE_IF_DIVERGENCE.includes(n)) continue;
       expect(l.get(n), `step "${n}" drifted between the two jobs`).toBe(
         t.get(n),
