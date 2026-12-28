@@ -240,7 +240,7 @@ for (const touch of [false, true]) {
       isMobile: touch,
     });
 
-    test('keyboard collapse keeps the focused preview below the sticky workspace header', async ({
+    test('aligns child previews and keeps keyboard focus below the sticky workspace header @smoke', async ({
       page,
     }, testInfo) => {
       const family = (id: string, count: number, updatedAt: string) => [
@@ -276,7 +276,9 @@ for (const touch of [false, true]) {
       // Leave enough rows below the first family to keep the header pinned.
       const badges = page.locator('[data-web-shell-session-tree-count]');
       const preview = page.locator('[data-web-shell-child-preview]').first();
-      const expectAligned = async () => {
+      const label = touch ? 'Show 51 more' : 'Show 49 more';
+      const expectAligned = async (expectedLabel: string) => {
+        await expect(preview).toHaveText(expectedLabel);
         const offset = await preview.evaluate((button) => {
           const title = button.previousElementSibling!.querySelector(
             '[data-web-shell-session-title]',
@@ -290,6 +292,11 @@ for (const touch of [false, true]) {
         });
         expect(Math.abs(offset)).toBeLessThan(1);
       };
+      const expandAndCheckAlignment = async () => {
+        await expectAligned(label);
+        await preview.press('Enter');
+        await expectAligned('Collapse');
+      };
       await badges.nth(1).click();
       await preview.click();
       await expect(preview).toHaveText('Collapse');
@@ -298,13 +305,7 @@ for (const touch of [false, true]) {
         .evaluate((el) => el.scrollIntoView({ block: 'center' }));
       await badges.first().click();
 
-      const label = touch ? 'Show 51 more' : 'Show 49 more';
-      await expect(preview).toHaveText(label);
-      await expectAligned();
-      await preview.focus();
-      await page.keyboard.press('Enter');
-      await expect(preview).toHaveText('Collapse');
-      await expectAligned();
+      await expandAndCheckAlignment();
       await expect(preview).toBeInViewport();
       await page.keyboard.press('Space');
       await expect(preview).toHaveText(label);
@@ -325,6 +326,24 @@ for (const touch of [false, true]) {
           );
         }),
       ).toBe(true);
+
+      if (touch) {
+        await page.setViewportSize({ width: 320, height: 844 });
+        await expect(
+          page.locator('aside[aria-label="Workspace sidebar"]'),
+        ).toHaveAttribute('data-narrow', '');
+        await expandAndCheckAlignment();
+        await preview.press('Space');
+        await expect(preview).toHaveText(label);
+      }
+
+      const select = page.getByRole('button', {
+        name: 'Select sessions',
+        exact: true,
+      });
+      await select.click();
+      await expect(select).toHaveAttribute('aria-pressed', 'true');
+      await expandAndCheckAlignment();
     });
   });
 }
