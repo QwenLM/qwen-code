@@ -55,3 +55,21 @@ it('falls back to the remaining active source when one resets or unmounts, and c
   act(() => result.current.onStandalone(null));
   expect(result.current.sessions).toEqual([]);
 });
+
+it('retains queue-reported standalone sessions when tree fetchers unmount without looping back into treeSessions', () => {
+  const { result } = renderHook(() => useStandaloneAttentionSessions());
+  const fromQueue = [summary('solo-q')];
+  const fromStandalone = [summary('solo-tree')];
+
+  act(() => result.current.onStandalone(fromStandalone));
+  expect(result.current.sessions).toBe(fromStandalone);
+  expect(result.current.treeSessions).toBe(fromStandalone);
+
+  act(() => result.current.onQueue(fromQueue));
+  act(() => result.current.onStandalone(null));
+  expect(result.current.sessions).toBe(fromQueue);
+  expect(result.current.treeSessions).toEqual([]);
+
+  act(() => result.current.onQueue(null));
+  expect(result.current.sessions).toEqual([]);
+});

@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, type Stats } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -17,12 +17,14 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   stat,
 } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import path from 'node:path';
 import { readRangeAsync } from '@qwen-code/qwen-code-core/noFollowOpen';
 import lockfile from 'proper-lockfile';
+import type { BackupStreamFile } from './backup/engine.js';
 import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
 const OWNER_DIRECTORY = 0o700;
@@ -48,11 +50,13 @@ interface ResetInProgressMarker {
 }
 
 export type ManagedLocalBackupKind =
+  | 'portable'
   | 'pre-upgrade'
   | 'pre-restore'
   | 'archived-reset';
 
 export type ManagedLocalBackupReason =
+  | 'portable'
   | 'version-upgrade'
   | 'runtime-change'
   | 'untracked-existing-database'
@@ -659,7 +663,10 @@ async function createAtomicSnapshot(params: BackupSnapshotParams): Promise<{
     await chmod(stagedDbDir, OWNER_DIRECTORY);
 
     const files: ManagedLocalBackupFileEntry[] = [];
-    const dbFiles = await listDatabaseRegularFiles(params.dataDirectory);
+    const dbFiles =
+      params.kind === 'portable'
+        ? ['managed.mv.db']
+        : await listDatabaseRegularFiles(params.dataDirectory);
     for (const fileName of dbFiles) {
       files.push(
         await copyFileSecure(
@@ -736,7 +743,8 @@ function parseBackupManifest(raw: unknown): ManagedLocalBackupManifest | null {
   const createdAt = raw['createdAt'];
   const files = raw['files'];
   if (
-    (kind !== 'pre-upgrade' &&
+    (kind !== 'portable' &&
+      kind !== 'pre-upgrade' &&
       kind !== 'pre-restore' &&
       kind !== 'archived-reset') ||
     typeof reason !== 'string' ||
@@ -1911,7 +1919,13 @@ function probeTcpPort(port: number): Promise<boolean> {
 
 async function assertNoLiveDatabaseUser(
   canonicalDir: string,
-  options?: { validatedPorts?: { javaPort: number; harnessPort: number } },
+  options?: {
+    validatedPorts?: {
+      javaPort: number;
+      harnessPort: number;
+      internalPort?: number;
+    };
+  },
 ): Promise<void> {
   const dbDir = path.join(canonicalDir, 'database');
   if (await assertNotSymlinkIfExists(dbDir)) {
@@ -1929,6 +1943,12 @@ async function assertNoLiveDatabaseUser(
       { port: options.validatedPorts.javaPort, label: 'control plane' },
       { port: options.validatedPorts.harnessPort, label: 'hosted harness' },
     );
+    if (options.validatedPorts.internalPort !== undefined) {
+      portsToProbe.push({
+        port: options.validatedPorts.internalPort,
+        label: 'channels internal server',
+      });
+    }
   } else {
     const statePath = path.join(canonicalDir, 'state.json');
     if (!(await assertNotSymlinkIfExists(statePath))) {
@@ -1956,6 +1976,7 @@ async function assertNoLiveDatabaseUser(
     for (const [portKey, label] of [
       ['javaPort', 'control plane'],
       ['harnessPort', 'hosted harness'],
+      ['internalPort', 'channels internal server'],
     ] as const) {
       const port = parsed[portKey];
       if (port === undefined) {
@@ -2090,6 +2111,397 @@ async function writeRawFileAtomically(
   }
 }
 
+const PORTABLE_DB = 'database/managed.mv.db';
+const PORTABLE_LIMIT = 256 * 1024 * 1024;
+const PORTABLE_STREAM_LIMIT = 1024 ** 4;
+const portableFiles = new Map([
+  [PORTABLE_DB, PORTABLE_STREAM_LIMIT],
+  ['state.json', MAX_CONTROL_FILE_BYTES],
+  [STORAGE_META_FILE, MAX_STORAGE_META_BYTES],
+  [BACKUP_MANIFEST_FILE, MAX_CONTROL_FILE_BYTES],
+]);
+
+function checkPortableSize(
+  name: string,
+  size: number,
+  total: number,
+  limit = PORTABLE_LIMIT,
+) {
+  if (
+    !Number.isSafeInteger(size) ||
+    size <= 0 ||
+    size > (portableFiles.get(name) ?? 0) ||
+    total > limit
+  ) {
+    throw new Error('Invalid managed backup file or size');
+  }
+}
+
+export async function snapshotManagedLocalH2(dataDirectory: string) {
+  const result = new Map<string, Uint8Array>();
+  for await (const file of portableSnapshot(dataDirectory, PORTABLE_LIMIT)) {
+    const data = Buffer.alloc(file.size);
+    let offset = 0;
+    for await (const chunk of file.chunks) {
+      data.set(chunk, offset);
+      offset += chunk.length;
+    }
+    result.set(file.path, data);
+  }
+  return result;
+}
+
+export async function* streamPortableManagedH2(
+  dataDirectory: string,
+  validateState: (state: unknown) => void,
+): AsyncIterable<BackupStreamFile> {
+  yield* portableSnapshot(dataDirectory, PORTABLE_STREAM_LIMIT, validateState);
+}
+
+async function* portableSnapshot(
+  dataDirectory: string,
+  limit: number,
+  validateState?: (state: unknown) => void,
+): AsyncGenerator<BackupStreamFile> {
+  const canonical = await resolveSafeDataDirectory(dataDirectory);
+  const lock = await acquireExclusiveLauncherLock(canonical);
+  try {
+    await assertNoLiveDatabaseUser(canonical);
+    const { meta } = await readManagedLocalStorageMeta(canonical);
+    if (meta?.databaseEngine === 'mysql' || meta?.databaseTarget) {
+      throw new Error('Managed backup requires H2 storage metadata, not MySQL');
+    }
+    if (!meta) {
+      throw new Error('Managed backup requires existing H2 storage metadata');
+    }
+    if (
+      await assertNotSymlinkIfExists(
+        path.join(canonical, RESET_IN_PROGRESS_FILE),
+      )
+    ) {
+      throw new Error('Cannot back up an interrupted managed reset');
+    }
+    const names = await listDatabaseRegularFiles(canonical);
+    if (
+      !names.includes('managed.mv.db') ||
+      names.some(
+        (name) => name !== 'managed.mv.db' && name !== 'managed.trace.db',
+      )
+    ) {
+      throw new Error('Expected a single offline managed H2 database');
+    }
+    const originals = new Map<string, Stats>();
+    let total = 0;
+    for (const name of portableFiles.keys()) {
+      if (name === BACKUP_MANIFEST_FILE) continue;
+      const info = await lstat(path.join(canonical, name));
+      if (!info.isFile() || info.nlink !== 1)
+        throw new Error('Expected unlinked regular managed files');
+      total += info.size;
+      checkPortableSize(name, info.size, total, limit);
+      originals.set(name, info);
+    }
+    const backupsDir = path.join(canonical, BACKUPS_DIR);
+    for (const name of await readdir(backupsDir).catch(() => [] as string[])) {
+      if (!/^portable-\d{8}T\d{6}Z-[0-9a-f]{8}$/.test(name)) continue;
+      const candidate = path.join(backupsDir, name);
+      const info = await lstat(candidate).catch(() => undefined);
+      if (info && !info.isSymbolicLink()) {
+        await rm(candidate, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+    const snapshot = await createAtomicSnapshot({
+      dataDirectory: canonical,
+      kind: 'portable',
+      reason: 'portable',
+      now: new Date(),
+    });
+    try {
+      const controls = await readPortableControls(snapshot.path);
+      const database = snapshot.manifest.files.find(
+        (entry) => entry.relativePath === PORTABLE_DB,
+      )!;
+      checkPortableSize(
+        PORTABLE_DB,
+        database.bytes,
+        database.bytes +
+          Array.from(controls.values()).reduce(
+            (sum, data) => sum + data.length,
+            0,
+          ),
+        limit,
+      );
+      const state = validatePortableControls(controls, database);
+      validateState?.(state);
+      let complete = false;
+      async function* chunks() {
+        const opened = await openNoFollowRegularFileForRead(
+          path.join(snapshot.path, PORTABLE_DB),
+        );
+        if (!opened.ok) throw new Error('Invalid managed database snapshot');
+        try {
+          const hash = createHash('sha256');
+          let bytes = 0;
+          for await (const chunk of opened.handle.createReadStream({
+            highWaterMark: 1024 * 1024,
+          })) {
+            bytes += chunk.length;
+            hash.update(chunk);
+            yield chunk as Uint8Array;
+          }
+          if (
+            bytes !== database.bytes ||
+            hash.digest('hex') !== database.sha256
+          )
+            throw new Error('Managed database snapshot checksum mismatch');
+          complete = true;
+        } finally {
+          await opened.handle.close();
+        }
+      }
+      const stream = chunks();
+      try {
+        yield {
+          source: 'managed',
+          path: PORTABLE_DB,
+          size: database.bytes,
+          chunks: stream,
+        };
+        if (!complete) throw new Error('Incomplete managed database stream');
+      } finally {
+        await stream.return(undefined);
+      }
+      for (const [name, data] of controls) {
+        yield {
+          source: 'managed',
+          path: name,
+          size: data.length,
+          chunks: (async function* () {
+            yield data;
+          })(),
+        };
+      }
+      for (const [name, before] of originals) {
+        const after = await lstat(path.join(canonical, name));
+        if (
+          before.dev !== after.dev ||
+          before.ino !== after.ino ||
+          before.size !== after.size ||
+          before.ctimeMs !== after.ctimeMs
+        ) {
+          throw new Error('Managed source changed during backup');
+        }
+      }
+      await assertNoLiveDatabaseUser(canonical);
+      lock.assertHeld();
+    } finally {
+      await rm(snapshot.path, { recursive: true, force: true }).catch(() => {});
+    }
+  } finally {
+    await lock.release();
+  }
+}
+
+export function validatePortableManagedH2(
+  files: ReadonlyMap<string, Uint8Array>,
+) {
+  if (files.size !== portableFiles.size)
+    throw new Error('Incomplete managed backup');
+  let total = 0;
+  for (const [name, data] of files) {
+    if (!(data instanceof Uint8Array))
+      throw new Error('Invalid managed backup data');
+    total += data.byteLength;
+    checkPortableSize(name, data.byteLength, total);
+  }
+  const data = files.get(PORTABLE_DB)!;
+  return validatePortableControls(files, {
+    bytes: data.byteLength,
+    sha256: createHash('sha256').update(data).digest('hex'),
+  });
+}
+
+async function readPortableControls(directory: string) {
+  const controls = new Map<string, Uint8Array>();
+  for (const name of portableFiles.keys()) {
+    if (name === PORTABLE_DB) continue;
+    const file = path.join(directory, name);
+    const info = await lstat(file);
+    if (!info.isFile() || info.nlink !== 1)
+      throw new Error('Invalid managed control file');
+    checkPortableSize(name, info.size, info.size);
+    controls.set(name, await readFile(file));
+  }
+  return controls;
+}
+
+function validatePortableControls(
+  files: ReadonlyMap<string, Uint8Array>,
+  database: { bytes: number; sha256: string },
+) {
+  const parse = (name: string): unknown => {
+    try {
+      return JSON.parse(
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+          files.get(name),
+        ),
+      );
+    } catch {
+      throw new Error(`Invalid managed backup JSON: ${name}`);
+    }
+  };
+  const meta = parse(STORAGE_META_FILE);
+  if (
+    !isObjectRecord(meta) ||
+    !parseManagedLocalStorageMeta(meta) ||
+    (meta['databaseEngine'] !== undefined && meta['databaseEngine'] !== 'h2') ||
+    meta['databaseTarget'] !== undefined
+  ) {
+    throw new Error('Managed backup requires H2 storage metadata, not MySQL');
+  }
+  const manifest = parseBackupManifest(parse(BACKUP_MANIFEST_FILE));
+  const expected = new Set(portableFiles.keys());
+  expected.delete(BACKUP_MANIFEST_FILE);
+  if (
+    !manifest ||
+    manifest.kind !== 'portable' ||
+    manifest.reason !== 'portable' ||
+    manifest.files.length !== expected.size ||
+    manifest.files.some(({ relativePath, bytes, sha256 }) => {
+      if (!expected.delete(relativePath)) return true;
+      if (relativePath === PORTABLE_DB)
+        return database.bytes !== bytes || database.sha256 !== sha256;
+      const data = files.get(relativePath);
+      return (
+        !data ||
+        data.byteLength !== bytes ||
+        createHash('sha256').update(data).digest('hex') !== sha256
+      );
+    })
+  )
+    throw new Error('Invalid managed backup manifest or checksum');
+  return parse('state.json');
+}
+
+export async function restorePortableManagedH2(
+  dataDirectory: string,
+  files: ReadonlyMap<string, Uint8Array>,
+  validateState: (state: unknown) => void,
+  validateTargetDirectory: (canonical: string) => Promise<void>,
+) {
+  validateState(validatePortableManagedH2(files));
+  // Pin the verified manifest across async writes; staged files are rehashed.
+  const manifest = Uint8Array.from(files.get(BACKUP_MANIFEST_FILE)!);
+  async function* entries() {
+    for (const name of portableFiles.keys()) {
+      const data = name === BACKUP_MANIFEST_FILE ? manifest : files.get(name)!;
+      yield {
+        source: 'managed',
+        path: `managed/${name}`,
+        size: data.byteLength,
+        chunks: (async function* () {
+          yield data;
+        })(),
+      };
+    }
+  }
+  await restorePortableManagedH2Stream(
+    dataDirectory,
+    entries(),
+    validateState,
+    validateTargetDirectory,
+  );
+}
+
+export async function restorePortableManagedH2Stream(
+  dataDirectory: string,
+  files: AsyncIterable<BackupStreamFile>,
+  validateState: (state: unknown) => void,
+  validateTargetDirectory: (canonical: string) => Promise<void>,
+) {
+  const canonical = await resolveSafeDataDirectory(dataDirectory);
+  const lock = await acquireExclusiveLauncherLock(canonical);
+  try {
+    if ((await readdir(canonical)).some((name) => name !== '.launcher.lock')) {
+      throw new Error('Managed restore requires an empty directory');
+    }
+    await validateTargetDirectory(canonical);
+    const backups = path.join(canonical, BACKUPS_DIR);
+    await mkdir(backups, { mode: OWNER_DIRECTORY });
+    const staging = path.join(backups, `.tmp-portable-${randomUUID()}`);
+    try {
+      await mkdir(staging, { mode: OWNER_DIRECTORY });
+      await mkdir(path.join(staging, 'database'), { mode: OWNER_DIRECTORY });
+      const remaining = new Set(portableFiles.keys());
+      let total = 0;
+      const received = new Map<string, { bytes: number; sha256: string }>();
+      for await (const file of files) {
+        const { source, path: key, size, chunks } = file;
+        const name = key.slice('managed/'.length);
+        if (
+          source !== 'managed' ||
+          !key.startsWith('managed/') ||
+          !remaining.delete(name)
+        )
+          throw new Error('Invalid or duplicate managed backup source or path');
+        total += size;
+        checkPortableSize(name, size, total, PORTABLE_STREAM_LIMIT);
+        const handle = await open(path.join(staging, name), 'wx', OWNER_FILE);
+        try {
+          const hash = createHash('sha256');
+          let bytes = 0;
+          for await (const chunk of chunks) {
+            if (!(chunk instanceof Uint8Array) || chunk.length > size - bytes)
+              throw new Error('Invalid managed backup chunk');
+            bytes += chunk.length;
+            hash.update(chunk);
+            await handle.writeFile(chunk);
+          }
+          if (bytes !== size) throw new Error('Incomplete managed backup file');
+          received.set(name, { bytes, sha256: hash.digest('hex') });
+        } finally {
+          await handle.close();
+        }
+      }
+      if (remaining.size) throw new Error('Incomplete managed backup');
+      const controls = await readPortableControls(staging);
+      for (const [name, data] of controls) {
+        if (
+          createHash('sha256').update(data).digest('hex') !==
+          received.get(name)!.sha256
+        )
+          throw new Error('Managed control file checksum mismatch');
+      }
+      validateState(
+        validatePortableControls(controls, received.get(PORTABLE_DB)!),
+      );
+      const target = path.join(backups, `portable-${randomUUID()}`);
+      if (
+        (await readdir(canonical)).some(
+          (name) => name !== '.launcher.lock' && name !== BACKUPS_DIR,
+        )
+      )
+        throw new Error('Managed restore requires an empty directory');
+      lock.assertHeld();
+      await rename(staging, target);
+      await restoreUnderLock(canonical, target, lock);
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true }).catch(() => {});
+      const entriesAfter = await readdir(canonical).catch(() => ['.unknown']);
+      const liveResidue = entriesAfter.some(
+        (name) => name !== '.launcher.lock' && name !== BACKUPS_DIR,
+      );
+      if (!liveResidue) {
+        await rm(backups, { recursive: true, force: true }).catch(() => {});
+      }
+      await rmdir(backups).catch(() => {});
+      throw error;
+    }
+  } finally {
+    await lock.release();
+  }
+}
+
 export async function restoreManagedLocalBackup(
   dataDirectory: string,
   backupNameOrPath: string,
@@ -2097,6 +2509,19 @@ export async function restoreManagedLocalBackup(
 ): Promise<RestoreManagedLocalBackupResult> {
   const canonical = await resolveSafeDataDirectory(dataDirectory);
   const lock = await acquireExclusiveLauncherLock(canonical);
+  try {
+    return await restoreUnderLock(canonical, backupNameOrPath, lock, options);
+  } finally {
+    await lock.release();
+  }
+}
+
+async function restoreUnderLock(
+  canonical: string,
+  backupNameOrPath: string,
+  lock: ExclusiveLauncherLock,
+  options?: { now?: () => Date },
+): Promise<RestoreManagedLocalBackupResult> {
   const stagedDbDir = path.join(canonical, `.tmp-restore-db-${randomUUID()}`);
   try {
     await assertNoLiveDatabaseUser(canonical);
@@ -2211,8 +2636,6 @@ export async function restoreManagedLocalBackup(
   } catch (error) {
     await rm(stagedDbDir, { recursive: true, force: true }).catch(() => {});
     throw error;
-  } finally {
-    await lock.release();
   }
 }
 
@@ -2293,9 +2716,11 @@ export async function archiveAndResetManagedLocalDatabase(
   options?: {
     reasonNote?: string;
     now?: () => Date;
-    validateStateBeforeReset?: (
-      canonicalDir: string,
-    ) => Promise<{ javaPort: number; harnessPort: number }>;
+    validateStateBeforeReset?: (canonicalDir: string) => Promise<{
+      javaPort: number;
+      harnessPort: number;
+      internalPort?: number;
+    }>;
   },
 ): Promise<ArchiveAndResetManagedLocalDatabaseResult> {
   const canonical = await resolveSafeDataDirectory(dataDirectory);

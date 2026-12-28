@@ -607,6 +607,16 @@ export function bearerAuth(
       next();
       return;
     }
+    // Unauthenticated liveness probes on /health are expected on deployments
+    // that gate the daemon with OAuth; keep them out of the probe-spike signal.
+    const isHealthProbe =
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      (req.path === '/health' || req.path === '/health/');
+    const recordRejection = () => {
+      if (!isHealthProbe) {
+        credentials.recordAuthRejection?.(listener);
+      }
+    };
     const header = req.headers.authorization;
     if (!header) {
       const browserSession = credentials.verifyBrowserSession?.(
@@ -614,6 +624,7 @@ export function bearerAuth(
         listener,
       );
       if (!browserSession) {
+        recordRejection();
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -623,6 +634,7 @@ export function bearerAuth(
           credentials.trustedBrowserOrigin?.(listener),
         )
       ) {
+        recordRejection();
         markPreAuthReject(res);
         res.status(403).json({ error: 'Cross-site request rejected' });
         return;
@@ -658,6 +670,7 @@ export function bearerAuth(
       return;
     }
     if (credentials.allowsBearer?.(listener) === false) {
+      recordRejection();
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -673,11 +686,13 @@ export function bearerAuth(
     // are O(n) total with no backtracking.
     const schemeEnd = header.indexOf(' ');
     if (schemeEnd <= 0) {
+      recordRejection();
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
     const scheme = header.slice(0, schemeEnd).toLowerCase();
     if (scheme !== 'bearer') {
+      recordRejection();
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -699,10 +714,12 @@ export function bearerAuth(
     }
     const presented = header.slice(credStart);
     if (presented.length === 0) {
+      recordRejection();
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
     if (!credentials.verify(presented, listener)) {
+      recordRejection();
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }

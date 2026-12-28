@@ -134,7 +134,7 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   await expect(summary).toHaveAttribute('data-pr-attention-tone', 'danger');
   await expect(summary).toHaveAttribute('aria-label', /#200/);
   await expect(summary).toHaveAttribute('aria-label', /Merge conflict/);
-  await expect(summary).toHaveAttribute('aria-label', /CI failing \(2\)/);
+  await expect(summary).toHaveAttribute('aria-label', /Checks failing \(2\)/);
   await expect(summary).toHaveAttribute(
     'aria-label',
     /3 unresolved review threads/,
@@ -219,7 +219,7 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   await expect(sheet).not.toContainText('#100');
   await terminalToggle.tap();
   await expect(sheet).toContainText('#100');
-  await expect(sheet).toContainText('CI failing (2)');
+  await expect(sheet).toContainText('Checks failing (2)');
   await expect(sheet).toContainText(
     'CI / unit with a long readable check name',
   );

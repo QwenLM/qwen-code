@@ -449,6 +449,52 @@ describe('ManagedSessionsPage host integration', () => {
     },
   );
 
+  it.each([false, true])(
+    'shows list attention for the last session when navigation becomes inactive (grouped=%s)',
+    async (grouped) => {
+      if (grouped) {
+        provider = {
+          ...provider,
+          workspaceBinding: {
+            agentId: 'agent',
+            list: vi.fn().mockResolvedValue({ supported: true, data: [] }),
+            get: vi.fn(),
+            createEmpty: vi.fn(),
+          },
+        };
+      }
+      const detail = summary('s1', {
+        phase: 'agent_running',
+        workspace: { workspaceId: 'ws-a', cwdRelative: '.' },
+      });
+      const pending = {
+        ...detail,
+        pendingApproval: true,
+        pendingQuestion: true,
+      };
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [pending, { ...pending, sessionId: 's2', title: 'Task s2' }],
+      });
+      mocks.client.getSession.mockResolvedValue({
+        ...detail,
+        title: 'Updated title',
+      });
+      const nav = document.createElement('aside');
+      const row = (id: string) =>
+        nav.querySelector(`[data-managed-session-id="${id}"]`)!;
+      const reasons = 'Waiting for approval · User input needed';
+      for (const navigationActive of [true, false, true]) {
+        await render('s1', 'en', provider, nav, true, { navigationActive });
+        expect(row('s1').hasAttribute('aria-current')).toBe(navigationActive);
+        expect(row('s1').textContent).toBe(
+          navigationActive ? 'Updated title' : `Updated title${reasons}`,
+        );
+        expect(row('s2').textContent).toContain(reasons);
+      }
+      expect(mocks.client.listSessions).toHaveBeenCalledOnce();
+    },
+  );
+
   it('hides the empty marker while a shell command is busy without messages', async () => {
     let finish!: () => void;
     const runUserShell = vi.fn(

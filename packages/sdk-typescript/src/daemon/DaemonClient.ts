@@ -28,6 +28,7 @@ import {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
+import { WorkspacePrViewedNodeIdStore } from './workspace-pr-viewed-node-id.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
@@ -35,6 +36,7 @@ import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
 import {
   requestWorkspaceGitHubPrFileViewed,
+  resolveWorkspacePrFileViewedRepo,
   type DaemonWorkspacePrFileViewedOptions,
   type DaemonWorkspacePrFileViewedRequest,
   type DaemonWorkspacePrFileViewedResult,
@@ -46,6 +48,8 @@ import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
+import * as ConflictPreflight from './git-conflict-preflight.js';
+import * as Compact from './session-compact.js';
 import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
@@ -64,6 +68,11 @@ import {
   updateWorkspaceSessionPrBranch as updatePrBranch,
   type DaemonSessionPrArgs,
 } from './session-pr.js';
+import {
+  fetchWorkspaceGitHubPullRequestDiscussionSummary,
+  type DaemonGitHubPullRequestDiscussionOptions,
+  type DaemonGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion-summary.js';
 import {
   buildSessionArtifactsPath,
   type DaemonSessionArtifactListFilter,
@@ -768,6 +777,8 @@ export function isStaleBranchPointError(
 
 export interface CreateSessionRequest {
   startupConfig?: SessionStartupConfig;
+  /** Persist `startupConfig.reasoningEffort` as that model's default preference (best-effort). */
+  persistReasoningPreference?: boolean;
   /**
    * Workspace path the daemon must have registered. When
    * omitted, the SDK sends no `cwd` field and the daemon route falls
@@ -824,7 +835,7 @@ export interface CreateSessionRequest {
    */
   worktree?: {
     slug?: string;
-    /** Optional branch, tag, or commit SHA; defaults to workspace HEAD. */
+    /** Optional branch, tag, or commit SHA. With both fields omitted, a clean, behind default checkout may use the newer origin default instead of HEAD. */
     baseRef?: string;
     /** Optional new branch name; defaults to a detached checkout. */
     branch?: string;
@@ -4012,6 +4023,9 @@ export class DaemonClient {
           ...(req.startupConfig !== undefined
             ? { startupConfig: req.startupConfig }
             : {}),
+          ...(req.persistReasoningPreference === true
+            ? { persistReasoningPreference: true }
+            : {}),
           ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
           ...(req.modelServiceId ? { modelServiceId: req.modelServiceId } : {}),
           // `!== undefined` (not truthy) so a buggy caller passing
@@ -4567,6 +4581,13 @@ export class DaemonClient {
     return this.restoreSession('resume', sessionId, req, clientId);
   }
 
+  compactSession(
+    id: string,
+    opts?: Compact.DaemonSessionCompactOptions,
+  ): Promise<Compact.DaemonSessionCompactResult> {
+    return this.jsonRequest(...Compact.buildSessionCompactRequest(id, opts));
+  }
+
   /**
    * Transfer a worktree session's checkout ownership to a fresh replacement
    * session (`POST /session/:id/worktree-reset`, capability
@@ -4764,14 +4785,23 @@ export class DaemonClient {
 
   /**
    * Move an idle session into another registered workspace
-   * (`POST /session/:id/move`, capability `session_move_v1`). `workspaceCwd`
-   * names the source workspace of a persisted session, as for `loadSession`.
+   * (`POST /session/:id/move`, capability `session_move_v1`; worktree-bound
+   * sessions also require `session_move_worktree_v1`). `workspaceCwd` names
+   * the source workspace of a persisted session, as for `loadSession`.
    * When descendants move with the session, `movedSessionIds` lists all moved
    * IDs, including the requested session. Older daemons move only that session.
    * Live sessions are closed before moving and can then be loaded in
-   * `targetCwd`. Refuses a busy session (`session_busy`), and sessions that
-   * are archived, worktree-bound, managed, or have attachments or scheduled tasks
-   * (`session_move_unsupported`).
+   * `targetCwd`. Worktree migrations may return `worktree`, `worktreeOutcome`
+   * (`migrated`, `detached_cleaned_source`, `detached_kept_source`, or
+   * `detached_missing_source`), and `preservedWorktreePath` when a dirty,
+   * locked, or protected source checkout was kept. Refuses a busy session
+   * (`session_busy`), archived/managed/channel/scheduled-task sessions, and
+   * worktree-bound sessions on daemons without `session_move_worktree_v1`,
+   * with an unreadable worktree binding, a missing registered branch, or a
+   * target worktree creation failure (`session_move_unsupported`, including
+   * reason `worktree`), plus worktree
+   * conflicts or occupied checkouts (`session_move_conflict` with reason
+   * `worktree_conflict` or `worktree_occupied`).
    */
   async moveSession(
     sessionId: string,
@@ -7909,7 +7939,8 @@ export class DaemonClient {
       configId === 'workflow_mode' &&
       ((value !== 'on' && value !== 'off') ||
         options?.persist !== undefined ||
-        options?.persistIfUnset !== undefined)
+        options?.persistIfUnset !== undefined ||
+        options?.persistModelPreference !== undefined)
     ) {
       throw new Error(
         'Workflow mode requires on/off and does not accept persist',
@@ -7927,6 +7958,9 @@ export class DaemonClient {
             ? { persist: options.persist }
             : {}),
           ...(options?.persistIfUnset === true ? { persistIfUnset: true } : {}),
+          ...(options?.persistModelPreference === true
+            ? { persistModelPreference: true }
+            : {}),
         },
         clientId: options?.clientId,
       },
@@ -9247,6 +9281,8 @@ export class DaemonClient {
 }
 
 export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
+  private readonly prViewedNodeIds = new WorkspacePrViewedNodeIdStore();
+
   async restoreWorktreeSession(
     sessionId: string,
     req: RestoreWorktreeSessionRequest = {},
@@ -10271,7 +10307,11 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       this.workspaceSelector,
       qs ? `/github/prs?${qs}` : '/github/prs',
       'GET /workspaces/:workspace/github/prs',
-      { mode: 'rest', ...(query?.signal ? { signal: query.signal } : {}) },
+      {
+        mode: 'rest',
+        conditionalGet: true,
+        ...(query?.signal ? { signal: query.signal } : {}),
+      },
     );
   }
 
@@ -10293,11 +10333,12 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
-  workspaceGitHubPullRequestFiles(
+  async workspaceGitHubPullRequestFiles(
     number: number,
     cwd?: string,
     sessionId?: string,
     repo?: string,
+    refresh?: boolean,
   ): Promise<DaemonGitHubPullRequestFiles> {
     const params = new URLSearchParams();
     if (cwd != null) params.set('cwd', cwd);
@@ -10305,26 +10346,57 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     // An empty repo means "not supplied" (resolve locally); omit it so the
     // route never sees a supplied-but-empty value it must reject.
     if (repo != null && repo !== '') params.set('repo', repo);
+    if (refresh) params.set('refresh', '1');
     const query = params.toString();
     const suffix = `/github/prs/${number}/files${query ? `?${query}` : ''}`;
-    return this.client.workspaceJsonRequest<DaemonGitHubPullRequestFiles>(
+    const files =
+      await this.client.workspaceJsonRequest<DaemonGitHubPullRequestFiles>(
+        this.workspaceSelector,
+        suffix,
+        'GET /workspaces/:workspace/github/prs/:number/files',
+        { mode: 'rest', conditionalGet: true },
+      );
+    this.prViewedNodeIds.recordFilesRead(number, cwd, sessionId, repo, files);
+    return files;
+  }
+
+  getGitHubPullRequestDiscussionSummary(
+    number: number,
+    options?: DaemonGitHubPullRequestDiscussionOptions,
+  ): Promise<DaemonGitHubPullRequestDiscussionResult> {
+    return fetchWorkspaceGitHubPullRequestDiscussionSummary(
+      this.client,
       this.workspaceSelector,
-      suffix,
-      'GET /workspaces/:workspace/github/prs/:number/files',
-      { mode: 'rest' },
+      number,
+      options,
     );
   }
 
-  workspaceGitHubSetPullRequestFileViewed(
+  async workspaceGitHubSetPullRequestFileViewed(
     number: number,
     request: DaemonWorkspacePrFileViewedRequest,
     options?: DaemonWorkspacePrFileViewedOptions,
   ): Promise<DaemonWorkspacePrFileViewedResult> {
+    const repo = resolveWorkspacePrFileViewedRepo(request, options);
+    const expectedPrNodeId =
+      request.expectedPrNodeId ??
+      this.prViewedNodeIds.expectedPrNodeId(number, repo);
+    if (
+      request.expectedPrNodeId === undefined &&
+      repo === undefined &&
+      this.prViewedNodeIds.hasConflict(number)
+    ) {
+      throw new Error(
+        'Multiple pull request targets were read for this workspace; pass `repo` or `expectedPrNodeId` to choose one.',
+      );
+    }
     return requestWorkspaceGitHubPrFileViewed(
       this.client,
       this.workspaceSelector,
       number,
-      request,
+      expectedPrNodeId !== undefined
+        ? { ...request, expectedPrNodeId }
+        : request,
       options,
     );
   }
@@ -10889,6 +10961,22 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       'POST /workspaces/:workspace/session/:id/title/suggest',
       opts,
     );
+  }
+
+  compactSession(
+    id: string,
+    opts?: Compact.DaemonWorkspaceSessionCompactOptions,
+  ): Promise<Compact.DaemonSessionCompactResult> {
+    const req = Compact.buildWorkspaceSessionCompactRequest(id, opts);
+    return this.client.workspaceJsonRequest(this.workspaceSelector, ...req);
+  }
+
+  getGitConflictPreflight(
+    opts?: ConflictPreflight.DaemonGitConflictPreflightOptions,
+  ): Promise<ConflictPreflight.DaemonGitConflictPreflightResult> {
+    const req =
+      ConflictPreflight.buildWorkspaceGitConflictPreflightRequest(opts);
+    return this.client.workspaceJsonRequest(this.workspaceSelector, ...req);
   }
 
   refreshSessionPr(...args: [sessionId: string, prNumber: number]) {

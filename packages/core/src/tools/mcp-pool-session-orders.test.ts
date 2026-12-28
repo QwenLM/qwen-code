@@ -27,6 +27,7 @@ import {
   resourcesOf,
   runningProcesses,
   settle,
+  settlePool,
   stdio,
   toolsOf,
   world,
@@ -333,7 +334,7 @@ describe('a connection attempt that finishes after the session moved on', () => 
     ]);
     await remove(a);
     connect.open();
-    await settle();
+    await settlePool(pool);
 
     expect(fake.connects).toEqual(['one']);
     expect(openTargets()).toEqual([]);
@@ -341,7 +342,7 @@ describe('a connection attempt that finishes after the session moved on', () => 
   });
 
   it('stops a local server at once, and lets a remote one finish connecting so that its session can be ended', async () => {
-    const { open } = world();
+    const { pool, open } = world();
     const a = open('a');
     const local = holdConnect('one');
     const remote = holdConnect('two');
@@ -354,7 +355,7 @@ describe('a connection attempt that finishes after the session moved on', () => 
     await settle();
     local.open();
     remote.open();
-    await settle();
+    await settlePool(pool);
 
     // The process was killed while it started; the remote handshake went
     // through and was then closed properly.

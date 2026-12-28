@@ -895,6 +895,12 @@ export const MAX_SUB_SESSION_NAME_CHARS = 200;
  * the `create_sub_session` tool requests a sub-session.
  */
 export interface CreateSubSessionInfo {
+  /** Host-owned authorization for a new, local plan implementation. */
+  approvedPlan?: {
+    mode: ApprovalMode;
+    cwd: string;
+    assertCurrent(): void;
+  };
   isolation?: 'worktree';
   /** Stack the new worktree on another session's committed HEAD in the same
    * workspace. Requires `isolation: 'worktree'`; excludes `baseRef`. */
@@ -913,6 +919,15 @@ export interface CreateSubSessionInfo {
   completion: 'sent' | 'first-turn';
   /** Optional model service id for the sub-session (falls back to default). */
   model?: string;
+  /** Optional reasoning effort for a new sub-session. */
+  reasoningEffort?:
+    | 'none'
+    | 'default'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max';
   /** Optional named group for a scheduled-task run session. */
   groupId?: string;
   /** Optional display name for the sub-session in the session list. */

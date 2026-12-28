@@ -71,6 +71,40 @@ describe('permissionUtils', () => {
       });
     });
 
+    it('requires a daemon approval id for an offered plan sub-session', () => {
+      const details = {
+        type: 'plan' as const,
+        title: 'Approve?',
+        plan: 'Approved',
+        canExecuteInSubSession: true,
+        onConfirm: vi.fn(),
+      };
+      const options = toPermissionOptions(details);
+      const outcome = {
+        outcome: 'selected' as const,
+        optionId: 'execute_in_sub_session',
+      };
+      expect(options[1]).toMatchObject({
+        optionId: outcome.optionId,
+        kind: 'allow_once',
+      });
+      expect(() =>
+        resolvePermissionOutcome({ outcome }, options, details),
+      ).toThrow('Missing sub-session');
+      const response = { outcome, _meta: { planApprovalId: 'req' } };
+      expect(resolvePermissionOutcome(response, options, details)).toEqual({
+        outcome: ToolConfirmationOutcome.RestorePrevious,
+        planApprovalId: 'req',
+      });
+      const ordinary = toPermissionOptions({
+        ...details,
+        canExecuteInSubSession: false,
+      });
+      expect(() =>
+        resolvePermissionOutcome(response, ordinary, details),
+      ).toThrow('unoffered option');
+    });
+
     it('defaults prePlanMode to "default" when not provided in plan options', () => {
       const options = toPermissionOptions({
         type: 'plan',
@@ -339,7 +373,36 @@ describe('permissionUtils', () => {
     });
   });
 
-  it('places classifier fallback guidance before other content', () => {
+  it('tags only the AUTO guidance and keeps plain text for older clients', () => {
+    const message =
+      'Auto mode reached its session denial limit (reason). Review it manually.';
+    const content = buildPermissionRequestContent({
+      type: 'exec',
+      title: 'Run',
+      command: 'test',
+      rootCommand: 'test',
+      warnings: [message],
+      autoModeFallback: { reason: 'total_denial', message, detail: 'reason' },
+      onConfirm: async () => undefined,
+    });
+    expect(content).toEqual([
+      {
+        type: 'content',
+        content: {
+          type: 'text',
+          text: message,
+          _meta: {
+            autoModeFallback: { reason: 'total_denial', detail: 'reason' },
+          },
+        },
+      },
+      { type: 'content', content: { type: 'text', text: message } },
+    ]);
+  });
+
+  it('keeps legacy classifier guidance untagged before other content', () => {
+    const message =
+      'Auto mode reached its session denial limit (timeout). Review it manually.';
     const content = buildPermissionRequestContent({
       type: 'edit',
       title: 'Confirm edit',
@@ -349,10 +412,7 @@ describe('permissionUtils', () => {
       originalContent: 'a',
       newContent: 'b',
       warnings: ['Existing warning'],
-      autoModeFallback: {
-        reason: 'classifier_unavailable',
-        message: 'Classifier unavailable. Default Mode is recommended.',
-      },
+      autoModeFallback: { reason: 'total_denial', message },
       onConfirm: async () => undefined,
     });
 
@@ -361,10 +421,9 @@ describe('permissionUtils', () => {
       'content',
       'diff',
     ]);
-    expect(content[0]).toMatchObject({
-      content: {
-        text: 'Classifier unavailable. Default Mode is recommended.',
-      },
+    expect(content[0]).toEqual({
+      type: 'content',
+      content: { type: 'text', text: message },
     });
   });
 

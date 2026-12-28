@@ -62,10 +62,12 @@ import type {
   ManagedHookResult,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   fencedMountHandback,
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
   isBrokerContention,
+  isBrokerOutage,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -253,15 +255,14 @@ function hookExecutionResult(
 }
 
 const CONFIG_SCOPED_OWNER_PREFIX = 'extensions-components-';
+const ACTIVATION_HOOK_OWNER_PREFIX = 'hooks-activation-';
 const HOOK_COMMIT_OPERATION = 'commitHookRecord';
 const HOOK_DRAIN_POLL_WINDOW_MS = 10_000;
 /**
- * How long a Turn repeats a Hook control that the Broker refuses over a held
- * claim. A lost Broker keeps its claim for `EmbeddedRuntimeBroker.LEASE` = 30 s,
- * the next recovery may take four times as long, and the last attempt needs its
- * own 30 s. The dispatch grant below outlives all of it.
+ * How long a Turn repeats a refused Hook control. It also waits this long,
+ * counted from the last answer, for a Hook that nobody answers for.
  */
-const HOOK_CLAIM_WAIT_MS = 180_000;
+const HOOK_CLAIM_WAIT_MS = BROKER_CLAIM_WAIT_MS;
 
 /**
  * The config-scoped owner an active extension bundle names. The same id is
@@ -284,6 +285,18 @@ export function hostedConfigScopedOwnerId(
  */
 export function isHostedConfigScopedOwner(runtimeSessionId: string): boolean {
   return runtimeSessionId.startsWith(CONFIG_SCOPED_OWNER_PREFIX);
+}
+
+const ACTIVATION_HOOK_OWNER_PATTERN = new RegExp(
+  `^${ACTIVATION_HOOK_OWNER_PREFIX}[a-f0-9]{64}$`,
+  'u',
+);
+
+/**
+ * Recognises an activation-scoped Hook owner id built by `HostedHookSession`.
+ */
+export function isHostedActivationHookOwner(runtimeSessionId: string): boolean {
+  return ACTIVATION_HOOK_OWNER_PATTERN.test(runtimeSessionId);
 }
 
 function exceedsHookResourceLimit(value: unknown): boolean {
@@ -319,6 +332,14 @@ function sequentialInput(
   event: HookEventName,
 ): HookInput {
   if (!result.success || !result.output) return input;
+  // An allow decides nothing about a question or public plan exit, so the next
+  // Hook of the group must judge the payload that the user will see.
+  if (
+    event === HookEventName.PermissionRequest &&
+    (Reflect.get(input, 'tool_name') === 'ask_user_question' ||
+      Reflect.get(input, 'tool_name') === 'exit_plan_mode')
+  )
+    return input;
   const effective = applyHookOutputToInput(input, result.output, event);
   const output = result.output.hookSpecificOutput;
   const decision =
@@ -452,17 +473,25 @@ export function semanticInputDigest(value: object): string {
     .digest('hex');
 }
 
+const RECORDED_TOOL_HOOK_MODES = [
+  'default',
+  'auto-edit',
+  'auto',
+  'yolo',
+  'plan',
+] as const;
+
 export function recordedToolHookFields(
   plan: { input: Record<string, unknown>; refusedInputDigest?: string },
   fields: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
   const modes = plan.refusedInputDigest
-    ? ['default', 'auto-edit', 'yolo']
+    ? RECORDED_TOOL_HOOK_MODES
     : [plan.input['permission_mode']];
   for (const mode of modes) {
     if (
       typeof mode !== 'string' ||
-      !['default', 'auto-edit', 'yolo'].includes(mode)
+      !(RECORDED_TOOL_HOOK_MODES as readonly string[]).includes(mode)
     )
       continue;
     const candidate = { ...fields, permission_mode: mode };
@@ -499,8 +528,14 @@ function cancelledResult(): ManagedHookResult {
   };
 }
 
-/** `refused` marks an unknown outcome whose control never reached the Worker. */
-type HookLookup = ManagedHookOperationView & { readonly refused?: boolean };
+/**
+ * Marks an unknown outcome that the Worker did not report. A `refused` control
+ * never reached it, and one that went `unanswered` may have.
+ */
+type HookLookup = ManagedHookOperationView & {
+  readonly refused?: boolean;
+  readonly unanswered?: boolean;
+};
 
 function executionUnavailable(response: ManagedHookOperationView): boolean {
   return (
@@ -648,7 +683,7 @@ export class HostedHookSession {
         runtimeSessionId ??
           (previous
             ? parseHookExecution(previous.record).runtimeSessionId
-            : `hooks-activation-${digest([session.activation.activationId, session.activation.epoch])}`),
+            : `${ACTIVATION_HOOK_OWNER_PREFIX}${digest([session.activation.activationId, session.activation.epoch])}`),
       );
   }
 
@@ -800,7 +835,7 @@ export class HostedHookSession {
           'hook_operation'
       )
         continue;
-      const id = `hooks-activation-${digest([activationId, event.payload['epoch']])}`;
+      const id = `${ACTIVATION_HOOK_OWNER_PREFIX}${digest([activationId, event.payload['epoch']])}`;
       if (id !== this.broker.runtimeSessionId && !this.releasedOwners.has(id))
         owners.set(id, true);
     }
@@ -2032,18 +2067,27 @@ export class HostedHookSession {
           }
         }
       } else response = await observe();
-      if (response.state === 'running') admit!();
       const deadline = Date.now() + 660_000;
+      let answeredAt = Date.now();
       while (
         (response.state === 'running' ||
+          (response.unanswered &&
+            Date.now() - answeredAt < HOOK_CLAIM_WAIT_MS) ||
           (response.refused && executionSignal.aborted && !cancelled)) &&
         Date.now() < deadline
       ) {
+        if (response.state === 'running') {
+          admit!();
+          answeredAt = Date.now();
+        }
         if (executionSignal.aborted && !cancelled) {
           response = await this.lookup(record, true, HOOK_CLAIM_WAIT_MS);
-          if (response.state === 'settled' || response.refused) break;
+          if (response.state === 'running') {
+            cancelled = true;
+            continue;
+          }
+          if (!response.unanswered) break;
           // An unanswered cancel may never have arrived, so it is due again.
-          cancelled = response.state === 'running';
         }
         await delay(100);
         response = await observe();
@@ -2254,6 +2298,7 @@ export class HostedHookSession {
         operationId: record.hookExecutionId,
         state: 'outcome_unknown',
         refused: isBrokerContention(cause),
+        unanswered: isBrokerOutage(cause),
       };
     }
   }

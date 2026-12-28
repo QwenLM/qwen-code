@@ -57,6 +57,12 @@ async function json(route: string, body?: unknown, expected = 200) {
   return text ? JSON.parse(text) : undefined;
 }
 
+function expectedPrepares() {
+  if (fault === 'acquire') return 0;
+  if (fault === 'prepare-twice') return 3;
+  return fault.startsWith('prepare') ? 2 : 1;
+}
+
 async function upstream(route: string, body?: Buffer<ArrayBuffer>) {
   const response = await fetch(new URL(route, config.brokerUrl), {
     method: body?.length ? 'POST' : 'GET',
@@ -131,8 +137,9 @@ const proxy = createServer(async (req, res) => {
     if (fault === 'cancel' && operation === 'prepare')
       await json(`/session/${sessionId}/cancel`, {}, 204);
     const lose =
-      (operation === fault && dropped === 0) ||
-      (fault === 'prepare-twice' && operation === 'prepare');
+      operation === 'prepare'
+        ? dropped < expectedPrepares() - 1
+        : operation === fault && dropped === 0;
     if (lose) {
       if (operation === 'status') {
         assert.equal(reply.status?.state, 'executing');
@@ -149,6 +156,11 @@ const proxy = createServer(async (req, res) => {
       }
       dropped++;
       res.destroy();
+      return;
+    }
+    if (fault === 'prepare-refused' && operation === 'prepare') {
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'fg6a_prepare_refused' }));
       return;
     }
     res.writeHead(route.pathname.endsWith(':release-mount') ? status : 200, {
@@ -246,23 +258,22 @@ try {
       fault === 'prepare-twice' ? 2 : 1,
       `${fault}: fault did not fire`,
     );
-    const blocked = !['prepare', 'start'].includes(fault);
+    const settled = !['acquire', 'prepare-refused'].includes(fault);
     const retryRelease = ['release', 'release-before-forward'].includes(fault);
+    const blocked = !settled || retryRelease;
     assert.equal(
       (await json(`/session/${sessionId}/status`)).recoveryBlocked,
       blocked,
       cli.output,
     );
-    assert.equal(
-      modelCalls,
-      ['prepare', 'start', 'release', 'release-before-forward'].includes(fault)
-        ? 2
-        : 1,
-    );
+    assert.equal(modelCalls, settled && fault !== 'cancel' ? 2 : 1);
     const events: Array<{
       type: string;
       promptId?: string;
-      data: { record?: { type?: string; message?: { parts?: unknown[] } } };
+      data: {
+        stopReason?: string;
+        record?: { type?: string; message?: { parts?: unknown[] } };
+      };
     }> = [];
     let cursor = '0';
     while (true) {
@@ -276,40 +287,34 @@ try {
     const terminals = events.filter(
       (event) => event.promptId === promptId && event.type.startsWith('turn_'),
     );
-    assert.equal(
-      terminals.length,
-      blocked && !retryRelease ? 0 : 1,
-      JSON.stringify(events),
-    );
-    if (!blocked || retryRelease)
+    assert.equal(terminals.length, settled ? 1 : 0, JSON.stringify(events));
+    if (settled) {
       assert.equal(terminals[0].type, 'turn_complete');
+      assert.equal(
+        terminals[0].data.stopReason === 'cancelled',
+        fault === 'cancel',
+      );
+    }
     const results = events.filter(
       (event) => event.data.record?.type === 'tool_result',
     );
-    assert.equal(
-      results.length,
-      modelCalls === 2 ? 1 : 0,
-      JSON.stringify(events),
-    );
+    assert.equal(results.length, settled ? 1 : 0, JSON.stringify(events));
     const prepared = exchanges.filter((entry) => entry.operation === 'prepare');
-    assert.equal(
-      prepared.length,
-      fault === 'acquire' ? 0 : fault.startsWith('prepare') ? 2 : 1,
-    );
+    assert.equal(prepared.length, expectedPrepares());
     const executionCallId = prepared[0]?.reply.executionCallId;
     const idempotencyKey = prepared[0]?.fields['idempotencyKey'];
-    if (prepared.length === 2) {
-      assert.equal(prepared[1].reply.executionCallId, executionCallId);
-      assert.deepEqual(prepared[1].fields, {
+    for (const repeated of prepared.slice(1)) {
+      assert.equal(repeated.reply.executionCallId, executionCallId);
+      assert.deepEqual(repeated.fields, {
         ...prepared[0].fields,
-        requestId: prepared[1].fields['requestId'],
+        requestId: repeated.fields['requestId'],
       });
     }
     for (const entry of exchanges.filter((entry) => entry.executionCallId)) {
       assert.equal(entry.executionCallId, executionCallId);
       assert.equal(entry.reply.executionCallId, executionCallId);
     }
-    const started = !['acquire', 'prepare-twice', 'cancel'].includes(fault);
+    const started = settled && fault !== 'cancel';
     assert.equal(
       exchanges.filter((entry) => entry.operation === 'start').length,
       started ? 1 : 0,
@@ -320,15 +325,16 @@ try {
     );
     assert.equal(
       exchanges.filter((entry) => entry.operation === 'release').length,
-      modelCalls === 2 ? 1 : 0,
+      settled ? 1 : 0,
     );
     if (fault === 'start' || fault === 'status')
       assert(exchanges.some((entry) => entry.operation === 'status'));
     if (fault === 'cancel')
-      assert.equal(
-        exchanges.find((entry) => entry.operation === 'cancel')?.reply.status
-          ?.state,
-        'settled',
+      assert.deepEqual(
+        exchanges
+          .filter((entry) => entry.operation === 'cancel')
+          .map((entry) => entry.reply.status?.state),
+        ['settled', 'settled'],
       );
     await waitUntil(
       async () =>
@@ -349,7 +355,7 @@ try {
     }
     const traffic = exchanges.length;
     const callsBeforeReload = modelCalls;
-    const rejectLoad = blocked && !retryRelease;
+    const rejectLoad = !settled;
     await json(`/session/${sessionId}/detach`, {}, 204);
     if (fault === 'release-before-forward')
       assert(

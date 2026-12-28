@@ -842,8 +842,10 @@ store cannot be listed, and never selects or falls back to a workspace runtime.
 | `session_generation`                     | session generation helpers are available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `session_btw_stream`                     | Every registered runtime bridge supports resumable BTW streaming. Clients must check this flag before calling `/session/:id/btw/stream`; otherwise use the existing JSON BTW interface.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `scheduled_task_session_reuse`           | durable scheduled-task session management is active and every managed daemon runtime has installed the callback that lets a task explicitly bind to its current existing session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `scheduled_task_webhooks`                | the private Hosted Harness profile is inactive and execution sandbox is disabled. Per-task external webhook trigger routes are mounted ahead of daemon bearer auth (authenticated only by each task's 256-bit Bearer or HMAC-SHA256 secret), while management and delivery inspection routes remain behind bearer auth; Web Shell exposes starter automation templates, webhook configuration, and recent redacted delivery logs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `workspace_generation`                   | workspace-scoped generation helpers are available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `workspace_generation_options`           | Accepts workspace selection, fast-only routing, and per-request reasoning in `POST /workspace/generate`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `workspace_github_pr_review_guide`       | On-demand AI PR review guide routes (`GET`/`POST /workspaces/:workspace/github/prs/:number/review-guide`) are available when workspace stateless generation is wired (`workspaceGenerationOptionsAvailable`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `rate_limit`                             | `--rate-limit` / `QWEN_SERVE_RATE_LIMIT=1` / `ServeOptions.rateLimit` is enabled.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `workspace_reload`                       | workspace reload support is available in the embedded route configuration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `workspace_trust_grant`                  | Trust hot-reload is wired (same condition as `workspace_trust_hot_reload`). Both grant routes trust only the bound folder, retaining an existing `TRUST_FOLDER` or `TRUST_PARENT` rule. After persistence, `200` returns v1 status only if host policy and reported status are trusted; otherwise `409 { error, code: "trust_grant_ineffective" }` names the checked state/source in `error`, including policy-load or IDE/file refusal. Trust-file persistence failures return `500 trusted_folders_invalid` for `FatalConfigError`, otherwise `500 internal_error`. Trust-file reads accept the JSONC writer's comments and trailing commas. Routes are served without hot reload too: the daemon's own API grant updates cached v1 status immediately, but startup-bound gates require restart (`requiresDaemonRestartForChanges: true`). External terminal/file edits need a daemon restart to update that cached status.                                                                                                                                  |
@@ -1376,8 +1378,17 @@ warning severity, otherwise `ok`. Issue codes are stable and include
 `session_capacity_high`, `connection_capacity_high`, `pending_permissions`,
 `acp_channel_down`, `acp_channel_quarantined`, `preflight_error`,
 `mcp_budget_warning`, `mcp_budget_exhausted`, `rate_limit_hits`,
-`channel_worker_exited`, `channel_worker_partial_connect`,
-`channel_restore_failed`, and `workspace_status_unavailable`. During
+`oauth_unauthorized_attempt`, `oauth_probe_spike`, `oauth_provider_error`,
+`oauth_session_evicted`, `channel_worker_exited`,
+`channel_worker_partial_connect`, `channel_restore_failed`, and
+`workspace_status_unavailable`. The four `oauth_*` warning codes are emitted
+only when remote OAuth is enabled, and direct operators to the daemon log for
+full details. With OAuth enabled, live summary and full reports include
+`security.canAcknowledgeOAuthAlerts`. Only the primary listener sets it to
+`true`. An authenticated `POST /auth/oauth/alerts/ack` on that listener accepts
+`{ "code": "oauth_provider_error" }` to acknowledge one category or an omitted
+body or `{}` to acknowledge all. Unknown fields and codes return 400. Nonempty
+requests skipped by the JSON parser return 415. During
 the short window after the listener is ready but before the full runtime is
 mounted, `/daemon/status` may report `daemon_runtime_starting`; if the async
 runtime mount fails, it reports `daemon_runtime_failed` while non-status
@@ -2038,12 +2049,15 @@ When a batch fails authorization, the daemon warning omits the structured
 `taskId`, `firedAt`, and `channelName` fields.
 
 A run whose first turn ends while work it started is still running delivers at
-most twice: that turn's final text at once, and the run's last final text after
-the work has settled. There is no second delivery, and no second set of result
-events, when no later turn ends with a reply. Both sets carry the same `taskId`
-and `firedAt`. For a single destination the second `deliveryId` is the first
-one with a `:final` suffix. The daemon rejects the second delivery if the task
-was deleted, or its destinations changed, in the meantime.
+most twice: that turn's final text at once, and the final texts of its later
+turns, joined, after the work has settled. A session-only job the run created
+with `cron_create` counts as its work; while that job stays scheduled, the text
+of its next check replaces the previous one. There is no second delivery, and
+no second set of result events, when no later turn ends with a reply. Both sets
+carry the same `taskId` and `firedAt`. For a single destination the second
+`deliveryId` is the first one with a `:final` suffix. The daemon rejects the
+second delivery if the task was deleted, or its destinations changed, in the
+meantime.
 
 ### `GET /capabilities`
 
@@ -2891,6 +2905,40 @@ the optional `errors` array. Unexpected bridge failures use the standard `500`
 bridge error response. The TypeScript SDK method is `workspaceTools()`; there
 is no dedicated capability tag, so clients that support older daemons should
 treat `404` as unsupported.
+
+### `GET /workspaces/:workspace/github/prs/:number/discussion-summary`
+
+On-demand, read-only pull request discussion summary for a selected trusted
+workspace runtime (`workspace_github_pr_discussion_summary`, `selected-runtime`).
+Fetches a single bounded GraphQL window through the host `gh` CLI (zero
+background polling) and returns a structured, size-bounded summary of the
+latest trusted sandboxed verification report among the newest 20 PR comments,
+unresolved non-`PENDING` inline review threads within the newest 50 threads,
+and recent top-level comments and submitted review bodies.
+
+Query parameters (all optional):
+
+- `cwd` — session-managed git working directory within the selected runtime.
+- `sessionId` — session identifier that the supplied `cwd` must belong to;
+  ignored when `cwd` is absent.
+- `repo` — explicit `[host/]owner/repo` slug when the PR lives in another
+  repository or configured Enterprise host; explicit hosts must pass the
+  workspace's allowed GitHub host gate before `gh` is invoked.
+- `refresh` — pass `1` or `true` to bypass the 30-second per-key TTL cache and
+  force a fresh host `gh` query.
+
+Unknown, removed, untrusted (`403 untrusted_workspace`), or draining/stopped
+runtimes fail closed and never fall back to the primary runtime. Returns `200`
+with `available: false` outside a git repository (when no `repo` is supplied),
+`400 parse_error` for invalid parameters or disallowed hosts, `400
+workspace_mismatch` for an unresolvable workspace selector, `400 invalid_cwd`
+(body `{error, message}`, no `errorKind`) for a cwd outside the resolved
+workspace, `503 workspace_runtime_unavailable` for a registered-but-inactive
+runtime, `404 github_pr_not_found` when the pull request itself does not exist (a repository-level GraphQL `NOT_FOUND` is a `502` carrying the sanitized upstream message instead), and `502`
+(`github_cli_unavailable` or sanitized `github_pr_discussion_failed`) on host
+CLI or GraphQL failures. Responses carry `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`. The TypeScript SDK method is
+`WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary`.
 
 ### Workspace file routes
 
@@ -4692,7 +4740,7 @@ Recovery ZIPs have no automatic expiry. Keep the ZIP while confirmation, cleanup
 
 ### `POST /session/:id/move`
 
-Move an idle session into another registered workspace. After the move the session is listed, loaded and run only in the target workspace; its tools run in the target root. Check `caps.features.includes('session_move_v1')` before calling.
+Move an idle session into another registered workspace. After the move the session is listed, loaded and run only in the target workspace; its tools run in the target root. Check `caps.features.includes('session_move_v1')` before calling. Moving a worktree-bound session also requires `caps.features.includes('session_move_worktree_v1')`; older daemons refuse it with `409 session_move_unsupported` and reason `worktree`.
 
 Request:
 
@@ -4710,13 +4758,15 @@ Response `200`:
 
 The selected session moves with its active descendants in the same workspace. Ancestors, siblings, archived sessions and sessions in other workspaces stay in place. When more than one session moves, the response also includes `movedSessionIds`, an array of all moved IDs including the selected session. A client can use it to reopen the same child in the target. Older daemons move only the selected session and omit this field.
 
+When the requested session has a worktree binding, the response may also include `worktree` (`slug`, `path`, `branch`, and optional `baseCommit`, `baseBranch`, and `dependsOnSessionIds`) and `worktreeOutcome` (`migrated`, `detached_cleaned_source`, `detached_kept_source`, or `detached_missing_source`). When the requested session has no worktree binding but a moved descendant does, those two fields are omitted; `preservedWorktreePath` may come from any migrated member of the group when a dirty, locked, or otherwise protected source worktree was kept on disk. With `session_move_worktree_v1`, moving between workspaces that share a Git common directory or are separate clones of the same repository migrates the source branch, exclusive commits, staged and unstaged edits, and untracked files into a new target worktree; moving to a different repository lands the conversation at the target root, removing a clean unlocked source worktree or preserving it with `preservedWorktreePath`. A worktree-bound session whose checkout was already removed lands at the target root with `worktreeOutcome: 'detached_missing_source'`.
+
 If a source transcript cannot be read, the daemon cannot determine the complete set of descendants. It refuses the move with `409 session_move_unsupported` and reason `unreadable_session`.
 
 Each live member is closed with the same strict, idle-only close as `POST /sessions/archive` with `requireIdle: true`. Active or unconfirmed work returns `409 session_busy` and prevents the whole move. A session closed before a later refusal may need to be reopened in the source. The route does not open sessions in the target. Call `POST /session/:id/load` with the returned `workspaceCwd`.
 
-The transcript is copied into the target workspace with its first readable record's `cwd` set to the target root (that record decides workspace membership), then removed from the source. Title, goal, PR binding, branch point, prompt ledger, artifact summary and subagent transcripts move with it; the session's sidebar group and pin in the source workspace are dropped. The transcript keeps its modification time, so the move does not reorder session lists. Background shell outputs, truncated tool outputs, checkpoints and workflow runs stay in the source workspace's storage. History is not rewritten: earlier turns still mention source paths, and file checkpoints that refer to source files are not usable in the target.
+The transcript is copied into the target workspace with its first readable record's `cwd` set to the target root (or the relocated target worktree path for a worktree migration; that record decides workspace membership), then removed from the source. Title, goal, PR binding, branch point, prompt ledger, artifact summary and subagent transcripts move with it; the session's sidebar group and pin in the source workspace are dropped. The transcript keeps its modification time, so the move does not reorder session lists. Background shell outputs, truncated tool outputs, checkpoints and workflow runs stay in the source workspace's storage. History is not rewritten: earlier turns still mention source paths, and file checkpoints that refer to source files are not usable in the target.
 
-The daemon returns `409 session_move_unsupported` with a `reason` for archived (`archived`), worktree-bound (`worktree`), managed (`managed`), channel (`channel`), and scheduled-task-bound (`scheduled_task`) sessions. It also refuses sessions with uploaded attachments (`attachments`), moves across filesystems (`cross_device`), and moves of sessions with saved webpage versions between different runtime storage roots (`artifact_snapshot`). An existing target transcript (`target_exists`) or target subagent directory for the same session ID (`subagent_conflict`) returns `409 session_move_conflict`. An unknown session returns `404 session_not_found`. An active Live Voice session returns `409 live_session_active`, as for delete and archive.
+The daemon returns `409 session_move_unsupported` with a `reason` for archived (`archived`), managed (`managed`), channel (`channel`), and scheduled-task-bound (`scheduled_task`) sessions; `reason: worktree` is returned for worktree-bound sessions on daemons without `session_move_worktree_v1`, or when the worktree binding cannot be read, its registered branch cannot be resolved, or target worktree creation fails at runtime; migration conflicts such as dirty/uncarried state or active filters use `session_move_conflict` with reason `worktree_conflict`. It also refuses sessions with uploaded attachments (`attachments`), moves across filesystems (`cross_device`), and moves of sessions with saved webpage versions between different runtime storage roots (`artifact_snapshot`). An existing target transcript (`target_exists`), a target subagent directory for the same session ID (`subagent_conflict`), or a worktree move that cannot preserve source state (`worktree_conflict`, such as an unmerged index, ignored or uncarried files, active repository-configured filters on tracked files, an unattested sidecar path, a nested Git checkout under a tracked directory, or an option-like branch name on a separate clone), or whose checkout is claimed by another session or lacks an owned marker (`worktree_occupied`), returns `409 session_move_conflict`. An unknown session returns `404 session_not_found`. An active Live Voice session returns `409 live_session_active`, as for delete and archive.
 
 If a crash during a move left both transcripts, session deletion can reclaim resources shared by the two copies. Follow the [offline recovery procedure](../design/2026-11-30-move-session-between-workspaces.md#recovering-from-an-interrupted-move) before retrying the move.
 
@@ -5495,8 +5545,10 @@ matching the existing JSON BTW result. The initial snapshot can be empty. `done`
 comments are sent every 15 seconds. An answer is limited to 1 MiB of UTF-8 text;
 exceeding it produces `btw_failed`. The daemon ends generation after five minutes
 with `btw_timeout`; child and bridge cleanup deadlines allow another five and ten
-seconds respectively. Explicit cancellation produces `btw_cancelled`; other
-upstream failures produce `btw_failed`.
+seconds respectively. Explicit cancellation produces `btw_cancelled`; if the resolved ACP engine does
+not implement the streaming generation extension method
+(`qwen/control/session/generation/start`), the stream ends with non-retryable
+`not_implemented`; other upstream failures produce `btw_failed`.
 
 HTTP disconnection only detaches the subscriber. Reconnect with the same
 `requestId`, question and client identity and `resume: true` to receive the latest

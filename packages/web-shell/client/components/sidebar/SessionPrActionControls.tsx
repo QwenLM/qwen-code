@@ -25,6 +25,13 @@ import {
   type SessionPrActionHandlers,
 } from './session-pr-actions';
 
+export type SessionPrCompletedAction =
+  | 'update_branch'
+  | 'dismiss_review'
+  | 'merged'
+  | 'auto_merge_enabled'
+  | 'auto_merge_disabled';
+
 export interface SessionPrRowActionsProps {
   sessionId: string;
   catalogPr: DaemonSessionPrInfo;
@@ -38,6 +45,10 @@ export interface SessionPrRowActionsProps {
     catalogPr: DaemonSessionPrInfo,
     displayedPr: DaemonSessionPrInfo,
     updatedPr: DaemonSessionPrInfo,
+  ) => void;
+  onPrActionCompleted?: (
+    action: SessionPrCompletedAction,
+    context?: { prUrl: string; headSha?: string },
   ) => void;
 }
 
@@ -60,6 +71,7 @@ export function useSessionPrRowActions({
   actionTabIndex,
   resetSignal = true,
   onPrUpdated,
+  onPrActionCompleted,
 }: SessionPrRowActionsProps): SessionPrRowActionsSlots {
   const { t } = useI18n();
   const conflictHintId = useId();
@@ -151,6 +163,10 @@ export function useSessionPrRowActions({
       if (result.pr) {
         onPrUpdated(catalogPr, pr, result.pr);
       }
+      onPrActionCompleted?.('update_branch', {
+        prUrl: pr.url,
+        ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+      });
       showFeedback({
         kind: 'success',
         text: t('sidebar.sessionPrUpdateBranchSucceeded'),
@@ -171,6 +187,7 @@ export function useSessionPrRowActions({
     catalogPr,
     clearFeedbackKeepAliveTimer,
     hasConflict,
+    onPrActionCompleted,
     onPrUpdated,
     pr,
     prActions,
@@ -424,6 +441,10 @@ export function useSessionPrRowActions({
             if (updatedPr) {
               onPrUpdated(catalogPr, pr, updatedPr);
             }
+            onPrActionCompleted?.('dismiss_review', {
+              prUrl: pr.url,
+              ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+            });
             showFeedback({
               kind: 'success',
               text: t('sidebar.sessionPrDismissReviewSucceeded', {
@@ -444,6 +465,10 @@ export function useSessionPrRowActions({
             if (updatedPr) {
               onPrUpdated(catalogPr, pr, updatedPr);
             }
+            onPrActionCompleted?.(action, {
+              prUrl: pr.url,
+              ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+            });
             showFeedback({
               kind: 'success',
               text:

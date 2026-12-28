@@ -544,6 +544,14 @@ public class SurfaceAdmissionAcceptanceTest {
                                 .doesNotContain(legacy)
                                 .doesNotContain(strangerOwned);
                     }
+                } else if (entry == SurfaceRegistry.WEBSHELL_ACTION_QUERY_BATCH) {
+                    for (String actor : new String[] {STRANGER, null}) {
+                        var response = expect(entry, actor, 200, null).getResponse();
+                        assertThat(JSON.readTree(response.getContentAsString())).isEqualTo(JSON.readTree(
+                                "{\"results\":[{\"sessionId\":\"%s\",\"error\":\"session_not_found\"}]}".formatted(bound)));
+                    }
+                    var response = expect(entry, READER, 200, null).getResponse();
+                    assertThat(JSON.readTree(response.getContentAsString()).at("/results/0/page/data").isArray()).isTrue();
                 } else {
                     // Every other reader family entry hides a bound
                     // Session below the grant and admits the reader. The
@@ -555,6 +563,13 @@ public class SurfaceAdmissionAcceptanceTest {
                         expectAdmitted(entry, READER);
                     }
                 }
+            }
+            case SESSION_PR_OPERATOR -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "session_not_found");
+                expect(entry, READER, 403, "session_operation_forbidden");
+                expectAdmitted(entry, OPERATOR);
+                expectAdmitted(entry, OWNER_RANK);
             }
             case READER_ACTOR -> {
                 expect(entry, null, 401, "actor_required");
@@ -2140,6 +2155,13 @@ public class SurfaceAdmissionAcceptanceTest {
                     ? "{\"expected_compaction_revision\":0}"
                     : "{\"sessionId\":\"" + session + "\",\"idempotencyKey\":\""
                             + nextKey() + "\",\"expectedCompactionRevision\":0}";
+            case SESSION_PR_BIND -> "{\"sessionId\":\"" + session
+                    + "\",\"ref\":\"https://github.com/octocat/hello-world/pull/1\"}";
+            case SESSION_PR_UNBIND -> "{\"sessionId\":\"" + session
+                    + "\",\"number\":1,\"url\":\"https://github.com/octocat/hello-world/pull/1\"}";
+            case SESSION_PR_REFRESH -> "{\"sessionId\":\"" + session + "\"}";
+            case WORKSPACE_GITHUB_CREDENTIALS_SET ->
+                    "{\"workspaceId\":\"ws\",\"clear\":true}";
             case SESSION_LIST -> "{}";
             case SESSION_SEARCH -> "{\"query\":\"surface-search-probe\"}";
             case SESSION_GET -> "{\"sessionId\":\"" + session + "\"}";
@@ -2178,7 +2200,9 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\",\"idempotencyKey\":\"" + nextKey() + "\"}";
             case SESSION_OPERATION_GET -> "{\"sessionId\":\"" + session
                     + "\",\"operationId\":\"op_0000000000000000\"}";
-            case ACTION_LIST -> "{\"sessionId\":\"" + session + "\"}";
+            case ACTION_LIST -> entry == SurfaceRegistry.WEBSHELL_ACTION_QUERY_BATCH
+                    ? "{\"targets\":[{\"sessionId\":\"%s\"}]}".formatted(session)
+                    : "{\"sessionId\":\"" + session + "\"}";
             case ACTION_GET -> "{\"sessionId\":\"" + session
                     + "\",\"actionId\":\"" + pendingAction + "\"}";
             case ACTION_RESPOND -> {
@@ -2202,7 +2226,14 @@ public class SurfaceAdmissionAcceptanceTest {
             case ARTIFACT_LIST -> "{\"sessionId\":\"" + session + "\"}";
             case WORKSPACE_ARTIFACT_LIST -> "{\"workspaceId\":\"" + ARTIFACT_WORKSPACE + "\"}";
             case WORKSPACE_CREATE -> "{\"displayName\":\"New workspace\",\"idempotencyKey\":\"create-key\"}";
+            case WORKSPACE_GITHUB_PRS_PREVIEW ->
+                    "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"version\":1,\"clientId\":\"client\"}";
+            case WORKSPACE_GITHUB_PRS_PREVIEW_CHECKS -> """
+                    {"workspaceId":"workspace","cwdRelative":".","version":1,"clientId":"client",
+                     "previewId":"missing","number":1,"headSha":"%s"}
+                    """.formatted("a".repeat(40));
             case WORKSPACE_FILES_QUERY -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"directory\":\".\"}";
+            case WORKSPACE_GIT_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"operation\":\"status\"}";
             case WORKSPACE_FILES_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"path\":\"file.txt\",\"expectedScopeRevision\":\"revision\"}";
             case WORKSPACE_FILES_SAVE -> """
                     {"workspaceId":"workspace","cwdRelative":".","path":"file.txt","expectedScopeRevision":"%s",

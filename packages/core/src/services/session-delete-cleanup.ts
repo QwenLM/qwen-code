@@ -9,6 +9,7 @@ import path from 'node:path';
 import { Storage } from '../config/storage.js';
 import { managedSessionResourceRoot } from '../utils/sessionStorageUtils.js';
 import { FILE_HISTORY_DIR } from './fileHistoryService.js';
+import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
 import {
   removeSessionArtifactSummarySidecar,
   sessionArtifactSummarySidecarPath,
@@ -126,6 +127,7 @@ export function createSessionDeleteBatchContext(
 export interface CleanupRemovedSessionFilesParams {
   sessionId: string;
   chatsDirs: Readonly<Record<'active' | 'archived', string>>;
+  harnessDir?: string;
   projectDir: string;
   runtimeBaseDir: string;
   warn: (message: string) => void;
@@ -136,6 +138,7 @@ export interface CleanupRemovedSessionFilesParams {
 export async function cleanupRemovedSessionFiles({
   sessionId,
   chatsDirs,
+  harnessDir,
   projectDir,
   runtimeBaseDir,
   warn,
@@ -238,4 +241,37 @@ export async function cleanupRemovedSessionFiles({
   }
   assertOwned?.();
   await rmDir(managedSessionResourceRoot(runtimeBaseDir, sessionId));
+  if (harnessDir && SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+    const harnessSessionDir = path.join(harnessDir, sessionId);
+    let hasHarnessSessionDir: boolean;
+    if (batch) {
+      try {
+        hasHarnessSessionDir = (
+          await fs.promises.lstat(harnessSessionDir)
+        ).isDirectory();
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG')
+          throw error;
+        hasHarnessSessionDir = false;
+      }
+      assertOwned?.();
+    } else {
+      try {
+        hasHarnessSessionDir =
+          fs
+            .lstatSync(harnessSessionDir, { throwIfNoEntry: false })
+            ?.isDirectory() ?? false;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG')
+          throw error;
+        hasHarnessSessionDir = false;
+      }
+    }
+    if (hasHarnessSessionDir) {
+      assertOwned?.();
+      await rmDir(harnessSessionDir);
+    }
+  }
 }

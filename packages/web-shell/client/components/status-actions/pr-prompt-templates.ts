@@ -47,8 +47,12 @@ export interface PrTemplateVariables {
   readonly role: string;
 }
 
-export interface ResolvedPrActionPrompt {
+export interface RenderedPrActionPrompt {
   readonly prompt: string;
+  readonly prNumberOffset?: number;
+}
+
+export interface ResolvedPrActionPrompt extends RenderedPrActionPrompt {
   readonly source: 'template' | 'builtin';
   readonly matchedKey?: string;
   /** Writable `serve.sessionPrWatch.actions` key for saving overrides, when this action has one. */
@@ -182,7 +186,7 @@ export function extractPrRepoAndNumber(url: string): {
 export function renderPrActionTemplate(
   template: string,
   variables: PrTemplateVariables,
-): string {
+): RenderedPrActionPrompt {
   const vars = new Map<string, string>([
     ['repo', sanitizeTemplateVar(variables.repo)],
     ['pr', sanitizeTemplateVar(variables.pr)],
@@ -191,10 +195,18 @@ export function renderPrActionTemplate(
     ['sender', sanitizeTemplateVar(variables.sender, true)],
     ['role', sanitizeTemplateVar(variables.role)],
   ]);
-  return template.replace(/%%|%(\w+)%/g, (match, name: string) => {
-    if (match === '%%') return '%';
-    return vars.get(name) ?? match;
-  });
+  let prNumberOffset: number | undefined;
+  let delta = 0;
+  const prompt = template.replace(
+    /%%|%(\w+)%/g,
+    (match, name: string, offset: number) => {
+      const value = match === '%%' ? '%' : (vars.get(name) ?? match);
+      if (name === 'pr' && value) prNumberOffset ??= offset + delta;
+      delta += value.length - match.length;
+      return value;
+    },
+  );
+  return { prompt, prNumberOffset };
 }
 
 interface SuggestionTemplateSpec {
@@ -293,7 +305,7 @@ export function resolvePrActionPrompt(args: {
         role: spec.role ?? '',
       });
       return {
-        prompt: rendered,
+        ...rendered,
         source: 'template',
         matchedKey: key,
         templateKey: spec.templateKey,
