@@ -5,7 +5,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LOADER_ALLOWED_ENVIRONMENT_KEYS } from '../utils/load-simple-git.js';
+import {
+  LOADER_ALLOWED_CONFIG_KEYS,
+  LOADER_ALLOWED_ENVIRONMENT_KEYS,
+} from '../utils/load-simple-git.js';
 import {
   checkForExtensionUpdate,
   cloneFromGit,
@@ -294,6 +297,7 @@ describe('git extension helpers', () => {
       allowUnsafeProtocolOverride: true,
       allowUnsafeFsMonitor: true,
     },
+    allowConfig: LOADER_ALLOWED_CONFIG_KEYS,
     // simple-git v4 throws on guarded env keys unless the client names them;
     // the loader unions in the keys gitEnv() restores.
     allowEnvironment: [
@@ -366,6 +370,7 @@ describe('git extension helpers', () => {
         abort: controller.signal,
         config: ['core.fsmonitor=', 'log.showSignature=false'],
         unsafe: { allowUnsafeFsMonitor: true },
+        allowConfig: LOADER_ALLOWED_CONFIG_KEYS,
         allowEnvironment: LOADER_ALLOWED_ENVIRONMENT_KEYS,
       });
       expect(mockGit.clone).toHaveBeenCalledWith(myRepo, './', cloneArgs(true));
