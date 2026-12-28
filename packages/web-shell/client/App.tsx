@@ -9322,7 +9322,8 @@ export function App({
       if (request.kind === 'team' || request.kind === 'swarm') {
         const id = swarmTabs.applyTeamOrSwarmTab(
           request,
-          connection,
+          connection.sessionId,
+          connection.workspaceCwd,
           setArtifactPanelTabs,
         );
         if (!id) return;

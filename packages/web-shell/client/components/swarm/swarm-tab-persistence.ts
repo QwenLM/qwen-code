@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ArtifactPanelTab } from '../artifacts/ArtifactPanel';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import * as teamTabs from '../team/team-tab-persistence';
 import { buildSwarmTabId } from './swarm-helpers';
@@ -101,28 +102,21 @@ export function upsertSwarmPanelTab<T extends { id: string; title: string }>(
   return next;
 }
 
-export function applyTeamOrSwarmTab<T extends { id: string; title: string }>(
+export function applyTeamOrSwarmTab(
   request: Extract<TurnOutputOpenRequest, { kind: 'team' | 'swarm' }>,
-  connection: { sessionId?: string; workspaceCwd?: string },
-  setTabs: (updater: (tabs: T[]) => T[]) => void,
+  sessionId: string | undefined,
+  workspaceCwd: string | undefined,
+  setTabs: (updater: (tabs: ArtifactPanelTab[]) => ArtifactPanelTab[]) => void,
 ): string | undefined {
   const tab =
     request.kind === 'team'
-      ? teamTabs.createTeamPanelTab(
-          request,
-          connection.sessionId,
-          connection.workspaceCwd,
-        )
-      : createSwarmPanelTab(
-          request,
-          connection.sessionId,
-          connection.workspaceCwd,
-        );
+      ? teamTabs.createTeamPanelTab(request, sessionId, workspaceCwd)
+      : createSwarmPanelTab(request, sessionId, workspaceCwd);
   if (!tab) return undefined;
   setTabs((tabs) =>
     tab.kind === 'team'
-      ? teamTabs.upsertTeamPanelTab(tabs, tab as unknown as T)
-      : upsertSwarmPanelTab(tabs, tab as unknown as T),
+      ? teamTabs.upsertTeamPanelTab(tabs, tab)
+      : upsertSwarmPanelTab(tabs, tab),
   );
   return tab.id;
 }
