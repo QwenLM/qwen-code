@@ -169,6 +169,41 @@ describe('useSubSessionAttention', () => {
     expect([...api.current!.acknowledged]).toEqual([first, second]);
   });
 
+  it('reconciles a concurrent write from another tab instead of losing local acknowledgements', () => {
+    const first = makeTask('f1');
+    const second = makeTask('f2');
+    const api: { current?: Attention } = {};
+    act(() =>
+      root!.render(
+        <Probe
+          tasks={[first, second]}
+          daemon="https://daemon-a"
+          parent="parent-1"
+          api={api}
+        />,
+      ),
+    );
+    act(() => api.current!.acknowledge!([first]));
+
+    const key = storageKey('https://daemon-a', 'parent-1');
+    const secondVersion = JSON.stringify([
+      second.daemonLink,
+      second.sessionId,
+      second.id,
+      second.startTime,
+      second.status,
+      second.lostContact === true,
+      second.endTime,
+    ]);
+    window.localStorage.setItem(key, JSON.stringify([secondVersion]));
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key })));
+
+    const reconciled = JSON.parse(window.localStorage.getItem(key)!);
+    expect(reconciled).toHaveLength(2);
+    expect(reconciled).toContain(secondVersion);
+    expect([...api.current!.acknowledged]).toHaveLength(2);
+  });
+
   it('keeps the current view usable when storage is unavailable', () => {
     const failed = makeTask('f');
     const api: { current?: Attention } = {};
