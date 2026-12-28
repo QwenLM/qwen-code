@@ -687,7 +687,8 @@ export function useManagedActions(
             onSettlement(settlement) {
               if (
                 settlement.status === 'failed' &&
-                ownerRef.current === owner
+                ownerRef.current === owner &&
+                !responseEnded(credentials.provider, target)
               ) {
                 answeredAt.current.delete(key);
                 setAnswered((current) => {
@@ -754,7 +755,10 @@ export function useManagedActions(
           );
         }
         if (!isPending()) throw failure;
-        if (endedAction(failure)) {
+        if (
+          endedAction(failure) ||
+          responseEnded(credentials.provider, target)
+        ) {
           // No retry can succeed, so keep the card hidden and read the list
           // again instead of offering an answer the service will refuse.
           setAnswered((current) => new Set(current).add(key));

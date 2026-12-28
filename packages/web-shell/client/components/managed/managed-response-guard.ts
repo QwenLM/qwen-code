@@ -18,7 +18,7 @@ interface Attempt {
   expiresAt: number;
   sequence: number;
   busy: boolean;
-  completed: boolean;
+  ended: boolean;
   operationId?: string;
   observers: Map<
     AbortSignal,
@@ -131,7 +131,7 @@ export function responseEnded(
   const entry = attempts.get(target(provider, action));
   return (
     expired.has(terminalKey(provider, action)) ||
-    (entry?.completed === true && entry.expiresAt === action.expiresAt)
+    (entry?.ended === true && entry.expiresAt === action.expiresAt)
   );
 }
 
@@ -229,7 +229,7 @@ export function canResumeResponse(
   return (
     !!attempt &&
     !attempt.busy &&
-    !attempt.completed &&
+    !attempt.ended &&
     attempt.clientId === clientId &&
     attempt.identity === provider.actions?.responseScope?.identity &&
     attempt.operationId === operationId
@@ -282,7 +282,7 @@ export async function sendManagedResponse(
   if (
     original &&
     (original.busy ||
-      original.completed ||
+      original.ended ||
       original.identity !== reader.responseScope?.identity ||
       original.clientId !== command.clientId ||
       original.fingerprint !== fingerprint)
@@ -299,14 +299,40 @@ export async function sendManagedResponse(
         sequence: responseSequence,
         expiresAt: action.expiresAt,
         busy: true,
-        completed: false,
+        ended: false,
         observers: new Map(),
       };
   const operationId = attempt.operationId;
   if (operationId && !reader.confirmResponse) return false;
   attempt.busy = true;
   scope.set(key, attempt);
-  let settled = false;
+  let settled: ManagedAgentOperationSettlement | undefined;
+  function finishSettlement(
+    result: ManagedAgentOperationSettlement,
+    code: unknown = result.failureCode,
+  ) {
+    if (
+      result.status === 'failed' &&
+      code === 'action_response_delivery_failed'
+    ) {
+      attempt.operationId = undefined;
+    } else {
+      attempt.ended =
+        result.status === 'completed' || result.status === 'failed';
+    }
+    for (const [signal, notify] of attempt.observers) {
+      notify(signal === command.signal ? undefined : result);
+    }
+    attempt.observers.clear();
+    if (!command.signal?.aborted) command.onSettlement?.(result);
+    if (code === 'action_response_decision_expired') {
+      expired.add(version);
+      discardAttempt(scope, key, attempt);
+    }
+    if (!attempt.busy && attempt.ended) {
+      for (const listener of listeners) listener();
+    }
+  }
   const observer: ManagedAgentOperationObserver = {
     onAccepted(admission) {
       if (scope.get(key) !== attempt || settled) return;
@@ -328,18 +354,19 @@ export async function sendManagedResponse(
         result.operationId !== attempt.operationId
       )
         throw new Error('Managed response settlement mismatch');
-      settled =
-        result.status === 'completed' ||
-        result.status === 'failed' ||
-        result.status === 'cancelled';
-      attempt.completed = result.status === 'completed';
-      if (settled) {
-        for (const [signal, notify] of attempt.observers) {
-          notify(signal === command.signal ? undefined : result);
-        }
-        attempt.observers.clear();
+      if (
+        result.status !== 'completed' &&
+        result.status !== 'failed' &&
+        result.status !== 'cancelled'
+      ) {
+        if (!command.signal?.aborted) command.onSettlement?.(result);
+        return;
       }
-      command.onSettlement?.(result);
+      settled = result;
+      // Some providers supply the failure code only when the request rejects.
+      if (result.status === 'failed' && !result.failureCode && attempt.busy)
+        return;
+      finishSettlement(result);
     },
   };
   try {
@@ -351,7 +378,7 @@ export async function sendManagedResponse(
     } else {
       await reader.respond(action, response, { ...command, ...observer });
     }
-    if (attempt.operationId && !attempt.completed)
+    if ((attempt.operationId || settled) && settled?.status !== 'completed')
       throw new Error('Managed response not confirmed');
     return true;
   } catch (error) {
@@ -359,7 +386,10 @@ export async function sendManagedResponse(
       typeof error === 'object' && error !== null && 'code' in error
         ? error.code
         : undefined;
-    if (code === 'action_response_decision_expired') {
+    if (settled?.status === 'failed') {
+      if (!settled.failureCode && scope.get(key) === attempt)
+        finishSettlement(settled, code);
+    } else if (code === 'action_response_decision_expired') {
       expired.add(version);
       discardAttempt(scope, key, attempt, 'failed');
     } else if (
@@ -367,10 +397,7 @@ export async function sendManagedResponse(
       code === 'action_expired' ||
       code === 'action_cancelled'
     ) {
-      attempt.completed = true;
-    } else if (settled && code === 'action_response_delivery_failed') {
-      // The service re-admits this terminal delivery failure only by replaying the original decision.
-      attempt.operationId = undefined;
+      attempt.ended = true;
     } else if (
       !original &&
       !attempt.operationId &&
@@ -382,7 +409,7 @@ export async function sendManagedResponse(
   } finally {
     attempt.sequence = ++responseSequence;
     attempt.busy = false;
-    if (attempt.completed || expired.has(version)) {
+    if (attempt.ended || expired.has(version)) {
       for (const listener of listeners) listener();
     }
   }

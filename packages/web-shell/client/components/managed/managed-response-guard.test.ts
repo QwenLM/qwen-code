@@ -630,6 +630,108 @@ describe('page-local managed responses', () => {
     expect(respond).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a refused operation closed across views and stale reads', async () => {
+    const { provider, respond } = fixture('refused-operation');
+    const other = fixture('refused-operation');
+    const op = { sessionId: action.sessionId, operationId: 'op' };
+    const failure = { ...op, status: 'failed' as const };
+    const code = 'workspace_unavailable';
+    const original = {
+      ...command,
+      signal: new AbortController().signal,
+      onSettlement: vi.fn(),
+    };
+    const peer = {
+      ...command,
+      signal: new AbortController().signal,
+      onSettlement: vi.fn(),
+    };
+    respond.mockImplementationOnce(async (_, __, opts) => {
+      opts.onAccepted?.(op);
+      throw new Error('timeout');
+    });
+    await expect(
+      sendManagedResponse(provider, action, 'allow', original),
+    ).rejects.toThrow('timeout');
+
+    const confirm = () =>
+      sendManagedResponse(other.provider, action, 'allow', peer);
+    other.confirmResponse
+      .mockRejectedValueOnce({ code })
+      .mockImplementationOnce(async (_, __, opts) => {
+        opts.onAccepted?.(op);
+        opts.onSettlement?.(failure);
+        throw { code };
+      });
+    await expect(confirm()).rejects.toMatchObject({ code });
+    expect(original.onSettlement).not.toHaveBeenCalled();
+    expect(
+      filterPendingResponses(provider, [action], currentResponseSequence()),
+    ).toEqual([action]);
+    await expect(confirm()).rejects.toMatchObject({ code });
+    expect(original.onSettlement).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(peer.onSettlement).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(
+      filterPendingResponses(provider, [action], currentResponseSequence()),
+    ).toEqual([]);
+    expect(await confirm()).toBe(false);
+    expect(other.confirmResponse).toHaveBeenCalledTimes(2);
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(other.respond).not.toHaveBeenCalled();
+  });
+
+  it('handles a refusal that arrives after the request timed out', async () => {
+    const { provider, respond } = fixture();
+    const op = { sessionId: action.sessionId, operationId: 'op' };
+    const failure = {
+      ...op,
+      status: 'failed' as const,
+      failureCode: 'invalid_action_response',
+    };
+    const onSettlement = vi.fn();
+    respond.mockImplementationOnce(async (_, __, opts) => {
+      opts.onAccepted?.(op);
+      throw new Error('timeout');
+    });
+    await expect(
+      sendManagedResponse(provider, action, 'allow', {
+        ...command,
+        onSettlement,
+      }),
+    ).rejects.toThrow('timeout');
+    const opts = respond.mock.calls[0]![2];
+    opts.onSettlement?.(failure);
+    expect(onSettlement).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(
+      filterPendingResponses(provider, [action], currentResponseSequence()),
+    ).toEqual([]);
+  });
+
+  it('does not notify an unmounted sender when the failure code arrives', async () => {
+    const { provider, respond } = fixture();
+    const op = { sessionId: action.sessionId, operationId: 'op' };
+    const abort = new AbortController();
+    const onSettlement = vi.fn();
+    const failure = { code: 'workspace_unavailable' };
+    respond.mockImplementationOnce(async (_, __, opts) => {
+      opts.onAccepted?.(op);
+      opts.onSettlement?.({ ...op, status: 'failed' });
+      abort.abort();
+      throw failure;
+    });
+    await expect(
+      sendManagedResponse(provider, action, 'allow', {
+        ...command,
+        signal: abort.signal,
+        onSettlement,
+      }),
+    ).rejects.toBe(failure);
+    expect(onSettlement).not.toHaveBeenCalled();
+    expect(
+      filterPendingResponses(provider, [action], currentResponseSequence()),
+    ).toEqual([]);
+  });
+
   it('never falls back to a write after admission or a failed query', async () => {
     const { provider, respond, confirmResponse } = fixture();
     const send = () => sendManagedResponse(provider, action, 'allow', command);

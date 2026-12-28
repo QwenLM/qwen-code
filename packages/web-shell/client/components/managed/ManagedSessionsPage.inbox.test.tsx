@@ -241,6 +241,57 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
     expect(provider.actions!.respond).not.toHaveBeenCalled();
   });
 
+  it.each(['workspace_unavailable', 'invalid_action_response'])(
+    'keeps the composer available when a dropped approval settles with %s',
+    async (code) => {
+      const current = { ...action, sessionId: 'owner' };
+      const summary = ownerSummary();
+      const provider = makeProvider({
+        getSession: async () => ({
+          ...summary,
+          capabilities: { ...summary.capabilities, childAgents: true },
+        }),
+        listPending: async () => [current],
+      });
+      const op = { sessionId: 'owner', operationId: 'op-1' };
+      const finish = Promise.withResolvers<void>();
+      const respond = vi.mocked(provider.actions!.respond);
+      respond.mockImplementationOnce(async (_, __, command) => {
+        command.onAccepted?.(op);
+        await finish.promise;
+        const result = { ...op, status: 'failed' as const, failureCode: code };
+        command.onSettlement?.(result);
+        throw Object.assign(new Error(code), { code });
+      });
+      const listed = vi.mocked(provider.actions!.listPending);
+      const hidden = () =>
+        container
+          .querySelector('[data-testid="mock-chat-editor"]')!
+          .closest('[class*="composerHidden"]');
+      await renderWithHost(provider, 'owner');
+      expect(hidden()).not.toBeNull();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-option-id="allow"]')!
+          .click();
+        await flush();
+      });
+      listed.mockResolvedValueOnce([]);
+      await act(async () => vi.advanceTimersByTimeAsync(3_000));
+      expect(listed).toHaveBeenCalledTimes(2);
+      await act(async () => finish.resolve());
+      expect(hidden()).toBeNull();
+      listed.mockResolvedValue([{ ...current, responseFailureCode: code }]);
+      await act(async () => vi.advanceTimersByTimeAsync(3_000));
+      expect(listed).toHaveBeenCalledTimes(3);
+      expect(respond).toHaveBeenCalledTimes(1);
+      expect(hidden()).toBeNull();
+      expect(
+        container.querySelector('[data-testid="managed-approval"]'),
+      ).toBeNull();
+    },
+  );
+
   it('allows the original view to retry after another view confirms failed delivery', async () => {
     const current = { ...action, sessionId: 'owner' };
     const provider = makeProvider({
