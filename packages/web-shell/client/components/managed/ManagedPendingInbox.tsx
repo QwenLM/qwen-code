@@ -109,7 +109,7 @@ export function ManagedPendingInbox({
           <span className="truncate">{t('sessionsOverview.fleet.inbox')}</span>
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-[min(42rem,calc(100%-2rem))]">
+      <DialogContent className="grid-cols-1 sm:max-w-[min(42rem,calc(100%-2rem))]">
         <DialogHeader className="pe-6">
           <DialogTitle>{t('sessionsOverview.fleet.inbox')}</DialogTitle>
           <DialogDescription>

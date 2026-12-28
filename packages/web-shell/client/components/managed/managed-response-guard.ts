@@ -444,6 +444,7 @@ export async function sendManagedResponse(
         finishSettlement(settled, code);
     } else if (
       attempt.inboxTarget &&
+      !attempt.operationId &&
       (code === 'action_forbidden' ||
         (typeof error === 'object' &&
           error !== null &&

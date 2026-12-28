@@ -276,6 +276,51 @@ it.each(['action_response_delivery_failed', 'workspace_unavailable'])(
   },
 );
 
+it('keeps the shared keyboard-aware height cap on the rendered Inbox detail', async () => {
+  const { open } = setup();
+  await open();
+  expect(document.querySelector('[role="dialog"]')?.className).toMatch(
+    /max-h-\[calc\(100dvh_-_var\(--web-shell-visual-viewport-inset-bottom,/,
+  );
+});
+
+it('keeps an admitted response queryable from Inbox and chat after a lookup 403', async () => {
+  const { open, respond, confirmResponse, provider } = setup();
+  respond.mockImplementationOnce(async (_, __, options) => {
+    options.onAccepted?.(op);
+    throw { status: 403 };
+  });
+  confirmResponse
+    .mockRejectedValueOnce({ status: 403, code: 'action_forbidden' })
+    .mockImplementationOnce(async (_, __, options) =>
+      options.onSettlement?.(decided),
+    );
+  await open();
+  await press();
+  expect(button('Reject').disabled).toBe(true);
+  expect(button('Check status').disabled).toBe(false);
+  await press('Check status');
+  expect(button('Check status').disabled).toBe(false);
+  const onSettlement = vi.fn();
+  await act(async () => {
+    expect(
+      await sendManagedResponse(provider, action, 'allow', {
+        clientId: 'client',
+        idempotencyKey: 'a:allow',
+        onSettlement,
+      }),
+    ).toBe(true);
+  });
+  expect(respond).toHaveBeenCalledTimes(1);
+  expect(
+    confirmResponse.mock.calls.map(([session, id]) => [session, id]),
+  ).toEqual([
+    ['owner', 'op'],
+    ['owner', 'op'],
+  ]);
+  expect(onSettlement).toHaveBeenCalledExactlyOnceWith(decided);
+});
+
 it('keeps 403 disabled after closing and reopening', async () => {
   const { open, respond, provider } = setup();
   respond.mockRejectedValue({ status: 403 });
