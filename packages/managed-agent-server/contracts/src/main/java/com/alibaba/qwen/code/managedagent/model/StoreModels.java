@@ -28,7 +28,23 @@ public final class StoreModels {
             String approvalMode, String toolProfile,
             String agentDefinitionDigest, int publicChildAgentsVersion, String modelConfigDigest,
             String memoryStoreId, boolean ownerOnly, String preview, Long lastActivity,
-            boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled) {
+            boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled, boolean confirmedNonPlanRoot) {
+        public SessionRecord(String tenantId, String sessionId,
+                String agentId, String agentRevision, String title,
+                String status, String harnessBootId, String harnessEventEpoch,
+                long harnessLastEventId, long lastSequence,
+                long replayFloorSequence, long createdAt, long updatedAt,
+                Long deletedAt, long version, ContextBinding workspace,
+                String approvalMode, String toolProfile,
+                String agentDefinitionDigest, int publicChildAgentsVersion, String modelConfigDigest,
+                String memoryStoreId, boolean ownerOnly, String preview, Long lastActivity,
+                boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled) {
+            this(tenantId, sessionId, agentId, agentRevision, title, status, harnessBootId,
+                    harnessEventEpoch, harnessLastEventId, lastSequence, replayFloorSequence,
+                    createdAt, updatedAt, deletedAt, version, workspace, approvalMode, toolProfile,
+                    agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId,
+                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled, false);
+        }
         public SessionRecord(String tenantId, String sessionId,
                 String agentId, String agentRevision, String title,
                 String status, String harnessBootId, String harnessEventEpoch,
@@ -122,7 +138,7 @@ public final class StoreModels {
                     replayFloorSequence, createdAt, updatedAt, deletedAt,
                     version, workspace, approvalMode, toolProfile,
                     agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId, ownerOnly,
-                    preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled);
+                    preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled, confirmedNonPlanRoot);
         }
     }
 

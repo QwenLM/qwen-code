@@ -4806,6 +4806,8 @@ export interface components {
         };
         /** @description At most one requested Hosted approval per Turn. allow and deny are stable option IDs. A requested native-tool Action may carry a bounded input preview when the producer supplies an input reference. Version 1 Actions and unavailable inputs omit it. Public timestamps are milliseconds, as recorded by the Harness. Decision receipts are opaque product IDs. */
         WebShellPermissionAction: {
+            /** @description Only true suggests inline Inbox controls. Otherwise open the Session. This is not authorization; respond checks the caller at submission. */
+            inboxResponseEligible?: boolean;
             actionId: string;
             /** Format: uuid */
             sessionId: string;
@@ -4913,6 +4915,8 @@ export interface components {
             } | components["schemas"]["WebShellPrPreviewCi"];
         };
         WebShellQuestionAction: {
+            /** @description Only true suggests inline Inbox controls. Otherwise open the Session. This is not authorization; respond checks the caller at submission. */
+            inboxResponseEligible?: boolean;
             actionId: string;
             /** Format: uuid */
             sessionId: string;
