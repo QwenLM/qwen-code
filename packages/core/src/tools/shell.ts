@@ -4,13 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
 import { measureToolOutput } from './tool-output-size.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import * as childProcess from 'node:child_process';
-import { ApprovalMode, type Config } from '../config/config.js';
+import type { Config } from '../config/config.js';
+import { isTopLevelSession } from '../agents/runtime/agent-context.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import {
+  shellOwnerIdentity,
+  shellOwnerIdentityBase,
+} from './shell-owner-identity.js';
+import {
+  runningShellGuidance,
+  statusFileGuidance,
+} from './shell-background-guidance.js';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -44,16 +55,23 @@ import { SshExecutionEnvironment } from '../services/ssh-execution-environment.j
 import {
   commandRunsGhPrCreate,
   ghPrCreateInlineEnv,
-  upsertSessionPrs,
 } from '../services/session-pr-service.js';
 import {
   fetchAttributionRepoKeys,
   fetchCurrentBranchName,
   fetchCurrentBranchPullRequest,
-  repoKeyFromWebUrl,
   type AttributionRepoKeys,
   type BranchPullRequestSnapshot,
+  type HeadPullRequestsSnapshot,
 } from '../utils/github-prs.js';
+import {
+  bindGhPrCreateOutcomes,
+  extractGhPrCreateInvocations,
+  mayRunGhPrCreate,
+  snapshotGhPrCreateHeads,
+  type CreatedSessionPr,
+  type GhPrCreateInvocation,
+} from './shell-pr-binding.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import type {
   ShellAbortReason,
@@ -91,6 +109,7 @@ import {
   type ShellType,
   splitCommands,
   stripShellWrapper,
+  unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { parse, type ControlOperator } from 'shell-quote';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -133,23 +152,14 @@ export const SHELL_RECORD_ARTIFACT_REMINDER =
 export const SHELL_PR_BINDING_DIRECTORY_NOTICE =
   'PR auto-binding fell back to the launch directory: this command\'s directory change is not statically resolvable. Set the shell tool\'s "directory" parameter to the repository you create the PR in, or register the PR on the session after creating it.';
 
+/** A managed capture must be whole, so nothing may hold the output open. */
+export const SHELL_LEFTOVERS_STOPPED_NOTICE =
+  'This command exited while a background process that it started still had its stdout or stderr open. The processes left in its process group were stopped. Redirect the output of a background process, for example: server > server.log 2>&1 &';
+
 function getShellOutputThreshold(config: Config): number {
   return config.isTruncateToolOutputThresholdExplicit()
     ? config.getTruncateToolOutputThreshold()
     : DEFAULT_SHELL_OUTPUT_THRESHOLD;
-}
-
-/**
- * Model-facing liveness guidance shared verbatim by both background
- * launch paths (`executeBackground` and the foreground→background
- * promote), so the two copies cannot drift (#7626).
- */
-function statusFileGuidance(statusPath: string): string {
-  return (
-    `status file: ${statusPath}\n` +
-    `To check whether this process is still running, Read the status file (status: running|completed|failed|cancelled). ` +
-    `Do NOT infer liveness from the output file: programs often block-buffer stdout when not attached to a TTY, so an empty output file is normal while the process is alive (for live output, re-run with e.g. \`python -u\` or \`stdbuf -oL\`).`
-  );
 }
 
 /**
@@ -1931,6 +1941,17 @@ async function resolveGhPrCreateDirectory(
           // directory the walk does not attribute; keep the fallback signal the
           // child-only-cd exemption above must not remove.
           if (subtreeHasCreateInMovingChild(node)) opaque = true;
+          // A create nested inside an assignment or compound statement whose
+          // subtree does not move this shell (`PR_URL=$(gh pr create …)`,
+          // `if PR_URL=$(gh pr create …); then …`) runs in `dir`.
+          if (
+            found === undefined &&
+            !opaque &&
+            subtreeRunsGhPrCreate(node) &&
+            !subtreeMayChangeDirectoryInThisShell(node)
+          ) {
+            found = dir;
+          }
           return dir;
         }
       }
@@ -2261,17 +2282,18 @@ const OUTPUT_FLUSH_TIMEOUT_MS = 10_000;
 function endStreamThenSettle(
   stream: fs.WriteStream,
   origin: 'promote' | 'background',
-  shellId: string,
+  entry: ShellTaskRegistration,
   settle: () => void,
 ): void {
-  let settled = false;
+  const { shellId } = entry;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   const runOnce = () => {
-    if (settled) return;
-    settled = true;
+    if (!entry.settlePendingExit) return;
+    delete entry.settlePendingExit;
     if (flushTimer !== null) clearTimeout(flushTimer);
     settle();
   };
+  entry.settlePendingExit = runOnce;
   // A destroyed or already-finished stream emits neither 'finish' nor
   // 'error' — `.end()` on it is a silent no-op (Node only delivers
   // ERR_STREAM_DESTROYED to an `end()` callback), so waiting would
@@ -2467,11 +2489,13 @@ type BlockedSleepPatternDetails = {
   description: string;
   isStandalone: boolean;
   intentionalSleepRejection?: string;
+  runningShellId?: string;
 };
 
 function detectBlockedSleepPatternDetails(
   command: string,
   monitorAvailable: boolean,
+  config?: Config,
 ): BlockedSleepPatternDetails | null {
   // Strip trailing shell comments first; otherwise `sleep 5 # wait` would
   // present `# wait` as the suffix, which `getSleepSequentialSeparator`
@@ -2534,6 +2558,13 @@ function detectBlockedSleepPatternDetails(
           (monitorAvailable ? ' or Monitor' : '') +
           ' for longer waits.',
       };
+    }
+    if (isTopLevelSession()) {
+      const registry = config?.getBackgroundShellRegistry();
+      const runningShellId = reason
+        .split(/[^\w-]+/)
+        .find((id) => registry?.get(id)?.status === 'running');
+      if (runningShellId) return { description, isStandalone, runningShellId };
     }
     debugLogger.debug('intentional sleep allowed', {
       durationSeconds: secs,
@@ -3166,6 +3197,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     const display = this.makeSedEditDisplay(edit);
     let fileHistoryBackupRecorded = false;
+    let recordFileEdit: RecordFileEdit | undefined;
     const userModifiedSedContent = this.confirmedSedNewContent !== undefined;
 
     try {
@@ -3173,7 +3205,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         return this.sedEditCancelledResult(signal, effectiveTimeout);
       }
       try {
-        await this.waitForSedOperation(
+        recordFileEdit = await this.waitForSedOperation(
           () => this.config.getFileHistoryService().trackEdit(edit.filePath),
           signal,
         );
@@ -3199,6 +3231,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         toolWriteOrigin: 'shell_sed_edit',
         _meta: edit.meta,
       });
+      await recordFileEdit?.(edit.originalContent, edit.newContent, edit.meta);
 
       if (!userModifiedSedContent) {
         try {
@@ -3289,8 +3322,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
   /**
    * AST-based permission check for the shell command.
    * - An explicit `directory` outside the workspace → 'ask'
-   * - Substitution-bearing commands (any form, including inside an
-   *   env-prefix wrapper that `stripShellWrapper` would discard) → 'ask'
+   * - Substitution-bearing commands → 'ask'
    * - Read-only commands (via AST analysis) → 'allow'
    * - All other commands → 'ask'
    */
@@ -3299,18 +3331,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // Like read_file outside the workspace: ask rather than reject at build
     // time, so an approval (or YOLO) can let it run.
     if (this.isDirectoryOutsideWorkspace()) return 'ask';
-    // Gate on the RAW command before `stripShellWrapper` runs.
-    // `stripShellWrapper` drops leading env-assignment tokens AND
-    // unwraps `bash -c '...'` to its inner script — so for
-    // `FOO=$(curl evil) bash -c 'echo ok'` the stripped form is just
-    // `echo ok`, which the AST classifies as read-only. Without this
-    // gate the command auto-executes silently with no confirmation
-    // dialog and no warning. See PR #4386 R6 (cid 3298521039).
     if (hasShellSubstitution(this.params.command)) {
       return 'ask';
     }
 
-    const command = stripShellWrapper(this.params.command);
+    // Not `stripShellWrapper`: it drops leading assignments and everything
+    // after the script, so `bash -c 'ls' && rm x` would be judged as `ls`.
+    const command = unwrapPlainShell(this.params.command);
 
     // AST-based read-only detection
     try {
@@ -3488,7 +3515,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ) => void,
     canPromoteForegroundShell?: () => boolean,
     rawCapture?: ShellRawCaptureSink,
-    options: { originalCommand?: string | null; legacyCommandEcho?: true } = {},
+    options: {
+      originalCommand?: string | null;
+      legacyCommandEcho?: true;
+      onSessionPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void;
+    } = {},
   ): Promise<ToolResult> {
     const strippedCommand = stripShellWrapper(this.params.command);
 
@@ -3619,6 +3650,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
     let preRunBranch: string | undefined;
     let preRunRepoKeys: AttributionRepoKeys | undefined;
     let preRunGhEnv: Readonly<Record<string, string | undefined>> | undefined;
+    let ghPrCreateInvocations: GhPrCreateInvocation[] = [];
+    let preRunHeadSnapshots = new Map<string, HeadPullRequestsSnapshot>();
     // Both attribution legs must ask gh about the SAME directory, and that
     // directory is where the create runs — not necessarily where the shell
     // started. `cd <worktree> && gh pr create` without the `directory` param
@@ -3627,8 +3660,12 @@ export class ShellToolInvocation extends BaseToolInvocation<
     let ghPrCreateDirectory: GhPrCreateDirectory = { kind: 'launch' };
     if (
       !this.config.getShellExecutionSandbox?.() &&
-      commandRunsGhPrCreate(commandToExecute)
+      mayRunGhPrCreate(commandToExecute)
     ) {
+      ghPrCreateInvocations =
+        await extractGhPrCreateInvocations(commandToExecute);
+    }
+    if (ghPrCreateInvocations.length > 0) {
       ghPrCreateDirectory = await resolveGhPrCreateDirectory(
         commandToExecute,
         cwd,
@@ -3686,6 +3723,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
         (ghPrCreateDirectory.kind === 'resolved'
           ? ghPrCreateDirectory.repository
           : undefined) ??
+        ghPrCreateInvocations.find(
+          (invocation) => invocation.repo !== undefined,
+        )?.repo ??
         // A real --repo flag overrides env for gh, so it must win here too.
         // GITHUB_REPOSITORY is an Actions context variable, not gh's repo
         // override; treating it as one would strand a local-repo create.
@@ -3707,6 +3747,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
           fetchAttributionRepoKeys(cwd, preRunGhEnv),
         ]);
       }
+      preRunHeadSnapshots = await snapshotGhPrCreateHeads(
+        attributionDir,
+        ghPrCreateInvocations,
+        preRunGhEnv,
+      );
     }
 
     let cumulativeOutput: string | AnsiOutput = '';
@@ -4111,15 +4156,20 @@ export class ShellToolInvocation extends BaseToolInvocation<
       result.aborted &&
       getShellAbortReasonKind(combinedSignal.reason) === 'background';
     if ((!result.aborted || wasPromoteRefused) && result.exitCode === 0) {
-      this.bindGhPrCreate(
-        commandToExecute,
+      const bindPromise = this.bindGhPrCreate(
         result.output,
         attributionDir,
         preRunPrSnapshot,
         preRunBranch,
         preRunRepoKeys,
         preRunGhEnv,
+        ghPrCreateInvocations,
+        preRunHeadSnapshots,
+        options.onSessionPrCreated,
       );
+      if (options.onSessionPrCreated) {
+        await bindPromise;
+      }
     }
 
     const abortReasonName = getAbortReasonName(combinedSignal);
@@ -4340,6 +4390,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? SHELL_PR_BINDING_DIRECTORY_NOTICE
         : null;
     const appendedMetadata = [
+      result.leftoversStopped ? SHELL_LEFTOVERS_STOPPED_NOTICE : null,
       longRunHint,
       attributionWarning,
       prBindingDirectoryNotice,
@@ -4660,150 +4711,32 @@ export class ShellToolInvocation extends BaseToolInvocation<
    * writes none, so backfill does NOT recover that shape.
    */
   private bindGhPrCreate(
-    command: string,
     output: string,
     cwd: string,
     preRunPrSnapshot: BranchPullRequestSnapshot | undefined,
     preRunBranch: string | undefined,
     preRunRepoKeys: AttributionRepoKeys | undefined,
-    ghCreateEnv?: Readonly<Record<string, string | undefined>>,
-  ): void {
-    if (this.config.getShellExecutionSandbox?.()) return;
-    void (async () => {
+    ghCreateEnv: Readonly<Record<string, string | undefined>> | undefined,
+    invocations: readonly GhPrCreateInvocation[],
+    preRunHeadSnapshots: ReadonlyMap<string, HeadPullRequestsSnapshot>,
+    onSessionPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void,
+  ): Promise<void> {
+    if (this.config.getShellExecutionSandbox?.()) return Promise.resolve();
+    return (async () => {
       try {
-        if (!commandRunsGhPrCreate(command)) return;
-        // An ERRORED pre-run fetch proved nothing about the branch's prior
-        // PRs — decline instead of failing open, or a branch whose snapshot
-        // flaked would bind its existing PR as this session's creation.
-        if (preRunPrSnapshot?.status === 'error') {
-          debugLogger.debug(
-            'gh pr create not bound: pre-run PR snapshot unavailable',
-          );
-          return;
-        }
-        // The attribution directory the caller resolved: the launch
-        // directory (`directory` param, else target dir), or the directory
-        // the command's own static `cd` chain proved. gh resolves THAT
-        // repo's branch, and the pre-run snapshot was taken in the same
-        // directory, so the two legs compare like with like. A directory
-        // change the resolver could not prove falls back to the launch
-        // directory and is surfaced as a tool-result notice.
-        const created = await fetchCurrentBranchPullRequest(cwd, ghCreateEnv);
-        if (created.status !== 'pr' || created.state !== 'open') {
-          // Keep the facts distinct: `none` is gh's proved absence for this
-          // branch; `error` means gh could not answer at all; a merged/closed
-          // PR arrives as status `pr` with a non-open state. A paraphrase that
-          // names only one cause sends the operator hunting for a PR this gate
-          // already ruled on.
-          debugLogger.debug('gh pr create not bound: post-run gh resolution', {
-            status: created.status,
-            ...(created.status === 'pr' ? { state: created.state } : {}),
-          });
-          return;
-        }
-        // The run resolved the branch's EXISTING PR — nothing was created
-        // (a retry's view segment exits 0 and prints the existing URL).
-        // Binding would stamp this session as creator of a PR it did not
-        // create, at a fresh createdAt that falsifies the badge's
-        // binding-time order.
-        if (
-          preRunPrSnapshot?.status === 'pr' &&
-          created.number === preRunPrSnapshot.number
-        ) {
-          debugLogger.debug(
-            'gh pr create not bound: PR already existed before the run',
-            { number: created.number },
-          );
-          return;
-        }
-        // Repo identity lives in on-disk state an in-command
-        // `git remote set-url origin` / `gh repo set-default` retargets, so
-        // the resolved PR must belong to a repo gh already attributed to
-        // this checkout BEFORE the run (itself, or its fork parent — from
-        // a fork checkout gh resolves the parent for PR operations). An
-        // unresolvable pre-run identity fails closed like the errored
-        // snapshot arm.
-        const createdRepoKey = repoKeyFromWebUrl(created.url);
-        if (
-          createdRepoKey === undefined ||
-          preRunRepoKeys === undefined ||
-          (createdRepoKey !== preRunRepoKeys.resolved &&
-            createdRepoKey !== preRunRepoKeys.parent)
-        ) {
-          debugLogger.debug('gh pr create not bound: repo identity mismatch', {
-            created: createdRepoKey ?? 'unknown',
-            expected: preRunRepoKeys?.resolved ?? 'unknown',
-            parent: preRunRepoKeys?.parent ?? 'unknown',
-          });
-          return;
-        }
-        // Branch identity: a command that switched branches mid-run
-        // resolves the NEW branch's existing PR post-run (its `|| gh pr
-        // view` segment prints the URL and exits 0); only a PR whose head
-        // branch is the pre-run branch was created by this run. An
-        // uncaptured pre-run branch (detached HEAD, git failure) cannot
-        // prove stability — decline.
-        if (
-          preRunBranch === undefined ||
-          created.headRefName !== preRunBranch
-        ) {
-          debugLogger.debug('gh pr create not bound: branch mismatch', {
-            created: created.headRefName ?? 'unknown',
-            expected: preRunBranch ?? 'unknown',
-          });
-          return;
-        }
-        if (!output.includes(created.url)) {
-          debugLogger.debug(
-            'gh pr create not bound: URL absent from the command output',
-          );
-          return;
-        }
-        const sessionService = this.config.getSessionService();
-        // Re-resolve the session's archive location immediately before the
-        // locked mutation: an archive transition landing during the gh
-        // round-trip above must not strand the binding on a resurrected
-        // active sidecar.
-        let archiveState: 'active' | 'archived' = 'active';
-        try {
-          if (
-            (await sessionService.getSessionLocation(
-              this.config.getSessionId(),
-            )) === 'archived'
-          ) {
-            archiveState = 'archived';
-          }
-        } catch {
-          // Best-effort binding — keep the default active location.
-        }
-        const prPath = sessionService.getPrSessionPathForArchiveState(
-          this.config.getSessionId(),
-          archiveState,
-        );
-        // The same PR already bound stays untouched (position and
-        // createdAt): only a genuinely new binding persists and notifies.
-        // A same-number entry pointing at ANOTHER repo is another PR and
-        // is re-bound here (the created one must win that slot).
-        const createdPr = {
-          number: created.number,
-          url: created.url,
-          state: created.state,
-        };
-        const applied = await upsertSessionPrs(prPath, [
-          { ...createdPr, source: 'create' },
-        ]);
-        if (!applied.added.includes(created.number)) {
-          debugLogger.debug('gh pr create not bound: already bound', {
-            number: created.number,
-          });
-          return;
-        }
-        // The daemon never sees this write; the notification carries the
-        // catalog mark so live-state clients refetch it (~2s) instead of
-        // waiting for unrelated catalog churn.
-        this.config
-          .getSessionService()
-          .emitSessionPrBound(this.config.getSessionId(), createdPr);
+        await bindGhPrCreateOutcomes({
+          output,
+          cwd,
+          sessionId: this.config.getSessionId(),
+          sessionService: this.config.getSessionService(),
+          onPrCreated: onSessionPrCreated,
+          preRunPrSnapshot,
+          preRunBranch,
+          preRunRepoKeys,
+          ghCreateEnv,
+          invocations,
+          preRunHeadSnapshots,
+        });
       } catch (error) {
         // Best-effort binding; name the swallowed cause so silence reads as a
         // failure, not as "the gate never ran".
@@ -5079,6 +5012,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     entryAc.signal.addEventListener('abort', () => void cancelChild(), {
       once: true,
     });
+    const owner = shellOwnerIdentityBase(this.config);
     const entry: ShellTaskRegistration = {
       shellId,
       // Use `commandToExecute` (post-co-author transform) so the registry
@@ -5090,6 +5024,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? { description: this.params.description.trim() }
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
+      ...owner,
       cwd,
       pid: result.pid,
       status: 'running',
@@ -5220,7 +5155,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
       if (cls.status === 'completed') {
         registry.complete(shellId, info.exitCode as number, info.endTime);
       } else {
-        registry.fail(shellId, cls.failMsg as string, info.endTime);
+        registry.fail(shellId, cls.failMsg as string, info.endTime, {
+          exitCode: info.exitCode,
+          signal: info.signal,
+        });
       }
     };
     promoteArtifacts.onSettleWired = (info) => {
@@ -5272,7 +5210,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         transitionRegistry(info);
         return;
       }
-      endStreamThenSettle(stream, 'promote', shellId, () =>
+      endStreamThenSettle(stream, 'promote', entry, () =>
         transitionRegistry(info),
       );
     };
@@ -5290,6 +5228,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
     }
     promoteReason?.onRegistered?.(shellId);
 
+    const resolvedOwner = await shellOwnerIdentity(this.config, owner);
+    if (resolvedOwner.ownerRecordUuid && !owner.ownerRecordUuid) {
+      registry.setOwnerIdentity(shellId, resolvedOwner);
+    }
+
     // Build the model-facing status line based on whether the settle
     // was observed synchronously (i.e. the child has exited). Branch
     // on `postPromoteSettleObserved` rather than the post-flush latch
@@ -5298,19 +5241,16 @@ export class ShellToolInvocation extends BaseToolInvocation<
       ? `Status: ${postPromoteFinalStatus ?? 'settled'}. PID: ${result.pid ?? '(unknown)'}.`
       : `Status: running. PID: ${result.pid ?? '(unknown)'}.`;
     const statusPath = statusFilePathFor(outputPath);
-    const inspectLine = `To inspect: \`/tasks\` (text), the Background tasks dialog (↓ + Enter on the footer pill), or \`Read\` the output file directly.`;
-    const stopLine = postPromoteSettleObserved
-      ? `Process has already exited; no \`task_stop\` needed (the entry is observable in \`/tasks\` for inspection).`
-      : `To stop the now-background process: \`task_stop({ task_id: '${shellId}' })\`.`;
     const llmContent = [
       promoteReason?.forUserMessage === true
         ? `Foreground command "${commandToExecute}" was moved to the background as ${shellId}, without being interrupted, so that a message from the user could reach you.`
         : `Foreground command "${commandToExecute}" promoted to background as ${shellId}.`,
       statusLine,
       `Output snapshot at promote time saved to: ${outputPath}`,
-      statusFileGuidance(statusPath),
-      inspectLine,
-      stopLine,
+      statusFileGuidance(this.config, statusPath),
+      postPromoteSettleObserved
+        ? 'Process has already exited.'
+        : runningShellGuidance(this.config, shellId),
     ].join('\n');
 
     debugLogger.debug(
@@ -5401,6 +5341,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
       ? noTrailingAmp
       : this.addAttributionToPR(this.addCoAuthorToGitCommit(noTrailingAmp));
     const cwd = this.params.directory || this.config.getTargetDir();
+    const owner = await shellOwnerIdentity(this.config);
+    if (signal.aborted) {
+      return {
+        llmContent: 'Command was cancelled by user before it could start.',
+        returnDisplay: 'Command cancelled by user.',
+      };
+    }
 
     // Output goes under the project temp dir (which `ReadFileTool`
     // auto-allows by default), so the LLM can `Read` the captured output
@@ -5445,6 +5392,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? { description: this.params.description.trim() }
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
+      ...owner,
       cwd,
       status: 'running',
       startTime,
@@ -5535,7 +5483,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     void resultPromise.then(
       (result) => {
         const endTime = Date.now();
-        endStreamThenSettle(outputStream, 'background', shellId, () => {
+        endStreamThenSettle(outputStream, 'background', registration, () => {
           if (entryAc.signal.aborted) {
             if (registry.get(shellId)?.status === 'running') {
               registry.cancel(shellId, endTime);
@@ -5554,7 +5502,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
               : isSignalTermination(result.signal)
                 ? `terminated by signal ${result.signal}`
                 : `exited with code ${result.exitCode}`;
-            registry.fail(shellId, reason, endTime);
+            registry.fail(shellId, reason, endTime, {
+              exitCode: result.exitCode,
+              signal: result.signal,
+            });
           } else {
             registry.complete(shellId, result.exitCode ?? 0, endTime);
           }
@@ -5562,7 +5513,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       },
       (err) => {
         const endTime = Date.now();
-        endStreamThenSettle(outputStream, 'background', shellId, () =>
+        endStreamThenSettle(outputStream, 'background', registration, () =>
           registry.fail(shellId, getErrorMessage(err), endTime),
         );
       },
@@ -5575,8 +5526,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       `id: ${shellId}\n` +
       pidLine +
       `output file: ${outputPath}\n` +
-      `${statusFileGuidance(statusPath)}\n` +
-      `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.`;
+      `${statusFileGuidance(this.config, statusPath)}\n` +
+      runningShellGuidance(this.config, shellId);
     return {
       llmContent,
       ...(getCurrentToolCallSource()?.kind === 'code_mode' && {
@@ -6938,8 +6889,12 @@ export class ShellTool extends BaseDeclarativeTool<
       const sleepPattern = detectBlockedSleepPatternDetails(
         strippedCommand,
         monitorAvailable,
+        this.config,
       );
       if (sleepPattern !== null) {
+        if (sleepPattern.runningShellId) {
+          return `Blocked: ${sleepPattern.description}. ${runningShellGuidance(this.config, sleepPattern.runningShellId)}`;
+        }
         const intentionalSleepGuidance =
           sleepPattern.intentionalSleepRejection ??
           (sleepPattern.isStandalone

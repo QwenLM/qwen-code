@@ -31,3 +31,14 @@ export function formatRetryStatusLabel(
     ...(reason ? { reason } : {}),
   });
 }
+
+export function formatRetryShortLabel(
+  status: DaemonSessionRetryStatus,
+  t: Translate,
+): string {
+  const attempt = Math.max(0, Math.trunc(status.attempt));
+  const maxRetries = Math.max(0, Math.trunc(status.maxRetries));
+  return maxRetries > 0
+    ? `${attempt}/${maxRetries}`
+    : t('sessionsOverview.status.retrying');
+}

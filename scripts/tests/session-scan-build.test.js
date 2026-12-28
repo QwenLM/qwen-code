@@ -26,6 +26,10 @@ import {
   sessionScanProductionSource,
   listSessionScanSourceFiles,
 } from '../build_session_scan.mjs';
+import {
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../release-packages.mjs';
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -145,9 +149,10 @@ describe('session-scan Cargo source tree digest', () => {
     expect(files).toContain('src/dir_fingerprint.rs');
     expect(files).toContain('src/thread_pool.rs');
     expect(files).toContain('src/transcript_select.rs');
-    // 21 modules + Cargo.toml + Cargo.lock. A subset check cannot see a module
+    expect(files).toContain('src/walk_contained.rs');
+    // 22 modules + Cargo.toml + Cargo.lock. A subset check cannot see a module
     // folded back into main.rs, which is the structure this crate exists to keep.
-    expect(files).toHaveLength(23);
+    expect(files).toHaveLength(24);
     expect(files.some((f) => f.startsWith('target/'))).toBe(false);
     expect(files.some((f) => f.includes('x64-linux'))).toBe(false);
 
@@ -782,18 +787,26 @@ describe('committed session-scan helpers', () => {
     const expected = computeSessionScanSourceSha256(
       DEFAULT_SESSION_SCAN_CRATE_DIR,
     );
-    for (const target of [
-      'x64-linux',
-      'arm64-linux',
-      'riscv64-linux',
-      'arm64-darwin',
-    ]) {
+    const leafFor = NATIVE_VENDOR_TOOLS.find(
+      (entry) => entry.tool === 'session-scan',
+    ).binaryName;
+    // Derived from the release matrix so a new target can never slip past this
+    // guard the way x64-darwin/x64-win32 did when the list was hardcoded.
+    const shipped = NATIVE_PLATFORM_SPECS.filter((spec) =>
+      spec.requiredTools.includes('session-scan'),
+    );
+    expect(shipped.length).toBeGreaterThan(0);
+    for (const spec of shipped) {
       const blob = readFileSync(
-        path.join(DEFAULT_SESSION_SCAN_CRATE_DIR, target, 'qwen-session-scan'),
+        path.join(
+          DEFAULT_SESSION_SCAN_CRATE_DIR,
+          spec.vendorDir,
+          leafFor(spec.os),
+        ),
       );
       expect(
         blob.includes(Buffer.from(expected, 'utf8')),
-        `${target}: committed helper does not embed ${expected}`,
+        `${spec.vendorDir}: committed helper does not embed ${expected}`,
       ).toBe(true);
     }
   });

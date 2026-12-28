@@ -10,7 +10,7 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-test('Event Inbox confirms filtered cleanup and retries only failed sessions @smoke', async ({
+test('Event Inbox confirms filtered cleanup and retries only failed sessions', async ({
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/inbox-batch';
@@ -73,7 +73,7 @@ test('Event Inbox confirms filtered cleanup and retries only failed sessions @sm
   });
   await page.setViewportSize({ width: 1360, height: 860 });
   await page.goto('/');
-  const nav = page.getByRole('button', { name: 'Event Inbox', exact: true });
+  const nav = page.getByRole('button', { name: /^Event Inbox/ });
   if (!(await nav.isVisible()))
     await page.getByRole('button', { name: 'More', exact: true }).click();
   await nav.click();
@@ -156,7 +156,7 @@ test('Event Inbox confirms filtered cleanup and retries only failed sessions @sm
   expect(deletes).toEqual([{ sessionIds: ['match-two'], requireIdle: true }]);
 });
 
-test('merged review cleanup never includes an author via a visible error @smoke', async ({
+test('merged review cleanup never includes an author via a visible error', async ({
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/inbox-roles';
@@ -211,6 +211,9 @@ test('merged review cleanup never includes an author via a visible error @smoke'
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/event-inbox');
   const byId = (key: string) => page.getByTestId(`event-inbox-${key}`);
+  await expect(byId('card')).toHaveCount(1);
+  await expect(byId('merged-group')).toContainText('3');
+  await byId('merged-group-toggle').click();
   await expect(byId('card')).toHaveCount(4);
   await byId('binding').selectOption('merged');
   await expect(byId('card')).toHaveCount(3);

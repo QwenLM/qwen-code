@@ -323,6 +323,7 @@ describe('useDaemonOverloadPause', () => {
     await flush();
     expect(view.result.current.healthStatus).toBe('error');
     expect(view.result.current.issueCount).toBe(3);
+    expect(view.result.current.issues).toHaveLength(3);
 
     loadDaemonStatus.mockRejectedValueOnce(new Error('503'));
     await act(async () => {
@@ -331,6 +332,7 @@ describe('useDaemonOverloadPause', () => {
     await flush();
     expect(view.result.current.healthStatus).toBeUndefined();
     expect(view.result.current.issueCount).toBe(0);
+    expect(view.result.current.issues).toEqual([]);
   });
 
   it('suspends lightweight polling while suspended, accepts synced dialog summaries, and resumes on close', async () => {

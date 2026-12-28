@@ -7,25 +7,35 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+interface ToolCall {
+  name: string;
+  input: Record<string, unknown>;
+}
+
 export type Step =
   // promptTokens: the usage reported back; 1 unless a test needs it larger.
   | { kind: 'reply'; text: string; promptTokens?: number }
-  | { kind: 'tool'; name: string; input: Record<string, unknown> }
+  | { kind: 'tool'; calls: ToolCall[] }
   // The gateway puts its error text in the stream and ends with
   // finish_reason `error_finish`, as DashScope-compatible gateways do.
   | { kind: 'stream-error'; message: string }
   | { kind: 'http-error'; status: number }
-  | { kind: 'disconnect' };
+  | { kind: 'disconnect' }
+  // Starts an answer and never ends it.
+  | { kind: 'hang'; text: string };
 
 export const reply = (text: string, promptTokens?: number): Step => ({
   kind: 'reply',
   text,
   promptTokens,
 });
-export const toolCall = (
-  name: string,
-  input: Record<string, unknown>,
-): Step => ({ kind: 'tool', name, input });
+export const toolCall = (name: string, input: Record<string, unknown>): Step =>
+  toolCalls({ name, input });
+/** Several calls in one answer. */
+export const toolCalls = (...calls: ToolCall[]): Step => ({
+  kind: 'tool',
+  calls,
+});
 
 export interface ChatMessage {
   role: string;
@@ -109,21 +119,16 @@ function respond(
     step.kind === 'tool'
       ? {
           role: 'assistant',
-          tool_calls: [
-            {
-              index: 0,
-              id: 'call_1',
-              type: 'function',
-              function: {
-                name: step.name,
-                arguments: JSON.stringify(step.input),
-              },
-            },
-          ],
+          tool_calls: step.calls.map(({ name, input }, index) => ({
+            index,
+            id: `call_${index + 1}`,
+            type: 'function',
+            function: { name, arguments: JSON.stringify(input) },
+          })),
         }
       : {
           role: 'assistant',
-          content: step.kind === 'reply' ? step.text : step.message,
+          content: step.kind === 'stream-error' ? step.message : step.text,
         };
   const finishReason =
     step.kind === 'tool'
@@ -160,6 +165,7 @@ function respond(
     `data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', ...payload })}\n\n`;
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   res.write(chunk({ choices: [{ index: 0, delta, finish_reason: null }] }));
+  if (step.kind === 'hang') return;
   res.write(
     chunk({
       choices: [{ index: 0, delta: {}, finish_reason: finishReason }],

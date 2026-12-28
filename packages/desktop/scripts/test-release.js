@@ -127,6 +127,11 @@ async function testBootstrapWorkspaceVisibility() {
   );
   assert.match(
     bootstrapHtml,
+    /\.pulse\.stopped\s*\{[^}]*background:\s*#8d98aa;[^}]*animation:\s*none;/,
+    'A stopped daemon must render a static dot, not the starting animation.',
+  );
+  assert.match(
+    bootstrapHtml,
     /id="download"/,
     'The bootstrap markup must keep the #download button: bootstrap.js wires its click listener at load time.',
   );
@@ -198,11 +203,114 @@ async function testBootstrapWorkspaceVisibility() {
   cancelled.listeners['runtime-failed']({ payload: 'runtime failed' });
   await cancelled.element('#choose').listeners.click();
   assert.equal(cancelled.body.dataset.state, 'idle');
+  assert.equal(cancelled.element('#retry').hidden, false);
+  await cancelled.element('#choose').listeners.click();
+  assert.equal(cancelled.element('#retry').hidden, false);
   assert.equal(cancelled.element('#workspace').hidden, false);
   assert.equal(
     cancelled.element('#workspace').textContent,
     '/Users/example/Documents/Qwen',
   );
+
+  const stopped = await createBootstrapHarness();
+  stopped.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stopped.body.dataset.state, 'stopped');
+  assert.equal(stopped.element('#title').textContent, 'Local daemon stopped');
+  assert.equal(stopped.element('#retry').hidden, false);
+  assert.equal(stopped.element('#pulse').className, 'pulse stopped');
+  await stopped.element('#choose').listeners.click();
+  assert.equal(stopped.body.dataset.state, 'stopped');
+  assert.equal(stopped.element('#title').textContent, 'Local daemon stopped');
+  assert.equal(stopped.element('#retry').hidden, false);
+  assert.equal(stopped.element('#pulse').className, 'pulse stopped');
+
+  const retryRace = await createBootstrapHarness({ deferRestart: true });
+  retryRace.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const retrying = retryRace.element('#retry').listeners.click();
+  retryRace.listeners['runtime-starting']({
+    payload: '/Users/example/Documents/Qwen',
+  });
+  retryRace.rejectRestart(
+    'Another update or local daemon action is already in progress.',
+  );
+  await retrying;
+  assert.equal(retryRace.body.dataset.state, 'starting');
+  assert.equal(retryRace.element('#title').textContent, 'Starting Qwen Code');
+  assert.equal(retryRace.element('#error').style.display, 'none');
+
+  const retryFailure = await createBootstrapHarness({ deferRestart: true });
+  retryFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const retryingFailure = retryFailure.element('#retry').listeners.click();
+  retryFailure.rejectRestart(
+    'Another update or local daemon action is already in progress.',
+  );
+  await retryingFailure;
+  assert.equal(retryFailure.body.dataset.state, 'error');
+  assert.equal(
+    retryFailure.element('#title').textContent,
+    'Qwen Code could not restart',
+  );
+  assert.equal(retryFailure.element('#retry').hidden, false);
+  assert.match(
+    retryFailure.element('#error').textContent,
+    /Another update or local daemon action is already in progress/,
+  );
+
+  for (const rejectPicker of [false, true]) {
+    for (const event of ['runtime-starting', 'runtime-failed']) {
+      const picker = await createBootstrapHarness({ rejectPicker });
+      picker.resolveBootstrapState({
+        desktopVersion: '0.2.0',
+        status: 'stopped',
+        workspace: '/Users/example/Documents/Qwen',
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const choosing = picker.element('#choose').listeners.click();
+      const starting = event === 'runtime-starting';
+      const message = 'runtime failed while choosing';
+      picker.listeners[event]({
+        payload: starting ? '/new/workspace' : message,
+      });
+      await choosing;
+      assert.equal(picker.body.dataset.state, starting ? 'starting' : 'error');
+      assert.equal(
+        picker.element('#title').textContent,
+        starting ? 'Starting Qwen Code' : 'Qwen Code could not start',
+      );
+      assert.equal(picker.element('#retry').hidden, starting);
+      assert.equal(
+        picker.element('#error').textContent,
+        starting ? '' : message,
+      );
+      if (starting) {
+        picker.listeners['runtime-failed']({ payload: message });
+        assert.equal(
+          picker.element('#workspace').textContent,
+          '/new/workspace',
+        );
+      }
+    }
+  }
+
+  const rejected = await createBootstrapHarness({ rejectPicker: true });
+  await rejected.element('#choose').listeners.click();
+  assert.equal(rejected.body.dataset.state, 'error');
+  assert.match(rejected.element('#error').textContent, /picker failed/);
 
   // When an Intel (x64) build runs under Rosetta 2 on Apple Silicon and the
   // bundled runtime fails to start, the bootstrap screen guides the user to
@@ -458,7 +566,11 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(plainUpdate.element('#update').hidden, false);
 }
 
-async function createBootstrapHarness({ rejectDownload = false } = {}) {
+async function createBootstrapHarness({
+  rejectDownload = false,
+  rejectPicker = false,
+  deferRestart = false,
+} = {}) {
   const elements = {};
   const element = (selector) => {
     elements[selector] ??= {
@@ -474,6 +586,7 @@ async function createBootstrapHarness({ rejectDownload = false } = {}) {
   const commands = [];
   const body = { dataset: {} };
   let resolveBootstrapState;
+  let rejectRestartCommand;
   const tauri = {
     core: {
       invoke: async (command) => {
@@ -492,8 +605,18 @@ async function createBootstrapHarness({ rejectDownload = false } = {}) {
           return undefined;
         }
         if (command === 'open_logs') throw new Error('no file handler');
-        if (command === 'choose_workspace') return null;
-        if (command === 'restart_runtime') return new Promise(() => {});
+        if (command === 'choose_workspace') {
+          if (rejectPicker) throw new Error('picker failed');
+          return null;
+        }
+        if (command === 'restart_runtime') {
+          if (deferRestart) {
+            return new Promise((_, reject) => {
+              rejectRestartCommand = reject;
+            });
+          }
+          return new Promise(() => {});
+        }
         throw new Error(`Unexpected desktop command: ${command}`);
       },
     },
@@ -518,6 +641,7 @@ async function createBootstrapHarness({ rejectDownload = false } = {}) {
     element,
     listeners,
     resolveBootstrapState: (state) => resolveBootstrapState(state),
+    rejectRestart: (message) => rejectRestartCommand?.(new Error(message)),
   };
 }
 
@@ -2249,10 +2373,21 @@ globalThis.fetch = async (url) => {
     'x64-linux',
     'rg',
   );
+  const nativeDarwinScan = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-x64',
+    'vendor',
+    'session-scan',
+    'x64-darwin',
+    'qwen-session-scan',
+  );
   fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
   fs.mkdirSync(path.dirname(nativeLinuxRg), { recursive: true });
+  fs.mkdirSync(path.dirname(nativeDarwinScan), { recursive: true });
   fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
   fs.writeFileSync(nativeLinuxRg, 'foreign-linux-rg');
+  fs.writeFileSync(nativeDarwinScan, 'npm-staged-darwin-x64-session-scan');
 
   const reusedNpmDist = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
@@ -2290,6 +2425,13 @@ globalThis.fetch = async (url) => {
       .update('npm-staged-darwin-x64-rg')
       .digest('hex'),
   );
+  assert.equal(
+    reusedChecksums['lib/vendor/session-scan/x64-darwin/qwen-session-scan'],
+    crypto
+      .createHash('sha256')
+      .update('npm-staged-darwin-x64-session-scan')
+      .digest('hex'),
+  );
 
   fs.rmSync(nativeDarwinRg);
   const missingNative = spawnSync(process.execPath, [testScript], {
@@ -2302,6 +2444,20 @@ globalThis.fetch = async (url) => {
     /Required vendored binary missing for desktop target darwin-x64: vendor\/ripgrep\/x64-darwin\/rg/,
   );
   fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+
+  // S3 ships session-scan on darwin-x64 as well, so a split layout missing it
+  // must fail closed instead of silently dropping the helper.
+  fs.rmSync(nativeDarwinScan);
+  const missingNativeScan = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(missingNativeScan.status, 0);
+  assert.match(
+    missingNativeScan.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+  fs.writeFileSync(nativeDarwinScan, 'npm-staged-darwin-x64-session-scan');
 
   // Legacy QWEN_CODE_ROOT (e.g. v0.29.3 darwin-arm64 before session-scan
   // existed) must succeed when rg is present and session-scan does not exist in
@@ -2415,13 +2571,388 @@ globalThis.fetch = async (url) => {
     /Required vendored binary missing for desktop target darwin-arm64: vendor\/session-scan\/arm64-darwin\/qwen-session-scan/,
   );
 
-  // Restore darwin-x64 fixture state for the final LICENSE-failure assertion.
+  // A QWEN_CODE_ROOT checkout that predates the x64 session-scan helpers
+  // (0.30.8) declares ripgrep only for these targets in its own release
+  // matrix, so preparation must not demand a helper that checkout never
+  // shipped. The self-contained table stays strict when the matrix is absent
+  // or cannot be loaded.
+  fs.rmSync(path.join(sourceRoot, 'dist', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
   fs.rmSync(path.join(sourceRoot, 'dist-native'), {
     recursive: true,
     force: true,
   });
+  const legacyScanDir = path.join(
+    sourceRoot,
+    'packages',
+    'core',
+    'vendor',
+    'session-scan',
+    'arm64-linux',
+  );
+  const legacyX64Rg = path.join(
+    sourceRoot,
+    'packages',
+    'core',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(legacyScanDir, { recursive: true });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyScanDir, 'qwen-session-scan'),
+    'legacy-arm64-scan',
+  );
+  fs.writeFileSync(legacyX64Rg, 'legacy-x64-rg');
+  const legacyReleaseMatrix = path.join(
+    sourceRoot,
+    'scripts',
+    'release-packages.mjs',
+  );
+  fs.mkdirSync(path.dirname(legacyReleaseMatrix), { recursive: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep'] }];\n",
+  );
+  const legacyX64Res = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(legacyX64Res.status, 0, legacyX64Res.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'legacy-x64-rg',
+  );
+  assert.equal(
+    fs.existsSync(
+      path.join(runtimeDir, 'qwen-code', 'lib', 'vendor', 'session-scan'),
+    ),
+    false,
+  );
+
+  // The same legacy checkout in a split layout is still accepted.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const legacyX64SplitRg = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-x64',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(legacyX64SplitRg), { recursive: true });
+  fs.writeFileSync(legacyX64SplitRg, 'legacy-split-x64-rg');
+  const legacyX64SplitRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(legacyX64SplitRes.status, 0, legacyX64SplitRes.stderr);
+
+  // If the source matrix cannot be loaded, the self-contained table keeps the
+  // fail-closed behavior: this split layout still requires the helper.
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "throw new Error('broken release matrix');\n",
+  );
+  const brokenMatrixRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(brokenMatrixRes.status, 0);
+  assert.match(
+    brokenMatrixRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+
+  // Early releases (e.g. v0.29.4) load release-packages.mjs but predate
+  // NATIVE_PLATFORM_SPECS: their macOS x64 targets shipped ripgrep only.
+  fs.rmSync(path.join(sourceRoot, 'dist-native'), {
+    recursive: true,
+    force: true,
+  });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'early-x64-rg');
+  fs.mkdirSync(legacyScanDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyScanDir, 'qwen-session-scan'),
+    'early-arm64-scan',
+  );
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    'export const INDEPENDENT_PACKAGES = [];\n',
+  );
+  const earlyX64Res = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(earlyX64Res.status, 0, earlyX64Res.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'early-x64-rg',
+  );
+
+  // When the selected checkout declares session-scan required, a normal layout
+  // missing the entire session-scan directory still fails closed instead of
+  // skipping the requirement on directory-existence heuristics.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'declared-x64-rg');
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep', 'session-scan'] }];\n",
+  );
+  const declaredMissingRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(declaredMissingRes.status, 0);
+  assert.match(
+    declaredMissingRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+  // A present but malformed NATIVE_PLATFORM_SPECS export is a broken matrix,
+  // not an early release: the strict table still demands the x64 helper.
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'malformed-x64-rg');
+  fs.mkdirSync(legacyScanDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyScanDir, 'qwen-session-scan'),
+    'malformed-arm64-scan',
+  );
+  for (const malformed of ["'not-an-array'", 'null']) {
+    fs.writeFileSync(
+      legacyReleaseMatrix,
+      `export const NATIVE_PLATFORM_SPECS = ${malformed};\n`,
+    );
+    const malformedRes = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.notEqual(malformedRes.status, 0, malformed);
+    assert.match(
+      malformedRes.stderr,
+      /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+    );
+  }
+
+  // A broken matrix must fail closed even when no session-scan trace exists
+  // anywhere: no vendor dir in the selected checkout, no split layout, and no
+  // copy staged from dist/vendor into the runtime lib dir.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'broken-no-trace-x64-rg');
+  // Every shape that yields no usable declaration for the selected target:
+  // non-array export, a module that throws on import, an empty array, an entry
+  // without requiredTools, a non-array requiredTools, an empty tool list, a
+  // list naming only tools this script cannot stage, a null entry, and a module
+  // that exports nothing at all.
+  for (const brokenShape of [
+    "export const NATIVE_PLATFORM_SPECS = 'not-an-array';",
+    "throw new Error('matrix cannot be loaded');",
+    'export const NATIVE_PLATFORM_SPECS = [];',
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64' }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: 'ripgrep' }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [] }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['bogus-tool'] }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [''] }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [123] }];",
+    'export const NATIVE_PLATFORM_SPECS = [null];',
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-arm64' }, null];",
+    '',
+    '// truncated matrix',
+  ]) {
+    fs.rmSync(runtimeDir, { recursive: true, force: true });
+    fs.writeFileSync(legacyReleaseMatrix, `${brokenShape}\n`);
+    const brokenNoTraceRes = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env,
+    });
+    const shapeLabel = brokenShape || '(empty module)';
+    assert.notEqual(brokenNoTraceRes.status, 0, shapeLabel);
+    assert.match(
+      brokenNoTraceRes.stderr,
+      /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+      shapeLabel,
+    );
+  }
+
+  // With no trace of any helper at all — dist/vendor is already gone here, so
+  // dropping the checkout's vendor dir leaves neither helper on disk — the same
+  // broken shape must still stop packaging instead of staging an empty runtime.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['bogus-tool'] }];\n",
+  );
+  const noHelperAtAllRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(noHelperAtAllRes.status, 0);
+  assert.match(
+    noHelperAtAllRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/ripgrep\/x64-darwin\/rg/,
+  );
+
+  // A declaration naming a known tool stays usable even when it also lists a
+  // tool this script cannot stage: only wholly unusable lists are broken data.
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'mixed-declaration-x64-rg');
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep', 'bogus-tool'] }];\n",
+  );
+  const mixedDeclarationRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(mixedDeclarationRes.status, 0, mixedDeclarationRes.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'mixed-declaration-x64-rg',
+  );
+
+  // An early release (module loads, no NATIVE_PLATFORM_SPECS export) stays
+  // accepted on a target whose pre-S3 table already required session-scan:
+  // arm64 has no late-target filtering to mask the early-release exclusion.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const earlyArm64Rg = path.join(
+    sourceRoot,
+    'packages',
+    'core',
+    'vendor',
+    'ripgrep',
+    'arm64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(earlyArm64Rg), { recursive: true });
+  fs.writeFileSync(earlyArm64Rg, 'early-arm64-rg');
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    'export const INDEPENDENT_PACKAGES = [];\n',
+  );
+  const earlyArm64Res = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: arm64Env,
+  });
+  assert.equal(earlyArm64Res.status, 0, earlyArm64Res.stderr);
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.rmSync(path.join(sourceRoot, 'scripts'), { recursive: true, force: true });
+
+  // Default local packaging (QWEN_CODE_ROOT unset) reads this repository's own
+  // manifest, so a missing required helper fails closed there too.
+  const repoVendorRg = path.join(
+    directory,
+    'packages',
+    'core',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  fs.cpSync(path.join(sourceRoot, 'dist'), path.join(directory, 'dist'), {
+    recursive: true,
+  });
+  fs.cpSync(
+    path.join(sourceRoot, 'package.json'),
+    path.join(directory, 'package.json'),
+  );
+  fs.cpSync(path.join(sourceRoot, 'LICENSE'), path.join(directory, 'LICENSE'));
+  fs.mkdirSync(path.dirname(repoVendorRg), { recursive: true });
+  fs.writeFileSync(repoVendorRg, 'repo-root-x64-rg');
+  const repoMatrix = path.join(directory, 'scripts', 'release-packages.mjs');
+  fs.mkdirSync(path.dirname(repoMatrix), { recursive: true });
+  fs.writeFileSync(
+    repoMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep', 'session-scan'] }];\n",
+  );
+  const envWithoutRoot = { ...env };
+  delete envWithoutRoot.QWEN_CODE_ROOT;
+  const repoManifestRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: envWithoutRoot,
+  });
+  assert.notEqual(repoManifestRes.status, 0);
+  assert.match(
+    repoManifestRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+  // Without a manifest the older-checkout tolerance still applies.
+  fs.rmSync(repoMatrix);
+  const noManifestRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: envWithoutRoot,
+  });
+  assert.equal(noManifestRes.status, 0, noManifestRes.stderr);
+  for (const rel of ['dist', 'scripts', 'packages/core', 'LICENSE']) {
+    fs.rmSync(path.join(directory, rel), { recursive: true, force: true });
+  }
+  fs.rmSync(path.join(directory, 'package.json'), { force: true });
+
+  // Restore darwin-x64 fixture state for the final LICENSE-failure assertion.
   fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
+  fs.mkdirSync(path.dirname(nativeDarwinScan), { recursive: true });
   fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+  fs.writeFileSync(nativeDarwinScan, 'npm-staged-darwin-x64-session-scan');
 
   const marker = path.join(runtimeDir, 'qwen-code', 'complete-marker');
   fs.writeFileSync(marker, 'preserve me');
@@ -2578,17 +3109,6 @@ function testBootstrapBridgeConfiguration() {
     [...registered].sort(),
     'build.rs must list exactly the commands main.rs registers.',
   );
-  for (const command of listed) {
-    assert.ok(
-      capability.permissions.includes(`allow-${command.replaceAll('_', '-')}`),
-      `The bootstrap capability must grant ${command}.`,
-    );
-  }
-  assert.ok(
-    registered.includes('change_zoom'),
-    'The zoom shortcut script invokes change_zoom; renaming the command means renaming it there too.',
-  );
-
   const webShellCapability = JSON.parse(
     fs.readFileSync(
       path.join(
@@ -2600,14 +3120,28 @@ function testBootstrapBridgeConfiguration() {
       'utf8',
     ),
   );
+  for (const command of listed) {
+    const permission = `allow-${command.replaceAll('_', '-')}`;
+    assert.ok(
+      capability.permissions.includes(permission) ||
+        webShellCapability.permissions.includes(permission),
+      `A desktop capability must grant ${command}.`,
+    );
+  }
+  assert.ok(
+    registered.includes('change_zoom'),
+    'The zoom shortcut script invokes change_zoom; renaming the command means renaming it there too.',
+  );
+
   assert.equal(webShellCapability.local, false);
   assert.deepEqual(webShellCapability.remote, {
     urls: ['http://127.0.0.1:*'],
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
   // The daemon-served page reaches the external-URL opener, the zoom
-  // shortcut, and the desktop Conversations-folder setting (#19428). The
-  // workspace, updater, and log commands stay bootstrap-only.
+  // shortcut, the desktop Conversations-folder setting (#19428), and the
+  // live Web Preview origin registration (#21395). The workspace, updater,
+  // and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
     {
@@ -2618,6 +3152,7 @@ function testBootstrapBridgeConfiguration() {
     'allow-choose-conversations-dir',
     'allow-conversations-dir-state',
     'allow-reset-conversations-dir',
+    'allow-set-web-preview-origin',
   ]);
 
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);

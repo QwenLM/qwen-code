@@ -289,6 +289,7 @@ final class JournalLifecycleAuthorization {
         }
         String mode = row.selectedApprovalMode() != null ? row.selectedApprovalMode() : row.approvalMode();
         if (!WorkspaceToolProfiles.supportsApprovalMode(mode)
+                || !WorkspaceToolProfiles.admitsExternalApprovalMode(row.toolProfile(), mode)
                 || row.approvalRevision() < 0 || row.approvalRevision() > 9_007_199_254_740_991L) {
             throw JournalStoreRows.conflict("approval_selection_conflict", "The approval selection is invalid.");
         }

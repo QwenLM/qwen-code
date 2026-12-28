@@ -11,6 +11,15 @@ import type {
   SendTypingResp,
   BaseInfo,
 } from './types.js';
+import {
+  WEIXIN_API_TIMEOUT_MS,
+  WEIXIN_GET_UPDATES_PATH,
+  WEIXIN_ILINK_PROTOCOL_VERSION,
+  WEIXIN_POLL_TIMED_OUT,
+  WEIXIN_SEND_MESSAGE_PATH,
+  buildWeixinBaseInfo,
+  parseWeixinJsonObject,
+} from './weixin-protocol.js';
 
 // ── Error handling ────────────────────────────────────────────────
 
@@ -77,11 +86,6 @@ async function retryWithBackoff<T>(
   throw lastError;
 }
 
-// iLink Bot API protocol version we are compatible with.
-// Used both in the request body (base_info.channel_version) and in the
-// iLink-App-ClientVersion header (encoded as 0x00MMNNPP).
-const ILINK_PROTOCOL_VERSION = '2.1.3';
-
 function buildClientVersion(version: string): number {
   const parts = version.split('.').map((p) => parseInt(p, 10));
   const major = parts[0] ?? 0;
@@ -91,7 +95,7 @@ function buildClientVersion(version: string): number {
 }
 
 function baseInfo(): BaseInfo {
-  return { channel_version: ILINK_PROTOCOL_VERSION };
+  return buildWeixinBaseInfo();
 }
 
 function randomUin(): string {
@@ -106,7 +110,7 @@ export function buildHeaders(token?: string): Record<string, string> {
     'X-WECHAT-UIN': randomUin(),
     'iLink-App-Id': 'bot',
     'iLink-App-ClientVersion': String(
-      buildClientVersion(ILINK_PROTOCOL_VERSION),
+      buildClientVersion(WEIXIN_ILINK_PROTOCOL_VERSION),
     ),
   };
   if (token) {
@@ -116,23 +120,39 @@ export function buildHeaders(token?: string): Record<string, string> {
   return headers;
 }
 
+export interface WeixinRequestOptions {
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+}
+
 async function post<T>(
   baseUrl: string,
   path: string,
   body: unknown,
   token?: string,
-  timeoutMs = 40000,
+  timeoutMs?: number,
   signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const timeout =
+    timeoutMs !== undefined
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : undefined;
+  const onAbort = () => controller.abort();
 
   if (signal) {
-    signal.addEventListener('abort', () => controller.abort(), { once: true });
+    if (signal.aborted) {
+      if (timeout !== undefined) clearTimeout(timeout);
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   }
 
   try {
-    const resp = await fetch(`${baseUrl}${path}`, {
+    const resp = await fetchImpl(`${baseUrl}${path}`, {
       method: 'POST',
       headers: buildHeaders(token),
       body: JSON.stringify(body),
@@ -144,14 +164,13 @@ async function post<T>(
       let errcode: number | undefined;
       let errmsg: string | undefined;
       try {
-        const errBody = (await resp.json()) as {
-          ret?: number;
-          errcode?: number;
-          errmsg?: string;
-        };
-        ret = errBody.ret;
-        errcode = errBody.errcode;
-        errmsg = errBody.errmsg;
+        const errBody: unknown = await resp.json();
+        if (errBody && typeof errBody === 'object' && !Array.isArray(errBody)) {
+          const rec = errBody as Record<string, unknown>;
+          if (typeof rec['ret'] === 'number') ret = rec['ret'];
+          if (typeof rec['errcode'] === 'number') errcode = rec['errcode'];
+          if (typeof rec['errmsg'] === 'string') errmsg = rec['errmsg'];
+        }
       } catch {
         // ignore parse errors — use status-based message
       }
@@ -160,9 +179,96 @@ async function post<T>(
         : `WeChat API error (HTTP ${resp.status})`;
       throw new WeixinApiError(message, resp.status, ret, errcode);
     }
-    return (await resp.json()) as T;
+    // Read raw response text first so transport/stream interruptions (e.g.
+    // TypeError('terminated'), ECONNRESET, AbortError) propagate unwrapped,
+    // preserving Legacy retryWithBackoff behavior while managed single-shot
+    // callers still classify them as unknown (`definitive: false`).
+    const rawBody = await resp.text();
+    let parsed: unknown;
+    try {
+      parsed = parseWeixinJsonObject(rawBody);
+    } catch {
+      throw new WeixinApiError(
+        `WeChat API returned an unreadable response body (HTTP ${resp.status})`,
+        resp.status,
+      );
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new WeixinApiError(
+        `WeChat API returned a non-object JSON response (HTTP ${resp.status})`,
+        resp.status,
+      );
+    }
+    return parsed as T;
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * Single non-retrying POST to `/ilink/bot/getupdates`. Distinguishes a poll
+ * timeout (returns an empty response preserving the cursor) from an external
+ * caller abort (propagates the AbortError immediately so shutdown never hangs).
+ */
+export async function getUpdatesOnce(
+  baseUrl: string,
+  token: string,
+  getUpdatesBuf: string,
+  options: WeixinRequestOptions = {},
+): Promise<GetUpdatesResp> {
+  const body: GetUpdatesReq = {
+    get_updates_buf: getUpdatesBuf,
+    base_info: baseInfo(),
+  };
+  const timeoutMs = options.timeoutMs ?? WEIXIN_API_TIMEOUT_MS;
+  let timedOut = false;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timeout);
+      controller.abort();
+    } else {
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
+  try {
+    return await post<GetUpdatesResp>(
+      baseUrl,
+      WEIXIN_GET_UPDATES_PATH,
+      body,
+      token,
+      undefined,
+      controller.signal,
+      options.fetchImpl,
+    );
+  } catch (err: unknown) {
+    if (
+      timedOut &&
+      !options.signal?.aborted &&
+      err instanceof Error &&
+      err.name === 'AbortError'
+    ) {
+      const empty: GetUpdatesResp = {
+        ret: 0,
+        msgs: [],
+        get_updates_buf: getUpdatesBuf,
+      };
+      Object.defineProperty(empty, WEIXIN_POLL_TIMED_OUT, {
+        value: true,
+        enumerable: false,
+      });
+      return empty;
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -180,7 +286,7 @@ export async function getUpdates(
   try {
     return await post<GetUpdatesResp>(
       baseUrl,
-      '/ilink/bot/getupdates',
+      WEIXIN_GET_UPDATES_PATH,
       body,
       token,
       timeoutMs,
@@ -194,30 +300,49 @@ export async function getUpdates(
   }
 }
 
+/**
+ * Single non-retrying POST to `/ilink/bot/sendmessage`. Used directly by the
+ * managed path (at-most-once semantics forbid blind retries) and wrapped in
+ * `retryWithBackoff` by Legacy `sendMessage`.
+ */
+export async function sendMessageOnce(
+  baseUrl: string,
+  token: string,
+  msg: SendMessageReq['msg'],
+  options: WeixinRequestOptions = {},
+): Promise<void> {
+  const body: SendMessageReq = { msg, base_info: baseInfo() };
+  const resp = await post<Record<string, unknown>>(
+    baseUrl,
+    WEIXIN_SEND_MESSAGE_PATH,
+    body,
+    token,
+    options.timeoutMs ?? 40000,
+    options.signal,
+    options.fetchImpl,
+  );
+  const ret = resp['ret'];
+  const errcode = resp['errcode'];
+  const errmsg = typeof resp['errmsg'] === 'string' ? resp['errmsg'] : '';
+  const retOk = ret === undefined || ret === 0;
+  const errcodeOk = errcode === undefined || errcode === 0;
+  if (!retOk || !errcodeOk) {
+    throw new WeixinApiError(
+      `sendMessage failed: ret=${String(ret)} errcode=${String(errcode)} ${errmsg}`,
+      200,
+      typeof ret === 'number' ? ret : undefined,
+      typeof errcode === 'number' ? errcode : undefined,
+    );
+  }
+}
+
 export async function sendMessage(
   baseUrl: string,
   token: string,
   msg: SendMessageReq['msg'],
 ): Promise<void> {
-  const body: SendMessageReq = { msg, base_info: baseInfo() };
-
   await retryWithBackoff(async (_attempt) => {
-    const resp = await post<{
-      ret?: number;
-      errcode?: number;
-      errmsg?: string;
-    }>(baseUrl, '/ilink/bot/sendmessage', body, token);
-    if (
-      (resp.ret !== undefined && resp.ret !== 0) ||
-      (resp.errcode !== undefined && resp.errcode !== 0)
-    ) {
-      throw new WeixinApiError(
-        `sendMessage failed: ret=${resp.ret} errcode=${resp.errcode} ${resp.errmsg || ''}`,
-        200,
-        resp.ret,
-        resp.errcode,
-      );
-    }
+    await sendMessageOnce(baseUrl, token, msg);
   });
 }
 
@@ -232,7 +357,13 @@ export async function getConfig(
     context_token: contextToken,
     base_info: baseInfo(),
   };
-  return post<GetConfigResp>(baseUrl, '/ilink/bot/getconfig', body, token);
+  return post<GetConfigResp>(
+    baseUrl,
+    '/ilink/bot/getconfig',
+    body,
+    token,
+    40000,
+  );
 }
 
 export async function sendTyping(
@@ -241,7 +372,13 @@ export async function sendTyping(
   req: Omit<SendTypingReq, 'base_info'>,
 ): Promise<SendTypingResp> {
   const body: SendTypingReq = { ...req, base_info: baseInfo() };
-  return post<SendTypingResp>(baseUrl, '/ilink/bot/sendtyping', body, token);
+  return post<SendTypingResp>(
+    baseUrl,
+    '/ilink/bot/sendtyping',
+    body,
+    token,
+    40000,
+  );
 }
 
 interface GetUploadUrlReq {
@@ -298,6 +435,7 @@ export async function getUploadUrl(
       '/ilink/bot/getuploadurl',
       body,
       token,
+      40000,
     );
 
     // Check API-level error first

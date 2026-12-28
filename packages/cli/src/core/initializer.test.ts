@@ -31,18 +31,20 @@ const mockConnect = vi.fn();
 const mockGetInstance = vi.fn().mockResolvedValue({ connect: mockConnect });
 const mockLogIdeConnection = vi.fn();
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    IdeClient: {
-      getInstance: (...args: unknown[]) => mockGetInstance(...args),
-    },
-    IdeConnectionEvent: vi.fn().mockImplementation((type) => ({ type })),
-    IdeConnectionType: { START: 'start' },
-    logIdeConnection: (...args: unknown[]) => mockLogIdeConnection(...args),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/ide/ide-client.js', () => ({
+  IdeClient: {
+    getInstance: (...args: unknown[]) => mockGetInstance(...args),
+  },
+}));
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/types.js', () => ({
+  IdeConnectionEvent: vi.fn().mockImplementation((type) => ({ type })),
+  IdeConnectionType: { START: 'start' },
+}));
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/loggers.js', () => ({
+  logIdeConnection: (...args: unknown[]) => mockLogIdeConnection(...args),
+}));
 
 describe('initializeApp', () => {
   let mockConfig: {
@@ -145,12 +147,26 @@ describe('initializeApp', () => {
   it.each<{
     label: string;
     allow?: boolean;
+    user?: SettingsFile['settings'];
     workspace?: SettingsFile['settings'];
     system?: SettingsFile['settings'];
     expected?: string;
   }>([
     { label: 'model-only override', expected: 'user-model' },
     { label: 'explicit CLI selection', allow: false },
+    {
+      label: 'no saved subscription model',
+      user: {
+        security: { auth: { selectedType: AuthType.QWEN_SUBSCRIPTION } },
+      },
+    },
+    {
+      label: 'a model saved under a different authentication type',
+      user: {
+        security: { auth: { selectedType: AuthType.USE_OPENAI } },
+        model: { name: 'api-model' },
+      },
+    },
     {
       label: 'empty workspace endpoint',
       workspace: { model: { name: 'saved-model', baseUrl: '' } },
@@ -181,7 +197,7 @@ describe('initializeApp', () => {
     },
   ])(
     'resolves the startup subscription fallback for $label',
-    async ({ allow = true, workspace, system, expected }) => {
+    async ({ allow = true, user, workspace, system, expected }) => {
       mockConfig
         .getModelsConfig()
         .getCurrentAuthType.mockReturnValue(AuthType.QWEN_SUBSCRIPTION);
@@ -195,10 +211,12 @@ describe('initializeApp', () => {
       const settings = new LoadedSettings(
         layer(system),
         layer(),
-        layer({
-          security: { auth: { selectedType: AuthType.QWEN_SUBSCRIPTION } },
-          model: { name: 'user-model' },
-        }),
+        layer(
+          user ?? {
+            security: { auth: { selectedType: AuthType.QWEN_SUBSCRIPTION } },
+            model: { name: 'user-model' },
+          },
+        ),
         layer({ model: { name: 'saved-model' }, ...workspace }),
         true,
         new Set(),

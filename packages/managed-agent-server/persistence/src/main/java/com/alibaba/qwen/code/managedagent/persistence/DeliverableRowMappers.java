@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.AttachContentCommand;
+import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.ContentProvenance;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.DeliverableRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.TurnAttributionRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
@@ -155,6 +157,15 @@ final class DeliverableRowMappers {
         }
     }
 
+    static void updateContentAttribution(JdbcTemplate jdbc, RawDeliverable attached, String mergedAction) {
+        jdbc.update("UPDATE ma_session_deliverable_turn SET action = ?, revision = ?, source = ?,"
+                        + " tool_name = ?, tool_call_id = ?, hook_event_name = ?, occurred_at = ?"
+                        + " WHERE tenant_id = ? AND session_id = ? AND deliverable_id = ? AND turn_id = ?",
+                mergedAction, attached.revision(), attached.source(), attached.toolName(),
+                attached.toolCallId(), attached.hookEventName(), attached.updatedAt(),
+                attached.tenantId(), attached.sessionId(), attached.deliverableId(), attached.latestTurnId());
+    }
+
     static <T> T executeWithRetry(Supplier<T> action) {
         for (int attempt = 1; ; attempt++) {
             try {
@@ -301,13 +312,16 @@ final class DeliverableRowMappers {
                     createdAt, now, version + 1);
         }
 
-        RawDeliverable withAttachedContent(String nextObjectKey, String nextSha256,
-                long nextSizeBytes, String nextMimeType, long nextRevision, long now) {
+        RawDeliverable withAttachedContent(AttachContentCommand command,
+                String nextMimeType, long nextRevision, ContentProvenance provenance, long now) {
             return new RawDeliverable(tenantId, sessionId, deliverableId,
-                    dedupeKey, kind, storage, source, status, "available",
+                    dedupeKey, kind, storage, provenance == null ? source : provenance.source(), status, "available",
                     title, description, workspacePath, managedId, url, nextMimeType,
-                    nextSizeBytes, nextSha256, nextObjectKey, metadata, nextRevision,
-                    latestTurnId, toolName, toolCallId, hookEventName,
+                    command.sizeBytes(), command.sha256(), command.objectKey(), metadata, nextRevision,
+                    provenance == null ? latestTurnId : provenance.turnId(),
+                    provenance == null ? toolName : provenance.toolName(),
+                    provenance == null ? toolCallId : provenance.toolCallId(),
+                    provenance == null ? hookEventName : provenance.hookEventName(),
                     createdAt, now, version + 1);
         }
 

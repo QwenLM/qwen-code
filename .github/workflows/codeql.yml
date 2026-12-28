@@ -3,12 +3,11 @@ name: 'CodeQL'
 # CodeQL used to be a per-push job in ci.yml. Security findings rarely change
 # commit-to-commit and the scan is non-blocking (never a required check), so
 # running it on every merge to `main` just piled onto the scarce hosted Linux
-# pool. Run it on a nightly schedule (plus manual dispatch) instead; findings
-# still surface in the Security tab. If fresher results are wanted, add a
-# path-filtered `push` trigger for security-relevant sources.
+# pool. Run it on an off-peak nightly schedule (plus manual dispatch) instead;
+# findings still surface in the Security tab.
 on:
   schedule:
-    - cron: '0 3 * * *' # nightly (~03:00 UTC), staggered from the E2E nightly
+    - cron: '0 19 * * *' # nightly (~19:00 UTC / 03:00 CST), off-peak on ECS and staggered from E2E
   workflow_dispatch:
 
 permissions:
@@ -23,21 +22,27 @@ concurrency:
 jobs:
   codeql:
     name: 'CodeQL (${{ matrix.name || matrix.language }})'
-    runs-on: 'ubuntu-latest'
+    # Runs only on `schedule` (default branch) and maintainer `workflow_dispatch`,
+    # never on untrusted fork PRs, so the persistent ECS pool is safe. Route
+    # only JavaScript legs to ECS: run 50288272715 finished the JS legs in
+    # 8.1-16.5m on ECS while both Maven Java legs timed out at 30m downloading
+    # from Maven Central over the Hangzhou egress path (vs ~7m on ubuntu-latest).
+    # Kill-switch: MAINTAINER_ECS_RUNNER_DISABLED.
+    runs-on: '${{ (matrix.language == ''javascript'' && github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     strategy:
       fail-fast: false
       matrix:
         include:
           - language: 'javascript'
-            timeout: 240
+            timeout: 90
           - language: 'javascript'
             name: 'harness'
             category: 'harness'
-            timeout: 120
+            timeout: 60
           - language: 'javascript'
             name: 'web-shell'
             category: 'web-shell'
-            timeout: 90
+            timeout: 45
           - language: 'java'
             timeout: 30
             sourceroot: 'packages/sdk-java'
@@ -46,37 +51,47 @@ jobs:
             category: 'managed-agent-server'
             timeout: 30
             sourceroot: 'packages/managed-agent-server'
-    # One job per source tree, each with its own measured cap: a shared job let
-    # the JavaScript leg's overrun kill the Java analysis with it. The caps stay
-    # finite so a runner that drops its heartbeat mid-analysis can't hold a slot
-    # for the default 6h.
+    # One job per source tree, each with a tight measured cap so a stuck runner
+    # or query regression fails loudly instead of holding a slot for hours.
     #
-    # Re-measure the caps as the trees grow — they are moving targets. On
-    # 2026-11-25 (run 45538479759), `CodeQL (javascript)` extracted 9,527 files
-    # (1.12 GiB relations) and finished 89/89 queries in 109.4m. Splitting
-    # `packages/harness` and `packages/qwen` (~4,558 extracted files, 12-17m
-    # measured) into their own `javascript` leg (#18408) brought the primary leg
-    # back to 10,585 files (1.29 GiB relations, 150.5m on 2026-12-13). Within
-    # three days it grew +1,155 files to 11,740 (1.38 GiB relations) and
-    # cancelled at 180m with 88/89 queries done on 2026-12-16 (run 49707838365,
-    # #20857); `packages/web-shell` alone accounted for 2,590 extracted files
-    # (+535 in those three days). Splitting `packages/web-shell` into its own
-    # `javascript` leg via `config` (`paths`/`paths-ignore`, not `source-root`,
-    # so SARIF URIs stay repo-root-relative) brings the primary leg back to
-    # ~9,150 files. Even after the split, run 49965496343 hit 180m with
-    # BrokenCryptoAlgorithm still evaluating (88/89 complete, #21053). Allow
-    # another hour without splitting CLI and core data flow. Keeping `config`
-    # off the matrix entry preserves `computeAutomationID`'s default category on
-    # the primary leg (Security tab continuity). Both buildless Java legs take
-    # 6.5-11.7m normally and hit 15m when `depgraph-maven-plugin` retried slow
-    # Maven Central responses (2026-11-27, 2026-12-03), so their cap is 30m.
+    # Local CodeQL 2.27.7 profiling against run 50215238724 (cancelled at 240m
+    # with BrokenCryptoAlgorithm past 221m; 9,486 files / 1.11 GiB relations)
+    # showed test files accounted for 70% of primary relation size (4,718 files /
+    # 780.52 MiB vs 4,811 production files / 333.20 MiB) and wired test mocks
+    # into the production taint graph. Excluding tests, mocks, fixtures, and
+    # stories in `.github/codeql/javascript-*.yml` keeps CLI and core production
+    # cross-package data flow and the full default security query suite intact
+    # while cutting BrokenCryptoAlgorithm from >221m to 6-11m even on 4-core
+    # hosted runners (and faster on ECS). Keeping `config-file` off the matrix
+    # entry preserves `computeAutomationID`'s default category on the primary
+    # leg (Security tab continuity). Both buildless Java legs take 6.5-11.7m
+    # normally and can spike during slow Maven Central retries, so their cap is
+    # 30m.
     timeout-minutes: '${{ matrix.timeout }}'
     steps:
+      - name: 'Restore workspace ownership'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          set -uo pipefail
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
+          if [ "$RUNNER_UID" != "0" ]; then
+            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
+          fi
+          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
 
+      - name: 'Check disk floor'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
+
       - name: 'Initialize CodeQL'
-        uses: 'github/codeql-action/init@df559355d593797519d70b90fc8edd5db049e7a2' # ratchet:github/codeql-action/init@v3
+        # Pin to v4.39.7 for the Node 24 runtime and native linux-arm64 bundle
+        # selection (`getBundlePlatform`). The arm64 half is forward cover: the
+        # `ecs-qwen` fleet above is x64 and the ARM64 fleet has no such label.
+        uses: 'github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c' # ratchet:github/codeql-action/init@v4
         with:
           languages: '${{ matrix.language }}'
           # The Maven modules depend on each other through locally installed
@@ -93,7 +108,12 @@ jobs:
           # hashes every matrix key into the default category when `category` is
           # unset, so adding a matrix key would fork the primary JS category in
           # the Security tab.
-          config: "${{ matrix.language == 'javascript' && ((matrix.name == 'harness' && 'paths: [packages/harness, packages/qwen]') || (matrix.name == 'web-shell' && 'paths: [packages/web-shell]') || 'paths-ignore: [packages/harness, packages/qwen, packages/web-shell]') || '' }}"
+          config-file: "${{ matrix.language == 'javascript' && format('.github/codeql/javascript-{0}.yml', matrix.name || 'primary') || '' }}"
+          # Cap CPU and RAM on shared multi-tenant ECS hosts (18-20 runner slots
+          # per host) so CodeQL does not starve co-located CI jobs; leave empty
+          # on GitHub-hosted runners so CodeQL auto-sizes to the VM.
+          threads: "${{ runner.environment == 'self-hosted' && '8' || '' }}"
+          ram: "${{ runner.environment == 'self-hosted' && '32768' || '' }}"
           # Parallel `javascript` legs on `main` share the TRAP cache key
           # (`codeql-trap-1-<cli>-<language>-<sha>`, without `category`), so
           # concurrent uploads collide on `saveCache`; scheduled/manual runs on
@@ -101,14 +121,16 @@ jobs:
           trap-caching: false
 
       - name: 'Perform CodeQL Analysis'
-        uses: 'github/codeql-action/analyze@df559355d593797519d70b90fc8edd5db049e7a2' # ratchet:github/codeql-action/analyze@v3
+        uses: 'github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c' # ratchet:github/codeql-action/analyze@v4
         with:
           category: '${{ matrix.category }}'
 
   # The scan is schedule-only and never a required check, so a dead nightly is
   # otherwise silent (#13249). `always()` because an overrun leg reports
   # `cancelled`, which `failure()` misses. Scheduled runs only: they are the
-  # ones on `main`, and a dispatch is somebody already watching.
+  # ones on `main`, and a dispatch is somebody already watching. Keep this job
+  # on GitHub-hosted `ubuntu-latest` so an ECS pool outage cannot silence the
+  # failure report.
   report_failure:
     name: 'Report a CodeQL scan that did not finish'
     needs: ['codeql']

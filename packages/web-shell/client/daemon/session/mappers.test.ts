@@ -171,6 +171,53 @@ it('attributes a live model switch to the active session', () => {
   expect(after.currentModelSessionId).toBe('observer');
 });
 
+it('updates contextWindow from known models on model_switched and preserves it when unknown', () => {
+  const models = [
+    { id: 'model-a', label: 'Model A', contextWindow: 65_536 },
+    { id: 'model-b', label: 'Model B', contextWindow: 262_144 },
+    { id: 'model-c', label: 'Model C' },
+  ];
+  const switched = applyEvent(
+    {
+      status: 'connected',
+      currentModel: 'model-a',
+      contextWindow: 65_536,
+      models,
+    },
+    {
+      v: 1,
+      id: 1,
+      type: 'model_switched',
+      data: { sessionId: 'session-a', modelId: 'model-b' },
+    } as DaemonEvent,
+  );
+  expect(switched.currentModel).toBe('model-b');
+  expect(switched.contextWindow).toBe(262_144);
+
+  const preserved = applyEvent(switched, {
+    v: 1,
+    id: 2,
+    type: 'model_switched',
+    data: { sessionId: 'session-a', modelId: 'model-c' },
+  } as DaemonEvent);
+  expect(preserved.currentModel).toBe('model-c');
+  expect(preserved.contextWindow).toBe(262_144);
+
+  const sameModelOverride = applyEvent(
+    {
+      ...switched,
+      contextWindow: 512_000,
+    },
+    {
+      v: 1,
+      id: 3,
+      type: 'model_switched',
+      data: { sessionId: 'session-a', modelId: 'model-b' },
+    } as DaemonEvent,
+  );
+  expect(sameModelOverride.contextWindow).toBe(512_000);
+});
+
 function availableCommandsEvent(
   availableCommands: Array<Record<string, unknown>>,
   availableSkills: string[],
@@ -2195,4 +2242,38 @@ it('preserves reasoningPreview and description when applySessionConfigContext up
     }),
   ]);
   expect(after.currentModelSessionId).toBe('session-1');
+});
+
+it('preserves provider route metadata when session context replaces model details', () => {
+  const providers = workspaceProvidersWithConfigOptions(undefined);
+  const providerModel = providers.providers[0]!.models[0]!;
+  providerModel.preferenceKey = 'qwen-oauth/qwen3.8-max#route-a';
+  providerModel.registryRouteKey = 'route-a';
+  providerModel.endpointHost = 'api.example.test';
+  const current: DaemonConnectionState = {
+    status: 'connected',
+    providers,
+    models: mapProviderStatus(providers).models,
+  };
+  const after = applySessionConfigContext(
+    current,
+    {
+      v: 1,
+      sessionId: 'session-route',
+      workspaceCwd: '/workspace',
+      state: {
+        models: {
+          currentModelId: 'qwen3.8-max',
+          availableModels: [{ modelId: 'qwen3.8-max', name: 'Qwen 3.8 Max' }],
+        },
+      },
+    },
+    current.models,
+  );
+  expect(after.models?.[0]).toMatchObject({
+    id: 'qwen3.8-max',
+    preferenceKey: 'qwen-oauth/qwen3.8-max#route-a',
+    registryRouteKey: 'route-a',
+    endpointHost: 'api.example.test',
+  });
 });

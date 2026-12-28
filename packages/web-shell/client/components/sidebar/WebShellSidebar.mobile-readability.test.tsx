@@ -240,6 +240,40 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
     expect(onOpenSessions).toHaveBeenCalledOnce();
   });
 
+  it('keeps the language picker in phone navigation without a theme control', async () => {
+    const onLanguageChange = vi.fn();
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      footer: { items: ['settings'] },
+      commandPalette: {
+        languageAction: { label: 'Set UI language', change: onLanguageChange },
+      },
+    });
+    await flushSidebar();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-navigation-trigger]',
+        )!
+        .click(),
+    );
+    const sheet = portalRoot.querySelector('[data-web-shell-sidebar-more]')!;
+    const picker = sheet.querySelector<HTMLSelectElement>(
+      'select[aria-label="Set UI language"]',
+    )!;
+    expect(picker).not.toBeNull();
+    expect(
+      sheet.querySelector('button[aria-label="Switch to dark theme"]'),
+    ).toBeNull();
+    act(() => {
+      picker.value = 'ja';
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(onLanguageChange).toHaveBeenCalledExactlyOnceWith('ja');
+  });
+
   it('keeps the standalone version when the host hides Settings and theme', async () => {
     renderSidebar({
       layout: 'rail',
@@ -288,9 +322,10 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
           approval ? styles.sessionApprovalDot : styles.sessionQuestionDot,
         ),
       ).toBe(true);
-      expect(
-        dots[0]?.classList.contains(styles.sessionConcurrentBackground),
-      ).toBe(true);
+      expect(dots[0]?.getAttribute('data-web-shell-session-status-icon')).toBe(
+        approval ? 'approval' : 'question',
+      );
+      expect(dots[0]?.querySelector('svg')).not.toBeNull();
       expect(
         row
           .querySelector(`.${styles.sessionAttention}`)
@@ -837,7 +872,7 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
           .click(),
       );
 
-    // Disabled baseline: Live stays in the tools section after Channels and Live monitor.
+    // Disabled baseline: Live stays in the tools section after Channels.
     renderSidebar({
       layout: 'rail',
       mobileOpen: true,
@@ -845,29 +880,18 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       showLive: true,
       onOpenLive: () => {},
       onOpenEventInbox: () => {},
-      onOpenLiveMonitor: () => {},
       canOpenSessionsOverview: true,
       footer: { items: ['sessionsOverview'] },
       primaryNav: {
-        items: [
-          'eventInbox',
-          'liveMonitor',
-          'channels',
-          'live',
-          'goals',
-          'plugins',
-        ],
+        items: ['eventInbox', 'channels', 'live', 'goals', 'plugins'],
       },
     });
     await flushSidebar();
     openSheet();
     const disabledLabels = navLabels();
-    expect(disabledLabels.indexOf('Live monitor')).toBeGreaterThan(-1);
+    expect(disabledLabels.indexOf('Live monitor')).toBe(-1);
     expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
       disabledLabels.indexOf('Channels'),
-    );
-    expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
-      disabledLabels.indexOf('Live monitor'),
     );
 
     // Enabled via realtime_voice_web: Live moves right below Home / Session Overview.
@@ -883,25 +907,17 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       showLive: true,
       onOpenLive: () => {},
       onOpenEventInbox: () => {},
-      onOpenLiveMonitor: () => {},
       canOpenSessionsOverview: true,
       footer: { items: ['sessionsOverview'] },
       primaryNav: {
-        items: [
-          'eventInbox',
-          'liveMonitor',
-          'channels',
-          'live',
-          'goals',
-          'plugins',
-        ],
+        items: ['eventInbox', 'channels', 'live', 'goals', 'plugins'],
       },
     });
     await flushSidebar();
     const enabledLabels = navLabels();
-    expect(enabledLabels.indexOf('Live monitor')).toBeGreaterThan(-1);
+    expect(enabledLabels.indexOf('Live monitor')).toBe(-1);
     expect(enabledLabels.indexOf('Live')).toBeLessThan(
-      enabledLabels.indexOf('Live monitor'),
+      enabledLabels.indexOf('Event Inbox'),
     );
     expect(enabledLabels.indexOf('Live')).toBeLessThan(
       enabledLabels.indexOf('Channels'),
@@ -927,24 +943,17 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
         showLive: true,
         onOpenLive: () => {},
         onOpenEventInbox: () => {},
-        onOpenLiveMonitor: () => {},
         canOpenSessionsOverview: true,
         footer: { items: ['sessionsOverview'] },
         primaryNav: {
-          items: [
-            'eventInbox',
-            'liveMonitor',
-            'channels',
-            'live',
-            'goals',
-            'plugins',
-          ],
+          items: ['eventInbox', 'channels', 'live', 'goals', 'plugins'],
         },
       });
       await flushSidebar();
       const connectionFallbackLabels = navLabels();
+      expect(connectionFallbackLabels.indexOf('Live monitor')).toBe(-1);
       expect(connectionFallbackLabels.indexOf('Live')).toBeLessThan(
-        connectionFallbackLabels.indexOf('Live monitor'),
+        connectionFallbackLabels.indexOf('Event Inbox'),
       );
       expect(connectionFallbackLabels.indexOf('Live')).toBeLessThan(
         connectionFallbackLabels.indexOf('Channels'),

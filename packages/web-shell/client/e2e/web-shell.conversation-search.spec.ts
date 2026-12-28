@@ -8,7 +8,7 @@ const searchButton = (page: Page) =>
   });
 
 for (const count of [10, 11]) {
-  test(`conversation search defaults to strictly more than ten messages: ${count} @smoke`, async ({
+  test(`conversation search defaults to strictly more than ten messages: ${count}`, async ({
     page,
     baseURL,
   }) => {
@@ -108,7 +108,7 @@ for (const { history, longMessage } of [
 for (const theme of ['light', 'dark']) {
   for (const language of ['en', 'zh-CN']) {
     for (const width of [1600, 1440, 390]) {
-      test(`conversation search content and layout ${theme} ${language} ${width} @smoke`, async ({
+      test(`conversation search content and layout ${theme} ${language} ${width}`, async ({
         page,
         baseURL,
       }) => {
@@ -205,7 +205,7 @@ for (const theme of ['light', 'dark']) {
   }
 }
 
-test('search keyboard and previous/next controls wrap and Enter locates the selected result @smoke', async ({
+test('search keyboard and previous/next controls wrap and Enter locates the selected result', async ({
   page,
   baseURL,
 }) => {
@@ -279,7 +279,7 @@ test('search stays reachable with the expanded rail and visible timeline', async
   await expect(page.locator('[data-conversation-search] input')).toBeFocused();
 });
 
-test('unified search and outline keeps one aligned rail trigger, opens on outline, filters on typing, and mounts once in mobile header @smoke', async ({
+test('unified search and outline keeps one aligned rail trigger, opens on outline, filters on typing, and mounts once in mobile header', async ({
   page,
   baseURL,
 }) => {

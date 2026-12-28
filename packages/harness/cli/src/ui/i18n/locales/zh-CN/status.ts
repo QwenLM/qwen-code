@@ -72,6 +72,12 @@ export const zhCNStatus = {
   'status.toast.escapeClear': '再按一次 {shortcut} 清空输入。',
   'status.transcript.view': '按 {shortcut} 查看详细记录',
   'status.transcript.showing': '正在显示详细记录 · 按 {shortcut} 返回',
+  'status.transcript.showAll': '按 {shortcut} 展开全部',
+  'status.transcript.collapse': '按 {shortcut} 收起',
+  'status.transcript.truncated':
+    '当前仅显示最近 {visible} / {total} 条记录 · 按 {shortcut} 展开全部',
+  'status.transcript.preCompressionHidden':
+    '压缩前已隐藏 {count} 条较早记录 · 按 {shortcut} 查看完整记录',
   'status.exitWarning': '再按一次 {shortcut} 退出',
   'status.permission.mode.default': '默认',
   'status.permission.mode.acceptEdits': '接受编辑',

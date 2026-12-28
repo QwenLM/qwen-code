@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
 import { ModelShortcutRow } from './ModelShortcuts';
 import {
   modelRouteKeys,
@@ -31,7 +32,7 @@ function Picker({
   routes,
 }: {
   scope?: string;
-  available?: typeof models;
+  available?: Array<{ id: string; label: string; channelKey?: string }>;
   routes?: ReadonlyMap<string, string>;
 }) {
   const items = useModelShortcuts(
@@ -64,14 +65,21 @@ function Picker({
 }
 function render(
   scope?: string,
-  available = models,
+  available: Array<{
+    id: string;
+    label: string;
+    channelKey?: string;
+  }> = models,
   routes?: ReadonlyMap<string, string>,
   language: 'zh-CN' | 'ar' = 'zh-CN',
+  showModelChannels = true,
 ) {
   act(() =>
     root.render(
       <I18nProvider language={language}>
-        <Picker scope={scope} available={available} routes={routes} />
+        <ModelChannelsEnabledContext.Provider value={showModelChannels}>
+          <Picker scope={scope} available={available} routes={routes} />
+        </ModelChannelsEnabledContext.Provider>
       </I18nProvider>,
     ),
   );
@@ -402,6 +410,33 @@ describe('model shortcuts', () => {
     ]);
     expect(first.get('duplicate')).toBe(single.get('duplicate'));
   });
+  it('names a favorite action by the channel alias and short key', () => {
+    const channelKey = 'a'.repeat(64);
+    localStorage.setItem(`qwen.modelAlias.v1.${channelKey}`, 'Studio');
+    render(key, [{ id: 'first', label: 'Same', channelKey }]);
+    expect(stars()[0].getAttribute('aria-label')).toContain(
+      'Same Studio #aaaaaaaa',
+    );
+  });
+  it('names an unaliased favorite action by its short key', () => {
+    const channelKey = 'f'.repeat(64);
+    render(key, [{ id: 'second', label: 'Same', channelKey }]);
+    expect(stars()[0].getAttribute('aria-label')).toContain('Same #ffffffff');
+  });
+  it('omits channel identity from favorite actions when channels are off', () => {
+    const channelKey = 'a'.repeat(64);
+    localStorage.setItem(`qwen.modelAlias.v1.${channelKey}`, 'Studio');
+    render(
+      key,
+      [{ id: 'first', label: 'Same', channelKey }],
+      undefined,
+      'zh-CN',
+      false,
+    );
+    expect(stars()[0].getAttribute('aria-label')).toContain('Same');
+    expect(stars()[0].getAttribute('aria-label')).not.toContain('#aaaaaaaa');
+    expect(stars()[0].getAttribute('aria-label')).not.toContain('Studio');
+  });
   it('preserves extra host metadata on catalog items', () => {
     const decorated = [
       { id: 'decorated', label: 'Decorated', channelKey: 'a'.repeat(64) },
@@ -414,6 +449,31 @@ describe('model shortcuts', () => {
     }
     act(() => root.render(<Probe />));
     expect(retained?.channelKey).toBe('a'.repeat(64));
+  });
+  it('keeps favorite controls without section headings for flattened health-sorted rows', () => {
+    const toggleFavorite = vi.fn();
+    act(() =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <ModelShortcutRow
+            mobile={false}
+            item={{
+              id: 'm1',
+              label: 'Model',
+              section: 'model.favorites',
+              flat: true,
+              toggleFavorite,
+            }}
+          >
+            <button data-id="m1">Model</button>
+          </ModelShortcutRow>
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).toBe('Model');
+    expect(stars()).toHaveLength(1);
+    act(() => stars()[0].click());
+    expect(toggleFavorite).toHaveBeenCalledTimes(1);
   });
   it('keeps selection available when storage is malformed or blocked', () => {
     localStorage.setItem(key, '{');

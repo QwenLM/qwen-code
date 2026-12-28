@@ -376,6 +376,7 @@ export async function parseArguments(): Promise<CliArgs> {
   if (
     result._.length > 0 &&
     (result._[0] === 'mcp' ||
+      result._[0] === 'backup' ||
       result._[0] === 'memory' ||
       result._[0] === 'extensions' ||
       result._[0] === 'auth' ||
@@ -390,7 +391,8 @@ export async function parseArguments(): Promise<CliArgs> {
       result._[0] === 'board' ||
       result._[0] === 'batch' ||
       result._[0] === 'update' ||
-      result._[0] === 'sandbox')
+      result._[0] === 'sandbox' ||
+      result._[0] === 'worker')
   ) {
     // Note: `serve` is intentionally NOT in this list. Its handler blocks
     // forever (after the listener is up); SIGINT/SIGTERM in runQwenServe

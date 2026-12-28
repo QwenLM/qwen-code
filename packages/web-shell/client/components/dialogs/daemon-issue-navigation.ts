@@ -6,8 +6,9 @@
 
 import type { DiagnosticsSessionFilter } from './daemon-ops/daemon-ops-model';
 import type { DaemonMetricsGroupId } from './daemon-metrics-groups';
+import { MANAGED_LOCAL_ISSUE_CODES } from '../managed/managed-local-ops-diagnostics';
 
-export type DaemonOverviewSection = 'runtime' | 'memory';
+export type DaemonOverviewSection = 'runtime' | 'memory' | 'managed-local';
 export type DaemonDiagnosticsSection = 'sessions' | 'logs' | 'workspace';
 
 export type DaemonIssueNavigationTarget =
@@ -29,6 +30,21 @@ export type DaemonIssueNavigationTarget =
 export interface DaemonIssueNavigation {
   target: DaemonIssueNavigationTarget;
   actionKey: string;
+}
+
+export const OAUTH_SECURITY_ISSUE_CODES = [
+  'oauth_unauthorized_attempt',
+  'oauth_probe_spike',
+  'oauth_provider_error',
+  'oauth_session_evicted',
+] as const;
+
+const OAUTH_SECURITY_ISSUE_CODE_SET: ReadonlySet<string> = new Set(
+  OAUTH_SECURITY_ISSUE_CODES,
+);
+
+export function isOAuthSecurityIssueCode(code: string): boolean {
+  return OAUTH_SECURITY_ISSUE_CODE_SET.has(code);
 }
 
 const NAVIGATION_BY_ISSUE_CODE: Readonly<
@@ -62,6 +78,15 @@ const NAVIGATION_BY_ISSUE_CODE: Readonly<
     target: { tab: 'diagnostics', section: 'logs' },
     actionKey: 'daemon.issue.action.logs',
   },
+  ...Object.fromEntries(
+    OAUTH_SECURITY_ISSUE_CODES.map((code) => [
+      code,
+      {
+        target: { tab: 'diagnostics', section: 'logs' } as const,
+        actionKey: 'daemon.issue.action.logs',
+      },
+    ]),
+  ),
   preflight_error: {
     target: { tab: 'diagnostics', section: 'workspace' },
     actionKey: 'daemon.issue.action.workspace',
@@ -134,6 +159,15 @@ const NAVIGATION_BY_ISSUE_CODE: Readonly<
     target: { tab: 'overview', section: 'runtime' },
     actionKey: 'daemon.issue.action.runtime',
   },
+  ...Object.fromEntries(
+    MANAGED_LOCAL_ISSUE_CODES.map((code) => [
+      code,
+      {
+        target: { tab: 'overview', section: 'managed-local' } as const,
+        actionKey: 'managedLocalOps.issue.inspect',
+      },
+    ]),
+  ),
 };
 
 // Channel worker codes keep the existing ChannelRecoveryAction retry button

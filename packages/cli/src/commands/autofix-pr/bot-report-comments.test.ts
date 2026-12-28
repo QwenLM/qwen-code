@@ -7,7 +7,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   classifyBotIssueComment,
+  classifyMarkedIssueComment,
   computeCommentRevision,
+  hasKnownBotCommentMarker,
   hasUnseenBotReportRevision,
   isActionableTrustedBotReportComment,
   isNewOrUpdatedComment,
@@ -627,5 +629,321 @@ describe('snapshot & gate-probe integration for trusted bot in-place edits', () 
     expect(fp1).toBeDefined();
     expect(fp2).toBeDefined();
     expect(fp2).not.toBe(fp1);
+  });
+});
+
+function userComment(
+  id: string,
+  body: string,
+  options: { login?: string; association?: string; updatedAt?: string } = {},
+): CommentNode {
+  return {
+    id,
+    author: {
+      __typename: 'User',
+      login: options.login ?? 'qwen-code-review-bot',
+    },
+    authorAssociation: options.association ?? 'COLLABORATOR',
+    body,
+    url: `https://github.com/o/r/pull/7#issuecomment-${id}`,
+    ...(options.updatedAt !== undefined
+      ? { updatedAt: options.updatedAt }
+      : {}),
+  };
+}
+
+describe('marked automated comments posted by non-Bot trusted User accounts', () => {
+  const realRunningVerifyBody = [
+    '<!-- qwen-triage:verify -->',
+    '<!-- qwen-triage:verify-state=running -->',
+    '<!-- qwen-triage:verify-run=49999999 -->',
+    '',
+    '🔬 **Sandboxed verification is running** — [watch live progress](https://github.com/o/r/actions/runs/49999999). The report will be posted here when the run completes.',
+    '',
+    '🔬 **沙箱验证正在运行** —— [查看实时进度](https://github.com/o/r/actions/runs/49999999)。运行结束后验证报告会发布在这里。',
+  ].join('\n');
+
+  const realMergeReadyBody = `<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=49999999 -->\n<!-- qwen-triage:verify-head=${HEAD} -->\n<!-- qwen-triage:verify-verdict=passed:merge_ready -->\n\n**Sandboxed verification: passed (merge-ready)**`;
+  const realFindingsRound1Body = `<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=49999999 -->\n<!-- qwen-triage:verify-head=${HEAD} -->\n<!-- qwen-triage:verify-substantive -->\n<!-- qwen-triage:verify-verdict=failed:findings -->\n\n## Findings\n- FAIL: regression in parser`;
+  const realFindingsRound2Body = `<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=50000001 -->\n<!-- qwen-triage:verify-head=${HEAD} -->\n<!-- qwen-triage:verify-substantive -->\n<!-- qwen-triage:verify-verdict=failed:findings -->\n\n## Findings\n- FAIL: second edge case broke`;
+
+  it('classifies marked comments while returning null for ordinary unmarked human comments', () => {
+    expect(hasKnownBotCommentMarker(realRunningVerifyBody)).toBe(true);
+    expect(classifyMarkedIssueComment(realRunningVerifyBody)).toBe(
+      'placeholder',
+    );
+    expect(classifyMarkedIssueComment(realMergeReadyBody)).toBe('ignore');
+    expect(classifyMarkedIssueComment(realFindingsRound1Body)).toBe(
+      'actionable',
+    );
+    expect(
+      classifyMarkedIssueComment(
+        '<!-- qwen-triage lifecycle -->\n\n🔄 **Qwen Triage is running**',
+      ),
+    ).toBe('ignore');
+    expect(
+      classifyMarkedIssueComment(
+        '<!-- acme-verify -->\nVerification is running...',
+        ['<!-- acme-verify'],
+      ),
+    ).toBe('placeholder');
+
+    for (const body of [
+      'Please fix the null check in parser.ts.',
+      'Verification is running locally on my laptop, please also rename foo.',
+      'Make sure `<!-- qwen-triage:verify-state=running -->` and `<!-- qwen-review-ack -->` are ignored.',
+      '```html\n<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-state=running -->\n```\nPlease add a test for this.',
+    ]) {
+      expect(hasKnownBotCommentMarker(body)).toBe(false);
+      expect(classifyMarkedIssueComment(body)).toBeNull();
+    }
+  });
+
+  it('ignores placeholder and noise issue_comments across collaborator, member, owner, and pr_author User accounts', () => {
+    const noiseBodies = [
+      realRunningVerifyBody,
+      realMergeReadyBody,
+      '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-verdict=incomplete:skipped -->\n\nSkipped.',
+      '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-verdict=incomplete:cancelled -->\n\nCancelled.',
+      '<!-- qwen-triage lifecycle -->\n\n🔄 **Qwen Triage is running**',
+      '<!-- qwen-review-ack -->\nReview queued.',
+      '<!-- td-patrol-ci-fail: sha=abc -->\nCI red recorded by patrol.',
+      '<!-- autofix-eval -->\nEval status.',
+      '<!-- pr-force-push-reminder -->\nPlease avoid force-pushing.',
+    ];
+    const actors = [
+      {
+        login: 'qwen-code-review-bot',
+        association: 'COLLABORATOR',
+        expectedTrust: 'collaborator',
+      },
+      { login: 'team-member', association: 'MEMBER', expectedTrust: 'member' },
+      { login: 'repo-owner', association: 'OWNER', expectedTrust: 'owner' },
+      { login: 'owner', association: 'NONE', expectedTrust: 'pr_author' },
+    ];
+
+    for (const actor of actors) {
+      for (const body of noiseBodies) {
+        expect(
+          classify(
+            userComment('IC_noise', body, actor),
+            'issue_comment',
+            'owner',
+          ),
+        ).toBe('ignore');
+      }
+      expect(
+        classify(
+          userComment('IC_findings', realFindingsRound1Body, actor),
+          'issue_comment',
+          'owner',
+        ),
+      ).toBe(actor.expectedTrust);
+      expect(
+        classify(
+          userComment(
+            'IC_human',
+            'Verification is running locally; please fix `<!-- qwen-triage:verify-state=running -->` handling.',
+            actor,
+          ),
+          'issue_comment',
+          'owner',
+        ),
+      ).toBe(actor.expectedTrust);
+    }
+
+    expect(
+      classify(
+        userComment(
+          'IC_custom_run',
+          '<!-- acme-verify -->\nVerification is running...',
+        ),
+        'issue_comment',
+        'owner',
+        ['<!-- acme-verify'],
+      ),
+    ).toBe('ignore');
+    expect(
+      classify(
+        userComment(
+          'IC_custom_fail',
+          '<!-- acme-verify -->\n## Findings\n- FAIL: broken',
+        ),
+        'issue_comment',
+        'owner',
+        ['<!-- acme-verify'],
+      ),
+    ).toBe('collaborator');
+    expect(
+      classify(
+        userComment('IC_stranger', realRunningVerifyBody, {
+          login: 'external-user',
+          association: 'NONE',
+        }),
+        'issue_comment',
+        'owner',
+      ),
+    ).toBe('untrusted');
+    expect(
+      classify(
+        userComment(
+          'PRR_1',
+          '<!-- qwen-review-deferred -->\n- [ ] Follow-up item',
+        ),
+        'review',
+        'owner',
+      ),
+    ).toBe('collaborator');
+    expect(
+      classify(userComment('PRRC_1', realRunningVerifyBody), 'thread', 'owner'),
+    ).toBe('collaborator');
+  });
+
+  it('tracks collaborator bot comment from running placeholder -> Findings -> Round 2 running -> Round 2 Findings -> merge_ready without stranding its id', () => {
+    const running1 = userComment('IC_collab_verify', realRunningVerifyBody, {
+      updatedAt: '2026-12-18T01:00:00Z',
+    });
+    const gate0 = buildGateSnapshot(minimalPr([running1]), minimalCursor(), {
+      knownHeads: [HEAD],
+      seenCommentIds: [],
+    });
+    expect(gate0.snapshot).toBeNull();
+    expect(gate0.cursor.reportedCommentIds).not.toContain('IC_collab_verify');
+    expect(gate0.cursor.commentRevisions).toBeUndefined();
+    expect(buildSnapshot(minimalPr([running1]), minimalState())).toMatchObject({
+      action: 'wait',
+      events: [],
+    });
+
+    const round1 = userComment('IC_collab_verify', realFindingsRound1Body, {
+      updatedAt: '2026-12-18T01:05:00Z',
+    });
+    const rev1 = computeCommentRevision(round1);
+    const gate1 = buildGateSnapshot(minimalPr([round1]), gate0.cursor, {
+      knownHeads: [HEAD],
+      seenCommentIds: [],
+    });
+    expect(gate1.snapshot?.action).toBe('fix');
+    expect(gate1.snapshot?.events).toEqual([
+      expect.objectContaining({
+        type: 'issue_comment',
+        id: 'IC_collab_verify',
+        author: 'qwen-code-review-bot',
+        trust: 'collaborator',
+      }),
+    ]);
+    expect(gate1.cursor.reportedCommentIds).toContain('IC_collab_verify');
+    expect(gate1.cursor.commentRevisions?.['IC_collab_verify']).toBe(rev1);
+    expect(buildSnapshot(minimalPr([round1]), minimalState())).toMatchObject({
+      action: 'fix',
+      events: [
+        expect.objectContaining({
+          type: 'issue_comment',
+          id: 'IC_collab_verify',
+          trust: 'collaborator',
+        }),
+      ],
+    });
+
+    const gate1Quiet = buildGateSnapshot(minimalPr([round1]), gate1.cursor, {
+      knownHeads: [HEAD],
+      seenCommentIds: ['IC_collab_verify'],
+      commentRevisions: { IC_collab_verify: rev1 },
+    });
+    expect(gate1Quiet.snapshot).toBeNull();
+
+    const running2 = userComment('IC_collab_verify', realRunningVerifyBody, {
+      updatedAt: '2026-12-18T01:10:00Z',
+    });
+    const gate2Running = buildGateSnapshot(
+      minimalPr([running2]),
+      gate1Quiet.cursor,
+      {
+        knownHeads: [HEAD],
+        seenCommentIds: ['IC_collab_verify'],
+        commentRevisions: { IC_collab_verify: rev1 },
+      },
+    );
+    expect(gate2Running.snapshot).toBeNull();
+    expect(gate2Running.cursor.commentRevisions?.['IC_collab_verify']).toBe(
+      rev1,
+    );
+    expect(
+      buildSnapshot(
+        minimalPr([running2]),
+        minimalState({
+          handledCommentIds: ['IC_collab_verify'],
+          commentRevisions: { IC_collab_verify: rev1 },
+        }),
+      ),
+    ).toMatchObject({ action: 'wait', events: [] });
+
+    const round2 = userComment('IC_collab_verify', realFindingsRound2Body, {
+      updatedAt: '2026-12-18T01:20:00Z',
+    });
+    const rev2 = computeCommentRevision(round2);
+    const gate2Findings = buildGateSnapshot(
+      minimalPr([round2]),
+      gate2Running.cursor,
+      {
+        knownHeads: [HEAD],
+        seenCommentIds: ['IC_collab_verify'],
+        commentRevisions: { IC_collab_verify: rev1 },
+      },
+    );
+    expect(gate2Findings.snapshot?.action).toBe('fix');
+    expect(gate2Findings.snapshot?.events).toEqual([
+      expect.objectContaining({
+        type: 'issue_comment',
+        id: 'IC_collab_verify',
+        trust: 'collaborator',
+      }),
+    ]);
+    expect(
+      gate2Findings.cursor.reportedCommentIds.filter(
+        (id) => id === 'IC_collab_verify',
+      ),
+    ).toHaveLength(1);
+    expect(gate2Findings.cursor.commentRevisions?.['IC_collab_verify']).toBe(
+      rev2,
+    );
+    expect(
+      buildSnapshot(
+        minimalPr([round2]),
+        minimalState({
+          handledCommentIds: ['IC_collab_verify'],
+          commentRevisions: { IC_collab_verify: rev1 },
+        }),
+      ).action,
+    ).toBe('fix');
+    expect(
+      buildSnapshot(
+        minimalPr([round2]),
+        minimalState({
+          handledCommentIds: ['IC_collab_verify'],
+          commentRevisions: { IC_collab_verify: rev2 },
+        }),
+      ),
+    ).toMatchObject({ action: 'wait', events: [] });
+
+    const mergeReady = userComment('IC_collab_verify', realMergeReadyBody, {
+      updatedAt: '2026-12-18T01:30:00Z',
+    });
+    expect(
+      buildGateSnapshot(minimalPr([mergeReady]), gate2Findings.cursor, {
+        knownHeads: [HEAD],
+        seenCommentIds: ['IC_collab_verify'],
+        commentRevisions: { IC_collab_verify: rev2 },
+      }).snapshot,
+    ).toBeNull();
+    expect(
+      buildSnapshot(
+        minimalPr([mergeReady]),
+        minimalState({
+          handledCommentIds: ['IC_collab_verify'],
+          commentRevisions: { IC_collab_verify: rev2 },
+        }),
+      ),
+    ).toMatchObject({ action: 'wait', events: [] });
   });
 });

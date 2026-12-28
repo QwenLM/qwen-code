@@ -34,6 +34,16 @@ describe('public package surface', () => {
     );
   });
 
+  it('parses raw settings without expanding credentials', () => {
+    expect(
+      resources.parseSettingsText(
+        '\uFEFF{ /* user */ "apiKey": "${ENV_KEY}", }',
+      ),
+    ).toEqual({
+      apiKey: '${ENV_KEY}',
+    });
+  });
+
   it('exposes shared Hook configuration provenance for both loaders', () => {
     expect(resources.originalHookSettingsPath).toBeTypeOf('function');
     expect(resources.rememberHookArrayRemoval).toBeTypeOf('function');
@@ -67,28 +77,6 @@ describe('public package surface', () => {
       'isInsideBun',
     ]) {
       expect(resources).not.toHaveProperty(name);
-    }
-  });
-
-  it('exposes settings lifecycle only through SettingsService', async () => {
-    const service = new resources.ResourceService();
-    const user = new resources.UserResource({ homeDir: process.cwd() });
-    try {
-      expect(service).not.toHaveProperty('settings');
-      expect(user).not.toHaveProperty('settings');
-      for (const name of [
-        'getUserSettingsSource',
-        'getCompatibleUserSettingsSource',
-        'peekUserSettingsSource',
-        'getProjectSettingsSources',
-      ]) {
-        expect(service).not.toHaveProperty(name);
-        expect(resources.SettingsService.prototype).toHaveProperty(name);
-        expect(resources.ProjectResource.prototype).not.toHaveProperty(name);
-      }
-    } finally {
-      await user.dispose();
-      await service.dispose();
     }
   });
 

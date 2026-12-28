@@ -179,3 +179,30 @@
 .cleanupSkipped {
   color: var(--warning-color, #d97706);
 }
+
+.cleanupScopeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.cleanupScopeNote {
+  margin: 0;
+  flex: 1 1 220px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--muted-foreground);
+}
+
+@media (pointer: coarse) {
+  .cleanupScopeRow .cleanupButton {
+    min-height: 44px;
+  }
+}

@@ -23,6 +23,7 @@ export function runMacOsGroup(group, shard, spawn = spawnSync) {
       'run',
       'test:ci',
       `--workspace=packages/${group}`,
+      ...(group === 'cli' ? ['--workspace=packages/serve'] : []),
       '--',
       `--shard=${shard}`,
     ]);
@@ -47,6 +48,7 @@ export function runMacOsGroup(group, shard, spawn = spawnSync) {
       ([name, script]) =>
         typeof script === 'string' &&
         name !== '@qwen-code/qwen-code' &&
+        name !== '@qwen-code/serve' &&
         name !== '@qwen-code/qwen-code-core',
     )
     .map(([name]) => `--workspace=${name}`);

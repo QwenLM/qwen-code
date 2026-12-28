@@ -26,6 +26,11 @@ import {
 } from '../../constants/sessions.js';
 import { extractHttpStatus } from './httpErrors.js';
 import {
+  createConversationSearchSnippet,
+  type ConversationSearchMatch,
+} from '../../utils/conversation-search-snippet.js';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote.js';
+import {
   HistoricalTranscriptPageTooLargeError,
   HistoricalTranscriptWindowFullError,
   HistoricalTranscriptPageTable,
@@ -43,11 +48,26 @@ class TurnIndexPageTooLargeError extends Error {
   }
 }
 
-export interface ConversationSearchMatch {
-  snippet: string;
-  matchStart: number;
-  matchEnd: number;
-}
+const REPLAY_PASSIVE_EVENT_TYPES = new Set([
+  'connected',
+  'heartbeat',
+  'ping',
+  'session_snapshot',
+  // Raw stream spellings: the provider forwards `event.type` straight from
+  // `activeSession.events()`; the `session.*` forms only exist after UI
+  // normalization and never reach this classifier.
+  'artifact_changed',
+  'source_changed',
+  'sub_session_task_changed',
+  'model_switched',
+  'permission_request',
+  'permission_resolved',
+]);
+
+export {
+  createConversationSearchSnippet,
+  type ConversationSearchMatch,
+} from '../../utils/conversation-search-snippet.js';
 
 export interface ConversationSearchHit extends ConversationSearchMatch {
   sessionId: string;
@@ -71,24 +91,6 @@ export interface ConversationSearchResult {
 export interface ConversationSearchOptions extends HistoryViewportRequest {
   onProgress?: (result: ConversationSearchResult) => void;
   stopAfterMessages?: number;
-}
-
-export function createConversationSearchSnippet(
-  text: string,
-  query: string,
-): ConversationSearchMatch | undefined {
-  if (!query) return undefined;
-  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(escaped, 'iu').exec(text);
-  if (!match) return undefined;
-  const start = Math.max(0, match.index - 60);
-  const prefix = start > 0 ? '…' : '';
-  const end = Math.min(text.length, match.index + match[0].length + 140);
-  return {
-    snippet: prefix + text.slice(start, end) + (end < text.length ? '…' : ''),
-    matchStart: prefix.length + match.index - start,
-    matchEnd: prefix.length + match.index - start + match[0].length,
-  };
 }
 
 export interface DaemonTurnIndexPage {
@@ -201,7 +203,11 @@ export interface DaemonTurnNavigationStore {
   observeLiveBlocks(blocks: readonly DaemonTranscriptBlock[]): void;
   recordPromptAdmitted(admission: DaemonPromptAdmission): void;
   recordPromptRemoved(promptId: string): void;
-  handleSessionEvent(type: string): void;
+  handleSessionEvent(
+    type: string,
+    eventOwner?: object,
+    options?: { replaying?: boolean },
+  ): void;
   loadOrdinal(ordinal: number): Promise<void>;
   locateOrdinal(ordinal: number): Promise<DaemonTurnLocation>;
   refreshHead(): Promise<void>;
@@ -331,6 +337,8 @@ export function createDaemonTurnNavigationStore(
   let ownerRevision = 0;
   let headDirty = false;
   let headRetryPending = false;
+  let initialHeadCoversReplay = false;
+  const preConfigureReplayOwners = new WeakSet<object>();
   let tooLarge = false;
   let bookmarksSupported = false;
   let serverBookmarks: readonly DaemonSessionTurnBookmark[] = EMPTY_BOOKMARKS;
@@ -508,6 +516,7 @@ export function createDaemonTurnNavigationStore(
     headRequest = undefined;
     headDirty = false;
     headRetryPending = false;
+    initialHeadCoversReplay = false;
     tooLarge = false;
     bookmarksSupported = false;
     serverBookmarks = EMPTY_BOOKMARKS;
@@ -528,6 +537,7 @@ export function createDaemonTurnNavigationStore(
     removedPromptIds.clear();
     livePromptAliases = new Map();
     headRetryPending = false;
+    initialHeadCoversReplay = false;
     pageTable.reset();
     syncLiveRecordIds();
     snapshot = Object.freeze({
@@ -565,6 +575,7 @@ export function createDaemonTurnNavigationStore(
       client = undefined;
       clientOwner = undefined;
       clientWasConnected = false;
+      initialHeadCoversReplay = false;
       provisionals = [];
       removedPromptIds.clear();
       livePromptAliases = new Map();
@@ -622,6 +633,7 @@ export function createDaemonTurnNavigationStore(
       }
       client = undefined;
       clientWasConnected = false;
+      initialHeadCoversReplay = false;
       if (
         sessionChanged ||
         disconnected ||
@@ -673,6 +685,7 @@ export function createDaemonTurnNavigationStore(
     if (next.skipInitialRefresh === true) {
       if (shouldRefresh) {
         skippedInitialRefresh = true;
+        initialHeadCoversReplay = false;
         publish({
           mode: 'ready',
           fallbackReason: undefined,
@@ -693,6 +706,9 @@ export function createDaemonTurnNavigationStore(
     }
     if (pages.size === 0)
       publish({ mode: 'loading', fallbackReason: undefined });
+    const replayAlreadySeen = preConfigureReplayOwners.has(next.client.owner);
+    preConfigureReplayOwners.delete(next.client.owner);
+    initialHeadCoversReplay = shouldRefresh && !replayAlreadySeen;
     void refreshHead();
   }
 
@@ -766,6 +782,7 @@ export function createDaemonTurnNavigationStore(
   }
 
   function recordPromptAdmitted(admission: DaemonPromptAdmission): void {
+    initialHeadCoversReplay = false;
     if (removedPromptIds.has(admission.promptId)) return;
     const blockId =
       admission.blockId ?? liveBlockIdByPromptId.get(admission.promptId);
@@ -817,6 +834,7 @@ export function createDaemonTurnNavigationStore(
   }
 
   function recordPromptRemoved(promptId: string): void {
+    initialHeadCoversReplay = false;
     if (snapshot.mode === 'legacy') return;
     removedPromptIds.add(promptId);
     while (removedPromptIds.size > WEB_SHELL_TURN_INDEX_PAGE_SIZE) {
@@ -828,12 +846,60 @@ export function createDaemonTurnNavigationStore(
     publish();
   }
 
-  function handleSessionEvent(type: string): void {
-    if (
+  function handleSessionEvent(
+    type: string,
+    eventOwner?: object,
+    options?: { replaying?: boolean },
+  ): void {
+    const isReplaying = options?.replaying === true;
+    if (eventOwner !== undefined && (!client || eventOwner !== clientOwner)) {
+      if (isReplaying) {
+        return;
+      }
+      if (
+        type === 'replay_complete' ||
+        type === 'session.replay_complete' ||
+        !REPLAY_PASSIVE_EVENT_TYPES.has(type)
+      ) {
+        preConfigureReplayOwners.add(eventOwner);
+      }
+      return;
+    }
+    const isDestructive =
       type === 'session_rewound' ||
       type === 'session.rewound' ||
-      type === 'session_messages_deleted'
-    ) {
+      type === 'session_messages_deleted';
+    if (isReplaying) {
+      if (isDestructive) {
+        // Always invalidate — even while the initial head read is still in
+        // flight with no cached pages yet — so a stale response cannot land
+        // after a replayed rewind/delete and replay_complete refreshes once.
+        initialHeadCoversReplay = false;
+        skippedInitialRefresh = false;
+        liveLocations = new Map();
+        livePromptAliases = new Map();
+        liveRecordIds = new Set();
+        liveBlockIdByPromptId = new Map();
+        lastLiveBlocks = undefined;
+        resetChain();
+        if (tooLarge) {
+          publish({ mode: 'legacy', fallbackReason: 'too_large' });
+        } else {
+          publish({ mode: client ? 'loading' : snapshot.mode });
+        }
+        return;
+      }
+      if (!REPLAY_PASSIVE_EVENT_TYPES.has(type)) {
+        // SSE replay starts after the snapshot's lastEventId, so index-mutating
+        // frames arriving after the initial head read began can be newer than
+        // that read; clear coverage so replay_complete runs one unified refresh.
+        initialHeadCoversReplay = false;
+        skippedInitialRefresh = false;
+      }
+      return;
+    }
+    if (isDestructive) {
+      initialHeadCoversReplay = false;
       liveLocations = new Map();
       livePromptAliases = new Map();
       liveRecordIds = new Set();
@@ -849,13 +915,23 @@ export function createDaemonTurnNavigationStore(
       return;
     }
     if (type === 'turn_complete' || type === 'turn_error') {
+      initialHeadCoversReplay = false;
       skippedInitialRefresh = false;
       void refreshHead();
       return;
     }
     if (type === 'replay_complete' || type === 'session.replay_complete') {
       if (skippedInitialRefresh) return;
+      if (initialHeadCoversReplay && !headRetryPending) {
+        initialHeadCoversReplay = false;
+        return;
+      }
+      initialHeadCoversReplay = false;
       void refreshHead();
+      return;
+    }
+    if (!REPLAY_PASSIVE_EVENT_TYPES.has(type)) {
+      initialHeadCoversReplay = false;
     }
   }
 
@@ -1168,7 +1244,10 @@ export function createDaemonTurnNavigationStore(
           ? ids.includes(targetRecordId)
             ? { snippet: '', matchStart: 0, matchEnd: 0 }
             : undefined
-          : createConversationSearchSnippet(text, query);
+          : createConversationSearchSnippet(
+              block.kind === 'user' ? stripReplyQuotesForPreview(text) : text,
+              query,
+            );
         if (match && messageTurn && recordId !== lastMatchedRecordId) {
           lastMatchedRecordId = recordId;
           result.matchCount += 1;
@@ -1659,13 +1738,21 @@ export function createDaemonTurnNavigationStore(
           .ranges.find((range) => range.id === rangeId);
         if (!origin) return;
         const beforeAnchor = 'beforeRecordId' in origin || request.beforeAnchor;
-        response = await activeClient.getTranscriptPage({
-          ...(beforeAnchor
-            ? { beforeRecordId: request.anchorRecordId }
-            : { atRecordId: request.anchorRecordId }),
-          snapshot: request.snapshot,
-          limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
-        });
+        const cursor =
+          !beforeAnchor && 'anchorTurnId' in origin
+            ? origin.gapCursor
+            : undefined;
+        response = await activeClient.getTranscriptPage(
+          cursor
+            ? { cursor, limit: WEB_SHELL_NAVIGATION_PAGE_SIZE }
+            : {
+                ...(beforeAnchor
+                  ? { beforeRecordId: request.anchorRecordId }
+                  : { atRecordId: request.anchorRecordId }),
+                snapshot: request.snapshot,
+                limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
+              },
+        );
         let fromAnchor = true;
         let newerCandidate: DaemonSessionTranscriptPage | undefined;
         let candidateFromAnchor = false;
@@ -1676,6 +1763,7 @@ export function createDaemonTurnNavigationStore(
           if (
             fromAnchor &&
             !beforeAnchor &&
+            !cursor &&
             'anchorTurnId' in origin &&
             response.targetRecordId !== request.anchorRecordId
           ) {
@@ -2140,6 +2228,7 @@ export function createDaemonTurnNavigationStore(
   }
 
   function handleIndexError(error: unknown): void {
+    initialHeadCoversReplay = false;
     if (
       isTranscriptTooLarge(error) ||
       error instanceof TurnIndexPageTooLargeError
@@ -2160,6 +2249,7 @@ export function createDaemonTurnNavigationStore(
   function enterTooLargeFallback(): void {
     tooLarge = true;
     headRetryPending = false;
+    initialHeadCoversReplay = false;
     chainEpoch += 1;
     selectionGeneration += 1;
     pages = new Map();
@@ -2241,6 +2331,7 @@ export function createDaemonTurnNavigationStore(
       ) {
         return false;
       }
+      initialHeadCoversReplay = false;
       const currentlyBookmarked = snapshot.bookmarks.some(
         (item) => item.turnId === turnId,
       );

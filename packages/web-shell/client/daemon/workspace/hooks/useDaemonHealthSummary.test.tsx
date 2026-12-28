@@ -122,6 +122,9 @@ describe('useDaemonHealthSummary capability negotiation and fallback', () => {
     expect(mocks.loadDaemonStatus).toHaveBeenCalledWith('health');
     expect(latest?.status).toBe('warning');
     expect(latest?.issueCount).toBe(1);
+    expect(latest?.issues).toEqual([
+      { code: 'system_overloaded', severity: 'warning', message: 'busy' },
+    ]);
     expect(latest?.diskSpace?.level).toBe('ok');
   });
 

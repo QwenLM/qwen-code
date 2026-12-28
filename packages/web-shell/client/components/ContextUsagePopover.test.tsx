@@ -587,6 +587,21 @@ describe('ContextUsagePopover', () => {
     },
   );
 
+  it.each(['ArrowDown', 'Tab'])(
+    'enters the enabled cancel action with %s when details and snapshot are absent',
+    async (entry) => {
+      const h = await mount({ withDetails: false, withSnapshot: false });
+      await h.update({
+        canCompress: false,
+        compressing: true,
+        canCancel: true,
+      });
+      await act(async () => h.trigger.focus());
+      expect(key(h.trigger, entry).defaultPrevented).toBe(true);
+      expect(document.activeElement?.textContent).toBe('Cancel compression');
+    },
+  );
+
   it.each([false, true])(
     'keeps both Tab directions in the card after starting compression (shadow: %s)',
     async (shadowPortal) => {
@@ -887,7 +902,7 @@ describe('ContextUsagePopover', () => {
     expect(compress.disabled).toBe(true);
     expect(compress.parentElement?.title).toBe('');
     expect(h.card!.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing…',
+      'Compressing context…',
     );
     await act(async () => compress.click());
     expect(h.compress).not.toHaveBeenCalled();

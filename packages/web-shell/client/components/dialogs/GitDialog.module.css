@@ -4,12 +4,21 @@
   flex-direction: column;
 }
 
-.tabBar {
+.tabBarRow {
   display: flex;
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 0 0 8px;
   margin-bottom: 8px;
   border-bottom: 1px solid var(--border);
+}
+
+.tabBar {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }

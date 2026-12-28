@@ -19,17 +19,44 @@ describe('session-create-requests', () => {
         approvalMode: 'yolo',
         planMode: true,
         sourceType: 'default',
+        persistReasoningPreference: true,
       }),
     ).toEqual({
       modelServiceId: 'qwen4-max',
       approvalMode: 'yolo',
       planMode: true,
       sourceType: 'default',
+      persistReasoningPreference: true,
     });
     expect(buildCreateSessionOverrides()).toEqual({});
     expect(buildCreateSessionOverrides({ planMode: false })).toEqual({
       planMode: false,
     });
+  });
+
+  it('forwards folded displayName and titleSource and omits them when undefined', () => {
+    expect(
+      buildCreateSessionOverrides({
+        displayName: 'Fix mobile header',
+        titleSource: 'auto',
+      }),
+    ).toEqual({
+      displayName: 'Fix mobile header',
+      titleSource: 'auto',
+    });
+    expect(
+      buildCreateSessionOverrides({
+        displayName: 'Carried title',
+        titleSource: 'manual',
+      }),
+    ).toEqual({
+      displayName: 'Carried title',
+      titleSource: 'manual',
+    });
+    expect(buildCreateSessionOverrides({ titleSource: 'auto' })).toEqual({
+      titleSource: 'auto',
+    });
+    expect(buildCreateSessionOverrides()).toEqual({});
   });
 
   it('narrows standalone overrides to the subset the endpoint accepts', () => {
@@ -55,6 +82,9 @@ describe('session-create-requests', () => {
       approvalMode: 'yolo' as const,
       sourceType: 'default',
       planMode: true,
+      persistReasoningPreference: true,
+      displayName: 'x',
+      titleSource: 'auto' as const,
       worktree: { slug: 'wt' },
       branch: { name: 'feature' },
     };

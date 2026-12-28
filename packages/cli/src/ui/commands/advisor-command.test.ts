@@ -43,11 +43,12 @@ const mockBuildBtwCacheSafeParams = vi.hoisted(() =>
   }),
 );
 
-vi.mock('@qwen-code/qwen-code-core', async (original) => ({
-  ...(await original<typeof import('@qwen-code/qwen-code-core')>()),
+vi.mock('@qwen-code/qwen-code-core/utils/btwUtils.js', () => ({
   BTW_MAX_INPUT_LENGTH: 4096,
-  runForkedAgent: mockRunForkedAgent,
   buildBtwCacheSafeParams: mockBuildBtwCacheSafeParams,
+}));
+vi.mock('@qwen-code/qwen-code-core/agents/forkedAgent.js', () => ({
+  runForkedAgent: mockRunForkedAgent,
 }));
 
 const ADVISOR_REVIEW = {

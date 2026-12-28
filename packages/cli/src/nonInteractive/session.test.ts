@@ -5,11 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  SendMessageType,
-  type ChatRecord,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { ChatRecord, Config } from '@qwen-code/qwen-code-core';
+import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import type { Content } from '@google/genai';
 import { runNonInteractiveStreamJson } from './session.js';
 import type {
@@ -1600,7 +1597,7 @@ describe('runNonInteractiveStreamJson', () => {
       expect.objectContaining({ merged: expect.any(Object) }),
       '',
       expect.stringContaining('test-session'),
-      expect.objectContaining({ continueInterrupted: true }),
+      expect.objectContaining({ continueInterrupted: true, sessionTurn: true }),
     );
   });
 
@@ -2010,6 +2007,7 @@ describe('runNonInteractiveStreamJson', () => {
         notificationDisplayText: 'Monitor "logs" event #1: ready',
         captureMonitorNotifications: false,
         captureMonitorRegistrations: false,
+        sessionTurn: true,
       }),
     );
   });
@@ -2334,6 +2332,7 @@ describe('runNonInteractiveStreamJson', () => {
       expect.objectContaining({
         abortController: expect.any(AbortController),
         adapter: mockOutputAdapter,
+        sessionTurn: true,
       }),
     );
   });

@@ -1632,11 +1632,27 @@ describe('fetchGitHubPullRequestView', () => {
     expect(options.env).not.toHaveProperty('GH_REPO');
   });
 
+  it.each(['github.com:8443', 'ghe:80', '[::1]:8443'])(
+    'pins the port for a single PR view on %s',
+    async (host) => {
+      mockGhSuccess(ghPrView());
+      await fetchGitHubPullRequestView(
+        `https://user:pw@${host}/o/r/pull/7/files?x=1#y`,
+        tmp.dir,
+      );
+      expect(mockExecFile.mock.calls[0]?.[1]).toEqual([
+        'pr',
+        'view',
+        '7',
+        '--repo',
+        `${host}/o/r`,
+        '--json',
+        expect.any(String),
+      ]);
+    },
+  );
+
   it.each([
-    [
-      'https://user:pw@github.com:8443/o/r/pull/7/files?x=1#y',
-      'https://github.com:8443/o/r/pull/7',
-    ],
     [
       'https://github.com/O.rg/R_e-po/pull/7.diff',
       'https://github.com/O.rg/R_e-po/pull/7',
@@ -1950,7 +1966,7 @@ describe('fetchGitHubPullRequestFiles', () => {
         'view',
         '7',
         '--json',
-        'files,additions,deletions,headRefOid,changedFiles',
+        'files,additions,deletions,headRefOid,changedFiles,id,url',
         '--repo',
         'o/r',
       ],
@@ -1995,7 +2011,7 @@ describe('fetchGitHubPullRequestFiles', () => {
         'view',
         '7',
         '--json',
-        'files,additions,deletions,headRefOid,changedFiles',
+        'files,additions,deletions,headRefOid,changedFiles,id,url',
       ],
     );
     const result = await fetchGitHubPullRequestFiles(repo, 7);
@@ -2017,7 +2033,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'other/repo',
     ]);
@@ -2037,7 +2053,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'ghe.corp/other/repo',
     ]);
@@ -2057,7 +2073,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'ghe.corp:8443/other/repo',
     ]);
@@ -2722,12 +2738,36 @@ describe('fetchPullRequestByReference', () => {
     expect(opts.cwd).toBe(repo);
   });
 
-  it('passes a URL reference through unchanged', async () => {
-    const url = 'https://github.example.com/o/r/pull/5';
+  it('pins --repo and stays in cwd with skipGitRootLookup', async () => {
+    const subdir = path.join(tmp.repo(), 'packages', 'sub');
+    fs.mkdirSync(subdir, { recursive: true });
+    const url = 'https://github.com/org/upstream/pull/77';
+    mockGhSuccess({ number: 77, url, state: 'OPEN' }, [
+      'pr',
+      'view',
+      '77',
+      '--repo',
+      'org/upstream',
+      '--json',
+      'number,url,state',
+    ]);
+    const res = await fetchPullRequestByReference(subdir, '77', undefined, {
+      repo: 'org/upstream',
+      skipGitRootLookup: true,
+    });
+    expect(res).toEqual({ status: 'pr', number: 77, url, state: 'open' });
+    expect((mockExecFile.mock.calls[0][2] as { cwd: string }).cwd).toBe(subdir);
+  });
+
+  it.each([
+    ['github.example.com', ['https://github.example.com/o/r/pull/5']],
+    ['ghe.example.com:80', ['5', '--repo', 'ghe.example.com:80/o/r']],
+  ])('resolves a PR URL on %s without losing the port', async (host, args) => {
+    const url = `https://${host}/o/r/pull/5`;
     mockGhSuccess({ number: 5, url, state: 'MERGED' }, [
       'pr',
       'view',
-      url,
+      ...args,
       '--json',
       'number,url,state',
     ]);
@@ -3207,6 +3247,7 @@ describe('GitHub PR comment activity', () => {
       id: 'review-body-latest',
       createdAt: '2026-12-01T11:00:00Z',
       author: 'lead',
+      excerpt: 'Needs another pass',
     });
 
     const emptyReviewWithInline = parseGhPrCommentActivity(
@@ -3356,6 +3397,13 @@ describe('GitHub PR comment activity', () => {
         createdAt: '2026-12-01T08:00:00Z',
         author: 'octocat',
       },
+      recentComments: [
+        {
+          id: 'conversation',
+          createdAt: '2026-12-01T08:00:00Z',
+          author: 'octocat',
+        },
+      ],
     });
     const args = mockExecFile.mock.calls[0]?.[1] as string[];
     const spawnOpts = mockExecFile.mock.calls[0]?.[2] as
@@ -3396,9 +3444,20 @@ describe('GitHub PR comment activity', () => {
     // Pin bounded GraphQL page sizes so reviews/comments cannot regress to 100x100
     // while reviewThreads stays bounded at last: 100 with first: 1 review-state probe.
     const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
-    expect(queryArg).toContain('comments(last: 1)');
+    expect(queryArg).toContain('reviewDecision');
+    expect(queryArg).toContain('comments(last: 15)');
+    // Anchor updatedAt to the conversation-comment connection: the parser reads
+    // it first and only falls back to createdAt, so moving it to the review
+    // comments(last: 10) node list must fail this pin (a whole-string substring
+    // check would be satisfied by either connection).
+    expect(queryArg).toMatch(
+      /comments\(last: 15\)\s*\{\s*nodes \{ id createdAt updatedAt body author \{ login \} \}/,
+    );
     expect(queryArg).toContain('reviews(last: 20)');
     expect(queryArg).toContain('comments(last: 10)');
+    expect(queryArg).toMatch(
+      /comments\(last: 10\)\s*\{\s*nodes \{ id createdAt body author \{ login \} \}/,
+    );
     expect(queryArg).toContain('reviewThreads(last: 100)');
     expect(queryArg).toContain('pageInfo { hasPreviousPage }');
     expect(queryArg).toContain('isResolved');
@@ -3425,6 +3484,7 @@ describe('GitHub PR comment activity', () => {
       ),
     ).toEqual({
       latestComment: { id: 'good', createdAt: '2026-12-01T09:00:00Z' },
+      recentComments: [{ id: 'good', createdAt: '2026-12-01T09:00:00Z' }],
     });
   });
 
@@ -3587,6 +3647,7 @@ describe('GitHub PR comment activity', () => {
     });
     expect(parseGhPrCommentActivity(withThreads(resolved, true))).toEqual({
       unresolvedReviewThreads: 0,
+      unresolvedReviewThreadsTruncated: true,
       reviewThreadsHasPreviousPage: true,
     });
     expect(

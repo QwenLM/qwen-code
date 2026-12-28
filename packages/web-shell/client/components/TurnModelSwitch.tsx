@@ -3,6 +3,7 @@ import type {
   DaemonSessionSummary,
   DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
+import { ChevronDownIcon } from 'lucide-react';
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import {
   useConnection,
@@ -10,7 +11,14 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { mapSessionContextModels } from '../daemon/session/mappers';
 import { useI18n } from '../i18n';
-import { Select, SelectContent, SelectItem, SelectTrigger } from './ui/select';
+import { Button } from './ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from './ui/dropdown-menu';
 
 const PROVIDER_MODEL_ERROR_PATTERNS = [
   /\b(?:model_not_found|not_found_error|invalid_api_key|authentication_error|permission_error|rate_limit_error|rate_limit_exceeded|insufficient_quota|billing_hard_limit_reached)\b/,
@@ -82,6 +90,16 @@ export function withModelRetry(
   );
 }
 
+export function hasRecoveryModelChoices(
+  models: readonly { id: string; label: string }[] | undefined,
+  currentModel: string | undefined,
+): boolean {
+  return Boolean(
+    currentModel &&
+      models?.some(({ id }) => Boolean(id) && id !== currentModel),
+  );
+}
+
 export function idleRecoverySession(
   status: DaemonSessionSummary,
   sessionId: string,
@@ -107,13 +125,17 @@ export function TurnModelSwitch({
   lock,
   refreshContext,
   action,
+  variant = 'default',
   confirmBeforeSwitch,
   onRecover,
+  onErrorChange,
 }: RecoveryModels & {
   action: 'retry' | 'continue';
+  variant?: 'default' | 'split';
   confirmBeforeSwitch?: () => boolean;
   validateStatus?: (status: DaemonSessionSummary) => boolean;
   onRecover: () => void;
+  onErrorChange?: (failed: boolean) => void;
 }) {
   const { t } = useI18n();
   const { sessionId, clientId, currentModel, context } = useConnection();
@@ -122,12 +144,18 @@ export function TurnModelSwitch({
   const [failed, setFailed] = useState(false);
   const generation = useRef(0);
   const latest = useRef(currentModel);
+  const onErrorChangeRef = useRef(onErrorChange);
   useLayoutEffect(() => {
     latest.current = currentModel;
-  }, [currentModel]);
+    onErrorChangeRef.current = onErrorChange;
+  }, [currentModel, onErrorChange]);
+  const updateFailed = (next: boolean) => {
+    setFailed(next);
+    onErrorChangeRef.current?.(next);
+  };
   useLayoutEffect(() => {
     setPending(false);
-    setFailed(false);
+    updateFailed(false);
     const next = generation.current + 1;
     return () => {
       generation.current = next;
@@ -141,6 +169,7 @@ export function TurnModelSwitch({
       ? 'session.recovery.switchRetry'
       : 'session.recovery.switchContinue',
   );
+  const triggerLabel = pending ? t('managed.model.changing') : label;
   const switchModel = async (target: string) => {
     const option = choices.find(({ id }) => id === target);
     if (lock.current || !option) return;
@@ -160,7 +189,7 @@ export function TurnModelSwitch({
     if (!current()) return;
     lock.current = true;
     setPending(true);
-    setFailed(false);
+    updateFailed(false);
     try {
       const idle = async () => {
         const status = await client.sessionStatus(sessionId, clientId);
@@ -172,7 +201,7 @@ export function TurnModelSwitch({
       const wasIdle = await idle();
       if (!current()) return;
       if (!wasIdle || latest.current !== currentModel) {
-        setFailed(true);
+        updateFailed(true);
         return;
       }
       await client.setSessionModel(sessionId, target, clientId, {
@@ -195,11 +224,11 @@ export function TurnModelSwitch({
             fresh.recovery.cancellationConfirmationId !==
               context?.recovery?.cancellationConfirmationId))
       ) {
-        setFailed(true);
+        updateFailed(true);
         return;
       }
     } catch {
-      if (current()) setFailed(true);
+      if (current()) updateFailed(true);
       return;
     } finally {
       lock.current = false;
@@ -209,33 +238,66 @@ export function TurnModelSwitch({
     onRecover();
   };
 
-  return (
-    <div className="max-w-full py-1">
-      <Select
-        value=""
-        disabled={pending}
-        onValueChange={(id) => void switchModel(id)}
+  const menu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        {variant === 'split' ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            disabled={pending}
+            aria-label={triggerLabel}
+            title={triggerLabel}
+            data-testid="turn-model-switch-trigger"
+            className="-ms-px rounded-s-none focus-visible:z-10 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
+          >
+            <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={pending}
+            aria-label={triggerLabel}
+            data-testid="turn-model-switch-trigger"
+            className="max-w-full whitespace-normal pointer-coarse:min-h-[44px]"
+          >
+            <span>{triggerLabel}</span>
+            <ChevronDownIcon
+              className="size-3.5 text-muted-foreground"
+              aria-hidden="true"
+            />
+          </Button>
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align={variant === 'split' ? 'end' : 'start'}
+        collisionPadding={8}
+        className="w-auto min-w-44 max-w-[calc(100vw-2rem)]"
       >
-        <SelectTrigger
-          className="min-h-11 max-w-full whitespace-normal"
-          aria-label={label}
-        >
-          {pending ? t('managed.model.changing') : label}
-        </SelectTrigger>
-        <SelectContent position="popper" className="max-w-[calc(100vw-2rem)]">
-          {choices.map(({ id, label }) => (
-            <SelectItem
-              key={id}
-              value={id}
-              className="min-h-11 [overflow-wrap:anywhere]"
-            >
-              {label === id ? id : `${label} · ${id}`}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+        <DropdownMenuLabel>{label}</DropdownMenuLabel>
+        {choices.map(({ id, label: modelLabel }) => (
+          <DropdownMenuItem
+            key={id}
+            onSelect={() => void switchModel(id)}
+            className="pointer-coarse:min-h-[44px] [overflow-wrap:anywhere]"
+          >
+            {modelLabel === id ? id : `${modelLabel} · ${id}`}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  if (variant === 'split') return menu;
+
+  return (
+    <div className="max-w-full">
+      {menu}
       {failed && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="mt-1 text-sm text-destructive">
           {t('managed.model.busy')}
         </p>
       )}

@@ -29,7 +29,7 @@ let schedulerBehavior: (
   requests: Array<{ callId: string; name: string; args?: unknown }>,
 ) => Promise<void>;
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/core/coreToolScheduler.js', () => ({
   CoreToolScheduler: class {
     constructor(
       private readonly options: {

@@ -83,10 +83,16 @@ vi.mock('./lib/platform/registry.js', async (importOriginal) => {
 // unpinned probe would flip `aoneWrite` under tests whose code under
 // test is correct). Cells that need a live probe steer this mock.
 const gitOptMock = vi.hoisted(() => vi.fn(() => null));
-vi.mock('./lib/git.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./lib/git.js')>();
-  return { ...actual, gitOpt: gitOptMock };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/git.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/git.js')
+      >();
+    return { ...actual, gitOpt: gitOptMock };
+  },
+);
 
 const writeStdoutSpy = vi.hoisted(() => vi.fn((_line: string) => {}));
 const writeStderrSpy = vi.hoisted(() => vi.fn((_line: string) => {}));

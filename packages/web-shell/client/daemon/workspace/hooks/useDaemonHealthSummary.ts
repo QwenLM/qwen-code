@@ -11,6 +11,7 @@ import {
   type DaemonHostMemorySnapshot,
   type DaemonStatusHealthReport,
   type DaemonStatusReport,
+  type DaemonStatusReportIssue,
   type DaemonStatusReportLevel,
 } from '@qwen-code/sdk/daemon';
 import { useOptionalDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
@@ -19,6 +20,7 @@ import { useDaemonResource } from './useDaemonResource.js';
 export const DAEMON_HEALTH_POLL_INTERVAL_MS = 5_000;
 
 const LIGHTWEIGHT_STATUS_FEATURE = 'daemon_status_lightweight';
+const NO_ISSUES: readonly DaemonStatusReportIssue[] = [];
 
 type DaemonHealthReport = DaemonStatusReport | DaemonStatusHealthReport;
 
@@ -38,6 +40,8 @@ export interface DaemonHealthSummary {
   status: DaemonStatusReportLevel | undefined;
   /** Issue count from the latest fresh summary (`0` while unavailable or errored). */
   issueCount: number;
+  /** Issues from the latest fresh summary (empty while unavailable or errored). */
+  issues: readonly DaemonStatusReportIssue[];
   /** Latest `runtime.loadAdmission` reading from the last fetched report. */
   loadAdmission:
     | NonNullable<DaemonStatusReport['runtime']['loadAdmission']>
@@ -199,10 +203,13 @@ export function useDaemonHealthSummary(options: {
   const diskSpace =
     fresh && rawDiskSpace?.enabled === true ? rawDiskSpace : undefined;
 
+  const issues =
+    fresh && Array.isArray(report.issues) ? report.issues : NO_ISSUES;
+
   return {
     status: fresh ? report.status : undefined,
-    issueCount:
-      fresh && Array.isArray(report.issues) ? report.issues.length : 0,
+    issueCount: issues.length,
+    issues,
     loadAdmission,
     hostMemory,
     diskSpace,

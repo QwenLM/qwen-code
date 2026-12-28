@@ -7,6 +7,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Content, Part } from '@google/genai';
 import { AgentCore } from './agent-core.js';
+import { StalledToolError } from '../../core/stalled-tool-guard.js';
 import { AgentInteractive } from './agent-interactive.js';
 import { AgentStatus, AgentTerminateMode } from './agent-types.js';
 import { ToolNames } from '../../tools/tool-names.js';
@@ -111,6 +112,28 @@ function setupRuntime(options: {
 
   return { config, core, toolNames, taskListExecute };
 }
+
+it('reports exhausted stalled tools as a loop stop in a background agent', async () => {
+  const { core } = setupRuntime({ taskListResponses: [] });
+  const chat = {
+    sendMessageStream: vi
+      .fn()
+      .mockRejectedValue(new StalledToolError('No progress')),
+    getHistoryToolCallFingerprints: () => [],
+  } as unknown as LlmChat;
+  const result = await core.runReasoningLoop(
+    chat,
+    [{ role: 'user', parts: [{ text: 'Find the rule.' }] }],
+    [],
+    new AbortController(),
+    { maxTurns: 2 },
+  );
+  expect(result).toMatchObject({
+    terminateMode: AgentTerminateMode.LOOP_DETECTED,
+    loopType: LoopType.STALLED_TOOL_CALLS,
+    turnsUsed: 1,
+  });
+});
 
 describe('AgentCore consecutive empty task_list loop protection (#20991)', () => {
   it('nudges on round 2 and stops with EMPTY_TASK_LIST_LOOP on round 3', async () => {

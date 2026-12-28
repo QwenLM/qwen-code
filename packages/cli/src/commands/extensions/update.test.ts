@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { updateCommand, handleUpdate } from './update.js';
 import yargs from 'yargs';
-import { ExtensionUpdateState } from '@qwen-code/qwen-code-core';
+import { ExtensionUpdateState } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 
 const mockGetLoadedExtensions = vi.hoisted(() => vi.fn());
 const mockUpdateExtension = vi.hoisted(() => vi.fn());
@@ -26,8 +26,11 @@ vi.mock('./utils.js', () => ({
   }),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/extension/github.js', () => ({
   checkForExtensionUpdate: mockCheckForExtensionUpdate,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/extension/extensionManager.js', () => ({
   ExtensionUpdateState: {
     UPDATE_AVAILABLE: 'update available',
     UP_TO_DATE: 'up to date',

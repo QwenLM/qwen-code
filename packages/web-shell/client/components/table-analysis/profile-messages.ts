@@ -1,0 +1,133 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { WebShellLanguage } from '../../i18n-language';
+
+export const profileMessages = {
+  en: {
+    title: 'Column statistics & quality',
+    column: 'Column',
+    sample: 'Sample',
+    blank: 'Blank',
+    distinct: 'Distinct (nonblank)',
+    repeats: 'Repeats after first',
+    numeric: 'Plottable numbers (of nonblank)',
+    notApplicable: 'No nonblank values',
+  },
+  'zh-CN': {
+    title: '列统计与数据质量',
+    column: '统计列',
+    sample: '样本',
+    blank: '空白率',
+    distinct: '不同值数（非空）',
+    repeats: '重复次数（不含首次）',
+    numeric: '可绘图数值占非空比例',
+    notApplicable: '无非空值',
+  },
+  'zh-TW': {
+    title: '欄統計與資料品質',
+    column: '統計欄',
+    sample: '樣本',
+    blank: '空白率',
+    distinct: '相異值數（非空白）',
+    repeats: '重複次數（不含首次）',
+    numeric: '可繪圖數值占非空白比例',
+    notApplicable: '無非空白值',
+  },
+  ru: {
+    title: 'Статистика и качество столбца',
+    column: 'Столбец',
+    sample: 'Выборка',
+    blank: 'Пустые',
+    distinct: 'Различные непустые',
+    repeats: 'Повторы после первого',
+    numeric: 'Числа для графика среди непустых',
+    notApplicable: 'Нет непустых значений',
+  },
+  ar: {
+    title: 'إحصاءات العمود وجودة البيانات',
+    column: 'العمود',
+    sample: 'العينة',
+    blank: 'نسبة الخلايا الفارغة',
+    distinct: 'القيم المختلفة غير الفارغة',
+    repeats: 'التكرارات بعد المرة الأولى',
+    numeric: 'أرقام قابلة للرسم من غير الفارغة',
+    notApplicable: 'لا توجد قيم غير فارغة',
+  },
+  ja: {
+    title: '列の統計とデータ品質',
+    column: '対象列',
+    sample: 'サンプル',
+    blank: '空白率',
+    distinct: '異なる値の数（空白を除く）',
+    repeats: '重複回数（初回を除く）',
+    numeric: '描画できる数値の割合（空白を除く）',
+    notApplicable: '空白以外の値がありません',
+  },
+} satisfies Record<WebShellLanguage, Record<string, string>>;
+
+export const overviewMessages = {
+  en: {
+    dimensions: 'rows × columns',
+    missing: 'Blank',
+    types: 'Columns by nonblank values',
+    numbers: 'Plottable numbers only',
+    other: 'Other values only',
+    empty: 'All blank',
+    mixed: 'Mixed',
+    hint: 'Mixed columns contain both plottable numbers and other nonblank values.',
+  },
+  'zh-CN': {
+    dimensions: '行 × 列',
+    missing: '空白单元格',
+    types: '按非空值分类（列）',
+    numbers: '仅可绘图数值',
+    other: '仅其他值',
+    empty: '全空',
+    mixed: '混合',
+    hint: '混合列中可绘图数值与其他非空值并存，类型可能不一致。',
+  },
+  'zh-TW': {
+    dimensions: '列 × 欄',
+    missing: '空白儲存格',
+    types: '依非空白值分類（欄）',
+    numbers: '僅可繪圖數值',
+    other: '僅其他值',
+    empty: '全空白',
+    mixed: '混合',
+    hint: '混合欄中可繪圖數值與其他非空白值並存，類型可能不一致。',
+  },
+  ru: {
+    dimensions: 'строки × столбцы',
+    missing: 'Пустые ячейки',
+    types: 'Столбцы по непустым значениям',
+    numbers: 'Только числа для графика',
+    other: 'Только другие значения',
+    empty: 'Полностью пустые',
+    mixed: 'Смешанные',
+    hint: 'В смешанных столбцах есть и числа для графика, и другие непустые значения.',
+  },
+  ar: {
+    dimensions: 'صفوف × أعمدة',
+    missing: 'خلايا فارغة',
+    types: 'الأعمدة حسب القيم غير الفارغة',
+    numbers: 'أرقام قابلة للرسم فقط',
+    other: 'قيم أخرى فقط',
+    empty: 'فارغة بالكامل',
+    mixed: 'مختلطة',
+    hint: 'تجمع الأعمدة المختلطة بين أرقام قابلة للرسم وقيم أخرى غير فارغة.',
+  },
+  ja: {
+    dimensions: '行 × 列',
+    missing: '空白セル',
+    types: '空白を除いた値による列の分類',
+    numbers: '描画できる数値のみ',
+    other: 'その他の値のみ',
+    empty: 'すべて空白',
+    mixed: '混在',
+    hint: '描画できる数値とその他の空白でない値が同じ列に混在しています。',
+  },
+} satisfies Record<WebShellLanguage, Record<string, string>>;

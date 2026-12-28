@@ -10,7 +10,8 @@ import { reconnectCommand } from './reconnect.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { assembleMcpServers } from '@qwen-code/serve/support/config/mcpServers.js';
 import { isWorkspaceTrusted } from '@qwen-code/settings/config/trustedFolders.js';
-import { Config, ExtensionManager } from '@qwen-code/qwen-code-core';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
@@ -43,16 +44,19 @@ vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
 const mockGetMCPServerStatus = vi.hoisted(() => vi.fn());
 const mockGetMCPServerLastError = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async () => ({
-  // The reconnect message folds the recorded cause through the same summary
-  // helper `mcp list` uses, so the real sanitizer/truncator must be present.
-  ...(await vi.importActual<
-    typeof import('@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js')
-  >('@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js')),
+vi.mock('@qwen-code/qwen-code-core/config/config.js', () => ({
   Config: vi.fn(),
+}));
+vi.mock('@qwen-code/qwen-code-core/services/fileDiscoveryService.js', () => ({
   FileDiscoveryService: vi.fn(),
+}));
+vi.mock('@qwen-code/qwen-code-core/extension/extensionManager.js', () => ({
   ExtensionManager: vi.fn(),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/errors.js', () => ({
   getErrorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+}));
+vi.mock('@qwen-code/qwen-code-core/tools/mcp-status.js', () => ({
   getMCPServerStatus: mockGetMCPServerStatus,
   getMCPServerLastError: mockGetMCPServerLastError,
   MCPServerStatus: {
@@ -60,6 +64,8 @@ vi.mock('@qwen-code/qwen-code-core', async () => ({
     CONNECTING: 'connecting',
     CONNECTED: 'connected',
   },
+}));
+vi.mock('@qwen-code/qwen-code-core/telemetry/config.js', () => ({
   // Same behavior as the real helper; the command under test resolves the
   // usage-statistics env flag through it.
   parseBooleanEnvFlag: (value: string | undefined) =>

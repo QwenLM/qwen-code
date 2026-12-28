@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isMcpEventsActive } from '../mcp/events/register-event-tools.js';
 import type { Content, FunctionDeclaration } from '@google/genai';
 import type {
   AnyDeclarativeTool,
@@ -13,6 +14,7 @@ import type {
 } from './tools.js';
 import { Kind, BaseDeclarativeTool, BaseToolInvocation } from './tools.js';
 import type { Config } from '../config/config.js';
+import { canDeclareAsyncQuestions } from '../config/interaction-tools.js';
 import {
   isMcpServerExcluded,
   matchesAnyServerPattern,
@@ -21,7 +23,6 @@ import { isMediaPolicyToolHiddenFromModel } from '../omni/policy/model-access.js
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import type { SendSdkMcpMessage } from './mcp-client.js';
-import { removeMCPServerStatus } from './mcp-client.js';
 import { McpClientManager } from './mcp-client-manager.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import { parse } from 'shell-quote';
@@ -283,13 +284,20 @@ export class ToolRegistry {
    * throwing.
    */
   mcpStatusIsolated = false;
+  /**
+   * Whether this registry's MCP clients carry the Events extension. Never on
+   * an agent-scoped registry: only the main agent subscribes.
+   */
+  readonly mcpEvents: boolean;
 
   constructor(
     config: Config,
     eventEmitter?: EventEmitter,
     sendSdkMcpMessage?: SendSdkMcpMessage,
+    options?: { forSubAgent?: boolean },
   ) {
     this.config = config;
+    this.mcpEvents = !options?.forSubAgent && isMcpEventsActive(config);
     // options-bag
     // ctor; previously 7 positional args with `undefined, undefined`
     // sentinels for `healthConfig` / `budgetConfig`. `pool` is
@@ -491,10 +499,11 @@ export class ToolRegistry {
       );
       return;
     }
-    // Pool discovery uses a bootstrap Config; admission belongs to this owner.
+    // Pool discovery uses a bootstrap Config. Admission, trust and the repair of
+    // a lost connection belong to this owner.
     if (
       tool instanceof DiscoveredMCPTool &&
-      this.config.isBundledGeneratedUiServer?.(tool.serverName)
+      this.config.getMcpTransportPool?.()
     ) {
       tool = tool.withSessionConfig(tool.trust, tool.alwaysLoad, this.config);
     }
@@ -620,7 +629,9 @@ export class ToolRegistry {
       return false;
     }
     return (
-      name !== ToolNames.IMAGE_GEN || this.config.isImageGenerationEnabled()
+      (name !== ToolNames.IMAGE_GEN ||
+        this.config.isImageGenerationEnabled()) &&
+      (name !== ToolNames.VIDEO_GEN || this.config.isVideoGenerationEnabled())
     );
   }
 
@@ -757,6 +768,41 @@ export class ToolRegistry {
   }
 
   /**
+   * Replaces one MCP server's tools with a new listing of them, after the
+   * server reported a change. Unlike removing the tools and registering the
+   * listing, a tool that remains keeps its revealed state: the model has
+   * already seen it in this session.
+   */
+  replaceMcpToolsByServer(
+    serverName: string,
+    tools: readonly DiscoveredMCPTool[],
+  ): void {
+    // Registered name → the server's own name for the tool.
+    const revealed = new Map<string, string>();
+    for (const [name, tool] of this.tools) {
+      if (
+        tool instanceof DiscoveredMCPTool &&
+        tool.serverName === serverName &&
+        this.revealedDeferred.has(name)
+      ) {
+        revealed.set(name, tool.serverToolName);
+      }
+    }
+    this.removeMcpToolsByServer(serverName);
+    for (const tool of tools) this.registerTool(tool);
+    for (const [name, serverToolName] of revealed) {
+      const tool = this.tools.get(name);
+      if (
+        tool instanceof DiscoveredMCPTool &&
+        tool.serverName === serverName &&
+        tool.serverToolName === serverToolName
+      ) {
+        this.revealedDeferred.add(name);
+      }
+    }
+  }
+
+  /**
    * Disconnects an MCP server by removing its tools, prompts, and disconnecting the client.
    * Unlike disableMcpServer, this does NOT add the server to the exclusion list.
    * @param serverName The name of the server to disconnect.
@@ -791,33 +837,29 @@ export class ToolRegistry {
     this.config.getResourceRegistry().removeResourcesByServer(serverName);
 
     try {
+      // The server is disabled from this call on, not from the moment its
+      // client has closed: a discovery or an add that starts while it closes
+      // must already see it disabled, or it would connect the server again
+      // behind a configuration that says it is off. This also keeps the
+      // exclusion ahead of the status entry dropped below, so doctorChecks
+      // never sees a missing status for a server not yet marked disabled.
+      const currentExcluded = this.config.getExcludedMcpServers() || [];
+      const alreadyExcluded =
+        !this.config.isSafeMode?.() &&
+        this.config.isFirstPartyRuntimeMcpServer?.(serverName)
+          ? isMcpServerExcluded(serverName, currentExcluded)
+          : matchesAnyServerPattern(serverName, currentExcluded);
+      if (!alreadyExcluded) {
+        this.config.setExcludedMcpServers([...currentExcluded, serverName]);
+      }
       // Disconnect the MCP client
       await this.mcpClientManager.disconnectServer(serverName);
     } finally {
-      try {
-        // Update the exclusion list before dropping the status entry,
-        // so a server is already marked as disabled by the time it
-        // disappears from the registry. Otherwise there's a (currently
-        // synchronous, but easy to widen) window where doctorChecks
-        // would observe a missing status (falling back to DISCONNECTED)
-        // while isMcpServerDisabled still returns false, mis-reporting
-        // an intentional disable as a connectivity failure.
-        const currentExcluded = this.config.getExcludedMcpServers() || [];
-        const alreadyExcluded =
-          !this.config.isSafeMode?.() &&
-          this.config.isFirstPartyRuntimeMcpServer?.(serverName)
-            ? isMcpServerExcluded(serverName, currentExcluded)
-            : matchesAnyServerPattern(serverName, currentExcluded);
-        if (!alreadyExcluded) {
-          this.config.setExcludedMcpServers([...currentExcluded, serverName]);
-        }
-      } finally {
-        // Always drop the server from the global status registry — even
-        // if disconnect or the exclusion-list update throws — so the
-        // Footer's MCP health pill stops counting it as "offline". A
-        // leftover entry would resurrect the bug.
-        removeMCPServerStatus(serverName);
-      }
+      // Always drop the server from the global status registry — even
+      // if disconnect or the exclusion-list update throws — so the
+      // Footer's MCP health pill stops counting it as "offline". A
+      // leftover entry would resurrect the bug.
+      this.mcpClientManager.dropServerStatus(serverName);
     }
   }
 
@@ -1075,7 +1117,7 @@ export class ToolRegistry {
     const includeDeferred = options?.includeDeferred === true;
     return Array.from(this.tools.values())
       .filter((tool) => this.isToolAvailable(tool.name))
-      .filter((tool) => this.isToolDeclared(tool.name))
+      .filter((tool) => this.canAdvertiseTool(tool.name))
       .filter((tool) => this.isMemoryRecallToolDeclared(tool.name))
       .filter(
         (tool) =>
@@ -1106,14 +1148,14 @@ export class ToolRegistry {
   private getCodeModeFunctionDeclarations(
     allowedNames?: ReadonlySet<string>,
   ): FunctionDeclaration[] {
-    const plan = this.getCodeModeBindingPlan(allowedNames);
+    const plan = this.buildCodeModeBindingPlan(allowedNames, true);
     return Array.from(this.tools.values())
       .filter((tool) => {
         const exposure = getToolExposure(tool.name);
         if (exposure === 'exec') return true;
         return (
           exposure === 'direct-only' &&
-          this.isAsyncUserQuestionAvailable(tool.name) &&
+          this.canAdvertiseTool(tool.name) &&
           (!allowedNames || allowedNames.has(tool.name))
         );
       })
@@ -1132,11 +1174,20 @@ export class ToolRegistry {
   getCodeModeBindingPlan(
     allowedNames?: ReadonlySet<string>,
   ): CodeModeBindingPlan {
+    return this.buildCodeModeBindingPlan(allowedNames, false);
+  }
+
+  private buildCodeModeBindingPlan(
+    allowedNames: ReadonlySet<string> | undefined,
+    forDeclaration: boolean,
+  ): CodeModeBindingPlan {
     const plan = planCodeModeBindings(
       Array.from(this.tools.values()).filter(
         (tool) =>
           this.isToolAvailable(tool.name) &&
-          this.isToolDeclared(tool.name) &&
+          (forDeclaration
+            ? this.canAdvertiseTool(tool.name)
+            : this.isToolDeclared(tool.name)) &&
           this.isMemoryRecallToolDeclared(tool.name),
       ),
       (name) => this.isDeferredAndHidden(name),
@@ -1371,7 +1422,7 @@ export class ToolRegistry {
         this.isToolAvailable(tool.name) &&
         this.isEffectivelyDeferred(tool) &&
         !tool.alwaysLoad &&
-        this.isToolDeclared(tool.name) &&
+        this.canAdvertiseTool(tool.name) &&
         !this.config.getVisibleTools().has(tool.name)
       ) {
         summary.push({
@@ -1485,23 +1536,36 @@ export class ToolRegistry {
     const declarations: FunctionDeclaration[] = [];
     for (const name of toolNames) {
       const tool = this.getTool(name);
-      if (tool && this.isToolDeclared(tool.name)) {
+      if (tool && this.canAdvertiseTool(tool.name)) {
         declarations.push(tool.schema);
       }
     }
     return declarations;
   }
 
-  private isAsyncUserQuestionAvailable(name: string): boolean {
+  // Prompt schemas describe the host. Discovery and execution (including
+  // tool_call and exec) still require a responder on the current turn.
+  private canAdvertiseTool(name: string): boolean {
+    if (
+      name === ToolNames.ASK_USER_QUESTION_ASYNC ||
+      name === ToolNames.WAIT_FOR_USER_INPUT
+    ) {
+      return canDeclareAsyncQuestions(this.config);
+    }
     return (
-      (name !== ToolNames.ASK_USER_QUESTION_ASYNC &&
-        name !== ToolNames.WAIT_FOR_USER_INPUT) ||
-      this.config.getAsyncUserQuestionWaiter() !== undefined
+      (name === ToolNames.PROPOSE_GOAL &&
+        this.config.getGoalProposalHostSupported?.()) ||
+      this.isToolDeclared(name)
     );
   }
 
   isToolDeclared(name: string): boolean {
-    if (!this.isAsyncUserQuestionAvailable(name)) return false;
+    if (
+      name === ToolNames.ASK_USER_QUESTION_ASYNC ||
+      name === ToolNames.WAIT_FOR_USER_INPUT
+    ) {
+      return this.config.getAsyncUserQuestionWaiter() !== undefined;
+    }
     const tool = this.tools.get(name);
     if (tool && isMediaPolicyToolHiddenFromModel(this.config, tool)) {
       return false;

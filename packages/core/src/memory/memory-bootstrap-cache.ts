@@ -92,7 +92,12 @@ const hierarchicalMemoryCache = new Map<
 let structuredCacheHits = 0;
 let hierarchicalCacheHits = 0;
 
-function setLru<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+export function setLru<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxSize: number,
+): void {
   if (map.has(key)) {
     map.delete(key);
   }
@@ -127,7 +132,7 @@ function greatestCommonDivisor(a: bigint, b: bigint): bigint {
 // window from the load start (and hence from now). Whole-second timestamps can
 // still come from 2 s FAT-style quantization, so they require a 2 s window
 // plus the clock lag.
-function timestampCoherenceSeparationMs(timestampNs: bigint): number {
+export function timestampCoherenceSeparationMs(timestampNs: bigint): number {
   if (timestampNs % 1_000_000_000n === 0n) {
     return 2_000 + MIN_RACY_FILE_AGE_MS;
   }

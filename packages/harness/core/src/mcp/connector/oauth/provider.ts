@@ -6,6 +6,7 @@
  */
 
 import * as crypto from 'node:crypto';
+import { OAuthErrorCode } from '@modelcontextprotocol/client';
 import { McpOAuthMissingIssuerError } from '../../authError.js';
 import { URL } from 'node:url';
 import { openBrowserSecurely } from '../../../utils/secure-browser-launcher.js';
@@ -104,6 +105,7 @@ import {
   buildAuthorizationUrl,
   exchangeCodeForToken,
   isInvalidCredentialsError,
+  OAuthTokenEndpointError,
   refreshAccessToken as refreshAccessTokenShared,
   REDIRECT_PATH,
   type OAuthFlowConfig,
@@ -232,9 +234,16 @@ export function missingIssuerReauthenticationError(
  */
 export class MCPOAuthProvider {
   private readonly tokenStorage: MCPOAuthTokenStorage;
+  private unsavedRefresh?: { refreshed: OAuthToken; stored: OAuthToken };
 
   constructor(tokenStorage: MCPOAuthTokenStorage = new MCPOAuthTokenStorage()) {
     this.tokenStorage = tokenStorage;
+  }
+
+  /** A failed write leaves the previous token in storage for this refresh only. */
+  expectedStoredToken(token: OAuthToken): OAuthToken {
+    const pending = this.unsavedRefresh;
+    return pending?.refreshed === token ? pending.stored : token;
   }
 
   /**
@@ -896,6 +905,7 @@ ${authUrl}
     config: MCPOAuthConfig,
     signal?: AbortSignal,
   ): Promise<OAuthToken | null> {
+    this.unsavedRefresh = undefined;
     runLogger.debug(`Getting valid token for server: ${serverName}`);
     const credentials = await this.tokenStorage.getCredentials(serverName);
     signal?.throwIfAborted();
@@ -920,15 +930,27 @@ ${authUrl}
       throw missingIssuerReauthenticationError(serverName, 'expired');
     }
 
-    // Try to refresh if we have a refresh token.
-    // Use a cross-process file lock to serialize refresh across multiple CLI
-    // instances — prevents race conditions where concurrent refreshes
-    // invalidate a one-time-use refresh_token.
-    if (token.refreshToken && config.clientId && credentials.tokenUrl) {
-      return this.refreshTokenWithLock(serverName, config, credentials, signal);
+    // The five-minute refresh window is not the access token's expiry.
+    if (!token.refreshToken) {
+      return token.expiresAt && token.expiresAt > Date.now() ? token : null;
     }
+    if (!credentials.tokenUrl) return null;
 
-    return null;
+    // URL-only servers discover or register their client at sign-in. Reuse
+    // that public client under the same refresh lock as a configured one.
+    // Never pair a configured secret with an inferred client identity.
+    if (!config.clientId) {
+      if (
+        config.clientSecret ||
+        !credentials.clientId ||
+        credentials.issuer !== token.issuer ||
+        (config.issuer && config.issuer !== token.issuer)
+      ) {
+        return null;
+      }
+      config = { ...config, clientId: credentials.clientId };
+    }
+    return this.refreshTokenWithLock(serverName, config, credentials, signal);
   }
 
   /**
@@ -1083,6 +1105,7 @@ ${authUrl}
         signal?.throwIfAborted();
         // The refresh worked; only keeping it did not. The stored credentials
         // are not invalid, so they stay, and the fresh token still serves now.
+        this.unsavedRefresh = { refreshed: newToken, stored: storedToken };
         runLogger.warn(
           `Refreshed token for MCP server ${serverName} could not be saved: ${getErrorMessage(saveError)}`,
         );
@@ -1092,7 +1115,30 @@ ${authUrl}
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof McpOAuthMissingIssuerError) throw error;
-      coreEvents.emitFeedback('error', 'Failed to refresh auth token.', error);
+      // Token endpoints may echo credentials in the response description.
+      let diagnostic = error;
+      if (error instanceof OAuthTokenEndpointError) {
+        const code = Object.values(OAuthErrorCode).find((v) => v === error.code);
+        diagnostic = new Error(
+          `OAuth refresh failed (HTTP ${error.status}): ${code ?? 'unknown'}`,
+        );
+      }
+      // Keep both tokens during the early refresh window. Re-read in case
+      // another process signed in or cleared the grant during the request.
+      if (storedToken?.expiresAt && storedToken.expiresAt > Date.now()) {
+        runLogger.warn(
+          `[mcp] ${getErrorMessage(diagnostic)} for '${serverName}', keeping credentials for retry`,
+        );
+        const current = (await this.tokenStorage.getCredentials(serverName))?.token;
+        signal?.throwIfAborted();
+        if (current?.expiresAt && current.expiresAt <= Date.now()) return null;
+        return current ?? null;
+      }
+      coreEvents.emitFeedback(
+        'error',
+        'Failed to refresh auth token.',
+        diagnostic,
+      );
       // Only an answer that the credentials are invalid removes them, and
       // only while they are still the ones refreshed. Any other failure — the
       // network, the server — says nothing about them: they stay for the

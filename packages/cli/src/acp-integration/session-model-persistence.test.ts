@@ -14,6 +14,7 @@ import {
   applyRestoredSessionModel,
   recordDaemonSessionModel,
   recordDaemonSessionModelFromConfig,
+  restoredSessionModelMatches,
   restoreSessionModelThenAuthenticate,
 } from './session-model-persistence.js';
 
@@ -1308,5 +1309,99 @@ describe('session-model-persistence', () => {
       code: -32000,
       data: { authMethods: [] },
     });
+  });
+
+  it('offers the terminal auth method on subscription rollback failure for terminal clients', async () => {
+    let currentAuth = AuthType.QWEN_SUBSCRIPTION;
+    let currentModel = 'legacy-api-model';
+    const switchModel = vi.fn(async (authType: AuthType, modelId: string) => {
+      currentAuth = authType;
+      currentModel = modelId;
+    });
+    const config = {
+      getModel: () => currentModel,
+      getAuthType: () => currentAuth,
+      switchModel,
+      getAvailableModelsForAuthType: () => {
+        throw new Error('subscription models unavailable');
+      },
+    } as unknown as Config;
+
+    await expect(
+      restoreSessionModelThenAuthenticate(
+        config,
+        recordingProjection({
+          lastCompletedUuid: 'leaf',
+          turnParentUuids: [],
+          sessionModel: {
+            modelId: 'recorded-api-model',
+            authType: AuthType.USE_OPENAI,
+          },
+        }),
+        vi.fn().mockRejectedValue(new Error('Missing API key')),
+        'qwen3.8-max',
+        undefined,
+        true,
+      ),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: {
+        authMethods: [{ id: AuthType.USE_OPENAI, type: 'terminal' }],
+      },
+    });
+  });
+
+  it('matches runtime-recorded models when no runtime snapshot is active', () => {
+    const config = {
+      getModel: () => 'api-model',
+      getAuthType: () => AuthType.USE_OPENAI,
+      getCurrentModelRegistryBaseUrl: () => undefined,
+      getActiveRuntimeModelSnapshot: () => undefined,
+    } as unknown as Config;
+    expect(
+      restoredSessionModelMatches(config, {
+        modelId: 'api-model',
+        authType: AuthType.USE_OPENAI,
+        isRuntime: true,
+      }),
+    ).toBe(true);
+  });
+
+  it('does not match a recorded explicit endpoint that no longer resolves', () => {
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const config = {
+      getModel: () => 'api-model',
+      getAuthType: () => AuthType.USE_OPENAI,
+      getCurrentModelRegistryBaseUrl: () => undefined,
+      getResolvedModelConfig: () => undefined,
+      getActiveRuntimeModelSnapshot: () => undefined,
+    } as unknown as Config;
+    expect(
+      restoredSessionModelMatches(config, {
+        modelId: 'api-model',
+        authType: AuthType.USE_OPENAI,
+        baseUrl,
+        reasoningEffort: 'high',
+      }),
+    ).toBe(false);
+  });
+
+  it('matches a recorded explicit endpoint that still resolves', () => {
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const config = {
+      getModel: () => 'api-model',
+      getAuthType: () => AuthType.USE_OPENAI,
+      getCurrentModelRegistryBaseUrl: () => baseUrl,
+      getResolvedModelConfig: () => ({}),
+      getActiveRuntimeModelSnapshot: () => undefined,
+    } as unknown as Config;
+    expect(
+      restoredSessionModelMatches(config, {
+        modelId: 'api-model',
+        authType: AuthType.USE_OPENAI,
+        baseUrl,
+        reasoningEffort: 'high',
+      }),
+    ).toBe(true);
   });
 });

@@ -467,4 +467,29 @@ describe('LlmChat background task notification XML leak filtering (#20807)', () 
     ]);
     expect(result.recordAssistantTurn).toHaveBeenCalledTimes(1);
   });
+
+  it('does not retry as PROTOCOL_TAG_LEAK when prose follows a standalone user-prefixed opener before a real envelope (#21274)', async () => {
+    const result = await runChatTurn(
+      'prompt-id-task-notification-standalone-role-prose',
+      streamOf(
+        textChunk('user<task-notification>\n'),
+        textChunk('Let me explain the fields.\n'),
+        textChunk(
+          '<task-notification>\n<kind>shell</kind>\n' +
+            '<status>completed</status>\n</task-notification>',
+          'STOP',
+        ),
+      ),
+    );
+    const expected = 'user<task-notification>\nLet me explain the fields.';
+    expect(result.generateContentStream).toHaveBeenCalledTimes(1);
+    expect(result.events.some((e) => e.type === StreamEventType.RETRY)).toBe(
+      false,
+    );
+    expect(result.streamedText).toBe(expected);
+    expect(result.chat.getHistory().at(-1)?.parts).toEqual([
+      { text: expected },
+    ]);
+    expect(result.recordAssistantTurn).toHaveBeenCalledTimes(1);
+  });
 });

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.managedschema;
 
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -10,6 +11,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -244,6 +246,28 @@ class ManagedSchemaCatalogTest {
     }
 
     @Test
+    void missingCheckDoesNotHideAnInvalidOrUnreadableSibling() throws Exception {
+        String body = "\n    CONSTRAINT ck_absent CHECK (state <> 'NEW')," + BODY;
+        try (var data = fixture(true); var statement = data.createStatement()) {
+            ManagedSchemaCatalog.validateChecks(data, "ma_operation", body);
+            statement.execute("UPDATE catalog_fixture.table_constraints SET enforced='NO'");
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
+            statement.execute("UPDATE catalog_fixture.table_constraints SET enforced='YES'");
+            statement.execute("UPDATE catalog_fixture.check_constraints SET check_clause='1 = 0'");
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
+            statement.execute("DELETE FROM catalog_fixture.check_constraints");
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", body));
+            statement.execute("DELETE FROM catalog_fixture.table_constraints");
+            ManagedSchemaCatalog.validateChecks(data, "ma_operation", body);
+            ManagedSchemaCatalog.validateChecks(
+                    mariaDb(data, "MySQL", 1, 1), "ma_operation", body);
+        }
+    }
+
+    @Test
     void stillRejectsMySqlNotEnforcedAndBothEnginesExpressionDrift() throws Exception {
         try (var data = fixture(true); var statement = data.createStatement()) {
             ManagedSchemaCatalog.validateChecks(data, "ma_operation", BODY);
@@ -257,6 +281,110 @@ class ManagedSchemaCatalogTest {
             assertThrows(SQLException.class,
                     () -> ManagedSchemaCatalog.validateChecks(mariaDb(data, "MySQL", 1, 1),
                             "ma_operation", BODY));
+        }
+    }
+
+    @Test
+    void validatesFullSchemaWithSchemaWideQueriesInsteadOfPerTableLookups() throws Exception {
+        var url = "jdbc:h2:mem:catalog-bulk-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        try (var raw = DriverManager.getConnection(url)) {
+            ManagedSchema.initialize(new SingleConnectionDataSource(raw, true));
+            var metadataCalls = new AtomicInteger();
+            var preparedStatements = new AtomicInteger();
+            DatabaseMetaData countingMetadata = (DatabaseMetaData) Proxy.newProxyInstance(
+                    ManagedSchemaCatalogTest.class.getClassLoader(),
+                    new Class<?>[] {DatabaseMetaData.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().startsWith("get")
+                                && java.sql.ResultSet.class.equals(method.getReturnType())) {
+                            metadataCalls.incrementAndGet();
+                        }
+                        return invoke(method, raw.getMetaData(), args);
+                    });
+            Connection countingConnection = (Connection) Proxy.newProxyInstance(
+                    ManagedSchemaCatalogTest.class.getClassLoader(),
+                    new Class<?>[] {Connection.class},
+                    (proxy, method, args) -> {
+                        if ("getMetaData".equals(method.getName())) {
+                            return countingMetadata;
+                        }
+                        if ("prepareStatement".equals(method.getName())) {
+                            preparedStatements.incrementAndGet();
+                        }
+                        return invoke(method, raw, args);
+                    });
+            ManagedSchema.validate(new SingleConnectionDataSource(countingConnection, true));
+            // Schema-wide validation issues O(1) metadata + SQL calls regardless of table count (63+ tables).
+            assertTrue(metadataCalls.get() <= 2, "Expected <= 2 metadata ResultSet calls, got " + metadataCalls.get());
+            assertTrue(preparedStatements.get() <= 6,
+                    "Expected <= 6 prepared statements, got " + preparedStatements.get());
+            // Schema-wide foreign key check still rejects any added foreign key constraint.
+            try (var st = raw.createStatement()) {
+                st.execute("ALTER TABLE ma_session ADD CONSTRAINT fk_probe_tenant"
+                        + " FOREIGN KEY (tenant_id) REFERENCES ma_tenant_guard(tenant_id)");
+            }
+            var fkError = assertThrows(IllegalStateException.class,
+                    () -> ManagedSchema.validate(new SingleConnectionDataSource(raw, true)));
+            assertTrue(fkError.getCause() != null
+                    && fkError.getCause().getMessage().contains("must not contain foreign keys: ma_session"),
+                    String.valueOf(fkError.getCause()));
+        }
+    }
+
+    @Test
+    void fullSchemaSnapshotRejectsDisabledAndUnreadableChecksWhileAllowingAbsentOnes() throws Exception {
+        var url = "jdbc:h2:mem:catalog-check-states-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        try (var raw = DriverManager.getConnection(url)) {
+            ManagedSchema.initialize(new SingleConnectionDataSource(raw, true));
+            // 1. Disabled CHECK (ENFORCED = 'NO') must fail closed through the full-schema snapshot path.
+            Connection disabledCheckConnection = (Connection) Proxy.newProxyInstance(
+                    ManagedSchemaCatalogTest.class.getClassLoader(),
+                    new Class<?>[] {Connection.class},
+                    (proxy, method, args) -> {
+                        if ("prepareStatement".equals(method.getName())
+                                && ((String) args[0]).contains("INFORMATION_SCHEMA.CHECK_CONSTRAINTS")) {
+                            args[0] = ((String) args[0]).replace(
+                                    "t.ENFORCED",
+                                    "CASE WHEN LOWER(t.CONSTRAINT_NAME) = 'ck_ma_operation_kind'"
+                                            + " THEN 'NO' ELSE t.ENFORCED END");
+                        }
+                        return invoke(method, raw, args);
+                    });
+            var disabledError = assertThrows(IllegalStateException.class,
+                    () -> ManagedSchema.validate(new SingleConnectionDataSource(disabledCheckConnection, true)));
+            assertTrue(disabledError.getCause() != null
+                    && disabledError.getCause().getMessage()
+                            .contains("Managed schema check differs: ma_operation.ck_ma_operation_kind")
+                    && disabledError.getCause().getMessage().contains("actual=null"),
+                    String.valueOf(disabledError.getCause()));
+
+            // 2. Unreadable CHECK (present in TABLE_CONSTRAINTS, missing from CHECK_CONSTRAINTS) must fail closed.
+            Connection unreadableCheckConnection = (Connection) Proxy.newProxyInstance(
+                    ManagedSchemaCatalogTest.class.getClassLoader(),
+                    new Class<?>[] {Connection.class},
+                    (proxy, method, args) -> {
+                        if ("prepareStatement".equals(method.getName())
+                                && ((String) args[0]).contains("INFORMATION_SCHEMA.CHECK_CONSTRAINTS")) {
+                            args[0] = ((String) args[0]).replace(
+                                    "AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME",
+                                    "AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME"
+                                            + " AND LOWER(c.CONSTRAINT_NAME) <> 'ck_ma_operation_kind'");
+                        }
+                        return invoke(method, raw, args);
+                    });
+            var unreadableError = assertThrows(IllegalStateException.class,
+                    () -> ManagedSchema.validate(new SingleConnectionDataSource(unreadableCheckConnection, true)));
+            assertTrue(unreadableError.getCause() != null
+                    && unreadableError.getCause().getMessage()
+                            .contains("Managed schema check differs: ma_operation.ck_ma_operation_kind")
+                    && unreadableError.getCause().getMessage().contains("actual=null"),
+                    String.valueOf(unreadableError.getCause()));
+
+            // 3. Genuinely absent CHECK (dropped from TABLE_CONSTRAINTS) remains accepted per #21306.
+            try (var st = raw.createStatement()) {
+                st.execute("ALTER TABLE ma_operation DROP CONSTRAINT ck_ma_operation_kind");
+            }
+            ManagedSchema.validate(new SingleConnectionDataSource(raw, true));
         }
     }
 

@@ -27,6 +27,18 @@ export const RU_PART4: Record<
     'Недостаточно сообщений для генерации названия',
   'sidebar.renameAiSuggestTooLarge':
     'История слишком велика для генерации названия',
+  'sidebar.renameAiSuggestNoModel':
+    'Нет доступной быстрой модели. Настройте её в настройках модели и повторите попытку.',
+  'sidebar.renameAiSuggestRateLimited':
+    'Быстрая модель ограничена по частоте запросов или исчерпала квоту. Повторите позже или выберите другую быструю модель в настройках.',
+  'sidebar.renameAiSuggestAuthError':
+    'Быстрая модель отклонила аутентификацию. Проверьте API-ключ или выберите другую быструю модель в настройках.',
+  'sidebar.renameAiSuggestNetworkError':
+    'Не удалось подключиться к конечной точке быстрой модели. Проверьте сеть или адрес и повторите попытку.',
+  'sidebar.renameAiSuggestTimeout':
+    'Превышено время ожидания ответа быстрой модели. Повторите попытку или выберите другую быструю модель в настройках.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'Быстрая модель вернула непригодный ответ. Повторите попытку или выберите другую быструю модель в настройках.',
   'sidebar.renameAiSuggestFailed': 'Не удалось сгенерировать название',
   'sidebar.deleteFailed': 'Не удалось удалить сессию',
   'sidebar.newSessionFailed': 'Не удалось создать новую сессию',
@@ -39,6 +51,22 @@ export const RU_PART4: Record<
     'Сначала откройте другой чат, чтобы удалить текущую сессию без рабочей области',
   'sidebar.deleteConfirmDescription': (v) =>
     `Удалить «${v?.name ?? ''}»? Это действие нельзя отменить.`,
+  'sidebar.deleteConfirmWorktreeHint':
+    'Чистые управляемые worktree удаляются автоматически; worktree с незафиксированными изменениями остаются на диске.',
+  'sidebar.deleteConfirmIncludeChildren': (v) =>
+    `Также удалить ${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'подсессию', 'подсессии', 'подсессий')}`,
+  'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+    `Также удалить ${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'невыбранную подсессию', 'невыбранные подсессии', 'невыбранных подсессий')}`,
+  'sidebar.deleteConfirmIncludeChildrenUnknown':
+    'Также удалить подсессии (поиск не завершён)',
+  'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+    `${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'подсессия всё ещё активна', 'подсессии всё ещё активны', 'подсессий всё ещё активны')}. После удаления этой сессии работа продолжится, но вернуть результаты не удастся.`,
+  'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+    `${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'активная или защищённая подсессия будет пропущена', 'активные или защищённые подсессии будут пропущены', 'активных или защищённых подсессий будут пропущены')}.`,
+  'sidebar.deleteConfirmIncludesCurrentChildHint':
+    'Включает открытую сейчас подсессию; после удаления она будет закрыта.',
+  'sidebar.deleteChildrenSkippedNotice': (v) =>
+    `Родительская сессия удалена; пропущено ${v?.count ?? 0} ${ruPlural(v?.count, 'активная или защищённая подсессия', 'активные или защищённые подсессии', 'активных или защищённых подсессий')}.`,
   'sidebar.clients': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'клиент', 'клиента', 'клиентов')}`,
   'sidebar.running': 'Выполняется',
@@ -80,6 +108,11 @@ export const RU_PART4: Record<
       : `Выбранные сессии (${v?.count ?? 0}) и их история переписки будут удалены навсегда. Это действие нельзя отменить.`,
   'sidebar.bulkDeleteIncludesCurrent':
     'Включает текущий разговор — после удаления он будет закрыт.',
+  'sidebar.deleteUnavailable': 'Нельзя удалить',
+  'sidebar.deleteSkipped': 'Будут пропущены',
+  'sidebar.deleteNotDirect': 'Не выбраны для прямого удаления',
+  'sidebar.deleteCascadeNote':
+    'Неактивные на момент подтверждения дочерние сессии из этой группы могут быть удалены вместе с родительской.',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'выбранная сессия выполняется или не может быть удалена и будет пропущена', 'выбранные сессии выполняются или не могут быть удалены и будут пропущены', 'выбранных сессий выполняются или не могут быть удалены и будут пропущены')}.`,
   'sidebar.unpin': 'Открепить',
@@ -87,9 +120,26 @@ export const RU_PART4: Record<
   'sidebar.moveToWorkspace': 'Переместить в рабочую область…',
   'sidebar.moveToWorkspaceHint':
     'Разговор продолжится в выбранной рабочей области, и инструменты будут работать там. Сессия покинет группы текущей рабочей области.',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    'Для worktree-сессий ветка и локальные изменения переносятся, если обе рабочие области относятся к одному Git-репозиторию; между разными репозиториями переносится только диалог, а worktree с изменениями сохраняется.',
+  'sidebar.moveToWorkspaceSearchPlaceholder': 'Фильтр рабочих областей…',
+  'sidebar.moveToWorkspaceNoMatches': 'Подходящие рабочие области не найдены',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    `Переместить ${v?.count ?? 0} ${ruPlural(v?.count, 'сессию', 'сессии', 'сессий')} в рабочую область…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'выбранная сессия выполняется или не может быть перемещена и будет пропущена', 'выбранные сессии выполняются или не могут быть перемещены и будут пропущены', 'выбранных сессий выполняются или не могут быть перемещены и будут пропущены')}.`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `Перемещено сессий: ${v?.moved ?? 0}; не удалось переместить: ${v?.failed ?? 0}.`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `Исходный worktree сохранён в ${v?.path ?? ''}.`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `Ветка и локальные изменения перенесены в новый worktree; исходный worktree сохранён в ${v?.path ?? ''}.`,
+  'sidebar.bulkMove': 'Переместить',
   'sidebar.moveToWorkspaceFailed': 'Не удалось переместить сессию',
   'sidebar.moveRunningDisabled':
     'Дождитесь завершения сессии, чтобы переместить её',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    `Переместить выбранные сессии (${v?.count ?? 0}) в другую рабочую область`,
   'sidebar.groupFilter': 'Группа сессий',
   'sidebar.groupAll': 'Все',
   'sidebar.groupPinned': 'Закреплённые',
@@ -128,6 +178,12 @@ export const RU_PART4: Record<
   'queue.cleared': 'Очередь очищена.',
   'queue.deleteTip': 'Убрать из очереди',
   'queue.editTip': 'Убрать из очереди и изменить снова',
+  'queue.shellEdit': 'Изменить команду оболочки',
+  'queue.shellEditTip': 'Убрать из очереди и вставить в поле ввода',
+  'queue.shellDelete': 'Удалить команду оболочки',
+  'queue.shellDeleteTip': 'Удалить эту команду оболочки из очереди',
+  'shellHistory.quickLabel': 'Недавние команды оболочки',
+  'shellHistory.quickHint': 'Нажмите, чтобы вставить в поле ввода для правки',
   'queue.submitting': 'Отправка...',
   'queue.midTurnQueued': 'В очереди...',
   'queue.serverQueued': 'В очереди на сервере...',
@@ -157,6 +213,9 @@ export const RU_PART4: Record<
   'queue.insertTip': 'Вставить в текущий ход',
   'queue.insertCommandDisabled': 'Команды нельзя вставить в середине хода',
   'queue.sendNow': 'Отправить сейчас',
+  'queue.sendingNow': 'Отправка...',
+  'queue.sendNowPending':
+    'Запрос на немедленную отправку принят — ожидание завершения текущего шага.',
   'queue.sendAll': 'Отправить все',
   'queue.thisTurn': 'Этот ход',
   'queue.midTurnCount': (v) => `В очереди на этот ход: ${v?.count}`,
@@ -218,6 +277,7 @@ export const RU_PART4: Record<
   'background.peerProcess': (v) => `Процесс (${v?.who ?? ''})`,
   'background.source': 'Источник',
   'background.pending': 'Ожидает обработки',
+  'background.pendingCompact': 'Ожидает',
   'background.rounds.shell': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фоновой команды shell', 'цикла фоновых команд shell', 'циклов фоновых команд shell')}`,
   'background.rounds.monitor': (v) =>
@@ -407,7 +467,8 @@ export const RU_PART4: Record<
   'slash.category.system': 'Системные команды',
   'language.changed': (v) => `Язык UI изменён на ${v?.language ?? ''}`,
   'language.current': (v) => `Текущий язык UI: ${v?.language ?? ''}`,
-  'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar',
+  'language.invalid':
+    'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar, ja',
   'language.options': 'Доступные варианты:',
   'language.set': 'Задать язык UI',
   'language.outputBusy':
@@ -417,7 +478,7 @@ export const RU_PART4: Record<
   'language.refreshFailed':
     'Язык UI сохранён, но не удалось применить его полностью.',
   'language.usage':
-    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
+    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar|ja] [--project|--global] | output <language>',
   'localCommand.noSession':
     'Пока нет активной сессии. Отправьте первое сообщение, прежде чем использовать эту команду.',
   'localCommand.diffNoWorkspace':
@@ -428,11 +489,12 @@ export const RU_PART4: Record<
     'Пока нет рабочей области, для которой можно показать запросы на слияние.',
   'localCommand.prsUnsupported':
     'Этот демон не поддерживает список запросов на слияние.',
-  'prCommand.usage': 'Использование: /pr <номер | url>',
+  'prCommand.usage':
+    'Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'prCommand.noneBound': 'К этой сессии не привязан ни один PR.',
   'prCommand.boundList': (v) => `Привязанные PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'Недопустимая ссылка на PR. Использование: /pr <номер | url>',
+    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'prCommand.resolveFailed': (v) =>
     `Не удалось определить PR #${v?.number ?? ''} через gh. Укажите полный URL PR.`,
   'prCommand.ghUnavailable':
@@ -444,6 +506,18 @@ export const RU_PART4: Record<
   'prCommand.bindFailed': (v) => `Не удалось привязать PR #${v?.number ?? ''}.`,
   'prCommand.bindFailedWithMessage': (v) =>
     `Не удалось привязать PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.unbound': (v) =>
+    `PR #${v?.number ?? ''} отвязан от этой сессии: ${v?.url ?? ''}`,
+  'prCommand.notBound': (v) =>
+    `PR #${v?.number ?? ''} не привязан к этой сессии.`,
+  'prCommand.urlMismatch': (v) =>
+    `PR #${v?.number ?? ''} привязан к другому URL в этой сессии: ${v?.url ?? ''}`,
+  'prCommand.unbindFailed': (v) =>
+    `Не удалось отвязать PR #${v?.number ?? ''}.`,
+  'prCommand.unbindFailedWithMessage': (v) =>
+    `Не удалось отвязать PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.unbindUnsupported':
+    'Этот демон не поддерживает отвязку запросов на слияние.',
   'prCommand.readFailed': 'Не удалось прочитать привязки PR этой сессии.',
   'prCommand.attachmentsUnsupported': 'Уберите вложения перед /pr.',
   'local.agents': 'Управлять субагентами',
@@ -953,6 +1027,7 @@ export const RU_PART4: Record<
       'записей',
     )} ${v?.name ?? ''}${v?.failedReasons ? ` (ошибки: ${v.failedReasons})` : ''}`,
   'mcp.source': 'Источник',
+  'mcp.source.bundled': 'Встроенный',
   'mcp.source.extension': 'Расширение',
   'mcp.source.project': 'Проектный MCP (.mcp.json)',
   'mcp.source.workspace': 'Настройки рабочей области',
@@ -965,6 +1040,7 @@ export const RU_PART4: Record<
   'mcp.status.needsApproval': 'Требуется подтверждение',
   'mcp.status.rejected': 'Отклонён',
   'mcp.status.connected': 'подключён',
+  'mcp.status.standby': 'в режиме ожидания',
   'mcp.status.connecting': 'подключение',
   'mcp.status.disconnected': 'отключён',
   'mcp.status.disconnectedTitle': 'Отключён',

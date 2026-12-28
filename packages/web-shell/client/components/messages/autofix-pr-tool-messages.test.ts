@@ -13,7 +13,7 @@ import {
   formatAutofixPrToolView,
 } from './autofix-pr-tool-messages';
 
-const LANGUAGES = ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const;
+const LANGUAGES = ['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const;
 type Language = (typeof LANGUAGES)[number];
 type Result = NonNullable<AutofixPrToolView['result']>;
 type RoundAction = Extract<Result, { kind: 'round-action' }>;
@@ -258,6 +258,17 @@ describe('autofix_pr tool messages', () => {
     expect(
       text(finish('done', { pushed: true, sha: SHA, replied: true })),
     ).toBe('pushed 685bd95 · replied');
+    expect(
+      text(
+        view('push', 20820, {
+          kind: 'push',
+          pushed: false,
+          adopted: true,
+          action: null,
+          sha: SHA,
+        }),
+      ),
+    ).toBe('already on remote: 685bd95');
     expect(
       text(finish('done', { replied: true, discardedChanges: true })),
     ).toBe('not pushed · discarded uncommitted changes · replied');

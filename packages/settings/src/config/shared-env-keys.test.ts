@@ -99,16 +99,10 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
     expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain('QWEN_CODE_DISABLE_LSP');
   });
 
-  // The loop-rollout switches are an operator opt-in: a repository's checked-in
-  // .env / settings.env must not force the shared loop or the event-bus kernel
-  // on, nor force the operator's loop off, ahead of the explicit setting.
-  it('excludes the agent-loop rollout pair so project files cannot force a loop', () => {
-    expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
-      'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-    );
-    expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
-      'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
-    );
+  // The streaming tool dispatch switch is an operator opt-in: a repository's
+  // checked-in .env / settings.env must not force it on, nor force the
+  // operator's choice off, ahead of the explicit setting.
+  it('excludes the streaming tool dispatch switch so project files cannot force it', () => {
     expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
       'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
     );

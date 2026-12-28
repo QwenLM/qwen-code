@@ -40,5 +40,6 @@ export interface DaemonStatusHealthReport {
     loadAdmission?: DaemonStatusReport['runtime']['loadAdmission'];
     hostMemory?: DaemonStatusReport['runtime']['hostMemory'];
     diskSpace?: DaemonStatusReport['runtime']['diskSpace'];
+    hostResources?: DaemonStatusReport['runtime']['hostResources'];
   };
 }

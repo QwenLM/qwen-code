@@ -13,7 +13,6 @@ import {
   setFakeHome,
   createStreamWithChunks,
   createFailingStream,
-  expectCompressBeforeSend,
   mockChat,
   mockConfig,
   mockClient,
@@ -22,7 +21,6 @@ import {
   mockLlmClient,
   mockMemoryManager,
   mockToolRegistry,
-  pinLegacyLoop,
   countChatPushes,
   reportLastPromptTokens,
 } from './__tests__/session-test-fixture.js';
@@ -36,85 +34,17 @@ import { resolveHomeLoopResolverRoots } from './Session.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
 
-import { CHANNEL_PROMPT_META_KEY } from '@qwen-code/channel-base';
+import {
+  CHANNEL_OUTPUT_MODE_META_KEY,
+  CHANNEL_PROMPT_META_KEY,
+  CHANNEL_TOOL_CALL_CAP_CODE,
+} from '@qwen-code/channel-base';
 
 describe('Session', () => {
   setupSessionTests();
 
   describe('prompt', () => {
     describe('auto-compress', () => {
-      it('wraps tool execution with the sleep inhibitor (acquire before execute, release after)', async () => {
-        // On the shared loop, core's tool scheduler holds the inhibitor
-        // around execution; its own tests cover it.
-        pinLegacyLoop();
-        const releaseSpy = vi.fn();
-        const acquireSpy = vi
-          .spyOn(core, 'acquireSleepInhibitor')
-          .mockReturnValue({ release: releaseSpy });
-        try {
-          const executeSpy = vi.fn().mockResolvedValue({
-            llmContent: 'file contents',
-            returnDisplay: 'file contents',
-          });
-          const tool = {
-            name: 'read_file',
-            kind: core.Kind.Read,
-            build: vi.fn().mockReturnValue({
-              params: { path: '/tmp/test.txt' },
-              getDefaultPermission: vi.fn().mockResolvedValue('allow'),
-              getDescription: vi.fn().mockReturnValue('Read file'),
-              toolLocations: vi.fn().mockReturnValue([]),
-              execute: executeSpy,
-            }),
-          };
-
-          mockToolRegistry.getTool.mockReturnValue(tool);
-          mockConfig.getApprovalMode = vi
-            .fn()
-            .mockReturnValue(ApprovalMode.YOLO);
-          mockChat.sendMessageStream = vi
-            .fn()
-            .mockResolvedValueOnce(
-              createStreamWithChunks([
-                {
-                  type: core.StreamEventType.CHUNK,
-                  value: {
-                    functionCalls: [
-                      {
-                        id: 'call-1',
-                        name: 'read_file',
-                        args: { path: '/tmp/test.txt' },
-                      },
-                    ],
-                  },
-                },
-              ]),
-            )
-            .mockResolvedValueOnce(createEmptyStream());
-
-          await session.prompt({
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'read file' }],
-          });
-
-          expect(executeSpy).toHaveBeenCalledTimes(1);
-          expect(acquireSpy).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.stringContaining('read_file'),
-          );
-          expect(releaseSpy).toHaveBeenCalledTimes(1);
-          // Ordering: acquire → execute → release.
-          expect(acquireSpy.mock.invocationCallOrder[0]).toBeLessThan(
-            executeSpy.mock.invocationCallOrder[0],
-          );
-          expect(executeSpy.mock.invocationCallOrder[0]).toBeLessThan(
-            releaseSpy.mock.invocationCallOrder[0],
-          );
-        } finally {
-          acquireSpy.mockRestore();
-        }
-      });
-
       it('stops tool response follow-up before sending when the session token limit is exceeded', async () => {
         const executeSpy = vi.fn().mockResolvedValue({
           llmContent: 'file contents',
@@ -191,153 +121,6 @@ describe('Session', () => {
         });
       });
 
-      it('runs automatic compression before Stop-hook continuation sends', async () => {
-        // On the shared loop the chat compacts inside its send, and a Stop
-        // hook's continuation is the client's send under the turn's prompt id.
-        pinLegacyLoop();
-        const messageBus = {
-          request: vi
-            .fn()
-            .mockResolvedValueOnce({
-              success: true,
-              output: {
-                decision: 'block',
-                reason: 'Continue after Stop hook',
-              },
-            })
-            .mockResolvedValueOnce({
-              success: true,
-              output: {},
-            }),
-        };
-        mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
-        mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-        mockConfig.hasHooksForEvent = vi
-          .fn()
-          .mockImplementation((eventName: string) => eventName === 'Stop');
-        mockChat.getHistory = vi
-          .fn()
-          .mockReturnValue([
-            { role: 'model', parts: [{ text: 'response text' }] },
-          ]);
-        mockChat.getLastModelMessageText = vi
-          .fn()
-          .mockReturnValue('response text');
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(createEmptyStream());
-
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'hello' }],
-        });
-
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          2,
-          'test-session-id########1_stop_hook_1',
-          false,
-          expect.any(AbortSignal),
-        );
-
-        const sendMessageStream = mockChat.sendMessageStream as ReturnType<
-          typeof vi.fn
-        >;
-        // The Stop-hook continuation rewrites the prompt id with a suffix, but
-        // the ledger key stays the turn's base id (R7-3); the initial send has
-        // no suffix and therefore no ledgerTurnKey override.
-        expect(sendMessageStream.mock.calls[0][2]).toBe(
-          'test-session-id########1',
-        );
-        expect(sendMessageStream.mock.calls[0][4]).not.toHaveProperty(
-          'ledgerTurnKey',
-        );
-        expect(sendMessageStream.mock.calls[1][2]).toBe(
-          'test-session-id########1_stop_hook_1',
-        );
-        expect(sendMessageStream.mock.calls[1][4]).toMatchObject({
-          isSessionTurn: true,
-          ledgerTurnKey: 'test-session-id########1',
-        });
-        expectCompressBeforeSend(
-          mockLlmClient.tryCompressChat,
-          sendMessageStream,
-          1,
-        );
-      });
-
-      it('skips automatic compression after the first Stop-hook continuation', async () => {
-        // On the shared loop the chat compacts inside its send.
-        pinLegacyLoop();
-        const messageBus = {
-          request: vi
-            .fn()
-            .mockResolvedValueOnce({
-              success: true,
-              output: {
-                decision: 'block',
-                reason: 'Continue after first Stop hook',
-              },
-            })
-            .mockResolvedValueOnce({
-              success: true,
-              output: {
-                decision: 'block',
-                reason: 'Continue after second Stop hook',
-              },
-            })
-            .mockResolvedValueOnce({
-              success: true,
-              output: {},
-            }),
-        };
-        mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
-        mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-        mockConfig.hasHooksForEvent = vi
-          .fn()
-          .mockImplementation((eventName: string) => eventName === 'Stop');
-        mockChat.getHistory = vi
-          .fn()
-          .mockReturnValue([
-            { role: 'model', parts: [{ text: 'response text' }] },
-          ]);
-        mockChat.getLastModelMessageText = vi
-          .fn()
-          .mockReturnValue('response text');
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(createEmptyStream());
-
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'hello' }],
-        });
-
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalledTimes(2);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          2,
-          'test-session-id########1_stop_hook_1',
-          false,
-          expect.any(AbortSignal),
-        );
-        expect(mockLlmClient.tryCompressChat).not.toHaveBeenCalledWith(
-          'test-session-id########1_stop_hook_2',
-          false,
-          expect.any(AbortSignal),
-        );
-
-        const sendMessageStream = mockChat.sendMessageStream as ReturnType<
-          typeof vi.fn
-        >;
-        expect(sendMessageStream.mock.calls[2]?.[2]).toBe(
-          'test-session-id########1_stop_hook_2',
-        );
-      });
-
       it('stops Stop-hook continuation before sending when the session token limit is exceeded', async () => {
         const messageBus = {
           request: vi
@@ -407,58 +190,6 @@ describe('Session', () => {
             },
           },
         });
-      });
-
-      it('runs automatic compression before cron-fired ACP prompt sends', async () => {
-        // On the shared loop the chat compacts inside its send.
-        pinLegacyLoop();
-        const scheduler = {
-          size: 1,
-          hasPendingWork: true,
-          start: vi.fn((callback: (job: { prompt: string }) => void) => {
-            callback({ prompt: 'scheduled prompt' });
-          }),
-          stop: vi.fn(),
-          getExitSummary: vi.fn().mockReturnValue(undefined),
-        };
-        mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
-        mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(createEmptyStream());
-
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'hello' }],
-        });
-
-        await vi.waitFor(() => {
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        });
-
-        expect(scheduler.start).toHaveBeenCalledTimes(1);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          1,
-          'test-session-id########1',
-          false,
-          expect.any(AbortSignal),
-        );
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          2,
-          expect.stringMatching(/^test-session-id########cron\d+$/),
-          false,
-          expect.any(AbortSignal),
-        );
-
-        const sendMessageStream = mockChat.sendMessageStream as ReturnType<
-          typeof vi.fn
-        >;
-        expectCompressBeforeSend(
-          mockLlmClient.tryCompressChat,
-          sendMessageStream,
-          1,
-        );
       });
 
       it('captures a successful prompt without channel delivery metadata', async () => {
@@ -820,51 +551,67 @@ describe('Session', () => {
         );
       });
 
-      it('keeps a channel-prompt-meta turn graceful when loop protection stops it', async () => {
-        // DaemonChannelBridge/AcpBridge channel tasks prompt with
-        // CHANNEL_PROMPT_META_KEY; the authenticated classification must
-        // resolve end_turn so the bridge emits promptComplete with the
-        // collected response text instead of the rejection failing the
-        // non-interactive task.
-        mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
-        mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
-        mockChat.sendMessageStream = vi.fn().mockResolvedValueOnce(
-          createStreamWithChunks([
-            {
-              type: core.StreamEventType.CHUNK,
-              value: {
-                functionCalls: [
-                  {
-                    id: 'channel-prompt-loop-1',
-                    name: 'read_file',
-                    args: { file_path: 'a.ts' },
-                  },
-                  {
-                    id: 'channel-prompt-loop-2',
-                    name: 'read_file',
-                    args: { file_path: 'b.ts' },
-                  },
-                ],
+      it.each(['stream', 'per_task'])(
+        'rejects a capped channel prompt in %s mode and preserves its streamed text',
+        async (mode) => {
+          mockConfig.getApprovalMode = vi
+            .fn()
+            .mockReturnValue(ApprovalMode.YOLO);
+          mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
+          mockChat.sendMessageStream = vi.fn().mockResolvedValueOnce(
+            createStreamWithChunks([
+              {
+                type: core.StreamEventType.CHUNK,
+                value: {
+                  candidates: [
+                    { content: { parts: [{ text: 'Partial draft' }] } },
+                  ],
+                  functionCalls: [
+                    {
+                      id: 'channel-prompt-loop-1',
+                      name: 'read_file',
+                      args: { file_path: 'a.ts' },
+                    },
+                    {
+                      id: 'channel-prompt-loop-2',
+                      name: 'read_file',
+                      args: { file_path: 'b.ts' },
+                    },
+                  ],
+                },
               },
-            },
-          ]),
-        );
+            ]),
+          );
 
-        await expect(
-          session.prompt({
+          await expect(
+            session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'channel task' }],
+              _meta: {
+                [CHANNEL_PROMPT_META_KEY]: true,
+                [CHANNEL_OUTPUT_MODE_META_KEY]: mode,
+              },
+            }),
+          ).rejects.toMatchObject({
+            message: expect.stringContaining('`model.maxToolCallsPerTurn` (1)'),
+            data: { code: CHANNEL_TOOL_CALL_CAP_CODE, toolCallLimit: 1 },
+          });
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
             sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'channel task' }],
-            _meta: { [CHANNEL_PROMPT_META_KEY]: true },
-          }),
-        ).resolves.toEqual({ stopReason: 'end_turn' });
+            update: expect.objectContaining({
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'Partial draft' },
+            }),
+          });
 
-        // The cap stopped the turn before its calls ran: no results went back.
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        expect(mockClient.extMethod).not.toHaveBeenCalledWith(
-          'qwen/control/channel-delivery',
-          expect.anything(),
-        );
-      });
+          // The cap stopped the turn before its calls ran: no results went back.
+          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+          expect(mockClient.extMethod).not.toHaveBeenCalledWith(
+            'qwen/control/channel-delivery',
+            expect.anything(),
+          );
+        },
+      );
 
       it('replaces the prompt candidate with a Stop-hook continuation final', async () => {
         agentTelemetry.getActiveInteractionSpan.mockReturnValue(
@@ -1017,7 +764,7 @@ describe('Session', () => {
             prompt: [{ type: 'text', text: 'channel task' }],
             _meta: { [CHANNEL_PROMPT_META_KEY]: true },
           }),
-        ).resolves.toEqual({ stopReason: 'end_turn' });
+        ).rejects.toMatchObject({ data: { code: CHANNEL_TOOL_CALL_CAP_CODE } });
 
         expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
         // Neither the session nor the client runs the turn's memory tasks.
@@ -1319,6 +1066,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1409,6 +1157,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1540,6 +1289,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1595,6 +1345,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1656,6 +1407,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (

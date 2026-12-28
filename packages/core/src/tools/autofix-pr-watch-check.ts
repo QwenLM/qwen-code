@@ -601,7 +601,7 @@ interface ParsedWatchState {
 }
 
 /** A task id as `schedule` mints it, and as the CLI's state reader requires
- * it (`packages/cli/src/commands/autofix-pr/state.ts`). */
+ * it (`packages/serve/src/support/commands/autofix-pr/state.ts`). */
 const WATCH_TASK_RE = /^[0-9a-f]{12}$/;
 
 const STATE_SHA_RE = /^[0-9a-f]{40,64}$/;
@@ -660,12 +660,12 @@ function stateWatchOptions(v: unknown, saved: boolean): boolean {
 
 /**
  * Whether the CLI's own reader would refuse this state: the rules of
- * `stateDefect` (`packages/cli/src/commands/autofix-pr/state.ts`), mirrored
- * because core cannot import the CLI package. Both readers of a state file
- * decide on it — the preflight picks a skip reason that has the round delete
- * a task, and `inspectConfirmedWatch` lets helpers run without a prompt — so
- * a state the CLI refuses must be refused here too, in every field, not only
- * the ones these decisions read.
+ * `stateDefect` (`packages/serve/src/support/commands/autofix-pr/state.ts`),
+ * mirrored because core imports neither the CLI nor the serve package. Both
+ * readers of a state file decide on it — the preflight picks a skip reason
+ * that has the round delete a task, and `inspectConfirmedWatch` lets helpers
+ * run without a prompt — so a state the CLI refuses must be refused here too,
+ * in every field, not only the ones these decisions read.
  */
 function cliRefusesState(r: Record<string, unknown>): boolean {
   const commandSafe = (v: unknown) =>

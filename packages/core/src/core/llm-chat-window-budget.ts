@@ -6,7 +6,6 @@
 
 import type { Content } from '@google/genai';
 import { getStartupContextLength } from './environmentContext.js';
-import { recompressedRetryOutputTokens } from './llm-chat-repetitive-recovery.js';
 import { clampOutputTokensToWindow } from './tokenLimits.js';
 import { CompressionStatus, type ChatCompressionInfo } from './turn.js';
 import {
@@ -14,6 +13,12 @@ import {
   estimateContentTokens,
 } from '../services/tokenEstimation.js';
 import type { ContextLengthExceededInfo } from '../utils/contextLengthError.js';
+import {
+  authorizedMemoryCatalog,
+  getAutoMemorySnapshot,
+  projectMemoryCatalogHistory,
+  type CatalogConfig,
+} from '../memory/request-context.js';
 
 /**
  * Pad added when sizing the output clamp from an estimate-derived prompt
@@ -115,6 +120,43 @@ export function fitRestoredStartupContext(
   };
 }
 
+export function fitCatalogAfterCompaction(
+  config: CatalogConfig,
+  history: Content[],
+  startupContextWasMissing: boolean,
+  outputCap: number,
+  budget: WindowBudget,
+): ReturnType<typeof fitRestoredStartupContext> {
+  const catalog = authorizedMemoryCatalog(config);
+  const snapshotTokens = (skip = 0) => {
+    const part = getAutoMemorySnapshot(
+      projectMemoryCatalogHistory(config, history, catalog, skip),
+      catalog,
+    );
+    return part ? estimateContentTokens([{ role: 'user', parts: [part] }]) : 0;
+  };
+  const reseedTokens = snapshotTokens();
+  const fit = fitRestoredStartupContext(
+    history,
+    startupContextWasMissing,
+    outputCap,
+    {
+      ...budget,
+      promptEstimate: budget.promptEstimate + reseedTokens,
+    },
+  );
+  const skip = fit.startupContextLengthToSkip;
+  return skip
+    ? {
+        ...fit,
+        maxOutputTokens: fitRestoredStartupContext(history, false, outputCap, {
+          ...budget,
+          promptEstimate: budget.promptEstimate + snapshotTokens(skip),
+        }).maxOutputTokens,
+      }
+    : fit;
+}
+
 export function reactiveRetryBudget(
   info: ChatCompressionInfo,
   promptTokens: number,
@@ -123,25 +165,18 @@ export function reactiveRetryBudget(
   repetitiveToolCalls: boolean,
   outputCeiling: number,
 ): WindowBudget {
-  const compactedPromptEstimate =
-    promptTokens - info.originalTokenCount + info.newTokenCount;
+  // A local history estimate can exceed the previous provider count.
+  // Only a positive remainder represents system and tool overhead.
+  const promptEstimate =
+    info.newTokenCount + Math.max(0, promptTokens - info.originalTokenCount);
   const window =
     overflow.limitKind === 'total'
       ? Math.min(contextWindow, overflow.limitTokens ?? contextWindow)
       : contextWindow;
-  return repetitiveToolCalls
-    ? {
-        promptEstimate: compactedPromptEstimate,
-        window,
-        maxOutputTokens: recompressedRetryOutputTokens(
-          outputCeiling,
-          contextWindow,
-          promptTokens,
-          info,
-        ),
-      }
-    : {
-        promptEstimate: Math.max(compactedPromptEstimate, info.newTokenCount),
-        window,
-      };
+  // fitRestoredStartupContext clamps once, after it knows what will be sent.
+  return {
+    promptEstimate,
+    window,
+    ...(repetitiveToolCalls && { maxOutputTokens: outputCeiling }),
+  };
 }

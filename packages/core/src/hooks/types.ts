@@ -1631,6 +1631,13 @@ export interface HookExecutionPlan {
   hookConfigs: HookConfig[];
   hookSources?: HooksConfigSource[];
   sequential: boolean;
+  /**
+   * Optional per-hook sequential group identifier aligned 1:1 with
+   * `hookConfigs`. Hooks sharing a non-undefined group id run serially with
+   * input chaining; hooks with `undefined` or distinct group ids run
+   * concurrently.
+   */
+  sequentialGroupIds?: ReadonlyArray<string | undefined>;
 }
 
 /**

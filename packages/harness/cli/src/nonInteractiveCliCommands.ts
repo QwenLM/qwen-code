@@ -23,6 +23,7 @@ import {
   Logger,
   uiTelemetryService,
   type Config,
+  type DirectSkillActivation,
   pickQueryOverrides,
 } from '@qwen-code/core';
 import { CommandService } from './services/CommandService.js';
@@ -59,8 +60,7 @@ export type NonInteractiveSlashResult =
       effort?: string;
       isMeta: boolean;
       commandInvocationId: string;
-      skillActivation?: {
-        skillName: string;
+      skillActivation?: DirectSkillActivation & {
         activationSource: 'slash_command';
       };
     }
@@ -178,6 +178,7 @@ export const handleSlashCommand = async (
     );
   } catch (error) {
     if (abortController.signal.aborted || isAbortError(error)) {
+
       return {
         type: 'direct_output',
         resultText: '',

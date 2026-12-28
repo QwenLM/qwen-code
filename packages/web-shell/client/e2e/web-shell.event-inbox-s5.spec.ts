@@ -13,7 +13,7 @@ import {
 
 for (const mode of ['retry', 'switch', 'wrong workspace']) {
   const switchModel = mode !== 'retry';
-  test(`inbox keeps related errors separate and retries only the selected child (${mode}) @smoke`, async ({
+  test(`inbox keeps related errors separate and retries only the selected child (${mode})`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: 1360, height: 860 });
@@ -110,9 +110,9 @@ for (const mode of ['retry', 'switch', 'wrong workspace']) {
     page.on('dialog', (dialog) => dialog.accept());
     if (mode === 'wrong workspace') {
       await side
-        .getByRole('combobox', { name: 'Switch model and retry' })
+        .getByRole('button', { name: 'Switch model and retry' })
         .click();
-      await page.getByRole('option', { name: /Qwen Test Alt/ }).click();
+      await page.getByRole('menuitem', { name: /Qwen Test Alt/ }).click();
       await expect(
         side
           .getByRole('alert')
@@ -128,9 +128,9 @@ for (const mode of ['retry', 'switch', 'wrong workspace']) {
     if (switchModel) {
       const switched = page.waitForRequest('**/session/*/model');
       await side
-        .getByRole('combobox', { name: 'Switch model and retry' })
+        .getByRole('button', { name: 'Switch model and retry' })
         .click();
-      await page.getByRole('option', { name: /Qwen Test Alt/ }).click();
+      await page.getByRole('menuitem', { name: /Qwen Test Alt/ }).click();
       expect((await switched).url()).toMatch(/\/session\/child\/model$/);
       expect((await switched).postDataJSON()).toMatchObject({
         modelId: 'qwen-test-alt',

@@ -22,6 +22,8 @@ export function formatPrSignalLabel(
       return t('sessionsOverview.progress.prConflict');
     case 'failingCi':
       return t('sessionsOverview.progress.prFailingCi', { count: count ?? 1 });
+    case 'failingVerification':
+      return t('sessionsOverview.progress.prFailingVerification');
     case 'changesRequested':
       return t('sessionsOverview.progress.prChangesRequested');
     case 'unresolvedThreads':

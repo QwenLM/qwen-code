@@ -10,13 +10,13 @@ import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
-import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { parseLineTolerantWithIntegrity } from '../utils/jsonl-utils.js';
 import {
   nativePlatformPackageName,
   resolveNativePlatformBinary,
 } from '../utils/native-platform-package.js';
+import { resolveNativeHelperDir } from '../utils/runtime-info.js';
 import {
   LITE_READ_BUF_SIZE,
   isManagedFirstRecord,
@@ -41,7 +41,7 @@ import type { ChatRecord, TitleSource } from './chatRecordingService.js';
 
 const debugLogger = createDebugLogger('SESSION_SCANNER');
 const moduleFile = fileURLToPath(import.meta.url);
-const moduleDirectory = resolveBundleDir(import.meta.url);
+const moduleDirectory = resolveNativeHelperDir(import.meta.url);
 
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
 // Below ~1k relevant files the JS lstat loop is sub-millisecond-to-few-ms while
@@ -136,13 +136,15 @@ const SUPPORTED_TARGETS: Record<string, string> = {
 };
 
 // Mirrors scripts/release-packages.mjs `requiredTools` for `session-scan`:
-// darwin-x64 and win32-x64 ship ripgrep only, so missing session-scan there is
-// expected rather than a degraded installation.
+// every native platform ships a prebuilt helper (S3 extended coverage to
+// x64-darwin and x64-win32).
 const PREBUILT_SESSION_SCAN_TARGETS = new Set([
   'x64-linux',
   'arm64-linux',
   'riscv64-linux',
   'arm64-darwin',
+  'x64-darwin',
+  'x64-win32',
 ]);
 
 interface SigkillStreakEntry {
@@ -554,8 +556,8 @@ export interface SessionScannerHealth {
   disabled: boolean;
   /**
    * Whether this release ships a prebuilt session-scan for the target. False
-   * also covers ripgrep-only targets (darwin-x64, win32-x64) that are fully
-   * supported installs, so it must not be read as "OS/arch unsupported".
+   * means the OS/arch is outside the native platform matrix (e.g. freebsd), so
+   * it must not be read as a degraded installation of a supported target.
    */
   sessionScanShipped: boolean;
   expectedPackage?: string;

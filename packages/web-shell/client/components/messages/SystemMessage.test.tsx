@@ -1313,12 +1313,118 @@ describe('background continuation', () => {
           }}
         />,
       );
-      expect(container.textContent).toContain('Awaiting processing');
+      const toggle = container.querySelector(
+        'button[data-background-task-completed]',
+      ) as HTMLButtonElement | null;
+      expect(toggle).not.toBeNull();
+      expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle?.textContent).toContain('Explore');
+      expect(toggle?.textContent).toContain('Pending');
+      expect(toggle?.textContent).not.toContain('Background agent');
       expect(
         container.querySelector('[role="img"]')?.getAttribute('title'),
       ).toBe(`Background task ${status}`);
+
+      act(() => toggle!.click());
+      expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+      expect(toggle?.textContent).toContain('Awaiting processing');
+      expect(toggle?.textContent).toContain('Explore');
     },
   );
+
+  it('omits verbose shell prefix when collapsed and expands to full details on click', () => {
+    const commandLabel =
+      '后台审计带过期 .qwen-session 标记的干净 worktree 是否有已合入 PR 证据';
+    const container = render(
+      <SystemMessage
+        content={`Background shell "${commandLabel}" completed.`}
+        variant="info"
+        source="background_task_completed"
+        data={{
+          kind: 'shell',
+          status: 'completed',
+          commandLabel,
+          awaitingProcessing: true,
+        }}
+      />,
+    );
+
+    const toggle = container.querySelector(
+      'button[data-background-task-completed]',
+    ) as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain(commandLabel);
+    expect(toggle.textContent).toContain('Pending');
+    expect(toggle.textContent).not.toContain('Background shell');
+    expect(toggle.textContent).not.toContain('Awaiting processing');
+
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toContain(
+      `Background shell "${commandLabel}" completed.`,
+    );
+    expect(toggle.textContent).toContain('Awaiting processing');
+
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).not.toContain('Background shell');
+    expect(toggle.textContent).toContain('Pending');
+  });
+
+  it('uses compact zh-CN pending copy when collapsed and restores full monitor details when expanded', () => {
+    const container = render(
+      <SystemMessage
+        content="raw daemon text"
+        variant="info"
+        source="background_task_completed"
+        data={{
+          kind: 'monitor',
+          status: 'completed',
+          description: 'build log watch',
+          eventCount: 5,
+          droppedLines: 2,
+          awaitingProcessing: true,
+        }}
+      />,
+      'zh-CN',
+    );
+
+    const toggle = container.querySelector(
+      'button[data-background-task-completed]',
+    ) as HTMLButtonElement;
+    expect(toggle.textContent).toContain('build log watch');
+    expect(toggle.textContent).toContain('待处理');
+    expect(toggle.textContent).not.toContain('监控器已完成');
+
+    act(() => toggle.click());
+    expect(toggle.textContent).toContain(
+      '监控器已完成（5 个事件，因限流丢弃 2 行）：build log watch',
+    );
+    expect(toggle.textContent).toContain('等待处理');
+  });
+
+  it('falls back to non-button markdown rendering when completed task has no structured title', () => {
+    const container = render(
+      <SystemMessage
+        content="Sub-session [🧵 abc12345](qwen-session://abc12345-full) completed."
+        variant="info"
+        source="background_task_completed"
+        data={{
+          kind: 'agent',
+          status: 'completed',
+          awaitingProcessing: true,
+        }}
+      />,
+    );
+
+    expect(
+      container.querySelector('button[data-background-task-completed]'),
+    ).toBeNull();
+    expect(container.querySelector('a[role="button"]')?.textContent).toBe(
+      '🧵 abc12345',
+    );
+    expect(container.textContent).toContain('Awaiting processing');
+  });
 });
 
 describe('SystemMessage — context usage instruction files', () => {

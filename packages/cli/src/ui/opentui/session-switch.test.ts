@@ -24,11 +24,9 @@ vi.mock(
   }),
 );
 
-import {
-  EVENT_API_RESPONSE,
-  SessionService,
-  uiTelemetryService,
-} from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { EVENT_API_RESPONSE } from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import type {
   Config,
   ResumedSessionData,

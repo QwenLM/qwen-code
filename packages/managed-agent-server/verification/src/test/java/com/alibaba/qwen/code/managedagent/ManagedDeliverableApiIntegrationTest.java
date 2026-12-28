@@ -675,7 +675,7 @@ class ManagedDeliverableApiIntegrationTest {
                 .andExpect(jsonPath("$.error.code")
                         .value("deliverable_revision_conflict"));
 
-        // Turn 2 records same-length metadata without material metadata change -> 'referenced' rev 1
+        // Turn 2 probes the existing deliverable without material change -> 'referenced' rev 1.
         // Then Turn 2 uploads different bytes of the same length -> bumps rev 2, upgrades turn-2 attribution
         // to 'updated' at rev 2, writes a brand-new immutable key, and quietly deletes the superseded v1 key
         byte[] htmlBytesV2 = "<html><body>updated-v2-same-length!!</body></html>"
@@ -698,21 +698,18 @@ class ManagedDeliverableApiIntegrationTest {
                                   "promptId": "prompt-2",
                                   "deliverables": [
                                     {
-                                      "title": "Interactive Report",
-                                      "kind": "html",
+                                      "title": "report.html",
                                       "storage": "workspace",
-                                      "source": "hook",
+                                      "source": "tool",
                                       "workspacePath": "out/report.html",
-                                      "mimeType": "text/html",
-                                      "sizeBytes": %d,
                                       "toolName": "edit",
                                       "toolCallId": "call-2",
-                                      "hookEventName": "PostToolUse"
+                                      "updateOnly": true
                                     }
                                   ]
                                 }
                                 """.formatted(WORKSPACE, WRITER_ID,
-                                writerGeneration, htmlBytes.length)))
+                                        writerGeneration)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.deliverables[0].revision").value(1))
                 .andExpect(jsonPath("$.deliverables[0].turn_id").value("turn-2"))
@@ -720,12 +717,58 @@ class ManagedDeliverableApiIntegrationTest {
                 .andExpect(jsonPath("$.deliverables[0].turn_attributions[1].action").value("referenced"))
                 .andExpect(jsonPath("$.deliverables[0].turn_attributions[1].revision").value(1));
 
+        String uploadUrl = "/internal/managed-session-store/v1/sessions/" + SESSION
+                + "/deliverables/" + htmlId + "/content:upload?workspaceId=" + WORKSPACE
+                + "&writerId=" + WRITER_ID + "&writerGeneration=" + writerGeneration
+                + "&expectedRevision=1&sha256=" + sha256V2;
+        var beforeUnattributedUpload = deliverableStore.findDeliverable(TENANT, SESSION, htmlId).orElseThrow();
+        int eventsBeforeUnattributedUpload = publishedEvents.size();
+        mvc.perform(post(uploadUrl)
+                        .param("turnId", "turn-3")
+                        .param("source", "tool")
+                        .param("toolName", "edit")
+                        .param("toolCallId", "call-unattributed")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, writerToken)
+                        .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                        .content(htmlBytesV2))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("deliverable_not_found"));
+        assertThat(deliverableStore.findDeliverable(TENANT, SESSION, htmlId))
+                .contains(beforeUnattributedUpload);
+        assertThat(publishedEvents).hasSize(eventsBeforeUnattributedUpload);
+        assertThat(objectStore.storedKeys()).containsExactly(v1ObjectKey);
+
+        // Another reference can move latest_turn_id without invalidating the upload's revision.
         mvc.perform(post("/internal/managed-session-store/v1/sessions/"
-                        + SESSION + "/deliverables/" + htmlId
-                        + "/content:upload?workspaceId=" + WORKSPACE
-                        + "&writerId=" + WRITER_ID
-                        + "&writerGeneration=" + writerGeneration
-                        + "&expectedRevision=1&sha256=" + sha256V2)
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-3",
+                                  "deliverables": [{
+                                    "title": "Interactive Report",
+                                    "workspacePath": "out/report.html",
+                                    "toolName": "record_artifact",
+                                    "toolCallId": "call-ref"
+                                  }]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID, writerGeneration)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverables[0].revision").value(1))
+                .andExpect(jsonPath("$.deliverables[0].turn_id").value("turn-3"))
+                .andExpect(jsonPath("$.deliverables[0].tool_call_id").value("call-1"));
+
+        JsonNode updated = readJson(mvc.perform(post(uploadUrl)
+                        .param("turnId", "turn-2")
+                        .param("source", "tool")
+                        .param("toolName", "edit")
+                        .param("toolCallId", "call-2")
                         .header(TenantContextFilter.HEADER, TENANT)
                         .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
                                 writerToken)
@@ -734,20 +777,62 @@ class ManagedDeliverableApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.deliverable.revision").value(2))
                 .andExpect(jsonPath("$.deliverable.sha256").value(sha256V2))
-                .andExpect(jsonPath("$.deliverable.turn_attributions.length()").value(2))
+                .andExpect(jsonPath("$.deliverable.turn_id").value("turn-2"))
+                .andExpect(jsonPath("$.deliverable.source").value("tool"))
+                .andExpect(jsonPath("$.deliverable.tool_name").value("edit"))
+                .andExpect(jsonPath("$.deliverable.tool_call_id").value("call-2"))
+                .andExpect(jsonPath("$.deliverable.hook_event_name").doesNotExist())
+                .andExpect(jsonPath("$.deliverable.turn_attributions.length()").value(3))
                 .andExpect(jsonPath("$.deliverable.turn_attributions[0].turn_id").value("turn-1"))
                 .andExpect(jsonPath("$.deliverable.turn_attributions[0].action").value("created"))
                 .andExpect(jsonPath("$.deliverable.turn_attributions[0].revision").value(1))
-                .andExpect(jsonPath("$.deliverable.turn_attributions[1].turn_id").value("turn-2"))
-                .andExpect(jsonPath("$.deliverable.turn_attributions[1].action").value("updated"))
-                .andExpect(jsonPath("$.deliverable.turn_attributions[1].revision").value(2));
-        assertThat(objectStore.byteArrayPutCount).isEqualTo(2);
+                .andExpect(jsonPath("$.deliverable.turn_attributions[0].tool_name").value("run_shell_command"))
+                .andExpect(jsonPath("$.deliverable.turn_attributions[0].tool_call_id").value("call-1"))
+                .andReturn());
+        JsonNode attributions = updated.required("deliverable").required("turn_attributions");
+        assertThat(attributions).filteredOn(row -> "turn-2".equals(row.path("turn_id").asText()))
+                .singleElement().satisfies(row -> {
+                    assertThat(row.path("action").asText()).isEqualTo("updated");
+                    assertThat(row.path("revision").asInt()).isEqualTo(2);
+                    assertThat(row.path("tool_name").asText()).isEqualTo("edit");
+                    assertThat(row.path("tool_call_id").asText()).isEqualTo("call-2");
+                });
+        assertThat(attributions).filteredOn(row -> "turn-3".equals(row.path("turn_id").asText()))
+                .singleElement().satisfies(row -> {
+                    assertThat(row.path("action").asText()).isEqualTo("referenced");
+                    assertThat(row.path("tool_call_id").asText()).isEqualTo("call-ref");
+                });
+        assertThat(publishedEvents).filteredOn(event -> event.sourceKey().endsWith(":content:" + sha256V2))
+                .singleElement().satisfies(event -> {
+                    assertThat(event.turnId()).isEqualTo("turn-2");
+                    assertThat(event.type()).isEqualTo("artifact.updated");
+                    JsonNode payload = JSON.valueToTree(event.data().get("deliverable"));
+                    assertThat(payload.path("tool_name").asText()).isEqualTo("edit");
+                    assertThat(payload.path("tool_call_id").asText()).isEqualTo("call-2");
+                });
+        assertThat(objectStore.byteArrayPutCount).isEqualTo(3);
         assertThat(objectStore.pathPutCount).isZero();
         assertThat(objectStore.storedKeys()).singleElement()
                 .satisfies(key -> assertThat(key)
                         .startsWith("managed-deliverables/")
                         .isNotEqualTo(v1ObjectKey));
         assertThat(objectStore.deletedKeys).contains(v1ObjectKey);
+
+        var beforeReplay = deliverableStore.findDeliverable(TENANT, SESSION, htmlId).orElseThrow();
+        int eventsBeforeReplay = publishedEvents.size();
+        mvc.perform(post(uploadUrl.replace("expectedRevision=1", "expectedRevision=2"))
+                        .param("turnId", "turn-3")
+                        .param("source", "tool")
+                        .param("toolName", "edit")
+                        .param("toolCallId", "call-replay")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, writerToken)
+                        .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                        .content(htmlBytesV2))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverable.tool_call_id").value("call-2"));
+        assertThat(deliverableStore.findDeliverable(TENANT, SESSION, htmlId)).contains(beforeReplay);
+        assertThat(publishedEvents).hasSize(eventsBeforeReplay);
 
         // Safe content download enforces octet-stream, nosniff, no-store/no-transform, attachment
         MvcResult fullDownload = mvc.perform(authed(
@@ -1187,7 +1272,8 @@ class ManagedDeliverableApiIntegrationTest {
                                   "title": "recreate.md",
                                   "storage": "workspace",
                                   "workspace_path": "out/recreate.md",
-                                  "turn_id": "turn-3"
+                                  "tool_name": "write_file",
+                                  "tool_call_id": "call-before-attach"
                                 }
                                 """))
                 .andExpect(status().isOk())
@@ -1197,18 +1283,43 @@ class ManagedDeliverableApiIntegrationTest {
         assertThat(objectStore.deletedKeys).contains(recreateKey1);
         assertThat(objectStore.storedKeys()).doesNotContain(recreateKey1);
 
-        // 3. Upload again, delete again, then recreate via internal recordInternal().
-        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
-                        + SESSION + "/deliverables/" + recreateId + "/content:upload")
-                        .header(TenantContextFilter.HEADER, TENANT)
-                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
-                                writerToken)
-                        .param("workspaceId", WORKSPACE)
-                        .param("writerId", WRITER_ID)
-                        .param("writerGeneration", String.valueOf(writerGeneration))
-                        .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                        .content("recreate-v2".getBytes(StandardCharsets.UTF_8)))
-                .andExpect(status().isOk());
+        // The restored deliverable is live, but its old removal Turn cannot attach content.
+        var restored = deliverableStore.findDeliverable(TENANT, SESSION, recreateId).orElseThrow();
+        int eventsBeforeRemovedAttach = publishedEvents.size();
+        mvc.perform(recreateContentUpload(recreateId, "turn-2").param("toolCallId", "call-removed"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("deliverable_not_found"));
+        assertThat(deliverableStore.findDeliverable(TENANT, SESSION, recreateId)).contains(restored);
+        assertThat(publishedEvents).hasSize(eventsBeforeRemovedAttach);
+        assertThat(objectStore.storedKeys()).isEmpty();
+
+        mvc.perform(authed(post("/v1/agents/sessions/" + SESSION + "/deliverables"), OPERATOR)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"title":"recreate.md","workspace_path":"out/recreate.md","turn_id":"turn-3"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tool_call_id").value("call-before-attach"))
+                .andExpect(jsonPath("$.revision").value(restored.revision()));
+
+        // First attach assigns the producer (even without a call ID) but does not promote the reference.
+        JsonNode firstAttach = readJson(mvc.perform(recreateContentUpload(recreateId, "turn-3")
+                        .param("toolCallId", "   "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverable.content_status").value("available"))
+                .andExpect(jsonPath("$.deliverable.revision").value(restored.revision()))
+                .andExpect(jsonPath("$.deliverable.turn_id").value("turn-3"))
+                .andExpect(jsonPath("$.deliverable.source").value("tool"))
+                .andExpect(jsonPath("$.deliverable.tool_name").value("edit"))
+                .andExpect(jsonPath("$.deliverable.tool_call_id").doesNotExist())
+                .andReturn());
+        assertThat(firstAttach.required("deliverable").required("turn_attributions"))
+                .filteredOn(row -> "turn-3".equals(row.path("turn_id").asText()))
+                .singleElement().satisfies(row -> {
+                    assertThat(row.path("action").asText()).isEqualTo("referenced");
+                    assertThat(row.path("tool_name").asText()).isEqualTo("edit");
+                    assertThat(row.hasNonNull("tool_call_id")).isFalse();
+                });
         String recreateKey2 = deliverableStore.findDeliverable(TENANT, SESSION, recreateId)
                 .orElseThrow().objectKey();
         assertThat(objectStore.storedKeys()).contains(recreateKey2);
@@ -1248,6 +1359,21 @@ class ManagedDeliverableApiIntegrationTest {
 
         assertThat(objectStore.deletedKeys).contains(recreateKey2);
         assertThat(objectStore.storedKeys()).isEmpty();
+    }
+
+    private MockHttpServletRequestBuilder recreateContentUpload(String id, String turnId) {
+        return post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables/" + id + "/content:upload")
+                .header(TenantContextFilter.HEADER, TENANT)
+                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, writerToken)
+                .param("workspaceId", WORKSPACE)
+                .param("writerId", WRITER_ID)
+                .param("writerGeneration", String.valueOf(writerGeneration))
+                .param("turnId", turnId)
+                .param("source", "tool")
+                .param("toolName", "edit")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .content("recreate-v2".getBytes(StandardCharsets.UTF_8));
     }
 
     @Test

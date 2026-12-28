@@ -11,6 +11,7 @@ export interface DirectSkillActivation {
   skillName: string;
   activationSource: DirectSkillActivationSource;
   commit?: () => void;
-  /** Skill frontmatter facts that are safe to include in product telemetry. */
-  telemetryData?: Record<string, unknown>;
+  /** Model-only note delivered after a slash skill body. Never telemetry. */
+  scopedVariantReminder?: string;
+  bodyDedupHit?: boolean;
 }

@@ -21,7 +21,6 @@ import {
 import {
   MANAGED_CHILD_LIMITS,
   admitChildLaunch,
-  admitsPublicChildMcpTool,
   childAcceptanceBody,
   childAcceptanceConsumedBody,
   childAttachBody,
@@ -40,23 +39,13 @@ import {
   encodeWorkflowLaunchEnvelope,
   workflowLaunchBody,
 } from './managed-child-operations.js';
-import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import { ref } from './managed-child-operations.test-helper.js';
 
 const DEFINITION = {
   definitionId: 'agent-main',
   definitionRevision: 3,
   definitionDigest: 'f'.repeat(64),
 };
-
-function ref(kind: string, id: string): ManagedSessionDurableRef {
-  return Object.freeze({
-    resourceId: id,
-    kind,
-    schemaVersion: 1,
-    byteLength: 2,
-    digest: 'c'.repeat(64),
-  });
-}
 
 const INPUT = ref('managed-input', 'input-1');
 const RESULT = ref('managed-child-result', 'result-1');
@@ -986,97 +975,6 @@ describe('managed workflow child operations (#13803)', () => {
         target: 'session',
         state: 'cancelled',
       });
-    });
-  });
-
-  describe('admitsPublicChildMcpTool', () => {
-    it('matches both qualified serverId and package-local server names and enforces denials across both', () => {
-      expect(
-        admitsPublicChildMcpTool(
-          'demo',
-          'echo',
-          ['mcp__review:demo__echo'],
-          [],
-          'review',
-        ),
-      ).toBe(true);
-      expect(
-        admitsPublicChildMcpTool(
-          'demo',
-          'echo',
-          ['mcp__demo__echo'],
-          [],
-          'review',
-        ),
-      ).toBe(true);
-      expect(
-        admitsPublicChildMcpTool(
-          'demo',
-          'echo',
-          ['mcp__review:demo__echo'],
-          ['mcp__review:demo__*'],
-          'review',
-        ),
-      ).toBe(false);
-      expect(
-        admitsPublicChildMcpTool(
-          'demo',
-          'echo',
-          ['mcp__review:demo__echo'],
-          ['mcp__demo__echo'],
-          'review',
-        ),
-      ).toBe(false);
-      expect(
-        admitsPublicChildMcpTool(
-          'demo',
-          'echo',
-          ['mcp__demo__echo'],
-          ['mcp__review:demo'],
-          'review',
-        ),
-      ).toBe(false);
-    });
-
-    it('treats flattened and dotted server spellings as one deny form', () => {
-      expect(
-        admitsPublicChildMcpTool(
-          'files',
-          'read',
-          ['mcp__suite:files__read'],
-          ['mcp__suite_files__*'],
-          'suite',
-        ),
-      ).toBe(false);
-      expect(
-        admitsPublicChildMcpTool(
-          'files',
-          'read',
-          ['mcp__suite:files__read'],
-          ['mcp__suite.files__*'],
-          'suite',
-        ),
-      ).toBe(false);
-    });
-
-    it('denies every MCP tool for the mcp__* and mcp__*__* spellings', () => {
-      expect(
-        admitsPublicChildMcpTool(
-          'demo',
-          'echo',
-          ['mcp__demo__echo'],
-          ['mcp__*__*'],
-        ),
-      ).toBe(false);
-      expect(
-        admitsPublicChildMcpTool(
-          'demo',
-          'echo',
-          ['mcp__review:demo__echo'],
-          ['mcp__*'],
-          'review',
-        ),
-      ).toBe(false);
     });
   });
 });

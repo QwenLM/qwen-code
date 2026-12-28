@@ -6,6 +6,12 @@ import java.util.stream.Stream;
 
 /** Closed persistence domains of the fresh Managed Agent schema. */
 public final class ManagedSchemaContract {
+    /** Trace-only sanitized phase-timings column added to {@code ma_turn} and {@code ma_tool_execution} in V7. */
+    public static final String COLUMN_PHASE_TIMINGS_JSON = "phase_timings_json";
+
+    /** Maximum length in characters/UTF-8 bytes for {@link #COLUMN_PHASE_TIMINGS_JSON}. */
+    public static final int PHASE_TIMINGS_JSON_MAX_LENGTH = 1024;
+
     public static final Set<String> TABLES_V1 =
             Set.of(
                     "ma_session",
@@ -73,7 +79,16 @@ public final class ManagedSchemaContract {
     public static final Set<String> TABLES =
             Stream.concat(
                             TABLES_V1.stream(),
-                            Stream.of("ma_session_deliverable", "ma_session_deliverable_turn"))
+                            Stream.of(
+                                    "ma_session_deliverable",
+                                    "ma_session_deliverable_turn",
+                                    "ma_tenant_quota",
+                                    "ma_usage_rollup_hourly",
+                                    "ma_ops_audit_log",
+                                    "ma_ops_harness_drain",
+                                    "ma_ops_tenant_throttle",
+                                    "ma_workspace_git_journal",
+                                    "ma_model_catalog"))
                     .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}
@@ -171,8 +186,8 @@ public final class ManagedSchemaContract {
     }
 
     public enum GuardDomain {
-        RUNTIME_PLACEMENT("runtime_placement"),
-        OUTPUT_PUBLICATION("output_publication");
+        RUNTIME_PLACEMENT("placement"),
+        OUTPUT_PUBLICATION("publication");
 
         private final String value;
 

@@ -33,8 +33,6 @@ export interface SharedRoundOptions {
   config: Config;
   /** The calls history and the turn already answered. */
   duplicates: AgentLoopDuplicateState;
-  /** Run the round on the event-bus kernel. */
-  useEventBus: boolean;
   /** Allow speculative streaming dispatch for eligible read-only tools. */
   streamingToolDispatch?: boolean;
   /**
@@ -52,9 +50,8 @@ class SharedModelRoundClosed extends Error {
 
 /**
  * A round on the shared agent loop, its model request and its tool batch in
- * one `runAgentLoop` call, on the event-bus kernel under
- * `experimental.eventBusAgentLoop`. The turn reads
- * the model round as an event stream: the loop sends the round, collects its
+ * one `runAgentLoop` call on the event-bus kernel. The turn reads the model
+ * round as an event stream: the loop sends the round, collects its
  * tool calls, drops those of an attempt a retry or fallback replaced, and
  * turns the client's terminal events into a stop reason.
  *
@@ -82,10 +79,8 @@ export function sharedModelRound(
   runBatch: (executor: AgentLoopToolExecutor) => Promise<ToolBatchResult>;
   close: () => Promise<void>;
 } {
-  const consumer = options.useEventBus ? new AbortController() : undefined;
-  const runSignal = consumer
-    ? AbortSignal.any([signal, consumer.signal])
-    : signal;
+  const consumer = new AbortController();
+  const runSignal = AbortSignal.any([signal, consumer.signal]);
   let result: SharedModelRoundResult | undefined;
   let run: Promise<AgentLoopResult> | undefined;
   let runSettled = false;
@@ -98,7 +93,7 @@ export function sharedModelRound(
     response: ToolCallResponseInfo;
   }> = [];
   const abortConsumer = (error: SharedModelRoundClosed) => {
-    if (run && !runSettled && !result) consumer?.abort(error);
+    if (run && !runSettled && !result) consumer.abort(error);
   };
   async function* events(): AsyncGenerator<ServerLlmStreamEvent> {
     interface Offer {
@@ -123,12 +118,11 @@ export function sharedModelRound(
       keepCancelledResults: true,
       // The turn records the results only while it is current.
       deferRecording: true,
-      useEventBus: options.useEventBus,
       ...(options.streamingToolDispatch !== undefined && {
         streamingToolDispatch: options.streamingToolDispatch,
       }),
       // The next prompt starts once this turn ends, so a cancelled batch's
-      // tools must stop first, as they do on the procedural loop.
+      // tools must stop first.
       waitForCancelledToolBatch: true,
       executor: {
         run: async (requests, runSignal, hooks) =>
@@ -137,7 +131,7 @@ export function sharedModelRound(
       host: {
         onModelEvent: (event) =>
           new Promise<void>((take, refuse) => {
-            if (closed || consumer?.signal.aborted) {
+            if (closed || consumer.signal.aborted) {
               refuse(new SharedModelRoundClosed());
               return;
             }
@@ -145,7 +139,7 @@ export function sharedModelRound(
             wake?.();
           }),
         onRoundEnd: async (_round, model) => {
-          if (consumer?.signal.aborted) return 'surface_ended';
+          if (consumer.signal.aborted) return 'surface_ended';
           result = {
             calls: [...model.calls],
             ...(model.stop ? { stop: model.stop } : {}),
@@ -206,18 +200,16 @@ export function sharedModelRound(
   }
   const stream = events();
   return {
-    events: consumer
-      ? {
-          [Symbol.asyncIterator]: () => ({
-            next: () => stream.next(),
-            return: () => {
-              // A generator's return waits behind any pending next call.
-              abortConsumer(new SharedModelRoundClosed());
-              return stream.return(undefined);
-            },
-          }),
-        }
-      : stream,
+    events: {
+      [Symbol.asyncIterator]: () => ({
+        next: () => stream.next(),
+        return: () => {
+          // A generator's return waits behind any pending next call.
+          abortConsumer(new SharedModelRoundClosed());
+          return stream.return(undefined);
+        },
+      }),
+    },
     result: () => result,
     answered,
     runBatch: (batchExecutor) => {
@@ -233,7 +225,7 @@ export function sharedModelRound(
     },
     close: async () => {
       supply(undefined);
-      if (consumer && run && !result) {
+      if (run && !result) {
         abortConsumer(new SharedModelRoundClosed());
         await stream.return(undefined);
       }

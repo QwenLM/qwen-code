@@ -7,15 +7,15 @@
 import type { CommandModule } from 'yargs';
 import { loadSettings } from '../../config/settings.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
+import { parseBooleanEnvFlag } from '@qwen-code/qwen-code-core/telemetry/config.js';
 import {
-  Config,
-  FileDiscoveryService,
-  ExtensionManager,
   getMCPServerLastError,
   getMCPServerStatus,
   MCPServerStatus,
-  parseBooleanEnvFlag,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
 import { getPendingGatedMcpServers } from '../../config/mcpApprovals.js';

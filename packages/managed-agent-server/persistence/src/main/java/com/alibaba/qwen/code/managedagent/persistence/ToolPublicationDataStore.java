@@ -605,7 +605,7 @@ public final class ToolPublicationDataStore {
         if (finishing == null || finishing == 0) {
             return null;
         }
-        var terminal = jdbc.query("SELECT resource_id, byte_length, capture_object_key AS object_key FROM ma_resource"
+        var terminal = jdbc.query("SELECT tenant_id, session_id, resource_id, byte_length, capture_object_key AS object_key FROM ma_resource"
                 + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = 'terminal' AND operation_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                 scope, publicationId, operationId);
         long rollback = terminal.isEmpty() ? 0 : ((Number) terminal.get(0).get("byte_length")).longValue();
@@ -613,8 +613,9 @@ public final class ToolPublicationDataStore {
         if (!terminal.isEmpty()) {
             // A non-VERIFIED row blocks collection forever. Drop it with the
             // charge so a later successful finish can be reclaimed.
-            jdbc.update("DELETE FROM ma_resource_ref WHERE owner_kind = 'CAPTURE' AND owner_ref = ?"
-                            + " AND resource_id = ?",
+            jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
+                            + " AND owner_kind = 'CAPTURE' AND owner_ref = ? AND resource_id = ?",
+                    terminal.getFirst().get("tenant_id"), terminal.getFirst().get("session_id"),
                     ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, "capture", scope, publicationId),
                     terminal.getFirst().get("resource_id"));
             jdbc.update("DELETE FROM ma_resource WHERE scope_ref = ?"

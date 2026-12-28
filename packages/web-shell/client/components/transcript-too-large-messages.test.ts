@@ -12,6 +12,7 @@ import { ZH } from '../i18n-zh-cn';
 import { ZH_TW } from '../i18n-zh-tw';
 import { RU } from '../i18n-ru';
 import { AR } from '../i18n-ar';
+import { JA } from '../i18n-ja';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../test/zh-tw-glyphs';
 import {
   TRANSCRIPT_TOO_LARGE_MESSAGES_EN,
@@ -19,6 +20,7 @@ import {
   TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   TRANSCRIPT_TOO_LARGE_MESSAGES_RU,
   TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
+  TRANSCRIPT_TOO_LARGE_MESSAGES_JA,
 } from './transcript-too-large-messages';
 import * as catalog from './transcript-too-large-messages';
 import * as stub from './transcript-too-large-messages.transcript-stub';
@@ -48,6 +50,7 @@ describe('transcript-too-large catalog parity', () => {
       ['ZH_TW', TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW],
       ['RU', TRANSCRIPT_TOO_LARGE_MESSAGES_RU],
       ['AR', TRANSCRIPT_TOO_LARGE_MESSAGES_AR],
+      ['JA', TRANSCRIPT_TOO_LARGE_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -60,6 +63,7 @@ describe('transcript-too-large catalog parity', () => {
       ['ZH_TW', ZH_TW],
       ['RU', RU],
       ['AR', AR],
+      ['JA', JA],
     ] as const) {
       for (const key of KEYS) {
         expect(`${name}:${key}:${Object.hasOwn(catalog, key)}`).toBe(
@@ -88,7 +92,7 @@ describe('transcript-too-large catalog parity', () => {
       const vars = VARS[key];
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);

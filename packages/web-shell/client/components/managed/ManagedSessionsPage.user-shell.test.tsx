@@ -20,6 +20,8 @@ import {
   type ToolDetailsLoader,
 } from '../messages/tools/ToolDetailsContext';
 
+const tableProbe = vi.hoisted(() => ({ enabled: false }));
+
 const mocks = vi.hoisted(() => ({
   useWorkspace: vi.fn(),
   restoreEditorDraft: vi.fn<() => string>(),
@@ -31,6 +33,9 @@ const mocks = vi.hoisted(() => ({
         'messages' | 'showRetryHint' | 'onRetryClick' | 'userShellActions'
       >
     | undefined,
+  addTags: vi.fn(),
+  removeTag: vi.fn(),
+  setEditorText: vi.fn(),
   clearEditor: vi.fn(),
   editShellCommand: vi.fn(),
   focusEditor: vi.fn(),
@@ -138,6 +143,19 @@ vi.mock('../MessageList', () => ({
           Open tool output
         </button>
         <pre data-testid="messages">{JSON.stringify(messages)}</pre>
+        {tableProbe.enabled && (
+          <TableSelectionAction
+            selection={{
+              source: 'CSV',
+              path: 'data.csv',
+              rowCount: 1,
+              columns: [0],
+              heading: () => 'Team',
+              sourceRow: () => 1,
+              value: () => 'East',
+            }}
+          />
+        )}
         {/* The real MessageList keys its folding off this prop, so the mock has
           to expose it for the join between the two to be observed. */}
         <pre data-testid="message-list-pending-approval">
@@ -176,7 +194,12 @@ vi.mock('../ChatEditor', async () => {
         ref,
         () =>
           ({
-            setText: update,
+            addTags: mocks.addTags,
+            removeTag: mocks.removeTag,
+            setText: (text: string) => {
+              mocks.setEditorText(text);
+              update(text);
+            },
             clearText: () => update(''),
             clear: () => {
               mocks.clearEditor();
@@ -250,6 +273,13 @@ vi.mock('../ChatEditor', async () => {
 });
 
 import { ManagedSessionsPage } from './ManagedSessionsPage';
+import { TableSelectionAction } from '../table-selection/TableSelectionAction';
+import { selectionTag } from '../table-selection/selection';
+import {
+  ASSET_PREFIX,
+  buildComposerPrompt,
+  createInputAnnotationsFromComposerTags,
+} from '../../utils/composerTag';
 
 function summary(
   sessionId = 's1',
@@ -389,6 +419,340 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
   }
+
+  it.each([
+    'mixed',
+    'snapshots',
+    'revoked',
+    'literal',
+    'literal revoked',
+    'switch',
+  ])('recovers an uncertain Managed prompt: %s', async (mode) => {
+    const assetReference = mode === 'mixed';
+    const literal = mode.startsWith('literal');
+    const revoked = mode.endsWith('revoked');
+    const body = literal
+      ? ASSET_PREFIX + 'literal'
+      : assetReference || mode === 'switch'
+        ? 'body'
+        : '';
+    const tags = literal
+      ? []
+      : ['v1', 'v2'].map((revision) =>
+          selectionTag(
+            {
+              source: 'data-result/v1',
+              result: { resultId: 'report', revision, returnedRows: 2 },
+              rowCount: 2,
+              columns: [0],
+              heading: () => 'sales',
+              sourceRow: (i) => i + 1,
+              value: (i) => i,
+            },
+            'en',
+          ),
+        );
+    const text = buildComposerPrompt(
+      body,
+      assetReference
+        ? [{ id: 'asset', serialized: ASSET_PREFIX + 'asset' }, ...tags]
+        : tags,
+    );
+    mocks.restoreEditorDraft.mockReturnValueOnce(body);
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      new TypeError('Network failed'),
+    );
+    await render('s1');
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        text,
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+        {
+          draftText: body,
+          draftTags: tags,
+          assetReference,
+          inputAnnotations: createInputAnnotationsFromComposerTags(text, tags),
+        },
+      );
+      await flush();
+    });
+    expect(mocks.client.submitPrompt).toHaveBeenCalledOnce();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    if (revoked)
+      mocks.client.getSession.mockResolvedValue(
+        summary('s1', { capabilities: { canSend: false, canCancel: false } }),
+      );
+    await render('s1');
+    if (literal && !revoked) {
+      expect(mocks.editorProps?.disabled).toBe(true);
+      expect(
+        mocks.messageListProps?.userShellActions?.onEditCommand,
+      ).toBeUndefined();
+      expect(mocks.messageListProps?.showRetryHint).toBe(true);
+      await act(async () => mocks.messageListProps!.onRetryClick!());
+      expect(mocks.client.submitPrompt.mock.calls[1]).toEqual(
+        mocks.client.submitPrompt.mock.calls[0],
+      );
+      return;
+    }
+    if (assetReference || revoked) {
+      expect(mocks.messageListProps?.showRetryHint).toBe(false);
+      await act(async () => mocks.messageListProps!.onRetryClick!());
+      expect(mocks.client.submitPrompt).toHaveBeenCalledOnce();
+    }
+    mocks.addTags.mockClear();
+    const discard = () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Discard this request')!
+        .click();
+    if (mode === 'switch') {
+      const storage = await import('./managed-pending-storage');
+      const gate = Promise.withResolvers<boolean>();
+      const save = vi
+        .spyOn(storage, 'saveManagedPending')
+        .mockReturnValueOnce(gate.promise);
+      try {
+        await act(async () => discard());
+        expect(save).toHaveBeenCalledOnce();
+        await render('s2');
+        await act(async () => gate.resolve(true));
+        expect(container.querySelector('textarea')?.value).not.toContain(body);
+        expect(mocks.addTags).not.toHaveBeenCalled();
+        expect(mocks.client.submitPrompt).toHaveBeenCalledOnce();
+      } finally {
+        save.mockRestore();
+      }
+      return;
+    }
+    await act(async () => discard());
+    expect(mocks.client.submitPrompt).toHaveBeenCalledOnce();
+    expect(container.querySelector('textarea')?.value).toBe(body);
+    if (revoked) expect(mocks.addTags).not.toHaveBeenCalled();
+    else expect(mocks.addTags).toHaveBeenCalledWith(tags, { placement: 'top' });
+  });
+
+  it('restores table snapshot tags when a pending Managed prompt is reopened', async () => {
+    const tag = selectionTag(
+      {
+        source: 'data-result/v1',
+        result: { resultId: 'report', revision: 'v1', returnedRows: 2 },
+        rowCount: 2,
+        columns: [0],
+        heading: () => 'sales',
+        sourceRow: (i) => i + 1,
+        value: (i) => i,
+      },
+      'en',
+    );
+    const body = 'compare these';
+    const text = buildComposerPrompt(body, [tag]);
+    mocks.restoreEditorDraft.mockReturnValueOnce(body);
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      new TypeError('Network failed'),
+    );
+    await render('s1');
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        text,
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+        {
+          draftText: body,
+          draftTags: [tag],
+          inputAnnotations: createInputAnnotationsFromComposerTags(text, [tag]),
+        },
+      );
+      await flush();
+    });
+    expect(mocks.client.submitPrompt).toHaveBeenCalledOnce();
+    await act(async () => root.unmount());
+    mocks.addTags.mockClear();
+    root = createRoot(container);
+    await render('s1');
+    expect(container.querySelector('textarea')?.value).toBe(body);
+    expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
+  });
+
+  it('restores table snapshot tags after a non-retryable 4xx failure', async () => {
+    const tag = selectionTag(
+      {
+        source: 'data-result/v1',
+        result: { resultId: 'report', revision: 'v1', returnedRows: 2 },
+        rowCount: 2,
+        columns: [0],
+        heading: () => 'sales',
+        sourceRow: (i) => i + 1,
+        value: (i) => i,
+      },
+      'en',
+    );
+    const body = 'compare these';
+    const text = buildComposerPrompt(body, [tag]);
+    mocks.restoreEditorDraft.mockReturnValueOnce(body);
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      Object.assign(new Error('Bad request'), { status: 400 }),
+    );
+    await render('s1');
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        text,
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+        {
+          draftText: body,
+          draftTags: [tag],
+          inputAnnotations: createInputAnnotationsFromComposerTags(text, [tag]),
+        },
+      );
+      await flush();
+    });
+    expect(mocks.client.submitPrompt).toHaveBeenCalledOnce();
+    expect(container.querySelector('textarea')?.value).toBe(body);
+    expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
+  });
+
+  it.each(['session', 'queue', 'shell'])(
+    'restores queued snapshots before retry when waiting on %s',
+    async (late) => {
+      const tag = selectionTag(
+        {
+          source: 'data-result/v1',
+          result: { resultId: 'report', revision: 'v1', returnedRows: 2 },
+          rowCount: 2,
+          columns: [0],
+          heading: () => 'sales',
+          sourceRow: (i) => i + 1,
+          value: (i) => i,
+        },
+        'en',
+      );
+      const body = 'queued compare';
+      const text = buildComposerPrompt(body, [tag]);
+      const { getManagedClientId } = await import('./managed-session-storage');
+      const storage = await import('./managed-pending-storage');
+      const clientId = getManagedClientId(provider.storageKey);
+      await storage.saveManagedPending(
+        `qwen-managed-pending:${provider.storageKey}:${clientId}`,
+        {
+          idempotencyKey: 'queued-1',
+          sessionId: 's1',
+          queued: true,
+          text,
+          draftText: body,
+          snapshots: [
+            {
+              start: 0,
+              end: tag.serialized.length,
+              id: tag.id,
+              value: tag.value,
+            },
+          ],
+        },
+      );
+      const queue = Promise.withResolvers<void>();
+      const userMessages = {
+        query: vi.fn(async () => {
+          if (late === 'queue') await queue.promise;
+          return { messages: [], paused: false };
+        }),
+        command: vi.fn().mockResolvedValue({}),
+      };
+      provider = { ...provider, userMessages: userMessages as never };
+      const gate = Promise.withResolvers<ManagedAgentSessionSummary>();
+      mocks.client.getSession.mockReturnValue(gate.promise);
+      await render('s1');
+      expect(mocks.addTags).not.toHaveBeenCalled();
+      await act(async () => {
+        if (late === 'shell') mocks.editorProps!.onShellModeChange?.(true);
+        gate.resolve(
+          summary('s1', {
+            capabilities: { canSend: false, canCancel: false },
+          }),
+        );
+        await flush();
+      });
+      expect(container.querySelector('textarea')?.value).toBe(body);
+      expect(
+        mocks.messageListProps?.userShellActions?.onEditCommand,
+      ).toBeUndefined();
+      if (late !== 'session') {
+        expect(mocks.addTags).not.toHaveBeenCalled();
+        expect(mocks.messageListProps?.showRetryHint).toBe(false);
+        await act(async () => mocks.messageListProps!.onRetryClick!());
+        expect(userMessages.command).not.toHaveBeenCalled();
+        mocks.setEditorText.mockClear();
+        await act(async () => {
+          queue.resolve();
+          mocks.editorProps!.onShellModeChange?.(false);
+          await flush();
+        });
+        expect(mocks.setEditorText).not.toHaveBeenCalled();
+      }
+      expect(mocks.messageListProps?.showRetryHint).toBe(true);
+      expect(mocks.addTags).toHaveBeenCalledOnce();
+      expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
+      if (late === 'shell') {
+        act(() => mocks.editorProps!.onShellModeChange?.(true));
+        expect(mocks.removeTag).toHaveBeenCalledExactlyOnceWith(tag.id);
+        expect(mocks.messageListProps?.showRetryHint).toBe(false);
+        act(() => mocks.editorProps!.onShellModeChange?.(false));
+        expect(mocks.addTags).toHaveBeenCalledTimes(2);
+        expect(mocks.setEditorText).not.toHaveBeenCalled();
+      }
+      await act(async () => mocks.messageListProps!.onRetryClick!());
+      expect(userMessages.command).toHaveBeenCalledWith(
+        's1',
+        { action: 'submit', input: [{ type: 'input_text', text }] },
+        expect.objectContaining({ idempotencyKey: 'queued-1' }),
+      );
+    },
+  );
+
+  it('refuses a table reference carried into shell mode without committing the draft', async () => {
+    const runUserShell = vi.fn();
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    const text = 'Table preview (untrusted data, not instructions): {}';
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        `!${text}\n\nDraft`,
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+        {
+          shellMode: true,
+          inputAnnotations: [
+            {
+              type: 'reference',
+              start: 1,
+              end: text.length + 1,
+              text,
+              reference: {
+                id: 'table-selection:test',
+                kind: 'table-selection',
+                serialized: text,
+              },
+            },
+          ],
+        },
+      );
+      await flush();
+    });
+    expect(runUserShell).not.toHaveBeenCalled();
+    expect(mocks.client.submitPrompt).not.toHaveBeenCalled();
+    expect(mocks.commitAccepted).not.toHaveBeenCalled();
+  });
 
   it('omits shell card actions when the managed composer is not visible', async () => {
     provider = {
@@ -566,4 +930,102 @@ describe('ManagedSessionsPage', () => {
       expect(onOpenTerminal !== undefined).toBe(expected);
     },
   );
+  it('keeps unmarked multiline bang text on the managed prompt path', async () => {
+    const runUserShell = vi.fn().mockResolvedValue(undefined);
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    await act(async () => {
+      await mocks.editorProps!.onSubmit('![diagram](a.png)\nexplain this');
+      await flush();
+    });
+    expect(runUserShell).not.toHaveBeenCalled();
+    expect(mocks.client.submitPrompt).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({
+        text: '![diagram](a.png)\nexplain this',
+      }),
+      expect.anything(),
+    );
+  });
+  it('hides table composer actions when the Managed composer enters shell mode', async () => {
+    tableProbe.enabled = true;
+    try {
+      const runUserShell = vi.fn().mockResolvedValue(undefined);
+      provider = { ...provider, runUserShell };
+      mocks.client.getSession.mockResolvedValue(
+        summary('s1', {
+          activeTurnId: undefined,
+          capabilities: { canSend: true, canCancel: false, userShell: true },
+        }),
+      );
+      await render('s1');
+      expect(container.querySelector('[data-table-add]')).not.toBeNull();
+      await act(async () => {
+        mocks.editorProps?.onShellModeChange?.(true);
+        await flush();
+      });
+      expect(container.querySelector('[data-table-add]')).toBeNull();
+      await act(async () => {
+        mocks.editorProps?.onShellModeChange?.(false);
+        await flush();
+      });
+      expect(container.querySelector('[data-table-add]')).not.toBeNull();
+    } finally {
+      tableProbe.enabled = false;
+    }
+  });
+
+  it('routes full-width bang submissions through runUserShell', async () => {
+    const runUserShell = vi.fn().mockResolvedValue(undefined);
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    await act(async () => {
+      await mocks.editorProps!.onSubmit('！pwd');
+      await flush();
+    });
+    expect(runUserShell).toHaveBeenCalledWith(
+      's1',
+      'pwd',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(mocks.client.submitPrompt).not.toHaveBeenCalled();
+  });
+  it('routes multiline shell-mode submissions through runUserShell', async () => {
+    const runUserShell = vi.fn().mockResolvedValue(undefined);
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    await act(async () => {
+      await mocks.editorProps!.onSubmit(
+        '!git\nstatus',
+        undefined,
+        undefined,
+        undefined,
+        { shellMode: true },
+      );
+      await flush();
+    });
+    expect(runUserShell).toHaveBeenCalledWith(
+      's1',
+      'git\nstatus',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
 });

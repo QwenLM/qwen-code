@@ -28,12 +28,13 @@ import {
 
 const MAX_STDOUT_LINE_BYTES = 64 * 1024 * 1024;
 /**
- * Longest prompt scanned for `/review` or `/verify-pr` commands (UTF-16 code
- * units). Consumed by `session-pr-backfill.ts` and mirrored by
- * `PR_COMMAND_MAX_UTF16_LEN` in `vendor/session-scan/src/pr_commands.rs`.
+ * Longest prompt scanned for `/review`, `/verify-pr`, or `/autofix-pr`
+ * commands (UTF-16 code units). Consumed by `session-pr-backfill.ts` and
+ * mirrored by `PR_COMMAND_MAX_UTF16_LEN` in
+ * `vendor/session-scan/src/pr_commands.rs`.
  */
 export const PR_COMMAND_MAX_LENGTH = 16 * 1024;
-const PR_COMMAND_PREFIX_RE = /^\s*\/(?:review|verify-pr)/;
+const PR_COMMAND_PREFIX_RE = /^\s*\/(?:review|verify-pr|autofix-pr)/;
 
 export const STREAM_CHUNK_BYTES = 256 * 1024;
 // Match V8's string ceiling (~512 MiB) per individual line so any single line
@@ -42,7 +43,12 @@ export const STREAM_CHUNK_BYTES = 256 * 1024;
 const MAX_JS_LINE_BYTES = bufferConstants.MAX_STRING_LENGTH;
 const REVIEW_MARKER = Buffer.from('/review', 'utf8');
 const VERIFY_MARKER = Buffer.from('/verify-pr', 'utf8');
-const TAIL_OVERLAP = VERIFY_MARKER.length;
+const AUTOFIX_MARKER = Buffer.from('/autofix-pr', 'utf8');
+const TAIL_OVERLAP = Math.max(
+  REVIEW_MARKER.length,
+  VERIFY_MARKER.length,
+  AUTOFIX_MARKER.length,
+);
 
 const PERMANENT_SPAWN_ERROR_CODES = new Set([
   'ENOENT',
@@ -104,9 +110,9 @@ export type RustPrCommandFileOutcome =
   | { readonly status: 'fallback' };
 
 /**
- * Batch-extracts candidate `/review` and `/verify-pr` command prompts from a
- * set of transcript `.jsonl` paths via the bundled Rust `qwen-session-scan`
- * helper (`scan-pr-commands --files-stdin`).
+ * Batch-extracts candidate `/review`, `/verify-pr`, and `/autofix-pr` command
+ * prompts from a set of transcript `.jsonl` paths via the bundled Rust
+ * `qwen-session-scan` helper (`scan-pr-commands --files-stdin`).
  *
  * Returns `null` when the helper is disabled, unavailable, times out, or
  * violates the NDJSON protocol so callers fall back to streaming JS.
@@ -383,7 +389,11 @@ export async function scanPrCommandsWithRust(
 export function extractPrCommandPromptFromLine(
   line: string,
 ): string | undefined {
-  if (!line.includes('/review') && !line.includes('/verify-pr')) {
+  if (
+    !line.includes('/review') &&
+    !line.includes('/verify-pr') &&
+    !line.includes('/autofix-pr')
+  ) {
     return undefined;
   }
   let record: {
@@ -425,7 +435,11 @@ export function extractPrCommandPromptFromLine(
 }
 
 function bufferHasPrMarker(buf: Buffer): boolean {
-  return buf.includes(REVIEW_MARKER) || buf.includes(VERIFY_MARKER);
+  return (
+    buf.includes(REVIEW_MARKER) ||
+    buf.includes(VERIFY_MARKER) ||
+    buf.includes(AUTOFIX_MARKER)
+  );
 }
 
 function boundaryHasPrMarker(prevTail: Buffer, next: Buffer): boolean {
@@ -451,8 +465,9 @@ function nextTailOverlap(prev: Buffer, seg: Buffer): Buffer {
 }
 
 /**
- * Streaming 256 KiB JS fallback for extracting candidate `/review` and
- * `/verify-pr` command prompts from a transcript `.jsonl` file.
+ * Streaming 256 KiB JS fallback for extracting candidate `/review`,
+ * `/verify-pr`, and `/autofix-pr` command prompts from a transcript `.jsonl`
+ * file.
  *
  * Avoids whole-file `fs.readFile(..., 'utf8')`, so transcripts larger than
  * V8's 512 MiB string ceiling succeed in bounded memory without blocking the

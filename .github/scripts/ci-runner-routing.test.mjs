@@ -85,6 +85,8 @@ function evalExpression(
     repoName = 'QwenLM/qwen-code',
     dispatchRunner = 'self-hosted',
     verifiedWrite = false,
+    untrusted = !sameRepo,
+    ephemeralPoolEnabled = false,
   },
 ) {
   const hasPullRequestPayload =
@@ -94,6 +96,10 @@ function evalExpression(
     eventName === 'pull_request_review_comment';
   const substitutions = [
     [/vars\.MAINTAINER_ECS_RUNNER_DISABLED != 'true'/, String(!ecsDisabled)],
+    [
+      /vars\.QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true'/,
+      String(ephemeralPoolEnabled),
+    ],
     [
       /github\.event_name == 'merge_group'/,
       String(eventName === 'merge_group'),
@@ -155,7 +161,9 @@ function evalExpression(
       String(verifiedWrite),
     ],
     // review-trust classifies the resolved PR head, including on comment events.
-    [/needs\.review-trust\.outputs\.untrusted != 'true'/, String(sameRepo)],
+    [/needs\.review-trust\.outputs\.untrusted != 'true'/, String(!untrusted)],
+    [/needs\.review-trust\.outputs\.untrusted == 'true'/, String(untrusted)],
+    [/needs\.review-trust\.outputs\.untrusted == 'false'/, String(!untrusted)],
     [/github\.event\.pull_request(?!\.)/, String(hasPullRequestPayload)],
     [
       /contains\(fromJSON\('\["OWNER","MEMBER","COLLABORATOR"\]'\), github\.event\.pull_request\.author_association\)/,
@@ -3875,44 +3883,56 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
     );
     const ECS_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-qwen'];
     const REVIEW_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-review'];
+    const EPHEMERAL_REVIEW_LABELS = ['self-hosted', 'ecs-qwen-ephemeral'];
     const HOSTED_LABELS = ['ubuntu-latest'];
 
     const reviewAuth = String(reviewDoc.jobs.authorize['runs-on']);
     const reviewJob = String(reviewDoc.jobs['review-pr']['runs-on']);
+    const reviewGate = String(reviewDoc.jobs['review-pr'].if).match(
+      /\(needs\.review-trust\.outputs\.untrusted == 'false' \|\|\s*\(github\.repository == 'QwenLM\/qwen-code'[\s\S]*?MAINTAINER_ECS_RUNNER_DISABLED != 'true'\)\)/,
+    );
+    assert.ok(reviewGate, 'review-pr.if must carry the ephemeral pool gate');
     const triageAuth = String(triageDoc.jobs.authorize['runs-on']);
 
-    // Write verification admits fork requests to authorization, but their
-    // review still runs on a GitHub-hosted runner.
+    // Verified writer's own fork (untrusted: false) reaches ecs-review even
+    // with the ephemeral pool off; a third-party fork (untrusted: true) uses
+    // ecs-qwen-ephemeral only when the ephemeral pool is enabled.
+    const verifiedFork = {
+      ecsDisabled: false,
+      eventName: 'pull_request_target',
+      sameRepo: false,
+      verifiedWrite: true,
+    };
+    assert.deepEqual(evalRunsOn(reviewAuth, verifiedFork), ECS_LABELS);
+    assert.deepEqual(evalRunsOn(triageAuth, verifiedFork), ECS_LABELS);
     assert.deepEqual(
-      evalRunsOn(reviewAuth, {
-        ecsDisabled: false,
-        eventName: 'pull_request_target',
-        sameRepo: false,
-        verifiedWrite: true,
-      }),
-      ECS_LABELS,
+      evalRunsOn(reviewJob, { ...verifiedFork, untrusted: false }),
+      REVIEW_LABELS,
     );
     assert.deepEqual(
-      evalRunsOn(reviewJob, {
-        ecsDisabled: false,
-        eventName: 'pull_request_target',
-        sameRepo: false,
-        verifiedWrite: true,
-      }),
-      HOSTED_LABELS,
+      evalRunsOn(reviewJob, { ...verifiedFork, untrusted: true }),
+      EPHEMERAL_REVIEW_LABELS,
     );
-    assert.deepEqual(
-      evalRunsOn(triageAuth, {
-        ecsDisabled: false,
-        eventName: 'pull_request_target',
-        sameRepo: false,
-        verifiedWrite: true,
-      }),
-      ECS_LABELS,
-    );
+    for (const [untrusted, ephemeralPoolEnabled, ecsDisabled, allowed] of [
+      [false, false, false, true],
+      [true, true, false, true],
+      [true, false, false, false],
+      [true, true, true, false],
+    ]) {
+      assert.equal(
+        evalExpression(reviewGate[0], {
+          ...verifiedFork,
+          untrusted,
+          ephemeralPoolEnabled,
+          ecsDisabled,
+        }),
+        allowed,
+      );
+    }
 
-    // Unverified fork pull_request_target stays hosted on all three gates.
-    for (const expr of [reviewAuth, reviewJob, triageAuth]) {
+    // Unverified fork pull_request_target stays hosted on authorize gates,
+    // while review-pr routes to the disposable ecs-qwen-ephemeral pool.
+    for (const expr of [reviewAuth, triageAuth]) {
       assert.deepEqual(
         evalRunsOn(expr, {
           ecsDisabled: false,
@@ -3923,6 +3943,15 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
         HOSTED_LABELS,
       );
     }
+    assert.deepEqual(
+      evalRunsOn(reviewJob, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: false,
+      }),
+      EPHEMERAL_REVIEW_LABELS,
+    );
 
     // Authorization can use ECS for these events regardless of the PR head.
     for (const eventName of [
@@ -3948,7 +3977,7 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
           sameRepo: false,
           verifiedWrite: false,
         }),
-        HOSTED_LABELS,
+        EPHEMERAL_REVIEW_LABELS,
         `review-pr must isolate fork heads on ${eventName}`,
       );
       assert.deepEqual(
@@ -4081,6 +4110,12 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
     ],
     // managed-agent-gate.yml calls sdk-java.yml on an approval, whose event
     // a fork PR can raise too: approving one must not put it on the pool.
+    [
+      'sdk-java.yml',
+      'build-cli-bundle',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
+    ],
     [
       'sdk-java.yml',
       'mysql-integration',
@@ -4490,11 +4525,7 @@ describe('credential-free release fanout routing (#15465)', () => {
       'release_gate',
       ['release', 'workflow_dispatch'],
     ],
-    [
-      'release-managed-runtime.yml',
-      'prepare',
-      ['release', 'workflow_dispatch'],
-    ],
+    ['release-managed-runtime.yml', 'prepare', ['workflow_dispatch']],
     ['sync-release-to-oss.yml', 'prepare', ['release', 'workflow_dispatch']],
   ]) {
     const doc = parse(readFileSync(join(workflowsDir, file), 'utf8'));

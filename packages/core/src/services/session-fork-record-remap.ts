@@ -38,14 +38,18 @@ export function remapSnapshotPromptId(
   sourceSessionId: string,
   newSessionId: string,
 ): FileHistorySnapshot {
-  return {
-    ...snapshot,
-    promptId: remapForkPromptId(
-      snapshot.promptId,
-      sourceSessionId,
-      newSessionId,
-    ),
-  };
+  const remap = (id: string) =>
+    remapForkPromptId(id, sourceSessionId, newSessionId);
+  const fork = { ...snapshot, promptId: remap(snapshot.promptId) };
+  if (snapshot.rewinds) {
+    fork.rewinds = Object.fromEntries(
+      Object.entries(snapshot.rewinds).map(([file, rewind]) => [
+        file,
+        { ...rewind, targetPromptId: remap(rewind.targetPromptId) },
+      ]),
+    );
+  }
+  return fork;
 }
 
 function remapFileHistorySnapshotPayload(

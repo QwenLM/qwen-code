@@ -29,6 +29,7 @@ import {
   CornerDownRightIcon,
   CpuIcon,
   DownloadIcon,
+  FolderSymlinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
   InfoIcon,
@@ -62,6 +63,7 @@ import {
   getSessionIdentity,
   isCancellableCard,
   isLiveVoiceCard,
+  isStackBlockingCard,
   openSessionContext,
   type OverviewDisplayRow,
   type OverviewPrSummary,
@@ -73,6 +75,7 @@ import {
   formatPrSummaryLabel,
   OverviewGroupBadges,
 } from './OverviewProgressBadges';
+import { OverviewStackBadge } from './OverviewStackBadge';
 import { useStableMobileRowOrder } from './use-stable-mobile-row-order';
 import styles from './OverviewMobileList.module.css';
 
@@ -125,6 +128,7 @@ function prSummaryToneClass(summary: OverviewPrSummary): string {
   switch (summary.kind) {
     case 'conflict':
     case 'failingCi':
+    case 'failingVerification':
     case 'changesRequested':
       return styles.progressPillError;
     case 'unresolvedThreads':
@@ -157,6 +161,7 @@ export interface OverviewMobileListProps {
   footer?: ReactNode;
   emptyContent: ReactNode;
   activeIdentity: string | null;
+  cardsById?: ReadonlyMap<string, SessionCard>;
   registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
   modelEnabled: boolean;
   modelRows: ReadonlyMap<string, ModelRow>;
@@ -180,6 +185,8 @@ export interface OverviewMobileListProps {
   canReleaseCard: (card: SessionCard) => boolean;
   canRenameCard: (card: SessionCard) => boolean;
   canExportCard: (card: SessionCard) => boolean;
+  canMoveCard?: (card: SessionCard) => boolean;
+  isMoveCardRunning?: (card: SessionCard) => boolean;
   onOpenSession: (card: SessionCard) => void;
   onToggleGroupExpanded: (identity: string) => void;
   onEnterGroupSelection?: (selection: RowSelectionState) => void;
@@ -187,6 +194,10 @@ export interface OverviewMobileListProps {
   onStartRename: (card: SessionCard) => void;
   onStartBindPr: (card: SessionCard) => void;
   onExport: (card: SessionCard) => void;
+  onRequestMove?: (
+    card: SessionCard,
+    restoreFocusTarget?: HTMLElement | null,
+  ) => void;
   onRequestControl: (mutation: 'cancel' | 'release', card: SessionCard) => void;
   onRequestArchive: (card: SessionCard) => void;
   onRequestDelete: (card: SessionCard) => void;
@@ -199,6 +210,7 @@ export function OverviewMobileList({
   footer,
   emptyContent,
   activeIdentity,
+  cardsById,
   registeredWorkspaces,
   modelEnabled,
   modelRows,
@@ -222,6 +234,8 @@ export function OverviewMobileList({
   canReleaseCard,
   canRenameCard,
   canExportCard,
+  canMoveCard,
+  isMoveCardRunning,
   onOpenSession,
   onToggleGroupExpanded,
   onEnterGroupSelection,
@@ -229,6 +243,7 @@ export function OverviewMobileList({
   onStartRename,
   onStartBindPr,
   onExport,
+  onRequestMove,
   onRequestControl,
   onRequestArchive,
   onRequestDelete,
@@ -545,6 +560,27 @@ export function OverviewMobileList({
                 : undefined,
               onClick: () => runMenuAction(() => onExport(liveActionCard!)),
             })}
+          {onRequestMove &&
+            canMoveCard?.(card) &&
+            renderActionButton({
+              key: 'move',
+              icon: <FolderSymlinkIcon className="size-4" aria-hidden="true" />,
+              label: t('sidebar.moveToWorkspace'),
+              disabled: batchBusy || busy || Boolean(isMoveCardRunning?.(card)),
+              title: isMoveCardRunning?.(card)
+                ? t('sidebar.moveRunningDisabled')
+                : t('sidebar.moveToWorkspace'),
+              disabledReason: isMoveCardRunning?.(card)
+                ? t('sidebar.moveRunningDisabled')
+                : undefined,
+              dataAttr: { 'data-web-shell-session-move': '' },
+              onClick: () => {
+                const restoreFocusTarget = actionTriggerRef.current;
+                runMenuAction(() =>
+                  onRequestMove(liveActionCard!, restoreFocusTarget),
+                );
+              },
+            })}
           {canArchive &&
             renderActionButton({
               key: 'archive',
@@ -605,6 +641,7 @@ export function OverviewMobileList({
                 depth,
                 isGroupParent,
                 isExpanded,
+                groupKind,
                 childAggregate,
                 groupMembers,
                 isOrphanChild,
@@ -623,6 +660,13 @@ export function OverviewMobileList({
               const relativeTime = card.updatedAt
                 ? formatRelativeTime(card.updatedAt, t)
                 : '';
+              const waitingUpstreamCount =
+                card.stackImpact?.blockedUpstreamCount ?? 0;
+              const downstreamCount = card.stackImpact?.downstreamCount ?? 0;
+              const showDownstreamImpact =
+                downstreamCount > 0 &&
+                isStackBlockingCard(card) &&
+                !(isGroupParent && groupKind === 'stack');
               const showThirdRow =
                 card.status !== 'idle' ||
                 card.pendingPromptCount > 0 ||
@@ -630,7 +674,9 @@ export function OverviewMobileList({
                 Boolean(card.prSummary) ||
                 Boolean(childAggregate) ||
                 Boolean(card.worktree?.worktreeRemoved) ||
-                Boolean(groupMembers);
+                Boolean(groupMembers) ||
+                waitingUpstreamCount > 0 ||
+                showDownstreamImpact;
               const hasWorkspace = Boolean(workspaceText);
               const hasBeforeBranch = hasWorkspace || hasOpenablePrs;
               const hasBeforeModel = hasBeforeBranch || Boolean(card.gitBranch);
@@ -867,6 +913,15 @@ export function OverviewMobileList({
                                 {t('sessionsOverview.current')}
                               </Badge>
                             )}
+                            {card.stack && cardsById && (
+                              <OverviewStackBadge
+                                stack={card.stack}
+                                currentSessionId={card.sessionId}
+                                cardsById={cardsById}
+                                onOpenCard={onOpenSession}
+                                t={t}
+                              />
+                            )}
                             {isOrphanChild && (
                               <Badge
                                 variant="outline"
@@ -913,6 +968,9 @@ export function OverviewMobileList({
                               <SessionPrBadge
                                 prs={card.prs ?? []}
                                 sessionId={card.sessionId}
+                                workspaceCwd={
+                                  isStandalone ? undefined : card.workspaceCwd
+                                }
                                 watchIconOnly
                               />
                             </span>
@@ -1050,9 +1108,38 @@ export function OverviewMobileList({
                         {childAggregate && (
                           <OverviewGroupBadges
                             aggregate={childAggregate}
+                            groupKind={groupKind}
                             t={t}
                             mobile
                           />
+                        )}
+                        {waitingUpstreamCount > 0 && (
+                          <span
+                            className={cx(
+                              styles.progressPill,
+                              styles.progressPillMuted,
+                            )}
+                            data-web-shell-overview-waiting-upstream={
+                              waitingUpstreamCount
+                            }
+                          >
+                            {t('sessionsOverview.waitingUpstream')}
+                          </span>
+                        )}
+                        {showDownstreamImpact && (
+                          <span
+                            className={cx(
+                              styles.progressPill,
+                              styles.progressPillMuted,
+                            )}
+                            data-web-shell-overview-downstream-impact={
+                              downstreamCount
+                            }
+                          >
+                            {t('sessionsOverview.downstreamImpactCount', {
+                              count: downstreamCount,
+                            })}
+                          </span>
                         )}
                         {card.worktree?.worktreeRemoved && (
                           <span

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Dispatch, SetStateAction } from 'react';
+import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { FunnelIcon, RefreshCwIcon, SearchIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
 import {
@@ -43,6 +43,7 @@ export interface OverviewDesktopToolbarProps {
   ) => void;
   readonly refreshing: boolean;
   readonly onRefresh: () => void;
+  readonly viewSwitch?: ReactNode;
 }
 
 export function OverviewDesktopToolbar({
@@ -60,6 +61,7 @@ export function OverviewDesktopToolbar({
   onInspectDaemonResource,
   refreshing,
   onRefresh,
+  viewSwitch,
 }: OverviewDesktopToolbarProps) {
   const { t } = useI18n();
   return (
@@ -161,6 +163,7 @@ export function OverviewDesktopToolbar({
         </Popover>
       )}
       <div className="ms-auto flex flex-wrap items-center gap-2">
+        {viewSwitch}
         {resourceHeadroom?.hasAny && onInspectDaemonResource && (
           <DaemonResourcePills
             headroom={resourceHeadroom}

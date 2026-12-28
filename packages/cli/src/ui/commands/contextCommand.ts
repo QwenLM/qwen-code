@@ -19,27 +19,33 @@ import {
   type ContextSkillDetail,
 } from '../types.js';
 import type { Content, Part } from '@google/genai';
+import type { CompactionThresholds } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { getMainSessionBaseSystemPrompt } from '@qwen-code/qwen-code-core/core/client.js';
 import {
-  DiscoveredMCPTool,
-  uiTelemetryService,
-  getMainSessionBaseSystemPrompt,
-  DEFAULT_TOKEN_LIMIT,
-  ToolNames,
   buildAvailableSkillsReminder,
   isSkillListingReminder,
-  computeThresholds,
   getStartupContextLength,
-  estimateContextTextTokens,
+} from '@qwen-code/qwen-code-core/core/environmentContext.js';
+import { DEFAULT_TOKEN_LIMIT } from '@qwen-code/qwen-code-core/core/tokenLimits.js';
+import { formatContextFileDisplayPath } from '@qwen-code/qwen-code-core/memory/memoryDiscovery.js';
+import { computeThresholds } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
+import {
+  estimatePartChars,
   resolveSlimmingConfig,
-  formatContextFileDisplayPath,
-  getAllMemoryFilenames,
-  isSubpath,
-  Storage,
-  type CompactionThresholds,
-} from '@qwen-code/qwen-code-core';
+  TOKEN_TO_CHAR_RATIO,
+} from '@qwen-code/qwen-code-core/services/compactionInputSlimming.js';
+import { estimateContextTextTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
+import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { getAllMemoryFilenames } from '@qwen-code/qwen-code-core/utils/memory-constants.js';
+import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
+  authorizedMemoryCatalog,
   getAutoMemorySnapshot,
+  projectMemoryCatalogHistory,
   withoutAutoMemorySnapshots,
 } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import { t } from '../../i18n/index.js';
@@ -278,8 +284,8 @@ function measureStartupPrelude(prelude: Content[]): StartupPreludeCost {
  * `@google/genai` schema; see `coreToolScheduler.createFunctionResponsePart`),
  * and `JSON.stringify`ing the whole part would bill that raw base64 as ASCII
  * text, greatly inflating the conversation estimate. Nested
- * media is charged at the flat per-image budget core uses for the same carrier
- * (`estimatePartChars` in `compactionInputSlimming`).
+ * media is charged through the same resolution-aware estimator core uses
+ * for the carrier (`estimatePartChars` in `compactionInputSlimming`).
  */
 function estimateFunctionResponseTokens(
   part: Part,
@@ -298,7 +304,9 @@ function estimateFunctionResponseTokens(
   if (Array.isArray(nested)) {
     for (const inner of nested as Part[]) {
       if (inner.inlineData || inner.fileData) {
-        tokens += imageTokenEstimate;
+        tokens += Math.ceil(
+          estimatePartChars(inner, imageTokenEstimate) / TOKEN_TO_CHAR_RATIO,
+        );
       } else if (typeof inner.text === 'string') {
         tokens += estimateContextTextTokens(inner.text);
       }
@@ -350,7 +358,7 @@ interface ConversationBilling {
  * Content estimate of the conversation after the startup prelude. A part whose
  * cost another category already owns is skipped here: tracked skill bodies and
  * tail skill-listing reminders are both billed under `skills`. Top-level media
- * is charged at the same flat per-image budget as the nested carrier: a pasted
+ * is charged through the same resolution-aware estimator as the nested carrier:
  * screenshot is the ordinary shape, and leaving it uncounted would hide it from
  * `freeSpace` and `tierTokens`, which read this estimate.
  */
@@ -367,7 +375,16 @@ function estimateConversationTokens(
         if (billing.billedListingTexts.has(part.text)) continue;
         tokens += estimateContextTextTokens(part.text);
       } else if (part.inlineData || part.fileData) {
-        tokens += billing.imageTokenEstimate;
+        // Same resolution-aware estimator core uses (#17315): derive from
+        // image dimensions when parseable, honor the flat estimate otherwise.
+        // No flat floor: /context shows the tier the compaction gate acts
+        // on, and the gate's estimators price media this same way. The
+        // side-query transport guard's floor is that guard's own, for a 400
+        // nothing recovers from (#17321).
+        tokens += Math.ceil(
+          estimatePartChars(part, billing.imageTokenEstimate) /
+            TOKEN_TO_CHAR_RATIO,
+        );
       } else if (part.functionCall) {
         tokens += estimateContextTextTokens(JSON.stringify(part.functionCall));
       } else if (part.functionResponse) {
@@ -485,17 +502,21 @@ export async function collectContextData(
     (sum, f) => sum + f.tokens,
     0,
   );
-  const catalog = config.getAutoMemoryContext?.() ?? '';
-  // Older snapshots remain in the request too; suppression hides all of them.
-  const snapshots = catalog
-    ? history.flatMap((content) =>
-        (content.parts ?? []).filter(
-          (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
-        ),
+  const catalog = authorizedMemoryCatalog(config);
+  const visible = projectMemoryCatalogHistory(config, history, catalog);
+  const pending = getAutoMemorySnapshot(visible, catalog);
+  const projected = pending
+    ? projectMemoryCatalogHistory(
+        config,
+        [...visible, { role: 'user', parts: [pending] }],
+        catalog,
       )
-    : [];
-  const pendingSnapshot = getAutoMemorySnapshot(history, catalog);
-  if (pendingSnapshot) snapshots.push(pendingSnapshot);
+    : visible;
+  const snapshots = projected.flatMap((content) =>
+    (content.parts ?? []).filter(
+      (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
+    ),
+  );
   const autoMemoryTokens =
     estimateContextTextTokens(config.getAutoMemoryPrompt()) +
     snapshots.reduce(

@@ -23,6 +23,26 @@ import type { ToolRegistry } from './tool-registry.js';
 const debugLogger = createDebugLogger('McpPool:View');
 
 /**
+ * Structural contract `SessionMcpView` needs from each session-owned registry.
+ * Typing the constructor (and the pool's session-registry parameters) as these
+ * `Pick`s turns a future `SessionMcpView` call to any other registry method into
+ * a compile error instead of a runtime throw on the first pooled call, and lets
+ * the manager's no-op pool registries drop their `as unknown as` double casts.
+ */
+export type SessionToolRegistry = Pick<
+  ToolRegistry,
+  'removeMcpToolsByServer' | 'registerTool' | 'replaceMcpToolsByServer'
+>;
+export type SessionPromptRegistry = Pick<
+  PromptRegistry,
+  'removePromptsByServer' | 'registerPrompt'
+>;
+export type SessionResourceRegistry = Pick<
+  ResourceRegistry,
+  'removeResourcesByServer' | 'registerResource'
+>;
+
+/**
  * Precompute lookup `Set`s once per `applyTools` / `applyPrompts`
  * pass so the per-tool predicate is O(1) instead of repeating an
  * array scan for every snapshot entry. Same semantics: `excludeTools`
@@ -177,9 +197,9 @@ export class SessionMcpView {
    *   `includeTools` / `excludeTools` / `trust` / `alwaysLoadTools`.
    */
   constructor(
-    private readonly sessionToolRegistry: ToolRegistry,
-    private readonly sessionPromptRegistry: PromptRegistry,
-    private readonly sessionResourceRegistry: ResourceRegistry,
+    private readonly sessionToolRegistry: SessionToolRegistry,
+    private readonly sessionPromptRegistry: SessionPromptRegistry,
+    private readonly sessionResourceRegistry: SessionResourceRegistry,
     readonly sessionId: string,
     readonly serverName: string,
     private cfg: MCPServerConfig,
@@ -233,6 +253,28 @@ export class SessionMcpView {
     // of an interpolation; operators saw a meaningless placeholder.
     debugLogger.debug(
       `SessionMcpView[${this.sessionId}/${this.serverName}] applied ${snapshot.length} tools (filtered to ${registered} registered)`,
+    );
+  }
+
+  /**
+   * Like `applyTools`, for a new listing after the server reported a change:
+   * a tool that remains keeps its revealed state in this session.
+   */
+  refreshTools(snapshot: readonly DiscoveredMCPTool[]): void {
+    const filter = compileNameFilter(
+      this.cfg.includeTools,
+      this.cfg.excludeTools,
+    );
+    this.sessionToolRegistry.replaceMcpToolsByServer(
+      this.serverName,
+      snapshot
+        .filter((tool) => compiledFilterAccepts(filter, tool.serverToolName))
+        .map((tool) =>
+          tool.withSessionConfig(
+            this.cfg.trust,
+            this.cfg.alwaysLoadTools === true,
+          ),
+        ),
     );
   }
 

@@ -286,9 +286,53 @@ export const RU_PART3: Record<
   'scheduledTasks.never': 'Ещё не запускалась',
   'scheduledTasks.repeats': 'Повторяется',
   'scheduledTasks.runsOnce': 'Один раз',
+  'scheduledTasks.list.search': 'Название, промпт, рабочая область или #PR',
+  'scheduledTasks.list.filters': 'Фильтры',
+  'scheduledTasks.list.clear': 'Сбросить фильтры',
+  'scheduledTasks.list.empty': 'Подходящих задач нет',
+  'scheduledTasks.list.all': 'Все',
+  'scheduledTasks.list.enabled': 'Включены',
+  'scheduledTasks.list.paused': 'На паузе',
+  'scheduledTasks.list.attention': 'Требуют внимания',
+  'scheduledTasks.list.mode': 'Режим сессии',
+  'scheduledTasks.list.feature': 'Возможность',
+  'scheduledTasks.list.gate': 'Гейт',
+  'scheduledTasks.list.webhook': 'Webhook',
+  'scheduledTasks.list.watch': 'Наблюдение за PR',
+  'scheduledTasks.list.created': 'Сначала новые',
+  'scheduledTasks.list.next': 'Следующий запуск',
+  'scheduledTasks.list.recent': 'Последний запуск',
+  'scheduledTasks.list.first': 'Сначала требующие внимания',
   'scheduledTasks.lastFired': (v) => `Последний запуск: ${v?.when ?? ''}`,
   'scheduledTasks.lastChecked': (v) => `Последняя проверка: ${v?.when ?? ''}`,
   'scheduledTasks.runNow': 'Запустить сейчас',
+  'scheduledTasks.more': 'Другие действия с задачей',
+  'scheduledTasks.triggered': 'Задача сработала',
+  'scheduledTasks.noTrigger': 'Нет записей о срабатывании',
+  'scheduledTasks.dispatchFailed': 'Ошибка отправки · нет сессии',
+  'scheduledTasks.fallback': 'Переход к сессии задачи',
+  'scheduledTasks.quiet': 'Тишина гейта · запрос не отправлен',
+  'scheduledTasks.delivered': 'Гейт доставил запрос',
+  'scheduledTasks.runDiag.withheld':
+    'Пропущено. Проверьте предварительные условия.',
+  'scheduledTasks.runDiag.gateFailed':
+    'Ошибка гейта. Проверьте команду и её зависимости.',
+  'scheduledTasks.runDiag.gateBlocked':
+    'Гейт заблокирован. Проверьте доверие к рабочей области и права запуска команды.',
+  'scheduledTasks.summary': 'Сводка настроек',
+  'scheduledTasks.advanced': 'Дополнительные настройки',
+  'scheduledTasks.sessionModel': 'Модель сессии',
+  'scheduledTasks.oneShotSchedule': (v) =>
+    `Один запуск при следующем совпадении (${v?.schedule})`,
+  'scheduledTasks.previousCheck': (v) => `Предыдущая проверка · ${v?.result}`,
+  'scheduledTasks.confirmOneShot': (v) =>
+    `Запустить «${v?.name}» сейчас? Это единственный запуск. В назначенное время задача уже не запустится.`,
+  'scheduledTasks.nextRunLocal': (v) =>
+    `Следующий запуск: ${v?.when} (местное время браузера)`,
+  'scheduledTasks.dailyTriggers': (v) =>
+    `Срабатываний по расписанию за сутки (24 часа): ${v?.count}.`,
+  'scheduledTasks.gateTip':
+    'Команда-гейт может пропускать запуски, если нет изменений.',
   'scheduledTasks.enable': 'Включить',
   'scheduledTasks.disable': 'Отключить',
   'scheduledTasks.delete': 'Удалить',
@@ -329,9 +373,9 @@ export const RU_PART3: Record<
   'scheduledTasks.runKind.manual': 'вручную',
   'scheduledTasks.runKind.withheld': 'пропущено',
   'scheduledTasks.runKind.sessionDispatchFailed':
-    'новая сессия не создалась, ничего не запустилось',
+    'Не удалось создать сессию. Запрос не отправлен. Проверьте модель и группу перед повтором.',
   'scheduledTasks.runKind.sessionDispatchFallback':
-    'новая сессия не создалась, запущено в сессии задачи',
+    'Не удалось создать сессию. Использована сессия задачи. Проверьте её перед повтором.',
   'scheduledTasks.openRunSession': 'Открыть сессию этого запуска',
   'scheduledTasks.runContext.title': 'Запуск задачи по расписанию',
   'scheduledTasks.runContext.taskId': 'ID задачи',
@@ -343,7 +387,6 @@ export const RU_PART3: Record<
   'scheduledTasks.error.oneShotConsumedButFailed':
     'Задача удалена, но промпт не доставлен — она так и не запустилась. Создайте её заново.',
   'scheduledTasks.dueNow': 'Пора запускать',
-  'scheduledTasks.nextRunTooltip': (v) => `Следующий запуск: ${v?.when ?? ''}`,
   'scheduledTasks.dur.d': 'д',
   'scheduledTasks.dur.h': 'ч',
   'scheduledTasks.dur.m': 'м',
@@ -466,6 +509,7 @@ export const RU_PART3: Record<
   'prLinks.state.paused': 'Пауза',
   'prLinks.state.closed': 'Закрыт',
   'prLinks.state.merged': 'Влит',
+  'prLinks.state.disabled': 'Отключено',
   'autofixPrWatches.rowKind': 'Автоисправление',
   'watchManagement.here': 'Этот сеанс',
   'watchManagement.other': 'Другой сеанс',
@@ -497,6 +541,16 @@ export const RU_PART3: Record<
     'Фоновое исправление осталось незавершённым — следующий раунд переделает его',
   'autofixPrWatches.phase.watching': 'Наблюдение',
   'autofixPrWatches.phase.idle': 'Давно не проверялось',
+  'autofixPrWatches.health.initializing': 'Первая проверка',
+  'autofixPrWatches.health.watching': 'Наблюдение',
+  'autofixPrWatches.health.fixing': 'Исправление',
+  'autofixPrWatches.health.stalled': 'Наблюдение прервано',
+  'autofixPrWatches.health.degraded': 'Ограниченный режим',
+  'autofixPrWatches.health.needs_human': 'Требуется ваше решение',
+  'autofixPrWatches.health.paused': 'Приостановлено',
+  'autofixPrWatches.health.completed': 'Завершено',
+  'autofixPrWatches.manualRecovery':
+    'Здесь возобновить наблюдение нельзя. Сначала проверьте PR и расписание в исходном сеансе.',
   'autofixPrWatches.pushes': (v) => `Пуши ${v?.count ?? 0}/${v?.max ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `Последняя проверка ${v?.when ?? ''}`,
   'autofixPrWatches.neverChecked': 'Ещё не проверялось',
@@ -529,6 +583,7 @@ export const RU_PART3: Record<
     `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для остановки наблюдения`,
   'autofixPrWatches.resumeFailed': 'Не удалось возобновить наблюдение',
   'autofixPrWatches.startFailed': 'Не удалось запустить /autofix-pr',
+  'autofixPrWatches.fleetPaused': 'Наблюдение за всеми PR приостановлено.',
   'autofixPr.action.resume': 'Возобновить',
   'autofixPr.action.resumeHint': (v) =>
     `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
@@ -655,6 +710,24 @@ export const RU_PART3: Record<
     'Живая страница. Ссылка из более раннего сообщения покажет текущее содержимое, а не сохранённую версию.',
   'webPreview.invalidUrl':
     'Укажите отдельный HTTP/HTTPS-адрес разработки с именем хоста или IPv4, без учётных данных. Адреса Web Shell и демона превьюить нельзя.',
+  'webPreview.inspect': 'Инспектор',
+  'webPreview.inspectHint':
+    'Нажмите на любой элемент превью, чтобы отправить его селектор и HTML в чат',
+  'webPreview.inspectLoopbackOnly':
+    'Инспектор доступен для локальных серверов разработки (localhost / 127.0.0.1)',
+  'webPreview.inspectActive':
+    'Режим инспектора активен — нажмите на элемент, чтобы отправить его в чат (Shift+клик для нескольких, Esc для отмены).',
+  'webPreview.diagnostics': 'Консоль',
+  'webPreview.diagnosticsHint':
+    'Перехватывать ошибки консоли и исключения выполнения из этого превью',
+  'webPreview.diagnosticsEmpty':
+    'Предупреждения консоли и ошибки выполнения пока не перехвачены.',
+  'webPreview.sendDiagnostics': 'Отправить в чат',
+  'webPreview.clearDiagnostics': 'Очистить диагностику',
+  'webPreview.bridgeFailed': 'Не удалось запустить мост инспектора превью.',
+  'webPreview.stopCapture': 'Остановить захват',
+  'webPreview.stopCaptureHint':
+    'Отозвать сессию моста инспектора и вернуться к прямому превью',
   'terminal.title': 'Терминал',
   'terminal.open': 'Открыть терминал',
   'terminal.notice.exited': (v) =>
@@ -674,6 +747,41 @@ export const RU_PART3: Record<
   'localFiles.disconnect': 'Отключить',
   'localFiles.openInNewTab': 'Открыть в новой вкладке',
   'localFiles.directory': 'Каталог',
+  'localFiles.browser.title': 'Просмотр локальных файлов',
+  'localFiles.browser.description':
+    'Просмотр файлов в подключённом локальном каталоге.',
+  'localFiles.browser.search': 'Поиск файлов',
+  'localFiles.browser.close': 'Закрыть просмотр файлов',
+  'localFiles.browser.copyPath': 'Копировать путь',
+  'localFiles.browser.pathCopied': 'Путь скопирован',
+  'localFiles.browser.pathCopyFailed': 'Не удалось скопировать путь',
+  'localFiles.browser.reference': 'Цитировать',
+  'localFiles.staleReference':
+    'Ссылка на локальный файл больше не действует. Удалите её и выберите файл заново.',
+  'localFiles.browser.selectFile':
+    'Выберите файл для предварительного просмотра его содержимого.',
+  'localFiles.browser.loading': 'Загрузка…',
+  'localFiles.browser.empty': 'Файлы не найдены.',
+  'localFiles.browser.noMatches': 'Подходящих файлов нет.',
+  'localFiles.browser.retry': 'Повторить',
+  'localFiles.browser.emptyDirectory': 'Каталог пуст',
+  'localFiles.browser.truncated':
+    'Некоторые элементы скрыты, поскольку содержимое этого каталога усечено.',
+  'localFiles.browser.previewLoading': 'Загрузка файла…',
+  'localFiles.browser.previewTruncated':
+    'Предварительный просмотр усечён; в файле есть ещё содержимое.',
+  'localFiles.browser.emptyFile': '(пустой файл)',
+  'localFiles.browser.lines': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'строка', 'строки', 'строк')}`,
+  'localFiles.browser.expand': 'Развернуть',
+  'localFiles.browser.collapse': 'Свернуть',
+  'localFiles.device': 'На устройстве',
+  'localFiles.workspace': 'Рабочая область',
+  'localFiles.examples': 'Вставить запрос',
+  'localFiles.analyze': 'Объясни структуру подключённого локального каталога.',
+  'localFiles.search': 'Найди в подключённом локальном каталоге: ',
+  'localFiles.readme':
+    'Подготовь черновик README для подключённого локального каталога.',
   'localFiles.tools': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'инструмент', 'инструмента', 'инструментов')}`,
   'localFiles.status.idle': 'Не подключено',
@@ -757,6 +865,16 @@ export const RU_PART3: Record<
     v?.path
       ? `Файл не найден в рабочей области · ${v.path}`
       : 'Файл не найден в рабочей области',
+  'turnOutputs.sourceChanged': 'Исходный файл изменён после публикации',
+  'turnOutputs.sourceMissing': 'Исходный файл отсутствует',
+  'turnOutputs.sourceUnavailable': 'Исходный файл недоступен',
+  'turnOutputs.downloadCurrentSource': 'Скачать текущий исходник',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `Скачать ${v?.name ?? ''} (файл в рабочей области изменён после публикации)`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `Исходный файл не найден в рабочей области: ${v.path}`
+      : 'Исходный файл не найден в рабочей области',
   'sidebar.label': 'Боковая панель рабочих областей',
   'sidebar.home': 'Главная',
   'sidebar.channelSettings': 'Настройки',

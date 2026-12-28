@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 import stripJsonComments from 'strip-json-comments';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import type { Settings } from './settingsSchema.js';
 import {
   getGlobalQwenDirLite,
   getSystemDefaultsPath,
@@ -21,6 +22,25 @@ export interface ExecutionSandboxSettings {
 }
 
 export class InvalidExecutionSandboxConfigError extends FatalConfigError {}
+
+/**
+ * Private, non-secret marker passed only from `qwen serve` to its ACP child. It
+ * carries a digest of the policy the daemon pinned at boot, never a policy to
+ * apply: settings values stay literals, so the child reads its own and refuses
+ * the handshake when it no longer digests to the same value.
+ */
+export const SERVE_EXECUTION_SANDBOX_BINDING_ENV =
+  'QWEN_CODE_PRIVATE_SERVE_EXECUTION_SANDBOX';
+
+export function executionSandboxPolicyBinding(
+  policy: ExecutionSandboxSettings,
+): string {
+  return JSON.stringify([
+    policy.backend ?? 'auto',
+    policy.filesystem,
+    policy.network,
+  ]);
+}
 
 export function stripUtf8Bom(content: string): string {
   return content.startsWith('\uFEFF') ? content.slice(1) : content;
@@ -62,11 +82,16 @@ type SandboxSettingsInput = {
   tools?: { executionSandbox?: unknown; sandbox?: unknown };
 };
 
+type BareModeModelSettings = Pick<
+  NonNullable<Settings['model']>,
+  'catalogRefresh' | 'maxToolCallsPerTurn'
+>;
+
 type OperatorSettingsScope = SandboxSettingsInput & {
   /** Settings format version, used to date the legacy usage-statistics key. */
   $version?: unknown;
   privacy?: { usageStatisticsEnabled?: unknown };
-  model?: { catalogRefresh?: unknown };
+  model?: BareModeModelSettings;
   /** Pre-v2 location, migrated to `privacy.*` by a normal settings load. */
   usageStatisticsEnabled?: unknown;
 };
@@ -119,12 +144,12 @@ export function readOperatorSandboxSettings(): SandboxSettingsInput {
 /**
  * The operator settings bare mode keeps: sandbox confinement, the
  * usage-statistics choice so `--bare` cannot turn a privacy opt-out back on,
- * and the models.dev refresh choice.
+ * the models.dev refresh choice, and the per-turn tool-call cap.
  * Scopes resolve like a normal load (system over user over system defaults).
  */
 export function readBareModeOperatorSettings(): SandboxSettingsInput & {
   privacy?: { usageStatisticsEnabled: boolean };
-  model?: { catalogRefresh: boolean };
+  model?: BareModeModelSettings;
 } {
   const scopes = readOperatorSettingsScopes();
   const usageStatisticsEnabled = scopes.reduce<boolean | undefined>(
@@ -141,55 +166,74 @@ export function readBareModeOperatorSettings(): SandboxSettingsInput & {
     },
     undefined,
   );
+  const model: BareModeModelSettings = {};
   const catalogRefresh = selectOperatorCatalogRefresh(...scopes);
+  if (catalogRefresh !== undefined) model.catalogRefresh = catalogRefresh;
+  for (const scope of scopes) {
+    const cap = scope.model?.maxToolCallsPerTurn;
+    if (cap !== undefined) model.maxToolCallsPerTurn = cap;
+  }
   return {
     ...sandboxSettingsFromScopes(scopes),
     ...(usageStatisticsEnabled === undefined
       ? {}
       : { privacy: { usageStatisticsEnabled } }),
-    ...(catalogRefresh === undefined ? {} : { model: { catalogRefresh } }),
+    ...(Object.keys(model).length > 0 ? { model } : {}),
   };
 }
 
-function readOperatorSettingsScopes(): OperatorSettingsScope[] {
-  const userSettingsPath = path.join(getGlobalQwenDirLite(), 'settings.json');
+/**
+ * The files `readOperatorSandboxSettings()` reads, in resolution order.
+ * Callers that cache a captured operator layer must validate these exact
+ * paths: they resolve the user scope through the lite storage helper, which
+ * is not the same resolver `getUserSettingsPath()` uses.
+ */
+export function getOperatorSettingsPaths(): string[] {
   return [
     getSystemDefaultsPath(),
-    userSettingsPath,
+    path.join(getGlobalQwenDirLite(), 'settings.json'),
     getSystemSettingsPath(),
-  ].map((file) => {
-    let source: string;
-    try {
-      source = fs.readFileSync(file, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-      throw new InvalidExecutionSandboxConfigError(
-        `Cannot read operator sandbox policy from ${file}: ${String(error)}. Restore read access to this settings file and restart; it has not been reset.`,
-      );
-    }
-    try {
-      const parsed: unknown = JSON.parse(
-        stripJsonComments(stripUtf8Bom(source)),
-      );
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Expected a settings object.');
+  ];
+}
+
+function readOperatorSettingsScopes(): OperatorSettingsScope[] {
+  const [systemDefaultsPath, userSettingsPath, systemSettingsPath] =
+    getOperatorSettingsPaths();
+  return [systemDefaultsPath, userSettingsPath, systemSettingsPath].map(
+    (file) => {
+      let source: string;
+      try {
+        source = fs.readFileSync(file, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+        throw new InvalidExecutionSandboxConfigError(
+          `Cannot read operator sandbox policy from ${file}: ${String(error)}. Restore read access to this settings file and restart; it has not been reset.`,
+        );
       }
-      return parsed as OperatorSettingsScope;
-    } catch (error) {
-      let backupPath: string | undefined;
-      if (file === userSettingsPath) {
-        try {
-          backupPath = `${file}.corrupted`;
-          fs.copyFileSync(file, backupPath);
-        } catch {
-          backupPath = undefined;
+      try {
+        const parsed: unknown = JSON.parse(
+          stripJsonComments(stripUtf8Bom(source)),
+        );
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Expected a settings object.');
         }
+        return parsed as OperatorSettingsScope;
+      } catch (error) {
+        let backupPath: string | undefined;
+        if (file === userSettingsPath) {
+          try {
+            backupPath = `${file}.corrupted`;
+            fs.copyFileSync(file, backupPath);
+          } catch {
+            backupPath = undefined;
+          }
+        }
+        throw new InvalidExecutionSandboxConfigError(
+          `Cannot read operator sandbox policy from ${file}: ${String(error)}${backupPath ? `. A copy was saved to ${backupPath}` : ''}. Repair the JSON object in ${file} and restart; the original file has not been reset.`,
+        );
       }
-      throw new InvalidExecutionSandboxConfigError(
-        `Cannot read operator sandbox policy from ${file}: ${String(error)}${backupPath ? `. A copy was saved to ${backupPath}` : ''}. Repair the JSON object in ${file} and restart; the original file has not been reset.`,
-      );
-    }
-  });
+    },
+  );
 }
 
 function sandboxSettingsFromScopes(

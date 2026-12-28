@@ -8,14 +8,14 @@ import java.sql.SQLException;
 /** Tenant-wide lock rows in {@code ma_tenant_guard}: one row per tenant and guard domain. */
 public final class TenantGuards {
     private static final String LOCK_PLACEMENT = "SELECT tenant_id FROM ma_tenant_guard"
-            + " WHERE tenant_id = ? AND guard_domain = 'runtime_placement' FOR UPDATE";
+            + " WHERE tenant_id = ? AND guard_domain = 'placement' FOR UPDATE";
     private static final String CREATE_PLACEMENT =
-            "INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'runtime_placement')"
+            "INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'placement')"
                     + " ON DUPLICATE KEY UPDATE tenant_id = tenant_id";
     private static final String LOCK_PUBLICATION = "SELECT tenant_id FROM ma_tenant_guard"
-            + " WHERE tenant_id = ? AND guard_domain = 'output_publication' FOR UPDATE";
+            + " WHERE tenant_id = ? AND guard_domain = 'publication' FOR UPDATE";
     private static final String CREATE_PUBLICATION =
-            "INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'output_publication')"
+            "INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'publication')"
                     + " ON DUPLICATE KEY UPDATE tenant_id = tenant_id";
 
     private TenantGuards() {

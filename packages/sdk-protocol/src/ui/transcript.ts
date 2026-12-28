@@ -36,7 +36,12 @@ import {
   createDaemonToolPreview,
   createDaemonToolResultPreview,
 } from './toolPreview.js';
-import { detachString, getFirstString, isRecord } from './utils.js';
+import {
+  capToolName,
+  detachString,
+  getFirstString,
+  isRecord,
+} from './utils.js';
 
 const DEFAULT_MAX_BLOCKS = 1_000;
 /**
@@ -545,7 +550,16 @@ function applyDaemonTranscriptEvent(
       break;
     case 'tool.update':
       if (event.parentToolCallId && !next.retainSubagentBlocks) {
-        discardToolBlock(next, event.toolCallId);
+        if (!event.nameOnly) {
+          discardToolBlock(next, event.toolCallId);
+        }
+        break;
+      }
+      if (
+        event.nameOnly &&
+        !next.retainSubagentBlocks &&
+        isSubagentToolEvent(event)
+      ) {
         break;
       }
       upsertToolBlock(next, event);
@@ -1136,12 +1150,151 @@ function finishAssistant(
   clearActiveThought(state, event);
 }
 
+/**
+ * Resolve which tool block an incoming `tool.update` event belongs to.
+ * A Managed tool item stamps a stable `segmentId` (its persisted item id) on
+ * every frame it emits, so a repeated call id from a later item has a
+ * different segment id: only the block carrying that same segment id may
+ * receive the update, and a fresh occurrence creates a new block. Daemon
+ * tool frames omit `segmentId` because one call's create and result frames
+ * legitimately carry different record ids (assistant record vs tool-result
+ * record), so they keep the bare call-id mapping.
+ */
+function resolveToolBlockIdForEvent(
+  state: DaemonTranscriptState,
+  toolCallId: string,
+  segmentId: string | undefined,
+): string | undefined {
+  const mappedId = state.toolBlockByCallId[toolCallId];
+  if (mappedId === TRIMMED_TOOL_BLOCK_ID) return mappedId;
+  const mappedIndex =
+    mappedId !== undefined ? state.blockIndexById[mappedId] : undefined;
+  const mapped =
+    mappedIndex !== undefined ? state.blocks[mappedIndex] : undefined;
+  const occurrenceConflict =
+    mapped?.kind === 'tool' &&
+    Boolean(mapped.segmentId) &&
+    Boolean(segmentId) &&
+    mapped.segmentId !== segmentId;
+  if (!occurrenceConflict) return mappedId;
+  for (let index = state.blocks.length - 1; index >= 0; index -= 1) {
+    const block = state.blocks[index];
+    if (
+      block?.kind === 'tool' &&
+      block.toolCallId === toolCallId &&
+      block.segmentId === segmentId
+    ) {
+      return block.id;
+    }
+  }
+  return undefined;
+}
+
+function isSubagentToolBlock(block: DaemonToolTranscriptBlock): boolean {
+  return Boolean(
+    block.parentToolCallId ||
+      block.subagentType ||
+      block.subagentId ||
+      (block.agent && block.agent.kind !== 'root'),
+  );
+}
+
+function isSubagentToolEvent(
+  event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
+): boolean {
+  return Boolean(
+    event.parentToolCallId ||
+      event.subagentType ||
+      event.subagentId ||
+      (event.agent && event.agent.kind !== 'root'),
+  );
+}
+
+// Tuple key isolates (subagentId/parent, callId) and always starts with '[',
+// so Object.keys enumerates strictly in insertion order even for numeric call ids.
+function pendingToolNameKeyForEvent(
+  event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
+): string | undefined {
+  if (!isSubagentToolEvent(event)) {
+    return JSON.stringify([null, event.toolCallId]);
+  }
+  if (event.subagentId) {
+    return JSON.stringify([event.subagentId, event.toolCallId]);
+  }
+  if (event.parentToolCallId) {
+    return JSON.stringify([null, event.parentToolCallId, event.toolCallId]);
+  }
+  return undefined;
+}
+
+function matchesNameOnlyTargetBlock(
+  block: DaemonToolTranscriptBlock,
+  event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
+): boolean {
+  if (isSubagentToolBlock(block) !== isSubagentToolEvent(event)) {
+    return false;
+  }
+  if (
+    block.subagentId !== undefined &&
+    event.subagentId !== undefined &&
+    block.subagentId !== event.subagentId
+  ) {
+    return false;
+  }
+  if (
+    block.parentToolCallId !== undefined &&
+    event.parentToolCallId !== undefined &&
+    block.parentToolCallId !== event.parentToolCallId
+  ) {
+    return false;
+  }
+  if (
+    block.segmentId !== undefined &&
+    event.segmentId !== undefined &&
+    block.segmentId !== event.segmentId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function resolveNameOnlyTargetBlockId(
+  state: DaemonTranscriptState,
+  event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
+): string | undefined {
+  const mappedId = resolveToolBlockIdForEvent(
+    state,
+    event.toolCallId,
+    event.segmentId,
+  );
+  if (mappedId !== undefined && mappedId !== TRIMMED_TOOL_BLOCK_ID) {
+    const mappedIndex = state.blockIndexById[mappedId];
+    const mapped =
+      mappedIndex !== undefined ? state.blocks[mappedIndex] : undefined;
+    if (mapped?.kind === 'tool' && matchesNameOnlyTargetBlock(mapped, event)) {
+      return mapped.id;
+    }
+  }
+  for (let index = state.blocks.length - 1; index >= 0; index -= 1) {
+    const block = state.blocks[index];
+    if (
+      block?.kind === 'tool' &&
+      block.toolCallId === event.toolCallId &&
+      matchesNameOnlyTargetBlock(block, event)
+    ) {
+      return block.id;
+    }
+  }
+  return undefined;
+}
+
 function upsertToolBlock(
   state: DaemonTranscriptState,
   event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
 ): void {
   if (event.nameOnly) {
-    const namedId = state.toolBlockByCallId[event.toolCallId];
+    const cappedName = capToolName(event.toolName);
+    const namedId = resolveNameOnlyTargetBlockId(state, event);
     const index =
       namedId !== undefined ? state.blockIndexById[namedId] : undefined;
     const named = index !== undefined ? state.blocks[index] : undefined;
@@ -1150,21 +1303,43 @@ function upsertToolBlock(
     // path can seed it, otherwise the card keeps the "unknown Tool" label.
     // #16301
     if (named?.kind !== 'tool') {
-      if (event.toolName) {
-        rememberPendingToolName(state, event.toolCallId, event.toolName);
+      const pendingKey = pendingToolNameKeyForEvent(event);
+      if (cappedName && pendingKey !== undefined) {
+        rememberPendingToolName(state, pendingKey, cappedName);
       }
       return;
     }
     // Every named block's `ended` frame is a no-op; returning before the
     // copy-on-write path keeps it from swapping identities and bumping the
     // store revision for nothing.
-    if (named.toolName !== undefined || !event.toolName) {
+    if (named.toolName !== undefined || !cappedName) {
       return;
     }
+    const bytesBefore = estimateBlockBytes(named);
     const writable = getWritableBlockById(state, namedId);
     if (writable?.kind === 'tool') {
-      const bytesBefore = estimateBlockBytes(writable);
-      writable.toolName = event.toolName;
+      writable.toolName = cappedName;
+      if (event.subagentId && !writable.subagentId) {
+        writable.subagentId = event.subagentId;
+      }
+      if (writable.rawInput !== undefined) {
+        writable.preview = createDaemonToolPreview(writable.rawInput, {
+          title: writable.title === 'Tool' ? undefined : writable.title,
+          toolName: cappedName,
+          toolKind: writable.toolKind,
+        });
+      }
+      if (writable.rawOutput !== undefined || writable.content !== undefined) {
+        const resultPreview = createDaemonToolResultPreview(
+          writable.rawOutput,
+          writable.content,
+          {
+            toolName: cappedName,
+            toolKind: writable.toolKind,
+          },
+        );
+        if (resultPreview) writable.resultPreview = resultPreview;
+      }
       writable.updatedAt = state.now;
       state.retainedBytes += estimateBlockBytes(writable) - bytesBefore;
     }
@@ -1178,7 +1353,11 @@ function upsertToolBlock(
     event.rawOutput,
     state.retainSubagentBlocks,
   );
-  const existingId = state.toolBlockByCallId[event.toolCallId];
+  const existingId = resolveToolBlockIdForEvent(
+    state,
+    event.toolCallId,
+    event.segmentId,
+  );
   if (existingId === TRIMMED_TOOL_BLOCK_ID) {
     if (shouldRecreateTrimmedToolBlock(event)) {
       delete state.toolBlockByCallId[event.toolCallId];
@@ -1207,6 +1386,8 @@ function upsertToolBlock(
     retainedIndex !== undefined ? state.blocks[retainedIndex] : undefined;
   const bytesBefore = retainedBefore ? estimateBlockBytes(retainedBefore) : 0;
   const existing = getWritableBlockById(state, existingId);
+  const completedAt =
+    event.status === 'completed' ? event.serverTimestamp : undefined;
   if (existing?.kind === 'tool') {
     const promptId = event.backgroundTurn?.turnId ?? event.promptId;
     if (existing.promptId === undefined && promptId !== undefined) {
@@ -1214,6 +1395,7 @@ function upsertToolBlock(
     }
     if (event.startedAt !== undefined) existing.startedAt = event.startedAt;
     if (event.durationMs !== undefined) existing.durationMs = event.durationMs;
+    if (completedAt !== undefined) existing.completedAt ??= completedAt;
     if (event.subagentSessionReady !== undefined) {
       existing.subagentSessionReady =
         existing.subagentSessionReady === true || event.subagentSessionReady;
@@ -1224,11 +1406,26 @@ function upsertToolBlock(
       else existing.titleIsMachine = event.titleIsMachine;
     }
     if (event.status !== undefined) existing.status = event.status;
+    const eventToolName = capToolName(event.toolName);
+    const resolvedToolName = eventToolName ?? existing.toolName;
+    const resolvedToolKind = event.toolKind ?? existing.toolKind;
+    const previewTitle =
+      event.title ?? (existing.title === 'Tool' ? undefined : existing.title);
     if (event.rawInput !== undefined) {
       existing.preview = createDaemonToolPreview(event.rawInput, {
-        title: event.title,
-        toolName: event.toolName,
-        toolKind: event.toolKind,
+        title: previewTitle,
+        toolName: resolvedToolName,
+        toolKind: resolvedToolKind,
+      });
+    } else if (
+      eventToolName !== undefined &&
+      existing.toolName === undefined &&
+      existing.rawInput !== undefined
+    ) {
+      existing.preview = createDaemonToolPreview(existing.rawInput, {
+        title: previewTitle,
+        toolName: resolvedToolName,
+        toolKind: resolvedToolKind,
       });
     }
     existing.updatedAt = state.now;
@@ -1292,8 +1489,8 @@ function upsertToolBlock(
         rawOutput ?? existing.rawOutput,
         event.content ?? existing.content,
         {
-          toolName: event.toolName ?? existing.toolName,
-          toolKind: event.toolKind ?? existing.toolKind,
+          toolName: resolvedToolName,
+          toolKind: resolvedToolKind,
         },
       );
     if (resultPreview) existing.resultPreview = resultPreview;
@@ -1308,7 +1505,7 @@ function upsertToolBlock(
       existing.sourceRecordIds,
       event.sourceRecordIds,
     );
-    if (event.toolName) existing.toolName = event.toolName;
+    if (eventToolName) existing.toolName = eventToolName;
     if (event.toolKind) existing.toolKind = event.toolKind;
     // PR-K subagent nesting — daemon may stamp parent context on later
     // updates (e.g., when SubAgentTracker first sees the call) AND the
@@ -1331,6 +1528,9 @@ function upsertToolBlock(
     if (event.subagentType && !existing.subagentType) {
       existing.subagentType = event.subagentType;
     }
+    if (event.subagentId && !existing.subagentId) {
+      existing.subagentId = event.subagentId;
+    }
     // Same first-wins adoption as subagentType: a replayed result frame
     // carries the identity its start frame never had — persistence keeps
     // it only on the closing task_execution display.
@@ -1351,34 +1551,40 @@ function upsertToolBlock(
     state.toolBlockByCallId[event.parentToolCallId] !== TRIMMED_TOOL_BLOCK_ID
       ? state.toolBlockByCallId[event.parentToolCallId]
       : undefined;
+  // A lifecycle frame that arrived before this create (mid-run attach) left
+  // its name here; consume it exactly once so the card is named from the
+  // start and both preview builders see the resolved name. #16301
+  const pendingKey = pendingToolNameKeyForEvent(event);
+  const pendingToolName =
+    pendingKey !== undefined
+      ? state.pendingToolNameByCallId[pendingKey]
+      : undefined;
+  if (pendingKey !== undefined && pendingToolName !== undefined) {
+    delete state.pendingToolNameByCallId[pendingKey];
+  }
+  const explicitToolName = capToolName(event.toolName);
+  const toolName = explicitToolName ?? pendingToolName;
   const resultPreview =
     event.resultPreview ??
     createDaemonToolResultPreview(rawOutput, event.content, {
-      toolName: event.toolName,
+      toolName,
       toolKind: event.toolKind,
     });
-  // A lifecycle frame that arrived before this create (mid-run attach) left
-  // its name here; consume it exactly once so the card is named from the
-  // start instead of showing "unknown Tool" until a later frame. #16301
-  const pendingToolName = state.pendingToolNameByCallId[event.toolCallId];
-  if (pendingToolName !== undefined) {
-    delete state.pendingToolNameByCallId[event.toolCallId];
-  }
-  const toolName = event.toolName ?? pendingToolName;
   const block: DaemonToolTranscriptBlock = {
     id: allocateBlockId(state, 'tool'),
     kind: 'tool',
     toolCallId: event.toolCallId,
     ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
     ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
-    title: event.title ?? toolName ?? event.toolKind ?? 'Tool',
+    ...(completedAt !== undefined ? { completedAt } : {}),
+    title: event.title ?? explicitToolName ?? event.toolKind ?? 'Tool',
     ...(event.title !== undefined && event.titleIsMachine !== undefined
       ? { titleIsMachine: event.titleIsMachine }
       : {}),
     status: event.status ?? 'pending',
     preview: createDaemonToolPreview(event.rawInput, {
       title: event.title,
-      toolName: event.toolName,
+      toolName,
       toolKind: event.toolKind,
     }),
     ...(resultPreview ? { resultPreview } : {}),
@@ -1417,6 +1623,7 @@ function upsertToolBlock(
       ? { parentToolCallId: event.parentToolCallId }
       : {}),
     ...(event.subagentType ? { subagentType: event.subagentType } : {}),
+    ...(event.subagentId ? { subagentId: event.subagentId } : {}),
     ...(event.agent ? { agent: event.agent } : {}),
     ...(parentBlockId ? { parentBlockId } : {}),
   };
@@ -1461,18 +1668,20 @@ function isBackgroundToolOutput(value: unknown): boolean {
  */
 function rememberPendingToolName(
   state: DaemonTranscriptState,
-  toolCallId: string,
+  key: string,
   toolName: string,
 ): void {
+  const capped = capToolName(toolName);
+  if (!capped) return;
   const pending = state.pendingToolNameByCallId;
-  if (pending[toolCallId] === undefined) {
+  if (pending[key] === undefined) {
     const parked = Object.keys(pending);
     if (parked.length >= MAX_PENDING_TOOL_NAMES) {
       const oldest = parked[0];
       if (oldest !== undefined) delete pending[oldest];
     }
   }
-  pending[toolCallId] = toolName;
+  pending[key] = capped;
 }
 
 function discardToolBlock(
@@ -1598,11 +1807,13 @@ function propagateCancellationToInFlightTools(
   // though only 1-3 tools are typically in-flight. The `block.kind` check
   // would correctly reject sentinels later, but only after a redundant
   // index dereference.
-  for (const blockId of Object.values(state.toolBlockByCallId)) {
-    if (blockId === TRIMMED_TOOL_BLOCK_ID) continue;
-    const block = getWritableBlockById(state, blockId);
+  // Walk the live blocks rather than the call-id map: repeated call ids can
+  // hold more than one tool block, and every in-flight occurrence must settle.
+  for (const retained of [...state.blocks]) {
+    if (retained.kind !== 'tool') continue;
+    if (!IN_FLIGHT_TOOL_STATUSES.has(retained.status)) continue;
+    const block = getWritableBlockById(state, retained.id);
     if (!block || block.kind !== 'tool') continue;
-    if (!IN_FLIGHT_TOOL_STATUSES.has(block.status)) continue;
     block.status = 'cancelled';
     block.updatedAt = state.now;
   }
@@ -1713,6 +1924,7 @@ function settleUserShellBlock(
   if (event.signal !== undefined) writable.signal = event.signal;
   if (event.aborted !== undefined) writable.aborted = event.aborted;
   if (event.timedOut !== undefined) writable.timedOut = event.timedOut;
+  if (event.truncated === true) writable.truncated = true;
   if (event.error !== undefined) writable.error = event.error;
   writable.completedAt = completedAt;
   if (writable.startedAt !== undefined && completedAt >= writable.startedAt) {

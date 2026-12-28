@@ -373,6 +373,32 @@ describe('getAutofixPrToolView', () => {
     expect(
       getAutofixPrToolView(
         jsonTool(
+          {
+            command: 'push',
+            pr: 20820,
+            adopt: true,
+            snapshot_round: 'round-1',
+          },
+          {
+            pushed: false,
+            adopted: true,
+            sha: '685bd95ca4fba79ba0383442a2a76d83c85ed130',
+            pushes: 0,
+            maxPushes: 20,
+          },
+        ),
+      )?.result,
+    ).toEqual({
+      kind: 'push',
+      pushed: false,
+      adopted: true,
+      action: null,
+      sha: '685bd95ca4fba79ba0383442a2a76d83c85ed130',
+    });
+
+    expect(
+      getAutofixPrToolView(
+        jsonTool(
           { command: 'sync', pr: 20820 },
           {
             synced: true,

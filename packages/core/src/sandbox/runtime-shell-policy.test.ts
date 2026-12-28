@@ -225,10 +225,17 @@ describe('runtime shell policy admission', () => {
     },
   );
 
+  it('admits direct ACP sessions (experimentalZedIntegration)', () => {
+    const admitted = admit(
+      { ...params, experimentalZedIntegration: true },
+      root,
+    );
+    expect(admitted?.workspace).toBe(params.shellExecutionSandbox?.workspace);
+  });
+
   it.each<Partial<ConfigParameters>>([
     { provisionalWorkspace: true },
     { sdkMode: true },
-    { experimentalZedIntegration: true },
     { overrideExtensions: ['extension'] },
     { mcpServers: { x: { command: 'node' } } },
     { topTierMcpServers: { x: { command: 'node' } } },

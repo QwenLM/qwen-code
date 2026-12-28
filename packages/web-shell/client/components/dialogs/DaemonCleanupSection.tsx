@@ -199,10 +199,12 @@ export function DaemonCleanupSection({
   cleanup,
   client,
   onCleanupComplete,
+  onOpenWorktrees,
 }: {
   cleanup?: DaemonCleanupSnapshot;
   client?: DaemonCleanupClient;
   onCleanupComplete?: () => void;
+  onOpenWorktrees?: () => void;
 }) {
   const { t } = useI18n();
   const [latestStatus, setLatestStatus] = useState<
@@ -479,6 +481,21 @@ export function DaemonCleanupSection({
             {errorMessage}
           </div>
         )}
+        <div className={styles.cleanupScopeRow}>
+          <p className={styles.cleanupScopeNote} data-daemon-cleanup-scope-note>
+            {t('daemon.cleanup.scopeNote')}
+          </p>
+          {onOpenWorktrees && (
+            <button
+              type="button"
+              className={styles.cleanupButton}
+              onClick={onOpenWorktrees}
+              data-daemon-cleanup-worktrees-shortcut
+            >
+              {t('daemon.cleanup.worktreesShortcut')}
+            </button>
+          )}
+        </div>
         {previewReport && <CleanupReportDetails report={previewReport} />}
         {resultReport && resultReport !== previewReport && (
           <CleanupReportDetails report={resultReport} />

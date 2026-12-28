@@ -52,6 +52,7 @@ import {
   type GateProbeStateCount,
 } from './gate-probe.js';
 import {
+  classifyMarkedIssueComment,
   computeCommentRevision,
   DEFAULT_TRUSTED_BOT_REPORT_MARKERS,
   isActionableTrustedBotReportComment,
@@ -584,7 +585,10 @@ const MAX_OFF_PAGE_COMMENT_IDS = 2000;
 /**
  * Bots count only for reviews and review threads: their PR conversation
  * comments are reports (coverage, CI summaries), not requests, so they are
- * dropped rather than listed as untrusted.
+ * dropped rather than listed as untrusted. Automated accounts backed by
+ * regular User logins (e.g. a COLLABORATOR review bot) also filter marked
+ * `issue_comment` placeholders and noise through `classifyMarkedIssueComment`
+ * while ordinary unmarked human comments keep their trust.
  */
 export function classify(
   node: CommentNode,
@@ -599,10 +603,14 @@ export function classify(
       ? 'bot'
       : 'ignore';
   }
-  const association = TRUSTED_ASSOCIATIONS[node.authorAssociation];
-  if (association) return association;
-  if (node.author.login === prAuthor) return 'pr_author';
-  return 'untrusted';
+  const association: Trust | undefined =
+    TRUSTED_ASSOCIATIONS[node.authorAssociation];
+  const trust =
+    association ?? (node.author.login === prAuthor ? 'pr_author' : undefined);
+  if (!trust) return 'untrusted';
+  if (kind !== 'issue_comment') return trust;
+  const marked = classifyMarkedIssueComment(node.body, trustedBotReportMarkers);
+  return marked === null || marked === 'actionable' ? trust : 'ignore';
 }
 
 /**
@@ -2839,7 +2847,7 @@ function runGate(args: SnapshotArgs): void {
       version: 1,
       ...target,
       prNumber: args.pr,
-      headSha: null,
+      headSha: args.task ? (ownState?.lastKnownHeadSha ?? null) : null,
       reportedCommentIds: [],
       reportedChecks: [],
       conflictSha: null,

@@ -130,6 +130,7 @@ export type AutofixPrResult =
   | {
       kind: 'push';
       pushed: boolean;
+      adopted?: true;
       action: AutofixPrPushAction | null;
       sha: string | null;
       reason?: string | null;
@@ -394,6 +395,7 @@ function parsePush(payload: Record<string, unknown>): AutofixPrResult | null {
   return {
     kind: 'push',
     pushed,
+    ...(payload['adopted'] === true ? { adopted: true as const } : {}),
     action: (action as AutofixPrPushAction | undefined) ?? null,
     sha: getString(payload['sha']) ?? null,
     ...(reason ? { reason } : {}),

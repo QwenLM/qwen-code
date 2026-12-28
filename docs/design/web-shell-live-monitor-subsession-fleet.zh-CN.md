@@ -2,7 +2,8 @@
 
 [English](web-shell-live-monitor-subsession-fleet.md) | [简体中文](web-shell-live-monitor-subsession-fleet.zh-CN.md)
 
-状态：提案 / 实现中
+状态：部分已被取代（2026-12-16）——侧栏实时监控一级入口与独立监控页已下线，监控墙现收纳在
+会话总览顶部作为视图切换。见 [Web Shell 总览监控卡片视图设计](web-shell-overview-monitor-view.zh-CN.md)。
 日期：2026-12-14
 
 ## 问题陈述
@@ -34,17 +35,19 @@
   提供顶部分段进度条与聚合计数（`完成 / 运行中 / 待干预 / 报错`）、按状态快速过滤、
   从既有缓存目录零额外请求读取分支与 PR 关键信号、原地跳转以及对本地运行中子会话的
   原地中止能力。
-- 当当前父会话拥有 ≥ 2 个子会话且含运行中、待干预或报错项时，在聊天区顶部提供轻量的
-  可折叠提示条/徽章入口（`SubSessionFleetBanner`），方便桌面与移动端无需打开右栏
-  即可掌控集群进度。
+- 当当前父会话拥有 ≥ 2 个子会话且含运行中、待干预或报错项时，将子任务集群进度与
+  快捷操作统一收敛至输入框上方的 `ComposerTaskChips` 任务胶囊与弹层，不再在聊天区
+  顶部额外挂载独立横幅，避免与底部会话胶囊重复占位及挤压移动端首屏转录空间。
 - 严格限定为纯 Web Shell 前端改动（`packages/web-shell`），与在途 PR 及其他并行切片
   完全正交。
 
 ## 非目标与边界约束
 
 - **不改后端与 SDK**：严禁修改 `packages/cli/**` 与 `packages/sdk-typescript/**`。
-- **不碰正交界面文件**：严禁修改 `SplitView.tsx`、`SessionOverviewPanel.tsx`、
-  `SessionPrHeaderStatus.tsx`、`GitWorktreesDialog.tsx` 与 `DaemonStatus*.tsx`。
+- **不碰正交界面文件（2026-12-14 原始切片）**：`SplitView.tsx`、
+  `SessionOverviewPanel.tsx`、`SessionPrHeaderStatus.tsx`、`GitWorktreesDialog.tsx`
+  与 `DaemonStatus*.tsx` 在原始切片中未改。2026-12-16 的后续切片刻意将监控墙收纳进
+  会话总览并移除顶层入口，详见互链设计文档。
 - **零新增 SSE 订阅**：`LiveMonitorGrid` 绝不调用 `subscribeEvents` 或为每张卡片
   挂载 `DaemonSessionProvider`。
 - **远端关联 Daemon 子会话停止边界**：`POST /session/:id/cancel` 仅路由到当前所连
@@ -63,17 +66,16 @@
 
 #### 数据来源与零 SSE 协调
 
-- 扩展 `useAppWorkspaceLiveState`，使 `overviewOpen` 同时覆盖
-  `activePanel === 'sessions'` 与 `activePanel === 'monitor'`。监控墙首帧提交即可
-  由应用级批量 `live-state` 协调器接管所有可轮询受信任工作区，避免重复轮询或退化。
-- `LiveMonitorGrid` 复用共享的 `useScopedSessions` 与 `useOtherWorkspaceSessions`
-  （底层共享 `session-catalog-store`），并在未锁定工作区且后端宣告
-  `STANDALONE_SESSIONS_CAPABILITY` 时合并独立会话（standalone）。
-- 当宿主传入 `workspaceCwd` 锁定工作区时，监控墙严格限定只读取该工作区，隐藏跨工作区
-  和全局独立会话。
-- 跨工作区扇出的 `loading` 与 `notReadyCwds` 视为目录未就绪（展示骨架屏或加载错误
-  提示，而不是误报空态）。独立会话轮询对非不可用错误通过 `console.warn` 记录，翻页中途
-  失败时保留已取回的页面，并在能力消失或 Daemon 不可用时清空过期独立会话卡片。
+- **入口与数据归属更新（2026-12-16）**：独立 `activePanel === 'monitor'` 页面与
+  侧栏 `liveMonitor` 一级入口已退役。`useAppWorkspaceLiveState` 的 `overviewOpen`
+  仅保留 `sessions` 与 `event-inbox`；监控卡片嵌入 `SessionOverviewPanel`，复用其
+  已加载的工作区/独立会话、搜索词、刷新与 live-state 覆盖。`LiveMonitorGrid` 现为
+  受控展示组件，不再自行取数。
+- 原始切片曾扩展 `useAppWorkspaceLiveState` 让 `overviewOpen` 同时覆盖
+  `activePanel === 'sessions'` 与 `activePanel === 'monitor'`，并由
+  `LiveMonitorGrid` 自行读取 `useScopedSessions`、`useOtherWorkspaceSessions` 与
+  独立会话。现在会话总览自身的目录与独立会话轮询为嵌入卡片供数，应用级 live-state
+  覆盖由 `sessions` 分支承担，不引入重复轮询。
 
 #### 纯聚合与排序模型（`live-monitor-model.ts`）
 
@@ -128,10 +130,10 @@
 - 通过只读读取已缓存的 `session-catalog-store`（按 `workspaceCwd + sessionId` 匹配，
   **零新增网络请求**）为子会话补充 `gitBranch` 与 `prSignal`。
 - 计算汇总计数（`total`、`completed`、`running`、`waiting`、`failed`、`cancelled`）
-  与横幅可见性条件 `shouldShowBanner = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`。
+  与集群胶囊可见性条件 `shouldShowFleetChip = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`。
 - 同一状态优先级桶内保持传入顺序，完全兼容既有 `EnvironmentPanel` 单测契约。
 
-#### 面板与顶栏提示条（`SubSessionFleetPanel.tsx`、`SubSessionFleetBanner.tsx`）
+#### 面板与底部任务胶囊集群入口（`SubSessionFleetPanel.tsx`、`ComposerTaskChips.tsx`）
 
 - `EnvironmentPanel.tsx` 将 `subSessions` 区块内容薄委托给 `SubSessionFleetPanel`。
 - 子会话数量 ≥ 2 时，面板顶部渲染分段进度条、聚合计数与状态筛选胶囊（`全部`、
@@ -140,9 +142,14 @@
   `[data-testid="environment-sub-session-location"]` 契约，在下方按需显示分支与 PR
   快速信号，并在主按钮外侧以兄弟按钮形式为本地运行/待干预子会话提供原地「停止」操作
   （杜绝按钮嵌套，且远端 `daemonLink` 子会话不显示停止按钮）。
-- `SubSessionFleetBanner` 在满足 `shouldShowBanner` 的活跃父会话聊天区上方展示，支持
-  一键折叠为紧凑徽章或展开快捷跳转/中止列表，并提供一键打开右侧集群面板按钮，兼顾
-  桌面与移动端窄屏体验。
+- 不再在聊天区顶部额外渲染横幅，改为由底部的 `ComposerTaskChips` 在满足
+  `shouldShowFleetChip` 时将 `session` 胶囊升级为紧凑子任务集群胶囊（展示待处理/运行中/
+  失败数与 `(已完成/总数)` 进度）；点击后在输入框上方共享弹层内展示分段进度条、按
+  状态优先级排序的列表（含位置标签、PR 快速信号、本地运行/待干预行的原地停止按钮）
+  以及一键打开右侧集群面板按钮，兼顾桌面与移动端单手操作体验。
+- 胶囊与弹层进度计数只统计子会话；处于待批准状态的托管主机运行会以独立的
+  `N 个远程任务待处理` 注意后缀追加到胶囊文案、悬停提示、弹层标题计数与进度条
+  `aria-label` 中，且不再掩盖子会话的失败计数或失败样式。
 
 ### 3. 独立 i18n 模块与只读 Transcript 产物体积保护
 
@@ -155,11 +162,14 @@
 
 ## 设计决策与权衡
 
-1. **侧栏入口落入 `primaryNav`（`liveMonitor`）**：一次接线即可同步覆盖桌面单栏、
-   桌面双栏 rail 与手机端导航抽屉，同时把 `WebShellSidebar.tsx` 的净增严格控制在
-   ≤ 15 行。
-2. **经由 `useAppWorkspaceLiveState` 复用批量 live-state**：直接扩展 `overviewOpen`
-   判定，避免监控墙重复起轮询器，同时减少 `App.tsx` 的接线行数。
+1. **侧栏入口落入 `primaryNav`（`liveMonitor`）——2026-12-16 已被取代**：该一级
+   入口后续下线，监控墙改为会话总览顶部工具栏内的「列表 / 监控卡片」视图切换，见
+   [Web Shell 总览监控卡片视图设计](web-shell-overview-monitor-view.zh-CN.md)。原始
+   入口曾以最小侧栏改动同时覆盖桌面单栏、桌面 rail 与手机端导航抽屉。
+2. **经由 `useAppWorkspaceLiveState` 复用批量 live-state**：原始切片扩展
+   `overviewOpen` 覆盖 `activePanel === 'monitor'`。后续切片只在 `sessions` 分支
+   维持应用级覆盖（监控卡片已嵌入会话总览），已退役的 `'monitor'` 面板 id 不再启用
+   应用级 live-state。
 3. **只读窥探共享 catalog 补齐子会话分支与 PR 信号**：不引入逐子会话 HTTP 扇出，在
    高并发下仍保持零额外网络开销。
 4. **语义 Token、无障碍与触屏热区**：所有新增组件使用 shadcn 语义 Token、
@@ -178,7 +188,7 @@
 - **测试文件体积门禁（> 1000 行告警 / > 2500 行阻断）**：按主题拆分测试文件
   （`live-monitor-model.test.ts`、`LiveMonitorGrid.test.tsx`、
   `sub-session-fleet-model.test.ts`、`SubSessionFleetPanel.test.tsx`、
-  `SubSessionFleetBanner.test.tsx`、`monitor-messages.test.ts`），单文件均远低于
+  `ComposerTaskChips.fleet.test.tsx`、`monitor-messages.test.ts`），单文件均远低于
   1000 行。
 
 ## 验证计划与验收标准
@@ -189,14 +199,15 @@
    - `LiveMonitorGrid`：覆盖 16–20 路并发卡片渲染且 `subscribeEvents` 调用次数严格为
      `0`、异常置顶、四视角切换、原地停止回合、查看父子关系、分屏多选（≤ 6）及非英语
      （`zh-CN`）渲染。
-   - `SubSessionFleetPanel` 与 `SubSessionFleetBanner`：覆盖进度条计数、状态筛选、
-     分支与 PR 信号展示、原地跳转与中止、远端 `daemonLink` 不显示中止、顶栏折叠/展开
-     交互，以及原有 `EnvironmentPanel` 全量回归。
+   - `SubSessionFleetPanel` 与 `ComposerTaskChips` 集群模式：覆盖进度条计数、状态
+     筛选、分支与 PR 信号展示、原地跳转与中止、远端 `daemonLink` 不显示中止、底部
+     胶囊进度/状态展示与弹层展开交互，以及原有 `EnvironmentPanel` 全量回归。
    - `monitor-messages`：覆盖全部 5 语言键集合逐一对齐、非英语翻译断言、英文单数
      计数、`zh-TW` 字形门禁、transcript stub 导出对齐以及 `TRANSCRIPT_STUBS` 注册锁定。
-   - 接线伴随套件覆盖侧栏 `liveMonitor` 入口门、`useAppWorkspaceLiveState` 的
-     monitor 分支、App 监控面板/提示条挂载，以及 `useEnvironmentSubSessions` 的目录
-     订阅与取消流程。
+   - 接线伴随套件覆盖已退役侧栏 `liveMonitor` 入口不再渲染、
+     `useAppWorkspaceLiveState` 的 sessions 分支，以及嵌入会话总览的监控卡片视图
+     （原 App 独立监控面板已下线）；子会话集群面板的 `useEnvironmentSubSessions`
+     目录订阅与取消流程保持不变。
 2. **构建、静态检查与仓库门禁**：
    - `npm run build`、`npm run typecheck`
    - `packages/web-shell` lint、format、`i18n` 与 `build-artifact` 测试

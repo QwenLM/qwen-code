@@ -21,7 +21,8 @@ SDK 连接器和 WebShell 只接受审批 Action。现有审批等待已经能�
 `hosted-workspace-shell/1` 的根 Session，包括公开 Plan 模式。问题必须是批次中
 唯一的工具调用；混合批次在执行任何相邻调用之前整体拒绝。首期不向 MCP/Hook
 Session、仅前台 worker、resident CSI profile 和子 Session 声明该工具，因为
-这些组合的续接契约需要单独验收。保持现有审批行为兼容。
+这些组合的续接契约需要单独验收。保持现有审批行为兼容。后来增加了带 Hook 或
+MCP 的根 Session，见[带 Hook 或 MCP 的 Session](#带-hook-或-mcp-的-session)。
 
 匹配原生输入字段：一至四个问题，每个包含 `question`、`header`、二至四个
 包含 `label` 和 `description` 的选项，以及可选 `multiSelect`。
@@ -67,6 +68,34 @@ Workspace generation 检查。
 或浏览器存储中保存回答文本。采用仓库固定版本的浏览器 SHA-256 库，确保普通
 局域网 HTTP 无需 Web Crypto 也能回答。同步的提交中状态阻止重复点击。投递失败或不确定
 时保留原草稿用于重试；持久化回答操作确认完成后才隐藏问题。
+
+## 带 Hook 或 MCP 的 Session
+
+2026-12-25 增加。编写本设计时，带 Hook 或 MCP 的 Session 在等待中断后无法恢复。
+此后，[Action parking 覆盖设计](2026-11-22-managed-action-parking-coverage.zh-CN.md)
+让这类 Session 的审批等待可以恢复，而问题使用同样的已保存批次。Java 已经接受这种
+问题，因此只需修改 Harness。
+
+- **准入。** 根 Session 的 Runtime 归属方在 Harness 退出后仍然有效时，声明该工具。
+  归属方可以是持久化的 MCP 归属方，也可以是活动扩展包的归属方。因此支持带 MCP（无论
+  有无 Hook）的 Session，以及 Hook 来自扩展的 Session，同时增加
+  `hosted-workspace-mcp/1` profile。定义中固定了 Hook catalog 且没有 MCP server 的
+  Session 仍排除：其归属方随本次激活结束，问题无法保存，Turn 会被阻塞。带 Hook 或
+  MCP 的子 Session、仅前台 worker 和 resident profile 也仍排除。
+- **等待。** 持有 Workspace mount 的是 Hook 或 MCP 归属方，而不是 Turn。因此问题与审批
+  一样保留 mount，保存的批次不含 `provisionerKind`。停放和接管的方式与审批相同。
+- **Hook。** 行为与 daemon 一致。PreToolUse 先运行，可以拒绝问题或替换其输入。随后
+  PermissionRequest 在所有审批模式下运行，包括 `yolo`。deny 会拒绝问题。allow 不起
+  作用：既不回答问题，也不应用其 `updatedInput`，因为只有用户能回答。顺序执行的同组
+  Hook 中，下一个 Hook 收到的也是未改动的问题。被权限规则拒绝的问题不运行
+  PermissionRequest。回答后 PostToolUse 运行一次。被拒绝、取消或过期的问题不运行结果
+  Hook。
+- **回滚。** 旧版 Harness 不在这类 Session 中声明该工具，因此无法恢复其中仍在等待的
+  问题。该 Turn 会保持阻塞，直到新版 Harness 加载该 Session，或用户取消该 Turn。
+
+验收标准：在带 MCP 的 Session 中，无论有无 Hook，问题在停放和 Harness 退出后都能继续，
+回答只使用一次，每个 Hook 只运行一次；被拒绝的问题不创建 Action；MySQL 上的真实进程
+测试在问题等待期间强制终止 Harness。
 
 ## 受影响源码与消费者
 

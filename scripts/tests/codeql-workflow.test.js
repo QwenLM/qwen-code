@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, matchesGlob } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import {
@@ -24,6 +24,38 @@ import {
 } from '../../.github/scripts/ci/classify-profile.mjs';
 
 const yml = parse(readFileSync('.github/workflows/codeql.yml', 'utf8'));
+
+const SHARED_NON_PROD_IGNORES = [
+  '**/*.test.*',
+  '**/*.spec.*',
+  '**/__tests__/**',
+  '**/__mocks__/**',
+  '**/test-support/**',
+  '**/__fixtures__/**',
+  '**/fixtures/**',
+  '**/*.stories.*',
+];
+
+const loadConfig = (name) => {
+  const configPath = `.github/codeql/javascript-${name}.yml`;
+  expect(existsSync(configPath), `${configPath} must exist`).toBe(true);
+  return parse(readFileSync(configPath, 'utf8'));
+};
+
+// Both entry points re-export their `test-utils` modules, so those files ship to
+// users. Asserting against `paths-ignore` is the only check that fails when an
+// exclusion drops shipped code; SHARED_NON_PROD_IGNORES is inclusion-only.
+const SHIPPED_TEST_UTILS_ENTRIES = [
+  { leg: 'primary', entry: 'packages/core/src/index.ts' },
+  { leg: 'harness', entry: 'packages/harness/core/index.ts' },
+];
+
+const TEST_UTILS_REEXPORT = /from '(\.[^']*\/test-utils\/[^']*)'/g;
+
+// CodeQL reads a bare directory pattern as covering everything beneath it,
+// which `matchesGlob` on its own does not.
+const isIgnored = (file, pattern) =>
+  matchesGlob(file, pattern) || matchesGlob(file, `${pattern}/**`);
 
 describe('CodeQL workflow failure reporting', () => {
   const report = yml.jobs.report_failure;
@@ -50,7 +82,7 @@ describe('CodeQL workflow failure reporting', () => {
     expect(analysis.with.category).toBe('${{ matrix.category }}');
   });
 
-  it('partitions JavaScript between the primary tree, Harness, and Web Shell without breaking category continuity or TRAP caching', () => {
+  it('partitions JavaScript production trees via config files, excludes tests, and preserves category continuity', () => {
     const entries = yml.jobs.codeql.strategy.matrix.include;
     const legNames = entries.map((entry) => entry.name ?? entry.language);
     expect(new Set(legNames).size).toBe(entries.length);
@@ -64,7 +96,7 @@ describe('CodeQL workflow failure reporting', () => {
     // any key here would fork the primary Security tab category.
     expect(Object.keys(primary).sort()).toEqual(['language', 'timeout']);
     expect(yml.jobs.codeql['timeout-minutes']).toBe('${{ matrix.timeout }}');
-    expect(primary.timeout).toBe(240);
+    expect(primary.timeout).toBe(90);
 
     expect(splitLegs.map((entry) => entry.name)).toEqual([
       'harness',
@@ -79,6 +111,7 @@ describe('CodeQL workflow failure reporting', () => {
       ]);
       expect(leg.category).toBe(leg.name);
       expect(typeof leg.timeout).toBe('number');
+      expect(leg.timeout).toBeLessThanOrEqual(60);
     }
 
     const init = yml.jobs.codeql.steps.find((step) =>
@@ -88,44 +121,20 @@ describe('CodeQL workflow failure reporting', () => {
       String(step.uses ?? '').startsWith('github/codeql-action/analyze@'),
     );
 
-    // Evaluate the inline config expression for every matrix entry and verify
-    // the emitted YAML partitions the exact same existing paths with no overlap.
-    const configExpr = init.with.config;
-    const outerMatch = configExpr.match(
-      /^\$\{\{ matrix\.language == 'javascript' && \((.+)\) \|\| '' \}\}$/,
+    expect(init.with.config).toBeUndefined();
+    expect(init.with['config-file']).toBe(
+      "${{ matrix.language == 'javascript' && format('.github/codeql/javascript-{0}.yml', matrix.name || 'primary') || '' }}",
     );
-    expect(outerMatch).not.toBeNull();
 
-    const branches = outerMatch[1].split(' || ');
-    expect(branches).toHaveLength(splitLegs.length + 1);
+    const primaryConfig = loadConfig('primary');
+    const harnessConfig = loadConfig('harness');
+    const webShellConfig = loadConfig('web-shell');
 
-    const splitPathsByLeg = new Map();
-    for (const branch of branches.slice(0, -1)) {
-      const branchMatch = branch.match(
-        /^\(matrix\.name == '([^']+)' && '([^']+)'\)$/,
-      );
-      expect(branchMatch).not.toBeNull();
-      const [, legName, configYaml] = branchMatch;
-      const parsed = parse(configYaml);
-      expect(Object.keys(parsed)).toEqual(['paths']);
-      expect(Array.isArray(parsed.paths)).toBe(true);
-      splitPathsByLeg.set(legName, parsed.paths);
-    }
-
-    const fallbackMatch = branches.at(-1).match(/^'([^']+)'$/);
-    expect(fallbackMatch).not.toBeNull();
-    const primaryConfig = parse(fallbackMatch[1]);
-    expect(Object.keys(primaryConfig)).toEqual(['paths-ignore']);
-
-    expect([...splitPathsByLeg.keys()]).toEqual(
-      splitLegs.map((leg) => leg.name),
-    );
-    const allSplitPaths = [...splitPathsByLeg.values()].flat();
+    const allSplitPaths = [...harnessConfig.paths, ...webShellConfig.paths];
     expect(new Set(allSplitPaths).size).toBe(allSplitPaths.length);
-    expect(primaryConfig['paths-ignore']).toEqual(allSplitPaths);
-
     for (const splitPath of allSplitPaths) {
       expect(existsSync(splitPath), `${splitPath} must exist`).toBe(true);
+      expect(primaryConfig['paths-ignore']).toContain(splitPath);
     }
 
     const harnessOnlyPackages = readdirSync('packages', { withFileTypes: true })
@@ -137,13 +146,102 @@ describe('CodeQL workflow failure reporting', () => {
       )
       .map((entry) => `packages/${entry.name}`)
       .sort();
-    expect([...splitPathsByLeg.get('harness')].sort()).toEqual(
-      harnessOnlyPackages,
-    );
-    expect(splitPathsByLeg.get('web-shell')).toEqual(['packages/web-shell']);
+    expect([...harnessConfig.paths].sort()).toEqual(harnessOnlyPackages);
+    expect(webShellConfig.paths).toEqual(['packages/web-shell']);
+
+    for (const cfg of [primaryConfig, harnessConfig, webShellConfig]) {
+      for (const pattern of SHARED_NON_PROD_IGNORES) {
+        expect(cfg['paths-ignore']).toContain(pattern);
+      }
+    }
+    for (const topNonProd of ['integration-tests', 'scripts/tests', 'docs']) {
+      expect(existsSync(topNonProd), `${topNonProd} must exist`).toBe(true);
+      expect(primaryConfig['paths-ignore']).toContain(topNonProd);
+    }
 
     expect(init.with['trap-caching']).toBe(false);
     expect(analysis.with.category).toBe('${{ matrix.category }}');
+  });
+
+  it('keeps the test-utils modules a package entry point ships inside the scan', () => {
+    for (const { leg, entry } of SHIPPED_TEST_UTILS_ENTRIES) {
+      const source = readFileSync(entry, 'utf8');
+      const shipped = [...source.matchAll(TEST_UTILS_REEXPORT)].map((match) =>
+        join(dirname(entry), `${match[1].replace(/\.js$/, '')}.ts`),
+      );
+      expect(
+        shipped.length,
+        `${entry} must re-export test-utils modules`,
+      ).toBeGreaterThan(0);
+
+      const patterns = loadConfig(leg)['paths-ignore'];
+      for (const file of shipped) {
+        expect(existsSync(file), `${file} must exist`).toBe(true);
+        expect(
+          patterns.filter((pattern) => isIgnored(file, pattern)),
+          `${file} ships from ${entry}, so the ${leg} leg must scan it`,
+        ).toEqual([]);
+      }
+    }
+  });
+
+  it('routes JavaScript scans to ECS off-peak and keeps Java legs on hosted Linux, with host guards, ARM64-capable CodeQL action, and bounded resources', () => {
+    expect(yml.on.schedule).toEqual([{ cron: '0 19 * * *' }]);
+
+    const runsOn = yml.jobs.codeql['runs-on'];
+    expect(runsOn).toContain("matrix.language == 'javascript'");
+    expect(runsOn).toContain("github.repository == 'QwenLM/qwen-code'");
+    expect(runsOn).toContain("vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'");
+    expect(runsOn).toContain('["self-hosted", "linux", "x64", "ecs-qwen"]');
+    expect(runsOn).toContain('["ubuntu-latest"]');
+
+    const steps = yml.jobs.codeql.steps;
+    const healIndex = steps.findIndex(
+      (step) => step.name === 'Restore workspace ownership',
+    );
+    const checkoutIndex = steps.findIndex((step) =>
+      String(step.uses ?? '').startsWith('actions/checkout@'),
+    );
+    const diskIndex = steps.findIndex((step) =>
+      String(step.run ?? '').includes('check-disk-floor.sh'),
+    );
+    const initIndex = steps.findIndex((step) =>
+      String(step.uses ?? '').startsWith('github/codeql-action/init@'),
+    );
+    const analyzeIndex = steps.findIndex((step) =>
+      String(step.uses ?? '').startsWith('github/codeql-action/analyze@'),
+    );
+
+    expect(healIndex).toBeGreaterThanOrEqual(0);
+    expect(checkoutIndex).toBeGreaterThan(healIndex);
+    expect(diskIndex).toBeGreaterThan(checkoutIndex);
+    expect(initIndex).toBeGreaterThan(diskIndex);
+    expect(analyzeIndex).toBeGreaterThan(initIndex);
+
+    expect(steps[healIndex].if).toBe(
+      "${{ runner.environment == 'self-hosted' }}",
+    );
+    expect(steps[diskIndex].if).toBe(
+      "${{ runner.environment == 'self-hosted' }}",
+    );
+
+    // v4.39.7: Node 24 runtime; linux-arm64 bundle selection is forward cover.
+    const expectedCodeqlSha = '536ab0cf61cdc964bbc218ac93b5274e7c297b2c';
+    expect(steps[initIndex].uses).toBe(
+      `github/codeql-action/init@${expectedCodeqlSha}`,
+    );
+    expect(steps[analyzeIndex].uses).toBe(
+      `github/codeql-action/analyze@${expectedCodeqlSha}`,
+    );
+
+    // Self-hosted ECS hosts share 18-20 runner slots per host; bound CodeQL
+    // threads/RAM on self-hosted while preserving auto-sizing on hosted VMs.
+    expect(steps[initIndex].with.threads).toBe(
+      "${{ runner.environment == 'self-hosted' && '8' || '' }}",
+    );
+    expect(steps[initIndex].with.ram).toBe(
+      "${{ runner.environment == 'self-hosted' && '32768' || '' }}",
+    );
   });
 
   it('reports a scheduled scan that was cancelled, not only one that failed', () => {

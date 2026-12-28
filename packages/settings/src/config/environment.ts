@@ -18,6 +18,7 @@ import {
   isHardcodedProjectEnvExclusion,
   isLoaderEnvKey,
   isPrivateProvenanceEnvKey,
+  isRetiredEnvKey,
   keepsEmptyHomeEnvValue,
   PRIVATE_RELAUNCH_ENV_PROVENANCE,
   PROJECT_ENV_HARDCODED_EXCLUSIONS,
@@ -25,6 +26,11 @@ import {
   resetLoaderKeyRejectionReportingForTesting,
 } from './shared-env-keys.js';
 import { VERIFY_PR_COORDINATE_ENV } from './verify-pr-coordinates.js';
+import {
+  MANAGED_LOCAL_ENV_EXCLUSIONS_ENV,
+  readManagedLocalEnvExclusionsPredicate,
+  scrubManagedLocalEnvExclusions,
+} from './managed-env-exclusions.js';
 import { isWithinRoot } from './path-comparison.js';
 import { publishPendingCompileCache } from './compile-cache.js';
 import { writeStderrLineSafe } from '../utils/stderr-line.js';
@@ -39,7 +45,26 @@ export {
 } from './shared-env-keys.js';
 import type { Settings } from './settingsSchema.js';
 
+function isExcludedManagedEnvKey(
+  key: string,
+  isExcluded?: (name: string) => boolean,
+): boolean {
+  return key === MANAGED_LOCAL_ENV_EXCLUSIONS_ENV || isExcluded?.(key) === true;
+}
+
 export const SETTINGS_DIRECTORY_NAME = QWEN_DIR;
+
+let processEnvWriteGeneration = 0;
+
+/**
+ * Monotonic counter bumped whenever environment loading may mutate
+ * `process.env`. Consumers that cache "this workspace's env is applied" must
+ * include this generation so unrelated loads (settings loads, failed session
+ * loads, list requests) cannot leave a stale applied stamp.
+ */
+export function getProcessEnvWriteGeneration(): number {
+  return processEnvWriteGeneration;
+}
 
 const RELOAD_EXCLUDED_KEYS = new Set([
   ...PROJECT_ENV_HARDCODED_EXCLUSIONS,
@@ -97,10 +122,19 @@ const inheritedDotEnvKeys = new Set<string>();
 const inheritedSettingsEnvKeys = new Set<string>();
 const inheritedWorkspaceKeys = new Set<string>();
 
-// Validate inherited metadata before loading files, then preserve it for child CLIs.
-const inheritedProvenance = process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
-delete process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
-if (inheritedProvenance) {
+/**
+ * Parses inherited env provenance metadata from `env`, merges it into the
+ * process's provenance sets, removes the raw variable, and preserves the
+ * normalized provenance payload on `env` for child CLIs.
+ */
+export function applyInheritedEnvProvenanceFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const inheritedProvenance = env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
+  delete env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
+  if (!inheritedProvenance) {
+    return;
+  }
   const sources: unknown = JSON.parse(inheritedProvenance);
   const workspaceRaw = (sources as Record<string, unknown> | null)?.[
     'workspace'
@@ -126,8 +160,11 @@ if (inheritedProvenance) {
   if (Array.isArray(workspaceRaw)) {
     for (const key of workspaceRaw) inheritedWorkspaceKeys.add(key);
   }
-  Object.assign(process.env, getRelaunchEnvProvenance());
+  Object.assign(env, getRelaunchEnvProvenance());
 }
+
+// Validate inherited metadata before loading files, then preserve it for child CLIs.
+applyInheritedEnvProvenanceFromEnv(process.env);
 
 // Model credentials and endpoints that the docs name for each auth type
 // (docs/users/configuration/auth.md). Providers read them when a request is
@@ -439,9 +476,7 @@ export function isFileSourcedEnvKey(key: string): boolean {
  * `~/.env`). `??=` ensures the first file to define a key wins, matching
  * dotenv's first-occurrence-wins semantics used elsewhere.
  */
-export function getHomeEnvFallbackVars(
-  onReadError?: (message: string) => void,
-): Record<string, string> {
+export function getHomeEnvFallbackPaths(): string[] {
   const globalQwenDir = Storage.getGlobalQwenDir();
   const candidates = [path.join(globalQwenDir, '.env')];
   // When QWEN_HOME is set, skip ~/.env to avoid surprise cross-contamination
@@ -451,15 +486,22 @@ export function getHomeEnvFallbackVars(
   if (!process.env['QWEN_HOME']) {
     candidates.push(path.join(path.dirname(globalQwenDir), '.env'));
   }
+  return candidates;
+}
 
+export function getHomeEnvFallbackVars(
+  onReadError?: (message: string) => void,
+): Record<string, string> {
   const result: Record<string, string> = {};
-  for (const candidate of candidates) {
+  const isExcluded = readManagedLocalEnvExclusionsPredicate();
+  for (const candidate of getHomeEnvFallbackPaths()) {
     if (!fs.existsSync(candidate)) {
       continue;
     }
     try {
       const parsed = dotenv.parse(fs.readFileSync(candidate, 'utf-8'));
       for (const key in parsed) {
+        if (isExcludedManagedEnvKey(key, isExcluded)) continue;
         if (Object.hasOwn(parsed, key) && !Object.hasOwn(process.env, key)) {
           result[key] ??= parsed[key]!;
         }
@@ -758,6 +800,7 @@ function canApplyParsedEnvKey(
   // hardcoded project tier they are rejected at every scope — a home `.env`
   // must not be able to forge sandbox or Conversations runtime state either.
   if (isPrivateProvenanceEnvKey(key)) return false;
+  if (isRetiredEnvKey(key)) return false;
   if (options.reload && isReloadExcludedKey(key)) return false;
   if (!envFile.isHomeScopedEnvFile && isHardcodedProjectEnvExclusion(key)) {
     return false;
@@ -829,25 +872,21 @@ function reportRejectedSettingsEnv(
       `qwen: ${source} cannot set ${entry[0]}; ignored. Set verifyPr.${setting} at user scope in settings.json, or export it in the launch environment.`,
     );
   }
-  // The loop-rollout switches are operator-only. The merged settings.env map
-  // carries a workspace entry indistinguishably from an operator one, so they
-  // are dropped at every settings scope (a home-scoped .env still applies).
-  // Say so instead of dropping the entry silently, and name the channel that
-  // works. The gate folds case, so report whichever spelling was written.
-  for (const key of [
-    'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-    'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
-    'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
-  ]) {
-    const entry = Object.entries(env).find(
-      ([candidate, value]) =>
-        candidate.toUpperCase() === key &&
-        typeof value === 'string' &&
-        value.trim() !== '',
-    );
-    if (!entry) continue;
+  // The streaming tool dispatch switch is operator-only. The merged
+  // settings.env map carries a workspace entry indistinguishably from an
+  // operator one, so it is dropped at every settings scope (a home-scoped .env
+  // still applies). Say so instead of dropping the entry silently, and name
+  // the channel that works. The gate folds case, so report whichever spelling
+  // was written.
+  const dispatch = Object.entries(env).find(
+    ([candidate, value]) =>
+      candidate.toUpperCase() === 'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH' &&
+      typeof value === 'string' &&
+      value.trim() !== '',
+  );
+  if (dispatch) {
     writeStderrLineSafe(
-      `qwen: ${source} cannot set ${entry[0]}; ignored. Export it in the launch environment instead.`,
+      `qwen: ${source} cannot set ${dispatch[0]}; ignored. Export it in the launch environment instead.`,
     );
   }
 }
@@ -858,6 +897,7 @@ export function buildRuntimeEnvironment(
   baseEnv: Readonly<NodeJS.ProcessEnv> = process.env,
   workspaceTrusted?: boolean,
 ): RuntimeEnvironmentSnapshot {
+  const isExcluded = readManagedLocalEnvExclusionsPredicate();
   const userLevelPaths = getUserLevelEnvPaths();
   const envFilePaths = findEnvFiles(
     settings,
@@ -894,6 +934,7 @@ export function buildRuntimeEnvironment(
     const excludedVars =
       settings?.advanced?.excludedEnvVars || DEFAULT_EXCLUDED_ENV_VARS;
     for (const key in envFile.parsedEnv) {
+      if (isExcludedManagedEnvKey(key, isExcluded)) continue;
       if (!canApplyParsedEnvKey(envFile, key, excludedVars, { reload: true })) {
         continue;
       }
@@ -933,6 +974,7 @@ export function buildRuntimeEnvironment(
     const excludedVars =
       settings?.advanced?.excludedEnvVars || DEFAULT_EXCLUDED_ENV_VARS;
     for (const [key, value] of Object.entries(settings.env)) {
+      if (isExcludedManagedEnvKey(key, isExcluded)) continue;
       if (isLoaderEnvKey(key)) continue;
       if (isReloadExcludedKey(key)) continue;
       if (isHardcodedProjectEnvExclusion(key)) continue;
@@ -979,6 +1021,7 @@ export function loadEnvironment(
 ): void {
   captureEnvironmentBeforeLoad();
   rememberRequestTimeEnvKeys(settings);
+  const isExcluded = readManagedLocalEnvExclusionsPredicate();
   const userLevelPaths = getUserLevelEnvPaths();
   const envFilePaths = findEnvFiles(settings, startDir, userLevelPaths);
   const parsedEnvFiles = parseEnvFiles(envFilePaths, userLevelPaths);
@@ -1007,6 +1050,7 @@ export function loadEnvironment(
     // qwenScoped: any `.env` whose immediate parent is `.qwen` (including
     //   `<repo>/.qwen/.env`) — exempt from the user `excludedEnvVars` list.
     for (const key in envFile.parsedEnv) {
+      if (isExcludedManagedEnvKey(key, isExcluded)) continue;
       if (!canApplyParsedEnvKey(envFile, key, excludedVars)) continue;
 
       const existingValue = process.env[key];
@@ -1044,6 +1088,9 @@ export function loadEnvironment(
   // settings.json could otherwise redirect global state after path bootstrap.
   if (settings.env) {
     for (const [key, value] of Object.entries(settings.env)) {
+      if (isExcludedManagedEnvKey(key, isExcluded)) {
+        continue;
+      }
       if (isLoaderEnvKey(key)) {
         continue;
       }
@@ -1081,7 +1128,11 @@ export function loadEnvironment(
     reportRejectedSettingsEnv(settings.env, startDir);
   }
   lastReloadSnapshotSeeded = true;
+  if (isExcluded) {
+    scrubManagedLocalEnvExclusions(process.env, isExcluded);
+  }
   Object.assign(process.env, getRelaunchEnvProvenance());
+  processEnvWriteGeneration += 1;
   publishPendingCompileCache();
 }
 
@@ -1113,6 +1164,7 @@ export function reloadEnvironment(
   workspaceTrusted?: boolean,
   options: EnvReloadOptions = {},
 ): EnvReloadResult {
+  const isExcluded = readManagedLocalEnvExclusionsPredicate();
   const userLevelPaths = getUserLevelEnvPaths();
   const envFilePaths = findEnvFiles(
     settings,
@@ -1147,6 +1199,7 @@ export function reloadEnvironment(
     const excludedVars =
       settings?.advanced?.excludedEnvVars || DEFAULT_EXCLUDED_ENV_VARS;
     for (const key in envFile.parsedEnv) {
+      if (isExcludedManagedEnvKey(key, isExcluded)) continue;
       if (!canApplyParsedEnvKey(envFile, key, excludedVars, { reload: true })) {
         continue;
       }
@@ -1173,6 +1226,7 @@ export function reloadEnvironment(
 
   if (settings.env) {
     for (const [key, value] of Object.entries(settings.env)) {
+      if (isExcludedManagedEnvKey(key, isExcluded)) continue;
       if (isLoaderEnvKey(key)) continue;
       if (isReloadExcludedKey(key)) continue;
       if (isHardcodedProjectEnvExclusion(key)) continue;
@@ -1311,11 +1365,19 @@ export function reloadEnvironment(
   for (const key of workspaceSettingsKeys) {
     if (newSettingsEnvKeys.has(key)) workspaceSourcedKeys.add(key);
   }
+  if (isExcluded) {
+    scrubManagedLocalEnvExclusions(process.env, isExcluded);
+  }
   Object.assign(process.env, getRelaunchEnvProvenance());
+  processEnvWriteGeneration += 1;
 
   return {
-    updatedKeys,
-    removedKeys,
+    updatedKeys: isExcluded
+      ? updatedKeys.filter((key) => !isExcluded(key))
+      : updatedKeys,
+    removedKeys: isExcluded
+      ? removedKeys.filter((key) => !isExcluded(key))
+      : removedKeys,
     ...(dotEnvReadFailed ? { envFileReadFailed: true } : {}),
   };
 }

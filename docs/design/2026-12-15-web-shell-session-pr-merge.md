@@ -87,8 +87,7 @@ All four routes share `resolveBoundSessionPr`, `createRequestAbortScope`, and `s
 1. **Action factory** (`session-pr-actions.ts`):
    - Extends `SessionPrActionHandlers` with optional `merge` handlers (`getMergeInfo`, `merge`, `enableAutoMerge`, `disableAutoMerge`) gated independently on `session_pr_merge`.
 2. **Entry points** (`SessionPrActionControls.tsx`):
-   - **Overflow `···` menu**: adds `Merge / Auto-merge…` whenever `prActions.merge` is available on an open GitHub PR.
-   - **Contextual inline button**: renders `Merge…` inline when `attention.isMergeReady && !attention.isDraft && !attention.hasConflict`, keeping non-ready PRs free of extra chrome while still allowing Auto-merge through the overflow menu.
+   - **Direct inline button (no overflow menu)**: renders `Merge…` directly in the per-PR quick-action row whenever `prActions.merge` is available on a non-draft open GitHub PR (omitted on draft PRs where GitHub forbids merging and auto-merge). Uses `default` primary styling when `attention.isMergeReady && !attention.isDraft && !attention.hasConflict`, and lightweight `outline` styling with `Merge / Auto-merge…` tooltip in blocked, pending, unstable, behind, no-snapshot, or conflicting states so users can open `MergePrDialog` in one click to merge or enable/disable Auto-merge.
 3. **Merge / Auto-merge confirmation dialog** (`MergePrDialog.tsx`):
    - Shared centered `Dialog` with `useWebShellPortalRoot()`, popover-layer z-index (`z-[calc(var(--web-shell-popover-z-index,1000)+1)]`), `44 px` mobile touch buttons, and hover Popover keep-alive (`data-web-shell-session-pr-action-open="true"`).
    - Fetches live merge info on open; handles loading, retryable error, and terminal-PR states.

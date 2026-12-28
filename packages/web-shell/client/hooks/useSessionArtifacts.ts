@@ -117,6 +117,30 @@ export function useSessionArtifacts(
   // empty placeholder over a snapshot the client already holds for this session.
   const restoredSnapshotRef = useRef(restoredSnapshot);
   restoredSnapshotRef.current = restoredSnapshot;
+  // Track whether this (sessionKey, owner) entered SSE catch-up or received an
+  // artifact SSE signal; when neither happened, the authoritative snapshot
+  // embedded in POST /session/:id/load avoids a duplicate initial GET.
+  const artifactSyncStateRef = useRef<{
+    sessionKey: string | undefined;
+    owner: typeof owner;
+    needsLiveFetch: boolean;
+  }>({
+    sessionKey,
+    owner,
+    needsLiveFetch: catchingUp,
+  });
+  if (
+    artifactSyncStateRef.current.sessionKey !== sessionKey ||
+    artifactSyncStateRef.current.owner !== owner
+  ) {
+    artifactSyncStateRef.current = {
+      sessionKey,
+      owner,
+      needsLiveFetch: catchingUp,
+    };
+  } else if (catchingUp) {
+    artifactSyncStateRef.current.needsLiveFetch = true;
+  }
 
   const refresh = useCallback(async () => {
     const requestId = ++requestIdRef.current;
@@ -172,6 +196,12 @@ export function useSessionArtifacts(
       const result = await actions.loadArtifacts();
       if (!owner.isCurrent()) return;
       if (requestIdRef.current === requestId) {
+        if (
+          artifactSyncStateRef.current.sessionKey === sessionKey &&
+          artifactSyncStateRef.current.owner === owner
+        ) {
+          artifactSyncStateRef.current.needsLiveFetch = false;
+        }
         cacheArtifacts(
           artifactsBySessionRef.current,
           sessionKey,
@@ -223,18 +253,46 @@ export function useSessionArtifacts(
       setArtifacts(EMPTY_ARTIFACTS);
       return;
     }
+    if (
+      !artifactsProvider &&
+      sessionKey &&
+      isConnected &&
+      !catchingUp &&
+      supportsArtifacts &&
+      restoredSnapshot !== undefined &&
+      !artifactSyncStateRef.current.needsLiveFetch
+    ) {
+      if (
+        artifactsBySessionRef.current.get(sessionKey)?.hydratedOwner !== owner
+      ) {
+        const seeded =
+          restoredSnapshot.length > 0 ? restoredSnapshot : EMPTY_ARTIFACTS;
+        cacheArtifacts(
+          artifactsBySessionRef.current,
+          sessionKey,
+          seeded,
+          owner,
+        );
+        setProviderError(null);
+        setArtifacts(seeded);
+      }
+      return;
+    }
     void refresh();
     return () => {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
     };
   }, [
+    artifactsProvider,
     catchingUp,
     isConnected,
     isFreshEmptySession,
     owner,
     refresh,
+    restoredSnapshot,
     sessionKey,
+    supportsArtifacts,
   ]);
 
   useEffect(() => {
@@ -253,6 +311,7 @@ export function useSessionArtifacts(
       artifactsVersion !== undefined &&
       artifactsVersion !== previous
     ) {
+      artifactSyncStateRef.current.needsLiveFetch = true;
       void refresh();
     }
   }, [artifactsProvider, artifactsVersion, refresh]);

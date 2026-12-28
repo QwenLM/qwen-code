@@ -26,6 +26,7 @@ import type { AnyDeclarativeTool, MediaPolicyToolDescriptor } from './tools.js';
 import { CHARS_PER_TOKEN } from '../services/tokenEstimation.js';
 
 import { McpClientManager } from './mcp-client-manager.js';
+import type { McpTransportPool } from './mcp-transport-pool.js';
 import {
   getAllMCPServerStatuses,
   MCPServerStatus,
@@ -217,6 +218,26 @@ describe('ToolRegistry', () => {
       'list_directory',
       'read_file',
     ]);
+  });
+
+  it('carries MCP Events only on the main agent registry', async () => {
+    const config = new Config({
+      ...baseConfigParams,
+      interactive: true,
+      mcpEvents: true,
+    });
+    const main = await config.createToolRegistry(undefined, {
+      skipDiscovery: true,
+    });
+    const subagent = await config.createToolRegistry(undefined, {
+      skipDiscovery: true,
+      forSubAgent: true,
+    });
+
+    expect(main.mcpEvents).toBe(true);
+    expect(main.getAllToolNames()).toContain('mcp_events');
+    expect(subagent.mcpEvents).toBe(false);
+    expect(subagent.getAllToolNames()).not.toContain('mcp_events');
   });
 
   beforeEach(() => {
@@ -426,7 +447,7 @@ describe('ToolRegistry', () => {
           );
           expect(exec?.description).toContain('tools.other_tool(args:');
           expect(exec?.description?.includes(`tools.${name}(args:`)).toBe(
-            enabled,
+            name === 'propose_goal' || enabled,
           );
         }
         if (name === 'image_gen') {
@@ -445,6 +466,9 @@ describe('ToolRegistry', () => {
       const uri = 'ui://qwen-code-generated-ui/view-v1.html';
       const bootstrap = new Config(baseConfigParams);
       let enabled = true;
+      vi.spyOn(config, 'getMcpTransportPool').mockReturnValue({
+        connectionOf: () => undefined,
+      } as unknown as McpTransportPool);
       vi.spyOn(config, 'isBundledGeneratedUiServer').mockImplementation(
         (name) => name === 'generated-ui',
       );
@@ -956,21 +980,17 @@ describe('ToolRegistry', () => {
       expect(declared(toolRegistry)).toEqual(['alpha', 'middle', 'zeta']);
     });
 
-    it('only declares Goal proposals during an ACP turn with a responder', () => {
+    it('keeps ACP Goal declarations stable but gates the bridge by turn', () => {
       const acpConfig = acpGoalConfig();
       const registry = new ToolRegistry(acpConfig);
       register(registry, 'other_tool', 'propose_goal');
       const both = ['other_tool', 'propose_goal'];
-      expect(declared(registry)).toEqual(['other_tool']);
-      expect(declaredFiltered(registry, both)).toEqual(['other_tool']);
-      acpConfig.setGoalProposalTurnKey('user-turn');
-      expect(declared(registry)).toEqual(['other_tool', 'propose_goal']);
-      expect(declaredFiltered(registry, both)).toEqual([
-        'other_tool',
-        'propose_goal',
-      ]);
-      acpConfig.setGoalProposalTurnKey(undefined);
-      expect(declared(registry)).toEqual(['other_tool']);
+      for (const turn of [undefined, 'user-turn', undefined]) {
+        acpConfig.setGoalProposalTurnKey(turn);
+        expect(declared(registry)).toEqual(both);
+        expect(declaredFiltered(registry, both)).toEqual(both);
+        expect(registry.isToolDeclared('propose_goal')).toBe(!!turn);
+      }
     });
 
     it('keeps Goal proposals declared in an interactive terminal', () => {
@@ -1355,7 +1375,7 @@ describe('ToolRegistry', () => {
       ]);
     });
 
-    it('excludes unavailable Goal proposals from the deferred summary', () => {
+    it('keeps the deferred summary stable across ACP turns', () => {
       const acpConfig = acpGoalConfig();
       const registry = new ToolRegistry(acpConfig);
       register(
@@ -1363,8 +1383,9 @@ describe('ToolRegistry', () => {
         deferred('propose_goal', { description: 'propose a Goal' }),
       );
 
-      expect(registry.getDeferredToolSummary()).toEqual([]);
+      const initial = registry.getDeferredToolSummary();
       acpConfig.setGoalProposalTurnKey('user-turn');
+      expect(registry.getDeferredToolSummary()).toEqual(initial);
       expect(registry.getDeferredToolSummary()).toEqual([
         { name: 'propose_goal', description: 'propose a Goal' },
       ]);
@@ -1539,6 +1560,37 @@ describe('ToolRegistry', () => {
       const toolsFromServer2 = toolRegistry.getToolsByServer(server2Name);
       expect(toolsFromServer2).toHaveLength(1);
       expect(toolsFromServer2[0].name).toBe(mcpTool2.name);
+    });
+  });
+
+  describe('replaceMcpToolsByServer', () => {
+    it("replaces one server's tools, keeping the revealed state of tools that remain", () => {
+      const other = mcp('other', 'search');
+      register(toolRegistry, mcp('gate', 'unlock'), mcp('gate', 'lock'), other);
+      for (const name of ['mcp__gate__unlock', 'mcp__gate__lock', other.name]) {
+        toolRegistry.revealDeferredTool(name);
+      }
+
+      toolRegistry.replaceMcpToolsByServer('gate', [
+        mcp('gate', 'unlock'),
+        mcp('gate', 'secret'),
+      ]);
+
+      expect(toolRegistry.getToolsByServer('gate').map((t) => t.name)).toEqual([
+        'mcp__gate__secret',
+        'mcp__gate__unlock',
+      ]);
+      expect(toolRegistry.isDeferredToolRevealed('mcp__gate__unlock')).toBe(
+        true,
+      );
+      expect(toolRegistry.isDeferredToolRevealed('mcp__gate__secret')).toBe(
+        false,
+      );
+      expect(toolRegistry.isDeferredToolRevealed('mcp__gate__lock')).toBe(
+        false,
+      );
+      expect(toolRegistry.getTool(other.name)).toBe(other);
+      expect(toolRegistry.isDeferredToolRevealed(other.name)).toBe(true);
     });
   });
 
