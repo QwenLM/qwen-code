@@ -78,6 +78,17 @@ export function describeBridgedArgumentError(
   return `Deferred tool "${targetName}" (called through ${ToolNames.TOOL_CALL}) rejected the arguments: ${message.replace(/\.$/, '')}. Pass arguments matching the schema returned by ${ToolNames.TOOL_SEARCH} for "${targetName}".`;
 }
 
+// Invalid wire input can have any JSON shape. Describe it without echoing
+// the target name or argument values.
+function describeEnvelopeInput(value: unknown): string {
+  if (Array.isArray(value))
+    return 'a JSON array instead of the {name, arguments} object';
+  if (value === null) return 'null';
+  if (value === undefined) return 'no value';
+  if (typeof value !== 'object') return `a JSON ${typeof value}`;
+  return `top-level keys: [${Object.keys(value).join(', ')}]`;
+}
+
 export async function resolveDeferredToolCall(
   registry: ToolRegistry,
   envelope: Record<string, unknown>,
@@ -108,14 +119,12 @@ export async function resolveDeferredToolCall(
       ToolResult
     >;
   } catch (error) {
-    const isRecord =
-      typeof envelope === 'object' &&
-      envelope !== null &&
-      !Array.isArray(envelope);
-    const received = Array.isArray(envelope)
-      ? 'a JSON array instead of the {name, arguments} object'
-      : `top-level keys: [${isRecord ? Object.keys(envelope).join(', ') : []}]`;
+    const received = describeEnvelopeInput(envelope);
     const reason = (error instanceof Error ? error.message : String(error))
+      .replace(
+        /\bparams\/(name|arguments)\b/g,
+        'the "$1" field of the tool_call envelope',
+      )
       .replace(/\bparams\b/g, 'the tool_call envelope')
       .replace(/\.$/, '');
     return {

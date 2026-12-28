@@ -1967,7 +1967,9 @@ describe('CoreToolScheduler', () => {
     },
   );
 
-  it('applies retry-loop directives by the underlying validation reason', async () => {
+  async function scheduleInvalidEnvelopes(
+    attempts: Array<Record<string, unknown>>,
+  ) {
     const { scheduler, onAllToolCallsComplete } =
       createSchedulerForLegacyToolTests({
         toolsByName: toolMap(
@@ -1977,14 +1979,6 @@ describe('CoreToolScheduler', () => {
           }),
         ),
       });
-    const attempts = [
-      { name: '', arguments: {} },
-      { name: 'deferred_target', arguments: [] },
-      { name: '', arguments: {} },
-      { name: 'deferred_target', arguments: {}, foo: {} },
-      { name: 'deferred_target', arguments: {}, bar: {} },
-      { name: 'deferred_target', arguments: {}, baz: {} },
-    ];
     const messages: string[] = [];
     for (const [index, args] of attempts.entries()) {
       await scheduler.schedule(
@@ -2006,6 +2000,37 @@ describe('CoreToolScheduler', () => {
       );
       messages.push(completed.response.error?.message ?? '');
     }
+    return messages;
+  }
+
+  it('counts the same envelope error even when the JSON offset changes', async () => {
+    const messages = await scheduleInvalidEnvelopes(
+      ['{"a":1,}', '{"a":1, "b":2,}', '{"a":1, "b":2, "c":3,}'].map((args) => ({
+        name: 'deferred_target',
+        arguments: args,
+      })),
+    );
+    for (const message of messages) {
+      expect(message).toContain('Malformed JSON argument guidance:');
+      expect(message).toContain(
+        'the "arguments" field of the tool_call envelope arrived as a string',
+      );
+    }
+    expect(messages.slice(0, 2).join('\n')).not.toContain(
+      'RETRY LOOP DETECTED',
+    );
+    expect(messages[2]).toContain('RETRY LOOP DETECTED');
+  });
+
+  it('applies retry-loop directives by the underlying validation reason', async () => {
+    const messages = await scheduleInvalidEnvelopes([
+      { name: '', arguments: {} },
+      { name: 'deferred_target', arguments: [] },
+      { name: '', arguments: {} },
+      { name: 'deferred_target', arguments: {}, foo: {} },
+      { name: 'deferred_target', arguments: {}, bar: {} },
+      { name: 'deferred_target', arguments: {}, baz: {} },
+    ]);
     expect(messages.slice(0, 5).join('\n')).not.toContain(
       'RETRY LOOP DETECTED',
     );

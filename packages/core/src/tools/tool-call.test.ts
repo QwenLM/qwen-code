@@ -196,25 +196,61 @@ describe('ToolCallTool', () => {
     },
     {
       reason: 'null envelope',
-      envelope: null as unknown as Record<string, unknown>,
-      received: 'top-level keys: []',
+      envelope: null,
+      received: 'null',
       validation: 'must be an object',
     },
     {
       reason: 'string envelope',
-      envelope:
-        '{"name":"deferred_target","arguments":{}}' as unknown as Record<
-          string,
-          unknown
-        >,
-      received: 'top-level keys: []',
+      envelope: '{"name":"deferred_target","arguments":{}}',
+      received: 'a JSON string',
       validation: 'must be an object',
+    },
+    {
+      reason: 'missing envelope',
+      envelope: undefined,
+      received: 'no value',
+      validation: 'must be an object',
+    },
+    {
+      reason: 'boolean envelope',
+      envelope: false,
+      received: 'a JSON boolean',
+      validation: 'must be an object',
+    },
+    {
+      reason: 'numeric envelope',
+      envelope: 42,
+      received: 'a JSON number',
+      validation: 'must be an object',
+    },
+    {
+      reason: 'empty envelope',
+      envelope: {},
+      received: 'top-level keys: []',
+      validation: "must have required property 'name'",
+    },
+    {
+      reason: 'malformed JSON arguments',
+      envelope: {
+        name: 'deferred_target',
+        arguments: '{"prompt":"private prompt",}',
+      },
+      received: 'top-level keys: [name, arguments]',
+      validation: 'Malformed JSON argument guidance:',
+    },
+    {
+      reason: 'array arguments',
+      envelope: { name: 'deferred_target', arguments: ['private prompt'] },
+      received: 'top-level keys: [name, arguments]',
+      validation:
+        'the "arguments" field of the tool_call envelope must be object',
     },
     {
       reason: 'array envelope',
       envelope: [
         { name: 'deferred_target', arguments: { prompt: 'private prompt' } },
-      ] as unknown as Record<string, unknown>,
+      ],
       received: 'a JSON array instead of the {name, arguments} object',
       validation: 'must be object',
     },
@@ -228,12 +264,17 @@ describe('ToolCallTool', () => {
       reason: 'empty name',
       envelope: { name: '', arguments: {} },
       received: 'top-level keys: [name, arguments]',
-      validation: 'must NOT have fewer than 1 characters',
+      validation:
+        'the "name" field of the tool_call envelope must NOT have fewer than 1 characters',
     },
   ])(
     'attributes a $reason refusal to the tool_call envelope',
     async ({ envelope, received, validation }) => {
-      const result = await resolveDeferredToolCall(makeRegistry(), envelope);
+      // The wire can deliver a non-object before schema validation runs.
+      const result = await resolveDeferredToolCall(
+        makeRegistry(),
+        envelope as Record<string, unknown>,
+      );
 
       expect(result).toMatchObject(
         refusal(ToolErrorType.INVALID_TOOL_PARAMS, 'rejected its envelope'),
@@ -252,6 +293,8 @@ describe('ToolCallTool', () => {
           'received top-level keys: [0]',
         );
         expect(result.error.message).not.toContain('params must');
+        expect(result.error.message).not.toContain('tool_call envelope/');
+        expect(result.error.cause).toBeInstanceOf(Error);
         expect(result.error.message).not.toContain('deferred_target');
         expect(result.error.message).not.toContain('private prompt');
         expect(result.error.message).not.toContain('private top-level value');

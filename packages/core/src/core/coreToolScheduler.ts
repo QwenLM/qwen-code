@@ -3578,10 +3578,12 @@ export class CoreToolScheduler {
               reqInfo.bridgeResolutionError.type ===
               ToolErrorType.INVALID_TOOL_PARAMS
             ) {
+              // Keep parse offsets in the reply, but exclude them from the
+              // retry key just as we do for direct tool validation.
               const count = recordBatchRetryableToolError(
                 reqInfo.name,
                 bridgeError.cause instanceof Error
-                  ? bridgeError.cause.message
+                  ? getSchemaValidationRetryMessage(bridgeError.cause.message)
                   : bridgeError.message,
               );
               if (count >= VALIDATION_RETRY_LOOP_THRESHOLD) {
