@@ -111,6 +111,16 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
         assertThatThrownBy(() -> new WorkspaceGitInspector(files).inspect("tenant", "other", query)).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getStatus()).isEqualTo(404));
         verifyNoInteractions(local, ssh);
+        var locator = new WorkspaceFileStore.Locator("session", null, null);
+        Map<String, Object> discovery = Map.of("operation", "capabilities");
+        when(local.gitSupport(anyString(), anyString())).thenReturn(WorkspaceFileProcess.GitSupport.READ,
+                WorkspaceFileProcess.GitSupport.READ_AND_INSPECT);
+        long revision = JdbcSessionWorktreeStore.find(jdbc, "tenant", "session").revision();
+        for (boolean inspect : List.of(false, true)) {
+            assertThat(files.git("tenant", "actor", locator, discovery)).containsEntry("data", Map.of("v", 1,
+                    "gitRead", true, "gitInspect", inspect, "workspaceId", workspace, "cwdRelative", cwd,
+                    "sessionId", "session", "worktreeId", id, "worktreeRevision", revision));
+        }
         var versions = new java.util.ArrayList<String>();
         when(local.readGit(anyString(), anyString(), any())).thenAnswer(call -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
@@ -168,6 +178,49 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
                     assertThat(error.getStatus()).isEqualTo(503);
                     assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
                 });
+        when(local.gitSupport(anyString(), anyString())).thenAnswer(call -> {
+            jdbc.update("UPDATE ma_session_worktree SET state = 'BLOCKED' WHERE tenant_id = 'tenant' AND session_id = 'session'");
+            return WorkspaceFileProcess.GitSupport.READ_AND_INSPECT;
+        });
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, discovery)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+    }
+
+    @Test
+    void discoveryOmitsInspectWhenBaseCommitIsNotAnObjectId() throws Exception {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        session("base-oid");
+        var store = VerificationFixtures.configure(new JdbcSessionWorktreeStore(jdbc, registry, guard));
+        var location = store.source("tenant", "actor", new WorkspaceSelection(workspace, "src"));
+        var binding = location.resolved().binding();
+        Path repo = location.root().resolve("src");
+        SessionWorktreeStoreTest.git(repo, "init", "-b", "main");
+        SessionWorktreeStoreTest.git(repo, "commit", "--allow-empty", "-m", "base");
+        String id = UUID.randomUUID().toString().replace("-", "");
+        String cwd = SessionWorktreeGit.CONTAINER + "/" + id;
+        try (var git = new SessionWorktreeGit(new ChildWorktreeGit("git", java.time.Duration.ofSeconds(10)))) {
+            var source = git.source(location.root(), "src", null);
+            var plan = new Plan("tenant", workspace, binding.getWorkspaceGeneration(), binding.getStorageId(), "src",
+                    binding.getContextConfigRef(), binding.getContextRevision(), location.root().toString(),
+                    SessionWorktreeGit.identity(location.root()), source.repositoryRelative(), source.offset(),
+                    source.commonDirectory(), source.commonIdentity(), null, "0".repeat(40), id, cwd, cwd, "worktree-managed-" + id);
+            Files.createDirectories(Path.of(location.root().toString()).resolve(cwd));
+            jdbc.update("UPDATE ma_session SET cwd_relative = ? WHERE session_id = 'base-oid'", cwd);
+            new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()))
+                    .executeWithoutResult(status -> store.admit("tenant", "actor", "base-oid", plan, location.resolved()));
+            var claim = store.claim(store.due().getFirst(), "owner", 120000);
+            assertThat(store.complete(claim, "owner", "READY", "{}", null)).isTrue();
+        }
+        var wtFiles = org.mockito.Mockito.mock(WorktreeFiles.class);
+        when(wtFiles.verify(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn("ok");
+        when(wtFiles.currentBranch("ok")).thenReturn("main");
+        files.configureWorktreeFiles(wtFiles);
+        when(local.gitSupport(anyString(), anyString())).thenReturn(WorkspaceFileProcess.GitSupport.READ_AND_INSPECT);
+        var data = (Map<?, ?>) files.git("tenant", "actor", new WorkspaceFileStore.Locator("base-oid", null, null),
+                Map.of("operation", "capabilities")).get("data");
+        assertThat(data.get("gitRead")).isEqualTo(true);
+        assertThat(data.get("gitInspect")).isEqualTo(false);
     }
 
     @Test
@@ -224,6 +277,85 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
                     assertThat(error.getStatus()).isEqualTo(400);
                     assertThat(error.getCode()).isEqualTo("invalid_request");
                 });
+    }
+
+    @Test
+    void discoveryRejectsWorkspaceRootReplacementDuringHelp() throws Exception {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        var locator = new WorkspaceFileStore.Locator(null, workspace, "src");
+        Path root = Path.of(guard.fileRoot(files.scope("tenant", "actor", workspace, "src").binding()).get("root"));
+        Path moved = root.resolveSibling(root.getFileName() + "-replaced");
+        Files.createDirectories(root.resolve("src"));
+        when(local.gitSupport(anyString(), anyString())).thenAnswer(call -> {
+            Files.move(root, moved);
+            Files.createDirectories(root.resolve("src"));
+            return WorkspaceFileProcess.GitSupport.READ;
+        });
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        e -> {
+                            assertThat(e.getStatus()).isEqualTo(409);
+                            assertThat(e.getCode()).isEqualTo("workspace_file_scope_changed");
+                        });
+        org.mockito.Mockito.verify(local).gitSupport(anyString(), anyString());
+    }
+
+    @Test
+    void discoveryIsScopedToTheActorAndLocatorAndRechecksAfterHelp() {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        var personal = session("personal");
+        var locator = new WorkspaceFileStore.Locator(null, workspace, "src");
+        Map<String, Object> query = Map.of("operation", "capabilities");
+        assertThatThrownBy(() -> WorkspaceGitProtocol.capabilities(null, null, Map.of("workspaceGit", 2), false))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(409));
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, Map.of("operation", "capabilities", "gitInspect", true)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(400));
+        assertThatThrownBy(() -> files.git("tenant", "other", locator, query)).isInstanceOf(ManagedAgentException.class);
+        verifyNoInteractions(local, ssh);
+        when(local.gitSupport(anyString(), anyString())).thenReturn(WorkspaceFileProcess.GitSupport.READ_AND_INSPECT);
+        assertThat(files.git("tenant", "actor", personal, query)).containsEntry("data", Map.of("v", 1, "gitRead", true,
+                "gitInspect", false, "sessionId", "personal", "workspaceId", workspace, "cwdRelative", "src"));
+        jdbc.update("UPDATE ma_workspace_access SET role = 'READER'");
+        assertThatThrownBy(() -> files.git("tenant", "actor", personal, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
+        assertThat(files.git("tenant", "actor", locator, query)).isEqualTo(Map.of("operation", "capabilities", "data",
+                Map.of("v", 1, "gitRead", true, "gitInspect", false, "workspaceId", workspace, "cwdRelative", "src")));
+        org.mockito.Mockito.verify(local, org.mockito.Mockito.times(2)).gitSupport(anyString(), anyString());
+        org.mockito.Mockito.clearInvocations(local);
+
+        when(local.gitSupport(anyString(), anyString()))
+                .thenThrow(new com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException(409, "workspace_files_unsupported", "no git", false))
+                .thenThrow(new com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException(503, "worker_down", "down", true))
+                .thenReturn(null);
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                e -> assertThat(e.getCode()).isEqualTo("workspace_git_unsupported"));
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                e -> assertThat(e.getCode()).isEqualTo("workspace_git_unavailable"));
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                e -> assertThat(e.getCode()).isEqualTo("workspace_git_unsupported"));
+        org.mockito.Mockito.verify(local, org.mockito.Mockito.times(3)).gitSupport(anyString(), anyString());
+        org.mockito.Mockito.clearInvocations(local);
+
+        when(local.gitSupport(anyString(), anyString())).thenAnswer(call -> {
+            jdbc.update("UPDATE ma_workspace SET workspace_generation = workspace_generation + 1");
+            return WorkspaceFileProcess.GitSupport.READ;
+        });
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                e -> assertThat(e.getCode()).isEqualTo("workspace_file_scope_changed"));
+        org.mockito.Mockito.verify(local, org.mockito.Mockito.times(1)).gitSupport(anyString(), anyString());
+        org.mockito.Mockito.clearInvocations(local);
+
+        when(local.gitSupport(anyString(), anyString())).thenAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            jdbc.update("DELETE FROM ma_workspace_access");
+            return WorkspaceFileProcess.GitSupport.READ;
+        });
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                e -> assertThat(e.getStatus()).isEqualTo(404));
+        org.mockito.Mockito.verify(local, org.mockito.Mockito.times(1)).gitSupport(anyString(), anyString());
+        org.mockito.Mockito.verifyNoMoreInteractions(local, ssh);
     }
 
     @Test

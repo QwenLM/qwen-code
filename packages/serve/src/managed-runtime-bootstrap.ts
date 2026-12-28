@@ -1058,7 +1058,11 @@ export async function executeSshBootstrap(
         !(await fs.stat(cwd)).isDirectory()
       )
         refuse('Working directory is unavailable.');
-      await fs.access(cwd, constants.R_OK | constants.W_OK | constants.X_OK);
+      const access = constants.R_OK | constants.X_OK;
+      await fs.access(
+        cwd,
+        request['readOnlyCwd'] === true ? access : access | constants.W_OK,
+      );
     }
     return {
       platform: process.platform,
