@@ -13,12 +13,13 @@ import {
 
 type TestableAcpBridge = Pick<
   AcpBridge,
-  'newSession' | 'discardSession' | 'prompt' | 'on' | 'emit'
+  'newSession' | 'loadSession' | 'discardSession' | 'prompt' | 'on' | 'emit'
 > & {
   child: { killed: boolean; exitCode: number | null };
   connection: {
     extMethod: ReturnType<typeof vi.fn>;
     newSession?: ReturnType<typeof vi.fn>;
+    resumeSession?: ReturnType<typeof vi.fn>;
     prompt?: ReturnType<typeof vi.fn>;
   };
   channelLoopMcpServer: unknown;
@@ -186,6 +187,8 @@ describe('AcpBridge — channel_loop MCP bind & notices', () => {
     'retrying',
     'recover',
     'discard',
+    'newSession',
+    'loadSession',
   ] as const)('handles a pending bind turn notice: %s', async (scenario) => {
     const sessionId = 's-1';
     const bridge = new AcpBridge({
@@ -211,6 +214,7 @@ describe('AcpBridge — channel_loop MCP bind & notices', () => {
       extMethod,
       prompt,
       newSession: vi.fn().mockResolvedValue({ sessionId }),
+      resumeSession: vi.fn().mockResolvedValue({}),
     };
     bridge.channelLoopMcpServer = {};
     const notice = vi.fn();
@@ -282,14 +286,32 @@ describe('AcpBridge — channel_loop MCP bind & notices', () => {
         await expect(binding).resolves.toBe(false);
       }
       const warning = `Warning: Channel loop tools are unavailable for this session (failed: ${reason}).`;
-      await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
-        warning + '\n\nModel text',
-      );
-      expect(notice.mock.calls).toEqual([[sessionId, warning]]);
-      await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
-        'Model text',
-      );
-      expect(notice).toHaveBeenCalledOnce();
+      const expectNoticeOnce = async () => {
+        await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+          warning + '\n\nModel text',
+        );
+        expect(notice.mock.calls).toEqual([[sessionId, warning]]);
+        await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+          'Model text',
+        );
+        expect(notice).toHaveBeenCalledOnce();
+      };
+      await expectNoticeOnce();
+
+      if (scenario === 'newSession' || scenario === 'loadSession') {
+        // Reuse the ID without discarding it: discard also resets warning history.
+        notice.mockClear();
+        stderr.mockClear();
+        if (scenario === 'newSession') {
+          await bridge.newSession('/tmp');
+        } else {
+          await bridge.loadSession(sessionId, '/tmp');
+        }
+        await expectNoticeOnce();
+        expect(stderr).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining(reason),
+        );
+      }
     } finally {
       stderr.mockRestore();
     }

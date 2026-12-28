@@ -8,6 +8,7 @@
 import type { Attachment, AttachmentData } from './types.js';
 import { BaseAttachment } from './models/base-attachment.js';
 import { EnvironmentAttachment } from './models/environment-attachment.js';
+import { ModelAttachment } from './models/model-attachment.js';
 import { SessionContextAttachment } from './models/session-context-attachment.js';
 import { isWellFormedAttachmentPayload } from '../protocol/transcript/message-utils.js';
 import {
@@ -35,6 +36,7 @@ import {
   DirectoryAttachment,
 } from './models/file-attachments.js';
 import { GoalStateAttachment } from './models/goal-attachments.js';
+import { LanguageAttachment } from './models/language-attachment.js';
 import {
   TurnBudgetGuidanceAttachment,
   TurnBudgetExhaustedAttachment,
@@ -104,6 +106,7 @@ type AttachmentClasses = {
 /** Complete class map used only when restoring plain attachment data. */
 const attachmentClasses: AttachmentClasses = {
   environment: EnvironmentAttachment,
+  model: ModelAttachment,
   session_context: SessionContextAttachment,
   file: FileAttachment,
   image_file: ImageFileAttachment,
@@ -127,6 +130,7 @@ const attachmentClasses: AttachmentClasses = {
   auto_mode: AutoModeAttachment,
   auto_mode_exit: AutoModeExitAttachment,
   goal_state: GoalStateAttachment,
+  language: LanguageAttachment,
   turn_budget_guidance: TurnBudgetGuidanceAttachment,
   turn_budget_exhausted: TurnBudgetExhaustedAttachment,
   remaining_turns: RemainingTurnsAttachment,

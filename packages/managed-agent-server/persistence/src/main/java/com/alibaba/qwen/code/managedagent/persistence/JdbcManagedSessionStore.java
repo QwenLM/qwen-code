@@ -315,17 +315,38 @@ public class JdbcManagedSessionStore
 
     public CommitReceipt commit(String tenantId, String sessionId, String writerToken,
             CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
-        Map<String, byte[]> prefetched = Map.of();
-        if (publicationObjects != null && request != null
-                && SessionResourceObjectReader.hasExternalManagedMessageCandidate(request)) {
-            JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
-            fencing.requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
-            prefetched = SessionResourceObjectReader.prefetchDiagnosticMessages(
-                    jdbc, publicationObjects, tenantId, request.workspaceId(), sessionId, request);
-        }
-        Map<String, byte[]> externalBodies = prefetched;
+        requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
+        Map<String, byte[]> externalBodies = prefetchDiagnosticMessages(tenantId, sessionId, request);
         return commitTransactions.execute(status -> commits.commit(
                 tenantId, sessionId, writerToken, request, authority, externalBodies));
+    }
+
+    public List<CommitReceipt> commitBatch(String tenantId, String sessionId, String writerToken,
+            List<CommitTransactionRequest> requests) {
+        if (requests == null || requests.isEmpty()) {
+            throw JournalStoreRows.invalid("A commit batch requires at least one transaction.");
+        }
+        for (CommitTransactionRequest request : requests) {
+            if (request == null) {
+                throw JournalStoreRows.invalid("A commit batch entry must not be null.");
+            }
+            requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
+        }
+        List<Map<String, byte[]>> externalBodies = requests.stream()
+                .map(request -> prefetchDiagnosticMessages(tenantId, sessionId, request))
+                .toList();
+        return commitTransactions.execute(status -> commits.commitBatch(
+                tenantId, sessionId, writerToken, requests, externalBodies));
+    }
+
+    private Map<String, byte[]> prefetchDiagnosticMessages(String tenantId, String sessionId,
+            CommitTransactionRequest request) {
+        if (publicationObjects == null
+                || !SessionResourceObjectReader.hasExternalManagedMessageCandidate(request)) {
+            return Map.of();
+        }
+        return SessionResourceObjectReader.prefetchDiagnosticMessages(
+                jdbc, publicationObjects, tenantId, request.workspaceId(), sessionId, request);
     }
 
     @Transactional(readOnly = true)

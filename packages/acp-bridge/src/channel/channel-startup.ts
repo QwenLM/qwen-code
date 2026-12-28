@@ -46,6 +46,7 @@ import {
   type ChannelProcessSample,
 } from './channel-process-sample.js';
 import { getChannelStartupProfileAttributes } from './channel-startup-profile.js';
+import { requestChild } from './request-child.js';
 import { withTimeout } from '../utils/with-timeout.js';
 import { writeStderrLine } from '../internal/stderrLine.js';
 
@@ -74,6 +75,7 @@ export interface ChannelStartupOptions {
   initialRuntimeEpoch: number;
   runtimeEpochSource: BridgeRuntimeEpochSource;
   delegateReadTextFileToClient: boolean;
+  desktopProject?: boolean;
   getSameHostStaging?: () => Promise<SameHostStagingCapability | undefined>;
   isExternalToolGuardRequired(): boolean;
   isShuttingDown(): boolean;
@@ -140,6 +142,7 @@ export function createChannelStartup({
   initialRuntimeEpoch,
   runtimeEpochSource,
   delegateReadTextFileToClient,
+  desktopProject,
   getSameHostStaging,
   isExternalToolGuardRequired,
   isShuttingDown,
@@ -342,6 +345,7 @@ export function createChannelStartup({
                   privateParentCapability,
                   delegateReadTextFileToClient,
                   sameHostStaging,
+                  desktopProject,
                 ),
               ),
               'during initialize',
@@ -518,7 +522,7 @@ export function createChannelStartup({
       };
       info.channelLiveness = startChannelLivenessMonitor({
         probe: (nonce) =>
-          info.connection.extMethod(SERVE_STATUS_EXT_METHODS.channelPing, {
+          requestChild(info.connection, SERVE_STATUS_EXT_METHODS.channelPing, {
             v: CHANNEL_LIVENESS_VERSION,
             nonce,
           }),

@@ -14,6 +14,7 @@ import { ToolbarDropdownRow } from './ToolbarDropdownRow';
 import { useModelHealthPickerState } from './ModelHealthBadge';
 import type { WebShellModelRouteHealth } from './model-health';
 import { WebShellPortalRootContext } from '../portalRoot';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
 
 vi.mock('../hooks/useComposerCore', async (importOriginal) => {
   const React = await import('react');
@@ -145,6 +146,7 @@ describe('ChatEditor model route health UI', () => {
     language?: WebShellLanguage;
     currentModel: string;
     modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
+    modelPolicyHint?: string;
     onRefreshModelHealth?: () => void;
   }) {
     container = document.createElement('div');
@@ -167,6 +169,7 @@ describe('ChatEditor model route health UI', () => {
               availableModels={availableModels}
               onSelectModel={vi.fn()}
               modelHealthById={options.modelHealthById}
+              modelPolicyHint={options.modelPolicyHint}
               onRefreshModelHealth={options.onRefreshModelHealth}
             />
           </WebShellPortalRootContext.Provider>
@@ -451,5 +454,167 @@ describe('ChatEditor model route health UI', () => {
     expect(
       host.querySelector('[data-web-shell-model-trigger-health]'),
     ).toBeNull();
+  });
+
+  it('appends modelPolicyHint to the model trigger tooltip without changing aria-label', () => {
+    const host = renderEditor({
+      language: 'en',
+      currentModel: 'ds-provider-fast',
+      modelPolicyHint: 'Workspace default · Effort: Lowest',
+    });
+    const trigger = host.querySelector(
+      'button[aria-label^="Select Model:"]',
+    ) as HTMLButtonElement | null;
+    expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute('aria-label')).toBe(
+      'Select Model: [PAI] DeepSeek-V4.1-Flash-1214',
+    );
+    expect(trigger?.getAttribute('title')).toContain(
+      'Workspace default · Effort: Lowest',
+    );
+  });
+  it('keeps route-health meta and alias editing on channel rows across desktop and mobile', () => {
+    const health: WebShellModelRouteHealth = {
+      routeKey: 'openai/m',
+      modelId: 'm',
+      authType: 'openai',
+      source: 'provider',
+      status: 'healthy',
+      outputTokensPerSec: 7.5,
+      ttftP50Ms: 300,
+      activeSessions: 1,
+      updatedAt: Date.now(),
+    };
+    const item = { id: 'm', label: 'Model', channelKey: 'a'.repeat(64) };
+    const rowProps = {
+      activeId: 'other',
+      hasRichItems: false,
+      hasCheckItems: true,
+      onSelect: vi.fn(),
+      overlayRoot: null,
+      health,
+      language: 'en' as const,
+    };
+    for (const mobileSheet of [false, true]) {
+      const host = document.createElement('div');
+      container = host;
+      root = createRoot(host);
+      act(() =>
+        root?.render(
+          <I18nProvider language="en">
+            <ModelChannelsEnabledContext.Provider value={true}>
+              <ToolbarDropdownRow
+                mobileSheet={mobileSheet}
+                item={item}
+                {...rowProps}
+              />
+            </ModelChannelsEnabledContext.Provider>
+          </I18nProvider>,
+        ),
+      );
+      expect(
+        host.querySelectorAll('[data-web-shell-model-health-meta]'),
+      ).toHaveLength(1);
+      expect(host.querySelector('[data-channel-alias]')).not.toBeNull();
+      act(() => root?.unmount());
+      container.remove();
+      root = null;
+    }
+  });
+
+  it('hides channel alias metadata but keeps route health without the channels setting', () => {
+    const host = document.createElement('div');
+    container = host;
+    root = createRoot(host);
+    act(() =>
+      root?.render(
+        <I18nProvider language="en">
+          <ToolbarDropdownRow
+            item={{ id: 'm', label: 'Model', channelKey: 'a'.repeat(64) }}
+            activeId="other"
+            hasRichItems={false}
+            hasCheckItems
+            onSelect={vi.fn()}
+            overlayRoot={null}
+            language="en"
+            health={{
+              routeKey: 'openai/m',
+              authType: 'openai',
+              modelId: 'm',
+              source: 'provider',
+              status: 'healthy',
+              outputTokensPerSec: 7.5,
+              activeSessions: 0,
+              updatedAt: Date.now(),
+            }}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(host.querySelector('[data-model-channel-key]')).toBeNull();
+    expect(host.querySelector('[data-channel-alias]')).toBeNull();
+    expect(
+      host.querySelectorAll('[data-web-shell-model-health-meta]'),
+    ).toHaveLength(1);
+    expect(host.textContent).toContain('tok/s');
+  });
+  it('renders single-line baseline-only reference without live healthy green status and shows 24h detail on mobile', () => {
+    const host = document.createElement('div');
+    container = host;
+    root = createRoot(host);
+    act(() =>
+      root?.render(
+        <ToolbarDropdownRow
+          mobileSheet
+          item={{ id: 'm-base', label: 'Baseline Model' }}
+          activeId="other"
+          hasRichItems={false}
+          hasCheckItems
+          onSelect={vi.fn()}
+          overlayRoot={null}
+          health={{
+            routeKey: 'openai/m-base',
+            modelId: 'm-base',
+            authType: 'openai',
+            source: 'local',
+            status: 'unknown',
+            activeSessions: 0,
+            updatedAt: Date.now() - 1_800_000,
+            baseline: {
+              windowMs: 86_400_000,
+              updatedAt: Date.now() - 1_800_000,
+              outputTokensPerSec: 45,
+              ttftP50Ms: 420,
+              ttftP95Ms: 1200,
+              cacheReadRate: 0.8,
+              requests: 12,
+              sampleCount: 12,
+            },
+          }}
+          language="zh-CN"
+        />,
+      ),
+    );
+
+    const meta = host.querySelector<HTMLElement>(
+      '[data-web-shell-model-health-meta]',
+    );
+    expect(meta).not.toBeNull();
+    expect(meta?.getAttribute('data-web-shell-model-health-status')).toBe(
+      'unknown',
+    );
+    expect(meta?.getAttribute('data-web-shell-model-health-baseline')).toBe(
+      'true',
+    );
+    expect(meta?.textContent).toBe('~45 tok/s');
+
+    const expandBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )!;
+    act(() => expandBtn.click());
+    expect(host.textContent).toContain(
+      '历史基线 (24h)，暂无近 15 分钟实时流量',
+    );
+    expect(host.textContent).toContain('缓存命中率：80%');
   });
 });

@@ -36,6 +36,7 @@ export class QueuedCommandAttachment extends BaseAttachment {
   declare origin?: string | import('../../input/types.js').MessageOrigin;
   declare isMeta?: boolean;
   declare isUserDecision?: boolean;
+  declare inHumanTurn?: boolean;
 
   constructor(data: AttachmentData<QueuedCommandAttachment>) {
     super(data);
@@ -51,6 +52,7 @@ export class QueuedCommandAttachment extends BaseAttachment {
           );
     const wrapped = wrapContentByOrigin(prompt, deriveOrigin(this), {
       midTurn: true,
+      inHumanTurn: this.inHumanTurn === true,
     });
     return [
       {

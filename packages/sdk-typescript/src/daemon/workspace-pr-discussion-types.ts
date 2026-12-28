@@ -6,6 +6,32 @@
 
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
+export const WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY =
+  'workspace_github_pr_discussion_actions' as const;
+
+export const DAEMON_GITHUB_PR_REACTION_CONTENTS = [
+  'THUMBS_UP',
+  'THUMBS_DOWN',
+  'LAUGH',
+  'HOORAY',
+  'CONFUSED',
+  'HEART',
+  'ROCKET',
+  'EYES',
+] as const;
+
+export type DaemonGitHubPrReactionContent =
+  (typeof DAEMON_GITHUB_PR_REACTION_CONTENTS)[number];
+
+const REACTION_CONTENT_SET: ReadonlySet<string> = new Set(
+  DAEMON_GITHUB_PR_REACTION_CONTENTS,
+);
+
+export interface DaemonGitHubPrReactionGroup {
+  content: DaemonGitHubPrReactionContent;
+  count: number;
+  viewerHasReacted: boolean;
+}
 
 export interface DaemonGitHubPrDiscussionComment {
   id: string;
@@ -20,6 +46,7 @@ export interface DaemonGitHubPrDiscussionComment {
   bodyTruncated?: boolean;
   isMinimized?: boolean;
   url?: string;
+  reactionGroups?: DaemonGitHubPrReactionGroup[];
 }
 
 export interface DaemonGitHubPrReviewThreadComment {
@@ -32,12 +59,16 @@ export interface DaemonGitHubPrReviewThreadComment {
   bodyTruncated?: boolean;
   diffHunk?: string;
   url?: string;
+  reactionGroups?: DaemonGitHubPrReactionGroup[];
 }
 
 export interface DaemonGitHubPrReviewThread {
   id: string;
   isResolved: boolean;
   isOutdated: boolean;
+  viewerCanReply?: boolean;
+  viewerCanResolve?: boolean;
+  viewerCanUnresolve?: boolean;
   path?: string;
   line?: number;
   originalLine?: number;
@@ -47,6 +78,7 @@ export interface DaemonGitHubPrReviewThread {
 }
 
 export interface DaemonGitHubPrDiscussion {
+  id?: string;
   number: number;
   url: string;
   title: string;
@@ -56,6 +88,7 @@ export interface DaemonGitHubPrDiscussion {
   headSha?: string;
   body: string;
   bodyTruncated?: boolean;
+  reactionGroups?: DaemonGitHubPrReactionGroup[];
   comments: DaemonGitHubPrDiscussionComment[];
   commentsHasMore: boolean;
   commentsBeforeCursor?: string;
@@ -89,6 +122,52 @@ export interface DaemonWorkspacePrCreateCommentResult {
   };
 }
 
+export interface DaemonWorkspacePrReviewThreadReplyRequest {
+  body: string;
+}
+
+export interface DaemonWorkspacePrReviewThreadReplyResult {
+  v: 1;
+  workspaceCwd: string;
+  prNumber: number;
+  threadId: string;
+  comment: DaemonGitHubPrReviewThreadComment;
+}
+
+export interface DaemonWorkspacePrReviewThreadResolutionRequest {
+  resolved: boolean;
+}
+
+export interface DaemonWorkspacePrReviewThreadResolutionResult {
+  v: 1;
+  workspaceCwd: string;
+  prNumber: number;
+  thread: {
+    id: string;
+    isResolved: boolean;
+    viewerCanResolve?: boolean;
+    viewerCanUnresolve?: boolean;
+  };
+}
+
+export type DaemonWorkspacePrReactionAction = 'add' | 'remove';
+
+export interface DaemonWorkspacePrReactionRequest {
+  subjectId: string;
+  content: DaemonGitHubPrReactionContent;
+  action: DaemonWorkspacePrReactionAction;
+}
+
+export interface DaemonWorkspacePrReactionResult {
+  v: 1;
+  workspaceCwd: string;
+  prNumber: number;
+  subjectId: string;
+  content: DaemonGitHubPrReactionContent;
+  viewerHasReacted: boolean;
+  reactionGroups: DaemonGitHubPrReactionGroup[];
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -120,6 +199,34 @@ function isNonNegativeFiniteNumber(value: unknown): boolean {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+function isNonNegativeInt(value: unknown): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isDaemonGitHubPrReactionContent(
+  value: unknown,
+): value is DaemonGitHubPrReactionContent {
+  return typeof value === 'string' && REACTION_CONTENT_SET.has(value);
+}
+
+function isDaemonGitHubPrReactionGroup(
+  value: unknown,
+): value is DaemonGitHubPrReactionGroup {
+  if (!isRecord(value)) return false;
+  return (
+    isDaemonGitHubPrReactionContent(value['content']) &&
+    isNonNegativeInt(value['count']) &&
+    typeof value['viewerHasReacted'] === 'boolean'
+  );
+}
+
+function isOptionalReactionGroups(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (Array.isArray(value) && value.every(isDaemonGitHubPrReactionGroup))
+  );
+}
+
 function isDaemonGitHubPrDiscussionComment(
   value: unknown,
 ): value is DaemonGitHubPrDiscussionComment {
@@ -136,7 +243,8 @@ function isDaemonGitHubPrDiscussionComment(
     typeof value['body'] === 'string' &&
     isOptionalBoolean(value['bodyTruncated']) &&
     isOptionalBoolean(value['isMinimized']) &&
-    isOptionalString(value['url'])
+    isOptionalString(value['url']) &&
+    isOptionalReactionGroups(value['reactionGroups'])
   );
 }
 
@@ -153,7 +261,8 @@ function isDaemonGitHubPrReviewThreadComment(
     typeof value['body'] === 'string' &&
     isOptionalBoolean(value['bodyTruncated']) &&
     isOptionalString(value['diffHunk']) &&
-    isOptionalString(value['url'])
+    isOptionalString(value['url']) &&
+    isOptionalReactionGroups(value['reactionGroups'])
   );
 }
 
@@ -166,6 +275,9 @@ function isDaemonGitHubPrReviewThread(
     typeof value['id'] === 'string' &&
     typeof value['isResolved'] === 'boolean' &&
     typeof value['isOutdated'] === 'boolean' &&
+    isOptionalBoolean(value['viewerCanReply']) &&
+    isOptionalBoolean(value['viewerCanResolve']) &&
+    isOptionalBoolean(value['viewerCanUnresolve']) &&
     isOptionalString(value['path']) &&
     isOptionalPositiveInt(value['line']) &&
     isOptionalPositiveInt(value['originalLine']) &&
@@ -181,6 +293,7 @@ function isDaemonGitHubPrDiscussion(
 ): value is DaemonGitHubPrDiscussion {
   if (!isRecord(value)) return false;
   return (
+    isOptionalString(value['id']) &&
     isPositiveInt(value['number']) &&
     typeof value['url'] === 'string' &&
     typeof value['title'] === 'string' &&
@@ -190,6 +303,7 @@ function isDaemonGitHubPrDiscussion(
     isOptionalString(value['headSha']) &&
     typeof value['body'] === 'string' &&
     isOptionalBoolean(value['bodyTruncated']) &&
+    isOptionalReactionGroups(value['reactionGroups']) &&
     Array.isArray(value['comments']) &&
     value['comments'].every(isDaemonGitHubPrDiscussionComment) &&
     typeof value['commentsHasMore'] === 'boolean' &&
@@ -233,5 +347,58 @@ export function isDaemonWorkspacePrCreateCommentResult(
     typeof comment['createdAt'] === 'string' &&
     typeof comment['body'] === 'string' &&
     isOptionalString(comment['url'])
+  );
+}
+
+export function isDaemonWorkspacePrReviewThreadReplyResult(
+  value: unknown,
+): value is DaemonWorkspacePrReviewThreadReplyResult {
+  if (!isRecord(value)) return false;
+  return (
+    value['v'] === 1 &&
+    typeof value['workspaceCwd'] === 'string' &&
+    isPositiveInt(value['prNumber']) &&
+    typeof value['threadId'] === 'string' &&
+    value['threadId'].length > 0 &&
+    isDaemonGitHubPrReviewThreadComment(value['comment'])
+  );
+}
+
+export function isDaemonWorkspacePrReviewThreadResolutionResult(
+  value: unknown,
+): value is DaemonWorkspacePrReviewThreadResolutionResult {
+  if (!isRecord(value)) return false;
+  if (
+    value['v'] !== 1 ||
+    typeof value['workspaceCwd'] !== 'string' ||
+    !isPositiveInt(value['prNumber'])
+  ) {
+    return false;
+  }
+  const thread = value['thread'];
+  if (!isRecord(thread)) return false;
+  return (
+    typeof thread['id'] === 'string' &&
+    thread['id'].length > 0 &&
+    typeof thread['isResolved'] === 'boolean' &&
+    isOptionalBoolean(thread['viewerCanResolve']) &&
+    isOptionalBoolean(thread['viewerCanUnresolve'])
+  );
+}
+
+export function isDaemonWorkspacePrReactionResult(
+  value: unknown,
+): value is DaemonWorkspacePrReactionResult {
+  if (!isRecord(value)) return false;
+  return (
+    value['v'] === 1 &&
+    typeof value['workspaceCwd'] === 'string' &&
+    isPositiveInt(value['prNumber']) &&
+    typeof value['subjectId'] === 'string' &&
+    value['subjectId'].length > 0 &&
+    isDaemonGitHubPrReactionContent(value['content']) &&
+    typeof value['viewerHasReacted'] === 'boolean' &&
+    Array.isArray(value['reactionGroups']) &&
+    value['reactionGroups'].every(isDaemonGitHubPrReactionGroup)
   );
 }

@@ -27,7 +27,7 @@ describe('CodeMode 本地诊断', () => {
 
   it('仅记录本地脚本和守卫计数，不携带脚本或工具参数', () => {
     emitCodeModeScriptEvent(
-      { promptId: 'prompt', callId: 'call', mode: 'only' },
+      { sessionId: 's1', promptId: 'prompt', callId: 'call', mode: 'only' },
       {
         cellId: 'cell',
         status: 'cancelled',
@@ -46,7 +46,7 @@ describe('CodeMode 本地诊断', () => {
       },
     );
     emitCodeModeGuardRejected(
-      { promptId: 'prompt', callId: 'call', mode: 'on' },
+      { sessionId: 's2', promptId: 'prompt', callId: 'call', mode: 'on' },
       'Read',
       'builtin',
     );

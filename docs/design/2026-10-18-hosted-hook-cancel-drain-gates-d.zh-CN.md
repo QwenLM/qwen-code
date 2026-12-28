@@ -33,7 +33,7 @@ owner 重启矩阵；本切片覆盖 **FG13d 的取消、超时与异步 drain �
 | ------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cancel-held-command`           | `PreToolUse` 命令 Hook 带一个忽略 SIGTERM 的后代保持运行；通过 Harness 路由取消该操作。   | 命令收到 SIGTERM；后代存活，因此只有宽限期后的 `cgroup.kill` 能清空单元。记录结算为 `cancelled` 且只在那之后报告；单元到达 `populated 0`；恰好一次物理调用；`failClosed` 把取消结果变成阻断，工具不运行。 |
 | `timeout-held-command`          | 同样的保持型命令，Hook 超时 2 s，后代忽略 SIGTERM。                                       | 命令超时，输出不被采用，记录结算为 `outcome=timeout`，单元被杀并到达 `populated 0`，模型看到阻断而不是文件正文。                                                                                          |
-| `cancel-with-stopped-worker`    | 同样的保持型命令；对 durable worker 发 SIGSTOP，再通过 Harness 路由取消。                 | 取消被记录，但 owner 无法应答：记录停在 `recovery_blocked` / `outcome_unknown`，命令与后代继续占据单元，且不会发生第二次调用。                                                                            |
+| `cancel-with-stopped-worker`    | 同样的保持型命令；对 durable worker 发 SIGSTOP，再通过 Harness 路由取消。                 | 取消被记录，但 owner 无法应答：一分多钟内记录不报告任何结束，命令与后代继续占据单元。SIGCONT 之后，重发的取消到达 owner，记录结算为 `cancelled`，单元被 drain，且不会发生第二次调用。                     |
 | `cancel-with-dropped-reply`     | 同样的保持型命令；broker 代理在 worker 中止后丢弃 `hook-cancel` 控制调用的回复。          | 取消已记录，因此同一 owner 的后续状态轮询会结算它：记录为 `cancelled`、单元只 drain 一次、恰好一次物理调用，代理日志证明这次丢弃。                                                                        |
 | `delete-drains-held-async-hook` | 一个已确认的 async `PreToolUse` 命令带一个忽略 TERM 的后代保持运行；`DELETE` 该 Session。 | 异步命令与其后代在 `SessionEnd`、`SessionDelete` 运行前被 drain，两个生命周期事件各运行一次，且 Session 在两者结算后才释放。                                                                              |
 
@@ -49,9 +49,8 @@ owner 重启矩阵；本切片覆盖 **FG13d 的取消、超时与异步 drain �
 - `early-terminal`（两格）：在 `processUnit.terminate` 返回前先发布结果，使
   记录在单元仍被占据时就进入终态。`awaitTerminalDrained` 检查首次终态观测，
   两格都会因单元非空而失败。
-- `cancel-with-stopped-worker`：去掉 `status()` 里如实记录 unknown 的提交分支
-  （owner 无法应答时写 `recovery_blocked` / `outcome_unknown` 的那一支）。
-  记录会停在 `running`，状态断言失败。
+- `cancel-with-stopped-worker`：让 `fire` 循环在一次没有得到回答的查询后退出。
+  worker 仍被冻住时记录就会落到 `recovery_blocked` / `outcome_unknown`，状态断言失败。
 - `cancel-with-dropped-reply`：破坏取消派发的 operation-id 幂等（或移除解析同一
   occurrence 的状态轮询）。重试会产生第二次物理调用，或记录停在未知态；一次
   调用或 `cancelled` 断言失败。

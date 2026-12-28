@@ -2,6 +2,14 @@
 
 Language: English | [中文](./2026-11-16-web-shell-change-overview.zh-CN.md)
 
+> **Consolidated into the unified Changes panel.** The standalone right-panel
+> `Change overview` tab and entry described here have been absorbed into the
+> unified **Changes** panel in
+> [Web Shell unified Changes panel](./2026-12-22-web-shell-unified-changes-panel.md).
+> The git delivery-unit data layer (`useChangeOverview`, PR files route, SDK
+> method) remains in place and powers the delivery-unit scopes inside the
+> unified panel.
+
 > **Superseded boundary mechanism.** This document describes the design as
 > shipped in #17378. Its commit-fallback boundary — the files route's
 > `git merge-base --is-ancestor` probe (`headIsAncestor`) and the hook's

@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+
 export interface ServeInstallationInfo {
   packageManager: string;
   isGlobal: boolean;
@@ -20,6 +22,7 @@ export type ServeUpdateCheckResult =
         update: {
           current: string;
           latest: string;
+          releaseTag?: string;
         };
       };
     }
@@ -66,6 +69,7 @@ export interface ServeSelfUpdateHost {
   prepareStandaloneUpdate(
     standaloneDir: string,
     latestVersion: string,
+    options?: { releaseTag?: string },
   ): Promise<ServeStagedUpdate>;
   stageManagedNpmUpdate(
     latestVersion: string,
@@ -84,7 +88,20 @@ export interface ServeSelfUpdateHost {
 export interface ServeHost {
   getVersion(): Promise<string>;
   getDefaultSandboxImage?(): Promise<string | undefined>;
+  /**
+   * Loads the host's extension support and resolves to the function that
+   * builds an extension manager for a workspace. The two steps stay apart so
+   * a caller can tell a load failure from a failure to read extensions.
+   */
+  loadExtensionManagerFactory?(): Promise<
+    (workspaceDir: string) => Promise<ExtensionManager>
+  >;
   readonly selfUpdate?: ServeSelfUpdateHost;
+  /**
+   * For a host that carries Web Shell inside its executable: writes what is
+   * missing of it below `cacheDir` and returns its directory.
+   */
+  unpackWebShell?(cacheDir: string): string;
 }
 
 const defaultServeHost: ServeHost = {

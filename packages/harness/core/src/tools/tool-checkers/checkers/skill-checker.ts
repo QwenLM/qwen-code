@@ -20,7 +20,7 @@ import {
   type ToolPermissionResult,
 } from '../rule-precedence.js';
 import {
-  skillRuleMatches,
+  skillRuleMatchesTarget,
   stringField,
   type SkillCheckerDeps,
 } from '../content-checkers.js';
@@ -59,6 +59,8 @@ export function createSkillToolChecker(
       // Users write both `review` and `/review`.
       const trimmed = raw.trim();
       const skillName = trimmed.startsWith('/') ? trimmed.slice(1) : trimmed;
+      const target = deps.resolveSkillRuleTarget?.(skillName, ctx);
+      const canonicalSkillName = target?.canonicalName ?? skillName;
 
       // Settings can disable a skill; the model may still remember its name.
       // Refuse before the allowlist, rules, or any approval can admit it.
@@ -101,7 +103,8 @@ export function createSkillToolChecker(
       const byContentRule = checkContentRules(
         toolName,
         ctx,
-        (content) => skillRuleMatches(content, skillName),
+        (content, behavior) =>
+          skillRuleMatchesTarget(content, behavior, skillName, target),
         {
           deny: 'skill.rule.deny',
           ask: 'skill.rule.ask',
@@ -122,11 +125,11 @@ export function createSkillToolChecker(
       return {
         kind: 'ask',
         reason: {
-          message: `Activate skill ${skillName}?`,
+          message: `Activate skill ${canonicalSkillName}?`,
           attribution: { type: 'other', reason: 'no rule covers this skill' },
           decisionPoint: 'skill.no_rule.ask',
         },
-        suggestions: [suggestAllow({ toolName, ruleContent: skillName })],
+        suggestions: [suggestAllow({ toolName, ruleContent: canonicalSkillName })],
       };
     },
   };

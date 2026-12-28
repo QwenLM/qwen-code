@@ -154,6 +154,7 @@ export async function isCollapsedIgnoredDirOnlyDisposable(
   ignoredDir: string,
   isSymlink: (rel: string) => Promise<boolean>,
   worktreeRoot?: string,
+  options?: { waiveSymlinks?: boolean },
 ): Promise<boolean> {
   if (
     disposableSubpathsUnderIgnoredDir(ignoredDir, worktreeRoot).length === 0
@@ -174,11 +175,11 @@ export async function isCollapsedIgnoredDirOnlyDisposable(
     if (entry.name.includes('\uFFFD')) return false;
     const childRel = `${trimmed}/${entry.name}`;
     const childEntry = entry.isDirectory() ? `${childRel}/` : childRel;
-    if (
-      entry.isSymbolicLink() ||
-      isDisposableIgnoredEntry(childEntry, worktreeRoot) ||
-      (await isSymlink(childEntry))
-    ) {
+    if (entry.isSymbolicLink() || (await isSymlink(childEntry))) {
+      if (options?.waiveSymlinks === false) return false;
+      continue;
+    }
+    if (isDisposableIgnoredEntry(childEntry, worktreeRoot)) {
       continue;
     }
     if (
@@ -191,6 +192,7 @@ export async function isCollapsedIgnoredDirOnlyDisposable(
           `${childRel}/`,
           isSymlink,
           worktreeRoot,
+          options,
         )
       ) {
         continue;

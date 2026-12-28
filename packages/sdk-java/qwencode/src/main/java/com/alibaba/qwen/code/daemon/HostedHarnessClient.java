@@ -522,6 +522,10 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !capabilities.getFeatures().contains("session-model-config/1")) {
             throw new DaemonProtocolException("Hosted Session model configuration capability is required");
         }
+        if (Boolean.FALSE.equals(request.get("askUserQuestionEnabled"))
+                && !capabilities.getFeatures().contains("ask-user-question-control/1")) {
+            throw new DaemonProtocolException("Hosted ask_user_question control capability is required");
+        }
         if (Boolean.TRUE.equals(request.get("externalPackageChildren"))
                 && (!capabilities.getFeatures().contains("external-workspace-package-children/1")
                         || !capabilities.getFeatures().contains("public-child-agents/1")
@@ -652,6 +656,11 @@ public final class HostedHarnessClient implements AutoCloseable {
         if (request.getModelSelection() != null
                 && !capabilities().getFeatures().contains("model-selection/1")) {
             throw new DaemonException("Hosted model selection is unavailable");
+        }
+        if (request.getModelSelection() != null
+                && request.getModelSelection().containsKey("reasoningEffort")
+                && !capabilities().getFeatures().contains("reasoning-effort/1")) {
+            throw new DaemonException("Hosted reasoning effort is unavailable");
         }
         if (request.getApprovalSelection() != null
                 && !capabilities().getFeatures().contains("approval-selection/1")) {
@@ -1235,6 +1244,12 @@ public final class HostedHarnessClient implements AutoCloseable {
         HarnessSessionRef ref = requireSessionRef(session);
         if (!capabilities().getFeatures().contains("context-compression/1")) {
             throw new DaemonProtocolException("Hosted context compression capability is required");
+        }
+        Object selection = body == null ? null : body.get("modelSelection");
+        if (selection instanceof Map<?, ?>
+                && ((Map<?, ?>) selection).get("reasoningEffort") != null
+                && !capabilities().getFeatures().contains("reasoning-effort/1")) {
+            throw new DaemonProtocolException("Hosted reasoning effort capability is required");
         }
         String operation = "POST /session/:id/context/compress";
         HttpSupport.Response response = sendMutation(sessionPath(ref.getHarnessSessionId()) + "/context/compress",
@@ -2625,7 +2640,8 @@ public final class HostedHarnessClient implements AutoCloseable {
                     progressCursor, outcome, status));
         }
         return new HarnessRuntimeRecovery(phase, checkpointId, activationId,
-                executions);
+                executions, JsonSupport.optionalPositiveLong(recovery,
+                        "savedReplySequence", context));
     }
 
     private static String boundedRecoveryText(Map<String, Object> value,

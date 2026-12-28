@@ -895,4 +895,26 @@ describe('projectToolCallDisplay', () => {
     expect(display.resultDisplay).toContain('line 1\nline 2');
     expect(display.renderOutputAsMarkdown).toBe(false);
   });
+
+  it('projects maxTurns notice when a resumed Agent completion has empty content', () => {
+    const display = projectToolCallDisplay({
+      toolUse: { id: 'tool-agent-1', name: 'Agent', input: {} },
+      toolResult: {
+        isError: false,
+        toolUseResult: {
+          kind: 'agent-result',
+          agentId: 'a1',
+          agentType: 'Explore',
+          content: '',
+          state: 'completed',
+          terminateReason: 'MAX_TURNS',
+          terminationDetails: { maxTurns: 25 },
+        },
+      },
+    });
+
+    expect(display.resultDisplay).toBe(
+      'Reached the maximum turn limit (25); partial progress returned.',
+    );
+  });
 });

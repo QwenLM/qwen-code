@@ -34,9 +34,11 @@ Session-message wakes seed policy through the current writer-scoped SQL read;
 without an original human prompt, Auto falls back to manual approval. These rules
 govern model tool calls, not internal wake delivery or Hook side effects.
 
-Each list permits 32 entries, the combined count is at most 64, each rule is at
-most 512 UTF-8 bytes, and the encoded object is at most 8192 UTF-8 bytes. Rules
-must be trimmed, nonempty, control-character-free and unique within each list.
+The `allow` list permits up to 64 entries, `ask` and `deny` each permit up to
+32 entries, the combined count across all three lists is at most 64, each rule
+is at most 512 UTF-8 bytes, and the compact JSON object is at most 8192 UTF-8
+bytes. Rules must be trimmed, nonempty, control-character-free and unique within
+each list.
 The first version accepts tool names and aliases, MCP server/tool name patterns,
 Shell command patterns and WebFetch `domain:` patterns. File-path specifiers and
 other parameter predicates are explicitly rejected: the Harness cannot resolve
@@ -87,6 +89,22 @@ it cannot silently erase an existing policy. Existing tenant, owner/OPERATOR,
 Workspace and writer generation checks remain authoritative. The editor exposes
 the portable grammar and the idle requirement. It neither edits daemon settings
 nor changes the pinned AgentDefinition or enables unsupported tools.
+
+Raising the `allow` limit from 32 to 64 keeps the `permission-rules/1` contract
+token, wire shape, 64-rule total budget, 8192-byte compact JSON ceiling (and
+SQL `CHECK` constraint), per-rule validation, duplicate checks, and
+`deny > ask > allow` precedence unchanged. Policies with at most 32 `allow`
+entries remain fully interoperable across old and new builds. Because every
+validator enforces its list cap independently, older builds that still cap
+`allow` at 32 entries (older Hosted Harnesses, older Managed Agent Server
+replicas, older Java SDK clients, or older WebShell builds) fail closed when
+encountering 33–64 `allow` rules — rejecting with HTTP 400
+(`invalid_permission_rules` / `invalid_hosted_approval_selection`) or an
+admission/readback error — and never silently drop, truncate, or broaden rules.
+For rolling upgrades without rejecting expanded lists, upgrade readers and
+executors (Hosted Harness and WebShell/clients) first, then upgrade all Managed
+Agent Server and Java SDK replicas before callers configure more than 32 `allow`
+rules.
 
 The shared V1 baseline changes in place under the repository's first-release
 schema policy. Initialize a fresh development database for this build; existing

@@ -69,6 +69,10 @@ import type {
  * Covers all built-in tools plus common aliases (including Claude Code's "Bash").
  */
 export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
+  // Context tools
+  get_context_remaining: 'get_context_remaining',
+  GetContextRemaining: 'get_context_remaining',
+
   // Exec tool
   exec: 'exec',
   Exec: 'exec',
@@ -291,6 +295,9 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   image_gen: 'image_gen',
   ImageGen: 'image_gen',
   ImageGenTool: 'image_gen',
+  video_gen: 'video_gen',
+  VideoGen: 'video_gen',
+  VideoGenTool: 'video_gen',
 
   // Omni media tools
   omni_downsample_image: 'omni_downsample_image',

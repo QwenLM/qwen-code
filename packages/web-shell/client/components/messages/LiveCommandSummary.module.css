@@ -1,11 +1,15 @@
 .row {
   display: grid;
-  grid-template-columns: minmax(0, max-content) auto auto;
+  grid-template-columns: minmax(0, max-content) auto;
   justify-content: start;
   column-gap: 0.65em;
   align-items: baseline;
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
+}
+
+.row[data-has-command]:not([data-waiting]) {
+  grid-template-columns: minmax(0, max-content) auto auto;
 }
 
 .row + .row {
@@ -43,15 +47,14 @@
 }
 
 .row time {
+  grid-area: 1 / 2;
+}
+
+.row[data-has-command]:not([data-waiting]) time {
   grid-area: 1 / 3;
 }
 
-.row[data-waiting] {
-  grid-template-columns: minmax(0, max-content) auto;
-}
-
 .row[data-waiting] time {
-  grid-column: 2;
   justify-self: end;
 }
 
@@ -60,15 +63,16 @@
 }
 
 @container (max-width: 34em) {
-  .row:not([data-waiting]) {
+  .row:not([data-waiting]),
+  .row[data-has-command]:not([data-waiting]) {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .row:not([data-waiting]) time {
-    grid-column: 2;
+  .row[data-has-command]:not([data-waiting]) time {
+    grid-area: 1 / 2;
   }
 
-  .row:not([data-waiting]) .command {
+  .row[data-has-command]:not([data-waiting]) .command {
     grid-area: 2 / 1 / auto / -1;
   }
 }

@@ -71,11 +71,16 @@ function makeContext(options?: {
     getHookSystem: () => undefined,
     storage: {
       getProjectTempDir: () => tempDir,
+      getSessionImagesDir: (sessionId: string) => path.join(tempDir, 'images', sessionId),
       getPlansDir: () => tempDir,
     },
     getPermissionMode: () => 'acceptEdits',
+    noteGoalHumanInput: vi.fn(),
     persistSessionTitle: options?.persistSessionTitle,
-    getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
+    getSkillManager: () => ({
+      isAdminEnabled: () => true,
+      getModelVisibleSkills: () => [],
+    }),
     getToolRegistry: () => ({ hasToolEnabled: () => false }),
     isWorkflowsEnabled: () => false,
     isTasksEnabled: () => false,
@@ -579,6 +584,40 @@ describe('processUserInput', () => {
   });
 
   it.each([
+    { name: 'Read', discoveries: 0 },
+    { name: 'Skill', discoveries: 1 },
+  ])(
+    'skips the empty Skill listing when the request declares $name',
+    async ({ name, discoveries }) => {
+      const scoped = makeContext();
+      scoped.isInitialTurn = true;
+      const discover = vi.fn(() => []);
+      vi.spyOn(scoped.config, 'getSkillManager').mockReturnValue({
+        isAdminEnabled: () => true,
+        getModelVisibleSkills: discover,
+      } as unknown as ReturnType<typeof scoped.config.getSkillManager>);
+      scoped.externalContext = {
+        declaredTools: [{ name }],
+        toolRegistry: {
+          hasToolEnabled: () => true,
+          getModelFunctionDeclarations: () => [{ name: 'Skill' }],
+        },
+      };
+      const restricted = await processUserInput(
+        { input: 'hello', commandMode: 'prompt' },
+        scoped,
+      );
+      expect(discover).toHaveBeenCalledTimes(discoveries);
+      expect(
+        restricted.messages.some(
+          (m) =>
+            m.type === 'attachment' && m.attachment.type === 'skill_listing',
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
     { model: 'claude-opus-4-6', workflows: true, descriptions: 5 },
     { model: 'claude-opus-4-7', workflows: true, descriptions: 4 },
     { model: 'qwen-max', workflows: true, descriptions: 4 },
@@ -602,8 +641,8 @@ describe('processUserInput', () => {
       Object.assign(context.config, {
         isWorkflowsEnabled: () => workflows,
         getModel: () => model,
-        getEffectiveContextWindow: () => 200_000,
-        getSkillListingMaxDescChars: () => 1536,
+        getEffectiveContextWindow: () => 45_000,
+        getSkillListingMaxDescChars: () => 1500,
         getSkillListingBudgetFraction: () => 0.01,
         getSkillManager: () => ({
           isAdminEnabled: () => true,
@@ -632,9 +671,11 @@ describe('processUserInput', () => {
           (attachment) => attachment.type === 'skill_listing',
         ) as unknown as SkillListingAttachment[];
       expect(listing?.names).toEqual(['a', 'b', 'c', 'd', 'e']);
-      expect(
-        listing?.content.split('\n').filter((line) => line.includes(': ')),
-      ).toHaveLength(descriptions);
+      expect(listing?.content.split('\n')).toEqual(
+        skills.map(({ name }, index) =>
+          index < descriptions ? `- ${name}: ${'x'.repeat(299)}…` : `- ${name}`,
+        ),
+      );
     },
   );
 
@@ -956,7 +997,7 @@ describe('processUserInput', () => {
     ]);
   });
 
-  it('passes multi-block prompts to before hooks without system reminders', async () => {
+  it('passes multi-block prompts to before hooks including system reminders', async () => {
     const fireBefore = vi.fn(async () => null);
     const context = makeContext({
       hookCoordinator: makeHookCoordinator(fireBefore),
@@ -983,7 +1024,7 @@ describe('processUserInput', () => {
     expect(result.shouldQuery).toBe(true);
     expect(fireBefore).toHaveBeenCalledWith(
       'prompt-1',
-      '用户真实问题\n继续说明',
+      '用户真实问题\n<system-reminder>qwen internal</system-reminder>\n继续说明',
       undefined,
       undefined,
     );
@@ -997,6 +1038,37 @@ describe('processUserInput', () => {
       },
       { type: 'text', text: '继续说明' },
     ]);
+  });
+
+  it('still fires before hooks when block prompts only contain system reminders', async () => {
+    const fireBefore = vi.fn(async () => null);
+    const context = makeContext({
+      hookCoordinator: makeHookCoordinator(fireBefore),
+    });
+
+    const result = await processUserInput(
+      {
+        input: [
+          {
+            type: 'text',
+            text: '<system-reminder>internal context</system-reminder>\n用户问题',
+          },
+        ],
+        commandMode: 'prompt',
+        skipAttachments: true,
+        uuid: 'user-reminder-1',
+        promptId: 'prompt-reminder-1',
+      },
+      context,
+    );
+
+    expect(result.shouldQuery).toBe(true);
+    expect(fireBefore).toHaveBeenCalledWith(
+      'prompt-reminder-1',
+      '<system-reminder>internal context</system-reminder>\n用户问题',
+      undefined,
+      undefined,
+    );
   });
 
   it('passes resolved image URLs to before hooks for local TUI prompts', async () => {
@@ -1885,6 +1957,30 @@ describe('processUserInput', () => {
       );
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('delivers the directory reminder once after a slash skill body, including on reuse', async () => {
+    const context = makeContext();
+    const note = '<system-reminder>Use web:probe for web/</system-reminder>';
+    for (const body of ['full instructions', 'instructions already in context']) {
+      context.onSlashCommand = async () => ({
+        messages: [createUserMessage(body, { isMeta: true })],
+        shouldQuery: true,
+        skillActivations: [{
+          skillName: 'probe',
+          activationSource: 'slash_command',
+          scopedVariantReminder: note,
+        }],
+      });
+      const result = await processUserInput(
+        { input: '/probe', commandMode: 'prompt', skipAttachments: true },
+        context,
+      );
+      expect(result.messages).toMatchObject([
+        { type: 'user', isMeta: true, message: { content: body } },
+        { type: 'user', isMeta: true, message: { content: note } },
+      ]);
     }
   });
 

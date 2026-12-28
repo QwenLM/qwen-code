@@ -72,7 +72,7 @@ export const DEFAULT_QUERY_STRING = 'Get Started!';
  * Default maximum number of conversational turns for an ordinary local
  * Subagent invocation when maxTurns is omitted.
  */
-export const DEFAULT_LOCAL_SUBAGENT_MAX_TURNS = 150;
+export const DEFAULT_LOCAL_SUBAGENT_MAX_TURNS = 300;
 
 /**
  * @deprecated Retained only for backward compatibility with external consumers.
@@ -112,14 +112,101 @@ export interface AgentTerminationDetails {
   maxTurns?: number;
 }
 
-/** Full notice for `AgentTerminateMode.MAX_TURNS`, used in agent results. */
+/**
+ * Whether an agent termination mode represents a normal or turn-limited
+ * completion delivery rather than an execution failure or cancellation.
+ */
+export function isCompletedAgentTerminateMode(
+  mode: AgentTerminateMode,
+): boolean {
+  return (
+    mode === AgentTerminateMode.GOAL || mode === AgentTerminateMode.MAX_TURNS
+  );
+}
+
+export interface MaxTurnsModelGuidanceOptions {
+  maxTurns: number;
+  hasPartialOutput: boolean;
+  teammateName?: string;
+}
+
+/**
+ * Actionable guidance returned to the parent model when a subagent reaches `maxTurns`.
+ */
+export function formatMaxTurnsModelGuidance({
+  maxTurns,
+  hasPartialOutput,
+  teammateName,
+}: MaxTurnsModelGuidanceOptions): string {
+  const statusSentence = hasPartialOutput
+    ? `Reached the maximum turn limit (${maxTurns}) before finishing. The output below is a partial interim result; treat it as incomplete.`
+    : `Reached the maximum turn limit (${maxTurns}) while still executing tool calls and produced no final text report.`;
+
+  const decisionSentence = teammateName
+    ? `This teammate is now idle and retains its full context. Decide how to proceed: if progress is on track and only wrap-up or remaining steps are needed, call SendMessage({ to: "${teammateName}", message: "..." }) to let it continue from where it stopped; if this partial progress is sufficient, adopt it and continue; if it went off track, send corrective instructions via SendMessage, re-assign, or take over directly.`
+    : 'Decide how to proceed: if this partial progress is sufficient, adopt it and continue; if remaining work is needed, either finish it directly or spawn a new Agent with a self-contained prompt summarizing the findings so far and the remaining steps; if it went off track, re-delegate with adjusted instructions or take over directly.';
+
+  return `${statusSentence} ${decisionSentence}`;
+}
+
+/**
+ * Formats the complete parent-facing payload (decision guidance + optional partial output)
+ * when an agent run ends with `AgentTerminateMode.MAX_TURNS`.
+ */
+export function buildMaxTurnsModelResultContent({
+  maxTurns,
+  finalResult,
+  teammateName,
+}: {
+  maxTurns: number;
+  finalResult: string | null | undefined;
+  teammateName?: string;
+}): string {
+  const trimmed = finalResult?.trim() ?? '';
+  const hasPartialOutput = trimmed.length > 0 && trimmed !== 'No result.';
+  const guidance = formatMaxTurnsModelGuidance({
+    maxTurns,
+    hasPartialOutput,
+    teammateName,
+  });
+  return hasPartialOutput
+    ? `${guidance}\n\nPartial result:\n${finalResult}`
+    : guidance;
+}
+
+/**
+ * Resolves precomputed `modelResultContent` or synthesizes it from `terminationDetails`
+ * when an agent run ends with `AgentTerminateMode.MAX_TURNS`.
+ */
+export function resolveMaxTurnsModelResultContent(
+  outcome: {
+    finalResult: string;
+    modelResultContent?: string;
+    terminationDetails?: AgentTerminationDetails;
+  },
+  teammateName?: string,
+): string {
+  if (outcome.modelResultContent) {
+    return outcome.modelResultContent;
+  }
+  const maxTurns = outcome.terminationDetails?.maxTurns;
+  return maxTurns !== undefined
+    ? buildMaxTurnsModelResultContent({
+        maxTurns,
+        finalResult: outcome.finalResult,
+        teammateName,
+      })
+    : outcome.finalResult;
+}
+
+/** Full notice for `AgentTerminateMode.MAX_TURNS`, used in UI status and task summaries. */
 export function formatMaxTurnsReachedNotice(maxTurns: number): string {
-  return `Reached the maximum turn limit (${maxTurns}). The task may be incomplete. Increase maxTurns in this Subagent's configuration and retry.`;
+  return `Reached the maximum turn limit (${maxTurns}); partial progress returned.`;
 }
 
 /** Condensed variant for space-constrained UI rows. */
 export function formatMaxTurnsReachedSummary(maxTurns: number): string {
-  return `Reached max turns (${maxTurns}); increase maxTurns to continue.`;
+  return `Reached max turns (${maxTurns}); partial progress returned.`;
 }
 
 export const SUBAGENT_PROGRESS_ACTIVITY_LIMIT = 5;
@@ -331,6 +418,8 @@ export interface LocalAgentDefinition<
   getSystemPrompt?: (context: {
     config: Config;
     toolRegistry: ToolRegistry;
+    /** Resolved asynchronously for the invocation's model before rendering. */
+    declaredToolNames?: ReadonlySet<string>;
   }) => string;
 
   /**
@@ -439,7 +528,7 @@ export interface RunConfig {
   maxTimeMinutes?: number;
   /**
    * The maximum number of conversational turns.
-   * Ordinary local Subagent execution defaults to 150 turns when omitted.
+   * Ordinary local Subagent execution defaults to 300 turns when omitted.
    */
   maxTurns?: number;
 }

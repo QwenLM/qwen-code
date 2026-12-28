@@ -26,6 +26,7 @@ export const WORKSPACE_HOOKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': 'Enabled',
   'workspaceHooks.disabled': 'Disabled',
   'workspaceHooks.allDisabled': 'Disable all hooks',
+  'workspaceHooks.showLegacyTimeoutWarnings': 'Show legacy timeout warnings',
   'workspaceHooks.restartNote':
     'Restart the daemon for changes to this setting to take effect in existing sessions.',
   'workspaceHooks.systemLocked': 'Managed by system settings. Read-only.',
@@ -80,6 +81,72 @@ export const WORKSPACE_HOOKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspaceHooks.deleteConfirm': 'Delete from settings',
   'workspaceHooks.emptyFiltered': 'No hooks match this filter.',
 };
+export const WORKSPACE_HOOKS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'hooks.manage': 'フックを管理',
+  'hooks.disableThis': 'このフックを無効化',
+  'workspaceHooks.title': 'フック',
+  'workspaceHooks.loading': 'フックを読み込み中…',
+  'workspaceHooks.empty': 'このワークスペースにはフックが設定されていません。',
+  'workspaceHooks.enabled': '有効',
+  'workspaceHooks.disabled': '無効',
+  'workspaceHooks.allDisabled': 'すべてのフックを無効化',
+  'workspaceHooks.showLegacyTimeoutWarnings': '旧形式のタイムアウト警告を表示',
+  'workspaceHooks.restartNote':
+    'この設定の変更を既存のセッションに反映するには、デーモンを再起動してください。',
+  'workspaceHooks.systemLocked':
+    'システム設定で管理されています。読み取り専用です。',
+  'workspaceHooks.ambiguous':
+    '複数のエントリがこのキーを共有しています。代わりに設定ファイルを編集してください。',
+  'workspaceHooks.reason.bareMode': 'ベアモード',
+  'workspaceHooks.reason.safeMode': 'セーフモード',
+  'workspaceHooks.reason.allHooksDisabled': 'すべてのフックが無効です',
+  'workspaceHooks.reason.untrusted': '信頼されていないワークスペース',
+  'workspaceHooks.reason.pendingApproval': '承認待ち',
+  'workspaceHooks.reason.rejected': '承認が拒否されました',
+  'workspaceHooks.reason.registryDisabled': 'レジストリで無効',
+  'workspaceHooks.reason.settingsDisabled': '設定で無効',
+  'workspaceHooks.reason.autoMuted': '失敗により自動ミュート',
+  'workspaceHooks.reloadIncomplete':
+    '変更は保存されましたが、一部のアクティブなセッションでは再読み込みされていません。',
+  'workspaceHooks.writesUnavailable':
+    'このデーモンではフックを編集できません (読み取り専用)。',
+  'workspaceHooks.untrustedWriteNote':
+    'ワークスペースが信頼されていないため、プロジェクトスコープのフックの編集は無効です。',
+  'workspaceHooks.masterScope': (v) => `スコープ: ${v?.scope ?? ''}`,
+  'workspaceHooks.brokenBanner': (v) =>
+    `${v?.count ?? 0} 件のフックが静的に破損しています (実行ファイルまたはスクリプトが存在しない、またはクロスプラットフォームのパス)。`,
+  'workspaceHooks.partialSave':
+    '一部のフック変更は保存されましたが、別のスコープで失敗しました。再試行する前に、更新されたリストを確認してください。',
+  'workspaceHooks.disableAllBroken': '壊れたフックをすべて無効化',
+  'workspaceHooks.bulkScopeNote':
+    'セッションフックは設定項目ではないため、一括操作では変更されません。',
+  'workspaceHooks.actionFailed': 'フックの変更を保存できませんでした。',
+  'workspaceHooks.filter.all': 'すべて',
+  'workspaceHooks.filter.broken': '破損',
+  'workspaceHooks.filter.disabled': '無効',
+  'workspaceHooks.healthOk': 'OK',
+  'workspaceHooks.healthWarning': '警告',
+  'workspaceHooks.healthBroken': '破損',
+  'workspaceHooks.health.missing_executable': '実行ファイルが見つかりません',
+  'workspaceHooks.health.missing_script': 'スクリプトが見つかりません',
+  'workspaceHooks.health.platform_path_mismatch':
+    'パスが別のプラットフォームを指しています',
+  'workspaceHooks.health.legacy_ms_timeout':
+    'タイムアウトは旧形式のミリ秒のようです',
+  'workspaceHooks.disabledByKey': '設定で無効',
+  'workspaceHooks.enable': 'フックを有効化',
+  'workspaceHooks.disable': 'フックを無効化',
+  'workspaceHooks.reinjectNote':
+    'hooks.disabled に保存されるため、外部ツールがフックを再注入しても無効のままになります。',
+  'workspaceHooks.delete': '削除',
+  'workspaceHooks.deleteTitle': 'このフックを削除しますか?',
+  'workspaceHooks.deleteDescription': (v) =>
+    `このフックを設定から完全に削除します。スコープ: ${v?.scope ?? ''}.`,
+  'workspaceHooks.deleteCancel': 'キャンセル',
+  'workspaceHooks.deleteConfirm': '設定から削除',
+  'workspaceHooks.emptyFiltered':
+    'このフィルターに一致するフックはありません。',
+};
 
 export const WORKSPACE_HOOKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'hooks.manage': '管理 Hooks',
@@ -90,6 +157,7 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': '已启用',
   'workspaceHooks.disabled': '已禁用',
   'workspaceHooks.allDisabled': '禁用全部 Hooks',
+  'workspaceHooks.showLegacyTimeoutWarnings': '显示旧版超时警告',
   'workspaceHooks.restartNote':
     '更改此设置后，需重启守护进程才会对现有会话生效。',
   'workspaceHooks.systemLocked': '由系统设置控制，仅供查看。',
@@ -151,6 +219,7 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': '已啟用',
   'workspaceHooks.disabled': '已禁用',
   'workspaceHooks.allDisabled': '停用全部 Hooks',
+  'workspaceHooks.showLegacyTimeoutWarnings': '顯示舊版逾時警告',
   'workspaceHooks.restartNote':
     '變更此設定後，需重新啟動守護行程才會對現有工作階段生效。',
   'workspaceHooks.systemLocked': '由系統設定控制，僅供檢視。',
@@ -212,6 +281,8 @@ export const WORKSPACE_HOOKS_MESSAGES_RU: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': 'Включено',
   'workspaceHooks.disabled': 'Отключено',
   'workspaceHooks.allDisabled': 'Отключить все хуки',
+  'workspaceHooks.showLegacyTimeoutWarnings':
+    'Показывать предупреждения об устаревших тайм-аутах',
   'workspaceHooks.restartNote':
     'Чтобы изменения вступили в силу в текущих сеансах, перезапустите демон.',
   'workspaceHooks.systemLocked':
@@ -277,6 +348,8 @@ export const WORKSPACE_HOOKS_MESSAGES_AR: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': 'مفعّل',
   'workspaceHooks.disabled': 'معطّل',
   'workspaceHooks.allDisabled': 'تعطيل جميع الخطافات',
+  'workspaceHooks.showLegacyTimeoutWarnings':
+    'عرض تحذيرات المهلة بالتنسيق القديم',
   'workspaceHooks.restartNote':
     'أعد تشغيل الخدمة لتطبيق هذا التغيير على الجلسات الحالية.',
   'workspaceHooks.systemLocked':

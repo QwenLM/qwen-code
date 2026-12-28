@@ -229,4 +229,39 @@ describe('shard broadcast result merging', () => {
     expect(merged.sessionsRefreshed).toEqual(['s1']);
     expect(retire).not.toHaveBeenCalled();
   });
+
+  it('reports modelPreferencesOnly workspaceReload sibling failures without retiring shards', async () => {
+    const primary = makeTarget('primary', async () => ({}));
+    const sibling = makeTarget('sibling', async () => {
+      throw new Error('reload failed');
+    });
+    const retire = vi.fn(async () => {});
+    const warnings: string[] = [];
+    const withWorkspaceControl = vi.fn(async (_channel, fn) => fn());
+    const err = await fanOutWorkspaceCommandToShards(
+      makeContext([primary, sibling], {
+        retireUnacknowledged: retire,
+        onWarning: (message) => warnings.push(message),
+        withWorkspaceControl,
+      }),
+      primary,
+      { sessionsRefreshed: ['s1'] },
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/ws', modelPreferencesOnly: true },
+      1000,
+    ).catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(WorkspaceChangePartiallyAppliedError);
+    expect((err as WorkspaceChangePartiallyAppliedError).kind).toBe('settings');
+    expect(
+      (err as WorkspaceChangePartiallyAppliedError).unacknowledgedChannelIds,
+    ).toEqual(['sibling']);
+    expect(retire).not.toHaveBeenCalled();
+    expect(withWorkspaceControl).toHaveBeenCalledWith(
+      sibling.harness,
+      expect.any(Function),
+      true,
+      false,
+    );
+    expect(warnings.some((w) => w.includes('reload failed'))).toBe(true);
+  });
 });

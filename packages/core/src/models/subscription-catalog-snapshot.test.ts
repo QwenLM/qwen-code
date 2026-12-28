@@ -295,6 +295,9 @@ describe('Subscription catalog shared snapshot', () => {
     expect(config.getSubscriptionModelIds()).toEqual(['cached-chat']);
     expect(config.getSubscriptionModelIds('image')).toEqual(['cached-image']);
     expect(
+      config.getResolvedModel(AuthType.QWEN_SUBSCRIPTION, 'cached-image'),
+    ).toMatchObject({ imageOnly: true, supportsImageGeneration: true });
+    expect(
       config.getResolvedModel(AuthType.QWEN_SUBSCRIPTION, 'cached-chat')
         ?.generationConfig.contextWindowSize,
     ).toBe(512000);
@@ -313,6 +316,105 @@ describe('Subscription catalog shared snapshot', () => {
         .getAvailableModelsForAuthType(AuthType.USE_OPENAI)
         .map((m) => m.id),
     ).toEqual(['gpt-4.1']);
+  });
+
+  it('preserves scenes-only subscription routes across reloadModelProvidersConfig', async () => {
+    writeCachedCredentials({ revision: 'rev-scenes-only' });
+
+    const config = new ModelsConfig({
+      initialAuthType: AuthType.USE_OPENAI,
+      modelProvidersConfig: { openai: [{ id: 'gpt-4o' }] },
+    });
+    vi.spyOn(
+      QwenSubscriptionSession.prototype,
+      'getScenes',
+    ).mockResolvedValueOnce({
+      scenes: {
+        image: [{ id: 'scene-only-image' }],
+        fast: [{ id: 'scene-only-fast' }],
+      },
+      cached: false,
+    });
+    await config.refreshSubscriptionScenes();
+    vi.mocked(subscriptionModels.readCachedSubscriptionCatalog).mockClear();
+
+    writeCachedCredentials({
+      revision: 'rev-other',
+      models: ['other-account-chat'],
+    });
+
+    config.reloadModelProvidersConfig({
+      openai: [{ id: 'gpt-4.1' }],
+    });
+
+    expect(
+      subscriptionModels.readCachedSubscriptionCatalog,
+    ).not.toHaveBeenCalled();
+    expect(config.getSubscriptionModelIds()).toEqual([]);
+    expect(config.getSubscriptionModelIds('image')).toEqual([
+      'scene-only-image',
+    ]);
+    expect(
+      config.getResolvedModel(AuthType.QWEN_SUBSCRIPTION, 'scene-only-image'),
+    ).toMatchObject({ imageOnly: true, supportsImageGeneration: true });
+    expect(
+      config.getResolvedModel(AuthType.QWEN_SUBSCRIPTION, 'scene-only-fast'),
+    ).toMatchObject({ fastOnly: true });
+  });
+
+  it('preserves models-only subscription routes and metadata across reloadModelProvidersConfig', async () => {
+    writeCachedCredentials({ revision: 'rev-models-only' });
+
+    const config = new ModelsConfig({
+      initialAuthType: AuthType.USE_OPENAI,
+      modelProvidersConfig: { openai: [{ id: 'gpt-4o' }] },
+    });
+    vi.spyOn(
+      QwenSubscriptionSession.prototype,
+      'getModels',
+    ).mockResolvedValueOnce({
+      models: ['models-only-chat'],
+      modelMetadata: [
+        {
+          id: 'models-only-chat',
+          name: 'Models Only Chat',
+          contextWindowSize: 512000,
+        },
+      ],
+      cached: false,
+    });
+    await config.refreshSubscriptionModels();
+    vi.mocked(subscriptionModels.readCachedSubscriptionCatalog).mockClear();
+
+    writeCachedCredentials({
+      revision: 'rev-other',
+      scenes: { image: [{ id: 'other-account-image' }] },
+    });
+
+    config.reloadModelProvidersConfig({
+      openai: [{ id: 'gpt-4.1' }],
+    });
+
+    expect(
+      subscriptionModels.readCachedSubscriptionCatalog,
+    ).not.toHaveBeenCalled();
+    expect(config.getSubscriptionModelIds()).toEqual(['models-only-chat']);
+    expect(config.getSubscriptionModelIds('image')).toEqual([]);
+    expect(
+      config.getResolvedModel(AuthType.QWEN_SUBSCRIPTION, 'models-only-chat'),
+    ).toMatchObject({
+      name: 'Models Only Chat',
+      generationConfig: expect.objectContaining({ contextWindowSize: 512000 }),
+    });
+    expect(
+      config.getAvailableModelsForAuthType(AuthType.QWEN_SUBSCRIPTION),
+    ).toEqual([
+      expect.objectContaining({
+        id: 'models-only-chat',
+        label: 'Models Only Chat',
+        contextWindowSize: 512000,
+      }),
+    ]);
   });
 
   it('preserves account switch detection and refreshSubscriptionModels / refreshSubscriptionScenes flows', async () => {

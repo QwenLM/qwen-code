@@ -11,6 +11,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 import { PRIVATE_PARENT_CAPABILITY_META_KEY } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import {
+  DESKTOP_PROJECT_CAPABILITY,
   ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -36,6 +37,10 @@ import {
   SAME_HOST_STAGING_CAPABILITY_META_KEY,
   type SameHostStagingCapability,
 } from '../utils/same-host-staging.js';
+import {
+  META_KEYS,
+  QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 interface NegotiatedChannelCapabilities {
   activeWork?: {
@@ -54,6 +59,7 @@ export function createChannelInitializeRequest(
   privateParentCapability: string,
   delegateReadTextFileToClient: boolean,
   sameHostStaging?: SameHostStagingCapability,
+  desktopProject?: boolean,
 ): InitializeRequest {
   return {
     protocolVersion: PROTOCOL_VERSION,
@@ -75,9 +81,12 @@ export function createChannelInitializeRequest(
     },
     clientCapabilities: {
       _meta: {
-        'qwen.goalProposals': true,
-        'qwen.asyncUserQuestions': true,
-        'qwen.mcpAppHost': true,
+        [META_KEYS.goalProposals]: true,
+        [META_KEYS.asyncQuestions]: true,
+        [QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY]: true,
+        [META_KEYS.videoArtifacts]: true,
+        [META_KEYS.mcpAppHost]: true,
+        ...(desktopProject ? { [DESKTOP_PROJECT_CAPABILITY]: true } : {}),
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
         ...(sameHostStaging
           ? { [SAME_HOST_STAGING_CAPABILITY_META_KEY]: sameHostStaging }

@@ -217,15 +217,16 @@ public class JdbcManagedExtensionRecordStore
         return ManagedExtensionAgentLaunch.readContributions(this, tenantId, sessionId, ref);
     }
 
-    public Map<String, WebShellModelContext> findModelContexts(
-            String tenantId, List<String> sessionIds) {
+    public Map<String, WebShellModelContext> findModelContexts(String tenantId, List<String> sessionIds) {
         return findModelContexts(jdbc, tenantId, sessionIds);
     }
-
     public ModelDiagnostics findModelDiagnostics(String tenantId, String sessionId) {
         return modelDiagnostics.findModelDiagnostics(tenantId, sessionId);
     }
-
+    @Override
+    public Long countSessionTurns(String tenantId, String sessionId) {
+        return modelDiagnostics.countSessionTurns(tenantId, sessionId);
+    }
     public JsonNode findActivityStatistics(String tenantId, String sessionId) {
         return activityDiagnostics.find(tenantId, sessionId,
                 ManagedActivityDiagnostics.STATS, "latest");
@@ -459,7 +460,7 @@ public class JdbcManagedExtensionRecordStore
             if ("history_maintenance".equals(domain)) {
                 JsonNode maintenance = readBody(resources.apply(payload.path("recordRef").path("resourceId").asText()));
                 ManagedHistoryMaintenanceRecords.requireRecord(maintenance);
-                if (maintenance.path("schemaVersion").asInt() == 2 && !maintenance.path("modelStatsRef").isNull()) {
+                if (maintenance.path("schemaVersion").asInt() >= 2 && !maintenance.path("modelStatsRef").isNull()) {
                     modelDiagnostics.projectModelStatistics(tenantId, workspaceId, sessionId, event,
                             maintenance.path("modelStatsRef"), resources, occurredAt);
                 }

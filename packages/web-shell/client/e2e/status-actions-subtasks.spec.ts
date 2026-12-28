@@ -21,6 +21,7 @@ const features = [
   'workspace_session_metadata',
   'workspace_qualified_rest_core',
   'session_sub_session_send',
+  'session_shell_command',
 ];
 
 function taskScenario(sessionId: string) {

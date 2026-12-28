@@ -256,6 +256,7 @@ describe('Managed full-text content search (B2-S2)', () => {
         'ms-1',
         'ms-2',
       ]);
+      expect(second.truncated).toBe(true);
       // Second call skips /sessions/search completely after unsupported status was cached.
       expect(calledPaths).toEqual([
         '/api/agent/web-shell/v1/sessions/search',
@@ -438,6 +439,41 @@ describe('Managed full-text content search (B2-S2)', () => {
     expect(stuckCalls).toBe(2);
     expect(stuck.hits.map((h) => h.session.sessionId)).toEqual(['a-dup']);
     expect(stuck.truncated).toBe(true);
+
+    // Overflow on a single page with no nextCursor still sets truncated=true.
+    let overflowCalls = 0;
+    const overflowProvider = createJavaManagedAgentProvider({
+      baseUrl: 'http://legacy-overflow-no-cursor.test',
+      fetch: (async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input.toString(),
+        );
+        if (url.pathname.endsWith('/sessions/search')) {
+          return jsonResponse({ error: { code: 'not_found' } }, 404);
+        }
+        overflowCalls += 1;
+        return jsonResponse({
+          data: [
+            javaSession('ov-1', 'Billing alpha 1', 'ws-alpha'),
+            javaSession('ov-2', 'Billing alpha 2', 'ws-alpha'),
+            javaSession('ov-3', 'Billing alpha 3', 'ws-alpha'),
+          ],
+          hasMore: false,
+        });
+      }) as typeof fetch,
+    });
+    const overflowNoCursor = await overflowProvider.searchSessions!({
+      clientId: 'c1',
+      query: 'billing',
+      workspaceId: 'ws-alpha',
+      limit: 2,
+    });
+    expect(overflowCalls).toBe(1);
+    expect(overflowNoCursor.hits.map((h) => h.session.sessionId)).toEqual([
+      'ov-1',
+      'ov-2',
+    ]);
+    expect(overflowNoCursor.truncated).toBe(true);
   });
 
   it('rethrows non-fallback HTTP 500 errors without disabling future content searches', async () => {

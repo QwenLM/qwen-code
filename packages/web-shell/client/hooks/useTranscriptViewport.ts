@@ -14,6 +14,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { useDaemonHistoryNavigationStore } from '../daemon/session/DaemonSessionProvider';
+import { WEB_SHELL_HISTORICAL_MAX_PAGES } from '../constants/sessions';
 import {
   transcriptBlocksToLocalizedMessages,
   type Translator,
@@ -56,6 +57,7 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
     blockId: string;
     token: number;
     searchMatch?: ConversationSearchMatch;
+    passive?: boolean;
   }>();
   const pinnedPage = useRef<string | undefined>(undefined);
   const range =
@@ -202,9 +204,14 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   );
 
   const continueLive = useCallback(
-    (blockId?: string, searchMatch?: ConversationSearchMatch) => {
+    (
+      blockId?: string,
+      searchMatch?: ConversationSearchMatch,
+      passive = false,
+    ) => {
       returnToLive();
-      if (blockId) setTarget({ blockId, token: intent.current, searchMatch });
+      if (blockId)
+        setTarget({ blockId, token: intent.current, searchMatch, passive });
     },
     [returnToLive],
   );
@@ -212,6 +219,15 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   const load = useCallback(
     async (direction: 'older' | 'newer', beforeAdmit?: () => void) => {
       if (loading || boundaryLoading.current || selecting.current || !range)
+        return;
+      // On short pages, read-ahead can reach the next boundary while the
+      // reader still needs the page it would evict. Wait for the next scroll.
+      if (
+        direction === 'newer' &&
+        range.newer.kind === 'loadable' &&
+        range.pageIds.length >= WEB_SHELL_HISTORICAL_MAX_PAGES &&
+        pinnedPage.current === range.pageIds[0]
+      )
         return;
       boundaryLoading.current = true;
       retryAction.current = { direction };

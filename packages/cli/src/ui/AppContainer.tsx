@@ -392,6 +392,18 @@ export function shouldDrainMessageQueue({
   );
 }
 
+function activeGoalTarget(config: Config) {
+  try {
+    const goal = config.getGoalRuntime().getSnapshot().goal;
+    if (goal?.status === 'active') {
+      return { goalId: goal.goalId, revision: goal.revision };
+    }
+  } catch {
+    // Goal persistence can be disabled for this session.
+  }
+  return undefined;
+}
+
 export function useQueuedSubmissionDrain({
   config,
   isConfigInitialized,
@@ -481,20 +493,9 @@ export function useQueuedSubmissionDrain({
       return;
     }
 
-    let goalControlMode: Parameters<typeof popNextSubmission>[0] = 'normal';
-    try {
-      const status = config.getGoalRuntime().getSnapshot().goal?.status;
-      // Only an actively-running Goal holds ordinary input: while a Goal turn
-      // is in flight the message can't be delivered, so it queues (criterion
-      // #2). In paused/blocked/usage_limited nothing is running, so the queue
-      // drains normally — holding input there stranded it until /goal clear.
-      if (status === 'active') {
-        goalControlMode = 'priority';
-      }
-    } catch {
-      // Goal persistence can be disabled for this session.
-    }
-    const submission = popNextSubmission(goalControlMode);
+    const submission = popNextSubmission(
+      activeGoalTarget(config) ? 'priority' : 'normal',
+    );
     if (submission === null) return;
     if (
       submission.kind === 'peer' &&
@@ -598,10 +599,9 @@ export function useQueuedSubmissionDrain({
             ? {}
             : { shellMode: submission.shellMode }),
           onAdmissionFailed: () => {
-            // Deferred until idle, the same recovery the direct /btw
-            // path uses: admission failed because a turn is active.
+            // A failed admission must not turn Goal steering into Ctrl+Q.
             restoreMessages(
-              [submission.modelText],
+              [submission.goalSteer ?? submission.modelText],
               submission.submittedPrompt,
               true,
               submission.shellMode,
@@ -1978,6 +1978,7 @@ export const AppContainer = (props: AppContainerProps) => {
     isVisionModelMode,
     isCompactionModelMode,
     isImageModelMode,
+    isVideoModelMode,
     modelDialogPersistScope,
     openModelDialog,
     closeModelDialog,
@@ -2175,6 +2176,13 @@ export const AppContainer = (props: AppContainerProps) => {
   );
   const cancelOngoingRequestRef = useRef<() => void>(() => {});
 
+  const [isArtifactsDialogOpen, setIsArtifactsDialogOpen] = useState(false);
+  const openArtifactsDialog = useCallback(() => {
+    setIsArtifactsDialogOpen(true);
+  }, []);
+  const closeArtifactsDialog = useCallback(() => {
+    setIsArtifactsDialogOpen(false);
+  }, []);
   // /diff opens a per-turn diff dialog. Unlike rewind, no double-press or
   // history-bound guard is needed, so the open/close handlers can live here
   // (no ref bridge required).
@@ -2326,6 +2334,7 @@ export const AppContainer = (props: AppContainerProps) => {
       openResumeDialog,
       openRewindSelector: (origin?: 'slash-command') =>
         openRewindSelectorRef.current(origin),
+      openArtifactsDialog,
       openDiffDialog,
       handleResume,
       handleBranch,
@@ -2362,6 +2371,7 @@ export const AppContainer = (props: AppContainerProps) => {
       handleBranch,
       openDeleteDialog,
       openHelpDialog,
+      openArtifactsDialog,
       openDiffDialog,
       config,
     ],
@@ -2658,6 +2668,7 @@ export const AppContainer = (props: AppContainerProps) => {
         | 'claimDirectUserAdmission'
         | 'claimGoalTurn'
         | 'hasQueuedUserMessages'
+        | 'getWaitingShellId'
         | 'getPendingSubmissionCount'
       > & {
         waitForReservationSettlement: () => Promise<void>;
@@ -2686,6 +2697,7 @@ export const AppContainer = (props: AppContainerProps) => {
     thought,
     cancelOngoingRequest,
     preemptGoalTurn,
+    shouldHoldShellWait,
     retryLastPrompt,
     handleApprovalModeChange,
     activePtyId,
@@ -2832,13 +2844,19 @@ export const AppContainer = (props: AppContainerProps) => {
     disabled: agentViewState.activeView !== 'main',
   });
 
+  const getActiveGoalTarget = useCallback(
+    () => activeGoalTarget(config),
+    [config],
+  );
   const {
     messageQueue,
     pendingSubmissionCount,
     addMessage,
     enqueueGoalTurn,
     peekNextUserBatchKey,
+    hasPendingGoalSteer,
     hasQueuedUserMessages,
+    getWaitingShellId,
     getPendingSubmissionCount,
     getQueuedPeerCount,
     claimGoalTurn,
@@ -2850,7 +2868,7 @@ export const AppContainer = (props: AppContainerProps) => {
     drainQueue,
     addPeerMessage,
     restorePeerMessage,
-  } = useMessageQueue();
+  } = useMessageQueue(getActiveGoalTarget, shouldHoldShellWait);
 
   // While a Mod hooks prompt.submit, prompts typed during a turn are not
   // steered into it at a tool boundary: they wait for the turn to end and are
@@ -2863,6 +2881,7 @@ export const AppContainer = (props: AppContainerProps) => {
     claimDirectUserAdmission,
     claimGoalTurn,
     hasQueuedUserMessages,
+    getWaitingShellId,
     getPendingSubmissionCount,
     waitForReservationSettlement,
     submissionInFlightRef,
@@ -2931,16 +2950,25 @@ export const AppContainer = (props: AppContainerProps) => {
 
   useEffect(() => {
     const host: GoalTurnHost = {
+      isBackgroundShellRunning: (id) =>
+        config.getBackgroundShellRegistry().get(id)?.status === 'running',
+      hasPendingSteer: hasPendingGoalSteer,
       startGoalTurn: async (input) => {
         enqueueGoalTurn(input);
       },
       preemptGoalTurn: (reason) => {
-        removeGoalTurns();
         preemptGoalTurn(reason);
+        removeGoalTurns();
       },
     };
     return config.bindGoalTurnHost(host);
-  }, [config, enqueueGoalTurn, preemptGoalTurn, removeGoalTurns]);
+  }, [
+    config,
+    enqueueGoalTurn,
+    hasPendingGoalSteer,
+    preemptGoalTurn,
+    removeGoalTurns,
+  ]);
 
   const remoteInput = useRemoteInput();
   useEffect(() => {
@@ -3884,9 +3912,9 @@ export const AppContainer = (props: AppContainerProps) => {
       //     loading text).
       //   - Queue was empty (popped === null): if the user queued more input,
       //     they've moved on — don't undo their previous prompt.
-      //   - No pending stream item carries meaningful content. `tool_group` is
-      //     non-synthetic regardless of status (executing/canceled/done), so
-      //     this also covers the tool-execution cancel case.
+      //   - No pending foreground tool work, even before a row appears.
+      //     A tool_group counts as output even after completion or cancellation.
+      //   - No pending stream item carries meaningful content.
       //   - Items committed AFTER the last user prompt are all synthetic
       //     (info/error/warning/cancel notice).
       //
@@ -3894,9 +3922,7 @@ export const AppContainer = (props: AppContainerProps) => {
       // history, including any INFO/pending item just appended by
       // cancelOngoingRequest, and slices them all off together with the user
       // item. No flicker because React batches with the same render pass.
-      // Each bail-out below is silent in production; toggle DEBUG=1 to
-      // diagnose "ESC pressed but my prompt didn't return to the input box"
-      // by reading which guard fired.
+      // Use DEBUG=1 to see which guard prevented auto-restore.
       if (!draftWasEmpty) {
         debugLogger.debug('auto-restore bail: buffer was non-empty');
         return;
@@ -3949,9 +3975,12 @@ export const AppContainer = (props: AppContainerProps) => {
         buffer.setText(draft.text);
       };
 
-      if (pendingHistoryItems.some((item) => item.type === 'tool_group')) {
+      if (
+        info?.hasPendingToolWork ||
+        pendingHistoryItems.some((item) => item.type === 'tool_group')
+      ) {
         debugLogger.debug(
-          'auto-restore bail: tool execution is pending or committed',
+          'auto-restore bail: tool work is preparing, executing, or committed',
         );
         return;
       }
@@ -4489,6 +4518,7 @@ export const AppContainer = (props: AppContainerProps) => {
     isHelpDialogOpen ||
     isExtensionsManagerDialogOpen ||
     isRewindSelectorOpen ||
+    isArtifactsDialogOpen ||
     isDiffDialogOpen ||
     isSkillReviewDialogOpen ||
     bgTasksDialogOpen ||
@@ -4934,7 +4964,9 @@ export const AppContainer = (props: AppContainerProps) => {
     dismissSkillReviewDialog,
     isBackgroundTasksDialogOpen: bgTasksDialogOpen,
     closeBackgroundTasksDialog: closeBgTasksDialog,
+    isArtifactsDialogOpen,
     isDiffDialogOpen,
+    closeArtifactsDialog,
     closeDiffDialog,
     isStatsDialogOpen,
     closeStatsDialog,
@@ -5412,6 +5444,7 @@ export const AppContainer = (props: AppContainerProps) => {
       isVisionModelMode,
       isCompactionModelMode,
       isImageModelMode,
+      isVideoModelMode,
       modelDialogPersistScope,
       isTrustDialogOpen,
       activeArenaDialog,
@@ -5538,7 +5571,8 @@ export const AppContainer = (props: AppContainerProps) => {
       // Rewind selector
       isRewindSelectorOpen,
       rewindEscPending,
-      // Diff dialog
+      // Artifact and diff dialogs
+      isArtifactsDialogOpen,
       isDiffDialogOpen,
     }),
     [
@@ -5565,6 +5599,7 @@ export const AppContainer = (props: AppContainerProps) => {
       isVisionModelMode,
       isCompactionModelMode,
       isImageModelMode,
+      isVideoModelMode,
       modelDialogPersistScope,
       isTrustDialogOpen,
       activeArenaDialog,
@@ -5691,7 +5726,8 @@ export const AppContainer = (props: AppContainerProps) => {
       // Rewind selector
       isRewindSelectorOpen,
       rewindEscPending,
-      // Diff dialog
+      // Artifact and diff dialogs
+      isArtifactsDialogOpen,
       isDiffDialogOpen,
     ],
   );
@@ -5790,8 +5826,10 @@ export const AppContainer = (props: AppContainerProps) => {
       openRewindSelector,
       closeRewindSelector,
       handleRewindConfirm,
-      // Diff dialog
+      // Artifact and diff dialogs
+      openArtifactsDialog,
       openDiffDialog,
+      closeArtifactsDialog,
       closeDiffDialog,
     }),
     [
@@ -5882,8 +5920,10 @@ export const AppContainer = (props: AppContainerProps) => {
       openRewindSelector,
       closeRewindSelector,
       handleRewindConfirm,
-      // Diff dialog
+      // Artifact and diff dialogs
+      openArtifactsDialog,
       openDiffDialog,
+      closeArtifactsDialog,
       closeDiffDialog,
     ],
   );

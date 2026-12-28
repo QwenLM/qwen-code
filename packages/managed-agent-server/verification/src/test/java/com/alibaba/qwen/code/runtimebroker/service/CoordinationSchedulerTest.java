@@ -47,7 +47,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -366,7 +365,7 @@ class CoordinationSchedulerTest {
                 }, 0, TimeUnit.MILLISECONDS);
                 long jitterNanos = (index % 16) * 20_000L;
                 if (jitterNanos > 0L) {
-                    LockSupport.parkNanos(jitterNanos);
+                    spinWaitNanos(jitterNanos);
                 }
                 boolean cancelled = future.cancel(true);
                 if (!cancelled) {
@@ -413,7 +412,7 @@ class CoordinationSchedulerTest {
                 }, 0, TimeUnit.MILLISECONDS);
                 long jitterNanos = (index % 8) * 15_000L;
                 if (jitterNanos > 0L) {
-                    LockSupport.parkNanos(jitterNanos);
+                    spinWaitNanos(jitterNanos);
                 }
                 boolean cancelled = future.cancel(true);
                 assertTrue(cancelled, "cancel(true) must win before 5s sleep completes on iteration " + index);
@@ -428,6 +427,15 @@ class CoordinationSchedulerTest {
         } finally {
             scheduler.shutdownNow();
             assertTrue(scheduler.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    // Avoid LockSupport.parkNanos for sub-millisecond jitter: Windows rounds short parks up to
+    // the ~15.6 ms system clock tick, pushing 2,750 jittered iterations past the 30s timeout.
+    private static void spinWaitNanos(long durationNanos) {
+        long deadline = System.nanoTime() + durationNanos;
+        while (System.nanoTime() - deadline < 0L) {
+            Thread.onSpinWait();
         }
     }
 

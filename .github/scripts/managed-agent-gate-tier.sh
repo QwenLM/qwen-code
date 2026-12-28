@@ -3,7 +3,7 @@
 # Choose the Managed Agent tier and print it to GITHUB_OUTPUT.
 set -euo pipefail
 
-run_reports_full() {
+run_reports_full_linux() {
   local run="$1"
   local event prs run_branch metadata current_pr current_sha current_ref jobs
 
@@ -46,8 +46,8 @@ if [[ "${COVERAGE}" != 'none' ]]; then
         urls="$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs?check_name=Managed%20Agent%20full%20suite&per_page=100" \
           --jq '.check_runs[] | select(.status != "completed" or .conclusion == "success") | .details_url')" || exit 1
         for run in $({ grep -oE '/runs/[0-9]+/' <<< "${urls}" || true; } | tr -dc '0-9\n' | sort -u); do
-          if run_reports_full "${run}"; then
-            echo "Run ${run} already covers ${HEAD_SHA}."
+          if run_reports_full_linux "${run}"; then
+            echo "Approval run ${run} already covers the full Linux suite at ${HEAD_SHA}."
             tier=none
             break
           fi

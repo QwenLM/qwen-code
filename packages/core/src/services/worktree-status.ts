@@ -10,8 +10,15 @@ import * as path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { gitEnv, runGitCapture } from '../utils/git-branches.js';
-import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
+import { gitEnv } from '../utils/git-branches.js';
+import {
+  getFilterDisabledConfigArgs,
+  NO_EXEC_CONFIG,
+} from '../utils/gitUtils.js';
+import {
+  runWorktreeStatusNoExec,
+  type WorktreeHasWorkOptions,
+} from './git-worktree-safe-git.js';
 import {
   DISPOSABLE_IGNORED_ROOTS,
   DISPOSABLE_IGNORED_SUBPATHS,
@@ -59,6 +66,11 @@ const disposableDirs = [
 ].map((dir) => `/${dir}`);
 
 export type WorktreeStatusMode = 'agent-completion' | 'reaper' | 'stale-sweep';
+
+export interface WorktreeStatusOptions extends WorktreeHasWorkOptions {
+  mode?: WorktreeStatusMode;
+  sourceRepoPath?: string;
+}
 
 export function isBuildCandidate(entry: string): boolean {
   // Keep collapsed children of package-local caches (R6-1). Only dist
@@ -174,29 +186,42 @@ export async function hasNonBuildEntries(
 
 export async function hasWorktreeStatusChanges(
   worktreePath: string,
-  mode: WorktreeStatusMode,
-  worktreeRoot?: string,
-  sourceRepoPath?: string,
+  {
+    mode = 'reaper',
+    worktreeRoot,
+    sourceRepoPath,
+    uncarriedOnly,
+    waiveSymlinks = true,
+  }: WorktreeStatusOptions,
 ): Promise<boolean> {
   try {
     await fs.access(path.join(worktreePath, '.git'));
     const agentCompletion = mode === 'agent-completion';
     const args = [
-      ...NO_EXEC_CONFIG,
       '--no-optional-locks',
       'status',
       '--porcelain',
       '--untracked-files=normal',
       '--ignored=matching',
+      '-z',
     ];
-    const { stdout, stderr } = agentCompletion
-      ? await execFileAsync('git', [...args, '-z'], {
-          cwd: worktreePath,
-          env: agentWorktreeGitEnv(),
-          timeout: 30_000,
-          maxBuffer: 10 * 1024 * 1024,
-        })
-      : await runGitCapture(worktreePath, args);
+    const env = agentCompletion ? agentWorktreeGitEnv() : undefined;
+    const { stdout, stderr } = env
+      ? await execFileAsync(
+          'git',
+          [
+            ...NO_EXEC_CONFIG,
+            ...(await getFilterDisabledConfigArgs(worktreePath, env)),
+            ...args,
+          ],
+          {
+            cwd: worktreePath,
+            env: { ...env, GIT_ALLOW_PROTOCOL: 'file' },
+            timeout: 30_000,
+            maxBuffer: 10 * 1024 * 1024,
+          },
+        )
+      : await runWorktreeStatusNoExec(worktreePath, args);
     // `git status` reports a directory it cannot open as a stderr warning
     // with exit 0, so that content is absent from stdout with no line to
     // preserve it — the one read error that arrives without rejecting.
@@ -208,14 +233,18 @@ export async function hasWorktreeStatusChanges(
       return true;
     }
     // A lossy decode of a raw -z path can point at a different file.
-    if (agentCompletion && stdout.includes('\uFFFD')) return true;
+    if (stdout.includes('\uFFFD')) return true;
     const buildCandidates: string[] = [];
     let agentWaivers = 0;
-    for (const line of stdout.split(agentCompletion ? '\0' : '\n')) {
-      if (line.length === 0) continue;
-      const entry = line.slice(3);
-      if (!agentCompletion && entry.startsWith('"')) return true;
+    const allowSymlinks = waiveSymlinks && !uncarriedOnly;
+    const records = stdout.split('\0');
+    for (let i = 0; i < records.length; i++) {
+      const line = records[i]!;
+      if (!line) continue;
       const status = line.slice(0, 2);
+      if (status[0] === 'R' || status[0] === 'C') i++;
+      if (uncarriedOnly && status !== '!!') continue;
+      const entry = line.slice(3);
       const sessionMarker =
         (status === '!!' || status === '??') &&
         (entry === WORKTREE_SESSION_FILE ||
@@ -224,6 +253,13 @@ export async function hasWorktreeStatusChanges(
         if (status === '??' && !sessionMarker && !sourceRepoPath) return true;
         agentWaivers++;
       }
+      if (
+        status === '!!' &&
+        !allowSymlinks &&
+        !sessionMarker &&
+        (await isSymlinkEntry(worktreePath, entry))
+      )
+        return true;
       if (status === '!!' && isBuildCandidate(entry)) {
         buildCandidates.push(entry);
         continue;
@@ -239,10 +275,12 @@ export async function hasWorktreeStatusChanges(
             entry,
             (rel) => isSymlinkEntry(worktreePath, rel, agentCompletion),
             worktreeRoot,
+            { waiveSymlinks: allowSymlinks },
           )))
       ) {
         waived = 'disposable-output';
       } else if (
+        allowSymlinks &&
         (status === '!!' || status === '??') &&
         (await isSymlinkEntry(
           worktreePath,

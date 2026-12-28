@@ -176,7 +176,7 @@ describe('run-managed-local-smoke helpers', () => {
 
     const managedServeFile = path.join(
       root,
-      'packages/cli/dist/src/serve/managed-local-serve.js',
+      'packages/serve/dist/managed-local-serve.js',
     );
     fs.mkdirSync(path.dirname(managedServeFile), { recursive: true });
     fs.writeFileSync(managedServeFile, 'stub');

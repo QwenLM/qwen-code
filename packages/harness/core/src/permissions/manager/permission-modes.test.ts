@@ -105,6 +105,48 @@ const denied: ToolPermissionResult = {
   extra: { decisionPoint: 'tool.rule.deny' },
 };
 
+describe('PreToolUse approval floor', () => {
+  it('keeps DontAsk refusing hook asks', async () => {
+    const result = await checkInPermissionMode(returning(hookAsk)).check(
+      {},
+      contextIn(PermissionModes.DontAsk),
+    );
+    expect(result.kind).toBe('deny');
+  });
+  it.each([PermissionModes.Yolo, PermissionModes.Auto])(
+    'keeps a hook ask in %s without a classifier',
+    async (mode) => {
+      const result = await checkInPermissionMode(returning(hookAsk)).check(
+        {},
+        contextIn(mode),
+      );
+      expect(result.kind).toBe('ask');
+    },
+  );
+
+  it('keeps hook approval after an Auto classifier allows', async () => {
+    const classify = vi.fn(async () => ({ kind: 'allow' }) as const);
+    const result = await checkInPermissionMode(returning(hookAsk), {
+      autoClassifier: { classify },
+    }).check({}, contextIn(PermissionModes.Auto));
+    expect(result.kind).toBe('ask');
+  });
+
+  it.each([PermissionModes.Yolo, PermissionModes.Auto])(
+    'does not change ordinary rule asks in %s',
+    async (mode) => {
+      const classify = vi.fn(async () => ({ kind: 'allow' }) as const);
+      const result = await checkInPermissionMode(returning(askRuleAsk), {
+        autoClassifier: { classify },
+      }).check({}, contextIn(mode));
+      expect(result.kind).toBe('allow');
+      expect(classify).toHaveBeenCalledTimes(
+        mode === PermissionModes.Auto ? 1 : 0,
+      );
+    },
+  );
+});
+
 describe('Yolo', () => {
   it('turns an ask into an allow', async () => {
     const result = await checkInPermissionMode(returning(plainAsk)).check(

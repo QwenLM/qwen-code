@@ -1,0 +1,544 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fsSync from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
+import {
+  readArchiveMetadataMap,
+  recordSessionArchived,
+} from './session-archive-metadata.js';
+import { SessionOrganizationService } from './session-organization-service.js';
+import { SessionService } from './sessionService.js';
+import { SessionWriterLostError } from './session-writer-lease.js';
+
+const appendCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    appendFile: async (...args: Parameters<typeof actual.appendFile>) => {
+      appendCalls.count += 1;
+      return actual.appendFile(...args);
+    },
+  };
+});
+
+const fs = fsSync.promises;
+
+function makeUuid(index: number): string {
+  return `550e8400-e29b-41d4-a716-${String(index).padStart(12, '0')}`;
+}
+
+function writeMinimalTranscript(
+  filePath: string,
+  sessionId: string,
+  cwd: string,
+): void {
+  fsSync.mkdirSync(path.dirname(filePath), { recursive: true });
+  fsSync.writeFileSync(
+    filePath,
+    `${JSON.stringify({
+      uuid: `u-${sessionId}`,
+      parentUuid: null,
+      sessionId,
+      timestamp: '2026-11-25T10:00:00.000Z',
+      type: 'user',
+      cwd,
+      version: '1.0.0',
+      message: { role: 'user', parts: [{ text: 'hello' }] },
+    })}\n`,
+    'utf8',
+  );
+}
+
+describe('SessionService batch delete I/O, bounded concurrency, and lease fences', () => {
+  let runtimeBaseDir: string;
+  let workspaceCwd: string;
+  let service: SessionService;
+  let prevQwenHome: string | undefined;
+
+  beforeEach(() => {
+    runtimeBaseDir = fsSync.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-sess-batch-rt-'),
+    );
+    workspaceCwd = fsSync.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-sess-batch-ws-'),
+    );
+    prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = runtimeBaseDir;
+    service = new SessionService(workspaceCwd, { runtimeBaseDir });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (prevQwenHome === undefined) {
+      delete process.env['QWEN_HOME'];
+    } else {
+      process.env['QWEN_HOME'] = prevQwenHome;
+    }
+    fsSync.rmSync(runtimeBaseDir, { recursive: true, force: true });
+    fsSync.rmSync(workspaceCwd, { recursive: true, force: true });
+  });
+
+  it('shares one snapshot-index scan per state, batches archiveMeta + organization clears, and cleans all sidecars asynchronously', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const archiveChatsDir = service.getChatsDirForArchiveState('archived');
+    fsSync.mkdirSync(archiveChatsDir, { recursive: true });
+
+    const activeIds = [1, 2, 3, 4].map(makeUuid);
+    const archivedIds = [5, 6, 7, 8].map(makeUuid);
+    const missingId = makeUuid(99);
+    const survivorId = makeUuid(500);
+
+    const orgService = Storage.runWithResolvedRuntimeBaseDir(
+      runtimeBaseDir,
+      () => new SessionOrganizationService(workspaceCwd),
+    );
+
+    const seedSidecars = (dir: string, id: string) => {
+      for (const ext of [
+        '.pr.json',
+        '.goal.json',
+        '.title.json',
+        '.branch.json',
+        '.recency.json',
+        '.artifacts.json',
+        '.prompt-time.json',
+        '.attribution.json',
+        '.telemetry.json',
+        '.cwd.json',
+        '.followup.json',
+        '.bookmarks.json',
+        '.ledger.jsonl',
+      ]) {
+        fsSync.writeFileSync(path.join(dir, `${id}${ext}`), '{}', 'utf8');
+      }
+      fsSync.writeFileSync(
+        path.join(dir, `${id}.100.1.worktree-snapshot.tar.gz`),
+        'tar',
+      );
+      fsSync.writeFileSync(
+        path.join(dir, `${id}.100.1.worktree-snapshot.json`),
+        '{}',
+      );
+      const historyDir = path.join(
+        Storage.getGlobalQwenDir(),
+        'file-history',
+        id,
+      );
+      fsSync.mkdirSync(historyDir, { recursive: true });
+      fsSync.writeFileSync(path.join(historyDir, 'backup.txt'), 'b');
+    };
+
+    for (const id of [...activeIds, survivorId]) {
+      writeMinimalTranscript(
+        path.join(activeChatsDir, `${id}.jsonl`),
+        id,
+        workspaceCwd,
+      );
+      seedSidecars(activeChatsDir, id);
+      await orgService.updateSessionOrganization(id, { isPinned: true });
+    }
+    for (const id of archivedIds) {
+      writeMinimalTranscript(
+        path.join(archiveChatsDir, `${id}.jsonl`),
+        id,
+        workspaceCwd,
+      );
+      seedSidecars(archiveChatsDir, id);
+      await recordSessionArchived(archiveChatsDir, id, {
+        archivedAt: '2026-11-25T10:00:00.000Z',
+      });
+      await orgService.updateSessionOrganization(id, { isPinned: true });
+    }
+
+    const readdirSyncSpy = vi.spyOn(fsSync, 'readdirSync');
+    const readdirSpy = vi.spyOn(fs, 'readdir');
+    appendCalls.count = 0;
+    const removeOrgsSpy = vi.spyOn(
+      SessionOrganizationService.prototype,
+      'removeSessions',
+    );
+    const removeOrgSingleSpy = vi.spyOn(
+      SessionOrganizationService.prototype,
+      'removeSession',
+    );
+
+    const targetIds = [...activeIds, missingId, ...archivedIds];
+    const result = await service.removeSessions(targetIds);
+
+    expect(result.removed).toEqual([...activeIds, ...archivedIds]);
+    expect(result.notFound).toEqual([missingId]);
+    expect(result.errors).toEqual([]);
+
+    expect(readdirSyncSpy).not.toHaveBeenCalled();
+    const chatsReaddirs = readdirSpy.mock.calls.filter(([dir]) => {
+      const resolved = path.resolve(String(dir));
+      return (
+        resolved === path.resolve(activeChatsDir) ||
+        resolved === path.resolve(archiveChatsDir)
+      );
+    });
+    // Active and archived dirs are each scanned once for the shared snapshot
+    // index (constant O(1), independent of N=8 sessions).
+    expect(
+      chatsReaddirs.filter(
+        ([dir]) => path.resolve(String(dir)) === path.resolve(activeChatsDir),
+      ),
+    ).toHaveLength(1);
+    expect(
+      chatsReaddirs.filter(
+        ([dir]) => path.resolve(String(dir)) === path.resolve(archiveChatsDir),
+      ),
+    ).toHaveLength(1);
+
+    // One batched archive-meta clear append and one batched organization update.
+    expect(appendCalls.count).toBe(1);
+    expect(removeOrgsSpy).toHaveBeenCalledTimes(1);
+    expect(removeOrgsSpy).toHaveBeenCalledWith([...activeIds, ...archivedIds]);
+    expect(removeOrgSingleSpy).not.toHaveBeenCalled();
+
+    const remainingArchiveMeta = await readArchiveMetadataMap(archiveChatsDir);
+    expect(remainingArchiveMeta.size).toBe(0);
+
+    for (const id of [...activeIds, ...archivedIds]) {
+      expect(fsSync.existsSync(path.join(activeChatsDir, `${id}.jsonl`))).toBe(
+        false,
+      );
+      expect(fsSync.existsSync(path.join(archiveChatsDir, `${id}.jsonl`))).toBe(
+        false,
+      );
+      expect(
+        fsSync.existsSync(path.join(activeChatsDir, `${id}.title.json`)),
+      ).toBe(false);
+      expect(
+        fsSync.existsSync(
+          path.join(activeChatsDir, `${id}.100.1.worktree-snapshot.tar.gz`),
+        ),
+      ).toBe(false);
+      expect(
+        fsSync.existsSync(
+          path.join(Storage.getGlobalQwenDir(), 'file-history', id),
+        ),
+      ).toBe(false);
+    }
+
+    // Untouched survivor and its sidecars/organization remain intact.
+    expect(
+      fsSync.existsSync(path.join(activeChatsDir, `${survivorId}.jsonl`)),
+    ).toBe(true);
+    expect(
+      fsSync.existsSync(path.join(activeChatsDir, `${survivorId}.title.json`)),
+    ).toBe(true);
+    expect(
+      fsSync.existsSync(
+        path.join(
+          activeChatsDir,
+          `${survivorId}.100.1.worktree-snapshot.tar.gz`,
+        ),
+      ),
+    ).toBe(true);
+    expect(await orgService.hasStoredSessionOrganization(survivorId)).toBe(
+      true,
+    );
+  });
+
+  it('bounds removeSessions concurrency to 4 in-flight workers while preserving input order', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const ids = Array.from({ length: 10 }, (_, idx) => makeUuid(200 + idx));
+    for (const id of ids) {
+      writeMinimalTranscript(
+        path.join(activeChatsDir, `${id}.jsonl`),
+        id,
+        workspaceCwd,
+      );
+    }
+
+    type Internal = {
+      removeSessionFiles: (
+        sessionId: string,
+        batchCleanup: ReturnType<SessionService['createDeleteBatchContext']>,
+      ) => Promise<boolean>;
+    };
+    const proto = SessionService.prototype as unknown as Internal;
+    const realRemoveFiles = proto.removeSessionFiles;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.spyOn(proto, 'removeSessionFiles').mockImplementation(async function (
+      this: SessionService,
+      sessionId,
+      batchCleanup,
+    ) {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return await realRemoveFiles.call(this, sessionId, batchCleanup);
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    const result = await service.removeSessions(ids);
+    expect(result.removed).toEqual(ids);
+    expect(result.notFound).toEqual([]);
+    expect(result.errors).toEqual([]);
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+  });
+
+  it('aborts async batchCleanup immediately when assertCleanupOwned throws', async () => {
+    const archiveChatsDir = service.getChatsDirForArchiveState('archived');
+    fsSync.mkdirSync(archiveChatsDir, { recursive: true });
+    const sessionId = makeUuid(300);
+    writeMinimalTranscript(
+      path.join(archiveChatsDir, `${sessionId}.jsonl`),
+      sessionId,
+      workspaceCwd,
+    );
+    const prSidecar = path.join(archiveChatsDir, `${sessionId}.pr.json`);
+    const titleSidecar = path.join(archiveChatsDir, `${sessionId}.title.json`);
+    fsSync.writeFileSync(prSidecar, '{}');
+    fsSync.writeFileSync(titleSidecar, '{}');
+    await recordSessionArchived(archiveChatsDir, sessionId, {
+      archivedAt: '2026-11-25T10:00:00.000Z',
+    });
+    const orgService = Storage.runWithResolvedRuntimeBaseDir(
+      runtimeBaseDir,
+      () => new SessionOrganizationService(workspaceCwd),
+    );
+    await orgService.updateSessionOrganization(sessionId, { isPinned: true });
+
+    const batchCleanup = service.createDeleteBatchContext();
+    let checks = 0;
+    await expect(
+      service.removeSession(sessionId, {
+        batchCleanup,
+        assertCleanupOwned: () => {
+          checks += 1;
+          // Allow the pre-index and worktree steps, then lose ownership before PR/title/archiveMeta/org.
+          if (checks >= 3) {
+            throw new SessionWriterLostError();
+          }
+        },
+      }),
+    ).rejects.toBeInstanceOf(SessionWriterLostError);
+
+    expect(fsSync.existsSync(prSidecar)).toBe(true);
+    expect(fsSync.existsSync(titleSidecar)).toBe(true);
+    expect((await readArchiveMetadataMap(archiveChatsDir)).has(sessionId)).toBe(
+      true,
+    );
+    expect(await orgService.hasStoredSessionOrganization(sessionId)).toBe(true);
+  });
+
+  it('stops batch cleanup after losing ownership while awaiting worktree sidecar lstat', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const sessionId = makeUuid(301);
+    writeMinimalTranscript(
+      path.join(activeChatsDir, `${sessionId}.jsonl`),
+      sessionId,
+      workspaceCwd,
+    );
+    const prSidecar = path.join(activeChatsDir, `${sessionId}.pr.json`);
+    const titleSidecar = path.join(activeChatsDir, `${sessionId}.title.json`);
+    fsSync.writeFileSync(prSidecar, '{}');
+    fsSync.writeFileSync(titleSidecar, '{}');
+
+    const worktreeSidecar = path.join(
+      activeChatsDir,
+      `${sessionId}.worktree.json`,
+    );
+    const ownershipLost = new SessionWriterLostError();
+    let owned = true;
+    const realLstat = fs.lstat;
+    vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => {
+      if (String(target) === worktreeSidecar) {
+        owned = false;
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      }
+      return realLstat(target, options);
+    });
+
+    const batchCleanup = service.createDeleteBatchContext();
+    await expect(
+      service.removeSession(sessionId, {
+        batchCleanup,
+        assertCleanupOwned: () => {
+          if (!owned) throw ownershipLost;
+        },
+      }),
+    ).rejects.toBe(ownershipLost);
+
+    expect(fsSync.existsSync(prSidecar)).toBe(true);
+    expect(fsSync.existsSync(titleSidecar)).toBe(true);
+  });
+
+  it('surfaces non-ENOENT video-tasks lstat errors per session instead of reporting success', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const ids = [makeUuid(310), makeUuid(311)];
+    for (const id of ids) {
+      writeMinimalTranscript(
+        path.join(activeChatsDir, `${id}.jsonl`),
+        id,
+        workspaceCwd,
+      );
+    }
+
+    const ioError = Object.assign(new Error('video-tasks lstat EIO'), {
+      code: 'EIO',
+    });
+    const realLstat = fs.lstat;
+    vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => {
+      if (path.basename(String(target)) === 'video-tasks') {
+        throw ioError;
+      }
+      return realLstat(target, options);
+    });
+
+    const result = await service.removeSessions(ids);
+
+    expect(result.removed).toEqual([]);
+    expect(result.notFound).toEqual([]);
+    expect(result.errors.map((entry) => entry.sessionId).sort()).toEqual(
+      ids.sort(),
+    );
+    for (const entry of result.errors) {
+      expect(entry.error).toBe(ioError);
+    }
+  });
+
+  it('re-checks ownership after awaiting batch unlink before deleting the next state sidecar', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const archiveChatsDir = service.getChatsDirForArchiveState('archived');
+    fsSync.mkdirSync(archiveChatsDir, { recursive: true });
+    const sessionId = makeUuid(320);
+    writeMinimalTranscript(
+      path.join(activeChatsDir, `${sessionId}.jsonl`),
+      sessionId,
+      workspaceCwd,
+    );
+    const activePrSidecar = path.join(activeChatsDir, `${sessionId}.pr.json`);
+    const archivedPrSidecar = path.join(
+      archiveChatsDir,
+      `${sessionId}.pr.json`,
+    );
+    fsSync.writeFileSync(activePrSidecar, '{}');
+    fsSync.writeFileSync(archivedPrSidecar, '{}');
+
+    const ownershipLost = new SessionWriterLostError();
+    let owned = true;
+    const realUnlink = fs.unlink;
+    vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
+      const result = await realUnlink(target);
+      if (String(target) === activePrSidecar) {
+        owned = false;
+      }
+      return result;
+    });
+
+    await expect(
+      service.removeSession(sessionId, {
+        batchCleanup: service.createDeleteBatchContext(),
+        assertCleanupOwned: () => {
+          if (!owned) throw ownershipLost;
+        },
+      }),
+    ).rejects.toBe(ownershipLost);
+
+    expect(fsSync.existsSync(archivedPrSidecar)).toBe(true);
+  });
+
+  it('re-checks ownership after awaiting batch sidecar rm before deleting the next state sidecar', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const archiveChatsDir = service.getChatsDirForArchiveState('archived');
+    fsSync.mkdirSync(archiveChatsDir, { recursive: true });
+    const sessionId = makeUuid(321);
+    writeMinimalTranscript(
+      path.join(activeChatsDir, `${sessionId}.jsonl`),
+      sessionId,
+      workspaceCwd,
+    );
+    const activeTitleSidecar = path.join(
+      activeChatsDir,
+      `${sessionId}.title.json`,
+    );
+    const archivedTitleSidecar = path.join(
+      archiveChatsDir,
+      `${sessionId}.title.json`,
+    );
+    fsSync.writeFileSync(activeTitleSidecar, '{}');
+    fsSync.writeFileSync(archivedTitleSidecar, '{}');
+
+    const ownershipLost = new SessionWriterLostError();
+    let owned = true;
+    const realRm = fs.rm;
+    vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      const result = await realRm(target, options);
+      if (String(target) === activeTitleSidecar) {
+        owned = false;
+      }
+      return result;
+    });
+
+    await expect(
+      service.removeSession(sessionId, {
+        batchCleanup: service.createDeleteBatchContext(),
+        assertCleanupOwned: () => {
+          if (!owned) throw ownershipLost;
+        },
+      }),
+    ).rejects.toBe(ownershipLost);
+
+    expect(fsSync.existsSync(archivedTitleSidecar)).toBe(true);
+  });
+
+  it('re-checks ownership after awaiting video-tasks lstat before deleting a video job dir', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const sessionId = makeUuid(322);
+    writeMinimalTranscript(
+      path.join(activeChatsDir, `${sessionId}.jsonl`),
+      sessionId,
+      workspaceCwd,
+    );
+    const projectDir = (
+      service as unknown as { storage: { getProjectDir(): string } }
+    ).storage.getProjectDir();
+    const videoRoot = path.join(projectDir, 'video-tasks');
+    const videoJobDir = path.join(
+      videoRoot,
+      Storage.sanitizePlanSessionId(sessionId),
+    );
+    fsSync.mkdirSync(videoJobDir, { recursive: true });
+    fsSync.writeFileSync(path.join(videoJobDir, 'record.json'), '{}');
+
+    const ownershipLost = new SessionWriterLostError();
+    let owned = true;
+    const realLstat = fs.lstat;
+    vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => {
+      const result = await realLstat(target, options);
+      if (String(target) === videoRoot) {
+        owned = false;
+      }
+      return result;
+    });
+
+    await expect(
+      service.removeSession(sessionId, {
+        batchCleanup: service.createDeleteBatchContext(),
+        assertCleanupOwned: () => {
+          if (!owned) throw ownershipLost;
+        },
+      }),
+    ).rejects.toBe(ownershipLost);
+
+    expect(fsSync.existsSync(path.join(videoJobDir, 'record.json'))).toBe(true);
+  });
+});

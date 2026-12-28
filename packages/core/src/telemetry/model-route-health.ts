@@ -32,7 +32,10 @@ export interface ModelRouteHealthMetrics {
   outputTokensPerSec?: number;
   generationTokensPerSec?: number;
   ttftP50Ms?: number;
+  ttftP95Ms?: number;
   errorRate?: number;
+  retryRate?: number;
+  cacheReadRate?: number;
   requests?: number;
   errors?: number;
   retries?: number;
@@ -41,6 +44,20 @@ export interface ModelRouteHealthMetrics {
   lastError?: ModelRouteHealthError;
   updatedAt: number;
   note?: string;
+}
+
+export interface ModelRouteHealthBaseline {
+  windowMs: number;
+  updatedAt: number;
+  outputTokensPerSec?: number;
+  generationTokensPerSec?: number;
+  ttftP50Ms?: number;
+  ttftP95Ms?: number;
+  errorRate?: number;
+  retryRate?: number;
+  cacheReadRate?: number;
+  requests: number;
+  sampleCount: number;
 }
 
 export interface ModelRouteHealthEvent {
@@ -55,6 +72,8 @@ export interface ModelRouteHealthEvent {
   ttftMs?: number;
   generationMs?: number;
   outputTokens?: number;
+  promptTokens?: number;
+  cachedTokens?: number;
   statusCode?: number;
   failureReason?: ModelFailureReason;
   errorType?: string;
@@ -71,7 +90,10 @@ export interface ProviderModelHealthReport {
   outputTokensPerSec?: number;
   generationTokensPerSec?: number;
   ttftP50Ms?: number;
+  ttftP95Ms?: number;
   errorRate?: number;
+  retryRate?: number;
+  cacheReadRate?: number;
   requests?: number;
   errors?: number;
   retries?: number;
@@ -278,6 +300,25 @@ function parseLastError(
   };
 }
 
+function readRateMetric(
+  source: Record<string, unknown>,
+  ratioKeys: readonly string[],
+  percentKeys: readonly string[],
+): number | undefined {
+  for (const key of ratioKeys) {
+    if (source[key] !== undefined) {
+      return readFiniteNonNegativeNumber(source[key], 1);
+    }
+  }
+  for (const key of percentKeys) {
+    if (source[key] !== undefined) {
+      const percent = readFiniteNonNegativeNumber(source[key], 100);
+      return percent !== undefined ? percent / 100 : undefined;
+    }
+  }
+  return undefined;
+}
+
 export function parseProviderModelHealthEntry(
   raw: unknown,
   defaults?: {
@@ -351,21 +392,25 @@ export function parseProviderModelHealthEntry(
       source['ttft_ms'],
     MAX_PROVIDER_LATENCY_MS,
   );
-  const rawErrorRate = source['errorRate'] ?? source['error_rate'];
-  const rawErrorRatePercent =
-    source['errorRatePercent'] ?? source['error_rate_percent'];
-  const errorRate =
-    rawErrorRate !== undefined
-      ? readFiniteNonNegativeNumber(rawErrorRate, 1)
-      : rawErrorRatePercent !== undefined
-        ? (() => {
-            const percent = readFiniteNonNegativeNumber(
-              rawErrorRatePercent,
-              100,
-            );
-            return percent !== undefined ? percent / 100 : undefined;
-          })()
-        : undefined;
+  const ttftP95Ms = readFiniteNonNegativeNumber(
+    source['ttftP95Ms'] ?? source['ttft_p95_ms'],
+    MAX_PROVIDER_LATENCY_MS,
+  );
+  const errorRate = readRateMetric(
+    source,
+    ['errorRate', 'error_rate'],
+    ['errorRatePercent', 'error_rate_percent'],
+  );
+  const retryRate = readRateMetric(
+    source,
+    ['retryRate', 'retry_rate'],
+    ['retryRatePercent', 'retry_rate_percent'],
+  );
+  const cacheReadRate = readRateMetric(
+    source,
+    ['cacheReadRate', 'cache_read_rate'],
+    ['cacheReadRatePercent', 'cache_read_rate_percent'],
+  );
   const requests = readFinitePositiveInt(source['requests']);
   const errors = readFinitePositiveInt(source['errors']);
   const retries = readFinitePositiveInt(source['retries']);
@@ -396,7 +441,10 @@ export function parseProviderModelHealthEntry(
     outputTokensPerSec !== undefined ||
     generationTokensPerSec !== undefined ||
     ttftP50Ms !== undefined ||
+    ttftP95Ms !== undefined ||
     errorRate !== undefined ||
+    retryRate !== undefined ||
+    cacheReadRate !== undefined ||
     requests !== undefined ||
     errors !== undefined ||
     consecutiveErrors !== undefined ||
@@ -419,7 +467,10 @@ export function parseProviderModelHealthEntry(
     ...(outputTokensPerSec !== undefined ? { outputTokensPerSec } : {}),
     ...(generationTokensPerSec !== undefined ? { generationTokensPerSec } : {}),
     ...(ttftP50Ms !== undefined ? { ttftP50Ms } : {}),
+    ...(ttftP95Ms !== undefined ? { ttftP95Ms } : {}),
     ...(errorRate !== undefined ? { errorRate } : {}),
+    ...(retryRate !== undefined ? { retryRate } : {}),
+    ...(cacheReadRate !== undefined ? { cacheReadRate } : {}),
     ...(requests !== undefined ? { requests } : {}),
     ...(errors !== undefined ? { errors } : {}),
     ...(retries !== undefined ? { retries } : {}),

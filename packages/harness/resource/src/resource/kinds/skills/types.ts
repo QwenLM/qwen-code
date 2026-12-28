@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { PluginMarketplaceMetadata } from '../../marketplaceMetadata.js';
+import type { PluginMarketplaceMetadata } from '../general/marketplaceMetadata.js';
 
 export type EffortLevel = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type EffortValue = EffortLevel | number;
@@ -23,6 +23,8 @@ export interface SkillDefinition {
   name: string;
   /** Compatibility key for overrides of a namespaced file command. */
   unqualifiedName?: string;
+  /** Relative workspace scope when a dynamic directory skill shares a name. */
+  directoryScope?: string;
   displayName?: string;
   description: string;
   location: string;
@@ -48,6 +50,8 @@ export interface SkillDefinition {
   pluginPath?: string;
   pluginId?: string;
   plugin?: PluginMarketplaceMetadata;
+  /** Marketplace identity declared alongside this Skill's SKILL.md. */
+  marketplace?: Readonly<PluginMarketplaceMetadata>;
   hasUserSpecifiedDescription?: boolean;
   model?: string;
   allowedTools?: string[];
@@ -68,7 +72,11 @@ export interface SkillDefinition {
   alsoDefinedAt?: string[];
   getBody?: (
     args?: string,
-    context?: { skillDir: string; sessionId: string },
+    context?: {
+      skillDir: string;
+      sessionId: string;
+      getProjectTempDir?: () => string;
+    },
   ) => Promise<string>;
   isEnabled?: () => boolean;
 }

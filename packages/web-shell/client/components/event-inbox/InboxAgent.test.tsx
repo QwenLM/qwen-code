@@ -192,6 +192,51 @@ const mount = (cl: unknown, o?: Partial<Sdk.DaemonInboxAgentState>) =>
 const selAll = () => btn('Select all executable');
 
 describe('InboxAgent Copilot UI', () => {
+  it('reads past unrelated pages, narrows by state and keeps manual analysis explicit', async () => {
+    const done = { id: 'done', title: 'Finished work', state: 'completed' };
+    const active = { id: 'active', title: 'Check changes', state: 'verifying' };
+    const pages = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [done], nextCursor: 'a+b' })
+      .mockResolvedValueOnce({ items: [active, done] })
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [active, done] });
+    const client = mkClient({
+      getInboxAgentSettings: vi
+        .fn()
+        .mockResolvedValue({ settings: { mode: 'assist' } }),
+      getInboxAgentStatus: vi.fn().mockResolvedValue({ mode: 'assist' }),
+      listInboxCases: pages,
+      getInboxCase: vi.fn().mockResolvedValue({
+        case: { ...active, policyIds: [], eventRefs: [] },
+        history: [{ at: 1000, state: 'verifying', reason: 'verify' }],
+      }),
+    });
+    mount(client, { defaultModelId: 'model-b' });
+    await screen.findByText('No cases in this view');
+    click(btn('In progress'));
+    click(await screen.findByText('Check changes'));
+    const history = await screen.findByText('History');
+    expect(history.closest('details')?.open).toBe(false);
+    expect(screen.queryByText('Finished work')).toBeNull();
+    expect(pages.mock.calls[2][0]).toEqual({ cursor: 'a+b' });
+    click(screen.getByText('Filters'));
+    fireEvent.change(screen.getByLabelText('Cases'), {
+      target: { value: 'running' },
+    });
+    await screen.findByText('No matches');
+    expect(pages.mock.calls[3][0].state).toBe('running');
+    click(btn('Completed'));
+    await screen.findByText('Finished work');
+    expect(screen.queryByText('Check changes')).toBeNull();
+    click(btn('Manual'));
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe(
+      'model-b',
+    );
+    expect(client.analyzeInbox).not.toHaveBeenCalled();
+  });
+
   it('pre-selects matching defaultModelId, ignores unmatched defaultModelId, and keeps manual switches', () => {
     const client = mkClient();
     const { rerender } = mount(client, { defaultModelId: 'model-b' });
@@ -205,6 +250,97 @@ describe('InboxAgent Copilot UI', () => {
     mount(client, { defaultModelId: 'missing-model' });
     const sel2 = screen.getByRole('combobox') as HTMLSelectElement;
     eq([sel2.value, btn('Analyze').disabled], ['', true]);
+  });
+
+  it('resets an unavailable manual model after agent state refresh', async () => {
+    const client = mkClient();
+    client.analyzeInbox
+      .mockResolvedValueOnce(mkAnalysis())
+      .mockResolvedValueOnce(mkAnalysis({ answer: 'Fresh model B plan' }));
+    client.executeInboxActions.mockResolvedValueOnce({
+      results: [mkAudit()],
+    });
+    const { rerender } = render(
+      wrap(client, mkInit({ defaultModelId: 'model-a' })),
+    );
+    const sel = screen.getByRole('combobox') as HTMLSelectElement;
+    expect(sel.value).toBe('model-a');
+    click(btn('Analyze'));
+    await screen.findByTestId('inbox-agent-action-plan');
+    click(cb('act-playbook'));
+    expect(stOf(cb('act-playbook'))).toBe('checked');
+    click(btnById('inbox-agent-approve-run'));
+    await waitFor(() => expect(out('act-clean').textContent).toBe('Succeeded'));
+    expect(cb('act-clean').disabled).toBe(true);
+
+    rerender(
+      wrap(
+        client,
+        mkInit({
+          models: [{ id: 'model-b', label: 'Model B' }],
+          defaultModelId: 'model-b',
+        }),
+      ),
+    );
+    expect(sel.value).toBe('model-b');
+    expect(qId('inbox-agent-action-plan')).toBeNull();
+    expect(qId('inbox-action-checkbox-act-clean')).toBeNull();
+    expect(qId('inbox-action-outcome-act-clean')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Ask about these events…'), {
+      target: { value: 'Use refreshed model' },
+    });
+    click(btn('Ask'));
+    await screen.findByTestId('inbox-agent-action-plan');
+    expect(client.analyzeInbox).toHaveBeenCalledTimes(2);
+    expect(client.analyzeInbox).toHaveBeenLastCalledWith(
+      { modelServiceId: 'model-b', question: 'Use refreshed model' },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('does not let an aborted request clear the pending controller of a newer analysis', async () => {
+    const client = mkClient();
+    const first = Promise.withResolvers<Sdk.DaemonInboxAnalysis>();
+    const second = Promise.withResolvers<Sdk.DaemonInboxAnalysis>();
+    client.analyzeInbox
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const init = mkInit({ defaultModelId: 'model-a' });
+    const onClose = vi.fn();
+    let seq = 0;
+    const view = () => (
+      <I18nProvider language="en">
+        <InboxAgent
+          client={client as unknown as Sdk.DaemonClient}
+          initial={init}
+          workspaces={WS}
+          narrow={false}
+          onClose={onClose}
+          analysisSequence={seq}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(view());
+    click(btn('Analyze'));
+    const firstSignal = client.analyzeInbox.mock.calls[0]?.[1] as AbortSignal;
+    seq = 1;
+    rerender(view());
+    expect(firstSignal.aborted).toBe(true);
+    click(btn('Analyze'));
+    const secondSignal = client.analyzeInbox.mock.calls[1]?.[1] as AbortSignal;
+    expect(secondSignal.aborted).toBe(false);
+    await act(async () => {
+      first.resolve(mkAnalysis({ answer: 'Stale first answer' }));
+      await Promise.resolve();
+    });
+    seq = 2;
+    rerender(view());
+    expect(secondSignal.aborted).toBe(true);
+    await act(async () => {
+      second.resolve(mkAnalysis({ answer: 'Stale second answer' }));
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('inbox-agent-action-plan')).toBeNull();
   });
 
   it('renders stats, checklist, plain-text prompt preview, read-only escalations, execute double-submit guard, and undo', async () => {
@@ -598,8 +734,16 @@ describe('InboxAgent Copilot UI', () => {
     click(btn('Analyze'));
     await screen.findByTestId('inbox-agent-action-plan');
 
-    // Executable list paginates at 20 with step-bounded Show more while Approve counts all 45
+    // Executable list paginates at 20 with step-bounded Show more while Approve and Select all cover all 45
     expect(screen.getAllByTestId(/^inbox-action-item-/)).toHaveLength(20);
+    expect(byId('inbox-agent-approve-run').textContent).toBe(
+      'Approve & run (45)',
+    );
+    click(cb('ex-0'));
+    expect(byId('inbox-agent-approve-run').textContent).toBe(
+      'Approve & run (44)',
+    );
+    click(selAll());
     expect(byId('inbox-agent-approve-run').textContent).toBe(
       'Approve & run (45)',
     );
@@ -799,9 +943,9 @@ describe('InboxAgent Copilot UI', () => {
     expect(qId('inbox-group-more-human-0')).toBeNull();
   });
 
-  it('chunks Approve & run requests into <=100 actionIds and preserves remaining selection on chunk failure', async () => {
+  it('chunks Approve & run requests into <=100 actionIds, stops on mid-sequence chunk failure, and preserves remaining selection', async () => {
     const client = mkClient();
-    const exec125 = Array.from({ length: 125 }, (_, i) =>
+    const exec225 = Array.from({ length: 225 }, (_, i) =>
       mkAct({
         actionId: `bulk-${i}`,
         eventId: `ev-bulk-${i}`,
@@ -810,11 +954,11 @@ describe('InboxAgent Copilot UI', () => {
       }),
     );
     client.analyzeInbox.mockResolvedValueOnce(
-      mkAnalysis({ events: [], actions: exec125, groups: [] }),
+      mkAnalysis({ events: [], actions: exec225, groups: [] }),
     );
     client.executeInboxActions
       .mockResolvedValueOnce({
-        results: exec125.slice(0, 100).map((a, i) =>
+        results: exec225.slice(0, 100).map((a, i) =>
           mkAudit({
             executionId: `ex-bulk-${i}`,
             actionId: a.actionId,
@@ -828,13 +972,14 @@ describe('InboxAgent Copilot UI', () => {
     render(wrap(client, mkInit({ defaultModelId: 'model-a' })));
     click(btn('Analyze'));
     const approve = await screen.findByTestId('inbox-agent-approve-run');
-    expect(approve.textContent).toBe('Approve & run (125)');
+    expect(approve.textContent).toBe('Approve & run (225)');
     click(approve);
     await waitFor(() =>
       expect(screen.getByRole('alert').textContent).toContain(
         'Execution failed',
       ),
     );
+    // Chunk 1 (100) succeeded, chunk 2 (100) rejected, chunk 3 (25) was never dispatched
     expect(client.executeInboxActions).toHaveBeenCalledTimes(2);
     expect(
       (client.executeInboxActions.mock.calls[0]?.[0] as { actionIds: string[] })
@@ -843,8 +988,8 @@ describe('InboxAgent Copilot UI', () => {
     expect(
       (client.executeInboxActions.mock.calls[1]?.[0] as { actionIds: string[] })
         .actionIds,
-    ).toHaveLength(25);
-    // First 100 succeeded & deselected; remaining 25 stay selected for retry
-    expect(approve.textContent).toBe('Approve & run (25)');
+    ).toHaveLength(100);
+    // First 100 succeeded & deselected; remaining 125 (failed chunk 2 + undispatched chunk 3) stay selected
+    expect(approve.textContent).toBe('Approve & run (125)');
   });
 });

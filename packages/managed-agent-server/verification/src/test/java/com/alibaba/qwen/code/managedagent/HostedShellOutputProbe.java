@@ -149,9 +149,18 @@ final class HostedShellOutputProbe implements AutoCloseable {
         } else {
             assertThat(phase).isEqualTo("finished");
             assertThat(prefixes).contains(id);
-            assertThat(row.get("execution_state")).as("unaccepted Shell capture cannot settle Broker execution").isEqualTo("UNKNOWN");
-            assertThat(row.get("execution_status")).isNull();
-            assertThat(row.get("result_json")).isNull();
+            if (fault.equals("publisher-kill")) {
+                assertThat(row.get("execution_state")).as("ended Shell command keeps its status").isEqualTo("SETTLED");
+                assertThat(row.get("execution_status")).isEqualTo("success");
+                JsonNode capture = JSON.readTree(row.get("result_json").toString()).path("capture");
+                assertThat(capture.path("captureStatus").asText()).isEqualTo("unavailable");
+                assertThat(capture.path("captureReason").asText()).isEqualTo("producer_lost");
+                assertThat(capture.path("manifest").isNull()).as("lost output is never admitted").isTrue();
+            } else {
+                assertThat(row.get("execution_state")).as("unaccepted Shell capture cannot settle Broker execution").isEqualTo("UNKNOWN");
+                assertThat(row.get("execution_status")).isNull();
+                assertThat(row.get("result_json")).isNull();
+            }
             assertThat(Files.readString(Path.of(session.get("directory").toString()).resolve("proof.txt"))).isEqualTo("xx");
             assertJournal(session, null);
             assertCapture(session, row);
@@ -377,7 +386,8 @@ final class HostedShellOutputProbe implements AutoCloseable {
         assertThat(killed.contains(session.get("sessionId").toString())).isEqualTo(session.get("fault").equals("worker-kill"));
         check(session, "finished");
         assertJournal(session, report);
-        System.out.println("FG6F_LEDGER " + session.get("fault") + " original=" + row.get("execution_call_id") + " state=UNKNOWN owner=retained");
+        System.out.println("FG6F_LEDGER " + session.get("fault") + " original=" + row.get("execution_call_id")
+                + " state=" + row.get("execution_state") + " owner=retained");
     }
 
     private static byte[] prefixBytes() {

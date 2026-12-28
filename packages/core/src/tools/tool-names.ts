@@ -37,6 +37,7 @@ export const ToolNames = {
   WEB_FETCH: 'web_fetch',
   WEB_SEARCH: 'web_search',
   IMAGE_GEN: 'image_gen',
+  VIDEO_GEN: 'video_gen',
   LS: 'list_directory',
   LSP: 'lsp',
   ASK_USER_QUESTION: 'ask_user_question',
@@ -51,6 +52,7 @@ export const ToolNames = {
   LIST_SUB_SESSIONS: 'list_sub_sessions',
   WAIT_SUB_SESSIONS: 'wait_sub_sessions',
   LIST_AGENTS: 'list_agents',
+  GET_CONTEXT_REMAINING: 'get_context_remaining',
   TASK_STOP: 'task_stop',
   TASK_CREATE: 'task_create',
   TASK_UPDATE: 'task_update',
@@ -102,6 +104,8 @@ export const ToolNames = {
   PRUNE_TOOL_RESULT: 'prune_tool_result',
 } as const;
 
+export const CREATE_PROJECT_TOOL_NAME = 'create_project';
+
 /**
  * The only tools an agent-host session declares and runs. The Host is
  * read-only and auto-rejects permission prompts, so anything outside this
@@ -138,6 +142,7 @@ export const ToolDisplayNames = {
   WEB_FETCH: 'WebFetch',
   WEB_SEARCH: 'WebSearch',
   IMAGE_GEN: 'ImageGen',
+  VIDEO_GEN: 'VideoGen',
   LS: 'ListFiles',
   LSP: 'Lsp',
   ASK_USER_QUESTION: 'AskUserQuestion',
@@ -152,6 +157,7 @@ export const ToolDisplayNames = {
   LIST_SUB_SESSIONS: 'ListSubSessions',
   WAIT_SUB_SESSIONS: 'WaitSubSessions',
   LIST_AGENTS: 'ListAgents',
+  GET_CONTEXT_REMAINING: 'GetContextRemaining',
   TASK_STOP: 'TaskStop',
   TASK_CREATE: 'TaskCreate',
   TASK_UPDATE: 'TaskUpdate',

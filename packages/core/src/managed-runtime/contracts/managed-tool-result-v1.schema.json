@@ -1589,6 +1589,13 @@
               "$ref": "#/$defs/capture"
             }
           ]
+        },
+        "createdPrs": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "$ref": "#/$defs/createdPr"
+          }
         }
       },
       "allOf": [
@@ -1622,6 +1629,27 @@
           }
         }
       ]
+    },
+    "createdPr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["number", "url", "state"],
+      "properties": {
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "enum": ["open", "merged", "closed"]
+        },
+        "headRefName": {
+          "type": "string"
+        }
+      }
     },
     "reference": {
       "type": "object",

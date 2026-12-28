@@ -13,6 +13,7 @@ import {
   getResultErrorCodeFromMessages,
   RESULT_ERROR_CODES,
   isTerminalQuotaResultErrorCode,
+  isUnrecoverableBackgroundWakeError,
 } from './resultErrorCode.js';
 import { ModelNotAvailableError, ModelNotFoundError } from './httpErrors.js';
 import { FatalRoutingError } from '../routing/errors.js';
@@ -569,3 +570,30 @@ it.each([101400, 124, 'enterprise_rejection'])(
     }
   },
 );
+
+describe('isUnrecoverableBackgroundWakeError', () => {
+  it.each([
+    { errorCode: 403 },
+    { errorCode: '403' },
+    { errorCode: 401 },
+    { errorCode: RESULT_ERROR_CODES.teamsMemberCreditsDrainedOut },
+    { errorCode: RESULT_ERROR_CODES.personalCreditsDrainedOut },
+    { errorCode: RESULT_ERROR_CODES.loginExpired },
+    {
+      errors: [
+        'inference.remoteChat.stream failed (403): {"pricingUrl":"https://qoder.com/pricing?client=qoder"}',
+      ],
+    },
+  ])('flags unrecoverable quota/auth error %j', (input) => {
+    expect(isUnrecoverableBackgroundWakeError(input)).toBe(true);
+  });
+
+  it.each([
+    { errorCode: RESULT_ERROR_CODES.requestTimeout },
+    { errorCode: RESULT_ERROR_CODES.serverInternalError },
+    { errorCode: RESULT_ERROR_CODES.usageLimitExceeded },
+    { errors: ['network timeout'] },
+  ])('does not suppress transient error %j', (input) => {
+    expect(isUnrecoverableBackgroundWakeError(input)).toBe(false);
+  });
+});

@@ -4112,6 +4112,12 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
     // a fork PR can raise too: approving one must not put it on the pool.
     [
       'sdk-java.yml',
+      'build-cli-bundle',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
       'mysql-integration',
       'pull_request_review',
       ['push', 'merge_group', 'workflow_dispatch'],
@@ -4519,11 +4525,7 @@ describe('credential-free release fanout routing (#15465)', () => {
       'release_gate',
       ['release', 'workflow_dispatch'],
     ],
-    [
-      'release-managed-runtime.yml',
-      'prepare',
-      ['release', 'workflow_dispatch'],
-    ],
+    ['release-managed-runtime.yml', 'prepare', ['workflow_dispatch']],
     ['sync-release-to-oss.yml', 'prepare', ['release', 'workflow_dispatch']],
   ]) {
     const doc = parse(readFileSync(join(workflowsDir, file), 'utf8'));

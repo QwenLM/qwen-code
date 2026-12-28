@@ -12,6 +12,7 @@ import {
   type ActiveWorkHoldV1,
   type ActiveWorkSnapshotV1,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { notifyDaemon } from './child-protocol.js';
 
 const debugLogger = createDebugLogger('ACTIVE_WORK');
 
@@ -159,9 +160,10 @@ export class ActiveWorkReporter {
       .then(() =>
         this.#disposed
           ? undefined
-          : this.send(
+          : notifyDaemon(
+              { extNotification: this.send },
               ACTIVE_WORK_NOTIFICATION_METHOD,
-              snapshot as unknown as Record<string, unknown>,
+              snapshot,
             ),
       )
       // A failed send needs no recovery path: the next snapshot carries the

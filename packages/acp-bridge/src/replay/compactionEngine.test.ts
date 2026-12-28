@@ -9,20 +9,13 @@ import { TurnBoundaryCompactionEngine } from './compactionEngine.js';
 import { EventBus } from '../eventBus.js';
 import { createTranscriptExecutionLifecycleUpdate } from './transcript-replay.js';
 import type { BridgeEvent } from '../eventBus.js';
-
-function makeTextChunk(id: number, text: string): BridgeEvent {
-  return {
-    id,
-    v: 1,
-    type: 'session_update',
-    data: {
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text },
-      },
-    },
-  };
-}
+import {
+  backgroundTurn,
+  descriptorChangeCases,
+  makeTextChunk,
+  makeThoughtChunk,
+  makeTurnComplete,
+} from './compactionEngine.test-helpers.js';
 
 function makeDiscreteTextChunk(
   id: number,
@@ -37,20 +30,6 @@ function makeDiscreteTextChunk(
     maxAttempts: 2,
   };
   return event;
-}
-
-function makeThoughtChunk(id: number, text: string): BridgeEvent {
-  return {
-    id,
-    v: 1,
-    type: 'session_update',
-    data: {
-      update: {
-        sessionUpdate: 'agent_thought_chunk',
-        content: { type: 'text', text },
-      },
-    },
-  };
 }
 
 function makeUserMessage(id: number, text: string): BridgeEvent {
@@ -106,15 +85,6 @@ function makeToolCallUpdate(
         ...extra,
       },
     },
-  };
-}
-
-function makeTurnComplete(id: number): BridgeEvent {
-  return {
-    id,
-    v: 1,
-    type: 'turn_complete',
-    data: { stopReason: 'end_turn' },
   };
 }
 
@@ -906,14 +876,6 @@ describe('TurnBoundaryCompactionEngine', () => {
   });
 
   describe('liveJournal (incomplete turn)', () => {
-    const backgroundTurn = {
-      turnId: 'background-a',
-      taskId: 'task-a',
-      kind: 'shell',
-      sourceTurnId: 'source-a',
-      startedAt: 1000,
-    } as const;
-
     it('merges consecutive text chunks for live replay', () => {
       const engine = new TurnBoundaryCompactionEngine();
       engine.ingest(makeThoughtChunk(1, 'Let me '));
@@ -971,43 +933,7 @@ describe('TurnBoundaryCompactionEngine', () => {
       },
     );
 
-    it.each([
-      {
-        name: 'first-chunk-only toolUseId',
-        firstTurn: { ...backgroundTurn, toolUseId: 'tool-1' },
-        secondTurn: backgroundTurn,
-      },
-      {
-        name: 'same turnId with different taskId',
-        firstTurn: backgroundTurn,
-        secondTurn: { ...backgroundTurn, taskId: 'task-b' },
-      },
-      {
-        name: 'same turnId with different kind',
-        firstTurn: backgroundTurn,
-        secondTurn: { ...backgroundTurn, kind: 'agent' },
-      },
-      {
-        name: 'same turnId with different startedAt',
-        firstTurn: backgroundTurn,
-        secondTurn: { ...backgroundTurn, startedAt: 1001 },
-      },
-      {
-        name: 'first-chunk-only sourceTurnId',
-        firstTurn: backgroundTurn,
-        secondTurn: {
-          turnId: 'background-a',
-          taskId: 'task-a',
-          kind: 'shell',
-          startedAt: 1000,
-        },
-      },
-      {
-        name: 'first-chunk-only label',
-        firstTurn: { ...backgroundTurn, label: 'Background task' },
-        secondTurn: backgroundTurn,
-      },
-    ])(
+    it.each(descriptorChangeCases)(
       'keeps background-turn descriptor changes discrete in full and summary replay: $name',
       ({ firstTurn, secondTurn }) => {
         const first = withIdentity(makeTextChunk(1, 'first'), {
