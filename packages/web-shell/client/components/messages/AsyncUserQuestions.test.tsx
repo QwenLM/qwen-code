@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, expectTypeOf, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { parseAskUserQuestionParams } from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import type {
   DaemonTranscriptBlock,
   DaemonToolTranscriptBlock,
@@ -229,4 +230,12 @@ it('renders Ask for details only when onAskDetails is provided and passes each c
     disabledButton.click();
   });
   expect(onAskDetails).toHaveBeenCalledTimes(2);
+});
+
+it('keeps PendingAsyncUserQuestion structurally identical to core AskUserQuestionParams', () => {
+  expectTypeOf<
+    PendingAsyncUserQuestion['rawInput']['questions']
+  >().toEqualTypeOf<
+    NonNullable<ReturnType<typeof parseAskUserQuestionParams>>['questions']
+  >();
 });
