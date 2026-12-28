@@ -469,6 +469,8 @@ describe('no-AK integration CI wiring', () => {
       'interactive/tui-dialog-bounds.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-extension-acquisition.test.ts':
         'Dedicated TUI parity gate',
+      'interactive/opentui-agent-approvals.test.ts':
+        'Runs in the OpenTUI E2E job',
       'interactive/tui-foreground-shell.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-dual-output.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-memory-manager.test.ts': 'Dedicated TUI parity gate',
