@@ -3737,17 +3737,21 @@ export const MessageList = memo(
     const editableUserTurn = useMemo(() => {
       const turnIndexById = new Map<string, number>();
       const swarmTurns = new Map<string, string>();
+      let latestSwarmTurn: string | undefined;
       let lastId: string | undefined;
       let turnIndex = 0;
       for (const message of messages) {
         if (message.role !== 'user' || message.agentMessage?.sentTo) continue;
         turnIndexById.set(message.id, turnIndex);
         const swarmId = swarm.swarmActivationId(message.promptId);
-        if (swarmId) swarmTurns.set(message.id, swarmId);
+        if (swarmId) {
+          swarmTurns.set(message.id, swarmId);
+          latestSwarmTurn = message.id;
+        }
         lastId = message.id;
         turnIndex += 1;
       }
-      return { lastId, turnIndexById, swarmTurns };
+      return { lastId, turnIndexById, swarmTurns, latestSwarmTurn };
     }, [messages]);
     const historicalTurns = useHistoricalTurns(
       messages,
@@ -7025,6 +7029,7 @@ export const MessageList = memo(
             <>
               {row}
               <swarm.SwarmChatActions
+                showProgress={message.id === editableUserTurn.latestSwarmTurn}
                 swarmId={swarmId}
                 message={message}
                 {...links}

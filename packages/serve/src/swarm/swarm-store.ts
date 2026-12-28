@@ -125,6 +125,7 @@ function computeMemberStateDigest(
         members.map((m) => [
           m.name,
           m.state,
+          m.canReceiveDirectMessage,
           m.awaitingApproval ?? false,
           m.model ?? '',
           m.postsCount,
@@ -374,7 +375,11 @@ export class SwarmStore {
 
   async readRoster(): Promise<SwarmMemberRecord[]> {
     const roster = await readJsonOrNull<SwarmMemberRecord[]>(this.rosterPath);
-    return Array.isArray(roster) ? roster : [];
+    if (!Array.isArray(roster)) return [];
+    for (const member of roster) {
+      if (member.workspaceMode === 'share') member.workspaceMode = 'branch';
+    }
+    return roster;
   }
 
   async updateRoster(
@@ -541,6 +546,7 @@ export class SwarmStore {
 
   async buildSnapshot(
     options: SwarmReadSnapshotOptions = {},
+    liveSessions?: Pick<ReadonlyMap<string, string>, 'has'>,
   ): Promise<SwarmSnapshotResponse> {
     const [meta, members, allPosts, plan] = await Promise.all([
       this.readMeta(),
@@ -561,6 +567,13 @@ export class SwarmStore {
 
     const head = allPosts.length > 0 ? allPosts[allPosts.length - 1]!.seq : 0;
     const revision = plan?.revision ?? 0;
+    for (const member of members) {
+      member.canReceiveDirectMessage =
+        member.role !== 'coordinator' &&
+        member.state !== 'killed' &&
+        !!member.sessionId &&
+        !!liveSessions?.has(member.sessionId);
+    }
     const rosterKey = computeRosterKey(members);
     const stateDigest = computeMemberStateDigest(members);
     const state = options.state ?? 'live';

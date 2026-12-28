@@ -16,7 +16,6 @@ import {
   type SwarmPostMessageParams,
   type SwarmReadBoardParams,
   type SwarmWaitParams,
-  type SwarmWorkspaceMode,
 } from './types.js';
 import { isPrototypeKey } from './swarm-store.js';
 
@@ -52,7 +51,8 @@ export interface SwarmMcpToolBackend {
   }>;
   listModels(
     swarmId: string,
-    all?: boolean,
+    all: boolean,
+    sessionId: string,
   ): Promise<{
     currentModel: string;
     models: Array<{
@@ -131,7 +131,7 @@ export interface SwarmMcpToolBackend {
 
 const SWARM_TOOL_DEF = {
   name: 'swarm',
-  description: `Manage persistent Swarm peer workers sharing an ordered public message board. Actions: add (spawn worker(s), max ${SWARM_MAX_LIVE_WORKERS} live workers excluding coordinator; supports workspace "inherit"|"share"|"branch", n, tasks, model), status, models, model (switch waiting/stopped worker model), kill (permanently terminate worker and remove isolated worktree; land work first), title (Coordinator only).`,
+  description: `Manage persistent Swarm peer workers sharing an ordered public message board. Actions: add (spawn worker(s), max ${SWARM_MAX_LIVE_WORKERS} live workers excluding coordinator; supports workspace "inherit"|"branch", n, tasks, model), status, models, model (switch waiting/stopped worker model), kill (permanently terminate worker and remove isolated worktree; land work first), title (Coordinator only).`,
   inputSchema: {
     type: 'object',
     properties: {
@@ -168,8 +168,9 @@ const SWARM_TOOL_DEF = {
       },
       workspace: {
         type: 'string',
-        enum: ['inherit', 'share', 'branch'],
-        description: 'Workspace isolation mode for add (default: inherit).',
+        enum: ['inherit', 'branch'],
+        description:
+          'Use inherit for the current workspace (default) or branch for a separate Git worktree and branch per worker.',
       },
       role: {
         type: 'string',
@@ -527,6 +528,15 @@ export class SwarmMcpServer {
         if (args['fork'] !== undefined) {
           return toolError('Forking Swarm conversations is unsupported.');
         }
+        const workspace = args['workspace'];
+        if (
+          workspace !== undefined &&
+          workspace !== 'inherit' &&
+          workspace !== 'branch' &&
+          workspace !== 'share'
+        ) {
+          return toolError('Workspace must be "inherit" or "branch".');
+        }
         const res = await this.backend.addWorkers(
           context.swarmId,
           context.memberName,
@@ -544,11 +554,7 @@ export class SwarmMcpServer {
             ...(typeof args['model'] === 'string'
               ? { model: args['model'] }
               : {}),
-            ...(args['workspace'] === 'inherit' ||
-            args['workspace'] === 'share' ||
-            args['workspace'] === 'branch'
-              ? { workspace: args['workspace'] as SwarmWorkspaceMode }
-              : {}),
+            ...(workspace !== undefined ? { workspace } : {}),
             ...(args['role'] === 'worker' ||
             args['role'] === 'verifier' ||
             args['role'] === 'monitor'
@@ -591,6 +597,7 @@ export class SwarmMcpServer {
         const res = await this.backend.listModels(
           context.swarmId,
           args['all'] === true,
+          context.sessionId,
         );
         const lines = [
           `Current model: ${res.currentModel}`,

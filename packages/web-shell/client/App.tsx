@@ -556,6 +556,7 @@ import {
 } from './components/artifacts/ArtifactPanel';
 import * as teamTabs from './components/team/team-tab-persistence';
 import * as swarmTabs from './components/swarm/swarm-tab-persistence';
+import { SwarmProgressProvider } from './components/swarm/SwarmChatProgress';
 import { useWebShellSwarmCommand } from './components/swarm/swarm-command-handler';
 import {
   buildUnifiedChangesTab,
@@ -28938,6 +28939,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <SwarmProgressProvider sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null}>
           <SessionSourceNavigation.Provider value={resolveSessionSource}>
           <ImageProxyContext.Provider value={imageProxyConfig}>
           <ModelChannelsEnabledContext.Provider value={showModelChannels}>
@@ -32627,6 +32629,7 @@ export function App({
         </ModelChannelsEnabledContext.Provider>
         </ImageProxyContext.Provider>
         </SessionSourceNavigation.Provider>
+        </SwarmProgressProvider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>

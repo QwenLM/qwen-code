@@ -63,7 +63,7 @@ Swarm state is persisted strictly inside the workspace runtime's `sessionRuntime
 - **Live worker cap**: Default maximum `8` non-killed workers per Swarm (excluding `coordinator`).
 - **Workspace modes**:
   - `inherit` (default): Worker runs in the workspace root (`runtime.workspaceCwd`). Best for read-only investigators and verifiers.
-  - `share` / `branch`: Workers use an isolated checkout on branch `swarm/<swarmId>/<memberName>` under the workspace's configured worktree root (default `.qwen/worktrees`). This keeps the recorded working directory recognizable to the transcript reader after cleanup. Non-Git workspaces reject isolated modes with a clear error. The session stays bound to its original workspace and enters the verified worktree through its initial working directory. Failed spawns release the checkout after child teardown. Stopping a Swarm preserves modified checkouts and unmerged commits.
+  - `branch`: Older requests and stored records using `share` are treated as `branch`. Workers use an isolated checkout on branch `swarm/<swarmId>/<memberName>` under the workspace's configured worktree root (default `.qwen/worktrees`). This keeps the recorded working directory recognizable to the transcript reader after cleanup. Non-Git workspaces reject this mode with a clear error. The session stays bound to its original workspace and enters the verified worktree through its initial working directory. Failed spawns release the checkout after child teardown. Stopping a Swarm preserves modified checkouts and unmerged commits.
 - **Separation of submission and verification**: `plan.json` work items maintain `submissionState` (`not_submitted | submitted | rejected`) independently of `verificationState` (`unverified | pending | in_progress | passed | failed`).
 
 ## 4. Zero-Token Park & Bidirectional Wake
@@ -94,8 +94,8 @@ All HTTP/SSE routes live in `packages/serve/src/routes/session-swarm.ts` (mounte
 ## 6. SDK & Web Shell Integration
 
 - **`packages/sdk-typescript`**: Exposes typed Swarm snapshot/action contracts and `DaemonClient` methods (`sessionSwarm`, `activateSessionSwarm`, `stopSessionSwarm`, `postSessionSwarmMessage`, `sendSessionSwarmDirectMessage`).
-- **Web Shell entry**. Choose Start Swarm from the workspace chat’s + menu or select `/swarm` in command completion. Send a goal to start in a new or existing chat. ACP carries coordinator instructions in the model prompt. The conversation shows the goal with direct links to Overview, Board, Members and Graph, including on replay.
-- **Panel controls**. `/swarm` and `/swarm status` open Overview, `/swarm board` opens Board and `/swarm stop` stops the Swarm. The first post on an empty board displays an unread divider. A private draft retains its recipient if that worker leaves and requires explicit reselection. Stopped panels are read-only.
+- **Web Shell entry**. Choose Start Swarm from the workspace chat’s + menu or select `/swarm` in command completion. Send a goal to start in a new or existing chat. ACP carries coordinator instructions in the model prompt. The conversation shows the goal with direct links to Overview, Board, Members and Graph, including on replay. The latest goal shows worker states and task completion, using the panel snapshot when open and following the same updates in chat when closed. Blocked items display the reason in Overview. Read-only history suspends polling and can refresh manually or on a new live event.
+- **Panel controls**. `/swarm` and `/swarm status` open Overview, `/swarm board` opens Board and `/swarm stop` stops the Swarm. The first post on an empty board displays an unread divider. A private draft retains its recipient if that worker leaves and requires explicit reselection. The daemon advertises private delivery only for workers with a live binding, including those paused after a turn error. Stopped panels are read-only.
 
 ## 7. Constraints & Follow-Up Work
 

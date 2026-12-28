@@ -207,6 +207,8 @@ export function mergeSwarmSnapshot(
   }
   if (response.unchanged) {
     if (!previous) return null;
+    if (previous.etag === response.etag && previous.state === response.state)
+      return previous;
     return {
       ...previous,
       state: response.state,
@@ -273,6 +275,7 @@ export function isWorkItemVerifiedDone(item: SwarmWorkItem): boolean {
 }
 
 export function isWorkItemInReview(item: SwarmWorkItem): boolean {
+  if (item.status === 'blocked') return false;
   if (item.verificationState === 'passed') return false;
   if (item.verificationState === 'failed') return false;
   return (
@@ -370,7 +373,7 @@ export function isMemberActive(
   );
 }
 
-function dedupeWorkItems(plan: SwarmPlanFile | null): SwarmWorkItem[] {
+export function dedupeWorkItems(plan: SwarmPlanFile | null): SwarmWorkItem[] {
   if (!plan) return [];
   const seen = new Map<string, SwarmWorkItem>();
   for (const [key, item] of Object.entries(plan.workItems)) {
@@ -484,7 +487,9 @@ export function projectOverview(
         .map((name) => memberByLower.get(name.toLowerCase()))
         .filter((m): m is SwarmMemberRecord => m !== undefined);
       const primaryActivity =
-        owners.find((m) => m.activity)?.activity ?? item.description;
+        item.status === 'blocked'
+          ? item.blockedReason || item.description
+          : (owners.find((m) => m.activity)?.activity ?? item.description);
       runningFocus.push({
         id: item.id,
         title: item.title,
@@ -636,18 +641,10 @@ export interface MemberRowProjection {
 }
 
 export interface MembersProjection {
-  /** Effective count = Coordinator + Active + Standing by (excluding Retired and monitor). */
-  effectiveCount: number;
   coordinator: MemberRowProjection[];
   active: MemberRowProjection[];
   standingBy: MemberRowProjection[];
   retired: MemberRowProjection[];
-  totals: {
-    coordinator: number;
-    active: number;
-    standingBy: number;
-    retired: number;
-  };
 }
 
 export function projectMembers(
@@ -704,9 +701,6 @@ export function projectMembers(
     }
   }
 
-  const effectiveCount =
-    allCoordinator.length + allActive.length + allStandingBy.length;
-
   const q = searchQuery.trim().toLowerCase();
   const matchesRow = (row: MemberRowProjection): boolean => {
     if (!q) return true;
@@ -731,17 +725,10 @@ export function projectMembers(
   };
 
   return {
-    effectiveCount,
     coordinator: allCoordinator.filter(matchesRow),
     active: allActive.filter(matchesRow),
     standingBy: allStandingBy.filter(matchesRow),
     retired: allRetired.filter(matchesRow),
-    totals: {
-      coordinator: allCoordinator.length,
-      active: allActive.length,
-      standingBy: allStandingBy.length,
-      retired: allRetired.length,
-    },
   };
 }
 

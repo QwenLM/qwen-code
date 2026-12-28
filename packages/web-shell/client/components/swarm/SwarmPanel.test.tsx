@@ -6,6 +6,7 @@
 
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -18,6 +19,7 @@ import type { ACPToolCall } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import { ToolGroup } from '../messages/ToolGroup';
+import { SwarmProgressProvider, SwarmChatProgress } from './SwarmChatProgress';
 import { SwarmPanel } from './SwarmPanel';
 import {
   buildSwarmTabId,
@@ -343,7 +345,19 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     const getSwarm = vi
       .fn()
       .mockResolvedValueOnce(
-        makeSnapshot({ posts: [], members: [mkMember('api')] }),
+        makeSnapshot({
+          posts: [],
+          members: [
+            mkMember('api', {
+              state: 'stopped',
+              canReceiveDirectMessage: true,
+            }),
+            mkMember('offline', {
+              state: 'stopped',
+              canReceiveDirectMessage: false,
+            }),
+          ],
+        }),
       )
       .mockResolvedValueOnce(
         makeSnapshot({
@@ -358,7 +372,14 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
       onPostBoardMessage: post,
       onSendDirectMessage: direct,
     });
-    fireEvent.change(await screen.findByTestId('swarm-composer-target'), {
+    const recipients = await screen.findByTestId<HTMLSelectElement>(
+      'swarm-composer-target',
+    );
+    expect(Array.from(recipients.options, (option) => option.value)).toEqual([
+      '',
+      'api',
+    ]);
+    fireEvent.change(recipients, {
       target: { value: 'api' },
     });
     const input = screen.getByTestId(
@@ -389,6 +410,80 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     expect(screen.queryByTestId('swarm-board-composer')).toBeNull();
   });
   afterEach(cleanup);
+
+  it('shares one snapshot with chat and distinguishes blocked work from running work', async () => {
+    const plan = makePlan();
+    plan.workItems['w3'] = mkWork('w3', 'Regression QA', 'qa', {
+      status: 'blocked',
+      blockedReason: 'Waiting for a test account',
+      submissionState: 'submitted',
+    });
+    const getSwarm = vi.fn().mockResolvedValue(makeSnapshot({ plan }));
+    const sessionId = 'sess-1';
+    const swarmId = 'swarm-alpha';
+    render(
+      <I18nProvider language="en">
+        <SwarmProgressProvider
+          sessionId={sessionId}
+          panelId={buildSwarmTabId(sessionId, swarmId)}
+        >
+          <SwarmChatProgress sessionId={sessionId} swarmId={swarmId} />
+          <SwarmChatProgress sessionId="another" swarmId={swarmId} />
+          <SwarmPanel
+            sessionId={sessionId}
+            swarmId={swarmId}
+            connectionStatus="connected"
+            messages={[]}
+            getSwarm={getSwarm}
+          />
+        </SwarmProgressProvider>
+      </I18nProvider>,
+    );
+    const progress = await screen.findByTestId('swarm-chat-progress');
+    expect(progress.textContent).toContain('3 workers');
+    expect(progress.textContent).toContain('2 of 4 tasks done');
+    expect(progress.textContent).toContain('@qa Blocked');
+    expect(progress.textContent).not.toContain('@old-helper');
+    expect(getSwarm).toHaveBeenCalledOnce();
+    const blocked = screen.getByTestId('swarm-running-w3');
+    expect(blocked.dataset.tone).toBe('attention');
+    expect(blocked.textContent).toContain('Blocked');
+    expect(blocked.textContent).toContain('Waiting for a test account');
+    expect(screen.getByTestId('swarm-metric-blocked').textContent).toBe(
+      '1 blocked',
+    );
+  });
+
+  it('parks polling in history and resumes on a live update for the same swarm', async () => {
+    vi.useFakeTimers();
+    try {
+      const getSwarm = vi
+        .fn()
+        .mockResolvedValueOnce(makeSnapshot({ state: 'persisted' }))
+        .mockResolvedValue(makeSnapshot());
+      const { rerenderPanel } = renderPanel({ getSwarm });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8100);
+      });
+      expect(getSwarm).toHaveBeenCalledOnce();
+      rerenderPanel({
+        swarmUpdate: { swarmId: 'swarm-alpha', receivedAt: 12 },
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getSwarm).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(getSwarm).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('renders Overview with deduplicated tasks, verification separation, Other thread, and team filter', async () => {
     expect(
@@ -459,10 +554,7 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
       .mockResolvedValueOnce(makeSnapshot({ plan: null }))
       .mockResolvedValueOnce(doneSnap);
 
-    const { rerenderPanel } = renderPanel({
-      swarmId: 'swarm-no-plan',
-      getSwarm,
-    });
+    const { rerenderPanel } = renderPanel({ getSwarm });
     await waitFor(() =>
       expect(screen.getByTestId('swarm-no-plan-notice')).toBeTruthy(),
     );
@@ -577,6 +669,7 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
       target: { value: 'qa' },
     });
     expect(screen.queryByTestId('swarm-member-docs')).toBeNull();
+    expect(screen.queryByTestId('swarm-tier-retired')).toBeNull();
     fireEvent.click(screen.getByTestId('swarm-member-qa'));
     expect(
       (screen.getByTestId('swarm-board-from-filter') as HTMLSelectElement)
@@ -835,14 +928,16 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     // One pacing step is 900ms; every SSE-driven refresh below lands inside
     // that window and rebuilds `posts` with a new array identity.
     for (let i = 0; i < 6; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      rerenderPanel({
-        swarmUpdate: {
-          swarmId: 'swarm-alpha',
-          head: 5,
-          revision: 6 + i,
-          receivedAt: Date.now(),
-        },
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        rerenderPanel({
+          swarmUpdate: {
+            swarmId: 'swarm-alpha',
+            head: 5,
+            revision: 6 + i,
+            receivedAt: Date.now(),
+          },
+        });
       });
     }
     await waitFor(() => expect(cursor()).toBe('2'), {

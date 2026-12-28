@@ -388,13 +388,24 @@ describe('session-swarm routes', () => {
       );
       expect(wtAfterAdd.trim().split('\n')).toHaveLength(2);
 
-      // Direct message to worker does not write to board
+      const readPublicBoard = async () => {
+        const res = await fetch(`${url}/session/coord-git/swarm`);
+        expect(res.status).toBe(200);
+        const { head, posts } = (await res.json()) as {
+          head: number;
+          posts: unknown[];
+        };
+        return { head, posts };
+      };
+      const before = await readPublicBoard();
+      expect(before.posts).toHaveLength(1);
       const dmRes = await fetch(`${url}/session/coord-git/swarm/direct`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ memberName: 'coder', text: 'Private ping' }),
       });
       expect(dmRes.status).toBe(200);
+      expect(await readPublicBoard()).toEqual(before);
 
       // Kill worker -> removes REAL git worktree
       const killRes = (await mcp(

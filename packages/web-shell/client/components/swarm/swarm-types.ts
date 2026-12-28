@@ -52,6 +52,7 @@ export interface SwarmMemberRecord {
   workspacePath: string;
   worktreeBranch?: string;
   state: SwarmMemberState;
+  canReceiveDirectMessage?: boolean;
   activity?: string;
   awaitingApproval?: boolean;
   waitingOn?: string[];
@@ -60,7 +61,7 @@ export interface SwarmMemberRecord {
   lastReadSeq: number;
   lastNudgedSeq: number;
   waitSince?: number;
-  waitMentionsOnly?: boolean;
+  mentionsOnly?: boolean;
   createdAt: number;
   killedAt?: number;
 }

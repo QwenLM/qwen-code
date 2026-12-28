@@ -10,6 +10,7 @@ import { useI18n } from '../../i18n';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import styles from '../messages/tools/ToolChrome.module.css';
+import { SwarmChatProgress } from './SwarmChatProgress';
 import type { SwarmPanelTab } from './swarm-types';
 import {
   buildSwarmTabId,
@@ -34,7 +35,7 @@ function toSwarmOpenRequest(
 }
 
 const destinations = [
-  ['overview', 'swarm.tabOverview'],
+  ['overview', 'swarm.chat.overview'],
   ['board', 'swarm.tabBoard'],
   ['members', 'swarm.tabMembers'],
   ['graph', 'swarm.tabGraph'],
@@ -48,12 +49,14 @@ export function swarmActivationId(promptId?: string) {
 
 export function SwarmChatActions({
   swarmId,
+  showProgress,
   message,
   sourceSessionId,
   workspaceCwd,
   onTurnOutputOpen,
 }: {
   swarmId: string;
+  showProgress?: boolean;
   message: UserMessage;
   sourceSessionId?: string;
   workspaceCwd?: string;
@@ -69,6 +72,9 @@ export function SwarmChatActions({
       aria-label={t('swarm.openAction')}
       data-testid="swarm-chat-actions"
     >
+      {showProgress && sourceSessionId && (
+        <SwarmChatProgress sessionId={sourceSessionId} swarmId={swarmId} />
+      )}
       {destinations.map(([swarmTab, label]) => (
         <button
           key={swarmTab}
@@ -89,12 +95,7 @@ export function SwarmChatActions({
             })
           }
         >
-          {swarmTab === 'overview' && (
-            <>
-              <HexagonIcon aria-hidden="true" />
-              Swarm{' '}
-            </>
-          )}
+          {swarmTab === 'overview' && <HexagonIcon aria-hidden="true" />}
           {t(label)}
         </button>
       ))}

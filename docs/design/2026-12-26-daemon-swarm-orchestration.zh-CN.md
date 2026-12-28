@@ -63,7 +63,7 @@ Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir
 - **活跃 Worker 上限**：每个 Swarm 默认最多 `8` 个非 `killed` Worker（不含 `coordinator`）。
 - **工作区隔离模式**：
   - `inherit`（默认）：共享工作区根目录（`runtime.workspaceCwd`），适合只读调研与验证角色。
-  - `share` / `branch`：在工作区配置的 worktree 根目录（默认 `.qwen/worktrees`）下创建独立 Git worktree 与分支 `swarm/<swarmId>/<memberName>`。目录回收后，历史记录仍能通过会话记录中的工作目录确认所属项目。非 Git 仓库直接返回明确错误。Worker 会话仍归属原工作区，启动时通过受校验的初始目录进入 worktree。创建失败时在确认子进程退出后回收目录。停止 Swarm 时保留有改动或未合并提交的目录。
+  - `branch`：旧请求和历史记录中的 `share` 仍按 `branch` 处理。在工作区配置的 worktree 根目录（默认 `.qwen/worktrees`）下创建独立 Git worktree 与分支 `swarm/<swarmId>/<memberName>`。目录回收后，历史记录仍能通过会话记录中的工作目录确认所属项目。非 Git 仓库直接返回明确错误。Worker 会话仍归属原工作区，启动时通过受校验的初始目录进入 worktree。创建失败时在确认子进程退出后回收目录。停止 Swarm 时保留有改动或未合并提交的目录。
 - **提交态与验证态分离**：`plan.json` 的工作项分别记录 `submissionState`（`not_submitted | submitted | rejected`）与 `verificationState`（`unverified | pending | in_progress | passed | failed`）。
 
 ## 4. 零 Token 休眠与双向唤醒
@@ -94,8 +94,8 @@ Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir
 ## 6. SDK 与 Web Shell 集成
 
 - **`packages/sdk-typescript`**：导出强类型 Swarm 快照/操作类型，并在 `DaemonClient` 提供 `sessionSwarm`、`activateSessionSwarm`、`stopSessionSwarm`、`postSessionSwarmMessage`、`sendSessionSwarmDirectMessage`。
-- **Web Shell 入口**。在工作区聊天的「+」菜单选择「启动 Swarm」，或在命令补全中选择 `/swarm`。输入目标并发送后，已有会话和新会话均可启动。协调器指令通过 ACP 的模型提示传递，聊天显示目标和概览、留言板、成员、关系图四个快捷按钮，历史回放也可操作。
-- **面板操作**。`/swarm` 和 `/swarm status` 打开概览，`/swarm board` 直达留言板，`/swarm stop` 停止协作。首次从空板收到新留言时显示未读分隔线。私信收件人离开时保留草稿，等待用户重新选择收件人。已停止的面板只读。
+- **Web Shell 入口**。在工作区聊天的「+」菜单选择「启动 Swarm」，或在命令补全中选择 `/swarm`。输入目标并发送后，已有会话和新会话均可启动。协调器指令通过 ACP 的模型提示传递，聊天显示目标和概览、留言板、成员、关系图四个快捷按钮，历史回放也可操作。最新目标下展示成员状态和任务完成进度。面板打开时复用面板快照，关闭后由聊天区继续订阅更新。概览展示任务阻塞原因。只读历史暂停轮询，支持手动刷新和收到新活动事件后更新。
+- **面板操作**。`/swarm` 和 `/swarm status` 打开概览，`/swarm board` 直达留言板，`/swarm stop` 停止协作。首次从空板收到新留言时显示未读分隔线。私信收件人离开时保留草稿，等待用户重新选择收件人。已停止的面板只读。私信仅可发送给仍有会话绑定的成员，包括单轮出错后暂停的成员。
 
 ## 7. 约束与后续演进
 

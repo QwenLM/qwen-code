@@ -68,6 +68,7 @@ export interface DaemonSessionSwarmMember {
   workspacePath: string;
   worktreeBranch?: string;
   state: DaemonSessionSwarmMemberState;
+  canReceiveDirectMessage?: boolean;
   activity?: string;
   awaitingApproval?: boolean;
   waitingOn?: string[];
@@ -76,7 +77,7 @@ export interface DaemonSessionSwarmMember {
   lastReadSeq: number;
   lastNudgedSeq: number;
   waitSince?: number;
-  waitMentionsOnly?: boolean;
+  mentionsOnly?: boolean;
   createdAt: number;
   killedAt?: number;
 }

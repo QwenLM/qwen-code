@@ -140,7 +140,9 @@ export function SwarmMembersTab({
           <div className={styles.memberMetaLeft}>
             {member.model && <span>{member.model}</span>}
             <span className={styles.workspaceTag}>
-              {t(`swarm.members.workspace.${member.workspaceMode}`)}
+              {t(
+                `swarm.members.workspace.${member.workspaceMode === 'share' ? 'branch' : member.workspaceMode}`,
+              )}
             </span>
             <span>
               {latestPost
@@ -203,7 +205,7 @@ export function SwarmMembersTab({
                 </span>
                 <span className={styles.sectionRuleLine} aria-hidden="true" />
                 <span className={styles.subtleMeta}>
-                  {projected.totals.coordinator}
+                  {projected.coordinator.length}
                 </span>
               </div>
               <div className={styles.memberList}>
@@ -226,7 +228,7 @@ export function SwarmMembersTab({
                   className={styles.subtleMeta}
                   data-testid="swarm-tier-active-count"
                 >
-                  {projected.totals.active}
+                  {projected.active.length}
                 </span>
               </div>
               <div className={styles.memberList}>
@@ -249,7 +251,7 @@ export function SwarmMembersTab({
                   className={styles.subtleMeta}
                   data-testid="swarm-tier-standing-by-count"
                 >
-                  {projected.totals.standingBy}
+                  {projected.standingBy.length}
                 </span>
               </div>
               <div className={styles.memberList}>
@@ -258,7 +260,7 @@ export function SwarmMembersTab({
             </section>
           )}
 
-          {projected.totals.retired > 0 && (
+          {projected.retired.length > 0 && (
             <section
               className={styles.tierSection}
               data-testid="swarm-tier-retired"
@@ -280,7 +282,7 @@ export function SwarmMembersTab({
                 </button>
                 <span className={styles.sectionRuleLine} aria-hidden="true" />
                 <span className={styles.subtleMeta}>
-                  {projected.totals.retired}
+                  {projected.retired.length}
                 </span>
               </div>
               {(retiredExpanded || search.trim().length > 0) &&

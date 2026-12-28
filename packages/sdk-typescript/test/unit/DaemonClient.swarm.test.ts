@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+import { SseFramingError } from '../../src/daemon/sse.js';
 import { DaemonSessionClient } from '../../src/daemon/DaemonSessionClient.js';
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -52,7 +53,7 @@ describe('DaemonClient Swarm API', () => {
         sessionId: 'coord',
         workspaceCwd: '/ws',
         clientId: 'client-1',
-        created: false,
+        attached: false,
       },
     });
     const swarmId = 'sw-1';
@@ -106,7 +107,7 @@ describe('DaemonClient Swarm API', () => {
         sessionId: 'session/1',
         workspaceCwd: '/ws',
         clientId: 'client-1',
-        created: false,
+        attached: false,
       },
     });
     expect(await sessionClient.swarm({ swarmId: 'sw-1', sinceSeq: 3 })).toEqual(
@@ -125,6 +126,17 @@ describe('DaemonClient Swarm API', () => {
         headers: { 'x-qwen-client-id': 'client-1' },
       },
     ]);
+  });
+
+  it.each([
+    jsonResponse(200, {}),
+    new Response(null, { headers: { 'content-type': 'text/event-stream' } }),
+  ])('rejects invalid Swarm event responses', async (response) => {
+    const { fetch } = recordingFetch(() => response);
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    await expect(
+      client.sessionSwarmEvents('sess-1').next(),
+    ).rejects.toBeInstanceOf(SseFramingError);
   });
 
   it('parses v=1 swarm_updated frames from GET /session/:id/swarm/events', async () => {

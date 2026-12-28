@@ -141,10 +141,12 @@ function createFakeRuntime(baseDir: string, workspaceCwd: string) {
           return { modelId: req.modelId };
         },
       ),
-      getSessionContextStatus: vi.fn(async () => ({
+      getSessionContextStatus: vi.fn(async (sessionId: string) => ({
         state: {
           models: {
-            currentModelId: 'qwen-test',
+            currentModelId:
+              modelSwitches.findLast((entry) => entry.sessionId === sessionId)
+                ?.modelId ?? 'qwen-test',
             availableModels: [
               { modelId: 'qwen-test' },
               { modelId: 'qwen-pro', name: 'Pro' },
@@ -268,9 +270,31 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     await vi.waitFor(async () =>
       expect((await readMember())?.awaitingApproval).toBe(false),
     );
-    event('session_died');
+    event('turn_error');
     await vi.waitFor(async () =>
       expect((await readMember())?.state).toBe('stopped'),
+    );
+    const paused = await swarm.getSnapshot('coord');
+    if (paused.unchanged || paused.state !== 'live')
+      throw new Error('Missing live snapshot');
+    expect(
+      paused.members.find((member) => member.name === 'reader-1')
+        ?.canReceiveDirectMessage,
+    ).toBe(true);
+    event('session_died');
+    await vi.waitFor(async () =>
+      expect(
+        await swarm.getSnapshot('coord', { etag: paused.etag }),
+      ).toMatchObject({
+        unchanged: false,
+        members: expect.arrayContaining([
+          expect.objectContaining({
+            name: 'reader-1',
+            state: 'stopped',
+            canReceiveDirectMessage: false,
+          }),
+        ]),
+      }),
     );
     expect(fake.registry.hasFirstPartySession('swarm', worker)).toBe(false);
     await add('replacement');
@@ -444,6 +468,12 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       'swarm_wait',
     ]);
 
+    expect(coordToolsResp.result.tools[0]).toMatchObject({
+      inputSchema: {
+        properties: { workspace: { enum: ['inherit', 'branch'] } },
+      },
+    });
+
     // 3. Rejects Object.prototype keys and coordinator model switch via MCP
     const protoResp = (await coordSender!({
       jsonrpc: '2.0',
@@ -496,6 +526,11 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       },
     })) as { result: { isError?: boolean; content: Array<{ text: string }> } };
     expect(addResp.result.isError).toBeUndefined();
+    expect(await orchestrator.getSnapshot('coord-1')).toMatchObject({
+      members: expect.arrayContaining([
+        expect.objectContaining({ name: 'builder', workspaceMode: 'branch' }),
+      ]),
+    });
     expect(worktreeCreated).toHaveLength(1);
     expect(path.dirname(worktreeCreated[0]!)).toBe(
       path.join(workspaceCwd, '.qwen', 'worktrees'),
@@ -593,6 +628,28 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       { sessionId: 'worker-session-1', modelId: 'qwen-pro' },
     ]);
 
+    const listModels = {
+      jsonrpc: '2.0',
+      id: 18,
+      method: 'tools/call',
+      params: {
+        name: 'swarm',
+        arguments: { action: 'models', sessionId: 'coord-1' },
+      },
+    };
+    expect(await workerSender(listModels)).toMatchObject({
+      result: {
+        content: [{ text: expect.stringContaining('Current model: qwen-pro') }],
+      },
+    });
+    expect(await coordSender(listModels)).toMatchObject({
+      result: {
+        content: [
+          { text: expect.stringContaining('Current model: qwen-test') },
+        ],
+      },
+    });
+
     const killResp = (await coordSender!({
       jsonrpc: '2.0',
       id: 7,
@@ -643,7 +700,7 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       await swarm.addWorkers('demo', 'coordinator', {
         name,
         brief: `Rotate tokens: ${name}`,
-        workspace: 'share',
+        workspace: 'branch',
       });
     }
 

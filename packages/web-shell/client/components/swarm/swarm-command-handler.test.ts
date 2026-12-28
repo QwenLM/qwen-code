@@ -138,6 +138,15 @@ describe('swarm-command-handler', () => {
       );
     });
     expect(pushToast).toHaveBeenCalledWith('error', 'Session busy');
+    pushToast.mockClear();
+    actions.activateSwarm.mockRejectedValueOnce(
+      new Error('Old session failed'),
+    );
+    isCurrent.mockReturnValueOnce(false);
+    await act(async () => {
+      result.current('/swarm old goal', false, false, commit);
+    });
+    expect(pushToast).not.toHaveBeenCalled();
     expect(commit).toHaveBeenCalledOnce();
   });
 });

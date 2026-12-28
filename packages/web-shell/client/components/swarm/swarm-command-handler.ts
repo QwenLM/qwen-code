@@ -96,10 +96,18 @@ export function useWebShellSwarmCommand({
         return false;
       }
       pending.current = true;
+      let owner = ownerGuard.capture();
       const run = async () => {
         const sessionId =
           existing ?? (await ensureComposerSessionRef.current());
-        const owner = ownerGuard.capture();
+        if (!existing) {
+          if (
+            connectionRef.current.sessionId &&
+            connectionRef.current.sessionId !== sessionId
+          )
+            return;
+          owner = ownerGuard.capture();
+        }
         if (parsed.kind === 'stop') {
           const result = await stopSwarm!();
           if (owner.isCurrent()) {
@@ -145,7 +153,11 @@ export function useWebShellSwarmCommand({
       const request = !existing && retainDraft ? retainDraft(run) : run();
       void request
         .catch((err: unknown) => {
-          if (err instanceof Error && err.name === 'AbortError') return;
+          if (
+            !owner.isCurrent() ||
+            (err instanceof Error && err.name === 'AbortError')
+          )
+            return;
           pushToast('error', err instanceof Error ? err.message : String(err));
         })
         .finally(() => {

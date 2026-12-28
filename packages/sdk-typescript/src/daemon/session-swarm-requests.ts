@@ -5,7 +5,7 @@
  */
 
 import { discardResponseBody } from './client-utils.js';
-import { parseNamedSseStream } from './sse.js';
+import { parseNamedSseStream, SseFramingError } from './sse.js';
 import type {
   DaemonSessionSwarmQuery,
   DaemonSessionSwarmResponse,
@@ -122,9 +122,14 @@ export function makeSessionSwarmRequests(
         opts,
       );
       const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-      if (!contentType.includes('text/event-stream') || !res.body) {
+      if (contentType.split(';', 1)[0]?.trim() !== 'text/event-stream') {
         void discardResponseBody(res);
-        return;
+        throw new SseFramingError(
+          `${label}: expected text/event-stream response, got ${contentType || '(missing)'}`,
+        );
+      }
+      if (!res.body) {
+        throw new SseFramingError(`${label}: response body is missing`);
       }
       for await (const frame of parseNamedSseStream(res.body, opts.signal)) {
         if (frame.event !== 'swarm_updated' || !frame.data) continue;

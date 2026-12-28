@@ -4,14 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   AlertTriangleIcon,
   HexagonIcon,
@@ -20,41 +13,24 @@ import {
 } from 'lucide-react';
 import type { Message } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import { isEffectiveSwarmMember } from './swarm-helpers';
+import type { SwarmPanelTab } from './swarm-types';
 import {
-  buildSwarmActivitySignature,
-  isEffectiveSwarmMember,
-  mergeSwarmSnapshot,
-} from './swarm-helpers';
-import type {
-  SwarmHydratedSnapshot,
-  SwarmPanelTab,
-  SwarmSnapshotQuery,
-  SwarmSnapshotResponse,
-  SwarmUpdatedSignal,
-} from './swarm-types';
+  useSwarmSnapshot,
+  type SwarmSnapshotOptions,
+} from './useSwarmSnapshot';
+import { usePublishSwarmProgress } from './SwarmChatProgress';
 import { SwarmOverviewTab } from './SwarmOverviewTab';
 import { SwarmBoardTab } from './SwarmBoardTab';
 import { SwarmMembersTab } from './SwarmMembersTab';
 import { SwarmGraphTab } from './SwarmGraphTab';
 import styles from './SwarmPanel.module.css';
 
-const FALLBACK_POLL_INTERVAL_MS = 4_000;
-
-type StaleReason = 'disconnected' | 'error' | null;
-
-export interface SwarmPanelProps {
-  sessionId: string;
-  swarmId: string;
+export interface SwarmPanelProps extends SwarmSnapshotOptions {
+  messages: readonly Message[];
   navigation?: { tab: SwarmPanelTab };
   title?: string;
   workspaceCwd?: string;
-  connectionStatus: string;
-  messages: readonly Message[];
-  swarmUpdate?: SwarmUpdatedSignal;
-  getSwarm: (
-    query?: SwarmSnapshotQuery,
-    targetSessionId?: string,
-  ) => Promise<SwarmSnapshotResponse>;
   onStopSwarm?: () => Promise<void>;
   onPostBoardMessage?: (text: string) => Promise<void>;
   onSendDirectMessage?: (memberName: string, text: string) => Promise<void>;
@@ -87,10 +63,6 @@ export function SwarmPanel({
     navigation?.tab ?? 'overview',
   );
   const [stopError, setStopError] = useState(false);
-  const [snapshot, setSnapshot] = useState<SwarmHydratedSnapshot | null>(null);
-  const [staleReason, setStaleReason] = useState<StaleReason>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [stopping, setStopping] = useState(false);
 
   // Client-only UI state preserved across snapshot refreshes
@@ -104,157 +76,41 @@ export function SwarmPanel({
   const [boardJumpTargetSeq, setBoardJumpTargetSeq] = useState<number | null>(
     null,
   );
-  const [lastSeenHead, setLastSeenHead] = useState(0);
-
-  const instanceKey = `${sessionId}:${swarmId}`;
-  const instanceKeyRef = useRef(instanceKey);
-  instanceKeyRef.current = instanceKey;
-  const snapshotRef = useRef<SwarmHydratedSnapshot | null>(null);
-  snapshotRef.current = snapshot;
-  const inFlightRef = useRef(false);
-  const pendingRefetchRef = useRef(false);
   useEffect(() => {
     if (navigation) setActiveTab(navigation.tab);
   }, [navigation]);
 
-  const isConnected = connectionStatus === 'connected';
-  const isConnectedRef = useRef(isConnected);
-  isConnectedRef.current = isConnected;
-
-  const activitySignature = useMemo(
-    () => buildSwarmActivitySignature(messages),
-    [messages],
-  );
+  const {
+    snapshot,
+    connectionHealth,
+    isConnected,
+    loading,
+    refreshing,
+    staleReason,
+    lastSeenHead,
+    setLastSeenHead,
+    fetchSwarm,
+  } = useSwarmSnapshot({
+    sessionId,
+    swarmId,
+    connectionStatus,
+    messages,
+    swarmUpdate,
+    getSwarm,
+  });
+  usePublishSwarmProgress(snapshot, connectionHealth);
 
   // Strictly reset cached state when switching to a different (sessionId, swarmId)
   // so a new swarm never reuses stale data from an older swarm.
   useEffect(() => {
-    setSnapshot(null);
-    snapshotRef.current = null;
-    setStaleReason(isConnectedRef.current ? null : 'disconnected');
-    setLoading(isConnectedRef.current);
-    setRefreshing(false);
     setSelectedOverviewMember(null);
     setBoardFromFilter('');
     setComposerDraft('');
     setComposerTarget('');
     setComposerSending(false);
     setBoardJumpTargetSeq(null);
-    setLastSeenHead(0);
     setStopError(false);
-    inFlightRef.current = false;
-    pendingRefetchRef.current = false;
-  }, [instanceKey]);
-
-  const fetchSwarm = useCallback(
-    async (opts?: { forceFull?: boolean }) => {
-      if (instanceKeyRef.current !== instanceKey) return;
-      if (!isConnectedRef.current) {
-        setStaleReason('disconnected');
-        setLoading(false);
-        return;
-      }
-      if (inFlightRef.current) {
-        pendingRefetchRef.current = true;
-        return;
-      }
-      inFlightRef.current = true;
-      pendingRefetchRef.current = false;
-      const capturedKey = instanceKey;
-      setRefreshing(true);
-
-      const current = snapshotRef.current;
-      const query: SwarmSnapshotQuery = {
-        swarmId,
-        ...(!opts?.forceFull && current
-          ? {
-              sinceSeq: current.head,
-              etag: current.etag,
-              rosterKey: current.rosterKey,
-            }
-          : {}),
-      };
-
-      try {
-        const response = await getSwarm(query, sessionId);
-        if (instanceKeyRef.current !== capturedKey) return;
-        const next = mergeSwarmSnapshot(current, response);
-        if (!current && next) setLastSeenHead(next.head);
-        snapshotRef.current = next;
-        setSnapshot(next);
-        setStaleReason(null);
-      } catch {
-        if (instanceKeyRef.current !== capturedKey) return;
-        // Keep last loaded snapshot visible; surface Reconnecting health state.
-        setStaleReason('error');
-      } finally {
-        if (instanceKeyRef.current === capturedKey) {
-          inFlightRef.current = false;
-          setLoading(false);
-          setRefreshing(false);
-          if (pendingRefetchRef.current && isConnectedRef.current) {
-            pendingRefetchRef.current = false;
-            void fetchSwarm();
-          }
-        }
-      }
-    },
-    [getSwarm, sessionId, swarmId, instanceKey],
-  );
-
-  // Preserve last snapshot & switch header pill to Reconnecting on disconnect.
-  useEffect(() => {
-    if (!isConnected) {
-      setStaleReason('disconnected');
-      setLoading(false);
-    }
-  }, [isConnected]);
-
-  // Initial load, automatic catch-up on reconnect, and refresh on chat tool activity.
-  useEffect(() => {
-    if (!isConnected) return;
-    void fetchSwarm();
-  }, [activitySignature, fetchSwarm, instanceKey, isConnected]);
-
-  // Reactive SSE `swarm_updated` refresh.
-  const relevantUpdateTime =
-    swarmUpdate && (!swarmUpdate.swarmId || swarmUpdate.swarmId === swarmId)
-      ? swarmUpdate.receivedAt
-      : 0;
-  useEffect(() => {
-    if (!isConnected || relevantUpdateTime === 0) return;
-    void fetchSwarm();
-  }, [fetchSwarm, isConnected, relevantUpdateTime]);
-
-  // Visibility-aware fallback polling: skip ticks while tab is hidden,
-  // and immediately catch up when the document becomes visible again.
-  useEffect(() => {
-    if (!isConnected) return;
-    const isVisible = () =>
-      typeof document === 'undefined' || document.visibilityState !== 'hidden';
-
-    const onVisibilityChange = () => {
-      if (isVisible()) {
-        void fetchSwarm();
-      }
-    };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
-    }
-
-    const timer = window.setInterval(() => {
-      if (isVisible()) {
-        void fetchSwarm();
-      }
-    }, FALLBACK_POLL_INTERVAL_MS);
-
-    return () => {
-      window.clearInterval(timer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-      }
-    };
-  }, [fetchSwarm, isConnected]);
+  }, [sessionId, swarmId]);
 
   const effectiveMembersCount = useMemo(
     () =>
@@ -262,12 +118,6 @@ export function SwarmPanel({
     [snapshot],
   );
 
-  const connectionHealth =
-    snapshot?.state === 'persisted'
-      ? 'history'
-      : isConnected && staleReason === null
-        ? 'live'
-        : 'reconnecting';
   const writable =
     snapshot?.state === 'live' && connectionHealth === 'live' && !stopping;
 

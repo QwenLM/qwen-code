@@ -77,8 +77,8 @@ function buildCoordinatorActivationPrompt(goal?: string): string {
   const base = [
     '# Swarm Coordinator Activated',
     'You are the Coordinator of a daemon-managed Swarm sharing an ordered public message board (#1..#head) through the `swarm` MCP server.',
-    '- Use `swarm(action: "add", ...)` to spawn persistent peer workers (use `workspace: "share"` or `"branch"` for concurrent writers; `"inherit"` for read-only investigators/verifiers).',
-    '- Use `swarm_plan` at clear milestones; keep `submissionState` and `verificationState` separate.',
+    '- Split independent work across persistent peers with `swarm(action: "add", ...)`. Give each a distinct assignment. Use `workspace: "branch"` for concurrent writers and `"inherit"` for read-only work.',
+    '- Publish the plan early with `swarm_plan`. Group related tasks into threads, name the owners, and update progress and blocking reasons at milestones. Keep `submissionState` and `verificationState` separate.',
     '- Use `post_message` with `@member` to coordinate peers and `swarm_wait` (strictly non-blocking) to park cleanly at zero idle token cost.',
     '- Land isolated worktree edits before calling `swarm(action: "kill", ...)`.',
   ].join('\n');
@@ -624,7 +624,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
           existing.swarmId,
         );
       }
-      return existing.store.buildSnapshot({ state: 'live' });
+      return existing.store.buildSnapshot(
+        { state: 'live' },
+        existing.mcpOwners,
+      );
     }
 
     if (
@@ -761,7 +764,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       }
     }
 
-    const snapshot = await store.buildSnapshot({ state: 'live' });
+    const snapshot = await store.buildSnapshot(
+      { state: 'live' },
+      active.mcpOwners,
+    );
     this.emitUpdated(active, snapshot.head, 'activated');
     return snapshot;
   }
@@ -829,7 +835,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       !active.disposed &&
       (!options.swarmId || active.swarmId === options.swarmId)
     ) {
-      return active.store.buildSnapshot({ ...options, state: 'live' });
+      return active.store.buildSnapshot(
+        { ...options, state: 'live' },
+        active.mcpOwners,
+      );
     }
     return SwarmStore.readPersistedSnapshot(
       this.runtime.sessionRuntimeBaseDir,
@@ -897,7 +906,8 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       );
     }
 
-    const workspaceMode: SwarmWorkspaceMode = params.workspace ?? 'inherit';
+    const workspaceMode: SwarmWorkspaceMode =
+      params.workspace === 'share' ? 'branch' : (params.workspace ?? 'inherit');
     const role: Exclude<SwarmMemberRole, 'coordinator'> =
       params.role ?? 'worker';
 
@@ -944,7 +954,6 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
               sessionId: workerSessionId,
               createdAt: now,
               updatedAt: now,
-              waitMentionsOnly: true,
               mentionsOnly: true,
               postsCount: 0,
               lastPostSeq: 0,
@@ -1085,7 +1094,8 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
 
   async listModels(
     swarmId: string,
-    all?: boolean,
+    all = false,
+    sessionId?: string,
   ): Promise<{
     currentModel: string;
     models: Array<{
@@ -1096,9 +1106,11 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     }>;
   }> {
     const active = this.getActiveOrThrow(swarmId);
-    const { state } = await this.runtime.bridge.getSessionContextStatus(
-      active.coordinatorSessionId,
-    );
+    const caller = sessionId ?? active.coordinatorSessionId;
+    if (!active.mcpOwners.has(caller)) {
+      throw new Error('Caller has no active Swarm session.');
+    }
+    const { state } = await this.runtime.bridge.getSessionContextStatus(caller);
     const { currentModelId, availableModels } = z
       .object({
         currentModelId: z.string(),
@@ -1558,7 +1570,6 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
           m.lastDeliveredSeq = Math.max(m.lastDeliveredSeq ?? 0, latestSeq);
           m.lastReadSeq = Math.max(m.lastReadSeq ?? 0, latestSeq);
           m.waitSince = latestSeq;
-          m.waitMentionsOnly = mentionsOnly;
           m.mentionsOnly = mentionsOnly;
           if (params.waitingOn) m.waitingOn = [...params.waitingOn];
         }
@@ -1576,7 +1587,6 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       const m = members.find((x) => x.name === callerName);
       if (m && m.state !== 'killed') {
         m.waitSince = waitSince;
-        m.waitMentionsOnly = mentionsOnly;
         m.mentionsOnly = mentionsOnly;
         m.waitingOn = params.waitingOn ? [...params.waitingOn] : undefined;
         m.updatedAt = Date.now();

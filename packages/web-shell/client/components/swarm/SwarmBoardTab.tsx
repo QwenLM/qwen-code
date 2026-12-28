@@ -113,7 +113,7 @@ export function SwarmBoardTab({
         (m) =>
           m.name !== 'coordinator' &&
           m.state !== 'killed' &&
-          m.state !== 'stopped',
+          (m.canReceiveDirectMessage ?? m.state !== 'stopped'),
       ),
     [members],
   );

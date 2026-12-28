@@ -197,7 +197,7 @@ export function SwarmOverviewTab({
       <section className={styles.sectionBlock} data-testid="swarm-running-card">
         <div className={styles.sectionRuleHeader}>
           <span className={styles.sectionEyebrow}>
-            {t('swarm.overview.runningTitle', {
+            {t('swarm.overview.focusTitle', {
               count: overview.runningFocus.length,
             })}
           </span>
@@ -210,9 +210,10 @@ export function SwarmOverviewTab({
         ) : (
           <div className={styles.runningList}>
             {overview.runningFocus.map((item) => {
+              const blocked = item.workItem?.status === 'blocked';
               const itemTone = item.verificationFailed
                 ? 'error'
-                : item.awaitingApproval || item.inReview
+                : blocked || item.awaitingApproval || item.inReview
                   ? 'attention'
                   : 'live';
               return (
@@ -225,6 +226,14 @@ export function SwarmOverviewTab({
                   <div className={styles.runningItemTop}>
                     <span className={styles.itemTitle}>{item.title}</span>
                     <div className={styles.badgeRow}>
+                      {blocked && (
+                        <span
+                          className={styles.statePill}
+                          data-tone="attention"
+                        >
+                          {t('swarm.overview.threadStatus.blocked')}
+                        </span>
+                      )}
                       {item.awaitingApproval && (
                         <span
                           className={styles.statePill}
@@ -393,6 +402,14 @@ export function SwarmOverviewTab({
                                   {item.title}
                                 </span>
                                 <div className={styles.badgeRow}>
+                                  {!verified && item.status === 'blocked' && (
+                                    <span
+                                      className={styles.statePill}
+                                      data-tone="attention"
+                                    >
+                                      {t('swarm.overview.threadStatus.blocked')}
+                                    </span>
+                                  )}
                                   {verified && (
                                     <span
                                       className={styles.statePill}
@@ -425,11 +442,13 @@ export function SwarmOverviewTab({
                                   )}
                                 </div>
                               </div>
-                              {item.blockedReason && (
-                                <p className={styles.itemDescription}>
-                                  {item.blockedReason}
-                                </p>
-                              )}
+                              {!verified &&
+                                item.status === 'blocked' &&
+                                item.blockedReason && (
+                                  <p className={styles.itemDescription}>
+                                    {item.blockedReason}
+                                  </p>
+                                )}
                               {item.owners.length > 0 && (
                                 <div className={styles.badgeRow}>
                                   {item.owners.map((owner) => (
