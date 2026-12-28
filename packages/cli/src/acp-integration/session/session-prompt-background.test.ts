@@ -456,6 +456,31 @@ describe('Session', () => {
 
       it.each([
         {
+          kind: 'delayed shell',
+          notify: (sourceTurnId: string) => {
+            const emit =
+              mockBackgroundShellRegistry.setNotificationCallback.mock
+                .calls[0][0];
+            const clock = vi
+              .spyOn(Date, 'now')
+              .mockReturnValue(Date.now() - 70_000);
+            try {
+              emit(
+                'shell finished',
+                '<task-notification>\n</task-notification>',
+                {
+                  shellId: 'bg_late',
+                  status: 'completed',
+                  sourceTurnId,
+                },
+              );
+            } finally {
+              clock.mockRestore();
+            }
+          },
+          result: '<delivery-delay-ms>',
+        },
+        {
           kind: 'monitor',
           notify: (sourceTurnId: string) =>
             monitorNotification()('monitor complete', 'TOOL_MONITOR', {
@@ -478,7 +503,7 @@ describe('Session', () => {
         },
       ])(
         'consumes a same-turn $kind result in the next tool continuation',
-        async ({ notify, result }) => {
+        async ({ notify, result, kind }) => {
           const execute = vi.fn(async (_signal?: AbortSignal) => {
             const sourceTurnId = core.promptIdContext.getStore();
             if (!sourceTurnId) throw new Error('missing prompt context');
@@ -573,11 +598,11 @@ describe('Session', () => {
           const [firstRequest, secondRequest] = vi.mocked(
             mockChat.sendMessageStream,
           ).mock.calls;
-          expect(
-            (firstRequest[1].message as Part[]).some(
-              (part) => part.text === result,
-            ),
-          ).toBe(false);
+          const expectedText =
+            kind === 'delayed shell' ? expect.stringContaining(result) : result;
+          expect(firstRequest[1].message).not.toContainEqual(
+            expect.objectContaining({ text: expectedText }),
+          );
           expect(secondRequest[1].message).toEqual(
             expect.arrayContaining([
               expect.objectContaining({
@@ -585,12 +610,14 @@ describe('Session', () => {
                   response: expect.objectContaining({ output: 'TOOL_RESULT' }),
                 }),
               }),
-              expect.objectContaining({ text: result }),
+              expect.objectContaining({ text: expectedText }),
             ]),
           );
           expect(
-            (secondRequest[1].message as Part[]).filter(
-              (part) => part.text === result,
+            (secondRequest[1].message as Part[]).filter((part) =>
+              kind === 'delayed shell'
+                ? part.text?.includes(result)
+                : part.text === result,
             ),
           ).toHaveLength(1);
         },
