@@ -369,6 +369,8 @@ rejected). Keep both scripts together. The repository, restricted
 runner group, labels, image and slot limit come only from the local manager
 configuration. Obtain operator approval before allowing real registration.
 
+Optional: set `"observeJobs": true` in the local manager JSON only if the existing GitHub.com authorization already permits **Actions: read** on the configured repository and the paired owner may see job names, PRs and branches. Default off. Busy slots share a scan per manager (at most six GETs every 30 seconds). Missing permission, insufficient budget, incomplete lists or ambiguous matches leave details unknown. The views link to GitHub; the manager never fetches job logs.
+
 For **Runner Fleet Smoke**, use an approved isolated repository and a runner
 group restricted to that workflow. Confirm the restriction with the operator
 before registering. Replace the example labels with

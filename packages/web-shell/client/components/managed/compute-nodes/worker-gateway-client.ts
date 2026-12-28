@@ -58,6 +58,27 @@ export interface WorkerGatewayNode {
         availableMemoryBytes?: number;
         usedMemoryBytes?: number;
         diskBytes?: number;
+        busyRunners?: Array<{
+          slot: number;
+          runnerId: number;
+          validMs: number;
+          job?: {
+            id: number;
+            runId: number;
+            name: string;
+            pr?: number;
+            branch?: string;
+            elapsedMs?: number;
+            validMs: number;
+          };
+        }>;
+        budget?: {
+          remaining?: number;
+          windowMs?: number;
+          reset?: boolean;
+          cooldownMs?: number;
+          cleanupFailed?: boolean;
+        };
         slotUsage?: {
           busy: number;
           idle: number;
@@ -481,6 +502,15 @@ function validStorage(storage: FleetStorage): boolean {
   );
 }
 
+export function isSafeJobText(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 160 &&
+    !!value.trim() &&
+    !/[\p{Cc}\p{Bidi_Control}]/u.test(value)
+  );
+}
+
 function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
   const fleet = value as WorkerGatewayNode['fleet'];
   if (typeof fleet?.enabled !== 'boolean') return undefined;
@@ -499,7 +529,9 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     !Number.isFinite(resources.cpuCount) ||
     !Number.isFinite(resources.memoryBytes) ||
     !Number.isFinite(resources.freeDiskBytes) ||
-    !Number.isFinite(resources.slots)
+    !Number.isSafeInteger(resources.slots) ||
+    resources.slots < 1 ||
+    resources.slots > 64
   ) {
     return fleet.enabled ? { enabled: true } : undefined;
   }
@@ -559,6 +591,13 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
   ) {
     delete resources.usedMemoryBytes;
     delete resources.availableMemoryBytes;
+  }
+  if (
+    resources.busyRunners !== undefined &&
+    (!Array.isArray(resources.busyRunners) ||
+      resources.busyRunners.length > slots)
+  ) {
+    delete resources.busyRunners;
   }
   return fleet;
 }

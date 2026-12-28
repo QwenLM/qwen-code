@@ -8,6 +8,29 @@ import { createManager } from './manager.mjs';
 const interval = 10_000;
 const timeout = 5_000;
 
+function encodeReport(report) {
+  const { resources } = report;
+  const runners = resources.busyRunners;
+  if (!runners) return JSON.stringify(report);
+  // Keep optional observations inside the existing 8 KiB heartbeat limit.
+  resources.busyRunners = runners.map(({ slot, runnerId, validMs }) => ({
+    slot,
+    runnerId,
+    validMs,
+  }));
+  let room = 8192 - Buffer.byteLength(JSON.stringify(report));
+  if (room < 0) delete resources.busyRunners;
+  else
+    for (const [index, { job }] of runners.entries()) {
+      if (!job) continue;
+      const bytes = Buffer.byteLength(JSON.stringify(job)) + ',"job":'.length;
+      if (bytes > room) continue;
+      resources.busyRunners[index].job = job;
+      room -= bytes;
+    }
+  return JSON.stringify(report);
+}
+
 function reportUrl({ version, serverUrl, nodeId, deviceToken }) {
   const url = URL.parse(serverUrl);
   if (
@@ -48,7 +71,6 @@ export async function runFleet(
   const storage = {};
   const newManager = () =>
     makeManager(config, { quota, storage, observeSlots: true });
-  let cleanupFailed = false;
   let manager = newManager();
   if (
     (config.storage !== undefined || config.minFreeInodes !== undefined) &&
@@ -59,6 +81,7 @@ export async function runFleet(
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   if (signal.aborted) return;
   let state = 'draining';
+  let cleanupFailed = false;
   let completion;
   let lease;
   // A stopped manager can resolve even when its final slot cleanup failed.
@@ -66,8 +89,8 @@ export async function runFleet(
   async function reconcile() {
     try {
       await manager.start({ cleanupOnly: true });
-      cleanupFailed = false;
       state = 'stopped';
+      cleanupFailed = false;
     } catch (error) {
       cleanupFailed = true;
       console.error('fleet: cleanup failed; remaining in drain', error.message);
@@ -121,7 +144,7 @@ export async function runFleet(
             ? Math.round(1000 * (1 - idle / elapsed)) / 10
             : undefined;
         previousCpu = cpu;
-        const slotUsage =
+        const { busyRunners, ...slotUsage } =
           reported === 'stopped'
             ? { busy: 0, idle: slots, failed: 0, unknown: 0, draining: 0 }
             : {
@@ -132,6 +155,16 @@ export async function runFleet(
                 ...manager.slotUsage?.(),
                 draining: reported === 'draining' ? slots : 0,
               };
+        const now = Date.now();
+        const budget = {
+          ...(quota.resetAt > now && {
+            remaining: quota.left,
+            windowMs: quota.resetAt - now,
+            reset: quota.headerResetAt === quota.resetAt,
+          }),
+          ...(quota.until > now && { cooldownMs: quota.until - now }),
+          ...(cleanupFailed && { cleanupFailed }),
+        };
         deadline.throwIfAborted();
         const response = await request(url, {
           method: 'POST',
@@ -141,7 +174,8 @@ export async function runFleet(
           },
           redirect: 'error',
           signal: deadline,
-          body: JSON.stringify({
+          body: encodeReport({
+            sampledAt: now,
             resources: {
               cpuCount: availableParallelism(),
               cpuUsagePercent,
@@ -155,6 +189,8 @@ export async function runFleet(
                 diskBytes >= bavail * bsize && { diskBytes }),
               slotUsage,
               storage: disk,
+              busyRunners: busyRunners?.length ? busyRunners : undefined,
+              budget: Object.keys(budget).length ? budget : undefined,
               freeDiskBytes: bavail * bsize,
               slots,
             },

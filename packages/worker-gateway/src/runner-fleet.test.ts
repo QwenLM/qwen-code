@@ -94,9 +94,36 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       usedMemoryBytes: 8192,
       availableMemoryBytes: 0,
       diskBytes: 2048,
+      busyRunners: [
+        {
+          slot: 2,
+          runnerId: 71,
+          validMs: 9000,
+          job: {
+            id: 78,
+            runId: 42,
+            name: 'Linux',
+            branch: 'fix/one',
+            pr: 17,
+            elapsedMs: 60000,
+            validMs: 5000,
+          },
+        },
+      ],
+      budget: {
+        remaining: 0,
+        windowMs: 60000,
+        reset: true,
+        cooldownMs: 75000,
+        cleanupFailed: true,
+      },
       slotUsage: { busy: 1, idle: 0, failed: 0, unknown: 1, draining: 2 },
     };
-    const sample = { resources, runner: { ...body.runner, state: 'draining' } };
+    const sample = {
+      sampledAt: now,
+      resources,
+      runner: { ...body.runner, state: 'draining' },
+    };
     for (const invalid of [
       { cpuUsagePercent: 101 },
       { diskBytes: 100 },
@@ -119,17 +146,85 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await a.read()).fleet?.remainingMs).toBe(30_000);
     now = sampleAt + 30_000;
     expect(await a.read()).not.toHaveProperty('fleet');
+    now = sampleAt;
+    await a.report({
+      ...sample,
+      resources: {
+        ...resources,
+        busyRunners: [{ slot: 3, runnerId: 71, validMs: 1000 }],
+        budget: { remaining: -1, windowMs: 1000, cooldownMs: 'secret' },
+      },
+    });
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners',
+    );
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.budget.remaining',
+    );
+    expect(
+      (
+        await a.report({
+          ...sample,
+          resources: {
+            ...resources,
+            busyRunners: [
+              {
+                ...resources.busyRunners[0],
+                job: {
+                  ...resources.busyRunners[0]!.job,
+                  url: 'secret',
+                  steps: ['secret'],
+                },
+              },
+            ],
+            budget: { ...resources.budget, stderr: 'secret' },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect(JSON.stringify(await a.read())).not.toContain('secret');
+    for (const headers of [
+      actorHeaders('tenant', 'bob', 'management'),
+      actorHeaders('other', 'alice', 'management'),
+    ]) {
+      expect((await fetch(a.url(), { headers })).status).toBe(404);
+    }
     now = sampleAt + 2500;
     expect(await a.read()).toMatchObject({
       fleet: {
         revision: node.fleet?.revision,
         remainingMs: 27500,
-        report: sample,
+        report: { resources, runner: sample.runner },
       },
     });
     expect(node).toMatchObject({
       online: false,
       fleet: { enabled: false, report: body },
+    });
+    now += 2500;
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners.0.job',
+    );
+    await a.report({ ...sample, sampledAt: now - 5000 });
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners.0.job',
+    );
+    expect(await a.read()).toHaveProperty(
+      'fleet.report.resources.busyRunners.0.runnerId',
+      71,
+    );
+    await a.report({ ...sample, sampledAt: now - 10000 });
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners',
+    );
+    expect(await a.read()).toMatchObject({
+      fleet: {
+        report: {
+          resources: {
+            budget: { windowMs: 50000, cooldownMs: 65000 },
+          },
+        },
+      },
     });
     const enable = { enabled: true, revision: node.fleet?.revision };
     vi.advanceTimersByTime(10_000);

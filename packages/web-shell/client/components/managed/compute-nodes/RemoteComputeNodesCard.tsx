@@ -45,7 +45,7 @@ import {
   type WorkerGatewayNode,
   type WorkerGatewayRequester,
 } from './worker-gateway-client';
-import { FleetResources } from './FleetResources';
+import { FleetActivity, FleetResources } from './FleetResources';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
 import { notifyPersonalWorkerCatalogRefresh } from './personal-worker-workspace-meta';
@@ -757,6 +757,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           <>
             <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
             <FleetResources hosts={[node]} />
+            <FleetActivity fleet={fleet} deadline={getReportDeadline(node)} />
           </>
         )}
       </div>
