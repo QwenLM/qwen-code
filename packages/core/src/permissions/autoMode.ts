@@ -407,64 +407,63 @@ function collapseDotAndEmptySegments(normalizedPath: string): string {
  * `.qwen/memories/` directory that is not the runtime store stays
  * protected, as do traversal out of the store and nested `.qwen` config
  * inside it.
+ *
+ * With `spelledThroughStore`, the write was spelled through the store but
+ * resolving it landed outside the spelled root: the store root is a
+ * symlink, or a link inside the store escapes it. Such targets are exempt
+ * only while still inside a resolved root that still looks like the store
+ * (see isExemptResolvedStoreRoot: `memories -> .qwen` resolves to the
+ * config directory, so nothing through it is exempt) and avoiding every
+ * protected config surface. Direct sibling writes never take that branch,
+ * so a symlinked store cannot exempt paths beside it, and an escaping
+ * inner link is classified by its target.
  */
-function matchesUserAutoMemoryRoot(rawNormalizedPath: string): boolean {
-  if (rawNormalizedPath.split('/').includes('..')) return false;
+function matchesUserAutoMemoryRoot(
+  rawNormalizedPath: string,
+  spelledThroughStore = false,
+): boolean {
   const normalizedPath = collapseDotAndEmptySegments(rawNormalizedPath);
-  const underRoot = (root: string): boolean | undefined => {
+  const segments = normalizedPath.split('/');
+  const hasTraversal = segments.includes('..');
+  // The stricter relative check applies only where the plain spelled-root
+  // judgement cannot already decide the resolved-root match: a target
+  // reached through the store that carries no `.qwen` segment of its own
+  // (the store symlinked outside any `.qwen` tree), or a candidate still
+  // carrying `..`. Where both judgements apply, the plain one dominates.
+  const strictRelativeCheck =
+    spelledThroughStore && (hasTraversal || !segments.includes('.qwen'));
+  const underRoot = (root: string, strict = false): boolean | undefined => {
     if (normalizedPath === root) return true;
     if (!normalizedPath.startsWith(`${root}/`)) return undefined;
     const relativePath = normalizedPath.slice(root.length + 1);
-    return !relativePath.split('/').includes('.qwen');
+    if (relativePath.split('/').includes('.qwen')) return false;
+    return !strict || !isProtectedQwenSurface(relativePath);
   };
-  for (const root of getNormalizedUserAutoMemoryRoots()) {
-    // A spelled root can itself sit inside a protected surface (runtime
-    // base `.qwen/skills`, or a base symlink resolving there); such a
-    // root exempts nothing.
-    if (!isExemptResolvedStoreRoot(root)) continue;
-    const matched = underRoot(root);
-    if (matched !== undefined) return matched;
+  if (!hasTraversal) {
+    for (const root of getNormalizedUserAutoMemoryRoots()) {
+      // A spelled root can itself sit inside a protected surface (runtime
+      // base `.qwen/skills`, or a base symlink resolving there); such a
+      // root exempts nothing.
+      if (!isExemptResolvedStoreRoot(root)) continue;
+      const matched = underRoot(root);
+      if (matched !== undefined) return matched;
+    }
   }
   // A store symlinked into another `.qwen` tree (e.g.
   // `~/.qwen/memories -> ~/.dotfiles/.qwen/memories`) resolves beside the
   // spelled root, so its target is also a root — but only while the target
   // is still named like the store. `memories -> .qwen` must not turn the
   // enclosing config directory into an exempt root. Only paths carrying a
-  // `.qwen` segment can need this, so ordinary writes skip the fs call.
-  if (!normalizedPath.split('/').includes('.qwen')) return false;
-  const resolvedRoot = realpathNearestExisting(getUserAutoMemoryRoot());
-  if (!isExemptResolvedStoreRoot(resolvedRoot)) return false;
-  for (const root of normalizeRootVariants([resolvedRoot])) {
-    const matched = underRoot(root);
-    if (matched !== undefined) return matched;
+  // `.qwen` segment can need this, so ordinary writes skip the fs call;
+  // writes spelled through the store always resolve it, exactly once.
+  if (!spelledThroughStore && (hasTraversal || !segments.includes('.qwen'))) {
+    return false;
   }
-  return false;
-}
-
-function isUserAutoMemorySubpath(
-  rawNormalizedPath: string,
-  spelledThroughStore: boolean,
-): boolean {
-  if (matchesUserAutoMemoryRoot(rawNormalizedPath)) return true;
-  const normalizedPath = collapseDotAndEmptySegments(rawNormalizedPath);
-  if (!spelledThroughStore) return false;
-  // The write was spelled through the store, but resolving it landed
-  // outside the spelled root: the store root is a symlink, or a link
-  // inside the store escapes it. Exempt only targets still inside a
-  // resolved root that still looks like the store (see
-  // isExemptResolvedStoreRoot: `memories -> .qwen` resolves to the
-  // config directory, so nothing through it is exempt) and that avoid
-  // every protected config surface. Direct sibling writes never reach
-  // this branch, so a symlinked store cannot exempt paths beside it,
-  // and an escaping inner link is classified by its target.
   const resolvedRoot = realpathNearestExisting(getUserAutoMemoryRoot());
   if (!isExemptResolvedStoreRoot(resolvedRoot)) return false;
   for (const root of normalizeRootVariants([resolvedRoot])) {
-    if (normalizedPath === root) return true;
-    if (!normalizedPath.startsWith(`${root}/`)) continue;
-    const relativePath = normalizedPath.slice(root.length + 1);
-    if (relativePath.split('/').includes('.qwen')) return false;
-    return !isProtectedQwenSurface(relativePath);
+    const matched = underRoot(root, strictRelativeCheck);
+    if (matched !== undefined) return matched;
   }
   return false;
 }
@@ -488,7 +487,7 @@ function matchesDangerousPath(
     if (segment === '.qwen') {
       const relativePath = segments.slice(i + 1).join('/');
       if (isSafeProjectQwenSubpath(relativePath)) continue;
-      if (isUserAutoMemorySubpath(normalizedPath, spelledThroughStore)) {
+      if (matchesUserAutoMemoryRoot(normalizedPath, spelledThroughStore)) {
         continue;
       }
     }
