@@ -610,6 +610,8 @@ class DeploymentEvidenceTest {
         var sessions = spy(new JdbcRuntimeSessionRepository(source));
         var store = spy(sessions.mountOperations());
         when(sessions.mountOperations()).thenReturn(store);
+        var claim = "restart-claim";
+        var savedSession = sessions.findById(managedScope, "session");
         try (var broker = new RuntimeBrokerService(id -> completedFuture(managedScope), provider, transport,
                 new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
                 sessions, new JdbcToolExecutionRepository(source), "second", Duration.ofMinutes(1), Duration.ofMinutes(1),
@@ -622,19 +624,27 @@ class DeploymentEvidenceTest {
                 return operation;
             }).doCallRealMethod().when(store).begin(any(), any(), anyLong(),
                     eq(RuntimeMountOperation.Mode.ACQUIRE), any(), any());
-            denied(recovery ? broker.acquireRecovery("harness", "session", saved.getBindingId(), saved.getGeneration())
-                    : broker.acquire("harness", "session", "bootstrap"));
+            denied(recovery
+                    ? broker.acquireRecovery("harness", "session", saved.getBindingId(), saved.getGeneration(),
+                            null, claim)
+                    : broker.acquire("harness", "session", "bootstrap", null, claim));
+            store.requireClaim(savedSession, claim);
             verify(transport, never()).reclaimRecoveryMount(any(), any());
             verify(transport, never()).reclaimMount(any(), any());
             evidence.replace(3, VALID);
-            var resumed = (recovery ? broker.acquireRecovery("harness", "session", saved.getBindingId(), saved.getGeneration())
-                    : broker.acquire("harness", "session", "bootstrap")).toCompletableFuture().join();
+            var resumed = (recovery
+                    ? broker.acquireRecovery("harness", "session", saved.getBindingId(), saved.getGeneration(),
+                            null, claim)
+                    : broker.acquire("harness", "session", "bootstrap", null, claim))
+                    .toCompletableFuture().join();
             assertEquals(saved.getBindingId(), resumed.getBindingId());
             assertEquals(saved.getGeneration(), resumed.getRuntimeGeneration());
             if (recovery) {
-                verify(transport).reclaimRecoveryMount(any(), any());
+                verify(transport, times(1)).reclaimRecoveryMount(any(), any());
+                verify(transport, never()).reclaimMount(any(), any());
             } else {
-                verify(transport).reclaimMount(any(), any());
+                verify(transport, times(1)).reclaimMount(any(), any());
+                verify(transport, never()).reclaimRecoveryMount(any(), any());
             }
             assertEquals(1, provider.reconciles);
             assertEquals(0, provider.ensures);
