@@ -119,6 +119,7 @@ import type {
 } from './event-inbox-types';
 import { InboxAgent, useInboxAgent } from './InboxAgent';
 import { InboxAskDrawer } from './InboxAskDrawer';
+import { InboxRecords, inboxNumber, linkedInboxQuery } from './InboxNumber';
 import type {
   InboxAnalysisRequestGate,
   InboxAskManualHandoff,
@@ -250,6 +251,8 @@ export function EventInboxPanel({
   const mountSnapshotRef = useRef(decisions);
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
+  const [searchQuery, setSearchQuery] = useState(linkedInboxQuery);
+  const eventNumber = inboxNumber(searchQuery);
   const snapshotFailure = Boolean(
     agent && decisions.reason === 'failed' && !showingAgent,
   );
@@ -267,10 +270,16 @@ export function EventInboxPanel({
     mountSnapshotRef.current = decisionsSnapshotRef.current;
   }, [workspace.client, scope]);
   useEffect(() => {
-    if (!hasAgent || !decisions.available || agentOpen !== undefined) return;
+    if (
+      eventNumber ||
+      !hasAgent ||
+      !decisions.available ||
+      agentOpen !== undefined
+    )
+      return;
     setAutoOpened(true);
     setAgentOpen('decisions');
-  }, [hasAgent, decisions.available, agentOpen]);
+  }, [eventNumber, hasAgent, decisions.available, agentOpen]);
   useEffect(() => {
     if (!decisions.available || !scope) {
       watermarkScopeRef.current = undefined;
@@ -710,7 +719,23 @@ export function EventInboxPanel({
   const [workspaceFilter, setWorkspaceFilter] = useState<string>(
     ALL_WORKSPACES_FILTER,
   );
-  const [searchQuery, setSearchQuery] = useState('');
+  const [recordsOpen, setRecordsOpen] = useState(false);
+  useEffect(() => {
+    function consumeLink() {
+      const query = linkedInboxQuery();
+      if (!query) return;
+      const url = new URL(window.location.href);
+      url.searchParams.delete('inboxEvent');
+      window.history.replaceState(window.history.state, '', url);
+      setSearchQuery(query);
+      setAgentOpen(false);
+      setAskOpen(false);
+      setSelectedEventId(undefined);
+    }
+    consumeLink();
+    window.addEventListener('popstate', consumeLink);
+    return () => window.removeEventListener('popstate', consumeLink);
+  }, []);
   const [selectedEventId, setSelectedEventId] = useState<string | undefined>(
     undefined,
   );
@@ -802,11 +827,19 @@ export function EventInboxPanel({
     () =>
       tabItems.filter(
         (item) =>
+          !eventNumber &&
           matchesWorkspaceScope(item, workspaceFilter) &&
           matchesSearchQuery(item, searchQuery, workspaceLabelOf) &&
           matchesInboxBinding(item, binding),
       ),
-    [binding, searchQuery, tabItems, workspaceFilter, workspaceLabelOf],
+    [
+      binding,
+      eventNumber,
+      searchQuery,
+      tabItems,
+      workspaceFilter,
+      workspaceLabelOf,
+    ],
   );
 
   const filterCounts = useMemo(
@@ -1608,7 +1641,9 @@ export function EventInboxPanel({
                   </Button>
                 </>
               )}
-              {(activeTab !== 'resolved' || batch.selecting) && batch.menu}
+              {!eventNumber &&
+                (activeTab !== 'resolved' || batch.selecting) &&
+                batch.menu}
               {!batch.selecting && ackableVisibleCount > 0 ? (
                 <Button
                   type="button"
@@ -1671,10 +1706,15 @@ export function EventInboxPanel({
               ))}
             </div>
 
-            <details className={styles.filters} open={!decisions.available}>
+            <details
+              className={styles.filters}
+              open={!decisions.available || !!searchQuery || recordsOpen}
+            >
               <summary>
                 {t('eventInbox.home.filters')}
-                {filtered && ` · ${visibleItems.length}/${tabItems.length}`}
+                {eventNumber
+                  ? ` · E${eventNumber}`
+                  : filtered && ` · ${visibleItems.length}/${tabItems.length}`}
               </summary>
               <div className={styles.searchRow}>
                 <div className={styles.searchBox}>
@@ -1685,8 +1725,14 @@ export function EventInboxPanel({
                   />
                   <Input
                     value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder={t('eventInbox.searchPlaceholder')}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      if (inboxNumber(value)) selectEventById(undefined);
+                      setRecordsOpen(false);
+                      setSearchQuery(value);
+                    }}
+                    aria-label={t('eventInbox.searchPlaceholder')}
+                    placeholder={`E123 · ${t('eventInbox.searchPlaceholder')}`}
                     className={styles.searchInput}
                     data-testid="event-inbox-search"
                   />
@@ -1739,11 +1785,13 @@ export function EventInboxPanel({
                 )}
               </div>
             </details>
-            <InboxLocalActions
-              actions={local}
-              resolved={activeTab === 'resolved'}
-              onClear={() => dismissUndoToast()}
-            />
+            {!eventNumber && (
+              <InboxLocalActions
+                actions={local}
+                resolved={activeTab === 'resolved'}
+                onClear={() => dismissUndoToast()}
+              />
+            )}
           </div>
 
           {actionError && !selectedItem ? (
@@ -1753,6 +1801,30 @@ export function EventInboxPanel({
           ) : null}
 
           <div className={styles.list} data-testid="event-inbox-list">
+            {eventNumber ? (
+              <div className="text-xs text-muted-foreground">
+                {t('eventInbox.number.readOnly')}
+              </div>
+            ) : (
+              !searchQuery.trim() && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  aria-expanded={recordsOpen}
+                  onClick={() => setRecordsOpen(!recordsOpen)}
+                >
+                  {t('eventInbox.number.title')}
+                </Button>
+              )
+            )}
+            {(eventNumber || recordsOpen) && (
+              <InboxRecords
+                key={JSON.stringify([scope, eventNumber, recoveryRevision])}
+                client={workspace.client}
+                number={eventNumber}
+              />
+            )}
             {snapshotFailure && (
               <div
                 className="flex flex-wrap items-center gap-2 rounded-md border p-2 text-xs"
@@ -1790,12 +1862,12 @@ export function EventInboxPanel({
                 }
               />
             )}
-            {loading && sessionsByIdentity.size === 0 ? (
+            {eventNumber ? null : loading && sessionsByIdentity.size === 0 ? (
               <div className={styles.emptyState}>
                 <Spinner />
               </div>
             ) : visibleItems.length === 0 ? (
-              snapshotFailure && !filtered ? null : (
+              recordsOpen || (snapshotFailure && !filtered) ? null : (
                 <div
                   className={styles.emptyState}
                   data-testid="event-inbox-empty"

@@ -34,6 +34,7 @@ import { useI18n } from '../../i18n';
 import { useTheme } from '../../themeContext';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { InboxNumber } from './InboxNumber';
 import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
@@ -1446,20 +1447,22 @@ export function InboxAgent({
                               const event = events.get(id);
                               if (!event) return null;
                               return (
-                                <Button
-                                  key={id}
-                                  variant="outline"
-                                  className="mt-2 h-auto w-full justify-start whitespace-normal py-2 text-start"
-                                  disabled={!canInspect(event)}
-                                  onClick={() => setSource(event)}
-                                >
-                                  <span className="min-w-0">
-                                    {event.summary} ·{' '}
-                                    {new Date(
-                                      event.occurredAt,
-                                    ).toLocaleString()}
-                                  </span>
-                                </Button>
+                                <div key={id} className="mt-2">
+                                  <InboxNumber event={event} />
+                                  <Button
+                                    variant="outline"
+                                    className="h-auto w-full justify-start whitespace-normal py-2 text-start"
+                                    disabled={!canInspect(event)}
+                                    onClick={() => setSource(event)}
+                                  >
+                                    <span className="min-w-0">
+                                      {event.summary} ·{' '}
+                                      {new Date(
+                                        event.occurredAt,
+                                      ).toLocaleString()}
+                                    </span>
+                                  </Button>
+                                </div>
                               );
                             })}
                             {!expanded &&

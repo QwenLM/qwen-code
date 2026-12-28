@@ -17,6 +17,7 @@ import { isRtlLanguage, useI18n } from '../../i18n';
 import { useOverlayLayer } from '../overlays/overlay-stack';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { InboxNumber } from './InboxNumber';
 import {
   Drawer,
   DrawerContent,
@@ -696,28 +697,31 @@ export function InboxAskDrawer({
                                 const label = formattedTime
                                   ? `${event.summary} · ${formattedTime}`
                                   : event.summary;
-                                return canInspectInboxSource(
-                                  event,
-                                  workspaces,
-                                ) ? (
-                                  <Button
-                                    key={id}
-                                    type="button"
-                                    variant="outline"
-                                    className={styles.eventButton}
-                                    data-testid={`inbox-ask-event-${id}`}
-                                    aria-label={`${ask('inspectEvent')}: ${event.summary}`}
-                                    onClick={() => setSource(event)}
-                                  >
-                                    <span>{label}</span>
-                                  </Button>
-                                ) : (
-                                  <div
-                                    key={id}
-                                    className={styles.eventStatic}
-                                    data-testid={`inbox-ask-event-${id}`}
-                                  >
-                                    {label}
+                                return (
+                                  <div key={id}>
+                                    <InboxNumber event={event} />
+                                    {canInspectInboxSource(
+                                      event,
+                                      workspaces,
+                                    ) ? (
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        className={styles.eventButton}
+                                        data-testid={`inbox-ask-event-${id}`}
+                                        aria-label={`${ask('inspectEvent')}: ${event.summary}`}
+                                        onClick={() => setSource(event)}
+                                      >
+                                        <span>{label}</span>
+                                      </Button>
+                                    ) : (
+                                      <div
+                                        className={styles.eventStatic}
+                                        data-testid={`inbox-ask-event-${id}`}
+                                      >
+                                        {label}
+                                      </div>
+                                    )}
                                   </div>
                                 );
                               })}

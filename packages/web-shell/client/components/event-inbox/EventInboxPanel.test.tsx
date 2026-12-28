@@ -89,6 +89,7 @@ const mocks = vi.hoisted(() => ({
 
 const mockClient = {
   getInboxAgent: vi.fn().mockResolvedValue(undefined),
+  getInboxEvent: vi.fn(),
   getInboxAgentSettings: vi.fn(),
   getInboxAgentStatus: vi.fn(),
   listInboxCases: vi.fn(),
@@ -338,6 +339,39 @@ describe('EventInboxPanel', () => {
     cleanup();
     rectSpy?.mockRestore();
     vi.unstubAllGlobals();
+  });
+
+  it('opens a historical number instead of a same-session card on mobile', async () => {
+    mocks.mockContainerWidth = 360;
+    mocks.scopedSessions = [
+      makeSession({ hasTurnError: true, sessionId: 'E123' }),
+    ];
+    mockClient.getInboxEvent.mockResolvedValueOnce({
+      event: {
+        eventNumber: 123,
+        summary: 'Earlier failure',
+        sessionId: 'E123',
+        occurredAt: 1,
+      },
+    });
+    history.replaceState(null, '', '/event-inbox?inboxEvent=E123');
+    try {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+      expect(await screen.findByText('Earlier failure')).toBeTruthy();
+      expect(mockClient.getInboxEvent).toHaveBeenCalledWith(123);
+      expect(screen.queryByTestId('event-inbox-card')).toBeNull();
+      expect(screen.queryByTestId('event-inbox-side-pane')).toBeNull();
+      fireEvent.change(screen.getByTestId('event-inbox-search'), {
+        target: { value: '' },
+      });
+      expect(await screen.findByTestId('event-inbox-card')).toBeTruthy();
+    } finally {
+      history.replaceState(null, '', '/');
+    }
   });
 
   it.each(['assist', 'off', 'unsupported', 'failed'])(
