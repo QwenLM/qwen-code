@@ -4,18 +4,18 @@
 
 ## 边界
 
-读取文件或创建会话不代表有权更改共享 Git 元数据。`WorkspaceGitAccess` 是持久层内部校验，不是写入口。它不获取 D20 围栏、不派发任务、不开启能力、不改数据库结构，也不授权重试。与 D20 的集成待验。
+读取文件或创建会话不代表有权更改共享 Git 元数据。`WorkspaceGitAccess` 是持久层内部校验，不是写入口。它不获取 D20 围栏、不派发任务、不开启能力、不改数据库结构，也不授权重试。`exclusiveWriters` 是运行器/监督器的进程独占谓词（后续接线为 `supervisor::exclusive`），绝不能检查 `holder_id IS NULL`，因为合法持有者的持锁复核也会执行它。遍历中拒绝所有符号链接（含被仓库跟踪的符号链接）是 v1 有意的失败关闭边界。
 
 ## 解析与身份
 
-在新事务中复用 `WorkspaceFileStore.scope()` 解析精确定位符。要求当前 ROOT OWNER，会话还要求本人所有。写入者必须受独占管理，仅接受有完成创建回执、注册与挂载匹配的唯一托管 LOCAL 存储，拒绝导入、外部存储与复用。禁止向父目录查找、嵌套仓库、符号链接和元数据硬链接。每次遍历最多 100000 项，深度小于 128。
+在新 `READ_COMMITTED` 事务中执行（`requireFreshTransaction` 拒绝嵌套调用）。先用 `WorkspaceFileStore.resolveScope` 不加行锁解析作用域，再按 D20 围栏获取的同向顺序加锁：先锁根所有者 `ma_workspace`（共享锁），普通路径再经 `verifiedRoot` 锁 `ma_storage` 与 `ma_storage_owner`，持锁路径随后锁 `ma_storage_owner`，最后对 `ma_session_worktree` 做 `FOR UPDATE` 当前读核对 `READY`、存储、物理标识及哈希中的修订。该顺序避免相对 `fence.acquire` 出现 `ma_storage`/`ma_workspace` 反向锁序，并使复核与并发工作树阻断或清理串行化。要求会话本人所有、写入者受独占管理、唯一托管 LOCAL 存储具备完成创建回执且注册挂载匹配，拒绝导入、外部存储与复用。禁止父目录查找、嵌套仓库、符号链接和元数据硬链接。每次遍历最多 100000 项、深度小于 128。
 
-目标绑定操作者对应的作用域修订、上下文摘要、操作族、物理存储、公共目录、检出以及托管工作树标识和修订。三项物理引用均使用账本要求的 `LocalStorageOwners.physicalKey`。READY 会话工作树必须精确匹配计划且不能切换分支。索引与引用目标不可混用。HEAD 不属于授权身份，调用方须另行校验内容。
+目标绑定操作者对应的作用域修订、上下文摘要、操作族、物理存储、公共目录、检出以及托管工作树标识和修订。三项物理引用均使用账本要求的 `LocalStorageOwners.physicalKey`。READY 会话工作树必须精确匹配计划且不能切换分支；调用方复核时必须传入真实派发的操作。索引与引用目标不可混用。HEAD 不属于授权身份。
 
 ## 持锁复核
 
-重新授权并比较已签发目标。普通校验必须拒绝 Git 占用。仅持锁路径可使用 `verifiedRootForRead`，并须锁定 READY 所有者行，核对由上下文摘要、三项物理引用、操作标识、正代次和执行标识派生的 D20 持有者。不接受运行时成员或在途挂载。D20 需要允许查询会话工作树身份，但不能放开普通写入准入。写后复核失败不能证明操作未执行。
+重新授权并比较已签发目标。普通校验拒绝 Git 占用。仅持锁路径使用 `verifiedRootForRead` 并锁定 READY 所有者行核对由上下文摘要、三项物理引用、操作标识、正代次和执行标识派生的 D20 持有者。拒绝运行时成员与在途挂载。写后复核失败不能证明操作未执行。
 
 ## 验收
 
-使用真实临时检出和 D20 运行 `WorkspaceGitAccessTest`、`WorkspaceGitAccessHeldTest` 及各自的 MySQL 8.4 版本。拒绝过期注册、挂载、会话、工作区代次、目录替换及撤权。验证精确持有者通过、元组不符或释放后拒绝、重新获取后旧代次不能复核。本文不声称已有运行证据。
+运行 `WorkspaceGitAccessTest`、`WorkspaceGitAccessHeldTest` 及各自的 MySQL 8.4 版本。覆盖过期注册、挂载、会话、工作区代次、目录替换、撤权、持锁时 `exclusiveWriters` 返回 false、以及复核期间确定性的并发工作树阻断/修订变更。包含 MySQL 双连接锁顺序检查，证明 `recheck` 等待 `ma_workspace` 时不持有 `ma_storage`。验证精确持有者通过、元组不符或释放后拒绝、重新获取后旧代次不能复核。

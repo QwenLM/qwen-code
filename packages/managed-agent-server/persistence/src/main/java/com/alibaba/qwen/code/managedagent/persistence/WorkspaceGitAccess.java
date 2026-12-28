@@ -42,6 +42,7 @@ public final class WorkspaceGitAccess {
         this.jdbc = jdbc;
         this.transaction = new TransactionTemplate(manager);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.exclusiveWriters = Objects.requireNonNull(exclusiveWriters);
     }
 
@@ -69,10 +70,10 @@ public final class WorkspaceGitAccess {
             case "refs", "createBranch", "switchBranch", "addRemote", "setRemote", "removeRemote" -> "refs";
             default -> throw WorkspaceGitProtocol.invalid();
         };
+        WorkspaceStorageKindGuard.requireFreshTransaction();
         try {
             return transaction.execute(status -> {
-                Scope scope = held == null ? files.scope(tenant, actor, locator)
-                        : files.resolveScope(tenant, actor, locator, true, false, true);
+                Scope scope = files.resolveScope(tenant, actor, locator, false, false);
                 if (locator.sessionId() != null && !registry.isSessionOwner(tenant, actor, locator.sessionId())) {
                     throw new ManagedAgentException(404, "session_not_found", "Session not found.");
                 }
@@ -98,6 +99,13 @@ public final class WorkspaceGitAccess {
                     Target current = checkout(actor, locator, operation, family, scope, storage, physical);
                     if (held != null) {
                         requireHeld(current, held);
+                    }
+                    if (scope.sessionFileScope() != null && jdbc.queryForList("SELECT 1 FROM ma_session_worktree"
+                            + " WHERE tenant_id = ? AND session_id = ? AND storage_id = ? AND physical_id = ?"
+                            + " AND state = 'READY' AND revision = ? FOR UPDATE", Integer.class,
+                            binding.getTenantId(), locator.sessionId(), binding.getStorageId(), physical,
+                            scope.sessionFileScope().get("worktreeRevision")).size() != 1) {
+                        throw WorkspaceGitProtocol.invalidScope();
                     }
                     return current;
                 } catch (IOException | UncheckedIOException | IllegalArgumentException error) {

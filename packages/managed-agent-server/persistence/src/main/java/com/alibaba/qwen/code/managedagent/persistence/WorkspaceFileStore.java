@@ -736,7 +736,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     }
 
     Scope scope(String tenant, String actor, Locator locator) {
-        return Objects.requireNonNull(transaction.execute(status -> resolveScope(tenant, actor, locator, true, false, false)));
+        return Objects.requireNonNull(transaction.execute(status -> resolveScope(tenant, actor, locator, true, false)));
     }
 
     Scope readScope(String tenant, String actor, Locator locator) {
@@ -745,10 +745,10 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
 
     Scope readScope(String tenant, String actor, Locator locator, boolean allowWorkspaceReader) {
         WorkspaceStorageKindGuard.requireFreshTransaction();
-        return Objects.requireNonNull(readTransaction.execute(status -> resolveScope(tenant, actor, locator, false, allowWorkspaceReader, false)));
+        return Objects.requireNonNull(readTransaction.execute(status -> resolveScope(tenant, actor, locator, false, allowWorkspaceReader)));
     }
 
-    Scope resolveScope(String tenant, String actor, Locator locator, boolean lock, boolean allowWorkspaceReader, boolean recheckingGitHolder) {
+    Scope resolveScope(String tenant, String actor, Locator locator, boolean lock, boolean allowWorkspaceReader) {
         ContextBinding binding = locator.sessionId() == null
                 ? workspaceBinding(tenant, actor, locator, lock, allowWorkspaceReader)
                 : sessionBinding(tenant, actor, locator.sessionId(), lock);
@@ -776,7 +776,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
                 if ("SSH_LOCAL".equals(storageKind)) {
                     worktreeRootIdentity = remoteWorktreeRootIdentity(tenant, locator.sessionId());
                 } else {
-                    var root = lock && !recheckingGitHolder ? guard.fileRoot(binding) : guard.fileRootForRead(binding);
+                    var root = lock ? guard.fileRoot(binding) : guard.fileRootForRead(binding);
                     try {
                         var identity = Files.readAttributes(Path.of((String) root.get("root"))
                                 .resolve(".qwen-managed-worktrees").resolve(worktree.worktreeId()), "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);

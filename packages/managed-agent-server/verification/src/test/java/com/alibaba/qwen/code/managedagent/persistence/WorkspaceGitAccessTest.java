@@ -13,15 +13,18 @@ import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityRea
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.alibaba.qwen.code.managedagent.persistence.SessionWorktreeStoreTest.git;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -179,23 +182,8 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
 
     @Test
     void readyWorktreeSharesCommonIdentityButCannotSwitchOrReuseOldRevision() throws Exception {
-        var store = VerificationFixtures.configure(new JdbcSessionWorktreeStore(jdbc, registry, guard));
-        var location = store.source("tenant", "actor", new WorkspaceSelection(workspace, "src"));
-        var binding = location.resolved().binding();
-        String id = UUID.randomUUID().toString().replace("-", "");
-        String cwd = SessionWorktreeGit.CONTAINER + "/" + id;
-        Locator session = session(cwd);
-        try (var git = new SessionWorktreeGit(new ChildWorktreeGit("git", Duration.ofSeconds(10)))) {
-            var source = git.source(storage, "src", null);
-            var plan = new Plan("tenant", workspace, binding.getWorkspaceGeneration(), binding.getStorageId(), "src",
-                    binding.getContextConfigRef(), binding.getContextRevision(), storage.toString(), SessionWorktreeGit.identity(storage),
-                    source.repositoryRelative(), source.offset(), source.commonDirectory(), source.commonIdentity(), null,
-                    source.commit(), id, cwd, cwd, "worktree-managed-" + id);
-            new TransactionTemplate(manager).executeWithoutResult(status -> store.admit("tenant", "actor", "session", plan, location.resolved()));
-            denied(session, "preview");
-            var claim = store.claim(store.due().getFirst(), "owner", 120000);
-            assertThat(store.complete(claim, "owner", "READY", git.prepare(plan), null)).isTrue();
-        }
+        String cwd = readySessionWorktree();
+        Locator session = new Locator("session", null, null);
         var checkout = resolve(session, "refs");
         var original = resolve(main, "refs");
         assertThat(checkout.root()).isEqualTo(storage.resolve(cwd));
@@ -223,6 +211,66 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
         stale(session, "createBranch", checkout.target());
     }
 
+    @Test
+    void concurrentWorktreeBlockDuringHeldRecheckInvalidatesTarget() throws Exception {
+        String cwd = readySessionWorktree();
+        Locator session = new Locator("session", null, null);
+        var checkout = resolve(session, "createBranch");
+        var fence = new WorkspaceGitFence(jdbc, manager, guard, new LocalWorktreeFiles());
+        String operation = "a".repeat(32);
+        String execution = fence.acquire(checkout.binding(), checkout.physicalId(), checkout.commonId(), checkout.worktreeId(),
+                operation, 1, ignored -> {});
+        try {
+            var mutated = new AtomicBoolean();
+            var racingJdbc = new JdbcTemplate(jdbc.getDataSource()) {
+                @Override
+                public <T> List<T> queryForList(String sql, Class<T> elementType, Object... args) {
+                    List<T> result = super.queryForList(sql, elementType, args);
+                    if (sql.startsWith("SELECT 1 FROM ma_storage_owner") && sql.contains("FOR UPDATE")
+                            && mutated.compareAndSet(false, true)) {
+                        try (var connection = jdbc.getDataSource().getConnection(); var statement = connection.createStatement()) {
+                            statement.executeUpdate("UPDATE ma_session_worktree SET state = 'BLOCKED', revision = revision + 1"
+                                    + " WHERE tenant_id = 'tenant' AND session_id = 'session'");
+                        } catch (SQLException error) {
+                            throw new IllegalStateException(error);
+                        }
+                    }
+                    return result;
+                }
+            };
+            var racing = new WorkspaceGitAccess(files, registry, guard, racingJdbc, manager, (binding, physical) -> true);
+            assertThatThrownBy(() -> racing.recheckHeld("tenant", "actor", session, "createBranch", checkout.target(), operation, 1, execution))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error ->
+                            assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+            assertThat(mutated.get()).isTrue();
+            assertThat(jdbc.queryForObject("SELECT state FROM ma_session_worktree WHERE session_id = 'session'", String.class))
+                    .isEqualTo("BLOCKED");
+        } finally {
+            fence.release(checkout.binding(), checkout.physicalId(), checkout.commonId(), checkout.worktreeId(), operation, 1, execution, () -> {});
+        }
+    }
+
+    String readySessionWorktree() throws Exception {
+        var store = VerificationFixtures.configure(new JdbcSessionWorktreeStore(jdbc, registry, guard));
+        var location = store.source("tenant", "actor", new WorkspaceSelection(workspace, "src"));
+        var binding = location.resolved().binding();
+        String id = UUID.randomUUID().toString().replace("-", "");
+        String cwd = SessionWorktreeGit.CONTAINER + "/" + id;
+        session(cwd);
+        try (var git = new SessionWorktreeGit(new ChildWorktreeGit("git", Duration.ofSeconds(10)))) {
+            var source = git.source(storage, "src", null);
+            var plan = new Plan("tenant", workspace, binding.getWorkspaceGeneration(), binding.getStorageId(), "src",
+                    binding.getContextConfigRef(), binding.getContextRevision(), storage.toString(), SessionWorktreeGit.identity(storage),
+                    source.repositoryRelative(), source.offset(), source.commonDirectory(), source.commonIdentity(), null,
+                    source.commit(), id, cwd, cwd, "worktree-managed-" + id);
+            new TransactionTemplate(manager).executeWithoutResult(status -> store.admit("tenant", "actor", "session", plan, location.resolved()));
+            denied(new Locator("session", null, null), "preview");
+            var claim = store.claim(store.due().getFirst(), "owner", 120000);
+            assertThat(store.complete(claim, "owner", "READY", git.prepare(plan), null)).isTrue();
+        }
+        return cwd;
+    }
+
     private Locator session(String cwd) {
         var binding = files.scope("tenant", "actor", main).binding();
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
@@ -232,7 +280,7 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
         return new Locator("session", null, null);
     }
 
-    private WorkspaceGitAccess.Target resolve(Locator locator, String operation) {
+    WorkspaceGitAccess.Target resolve(Locator locator, String operation) {
         return access.resolve("tenant", "actor", locator, operation);
     }
 

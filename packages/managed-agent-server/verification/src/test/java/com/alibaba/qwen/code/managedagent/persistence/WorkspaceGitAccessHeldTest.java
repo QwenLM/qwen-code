@@ -38,6 +38,10 @@ class WorkspaceGitAccessHeldTest extends WorkspaceFileStoreFixture {
         String execution = fence.acquire(t.binding(), t.physicalId(), t.commonId(), t.worktreeId(), OP, 2, ignored -> {});
         Runnable held = () -> access.recheckHeld("tenant", "actor", locator, "stage", t.target(), OP, 2, execution);
         held.run();
+        var refuseExclusive = new WorkspaceGitAccess(files, registry, guard, jdbc, manager, (binding, physical) -> false);
+        assertThatThrownBy(() -> refuseExclusive.recheckHeld("tenant", "actor", locator, "stage", t.target(), OP, 2, execution))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
         denied(() -> access.recheck("tenant", "actor", locator, "stage", t.target()));
         denied(() -> access.recheckHeld("tenant", "actor", locator, "stage", t.target(), "b".repeat(32), 2, execution));
         denied(() -> access.recheckHeld("tenant", "actor", locator, "stage", t.target(), OP, 3, execution));
