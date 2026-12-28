@@ -183,6 +183,7 @@ public interface ManagedAgentSettings {
         public default List<String> getSubagentApprovalModeAllowedActors() { return List.of(); }
         public default List<String> getSubagentApprovalModeAllowedSources() { return List.of(); }
         public default String getSubagentApprovalModeMax() { return "default"; }
+        public default String getPlatformPackagesFile() { return ""; }
         public String getArtifactDirectory();
         public List<String> getAllowedActors();
     }

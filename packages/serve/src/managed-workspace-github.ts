@@ -28,9 +28,14 @@ import {
   endpointMatchesBoundHost,
   findGitRootWithin,
   parseEndpointHost,
+  readGitHubRepoIdentity,
   resolveVerifiedWorkspaceRepo,
   stripTrailingDotHost,
 } from './managed-workspace-github-repo.js';
+import {
+  fetchManagedGitHubGraphQL,
+  previewScopeChanged,
+} from './managed-workspace-github-preview.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import {
   isValidSessionPrUrl,
@@ -278,6 +283,47 @@ export async function runManagedWorkspaceGitHub(
   sessionScope?: SessionWorkspaceFileScope,
 ): Promise<Record<string, unknown>> {
   const request = asObject(rawRequest);
+  const verified = request['operation'] === 'listVerified';
+  if (
+    verified ||
+    request['operation'] === 'preview' ||
+    request['operation'] === 'previewChecks'
+  ) {
+    const unavailable = {
+      protocolVersion: 1,
+      kind: verified ? 'listUnavailable' : 'previewUnavailable',
+    };
+    try {
+      if (sessionScope || request['protocolVersion'] !== 1) return unavailable;
+      const auth = parseAuth(request['auth']);
+      if (auth.mode !== 'token' || (auth.host && auth.host !== 'github.com'))
+        return unavailable;
+      const dirs = await workspaceFileDirectories(
+        root,
+        cwdRelative,
+        expected,
+        undefined,
+        false,
+      );
+      const env = buildManagedGitHubEnv(auth, undefined, root)!;
+      const before = await readGitHubRepoIdentity(root, dirs, env);
+      const result = await fetchManagedGitHubGraphQL(
+        request,
+        before.repo,
+        dirs.base,
+        env,
+      ).catch(() => undefined);
+      // A failed query can still coincide with a confirmed remote change.
+      if (!verified && result?.kind === 'previewScopeChanged')
+        return previewScopeChanged;
+      const after = await readGitHubRepoIdentity(root, dirs, env);
+      if (before.key !== after.key)
+        return verified ? unavailable : previewScopeChanged;
+      return result ? { ...result, gitIdentity: before.key } : unavailable;
+    } catch {
+      return unavailable;
+    }
+  }
   if (request['protocolVersion'] !== 1) {
     refuse('invalid_request');
   }
