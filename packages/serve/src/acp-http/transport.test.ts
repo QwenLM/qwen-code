@@ -241,6 +241,7 @@ class FakeBridge {
     clientId?: string;
   }> = [];
   resumeRequests: string[] = [];
+  ackRecoveredShells = vi.fn(async () => {});
   replaySnapshot: SessionReplaySnapshot | undefined;
   loadState: Record<string, unknown> = { replayed: true };
   generatedUi: BridgeSession['generatedUi'];
@@ -5300,6 +5301,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       clientId: clientIdForConnection(connId),
       historyReplay: 'response',
     });
+    expect(bridge.ackRecoveredShells).not.toHaveBeenCalled();
 
     const sess = await openStream(connId, 'loaded-1');
     const framesPromise = takeFrames(sess, 4, 1000);
@@ -5337,6 +5339,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       method: '_qwen/notify',
       params: { kind: 'replay_complete' },
     });
+    expect(bridge.ackRecoveredShells).toHaveBeenCalledWith('loaded-1');
   });
 
   it('arms initial load replay before an already-owned load reply is delivered', async () => {

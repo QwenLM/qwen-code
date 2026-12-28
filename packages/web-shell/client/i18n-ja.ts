@@ -3600,6 +3600,9 @@ ${v.url}`
   'queue.insertCommandDisabled':
     'ターンの途中にコマンドを挿入することはできません',
   'queue.sendNow': '今すぐ送信',
+  'queue.sendingNow': '送信中...',
+  'queue.sendNowPending':
+    '今すぐ送信をリクエストしました — 現在のステップが受け取れる状態になるのを待っています。',
   'queue.sendAll': '今すぐすべて送信',
   'queue.thisTurn': 'このターン',
   'queue.midTurnCount': (v) => `${v?.count} 件がこのターンで待機中`,

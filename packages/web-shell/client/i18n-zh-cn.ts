@@ -3455,6 +3455,8 @@ export const ZH: Messages = {
   'queue.insertTip': '插入当前回合',
   'queue.insertCommandDisabled': '命令不能插入当前回合',
   'queue.sendNow': '立即发送',
+  'queue.sendingNow': '发送中...',
+  'queue.sendNowPending': '已请求立即发送，正在等待当前步骤可接收。',
   'queue.sendAll': '全部发送',
   'queue.thisTurn': '本轮',
   'queue.midTurnCount': (v) => `本轮有 ${v?.count} 条消息排队中`,

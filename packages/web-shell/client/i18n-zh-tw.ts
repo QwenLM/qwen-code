@@ -3531,6 +3531,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'queue.insertTip': '插入當前回合',
   'queue.insertCommandDisabled': '命令不能插入當前回合',
   'queue.sendNow': '立即傳送',
+  'queue.sendingNow': '傳送中...',
+  'queue.sendNowPending': '已請求立即傳送，正在等待目前步驟可接收。',
   'queue.sendAll': '全部傳送',
   'queue.thisTurn': '本輪',
   'queue.midTurnCount': (v) => `本輪有 ${v?.count} 則訊息排隊中`,

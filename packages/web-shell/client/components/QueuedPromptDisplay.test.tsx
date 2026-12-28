@@ -546,6 +546,54 @@ describe('QueuedPromptDisplay', () => {
     expect(onSendNow).toHaveBeenCalledWith(2);
   });
 
+  it('shows sending progress and an inline pending notice for send-now', () => {
+    const sending = setup({
+      canSendMidTurnNow: true,
+      onSendNow: vi.fn(),
+      prompts: [
+        {
+          id: 1,
+          text: '补充信息',
+          midTurnState: 'queued',
+          midTurnMessageId: 'mid-1',
+          sendNowState: 'sending',
+        },
+      ],
+    });
+    const sendingBtn = sending.container.querySelector<HTMLButtonElement>(
+      `button[aria-label="${t('queue.sendingNow')}"]`,
+    );
+    expect(sendingBtn).not.toBeNull();
+    expect(sendingBtn?.disabled).toBe(true);
+    expect(sendingBtn?.textContent).toBe(t('queue.sendingNow'));
+    expect(
+      sending.container.querySelector('[data-web-shell-send-now-pending]'),
+    ).toBeNull();
+
+    const requested = setup({
+      canSendMidTurnNow: true,
+      onSendNow: vi.fn(),
+      prompts: [
+        {
+          id: 1,
+          text: '补充信息',
+          midTurnState: 'queued',
+          midTurnMessageId: 'mid-1',
+          sendNowState: 'requested',
+        },
+      ],
+    });
+    const notice = requested.container.querySelector(
+      '[data-web-shell-send-now-pending]',
+    );
+    expect(notice?.getAttribute('role')).toBe('status');
+    expect(notice?.textContent).toContain(t('queue.sendNowPending'));
+    const retryBtn = requested.container.querySelector<HTMLButtonElement>(
+      `button[aria-label="${t('queue.sendNow')}"]`,
+    );
+    expect(retryBtn?.disabled).toBe(false);
+  });
+
   it('hides send-now without the capability or before the daemon owns the row', () => {
     const queued: QueuedPrompt = {
       id: 1,
