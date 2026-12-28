@@ -34,6 +34,13 @@ export const DEFAULT_MAX_RATIO = 0.65;
 export const DEFAULT_MAX_CHANGED_FILES = 300;
 export const DEFAULT_CORE_SCC_MIN_SIZE = 20;
 
+// Contract tests that walk production sources through the filesystem instead of
+// importing them, so no reverse edge in the import graph can ever select them.
+const SOURCE_SCAN_CONTRACT_TESTS = [
+  'packages/core/src/managed-runtime/managed-event-envelope.test.ts',
+  'packages/serve/src/daemon-housekeeping.degradation.test.ts',
+];
+
 const CODE_EXT_RE = /\.[cm]?[jt]sx?$/;
 const TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 const SKIP_DIRS = new Set([
@@ -2077,11 +2084,17 @@ export function selectAffectedTests(
                 `no Core test reaches ${filePath}`,
               );
             }
-            // This contract scans production sources without importing them.
-            const envelopeTest =
-              'packages/core/src/managed-runtime/managed-event-envelope.test.ts';
-            if (graph.testFileSet.has(envelopeTest)) {
-              wsSelectedTests.get(ownerWs).add(envelopeTest);
+            // Nothing imports these scanners, so force-run them in whichever
+            // scoped workspace owns them.
+            for (const scanTest of SOURCE_SCAN_CONTRACT_TESTS) {
+              const scanWs = graph.fileOwner.get(scanTest);
+              if (
+                graph.testFileSet.has(scanTest) &&
+                scanWs &&
+                wsSelectedTests.has(scanWs)
+              ) {
+                wsSelectedTests.get(scanWs).add(scanTest);
+              }
             }
           }
           continue;

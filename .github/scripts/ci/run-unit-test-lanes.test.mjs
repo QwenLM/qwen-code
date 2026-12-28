@@ -161,9 +161,10 @@ test('generated UI server changes select the test that launches the built server
   }
 });
 
-test('Core selection follows path-launched workers and both relay backends', () => {
+test('Core selection follows launchers, relays, and filesystem scans', () => {
   const core = 'packages/core';
-  const graph = buildImportGraph(repoRoot, { workspaces: [core] });
+  const serve = 'packages/serve';
+  const graph = buildImportGraph(repoRoot, { workspaces: [core, serve] });
 
   // The worker is launched by path with no static importer, so its launcher
   // edge is what yields a scoped selection instead of the unmapped fallback.
@@ -198,6 +199,28 @@ test('Core selection follows path-launched workers and both relay backends', () 
       `${source}: ${selection.mode}`,
     );
   }
+
+  // Both scanners walk production sources through the filesystem, so no reverse
+  // edge reaches them: a scoped Core edit has to force-run them in their own
+  // workspace, including the serve one that audits Core session stems.
+  const scoped = selectAffectedTests(
+    [`${core}/src/utils/input-history.ts`],
+    repoRoot,
+    { graph },
+  );
+  assert.equal(scoped.mode, 'scoped');
+  assert.ok(
+    scoped.workspaces[core].files.includes(
+      `${core}/src/managed-runtime/managed-event-envelope.test.ts`,
+    ),
+    'envelope scan',
+  );
+  assert.ok(
+    scoped.workspaces[serve].files.includes(
+      `${serve}/src/daemon-housekeeping.degradation.test.ts`,
+    ),
+    'session stem scan',
+  );
 });
 
 test('resolveAffectedWorkspacesForShard fails closed on path traversal or wrong workspace prefix', () => {
