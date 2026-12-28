@@ -248,6 +248,7 @@ export function useManagedGitDialog({
     };
   }, [access, discovery, provider, key]);
   const [gitDialog, setGitDialog] = useState<{
+    provider: ManagedAgentProvider;
     target: ManagedGitTarget;
     triggerRef: RefObject<HTMLButtonElement | null>;
   }>();
@@ -264,7 +265,7 @@ export function useManagedGitDialog({
                   target.cwdRelative !== access.scope.cwdRelative))
           )
             return;
-          setGitDialog({ target, triggerRef: { current: trigger } });
+          setGitDialog({ provider, target, triggerRef: { current: trigger } });
         }
       : undefined;
 
@@ -309,7 +310,7 @@ export function useManagedGitDialog({
       ? tree
       : undefined;
   const dialog =
-    interactive && client && gitDialog ? (
+    interactive && client && gitDialog?.provider === provider ? (
       'credentialsFor' in gitDialog.target ? (
         provider.workspaceGit && (
           <ManagedGitCredentialsDialog

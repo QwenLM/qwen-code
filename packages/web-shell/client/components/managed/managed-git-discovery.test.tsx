@@ -244,16 +244,19 @@ it('never reuses a grant across provider instances even with the same storageKey
 });
 
 it.each([
-  { gitRead: false, gitInspect: false },
-  { cwdRelative: 'other' },
-  { worktreeRevision: 3 },
+  ['read denied', reply({ ...data, gitRead: false, gitInspect: false })],
+  ['wrong directory', reply({ ...data, cwdRelative: 'other' })],
+  ['wrong revision', reply({ ...data, worktreeRevision: 3 })],
+  ['HTML', new Response('<html>login</html>')],
+  ['empty body', new Response(null, { status: 204 })],
 ])(
-  'revokes an existing grant when a focus recheck returns 200 with gitRead false or mismatched scope (%j)',
-  async (patch) => {
+  'revokes an existing grant on an invalid focus recheck (%s)',
+  async (_reason, response) => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(reply(data))
-      .mockResolvedValueOnce(reply({ ...data, ...patch }));
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce(response);
     const provider = host(fetch);
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
@@ -276,14 +279,37 @@ it.each([
         sessionId: 's',
         summary,
       });
-      return <div>{git.access ? 'granted' : 'off'}</div>;
+      return (
+        <I18nProvider language="en">
+          {git.openGit && (
+            <button
+              onClick={(e) =>
+                git.openGit?.({ sessionId: 's' }, e.currentTarget)
+              }
+            >
+              Git
+            </button>
+          )}
+          {git.gitDialog}
+        </I18nProvider>
+      );
     }
     try {
       await act(async () => root.render(<Probe />));
-      expect(container.textContent).toBe('granted');
+      const trigger = container.querySelector('button')!;
+      await act(async () => trigger.click());
+      const read = fetch.mock.calls[1]?.[1];
+      expect(JSON.parse(String(read?.body))).toEqual({
+        sessionId: 's',
+        operation: 'status',
+      });
+      expect(read?.signal?.aborted).toBe(false);
+      expect(document.querySelector('[role=dialog]')).not.toBeNull();
       await act(async () => window.dispatchEvent(new Event('focus')));
-      expect(container.textContent).toBe('off');
-      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(trigger.isConnected).toBe(false);
+      expect(document.querySelector('[role=dialog]')).toBeNull();
+      expect(read?.signal?.aborted).toBe(true);
     } finally {
       await act(async () => root.unmount());
       container.remove();

@@ -450,7 +450,10 @@ export class JavaManagedAgentClient {
           : { workspaceId, cwdRelative: cwd }),
       },
       signal,
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof SyntaxError) return undefined;
+      throw error;
+    });
     const data = result?.data;
     if (
       result?.operation !== 'capabilities' ||

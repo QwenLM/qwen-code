@@ -154,7 +154,6 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
   }>();
   const [statusRetry, setStatusRetry] = useState(0);
   const [statusLoading, setStatusLoading] = useState(false);
-  const statusFocusPending = useRef(false);
   const focusResultOnCommit = useRef(false);
   const retryButtonRef = useRef<HTMLButtonElement>(null);
   const statusResultRef = useRef<HTMLDivElement>(null);
@@ -164,10 +163,9 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
     read({ operation: 'status' }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
+        const retry = retryButtonRef.current;
         focusResultOnCommit.current =
-          statusFocusPending.current &&
-          document.activeElement === retryButtonRef.current;
-        statusFocusPending.current = false;
+          retry !== null && getShadowAwareActiveElement(retry) === retry;
         setStatusLoading(false);
         if (result.operation !== 'status') {
           setSnapshot({ read });
@@ -177,7 +175,6 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
-          statusFocusPending.current = false;
           focusResultOnCommit.current = false;
           setStatusLoading(false);
           setSnapshot({
@@ -212,7 +209,6 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
           aria-disabled={statusLoading || undefined}
           onClick={() => {
             if (statusLoading) return;
-            statusFocusPending.current = true;
             setStatusRetry((n) => n + 1);
           }}
         >
