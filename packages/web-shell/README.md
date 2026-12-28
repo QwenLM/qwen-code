@@ -105,6 +105,12 @@ Shell 执行。卡片区分执行、捕获与交付状态，面板按固定版�
 内存 Blob 回退下载；超过 16 MiB 的产物会保留分页阅读并提示需要流式保存能力。没有任意
 浏览器/宿主保存能力时则继续明确显示下载不可用。
 
+## 跨实例移动任务
+
+源实例支持 `workspace_session_transfer_v1` 时，侧栏任务菜单可选择“移动到其他实例”。和同实例移动一样，该入口受 `sidebar.sessionActions.items` 中的 `move` 控制，锁定工作区时隐藏。用户从已授权的连接中选择目标实例和工作区，默认仅移动历史记录。刷新同一标签页时，页面会查询未完成的移动，继续移动或清理需要手动重试。
+
+可选的 `sidebar.sessionActions.getTransferredSessionOpener({ linkName, receiverId, workspaceId, sessionId })` 在移动成功后调用。宿主应核对接收端身份和目标工作区，返回用户点击“打开任务”时执行的函数。无法定位目标时返回 `undefined`，此时只展示移动结果。连接名不能直接用作网页地址。
+
 ## 最近会话排序
 
 本地 daemon 宣告 `session_recency_sort` 时，未设置排序偏好的侧栏默认请求

@@ -8816,6 +8816,19 @@ describe('Server Config (config.ts)', () => {
         true,
       );
 
+    it('forwards explicit Qwen OAuth login to the content generator', async () => {
+      const config = makeConfig({ authType: AuthType.QWEN_OAUTH });
+      stubContentGenerator();
+
+      await config.refreshAuth(AuthType.QWEN_OAUTH, 'qwen-oauth-login');
+
+      expect(createContentGenerator).toHaveBeenLastCalledWith(
+        expect.objectContaining({ authType: AuthType.QWEN_OAUTH }),
+        config,
+        'qwen-oauth-login',
+      );
+    });
+
     it('creates the initial generator with the model API resolved from raw OpenAI settings', async () => {
       const config = makeConfig({
         authType: AuthType.USE_OPENAI,
