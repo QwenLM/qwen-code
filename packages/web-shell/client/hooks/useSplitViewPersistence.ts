@@ -155,41 +155,67 @@ export function pruneDeletedSplitViewSessions(
   if (!externalSplitControlled) {
     removeSplitSessions(deletedIds);
   }
-  const pending = pendingSplitOpenRef.current;
+  const rawPending = pendingSplitOpenRef.current;
+  const livePending =
+    rawPending !== null &&
+    rawPending.generation === splitClassificationGenerationRef.current
+      ? rawPending
+      : null;
   const pendingAffected =
-    pending !== null && pending.sessionIds.some((id) => removed.has(id));
-  const remainingPending = pendingAffected
-    ? pending.sessionIds.filter((id) => !removed.has(id))
-    : undefined;
-  let relaunchedPending = false;
+    livePending !== null &&
+    livePending.sessionIds.some((id) => removed.has(id));
+  const remainingPending =
+    livePending === null
+      ? undefined
+      : pendingAffected
+        ? livePending.sessionIds.filter((id) => !removed.has(id))
+        : livePending.sessionIds;
   if (pendingAffected) {
     splitClassificationGenerationRef.current += 1;
     pendingSplitOpenRef.current = null;
     setPendingSplitPaneIds(null);
     setSplitViewSettled(true);
     if (!externalSplitControlled && remainingPending!.length > 0) {
-      relaunchedPending = true;
       openSplitView(remainingPending, splitReturnTargetRef.current);
     }
   }
+  const hasLivePending =
+    remainingPending !== undefined && remainingPending.length > 0;
+
+  if (externalSplitControlled && livePending !== null) {
+    if (!pendingAffected) return;
+    if (remainingPending!.length === 0) {
+      splitFoldedByShrinkRef.current = false;
+      if (mainViewRef.current === 'split') {
+        handleSplitExit();
+        return;
+      }
+    }
+    onSplitSessionIdsChangeRef.current?.(remainingPending!);
+    return;
+  }
+
   const currentPanes = splitSessionIdsRef.current;
   const remaining = currentPanes.filter((id) => !removed.has(id));
   if (remaining.length === currentPanes.length) {
-    if (externalSplitControlled && remainingPending !== undefined) {
-      onSplitSessionIdsChangeRef.current?.(remainingPending);
-    }
     return;
   }
-  if (!externalSplitControlled) {
+  // Keep the mounted SplitView from seeing an empty pane list while a newer
+  // classification is still in flight — otherwise SplitView's auto-exit effect
+  // calls handleSplitExit() and cancels the live pending open.
+  if (
+    !externalSplitControlled &&
+    !(
+      remaining.length === 0 &&
+      hasLivePending &&
+      mainViewRef.current === 'split'
+    )
+  ) {
     setSplitSessionIds(remaining);
   }
-  const nextIds =
-    externalSplitControlled && remainingPending !== undefined
-      ? remainingPending
-      : remaining;
-  if (nextIds.length === 0) {
+  if (remaining.length === 0) {
     splitFoldedByShrinkRef.current = false;
-    if (!relaunchedPending && mainViewRef.current === 'split') {
+    if (!hasLivePending && mainViewRef.current === 'split') {
       if (!externalSplitControlled) {
         onSplitSessionIdsChangeRef.current?.([]);
       }
@@ -197,5 +223,7 @@ export function pruneDeletedSplitViewSessions(
       return;
     }
   }
-  onSplitSessionIdsChangeRef.current?.(nextIds);
+  if (!hasLivePending) {
+    onSplitSessionIdsChangeRef.current?.(remaining);
+  }
 }
