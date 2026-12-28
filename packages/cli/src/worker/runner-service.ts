@@ -7,9 +7,11 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
+  defaultPersonalWorkerConfigPath,
   resolvePhysicalConfigPath,
   withPersonalWorkerLock,
 } from './personal-worker-policy.js';
@@ -62,7 +64,11 @@ async function readOwned(file: string, mode: 'manage' | 'inspect' = 'manage') {
   );
   try {
     const stat = await handle.stat();
-    if (stat.isFile() && stat.uid === process.getuid?.()) {
+    // A readable unit installed by an administrator can use this pairing too.
+    if (
+      stat.isFile() &&
+      (mode === 'inspect' || stat.uid === process.getuid?.())
+    ) {
       const text = await handle.readFile('utf8');
       if (
         mode === 'inspect' ||
@@ -134,7 +140,7 @@ const systemdEscapes: Record<string, string> = {
   "'": "'",
 };
 
-// Read literal ExecStart arguments without invoking a shell. Hex and octal
+// Read ExecStart arguments without invoking a shell. Hex and octal
 // escapes encode bytes, so decode UTF-8 only after assembling the whole word.
 function systemdArguments(command: string): string[] {
   const args: string[] = [];
@@ -148,7 +154,9 @@ function systemdArguments(command: string): string[] {
         args.push(
           Buffer.concat(word)
             .toString()
-            .replace(/%%|\$\$/g, (pair) => pair[0]),
+            .replace(/%%|\$\$|%h|\$\{HOME\}/g, (token) =>
+              token === '%%' || token === '$$' ? token[0] : os.homedir(),
+            ),
         );
         word = [];
       }
@@ -175,6 +183,27 @@ function systemdArguments(command: string): string[] {
   return args;
 }
 
+function runnerConfigPaths(args: string[]): string[] {
+  const paths: string[] = [];
+  for (const [index, arg] of args.entries()) {
+    const value =
+      arg === '--config' ? args[index + 1] : /^--config=(.*)$/.exec(arg)?.[1];
+    if (value?.trim()) paths.push(value.trim());
+  }
+  // An edited unit may omit --config. The user manager defaults to the
+  // user's home and does not inherit overrides from the disconnecting shell.
+  if (
+    !paths.length &&
+    args.some(
+      (arg, i) =>
+        arg === 'worker' && args[i + 1] === 'runner' && args[i + 2] === 'start',
+    )
+  ) {
+    paths.push(defaultPersonalWorkerConfigPath(undefined, {}));
+  }
+  return paths;
+}
+
 export async function assertRunnerDisconnected(
   configPath: string,
 ): Promise<void> {
@@ -194,15 +223,13 @@ export async function assertRunnerDisconnected(
   for (const line of definition.split('\n')) {
     const command = /^\s*ExecStart\s*=(.*)$/.exec(line)?.[1];
     if (!command) continue;
-    const args = systemdArguments(command);
-    for (const [index, arg] of args.entries()) {
-      const value =
-        arg === '--config' ? args[index + 1] : /^--config=(.*)$/.exec(arg)?.[1];
+    for (const value of runnerConfigPaths(systemdArguments(command))) {
+      const absolute = path.isAbsolute(value)
+        ? value
+        : `${os.homedir()}/${value}`;
       if (
-        value &&
-        (value === configPath ||
-          (path.isAbsolute(value) &&
-            resolvePhysicalConfigPath(value) === configPath))
+        absolute === configPath ||
+        resolvePhysicalConfigPath(absolute) === configPath
       ) {
         throw new Error(
           'Run "qwen worker runner disable" before disconnecting this worker. For a modified or linked unit, stop and remove it manually.',

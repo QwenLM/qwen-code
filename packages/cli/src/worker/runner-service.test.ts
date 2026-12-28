@@ -250,6 +250,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
   it.each([
     ["--config '/tmp/paired.json'", '/tmp/paired.json'],
     ['--config "/tmp/paired.json"', '/tmp/paired.json'],
+    ['--config " /tmp/paired.json "', '/tmp/paired.json'],
     ['--config /tmp/paired\\x20worker.json', '/tmp/paired worker.json'],
     ['--config=/tmp/paired.json', '/tmp/paired.json'],
     ['"--config=/tmp/paired worker.json"', '/tmp/paired worker.json'],
@@ -273,6 +274,54 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       await assertRunnerDisconnected('/tmp/runner.json');
     },
   );
+
+  it.each([
+    '',
+    '--config %h/.qwen/personal-worker.json',
+    '--config ${HOME}/.qwen/personal-worker.json',
+    '--config .qwen/personal-worker.json',
+  ])('recognizes the user service pairing with %j', async (option) => {
+    vi.stubEnv('HOME', root);
+    vi.stubEnv('QWEN_PERSONAL_WORKER_CONFIG', '/tmp/shell-only.json');
+    const config = path.join(
+      await fs.realpath(root),
+      '.qwen/personal-worker.json',
+    );
+    await manageRunnerService('enable', args);
+    const command =
+      'ExecStart=/bin/qwen worker runner start --manager-config /tmp/runner.json';
+    await fs.writeFile(file, `[Service]\n${command} ${option}\n`);
+    await expect(assertRunnerDisconnected(config)).rejects.toThrow(
+      'runner disable',
+    );
+    await assertRunnerDisconnected('/tmp/shell-only.json');
+    await fs.writeFile(
+      file,
+      `[Service]\n${command} --config /tmp/other.json\n`,
+    );
+    await assertRunnerDisconnected(config);
+    await fs.writeFile(file, '[Service]\nExecStart=/bin/true\n');
+    await assertRunnerDisconnected(config);
+  });
+
+  it('inspects a readable unit owned by a different user without managing it', async () => {
+    await manageRunnerService('enable', args);
+    run.mockClear();
+    const uid = (await fs.stat(file)).uid;
+    const getuid = vi
+      .spyOn(process as { getuid(): number }, 'getuid')
+      .mockReturnValue(uid + 1);
+    try {
+      await expect(manageRunnerService('disable')).rejects.toThrow('foreign');
+      await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
+        'runner disable',
+      );
+      await assertRunnerDisconnected('/tmp/other.json');
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      getuid.mockRestore();
+    }
+  });
 
   it('recognizes a symlink to the same pairing in an edited unit', async () => {
     await manageRunnerService('enable', args);
