@@ -110,6 +110,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   const [isolationClass, setIsolationClass] =
     useState<WorkspaceIsolationClass>('session');
   const [probeBusy, setProbeBusy] = useState(false);
+  const [probeFailed, setProbeFailed] = useState(false);
   const [probeState, setProbeState] = useState<{
     readonly nodeId: string;
     readonly path: string;
@@ -160,6 +161,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     probeAbortRef.current = null;
     setProbeBusy(false);
     setProbeState(null);
+    setProbeFailed(false);
   }, []);
 
   useEffect(() => {
@@ -171,6 +173,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     setCreateBusy(false);
     setProbeBusy(false);
     setProbeState(null);
+    setProbeFailed(false);
     if (!open || !nodeId) return;
     setTargetPath(defaultRoot);
     setDisplayName('');
@@ -204,6 +207,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     const controller = new AbortController();
     probeAbortRef.current = controller;
     setProbeBusy(true);
+    setProbeFailed(false);
     setError(null);
     setProbeState(null);
     try {
@@ -228,6 +232,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
       ) {
         return;
       }
+      setProbeFailed(true);
       setError(formatWorkerGatewayError(failure, copy));
     } finally {
       if (seq === probeSeqRef.current) {
@@ -332,7 +337,8 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     ? directoryProbeReason(activeProbe)
     : undefined;
   const probeAllowed = activeProbe !== null && probeBlockedReason === undefined;
-  const probeBlocked = probeBusy || probeBlockedReason !== undefined;
+  const probeBlocked =
+    probeBusy || probeFailed || probeBlockedReason !== undefined;
 
   const summaryPath =
     probeAllowed && activeProbe?.canonicalPath
@@ -342,6 +348,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     !createBusy &&
     Boolean(node) &&
     Boolean(cleanTargetPath) &&
+    cleanTargetPath.length <= 1024 &&
     !probeBlocked &&
     (!fromWizard || (probeAllowed && !createdWorkspace));
 
@@ -470,7 +477,12 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                     size="sm"
                     variant="outline"
                     data-testid="worker-directory-probe"
-                    disabled={probeBusy || !node || !targetPath.trim()}
+                    disabled={
+                      probeBusy ||
+                      !node ||
+                      !targetPath.trim() ||
+                      cleanTargetPath.length > 1024
+                    }
                     onClick={() => void handleProbe()}
                   >
                     {probeBusy ? copy.workspaceProbing : copy.workspaceProbe}
@@ -482,6 +494,11 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                 >
                   {copy.workspacePathHint}
                 </p>
+                {cleanTargetPath.length > 1024 && (
+                  <p role="alert" className="text-xs text-destructive">
+                    {copy.workspaceProbeBlocked('path_exceeds_1024_characters')}
+                  </p>
+                )}
                 {node && node.allowedRoots.length > 0 && (
                   <div className="space-y-1 pt-0.5">
                     <p className="text-xs text-muted-foreground">
@@ -514,8 +531,8 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                   data-testid="directory-probe-result"
                   className={
                     probeAllowed
-                      ? 'rounded border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground'
-                      : 'rounded border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive'
+                      ? 'rounded border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground [overflow-wrap:anywhere]'
+                      : 'rounded border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive [overflow-wrap:anywhere]'
                   }
                 >
                   {probeAllowed

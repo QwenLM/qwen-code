@@ -465,6 +465,12 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
       ? probeState
       : null;
   const singleRoot = node.allowedRoots.length === 1;
+  const showAllowedRoots =
+    node.allowedRoots.length > 0 &&
+    (!singleRoot ||
+      !isPathWithinRoot(path, defaultRoot) ||
+      Boolean(browseError) ||
+      (breadcrumbs.length === 0 && !browseBusy));
   const nodeReady = node.online && node.status === 'ACTIVE';
 
   return (
@@ -511,7 +517,13 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
             type="button"
             size="sm"
             variant="outline"
-            disabled={disabled || probeBusy || !nodeReady || !cleanPath}
+            disabled={
+              disabled ||
+              probeBusy ||
+              !nodeReady ||
+              !cleanPath ||
+              cleanPath.length > 1024
+            }
             onClick={() => void handleProbe()}
           >
             {probeBusy ? copy.workspaceProbing : copy.workspaceProbe}
@@ -527,30 +539,30 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
             {copy.remoteDirectoryBrowseUnsupported}
           </p>
         )}
-        {node.allowedRoots.length > 0 &&
-          (!singleRoot ||
-            (path !== defaultRoot &&
-              (browseUnsupported ||
-                breadcrumbs[0]?.path !== defaultRoot ||
-                !isPathWithinRoot(path, defaultRoot)))) && (
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              {copy.workspaceAllowedRootsHint}
-              {node.allowedRoots.map((root) => (
-                <Button
-                  key={root}
-                  type="button"
-                  size="sm"
-                  variant={path === root ? 'secondary' : 'outline'}
-                  aria-pressed={path === root}
-                  disabled={disabled || !nodeReady}
-                  className="h-6 min-w-0 max-w-full px-2 font-mono text-xs"
-                  onClick={() => handleSelectRoot(root)}
-                >
-                  <span className="min-w-0 truncate">{root}</span>
-                </Button>
-              ))}
-            </div>
-          )}
+        {cleanPath.length > 1024 && (
+          <p role="alert" className="text-xs text-destructive">
+            {copy.workspaceProbeBlocked('path_exceeds_1024_characters')}
+          </p>
+        )}
+        {showAllowedRoots && (
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            {copy.workspaceAllowedRootsHint}
+            {node.allowedRoots.map((root) => (
+              <Button
+                key={root}
+                type="button"
+                size="sm"
+                variant={path === root ? 'secondary' : 'outline'}
+                aria-pressed={path === root}
+                disabled={disabled || !nodeReady}
+                className="h-6 min-w-0 max-w-full px-2 font-mono text-xs"
+                onClick={() => handleSelectRoot(root)}
+              >
+                <span className="min-w-0 truncate">{root}</span>
+              </Button>
+            ))}
+          </div>
+        )}
       </div>
 
       {(probeError || activeProbe) && (
@@ -559,8 +571,8 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
           data-testid="remote-directory-probe-result"
           className={
             probeError
-              ? 'rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive'
-              : 'rounded border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-foreground'
+              ? 'rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive [overflow-wrap:anywhere]'
+              : 'rounded border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-foreground [overflow-wrap:anywhere]'
           }
         >
           {probeError || copy.workspaceProbeAllowed(activeProbe?.canonicalPath)}

@@ -1196,6 +1196,64 @@ describe('Personal Worker UX audit regressions', () => {
     expect(submit.disabled).toBe(false);
   });
 
+  it('blocks creation after a probe request fails and explains an over-long path', async () => {
+    const node = makeWorkerNode({
+      displayName: 'orangepi6plus',
+      allowedRoots: ['/root/Work'],
+    });
+    const client = {
+      probeDirectory: vi.fn().mockRejectedValue(new Error('gateway down')),
+      createWorkspace: vi.fn(),
+    } as unknown as WorkerGatewayClient;
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const input = portal.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'form button[type="submit"]',
+    )!;
+    act(() => {
+      setInputValue(input, '/root/Work/app');
+    });
+    await act(async () => {
+      Array.from(portal.querySelectorAll('button'))
+        .find((b) => b.textContent?.trim() === 'Probe directory')!
+        .click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(
+      portal.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+    expect(submit.disabled).toBe(true);
+
+    act(() => {
+      setInputValue(input, '/root/Work/other');
+    });
+    expect(submit.disabled).toBe(false);
+
+    act(() => {
+      setInputValue(input, `/${'a'.repeat(1025)}`);
+    });
+    expect(submit.disabled).toBe(true);
+    expect(portal.textContent).toContain('1024');
+  });
+
   it('localizes every worker directory rejection code in both languages', () => {
     const codes = [
       'outside_allowed_roots',

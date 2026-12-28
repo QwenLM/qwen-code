@@ -201,6 +201,77 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
     expect(container.textContent).not.toContain('Allowed roots');
   });
 
+  it('keeps the single allowed-root shortcut reachable when the first listing fails', async () => {
+    const listDirectory = vi.fn().mockRejectedValue(new Error('gateway down'));
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={makeNode()}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path="/Users/alice/Work"
+            onPathChange={() => {}}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            onProbeErrorChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    expect(container.textContent).toContain('Allowed roots');
+    expect(
+      [...container.querySelectorAll('button')].some(
+        (b) => b.textContent?.trim() === '/Users/alice/Work',
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps the single allowed-root shortcut available after a child listing fails', async () => {
+    const listDirectory = vi.fn(async (_id: string, p: string) => {
+      if (p === '/Users/alice/Work') {
+        return {
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: p,
+          directories: [
+            { name: 'child', canonicalPath: '/Users/alice/Work/child' },
+          ],
+          truncated: false,
+        };
+      }
+      throw new Error('gateway down');
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={makeNode()}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path="/Users/alice/Work"
+            onPathChange={() => {}}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            onProbeErrorChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(container.textContent).not.toContain('Allowed roots');
+
+    const childButton = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'child',
+    )!;
+    await act(async () => {
+      childButton.click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    expect(container.textContent).toContain('Allowed roots');
+  });
+
   it('renders the probe result before the directory tree so failures stay visible', async () => {
     const listDirectory = vi.fn(async (_id: string, p: string) => ({
       exists: true,
