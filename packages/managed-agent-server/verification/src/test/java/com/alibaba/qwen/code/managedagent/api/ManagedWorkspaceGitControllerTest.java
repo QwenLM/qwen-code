@@ -444,7 +444,8 @@ class ManagedWorkspaceGitControllerTest {
                 new String[] {"clone", mapper.writeValueAsString(Map.of("operation", "cloneStart", "name", "😀".repeat(128), "requestId", "r", "url", "https://github.com/o/r"))},
                 new String[] {"mutate", mapper.writeValueAsString(withField(commitBase, "message", "😀".repeat(8192)))},
                 new String[] {"mutate", mapper.writeValueAsString(Map.of("operation", "stage", "sessionId", "s", "requestId", "r", "target", HASH,
-                        "expectedHead", HEAD, "previewId", HASH, "files", List.of(Map.of("path", "😀".repeat(1024), "version", HASH))))});
+                        "expectedHead", HEAD, "previewId", HASH, "files", List.of(Map.of("path", "😀".repeat(1024), "version", HASH))))},
+                new String[] {"mutate", mapper.writeValueAsString(withField(commitBase, "identity", Map.of("name", "😀".repeat(128), "email", "a@b")))});
         for (String[] c : good) {
             mvc.perform(post(BASE + c[0]).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
                             .contentType(MediaType.APPLICATION_JSON).content(c[1]))
@@ -454,14 +455,15 @@ class ManagedWorkspaceGitControllerTest {
                 new String[] {"clone", good.get(0)[1].replace("😀".repeat(128), "😀".repeat(129))},
                 new String[] {"mutate", mapper.writeValueAsString(withField(commitBase, "message", "😀".repeat(8193)))},
                 new String[] {"mutate", mapper.writeValueAsString(Map.of("operation", "stage", "sessionId", "s", "requestId", "r", "target", HASH,
-                        "expectedHead", HEAD, "previewId", HASH, "files", List.of(Map.of("path", "😀".repeat(1025), "version", HASH))))});
+                        "expectedHead", HEAD, "previewId", HASH, "files", List.of(Map.of("path", "😀".repeat(1025), "version", HASH))))},
+                new String[] {"mutate", mapper.writeValueAsString(withField(commitBase, "identity", Map.of("name", "😀".repeat(129), "email", "a@b")))});
         for (String[] c : over) {
             mvc.perform(post(BASE + c[0]).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
                             .contentType(MediaType.APPLICATION_JSON).content(c[1]))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.error.code").value("invalid_request"));
         }
-        verify(commands, times(3)).handle(eq("t"), eq("a"), anyMap());
+        verify(commands, times(4)).handle(eq("t"), eq("a"), anyMap());
         verifyNoInteractions(files, inspector);
     }
 }
