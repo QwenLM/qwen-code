@@ -231,6 +231,7 @@ import {
 } from './utils/uncaught-exception-handler.js';
 
 let uncaughtExceptionHandler: ((error: unknown) => void) | undefined;
+const ignoreStderrWriteError = () => {};
 
 export function setupUncaughtExceptionHandler(config: Config) {
   // runCliEntryPoint() registered the basic handleUncaughtException at startup,
@@ -521,6 +522,14 @@ export async function main() {
   markAcpStartup('argsParseEnd');
   profileCheckpoint('after_parse_arguments');
   const isAcpMode = argv.acp || argv.experimentalAcp;
+  if (!isAcpMode && !isInteractiveInvocation(argv)) {
+    // A failed diagnostic write can emit an async error while stdout still
+    // holds results. Keep it out of the process-wide exception handler even
+    // if the error that ends the run is reported after main() throws.
+    process.stderr
+      .off('error', ignoreStderrWriteError)
+      .on('error', ignoreStderrWriteError);
+  }
   // The daemon checked this launch environment for collisions before spawning.
   // Child settings and provider reloads can independently reload workspace .env.
   const daemonProjectMemoryBase =

@@ -374,6 +374,116 @@ describe('The end of a one-shot run', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32').each([
+    ['malformed input', 1, undefined],
+    ['SIGTERM', 143, 'cancelled'],
+    ['turn limit', 53, 'max_turns'],
+  ] as const)(
+    'writes the complete result for %s when stderr closes before stdout drains',
+    async (ending, expectedCode, terminalReason) => {
+      rig = new TestRig();
+      await rig.setup('closed-stderr');
+      const answer = 'x'.repeat(1_000_000);
+      const session = ending === 'malformed input';
+      const args = session
+        ? ['--input-format', 'stream-json']
+        : ['--include-partial-messages'];
+      if (ending === 'turn limit') args.push('--max-session-turns', '1');
+      let finishResponse!: () => void;
+      const holdResponse = new Promise<void>((resolve) => {
+        finishResponse = resolve;
+      });
+      server = await startFakeOpenAIServer(() => ({
+        content: answer,
+        ...(session ? {} : { holdAfterChunks: 1, holdUntil: holdResponse }),
+        ...(ending === 'turn limit'
+          ? { toolCalls: [fakeToolCall('list_directory', { path: '.' })] }
+          : {}),
+      }));
+      const run = spawn(
+        process.execPath,
+        [
+          rig.bundlePath,
+          '--yolo',
+          '-p',
+          PROMPT,
+          '--auth-type',
+          'openai',
+          '--model',
+          'fake-model',
+          '--openai-base-url',
+          server.baseUrl,
+          '--openai-api-key',
+          'fake-key',
+          '--output-format',
+          'stream-json',
+          ...args,
+        ],
+        {
+          cwd: rig.testDir!,
+          env: {
+            ...process.env,
+            QWEN_CODE_NO_RELAUNCH: 'true',
+            NO_PROXY: '127.0.0.1,localhost',
+            no_proxy: '127.0.0.1,localhost',
+          },
+        },
+      );
+      child = run;
+      const ended = once(run, 'close');
+      let stderr = '';
+      run.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+        stderr += chunk;
+      });
+      if (!session) run.stdin.end();
+      let stdout = '';
+      let markPaused!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        markPaused = resolve;
+      });
+      const marker = session ? '"type":"result"' : answer.slice(0, 32);
+      function pauseOnAnswer() {
+        if (!stdout.includes(marker)) return;
+        run.stdout.pause().off('data', pauseOnAnswer);
+        markPaused();
+      }
+      run.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      run.stdout.on('data', pauseOnAnswer);
+      try {
+        await Promise.race([
+          paused,
+          ended.then(([code]) => {
+            throw new Error(
+              `CLI exited with ${code} before answering: ${stderr}`,
+            );
+          }),
+        ]);
+        run.stderr.destroy();
+        if (session) run.stdin.end('{broken-json\n');
+        else if (ending === 'SIGTERM') run.kill('SIGTERM');
+        else finishResponse();
+        await delay(1_000);
+        expect(run.exitCode).toBeNull();
+        run.stdout.resume();
+        const [exitCode] = await ended;
+        expect(exitCode).toBe(expectedCode);
+        expect(stdout.includes(answer)).toBe(true);
+        const { frames, results } = readRun(exitCode, stdout, stderr);
+        expect(results).toHaveLength(1);
+        expect(frames.at(-1)).toMatchObject(
+          session
+            ? { type: 'result', result: answer }
+            : { type: 'result', terminal_reason: terminalReason },
+        );
+      } finally {
+        finishResponse();
+      }
+    },
+    60_000,
+  );
+
   it.each([
     ['a hook message was answered', 1, 0, 1],
     ['a Stop hook asks for another round', 1, 1, 1],
