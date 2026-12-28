@@ -310,6 +310,7 @@ export function InboxAgent({
   analysisSequence,
   advanceAnalysisSequence,
   analysisRequestGate,
+  allowNumberLink = false,
 }: {
   onEvents?: () => void;
   onExitInbox?: () => void;
@@ -337,6 +338,7 @@ export function InboxAgent({
   workspaces?: readonly DaemonWorkspaceCapability[];
   narrow: boolean;
   onClose: () => void;
+  allowNumberLink?: boolean;
 }) {
   const { t } = useI18n();
   const [schedulerOpen, setSchedulerOpen] = useState(
@@ -1069,7 +1071,10 @@ export function InboxAgent({
                                   (canInspect(sourceEvent) ||
                                     sourceEvent.eventNumber !== undefined) && (
                                     <div className="mt-1.5 space-y-1">
-                                      <InboxNumber event={sourceEvent} />
+                                      <InboxNumber
+                                        event={sourceEvent}
+                                        allowLink={allowNumberLink}
+                                      />
                                       {canInspect(sourceEvent) && (
                                         <Button
                                           type="button"
@@ -1191,7 +1196,10 @@ export function InboxAgent({
                               </p>
                               {sourceEvent && (
                                 <div className="mt-2 space-y-1">
-                                  <InboxNumber event={sourceEvent} />
+                                  <InboxNumber
+                                    event={sourceEvent}
+                                    allowLink={allowNumberLink}
+                                  />
                                   <Button
                                     type="button"
                                     variant="outline"
@@ -1286,7 +1294,10 @@ export function InboxAgent({
                               (canInspect(sourceEvent) ||
                                 sourceEvent.eventNumber !== undefined) && (
                                 <div className="mt-1.5 space-y-1">
-                                  <InboxNumber event={sourceEvent} />
+                                  <InboxNumber
+                                    event={sourceEvent}
+                                    allowLink={allowNumberLink}
+                                  />
                                   {canInspect(sourceEvent) && (
                                     <Button
                                       type="button"
@@ -1463,7 +1474,10 @@ export function InboxAgent({
                               if (!event) return null;
                               return (
                                 <div key={id} className="mt-2 space-y-1">
-                                  <InboxNumber event={event} />
+                                  <InboxNumber
+                                    event={event}
+                                    allowLink={allowNumberLink}
+                                  />
                                   <Button
                                     variant="outline"
                                     className="h-auto w-full justify-start whitespace-normal py-2 text-start"
@@ -1618,6 +1632,7 @@ export function InboxAgent({
           client={client}
           source={source}
           onBack={back}
+          allowNumberLink={allowNumberLink}
         />
       )}
     </section>
@@ -1628,10 +1643,12 @@ export function SourcePreview({
   client,
   source,
   onBack,
+  allowNumberLink = false,
 }: {
   client: DaemonClient;
   source: DaemonInboxEvent;
   onBack: () => void;
+  allowNumberLink?: boolean;
 }) {
   const { language, t } = useI18n();
   const theme = useTheme();
@@ -1685,7 +1702,7 @@ export function SourcePreview({
         <div className="min-w-0 flex-1">
           <strong className="block truncate">{source.summary}</strong>
           <div className="mt-1">
-            <InboxNumber event={source} />
+            <InboxNumber event={source} allowLink={allowNumberLink} />
           </div>
         </div>
       </header>

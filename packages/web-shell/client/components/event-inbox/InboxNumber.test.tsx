@@ -27,10 +27,14 @@ const event = {
   occurredAt: 5,
   eventNumber: 123,
 };
-function records(client: object, number?: number) {
+function records(client: object, number?: number, allowLink = true) {
   return (
     <I18nProvider language="en">
-      <InboxRecords client={client as DaemonClient} number={number} />
+      <InboxRecords
+        client={client as DaemonClient}
+        number={number}
+        allowLink={allowLink}
+      />
     </I18nProvider>
   );
 }

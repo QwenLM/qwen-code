@@ -47,7 +47,9 @@ import {
   useDaemonAvailabilityController,
 } from '../../daemon/availability-context.js';
 import { useSuspendDaemonSessionEventStream } from '../../daemon/session/session-event-stream.js';
+import { isPageOriginDaemon } from '../../config/daemon';
 import { useI18n } from '../../i18n';
+import { useWebShellNavigation } from '../../navigation';
 import { useWebShellPortalRoot } from '../../portalRoot';
 import {
   SESSION_LIST_PAGE_SIZE,
@@ -200,6 +202,10 @@ export function EventInboxPanel({
   const portalRoot = useWebShellPortalRoot();
   const connection = useConnection();
   const workspace = useWorkspace();
+  const urlNavigation = useWebShellNavigation();
+  const allowNumberLink =
+    urlNavigation?.basePath !== undefined &&
+    isPageOriginDaemon(workspace.baseUrl);
   const watches = useAutofixPrOptional();
   const scope = resolveInboxDecisionScope(
     connection.capabilities?.workspaces ?? workspace.capabilities?.workspaces,
@@ -256,6 +262,9 @@ export function EventInboxPanel({
   const mountSnapshotRef = useRef(decisions);
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
+  const [filtersOpen, setFiltersOpen] = useState(() =>
+    Boolean(linkedInboxQuery()),
+  );
   const [searchQuery, setSearchQuery] = useState(linkedInboxQuery);
   const eventNumber = inboxNumber(searchQuery);
   const snapshotFailure = Boolean(
@@ -417,6 +426,16 @@ export function EventInboxPanel({
           (entry) => entry.primary || entry.trusted,
         );
   }, [registeredWorkspaces, workspaceCatalogAdvertised, workspaceCwd]);
+  const lockedWorkspaceIds = useMemo(() => {
+    if (!workspaceCwd) return undefined;
+    return [
+      ...new Set(
+        (registeredWorkspaces ?? [])
+          .filter((entry) => entry.trusted && entry.cwd === workspaceCwd)
+          .map((entry) => entry.id),
+      ),
+    ].sort();
+  }, [registeredWorkspaces, workspaceCwd]);
 
   const resolveOpenSessionCwd = useCallback(
     (workspaceId: string): string | undefined => {
@@ -731,6 +750,7 @@ export function EventInboxPanel({
       const query = linkedInboxQuery();
       setSearchQuery(query);
       if (!query) return;
+      setFiltersOpen(true);
       setRecordsOpen(false);
       setAgentOpen(false);
       setAskOpen(false);
@@ -1487,6 +1507,7 @@ export function EventInboxPanel({
             initial={agent}
             workspaces={registeredWorkspaces}
             narrow={isNarrow}
+            allowNumberLink={allowNumberLink}
             decisions={decisions}
             start={agentOpen}
             onExitInbox={onClose}
@@ -1577,6 +1598,7 @@ export function EventInboxPanel({
           scopeDefault={askScopeDefault}
           target={askTarget}
           narrow={isNarrow}
+          allowNumberLink={allowNumberLink}
           analysisSequence={analysisSequence}
           advanceAnalysisSequence={advanceAnalysisSequence}
           analysisRequestGate={analysisRequestGate}
@@ -1736,9 +1758,15 @@ export function EventInboxPanel({
 
             <details
               className={styles.filters}
-              open={!decisions.available || !!searchQuery || recordsOpen}
+              open={!decisions.available || filtersOpen || recordsOpen}
             >
-              <summary>
+              <summary
+                onClick={(event) => {
+                  event.preventDefault();
+                  if (!decisions.available || recordsOpen) return;
+                  setFiltersOpen(!filtersOpen);
+                }}
+              >
                 {t('eventInbox.home.filters')}
                 {eventNumber
                   ? ` · E${eventNumber}`
@@ -1753,12 +1781,14 @@ export function EventInboxPanel({
                   />
                   <Input
                     value={searchQuery}
+                    onFocus={() => setFiltersOpen(true)}
                     onChange={(event) => {
                       const value = event.target.value;
                       if (inboxNumber(value)) {
                         selectEventById(undefined);
                         setActionError(null);
                       }
+                      setFiltersOpen(true);
                       setRecordsOpen(false);
                       setSearchQuery(value);
                     }}
@@ -1857,6 +1887,8 @@ export function EventInboxPanel({
                 key={JSON.stringify([scope, eventNumber, recoveryRevision])}
                 client={workspace.client}
                 number={eventNumber}
+                workspaceIds={lockedWorkspaceIds}
+                allowLink={allowNumberLink}
               />
             )}
             {!eventNumber && snapshotFailure && (

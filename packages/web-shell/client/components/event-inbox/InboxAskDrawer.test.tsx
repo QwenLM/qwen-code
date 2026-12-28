@@ -819,9 +819,10 @@ describe('InboxAskDrawer', () => {
     const client = makeClient({
       analyzeInbox: vi.fn().mockResolvedValue(analysis),
     });
-    renderDrawer({
+    const { rerenderDrawer } = renderDrawer({
       client: client as unknown as DaemonClient,
       workspaces: TRUSTED_WORKSPACES,
+      allowNumberLink: true,
     });
     fireEvent.change(screen.getByTestId('inbox-ask-input'), {
       target: { value: 'Show numbered source' },
@@ -848,5 +849,12 @@ describe('InboxAskDrawer', () => {
     expect(
       within(header).getByRole('button', { name: 'Copy link E77' }),
     ).toBeTruthy();
+    rerenderDrawer({ allowNumberLink: false });
+    expect(
+      within(header).getByRole('button', { name: 'Copy number E77' }),
+    ).toBeTruthy();
+    expect(
+      within(header).queryByRole('button', { name: 'Copy link E77' }),
+    ).toBeNull();
   });
 });

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DaemonClient, DaemonInboxEvent } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
@@ -38,12 +38,18 @@ function shareLink(label: string) {
   return `${url.origin}${url.pathname}?inboxEvent=${label}`;
 }
 
-export function InboxNumber({ event }: { event: DaemonInboxEvent }) {
+export function InboxNumber({
+  event,
+  allowLink = false,
+}: {
+  event: DaemonInboxEvent;
+  allowLink?: boolean;
+}) {
   const { t } = useI18n();
   const [feedback, setFeedback] = useState('');
   if (!numbered(event)) return null;
   const label = `E${event.eventNumber}`;
-  const link = shareLink(label);
+  const link = allowLink ? shareLink(label) : undefined;
   async function copy(text: string) {
     try {
       await writeClipboardText(text);
@@ -109,10 +115,22 @@ function isUnsupportedLookup(error: unknown): boolean {
   return error instanceof Error && error.message === 'Invalid inbox event';
 }
 
+function inWorkspaceScope(
+  event: DaemonInboxEvent,
+  workspaceIds: ReadonlySet<string> | undefined,
+) {
+  return (
+    workspaceIds === undefined ||
+    (typeof event.workspaceId === 'string' &&
+      workspaceIds.has(event.workspaceId))
+  );
+}
+
 async function load(
   client: DaemonClient,
   number: number | undefined,
   signal: AbortSignal,
+  workspaceIds: ReadonlySet<string> | undefined,
 ): Promise<LoadResult> {
   if (number) {
     if (typeof client.getInboxEvent !== 'function') {
@@ -121,7 +139,12 @@ async function load(
     try {
       const { event } = await client.getInboxEvent(number, signal);
       return {
-        events: numbered(event) && event.eventNumber === number ? [event] : [],
+        events:
+          numbered(event) &&
+          event.eventNumber === number &&
+          inWorkspaceScope(event, workspaceIds)
+            ? [event]
+            : [],
         failed: false,
       };
     } catch (error) {
@@ -140,7 +163,13 @@ async function load(
       return { events: [], failed: !isUnsupportedLookup(response) };
     }
     const data: { events?: unknown[] } = await response.json();
-    return { events: data.events?.filter(numbered) ?? [], failed: false };
+    return {
+      events:
+        data.events
+          ?.filter(numbered)
+          .filter((event) => inWorkspaceScope(event, workspaceIds)) ?? [],
+      failed: false,
+    };
   } catch {
     return { events: [], failed: true };
   }
@@ -149,27 +178,39 @@ async function load(
 export function InboxRecords({
   client,
   number,
+  workspaceIds,
+  allowLink = false,
 }: {
   client: DaemonClient;
   number?: number;
+  workspaceIds?: readonly string[];
+  allowLink?: boolean;
 }) {
   const { t } = useI18n();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
     client: DaemonClient;
     number?: number;
+    workspaceKey?: string;
     events: DaemonInboxEvent[];
     failed: boolean;
   }>();
+  const workspaceKey = workspaceIds
+    ? JSON.stringify([...new Set(workspaceIds)].sort())
+    : undefined;
+  const workspaceIdsRef = useRef(workspaceIds);
+  workspaceIdsRef.current = workspaceIds;
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
     const timer = window.setTimeout(
       () => {
-        void load(client, number, controller.signal)
+        const allowed = workspaceIdsRef.current;
+        const allowedSet = allowed ? new Set(allowed) : undefined;
+        void load(client, number, controller.signal, allowedSet)
           .catch((): LoadResult => ({ events: [], failed: true }))
           .then((loaded) => {
-            if (active) setResult({ client, number, ...loaded });
+            if (active) setResult({ client, number, workspaceKey, ...loaded });
           });
       },
       number ? 250 : 0,
@@ -179,9 +220,13 @@ export function InboxRecords({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [attempt, client, number]);
+  }, [attempt, client, number, workspaceKey]);
   const current =
-    result?.client === client && result.number === number ? result : undefined;
+    result?.client === client &&
+    result.number === number &&
+    result.workspaceKey === workspaceKey
+      ? result
+      : undefined;
   const events = current?.events;
   if (current?.failed)
     return (
@@ -216,7 +261,7 @@ export function InboxRecords({
           key={event.eventNumber}
           className="space-y-1 border-b py-2 [overflow-wrap:anywhere]"
         >
-          <InboxNumber event={event} />
+          <InboxNumber event={event} allowLink={allowLink} />
           <p>{event.summary}</p>
           <p className="text-muted-foreground">
             {[

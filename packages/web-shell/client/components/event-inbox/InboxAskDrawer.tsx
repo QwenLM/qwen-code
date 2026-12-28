@@ -62,6 +62,7 @@ export interface InboxAskDrawerProps {
   advanceAnalysisSequence?: () => number;
   analysisRequestGate?: InboxAnalysisRequestGate;
   onOpenManual?: (handoff: InboxAskManualHandoff) => void;
+  allowNumberLink?: boolean;
 }
 
 const DEFAULT_VISIBLE_GROUP_EVENTS = 10;
@@ -161,6 +162,7 @@ export function InboxAskDrawer({
   advanceAnalysisSequence,
   analysisRequestGate,
   onOpenManual,
+  allowNumberLink = false,
 }: InboxAskDrawerProps) {
   const { language, t } = useI18n();
   const isRtl = isRtlLanguage(language);
@@ -520,6 +522,7 @@ export function InboxAskDrawer({
             client={client}
             source={inspectingSource}
             onBack={() => setSource(undefined)}
+            allowNumberLink={allowNumberLink}
           />
         )}
         <div
@@ -699,7 +702,10 @@ export function InboxAskDrawer({
                                   : event.summary;
                                 return (
                                   <div key={id} className="space-y-1">
-                                    <InboxNumber event={event} />
+                                    <InboxNumber
+                                      event={event}
+                                      allowLink={allowNumberLink}
+                                    />
                                     {canInspectInboxSource(
                                       event,
                                       workspaces,
@@ -826,7 +832,10 @@ export function InboxAskDrawer({
                             (canInspect ||
                               actionEvent.eventNumber !== undefined) && (
                               <div className="space-y-1">
-                                <InboxNumber event={actionEvent} />
+                                <InboxNumber
+                                  event={actionEvent}
+                                  allowLink={allowNumberLink}
+                                />
                                 {canInspect && (
                                   <Button
                                     type="button"
