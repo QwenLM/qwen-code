@@ -1967,18 +1967,13 @@ describe('CoreToolScheduler', () => {
     },
   );
 
-  async function scheduleInvalidEnvelopes(
+  async function expectRetryStopOnLastEnvelope(
     attempts: Array<Record<string, unknown>>,
   ) {
+    const params = new ToolCallTool().schema.parametersJsonSchema as object;
+    const bridge = new MockTool({ name: ToolNames.TOOL_CALL, params });
     const { scheduler, onAllToolCallsComplete } =
-      createSchedulerForLegacyToolTests({
-        toolsByName: toolMap(
-          new MockTool({
-            name: ToolNames.TOOL_CALL,
-            params: new ToolCallTool().schema.parametersJsonSchema as object,
-          }),
-        ),
-      });
+      createSchedulerForLegacyToolTests({ toolsByName: toolMap(bridge) });
     const messages: string[] = [];
     for (const [index, args] of attempts.entries()) {
       const completed = await completeBridgeCall(
@@ -1993,13 +1988,16 @@ describe('CoreToolScheduler', () => {
       expect(completed.response.errorType).toBe(
         ToolErrorType.INVALID_TOOL_PARAMS,
       );
-      messages.push(completed.response.error?.message ?? '');
+      const message = completed.response.error?.message ?? '';
+      const last = index === attempts.length - 1;
+      expect(message.includes('RETRY LOOP DETECTED')).toBe(last);
+      messages.push(message);
     }
     return messages;
   }
 
   it('counts the same envelope error even when the JSON offset changes', async () => {
-    const messages = await scheduleInvalidEnvelopes(
+    const messages = await expectRetryStopOnLastEnvelope(
       ['{"a":1,}', '{"a":1, "b":2,}', '{"a":1, "b":2, "c":3,}'].map((args) => ({
         name: 'deferred_target',
         arguments: args,
@@ -2011,14 +2009,20 @@ describe('CoreToolScheduler', () => {
         'the "arguments" field of the tool_call envelope arrived as a string',
       );
     }
-    expect(messages.slice(0, 2).join('\n')).not.toContain(
-      'RETRY LOOP DETECTED',
-    );
-    expect(messages[2]).toContain('RETRY LOOP DETECTED');
+  });
+
+  it('counts consecutive bridge refusals without a validation cause by message', async () => {
+    const call = { name: ToolNames.TOOL_CALL, arguments: {} };
+    const search = { name: ToolNames.TOOL_SEARCH, arguments: {} };
+    const attempts = [call, search, call, call, call];
+    const messages = await expectRetryStopOnLastEnvelope(attempts);
+    attempts.forEach(({ name }, i) => {
+      expect(messages[i]).toContain(`cannot invoke bridge tool "${name}"`);
+    });
   });
 
   it('applies retry-loop directives by the underlying validation reason', async () => {
-    const messages = await scheduleInvalidEnvelopes([
+    await expectRetryStopOnLastEnvelope([
       { name: '', arguments: {} },
       { name: 'deferred_target', arguments: [] },
       { name: '', arguments: {} },
@@ -2026,10 +2030,6 @@ describe('CoreToolScheduler', () => {
       { name: 'deferred_target', arguments: {}, bar: {} },
       { name: 'deferred_target', arguments: {}, baz: {} },
     ]);
-    expect(messages.slice(0, 5).join('\n')).not.toContain(
-      'RETRY LOOP DETECTED',
-    );
-    expect(messages[5]).toContain('RETRY LOOP DETECTED');
   });
 
   it('names the target when a bridged call fails its own validation (#12889)', async () => {
