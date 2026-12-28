@@ -29,6 +29,36 @@ function button(name: string) {
 }
 
 describe('RemoteComputeNodesCard runner hosts', () => {
+  it('shows the first load and hides the card when there are no hosts', async () => {
+    const pending = Promise.withResolvers<Response>();
+    render(
+      <I18nProvider language="en">
+        <RemoteComputeNodesCard request={() => pending.promise} fleetOnly />
+      </I18nProvider>,
+    );
+    expect(screen.getByText('GitHub Actions')).toBeTruthy();
+    expect(button('Refreshing…')?.disabled).toBe(true);
+    await act(async () => pending.resolve(jsonResponse({ nodes: [] })));
+    expect(screen.queryByText('GitHub Actions')).toBeNull();
+  });
+
+  it('blocks node actions while a runner change is pending', async () => {
+    const pending = Promise.withResolvers<Response>();
+    await renderCard(async (path) => {
+      if (path.endsWith('/runner')) return pending.promise;
+      if (path.endsWith('/nodes'))
+        return jsonResponse({
+          nodes: [makeWorkerNode({ fleet: { enabled: true } })],
+        });
+      return jsonResponse({ workspaces: [] });
+    });
+    const drain = screen.getByTestId<HTMLButtonElement>('worker-toggle-drain');
+    await act(async () => button('Drain runner')!.click());
+    expect(drain.disabled).toBe(true);
+    await act(async () => pending.resolve(jsonResponse({ enabled: false })));
+    expect(drain.disabled).toBe(false);
+  });
+
   it('enables the reviewed runner independently of node presence and drains stale reports', async () => {
     const updates: unknown[] = [];
     let failRefresh = true;

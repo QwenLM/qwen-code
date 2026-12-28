@@ -150,6 +150,621 @@ for (const rollover of [false, true])
     await manager.cycle(1);
   });
 
+for (const [remaining, reset] of [
+  [1, 1005],
+  [0, 1005],
+  [10, 1100],
+])
+  test(`delayed JIT cannot revive an expired window or refund calls (remaining=${remaining}, reset=${reset})`, async (t) => {
+    const f = await managerFixture(t);
+    const advance = clock(t);
+    const quota = {};
+    const oldStarted = Promise.withResolvers();
+    const releaseOld = Promise.withResolvers();
+    let jitCalls = 0;
+    const manager = createManager(
+      { ...f.config, slots: 2 },
+      {
+        quota,
+        async command(program, args, options) {
+          if (
+            program === 'gh' &&
+            args.includes(
+              '/repos/owner/repo/actions/runners/generate-jitconfig',
+            )
+          ) {
+            jitCalls++;
+            if (jitCalls === 1) {
+              oldStarted.resolve();
+              await releaseOld.promise;
+              const result = await f.command(program, args, options);
+              return `HTTP/2 201 Created\nX-RateLimit-Remaining: ${remaining}\nX-RateLimit-Reset: ${reset}\n\n${result}`;
+            }
+            const result = await f.command(program, args, options);
+            return response(8, 1100, result);
+          }
+          return f.command(program, args, options);
+        },
+      },
+    );
+    const first = manager.cycle(1);
+    await oldStarted.promise;
+    advance(6000);
+    await manager.cycle(2);
+    assert.equal(quota.left, 6);
+    releaseOld.resolve();
+    await first;
+    assert.equal(jitCalls, 2);
+    assert.equal(quota.left, 4);
+    assert.equal(quota.resetAt, 1_100_000);
+    assert.ok(
+      !(quota.until > Date.now()),
+      'stale exhaustion must not delay the new window',
+    );
+  });
+
+test('a deterministic 4xx JIT rejection is not stranded by a quota-paused cleanup', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const file = join(f.config.stateDir, 'slot-1.json');
+  let jitCalls = 0;
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+      ) {
+        jitCalls++;
+        if (jitCalls === 1)
+          throw Object.assign(new Error('gh failed (exit 1, HTTP 422)'), {
+            status: 422,
+            remaining: 0,
+            reset: Date.now() / 1000 + 100,
+          });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), /budget paused/);
+  const pending = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(pending.rejected, true);
+  assert.equal(pending.uncertain, true);
+  advance(100001);
+  await manager.cycle(1);
+  assert.equal(jitCalls, 2);
+  assert.deepEqual(f.runnerList(), []);
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+});
+
+test('a definitive 4xx rejection keeps a cleanup anchor when deletion is refused', async (t) => {
+  const f = await managerFixture(t);
+  const file = join(f.config.stateDir, 'slot-1.json');
+  let jitCalls = 0;
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+      ) {
+        jitCalls++;
+        if (jitCalls === 1) {
+          const { name } = JSON.parse(options.input);
+          f.setRunner({ id: 77, name });
+          f.setRejectFirstDelete(422);
+          throw Object.assign(new Error('gh failed (exit 1, HTTP 422)'), {
+            status: 422,
+          });
+        }
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), /deletion was rejected/);
+  assert.deepEqual(
+    f.runnerList().map((runner) => runner.id),
+    [77],
+  );
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).rejected, true);
+  await manager.cycle(1);
+  assert.equal(jitCalls, 2);
+  assert.ok(!f.runnerList().some((runner) => runner.id === 77));
+});
+
+test('fresh 429 with an expired reset header still honors Retry-After', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const quota = {};
+  const oldStarted = Promise.withResolvers();
+  const releaseOld = Promise.withResolvers();
+  let jitCalls = 0;
+  const manager = createManager(
+    { ...f.config, slots: 2 },
+    {
+      quota,
+      async command(program, args, options) {
+        if (
+          program === 'gh' &&
+          args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+        ) {
+          jitCalls++;
+          if (jitCalls === 1) {
+            oldStarted.resolve();
+            await releaseOld.promise;
+            throw Object.assign(new Error('gh failed (exit 1, HTTP 429)'), {
+              status: 429,
+              reset: 999,
+              retry: 60,
+              limitMessage: true,
+            });
+          }
+          return response(100, 1100, await f.command(program, args, options));
+        }
+        return f.command(program, args, options);
+      },
+    },
+  );
+  const first = manager.cycle(1);
+  await oldStarted.promise;
+  advance(1);
+  await manager.cycle(2);
+  advance(1);
+  releaseOld.resolve();
+  await assert.rejects(first, (error) => {
+    assert.equal(error.status, 429);
+    assert.equal(error.retryAt, 1_060_002);
+    return true;
+  });
+  assert.equal(quota.until, 1_060_002);
+});
+
+test('remaining=0 without reset clears budget and honors known reset', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = { left: 50, resetAt: 1_100_000 };
+  let jitCalls = 0;
+  const manager = createManager(f.config, {
+    quota,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+      ) {
+        jitCalls++;
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 403)'), {
+          status: 403,
+          remaining: 0,
+          limitMessage: true,
+        });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 403);
+    assert.equal(error.retryAt, 1_100_000);
+    return true;
+  });
+  assert.equal(quota.left, 0);
+  assert.equal(quota.resetAt, 1_100_000);
+  assert.equal(quota.until, 1_100_000);
+  await assert.rejects(manager.cycle(2), /budget paused/);
+  assert.equal(jitCalls, 1);
+});
+
+test('runner pagination stops when manager lock ownership is lost', async (t) => {
+  const f = await managerFixture(t);
+  const lock = join(f.config.stateDir, 'manager.lock');
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  const state = {
+    name: 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    runnerName: 'ecs-qwen-trial-01-abcdef12',
+    runnerId: 1,
+    uncertain: false,
+  };
+  await writeFile(slot, JSON.stringify(state));
+  let page2 = false;
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      ) {
+        if (args.at(-1).endsWith('&page=1')) {
+          await writeFile(lock, '99999999:foreign\n');
+          return 'HTTP/2 200 OK\nLink: <https://example.invalid?page=2>; rel="next"\n\n{"total_count":1,"runners":[{"id":1,"name":"ecs-qwen-trial-01-abcdef12"}]}';
+        }
+        page2 = true;
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(
+    manager.start({ cleanupOnly: true }),
+    /Manager lock ownership lost/,
+  );
+  assert.equal(page2, false);
+  assert.equal(JSON.parse(await readFile(slot, 'utf8')).name, state.name);
+});
+
+test('runner pagination stops after the shutdown deadline', async (t) => {
+  const f = await managerFixture(t);
+  let page2 = false;
+  const manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      ) {
+        if (args.at(-1).endsWith('&page=1'))
+          return 'HTTP/2 200 OK\nLink: <https://example.invalid?page=2>; rel="next"\n\n{"total_count":1,"runners":[{"id":1,"name":"slot1"}]}';
+        page2 = true;
+      }
+      return f.command(program, args, options);
+    },
+  });
+  manager.stop();
+  await assert.rejects(
+    manager.cleanup(1, {
+      name: 'ecs-qwen-trial-01-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+      runnerName: 'slot1',
+      runnerId: 1,
+    }),
+    /shutdown deadline elapsed/,
+  );
+  assert.equal(page2, false);
+});
+
+for (const staleStatus of [403, 429])
+  test(`delayed previous-window ${staleStatus} does not extend new cooldown`, async (t) => {
+    const f = await managerFixture(t);
+    const advance = clock(t);
+    const quota = {};
+    const oldStarted = Promise.withResolvers();
+    const releaseOld = Promise.withResolvers();
+    let jitCalls = 0;
+    const manager = createManager(
+      { ...f.config, slots: 2 },
+      {
+        quota,
+        async command(program, args, options) {
+          if (
+            program === 'gh' &&
+            args.includes(
+              '/repos/owner/repo/actions/runners/generate-jitconfig',
+            )
+          ) {
+            jitCalls++;
+            if (jitCalls === 1) {
+              oldStarted.resolve();
+              await releaseOld.promise;
+              throw Object.assign(
+                new Error(`gh failed (exit 1, HTTP ${staleStatus})`),
+                {
+                  status: staleStatus,
+                  remaining: 0,
+                  reset: 1005,
+                  retry: 5,
+                  limitMessage: true,
+                },
+              );
+            }
+            return response(100, 1100, await f.command(program, args, options));
+          }
+          return f.command(program, args, options);
+        },
+      },
+    );
+    const first = manager.cycle(1);
+    await oldStarted.promise;
+    advance(6000);
+    await manager.cycle(2);
+    releaseOld.resolve();
+    await assert.rejects(first, (error) => error.status === staleStatus);
+    assert.equal(jitCalls, 2);
+    assert.equal(quota.left, 98);
+    assert.equal(quota.resetAt, 1_100_000);
+    assert.ok(!(quota.until > Date.now()));
+    await assert.rejects(readFile(join(f.config.stateDir, 'slot-1.json')), {
+      code: 'ENOENT',
+    });
+  });
+
+for (const reset of [0, 900])
+  test(`fresh 429 honors Retry-After with reset=${reset}`, async (t) => {
+    const f = await managerFixture(t);
+    const advance = clock(t);
+    const quota = {};
+    let jitCalls = 0;
+    const manager = createManager(
+      { ...f.config, slots: 2 },
+      {
+        quota,
+        async command(program, args, options) {
+          if (
+            program === 'gh' &&
+            args.includes(
+              '/repos/owner/repo/actions/runners/generate-jitconfig',
+            )
+          ) {
+            jitCalls++;
+            if (jitCalls === 1)
+              return response(
+                100,
+                1100,
+                await f.command(program, args, options),
+              );
+            throw Object.assign(new Error('gh failed (exit 1, HTTP 429)'), {
+              status: 429,
+              reset,
+              retry: 60,
+              limitMessage: true,
+            });
+          }
+          return f.command(program, args, options);
+        },
+      },
+    );
+    await manager.cycle(1);
+    advance(1000);
+    await assert.rejects(manager.cycle(1), (error) => {
+      assert.equal(error.status, 429);
+      const delay = error.retryAt - Date.now();
+      assert.ok(delay > 59000 && delay <= 60000);
+      return true;
+    });
+  });
+
+test('delayed previous-window 429 without reset cannot extend new window', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const quota = {};
+  const oldStarted = Promise.withResolvers();
+  const releaseOld = Promise.withResolvers();
+  let jitCalls = 0;
+  const manager = createManager(
+    { ...f.config, slots: 2 },
+    {
+      quota,
+      async command(program, args, options) {
+        if (
+          program === 'gh' &&
+          args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+        ) {
+          jitCalls++;
+          if (jitCalls === 1 || jitCalls === 3)
+            return response(
+              100,
+              jitCalls === 1 ? 1100 : 1200,
+              await f.command(program, args, options),
+            );
+          oldStarted.resolve();
+          await releaseOld.promise;
+          throw Object.assign(new Error('gh failed (exit 1, HTTP 429)'), {
+            status: 429,
+            retry: 60,
+            limitMessage: true,
+          });
+        }
+        return f.command(program, args, options);
+      },
+    },
+  );
+  await manager.cycle(2);
+  const first = manager.cycle(1);
+  await oldStarted.promise;
+  advance(100001);
+  await manager.cycle(2);
+  releaseOld.resolve();
+  await assert.rejects(first, (error) => error.status === 429);
+  assert.equal(quota.generation, 1);
+  assert.equal(quota.resetAt, 1_200_000);
+  assert.ok(!(quota.until > Date.now()));
+  assert.ok(quota.left > 4);
+});
+
+for (const [slots, left, blocked] of [
+  [1, 3, false],
+  [2, 2, true],
+  [2, 4, true],
+  [2, 5, false],
+])
+  test(`cleanup reserve (slots=${slots}, remaining=${left})`, async (t) => {
+    const f = await managerFixture(t);
+    clock(t);
+    const quota = {};
+    const manager = createManager(
+      { ...f.config, slots },
+      {
+        quota,
+        async command(program, args, options) {
+          const result = await f.command(program, args, options);
+          return args.includes('POST')
+            ? response(left + 2, 1100, result)
+            : result;
+        },
+      },
+    );
+    await manager.cycle(1);
+    assert.equal(quota.left, left);
+    if (blocked) {
+      await assert.rejects(manager.cycle(slots), /budget paused/);
+      assert.equal(f.calls.filter((c) => c.program === 'gh').length, 3);
+    } else {
+      await manager.cycle(slots);
+      assert.equal(quota.left, left - 3);
+    }
+    assert.deepEqual(f.runnerList(), []);
+  });
+
+test('rejects malformed, duplicate and incomplete scans without deleting', async (t) => {
+  const f = await managerFixture(t);
+  let mode = 0;
+  let deletes = 0;
+  let pages = 0;
+  const state = {
+    name: 'ecs-qwen-trial-01-stable',
+    runnerName: 'slot1',
+    runnerId: 1,
+  };
+  const manager = createManager(
+    { ...f.config, slots: 2 },
+    {
+      async command(program, args, options) {
+        if (program === 'gh') {
+          if (args.includes('DELETE')) {
+            deletes++;
+            return '';
+          }
+          if (args.some((arg) => arg.includes('/actions/runners?'))) {
+            const page = Number(/[?&]page=(\d+)/.exec(args.at(-1))?.[1] ?? 1);
+            if (mode === 0)
+              return 'HTTP/2 200 OK\n\n{"runners":[{"id":1,"name":"slot1"}]}';
+            if (mode === 1) {
+              if (page === 1)
+                return 'HTTP/2 200 OK\nLink: <https://example.invalid?page=2>; rel="next"\n\n{"total_count":2,"runners":[{"id":1,"name":"slot1"}]}';
+              return 'HTTP/2 200 OK\n\n{"total_count":2,"runners":[{"id":1,"name":"slot1"}]}';
+            }
+            if (mode === 2)
+              return 'HTTP/2 200 OK\n\n{"total_count":2,"runners":[{"id":1,"name":"slot1"}]}';
+            if (mode === 3) {
+              if (page === 1)
+                return 'HTTP/2 200 OK\nLink: <https://example.invalid?page=2>; rel="next"\n\n{"total_count":3,"runners":[{"id":1,"name":"slot1"}]}';
+              return 'HTTP/2 200 OK\n\n{"total_count":2,"runners":[{"id":2,"name":"slot2"}]}';
+            }
+            pages++;
+            return `HTTP/2 200 OK\nLink: <https://example.invalid?page=${page + 1}>; rel="next"\n\n{"total_count":1001,"runners":[{"id":${page},"name":"slot${page}"}]}`;
+          }
+        }
+        return f.command(program, args, options);
+      },
+    },
+  );
+  for (const [index, pattern] of [
+    [0, /Invalid GitHub runner list/],
+    [1, /Invalid GitHub runner list/],
+    [2, /Incomplete GitHub runner list/],
+    [3, /Invalid GitHub runner list/],
+    [4, /Invalid GitHub runner list/],
+  ]) {
+    mode = index;
+    await assert.rejects(manager.cleanup(1, state), pattern);
+  }
+  assert.equal(pages, 1000);
+  assert.equal(deletes, 0);
+});
+
+test('a 422 with a rate-limit marker backs off before retrying JIT', async (t) => {
+  const f = await managerFixture(t);
+  t.mock.method(Math, 'random', () => 0);
+  let elapsed = 0;
+  const attempts = [];
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (args.includes('POST')) {
+        attempts.push(elapsed);
+        if (attempts.length === 2) manager.stop();
+        throw Object.assign(new Error('rejected'), {
+          status: 422,
+          limitMessage: true,
+        });
+      }
+      return f.command(program, args, options);
+    },
+    async sleep(ms) {
+      elapsed += ms;
+      if (elapsed > 30000) manager.stop();
+    },
+  });
+  await manager.start();
+  assert.deepEqual(attempts, [0, 15000]);
+});
+
+for (const status of [403, 422])
+  test(`ordinary JIT ${status} rejection uses the ordinary backoff ladder`, async (t) => {
+    const f = await managerFixture(t);
+    t.mock.method(Math, 'random', () => 0);
+    let elapsed = 0;
+    const attempts = [];
+    const manager = createManager(f.config, {
+      async command(program, args, options) {
+        if (args.includes('POST')) {
+          attempts.push(elapsed);
+          if (attempts.length === 2) manager.stop();
+          throw Object.assign(new Error('rejected'), { status });
+        }
+        return f.command(program, args, options);
+      },
+      async sleep(ms) {
+        elapsed += ms;
+        if (elapsed > 30000) manager.stop();
+      },
+    });
+    await manager.start();
+    assert.deepEqual(attempts, [0, 5000]);
+  });
+
+test('implausible rate-limit headers fall back to bounded backoff', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  const quota = {};
+  const manager = createManager(f.config, {
+    quota,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+      )
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 429)'), {
+          status: 429,
+          remaining: 0,
+          reset: 999999999999,
+          retry: 999999999999,
+          limitMessage: true,
+        });
+      return f.command(program, args, options);
+    },
+  });
+  const started = Date.now();
+  await assert.rejects(manager.cycle(1), (error) => error.status === 429);
+  assert.equal(quota.left, 0);
+  assert.equal(quota.resetAt, started + 30000);
+  assert.equal(quota.until, started + 15000);
+});
+
+test('HTTP-date Retry-After becomes a bounded wait', async (t) => {
+  const f = await managerFixture(t);
+  const date = new Date(Date.now() + 60000).toUTCString();
+  await writeFile(
+    join(f.config.stateDir, 'gh'),
+    `#!/bin/sh
+printf 'HTTP/2.0 429 Too Many Requests\\r\\nRetry-After: ${date}\\r\\n\\r\\n{}'
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  let first = true;
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (program === 'gh' && first) {
+        first = false;
+        return command('gh', args, { env: { PATH: f.config.stateDir } });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  const started = Date.now();
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 429);
+    assert.ok(error.retryAt > started + 50000);
+    assert.ok(error.retryAt <= started + 61000);
+    return true;
+  });
+});
+
 test('parallel cleanups share only in-flight pages and discard a failed scan', async (t) => {
   const f = await managerFixture(t);
   let scans = 0;
@@ -163,7 +778,7 @@ test('parallel cleanups share only in-flight pages and discard a failed scan', a
           if (args.at(-1).endsWith('&page=2')) throw new Error('page failed');
           if (++scans === 1) {
             await new Promise((resolve) => setImmediate(resolve));
-            return 'HTTP/2 200 OK\nLink: <ignored>; rel="next"\n\n{"runners":[{"id":1,"name":"slot1"}]}';
+            return 'HTTP/2 200 OK\nLink: <ignored>; rel="next"\n\n{"runners":[{"id":1,"name":"slot1"}],"total_count":1}';
           }
         }
         return f.command(program, args, options);

@@ -692,7 +692,6 @@ describe('ManagedLocalOpsCard', () => {
 
     try {
       let fetchCalls = 0;
-      let nodeCalls = 0;
       const degradedPayload = makeStatus({
         overallStatus: 'degraded',
         java: {
@@ -728,22 +727,19 @@ describe('ManagedLocalOpsCard', () => {
           },
         },
       });
+      let nodeReads = 0;
       const request = vi.fn(async (path: string) => {
-        if (path === '/managed/local/worker') {
-          return new Response(null, { status: 404 });
-        }
         if (path === '/v1/personal-workers/nodes') {
-          nodeCalls += 1;
-          return new Response(
-            JSON.stringify({
-              nodes: [{ nodeId: 'a', fleet: { enabled: false } }],
-            }),
-            {
-              status: 200,
-              headers: { 'content-type': 'application/json' },
-            },
-          );
+          nodeReads++;
+          return Response.json({
+            nodes:
+              nodeReads === 1
+                ? []
+                : [{ nodeId: 'ci', fleet: { enabled: true } }],
+          });
         }
+        if (path === '/managed/local/worker')
+          return new Response(null, { status: 404 });
         fetchCalls += 1;
         return new Response(JSON.stringify(degradedPayload), {
           status: 200,
@@ -759,7 +755,6 @@ describe('ManagedLocalOpsCard', () => {
         );
       });
       expect(fetchCalls).toBe(1);
-      expect(nodeCalls).toBe(1);
 
       // Derived Issues summary surfaces Java DOWN, recovery blocked, claim backlog, and DB pool pressure.
       const issuesRegion = container.querySelector(
@@ -804,10 +799,13 @@ describe('ManagedLocalOpsCard', () => {
       expect(copyBtn.textContent).toBe('Copied');
 
       // 5s interval polls silently while visible.
+      expect(nodeReads).toBe(1);
+      expect(container.textContent).not.toContain('GitHub Actions');
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(2);
+      expect(nodeReads).toBe(1);
 
       // Hidden document suppresses timer polls; returning to visible triggers a catch-up poll.
       docHidden = true;
@@ -821,13 +819,13 @@ describe('ManagedLocalOpsCard', () => {
         document.dispatchEvent(new Event('visibilitychange'));
       });
       expect(fetchCalls).toBe(3);
+      expect(container.textContent).toContain('Report expired');
 
       // Pause refresh stops polling; Resume refresh re-enables it.
       const pauseBtn = container.querySelector<HTMLButtonElement>(
         '[data-managed-local-pause-toggle="true"]',
       )!;
       expect(pauseBtn.textContent).toBe('Pause refresh');
-      const nodeCallsBeforePause = nodeCalls;
       await act(async () => {
         pauseBtn.click();
       });
@@ -836,23 +834,24 @@ describe('ManagedLocalOpsCard', () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       expect(fetchCalls).toBe(3);
-      expect(nodeCalls).toBe(nodeCallsBeforePause);
+      expect(nodeReads).toBe(2);
 
       // Resuming immediately catches up and restarts the 5s timer.
       await act(async () => {
         pauseBtn.click();
       });
       expect(fetchCalls).toBe(4);
+      expect(nodeReads).toBe(2);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(5);
-      expect(nodeCalls).toBe(nodeCallsBeforePause);
+      expect(nodeReads).toBe(2);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(6);
-      expect(nodeCalls).toBe(nodeCallsBeforePause + 1);
+      expect(nodeReads).toBe(3);
     } finally {
       if (originalHidden) {
         Object.defineProperty(document, 'hidden', originalHidden);

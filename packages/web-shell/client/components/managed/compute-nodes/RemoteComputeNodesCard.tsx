@@ -241,6 +241,7 @@ const RemoteComputeNodesDaemonCard = React.forwardRef<
     gatewayOrigin,
     refreshKey = 0,
     alwaysVisible = false,
+    fleetOnly,
     pollingPaused = false,
     onWorkspaceCreated,
   },
@@ -273,6 +274,7 @@ const RemoteComputeNodesDaemonCard = React.forwardRef<
       gatewayOrigin={resolvedOrigin}
       refreshKey={refreshKey}
       alwaysVisible={alwaysVisible}
+      fleetOnly={fleetOnly}
       pollingPaused={pollingPaused}
       onWorkspaceCreated={onWorkspaceCreated}
     />
@@ -306,7 +308,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 ) {
   const copy = useComputeNodesMessages();
   const [supported, setSupported] = useState<boolean | null>(
-    alwaysVisible ? true : null,
+    alwaysVisible || fleetOnly ? true : null,
   );
   const [nodes, setNodes] = useState<readonly WorkerGatewayNode[]>([]);
   const [workspaces, setWorkspaces] = useState<

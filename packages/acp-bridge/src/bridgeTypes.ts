@@ -1543,6 +1543,8 @@ export interface CloseSessionOpts {
    * the close attempt ultimately fails.
    */
   requireAgentClose?: boolean;
+  /** The remote copy already includes the title from the verified transcript. */
+  skipTitleReanchor?: boolean;
   /**
    * Require a durable close acknowledgement before deleting session data.
    * A timed-out caller leaves the close running on its original channel.
@@ -2187,6 +2189,18 @@ export type WorkspaceCommandResult<M extends string> =
   M extends keyof DaemonToChildRequests
     ? ResultOf<DaemonToChildRequests, M>
     : unknown;
+
+/**
+ * Delegation approval guard. `allowIdleEviction` guards accept `observed` to
+ * validate the first context read exactly once (a second `observed` call
+ * throws) and skip entry/generation checks when `observed` is omitted. Default
+ * guards ignore `observed` and always require the same live entry and unchanged
+ * publication and reload generations.
+ */
+export type SessionApprovalModeGuard = (observed?: {
+  mode: ApprovalMode;
+  planExecutionMode?: ApprovalMode;
+}) => void;
 
 /** The bridge adds the workspace's directory. */
 export type WorkspaceStatusParams<M extends string> =
@@ -2917,8 +2931,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
   ): Promise<ServeSessionContextStatus>;
 
-  /** Capture a guard for a live approval-mode read used by the daemon. */
-  captureSessionApprovalModeGuard(sessionId: string): () => void;
+  /**
+   * Capture a guard for a live approval-mode read used by the daemon.
+   * Pass `allowIdleEviction: true` for caller-side guards that must survive
+   * idle/detached eviction and same-mode reloads while a delegated prompt
+   * waits in another session's queue. Supply the observed modes when
+   * validating the context read, then call without arguments at dispatch.
+   */
+  captureSessionApprovalModeGuard(
+    sessionId: string,
+    opts?: { allowIdleEviction?: boolean },
+  ): SessionApprovalModeGuard;
 
   /** Read structured context-window usage for a live session. */
   getSessionContextUsageStatus(

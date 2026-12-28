@@ -32,6 +32,7 @@ import {
 } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import {
   type ContentGeneratorConfig,
+  type AuthRefreshMode,
   APPROVAL_MODE_INFO,
   APPROVAL_MODES,
   AuthType,
@@ -5350,6 +5351,7 @@ class QwenAgent implements Agent {
     sessionId: string,
     opts?: {
       requireFlush?: boolean;
+      skipTitleReanchor?: boolean;
       retirement?: boolean;
       drainTimeoutMs?: number;
       shutdownConfig?: boolean;
@@ -5547,7 +5549,7 @@ class QwenAgent implements Agent {
           // Session multi-agent records deferred behind the turn that just
           // settled land now, while the recorder still accepts writes.
           await session.flushDeferredExternalRecords?.();
-          recorder?.finalize();
+          if (!opts?.skipTitleReanchor) recorder?.finalize();
           let flushError: unknown;
           try {
             await recorder?.flush();
@@ -6318,15 +6320,26 @@ class QwenAgent implements Agent {
     };
 
     if (method === AuthType.QWEN_OAUTH) {
+      // A failed reset would let the cached account satisfy the new login.
+      try {
+        await clearCachedCredentialFile({ throwOnError: true });
+      } catch {
+        throw RequestError.internalError(
+          undefined,
+          'Could not clear the previous Qwen OAuth login. Please try again.',
+        );
+      }
       qwenOAuth2Events.once(QwenOAuth2Event.AuthUri, authUriHandler);
+    } else {
+      await clearCachedCredentialFile();
     }
 
-    await clearCachedCredentialFile();
     try {
       await this.refreshAuthWithPersistedReasoning(
         this.config,
         this.settings,
         authType,
+        method === AuthType.QWEN_OAUTH ? 'qwen-oauth-login' : undefined,
       );
       this.settings.setValue(
         SettingScope.User,
@@ -13842,6 +13855,7 @@ class QwenAgent implements Agent {
           retirement: operationId !== undefined,
           ...(cancelReason === 'user' ? { cancelReason } : {}),
           requireFlush: params['requireFlush'] === true,
+          skipTitleReanchor: params['skipTitleReanchor'] === true,
           onlyIfUnheld: params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
           ...(typeof rawDrainTimeoutMs === 'number'
             ? { drainTimeoutMs: rawDrainTimeoutMs }
@@ -18620,17 +18634,13 @@ class QwenAgent implements Agent {
     config: Config,
     settings: LoadedSettings,
     authType: AuthType,
-    isInitialAuth?: boolean,
+    authMode?: AuthRefreshMode,
     subscriptionFallbackModel?: string,
   ): Promise<void> {
     if (subscriptionFallbackModel === undefined) {
-      await config.refreshAuth(authType, isInitialAuth);
+      await config.refreshAuth(authType, authMode);
     } else {
-      await config.refreshAuth(
-        authType,
-        isInitialAuth,
-        subscriptionFallbackModel,
-      );
+      await config.refreshAuth(authType, authMode, subscriptionFallbackModel);
     }
     const selection = config.hasWorkspaceModelReasoningPreference?.()
       ? undefined

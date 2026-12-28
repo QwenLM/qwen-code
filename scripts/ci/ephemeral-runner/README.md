@@ -294,9 +294,12 @@ disk quotas or a dedicated data volume as appropriate for the host.
 
 Failed cycles retry with jittered exponential backoff: 10 s doubling to a
 60 s cap for ordinary failures (including permission-only 403). For 429 or
-confirmed rate limiting the pool honors Retry-After and exhausted Core reset
-times even beyond 300 s, falling back to 30 s doubling to a 300 s cap with
-jitter. Shutdown interrupts the wait. The pool reserves two requests per slot
+confirmed rate limiting the pool honors numeric or HTTP-date Retry-After and
+exhausted Core reset times even beyond 300 s up to a two-hour sanity bound,
+falling back to 30 s doubling to a 300 s cap with jitter. Responses to requests
+sent before a window expired do not alter the new window's supply or cooldown;
+fresh responses still honor Retry-After even when their reset header is stale.
+Shutdown interrupts the wait. The pool reserves two requests per slot
 for reconciliation before requesting JIT or checking health. This estimate
 cannot account for other clients or guarantee enough pages for cleanup.
 At exhaustion keep the state directory intact: reconciliation retries after
@@ -420,9 +423,16 @@ resources still cannot be verified clean. Restart after changing either
 configuration or rotating the device token. After a label or slot change or
 token rotation, refresh **Local service status** and enable the host again.
 Recovery also cleans up slots above a reduced limit before starting new ones.
-Within a gateway database, the first enable permanently pairs a node with
+Within a gateway tenant, the first enable permanently pairs a node with
 one repository and pool ID. Drain and revocation keep this binding. To replace
 a node or switch pools, use a new pairing and a new pool ID.
+
+Different tenants can use the same repository and pool ID. The dashboard
+shows the configured ID. In fleet mode the manager uses a stable
+`fleet-<32 hex digits>` pool name derived from the paired node ID, repository
+and pool ID for GitHub registrations, Docker labels and logs. This keeps
+orphan cleanup scoped to the pairing. Finish cleanup with the previous
+manager before changing pairings or switching from standalone to fleet mode.
 
 ## Install and operate
 

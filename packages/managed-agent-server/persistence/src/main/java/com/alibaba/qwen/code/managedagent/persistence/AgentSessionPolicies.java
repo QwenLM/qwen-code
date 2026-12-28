@@ -10,7 +10,6 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeResult;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
@@ -64,7 +63,7 @@ final class AgentSessionPolicies {
     private final String agentRevision;
     private final List<String> definitionToolProfiles;
     private final List<String> definitionModels;
-    private final List<WebShellModelOption> modelCatalog;
+    private final ManagedModelCatalogStore modelCatalog;
     private final JdbcManagedAgentDefinitionStore definitions;
     private final JdbcManagedSessionSkills creationSkills;
     private final boolean workspaceFilesEnabled;
@@ -84,7 +83,7 @@ final class AgentSessionPolicies {
             String agentRevision,
             List<String> definitionToolProfiles,
             List<String> definitionModels,
-            List<WebShellModelOption> modelCatalog,
+            ManagedModelCatalogStore modelCatalog,
             JdbcManagedAgentDefinitionStore definitions,
             JdbcManagedSessionSkills creationSkills,
             boolean workspaceFilesEnabled,
@@ -479,7 +478,8 @@ final class AgentSessionPolicies {
 
     WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
             String sessionId, String key, String digest, String modelId, long expectedRevision,
-            boolean supported, String reasoningEffort, boolean reasoningEffortSupported) {
+            boolean supported, String reasoningEffort, boolean reasoningEffortSupported,
+            boolean hostModelCatalogSupported) {
         SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
         ManagedWorkspaceRegistry.requireSessionVisibility(
                 session, actorId, workspaces);
@@ -516,10 +516,8 @@ final class AgentSessionPolicies {
         if (session.modelConfigDigest() != null) {
             throw new ManagedAgentException(409, "model_config_immutable", "This Session has an immutable model configuration.");
         }
-        if (!supported || modelCatalog.isEmpty() || !workspaceFilesEnabled) {
-            throw new ManagedAgentException(409, "unsupported_feature", "Model selection is unavailable");
-        }
-        ManagedSessionModelConfigs.validateCatalogChange(modelCatalog, modelId, reasoningEffort, reasoningEffortSupported);
+        var selected = modelCatalog.resolveCatalogChange(tenantId, actorId, workspaceFilesEnabled,
+                supported, modelId, reasoningEffort, reasoningEffortSupported, hostModelCatalogSupported);
         // 模型选择只影响后续受理，已受理回合继续使用自己的不可变模型快照。
         requirePolicyChange(session, true);
         long current = jdbc.queryForObject("SELECT model_revision FROM ma_session WHERE tenant_id = ?"
@@ -529,9 +527,11 @@ final class AgentSessionPolicies {
         }
         long revision = current + 1;
         long now = clock.millis();
-        jdbc.update("UPDATE ma_session SET model_id = ?, model_revision = ?, reasoning_effort = ?, gmt_modified = ?,"
+        jdbc.update("UPDATE ma_session SET model_id = ?, model_revision = ?, reasoning_effort = ?,"
+                + " model_context_window = ?, model_reasoning_efforts = ?, is_host_catalog_model = ?, gmt_modified = ?,"
                 + " version = version + 1 WHERE tenant_id = ? AND session_id = ? AND model_revision = ?",
-                modelId, revision, reasoningEffort, now, tenantId, sessionId, current);
+                modelId, revision, reasoningEffort, selected.option().contextWindowSize(),
+                selected.encodedReasoningEfforts(), selected.hostCatalog() ? 1 : 0, now, tenantId, sessionId, current);
         ManagedReceipts.insert(jdbc, namespace, tenantId, scopeKind, scope, key, digest,
                 "SET_MODEL", actorId.getBytes(StandardCharsets.UTF_8), sessionId, null,
                 "COMPLETED", session.status(), true, now);
