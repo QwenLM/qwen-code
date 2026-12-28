@@ -388,10 +388,12 @@ import {
   type PoolSnapshotByNameRow,
 } from './mcp-status-projection.js';
 import { recomputeMcpGating } from '../config/hot-reload.js';
+import { applyHooksReloadToConfigs } from './hooks-settings-reload.js';
 import {
-  applyHooksReloadToConfigs,
-  startAcpHooksSettingsWatcher,
-} from './hooks-settings-reload.js';
+  createAcpHooksSettingsWatcherLifecycle,
+  ensureStandbyBootstrapSkillManager,
+  type AcpStandbyBootstrapOptions,
+} from './standby/bootstrap-watchers.js';
 import {
   buildSessionHooksStatus,
   buildWorkspaceHooksStatus,
@@ -3192,8 +3194,7 @@ export async function runAcpAgent(
     managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'];
     externalToolGuardRequired?: boolean;
     externalToolGuardProviderAttached?: boolean;
-    settingsWatcher?: import('../config/settingsWatcher.js').SettingsWatcher;
-  },
+  } & AcpStandbyBootstrapOptions,
 ) {
   // Conversations-runtime provenance, accepted by the CLI entry point only in
   // ACP mode with the private parent capability present. Frozen for the
@@ -3263,6 +3264,9 @@ export async function runAcpAgent(
       // redundant subprocess leaks (W119).
       skipMcpDiscovery: true,
       disableBundledGeneratedUi: true,
+      ...(options?.standbyOnlyLightweightBootstrap
+        ? { skipSkillManager: true, lenientToolWarmup: true }
+        : {}),
       // Bind the workspace-level manager's SDK callback so a runtime-added
       // client-hosted MCP server (#5626) round-trips over the parent WS.
       sendSdkMcpMessage: bootstrapClientMcpSender,
@@ -3286,6 +3290,13 @@ export async function runAcpAgent(
   let agentInstance: QwenAgent | undefined;
   let connection: AgentSideConnection;
   let output: ReturnType<typeof createAcpOutput>;
+  const hooksSettingsWatcher = createAcpHooksSettingsWatcherLifecycle({
+    config,
+    settings,
+    getAgent: () => agentInstance,
+    options,
+    debugLogger,
+  });
   markAcpStartup('transportSetupStart');
   try {
     output = createAcpOutput(process.stdout);
@@ -3359,6 +3370,7 @@ export async function runAcpAgent(
           void initializeTelemetry(config).then(() => {
             registerAcpEventLoopLagGauge(() => eventLoopMonitor.snapshot());
           });
+          hooksSettingsWatcher.onInitializeResponse();
         }
       },
     });
@@ -3382,6 +3394,7 @@ export async function runAcpAgent(
         hostExecutionEngine,
         options?.managedRuntimeEnvironment,
         bootstrapEmittedWarnings,
+        options?.standbyOnlyLightweightBootstrap === true,
       );
       return agentInstance;
     }, stream);
@@ -3397,17 +3410,8 @@ export async function runAcpAgent(
     throw err;
   }
 
-  const stopHooksSettingsWatcher = config.getShellExecutionSandbox?.()
-    ? () => {}
-    : startAcpHooksSettingsWatcher(
-        settings,
-        () =>
-          agentInstance
-            ? agentInstance.applyHooksReloadToKnownConfigs(true)
-            : Promise.resolve(),
-        options?.settingsWatcher,
-      );
-  registerCleanup(stopHooksSettingsWatcher);
+  hooksSettingsWatcher.startImmediateIfEnabled();
+  registerCleanup(() => hooksSettingsWatcher.stop());
 
   // Both the SIGTERM handler and the IDE-initiated close path need
   // to drain the MCP pool before runExitCleanup. Single helper
@@ -3541,7 +3545,7 @@ export async function runAcpAgent(
       );
     }
     const terminal = agent.beginManagedShutdown();
-    stopHooksSettingsWatcher();
+    hooksSettingsWatcher.stop();
     managedShutdownPromise = (async () => {
       const failures: unknown[] = [];
       try {
@@ -3605,6 +3609,7 @@ export async function runAcpAgent(
   const shutdownHandler = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    hooksSettingsWatcher.markClosing();
     prepareFileWatchersForProcessExit();
     debugLogger.debug('[ACP] Shutdown signal received, closing streams');
 
@@ -3616,7 +3621,7 @@ export async function runAcpAgent(
         exitCode = 1;
         debugLogger.error('[ACP] Managed shutdown error:', err);
       } finally {
-        stopHooksSettingsWatcher();
+        hooksSettingsWatcher.stop();
         eventLoopMonitor.dispose();
       }
       try {
@@ -3669,6 +3674,7 @@ export async function runAcpAgent(
   const shutdownFailures: unknown[] = [];
   try {
     await connection.closed;
+    hooksSettingsWatcher.markClosing();
     prepareFileWatchersForProcessExit();
     if (agentInstance?.isTrustedManagedParent()) {
       try {
@@ -3691,6 +3697,7 @@ export async function runAcpAgent(
   } catch (error) {
     shutdownFailures.push(error);
   } finally {
+    hooksSettingsWatcher.markClosing();
     try {
       if (!shuttingDown) await output.close();
     } catch (error) {
@@ -3698,7 +3705,7 @@ export async function runAcpAgent(
     }
     process.off('SIGTERM', shutdownHandler);
     process.off('SIGINT', shutdownHandler);
-    stopHooksSettingsWatcher();
+    hooksSettingsWatcher.stop();
     eventLoopMonitor.dispose();
   }
   if (shutdownFailures.length === 1) throw shutdownFailures[0];
@@ -4616,6 +4623,7 @@ class QwenAgent implements Agent {
         errors.push(error);
       }
       try {
+        await this.ensureBootstrapSkillManager(this.config);
         await this.config
           .getSkillManager()
           ?.refreshCache(skillsOnly ? { throwOnError: true } : undefined);
@@ -4693,6 +4701,15 @@ class QwenAgent implements Agent {
     return (
       manager?.getServerStatus?.(serverName) ?? getMCPServerStatus(serverName)
     );
+  }
+
+  private async reconnectMissingMcpServer(serverName: string): Promise<void> {
+    const finish = this.mcpPool?.beginManualReconnect(serverName);
+    try {
+      await this.reconcileMcpServerAcrossLiveConfigs(serverName, 'discover');
+    } finally {
+      finish?.();
+    }
   }
 
   private enqueueWorkspaceMcpDiscovery(
@@ -4957,10 +4974,7 @@ class QwenAgent implements Agent {
             }),
           );
         } else {
-          await this.reconcileMcpServerAcrossLiveConfigs(
-            serverName,
-            'discover',
-          );
+          await this.reconnectMissingMcpServer(serverName);
         }
       } catch (error) {
         errors.push(error);
@@ -5861,6 +5875,7 @@ class QwenAgent implements Agent {
     private readonly hostExecutionEngine: SessionExecutionEngine = 'legacy',
     private readonly managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'],
     bootstrapEmittedWarnings?: Set<string>,
+    private readonly standbyOnlyLightweightBootstrap = false,
   ) {
     this.workspaceSettings = settings;
     if (bootstrapEmittedWarnings) {
@@ -9571,10 +9586,19 @@ class QwenAgent implements Agent {
     }
   }
 
+  private ensureBootstrapSkillManager(config: Config): Promise<void> {
+    return ensureStandbyBootstrapSkillManager(
+      this.standbyOnlyLightweightBootstrap,
+      this.config,
+      config,
+    );
+  }
+
   private async buildWorkspaceSkillsStatus(
     config: Config,
     settings: LoadedSettings,
   ): Promise<ServeWorkspaceSkillsStatus> {
+    await this.ensureBootstrapSkillManager(config);
     const skillManager = config.getSkillManager();
     if (!skillManager) {
       // No manager means nothing has been enumerated and nothing ever will be
@@ -10118,6 +10142,7 @@ class QwenAgent implements Agent {
     // synchronously (mock-style or future Config refactor) doesn't escape
     // out of `buildAcpPreflightCells` and 500 the whole envelope.
     try {
+      await this.ensureBootstrapSkillManager(config);
       const skillManager = config.getSkillManager();
       if (!skillManager) {
         return this.acpCell('skills', {
@@ -11288,12 +11313,15 @@ class QwenAgent implements Agent {
         };
       }
       case 'qwen/skills/install': {
+        await this.ensureBootstrapSkillManager(this.config);
         return installManagedSkill(this.config, params);
       }
       case 'qwen/skills/delete': {
+        await this.ensureBootstrapSkillManager(this.config);
         return deleteManagedSkill(this.config, params);
       }
       case 'qwen/skills/setEnabled': {
+        await this.ensureBootstrapSkillManager(this.config);
         return setManagedSkillEnabled(this.config, params, requestedCwd);
       }
       case 'qwen/settings/getMemory': {
@@ -12712,7 +12740,7 @@ class QwenAgent implements Agent {
           );
         }
         const start = Date.now();
-        await this.reconcileMcpServerAcrossLiveConfigs(serverName, 'discover');
+        await this.reconnectMissingMcpServer(serverName);
         const disconnectedRuntime = this.getLiveMcpConfigs(serverName).find(
           (liveConfig) =>
             this.getMcpServerStatus(liveConfig, serverName) !==
@@ -17444,6 +17472,7 @@ class QwenAgent implements Agent {
           : undefined;
         let configResults: Array<PromiseSettledResult<void>> = [];
         if (refreshContent) {
+          await this.ensureBootstrapSkillManager(this.config);
           const skillManagers = new Set(
             [this.config, ...sessions.map((session) => session.getConfig())]
               .map((config) => config.getSkillManager())

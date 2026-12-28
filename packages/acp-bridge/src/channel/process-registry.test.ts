@@ -1218,4 +1218,29 @@ describe('ProcessRegistry', () => {
       'process-tree snapshot exceeded 4096 processes or depth 32',
     );
   });
+
+  it('keeps isTerminating false on an unexpected POSIX root exit', () => {
+    setPlatform('linux');
+    const child = fakeChild(1234);
+    const tracked = new ProcessRegistry()
+      .reserve()
+      .attach(child, { ownsProcessTree: true });
+    vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw errno('ESRCH');
+    });
+
+    child.emit('exit', 1, null);
+
+    expect(tracked.isTerminating).toBe(false);
+  });
+
+  it('sets isTerminating on killSync even when attached without ownsProcessTree', () => {
+    const child = fakeChild(1234);
+    const tracked = new ProcessRegistry().reserve().attach(child);
+
+    tracked.killSync();
+
+    expect(tracked.isTerminating).toBe(true);
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+  });
 });

@@ -32,6 +32,7 @@ import { redactLogCredentials } from '../utils/logRedaction.js';
 import {
   DAEMON_ACP_NDJSON_LIMITS,
   NdJsonQueueLimitError,
+  NdJsonUnexpectedEofError,
   ndJsonStream,
   type NdJsonMessageObservation,
   type NdJsonStreamHooks,
@@ -433,6 +434,17 @@ export interface SpawnChannelFactoryOptions {
    * before falling back to spawning on demand.
    */
   standbyPool?: StandbyChannelPool;
+  /**
+   * Optional hook returning a one-shot direct-bind request for `workspaceCwd`
+   * (used by `POST /qwen/control/standby/bind`). When present, claims the
+   * ready standby child directly (awaiting an in-progress warmup if needed)
+   * and forwards the workspace env delta.
+   */
+  consumeDirectBindRequest?: (workspaceCwd: string) =>
+    | {
+        standbyOnlyLightweightBootstrap?: boolean;
+      }
+    | undefined;
 }
 
 export interface PreparedAcpChildLaunch {
@@ -523,6 +535,7 @@ function wrapSpawnedChildAsChannel(
   const outboundOperations = options.pipeLimits
     ? new OutboundOperationBudget(options.pipeLimits)
     : undefined;
+  let teardownStarted = false;
   let reportTransportFailure: ((error: unknown) => void) | undefined;
   let transportFailureReported = false;
   const transportFailed = options.pipeLimits
@@ -532,6 +545,16 @@ function wrapSpawnedChildAsChannel(
     : undefined;
   const failTransport = options.pipeLimits
     ? (error: unknown) => {
+        if (
+          (teardownStarted || trackedChild.isTerminating) &&
+          error instanceof NdJsonUnexpectedEofError
+        ) {
+          preparedResponses?.close();
+          outboundOperations?.close();
+          child.stdout?.destroy();
+          child.stdin?.destroy();
+          return;
+        }
         if (transportFailureReported) return;
         transportFailureReported = true;
         reportTransportFailure?.(error);
@@ -597,8 +620,14 @@ function wrapSpawnedChildAsChannel(
     setShutdownPreparation: (prepare) => {
       trackedChild.prepareShutdown = prepare;
     },
-    kill: (daemonShutdown = false) => trackedChild.terminate(daemonShutdown),
-    killSync: () => trackedChild.killSync(),
+    kill: (daemonShutdown = false) => {
+      teardownStarted = true;
+      return trackedChild.terminate(daemonShutdown);
+    },
+    killSync: () => {
+      teardownStarted = true;
+      trackedChild.killSync();
+    },
     exited: trackedChild.exited,
     registryReleased: trackedChild.registryReleased,
   };
@@ -659,7 +688,18 @@ export function createSpawnChannelFactory(
       extraArgs: options.extraArgs,
     });
 
+    const directBind = options.consumeDirectBindRequest?.(workspaceCwd);
+
     if (options.standbyPool) {
+      if (directBind && options.standbyPool.snapshot().state !== 'ready') {
+        const ready = await options.standbyPool.waitForReady(undefined, signal);
+        if (!ready && !signal?.aborted) {
+          options.onDiagnosticLine?.(
+            `ACP standby directBind wait timed out or did not become ready for ${workspaceCwd}; falling back to cold spawn`,
+            'warn',
+          );
+        }
+      }
       const fingerprint = computeStandbyFingerprint({
         execPath: process.execPath,
         cliEntry: launch.cliEntry,
@@ -673,6 +713,15 @@ export function createSpawnChannelFactory(
         workspaceCwd,
         capabilities: extractStandbyClaimCapabilities(childEnvOverrides),
         signal,
+        ...(directBind
+          ? {
+              directBind: true,
+              targetChildEnv: launch.childEnv,
+              ...(directBind.standbyOnlyLightweightBootstrap
+                ? { standbyOnlyLightweightBootstrap: true }
+                : {}),
+            }
+          : {}),
       });
       if (claimed) {
         attachAbortSignalToTrackedChild(claimed.trackedChild, signal);
@@ -705,10 +754,11 @@ export function createSpawnChannelFactory(
       let decision = options.childHeapPolicy?.decide(
         processRegistry.committedProcessCount,
       );
+      const canEvictStandby = options.standbyPool?.hasActiveStandby() === true;
       if (
         decision?.refuse &&
         admissionEnforced &&
-        (options.standbyPool?.hasActiveStandby() || options.reclaimIdleChild)
+        (canEvictStandby || options.reclaimIdleChild)
       ) {
         reservation.cancel();
         if (startup) {
@@ -719,8 +769,8 @@ export function createSpawnChannelFactory(
             );
         }
         try {
-          if (options.standbyPool?.hasActiveStandby()) {
-            await options.standbyPool.evict({ suppressReplenish: true });
+          if (canEvictStandby) {
+            await options.standbyPool!.evict({ suppressReplenish: true });
           }
           const limit =
             options.childHeapPolicy!.snapshot().maxConcurrentChildren!;

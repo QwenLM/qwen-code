@@ -44,6 +44,10 @@ import {
 import { DAEMON_DISCOVERY_VERSION } from './daemon-discovery.js';
 import { SessionConflictError } from './acp-session-bridge.js';
 import {
+  canMoveIdleSession,
+  hasCompletedReply,
+} from './persisted-session-archive.js';
+import {
   holdHistoryOwner,
   withHistoryMaintenance,
 } from '@qwen-code/qwen-code-core/services/history-ownership.js';
@@ -213,6 +217,81 @@ it('refuses an unfinished legacy prompt without a lease and a worktree without s
   expect(body.errors).toHaveLength(2);
   expect([file, tree].every((f) => fs.existsSync(f))).toBe(true);
 });
+
+it.each([true, false])(
+  'uses a Goal tool result as a move boundary only with a matching permit (%s)',
+  async (matches) => {
+    const file = write(first);
+    const service = new SessionService(cwd, { runtimeBaseDir: root });
+    const last = JSON.parse(
+      fs.readFileSync(file, 'utf8').trimEnd().split('\n').at(-1)!,
+    );
+    const goalContext = { goalId: 'goal', revision: 1, turnId: 'turn' };
+    const id = 'goal-completed';
+    const callUuid = randomUUID();
+    const resultUuid = randomUUID();
+    const endUuid = randomUUID();
+    const append = (records: object[]) =>
+      fs.appendFileSync(
+        file,
+        records
+          .map((record) =>
+            JSON.stringify({
+              cwd,
+              sessionId: first,
+              timestamp: '2026-12-01T00:00:02.000Z',
+              ...record,
+            }),
+          )
+          .join('\n') + '\n',
+      );
+    append([
+      {
+        uuid: callUuid,
+        parentUuid: last.uuid,
+        type: 'assistant',
+        message: {
+          role: 'model',
+          parts: [{ functionCall: { id, name: 'update_goal' } }],
+        },
+      },
+      {
+        uuid: resultUuid,
+        parentUuid: callUuid,
+        type: 'tool_result',
+        goalContext,
+        message: {
+          role: 'user',
+          parts: [
+            { functionResponse: { id, name: 'update_goal', response: {} } },
+          ],
+        },
+      },
+      {
+        uuid: endUuid,
+        parentUuid: resultUuid,
+        type: 'system',
+        subtype: 'goal_turn_end',
+        goalContext: { ...goalContext, revision: matches ? 1 : 2 },
+        systemPayload: { toolCallId: id },
+      },
+    ]);
+    await expect(hasCompletedReply(file, first, service)).resolves.toBe(
+      matches,
+    );
+    await expect(hasCompletedReply(file, first)).resolves.toBe(false);
+
+    append([
+      {
+        uuid: randomUUID(),
+        parentUuid: endUuid,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'another request' }] },
+      },
+    ]);
+    await expect(hasCompletedReply(file, first, service)).resolves.toBe(false);
+  },
+);
 
 it.each(['maintenance', 'owner', 'lease'])(
   'recovers after a %s process exits without releasing its claim',
@@ -458,7 +537,7 @@ it('requires positive evidence of TUI exit and leaves its local status intact', 
 });
 
 it('ignores empty schedules and unrelated tasks without changing their files', async () => {
-  write(first);
+  const file = write(first);
   const cron = getCronFilePath(cwd);
   fs.mkdirSync(path.dirname(cron), { recursive: true });
   const task = {
@@ -486,6 +565,14 @@ it('ignores empty schedules and unrelated tasks without changing their files', a
     fs.writeFileSync(cron, JSON.stringify([record]));
     expect((await move([first])).body.errors).toHaveLength(1);
   }
+  const unbound = { ...task, sessionId: undefined, enabled: false };
+  fs.writeFileSync(cron, JSON.stringify([unbound]));
+  expect(canMoveIdleSession(cwd, file, first)).toBe(true);
+  fs.writeFileSync(
+    cron,
+    JSON.stringify([{ ...unbound, runs: [{ at: 5, sessionId: first }] }]),
+  );
+  expect(canMoveIdleSession(cwd, file, first)).toBe(false);
   fs.unlinkSync(cron);
   expect((await move([first])).body.archived).toEqual([first]);
   fs.writeFileSync(

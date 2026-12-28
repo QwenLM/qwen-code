@@ -174,6 +174,7 @@ import {
 import { collectWorkspaceMemoryStatus } from '../workspace-memory.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import { createWorkspaceAgentsLoader } from '../workspace-agents-lazy.js';
+import { rejectFixedWorkspaceTrustRpc } from '../standby/fixed-trust.js';
 import {
   InvalidCursorError,
   listWorkspaceSessionsForResponse,
@@ -1387,8 +1388,24 @@ export class AcpDispatcher {
     private readonly workspaceRegistry?: WorkspaceRegistry,
     private readonly executionSandbox?: ExecutionSandboxSettings,
     private readonly isLiveSessionActive = liveSessionIsolation?.isSessionActive,
+    private readonly isStandbyBoundWorkspace?: (
+      workspaceCwd: string,
+    ) => boolean,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
+  }
+
+  private rejectIfFixedTrust(
+    conn: AcpConnection,
+    id: JsonRpcId | undefined,
+  ): boolean {
+    return rejectFixedWorkspaceTrustRpc({
+      workspaceRegistry: this.workspaceRegistry,
+      boundWorkspace: this.boundWorkspace,
+      isStandbyBoundWorkspace: this.isStandbyBoundWorkspace,
+      conn,
+      id,
+    });
   }
 
   private sessionListCache() {
@@ -3972,6 +3989,7 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/trust/request`: {
+          if (this.rejectIfFixedTrust(conn, id)) return;
           const desiredState = params['desiredState'];
           if (desiredState !== 'trusted' && desiredState !== 'untrusted') {
             if (id !== undefined) {
@@ -4027,6 +4045,7 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/trust/grant`: {
+          if (this.rejectIfFixedTrust(conn, id)) return;
           const ctx = this.wsCtx(conn, method);
           const status = await this.workspace.getWorkspaceTrustStatus(ctx);
           if (!status.folderTrustEnabled) {
