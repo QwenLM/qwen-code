@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -40,16 +41,18 @@ public class ManagedExtensionManagementService {
     private final ManagedExtensionPackageService packages;
     private final ObjectMapper json;
     private final HarnessConnector harness;
+    private final ManagedSessionSkills creations;
 
     public ManagedExtensionManagementService(SessionPolicyStore store, ManagedAgentService sessions,
             ManagedExtensionRecordStore records, ManagedExtensionPackageService packages,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper json, HarnessConnector harness) {
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json, HarnessConnector harness, ManagedSessionSkills creations) {
         this.store = store;
         this.sessions = sessions;
         this.records = records;
         this.packages = packages;
         this.json = json;
         this.harness = harness;
+        this.creations = creations;
     }
 
     public JsonNode query(String tenant, String actor, String sessionId, String operationId) {
@@ -144,9 +147,11 @@ public class ManagedExtensionManagementService {
         if (!harness.supportsSessionExtensions()) {
             throw unsupported();
         }
-        List<ManagedExtensionPackages.Pin> pins = json.convertValue(command.get("extensions"), json.getTypeFactory().constructCollectionType(
-                List.class, ManagedExtensionPackages.Pin.class));
-        packages.authorizeSelection(tenant, actor, session.workspace().getWorkspaceId(), pins);
+        List<ManagedExtensionPackages.Pin> pins = pinList(command.get("extensions"));
+        Map<String, Object> initial = creations.initialSelection(tenant, sessionId);
+        List<ManagedExtensionPackages.Pin> platform = initial == null ? List.of()
+                : packages.retainedPlatformPins(tenant, session.workspace().getWorkspaceId(), pinList(initial.get("extensions")), pins);
+        packages.authorizeSelection(tenant, actor, session.workspace().getWorkspaceId(), pins, platform);
         if (!harness.supportsSkillAllowedTools()
                 && packages.requiresSkillAllowedToolsCapability(
                         tenant, session.workspace().getWorkspaceId(), pins)) {
@@ -163,6 +168,10 @@ public class ManagedExtensionManagementService {
             throw unsupported();
         }
         return invoke(() -> harness.applyExtensions(tenant, sessionId, request), sessionId, operationId);
+    }
+
+    private List<ManagedExtensionPackages.Pin> pinList(Object value) {
+        return json.convertValue(value, json.getTypeFactory().constructCollectionType(List.class, ManagedExtensionPackages.Pin.class));
     }
 
     private boolean sameCommand(Map<String, Object> request, JsonNode saved) {

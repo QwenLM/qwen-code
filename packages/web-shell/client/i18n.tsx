@@ -1334,6 +1334,8 @@ const EN: Messages = {
   'approval.option.rejectOnce': 'Reject',
   'approval.option.allowAllEdits': 'Allow All Edits',
   'approval.option.allowAlwaysProject': 'Always allow in this project',
+  'approval.option.sessionWorkspace': 'Allow this workspace for this session',
+  'approval.option.sessionDirectory': 'Allow this directory for this session',
   'approval.option.allowAlwaysUser': 'Always allow for this user',
   'approval.option.allowAlwaysServer': 'Always allow for this server',
   'approval.option.allowAlwaysTool': 'Always allow for this tool',
@@ -4603,7 +4605,18 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'plan.toggle.on': 'Plan before executing',
   'plan.toggle.off': (v) =>
     `Planning; execute with ${v?.mode} after approval. Click to exit planning.`,
+  'toolName.exit_plan_mode': 'Confirm plan execution',
   'approval.option.executePlan': (v) => `Approve and execute · ${v?.mode}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'approval.option.executeHere': (v) =>
+          `Run in this session · ${v?.mode}`,
+        'approval.planSubSessionFailed':
+          'Could not confirm the sub-session launch. Check the tool result before retrying.',
+        'approval.option.executeInSubSession': (v) =>
+          `Run in new sub-session (plan only) · ${v?.mode}`,
+      } satisfies Messages)),
   'mode.label.plan': 'Plan',
   'mode.label.default': 'Ask Approval',
   'mode.label.auto-edit': 'Auto Edit',
