@@ -425,8 +425,6 @@ export class JavaManagedAgentClient {
     }
     if (
       !workspaceId?.trim() ||
-      typeof cwdRelative !== 'string' ||
-      !cwdRelative ||
       (sessionId !== undefined && !sessionId?.trim()) ||
       (worktreeId === undefined
         ? worktreeRevision !== undefined

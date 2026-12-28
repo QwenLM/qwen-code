@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -23,6 +23,7 @@ const workspace = {
 };
 const other = { ...workspace, workspaceId: 'ws-b', defaultCwdRelative: 'docs' };
 const target = { workspaceId: 'ws-b', cwdRelative: 'docs' };
+const flush = () => new Promise((done) => setTimeout(done, 20));
 
 function setup() {
   const container = document.body.appendChild(document.createElement('div'));
@@ -71,7 +72,7 @@ function setup() {
         </I18nProvider>,
       );
     });
-  return { container, root, render, get, onGitSelection };
+  return { container, root, render, get, onGitSelection, provider };
 }
 
 it('publishes the new Git target on switch and clears it on unmount', async () => {
@@ -102,6 +103,62 @@ it('keeps an off-page Git selection while refreshing the workspace list', async 
   expect(onGitSelection).not.toHaveBeenCalled();
   await act(async () => pending.resolve(other));
   expect(onGitSelection.mock.calls).toEqual([[target]]);
+});
+
+it('keeps an off-page Git selection when retention get fails transiently on refresh', async () => {
+  sessionStorage.setItem(
+    'qwen-managed-workspace-selection:git-creator',
+    'ws-b',
+  );
+  const { render, container, onGitSelection, get } = setup();
+  await render();
+  expect(onGitSelection).toHaveBeenLastCalledWith(target);
+  onGitSelection.mockClear();
+  get.mockRejectedValueOnce(new Error('transient 503 busy'));
+  const refresh = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Refresh',
+  )!;
+  await act(async () => refresh.click());
+  expect(onGitSelection).not.toHaveBeenCalledWith();
+  for (const call of onGitSelection.mock.calls) {
+    expect(call[0]).toBeTruthy();
+  }
+});
+
+it('does not loop indefinitely when the parent passes an inline onGitSelection callback', async () => {
+  const { provider } = setup();
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  let bump: (() => void) | undefined;
+  const received: unknown[] = [];
+  function Wrapper() {
+    const [, setTick] = useState(0);
+    bump = () => setTick((n) => n + 1);
+    return (
+      <I18nProvider language="en">
+        <WorkspaceBindingCreator
+          provider={provider}
+          clientId="client"
+          onCreated={() => {}}
+          onGitSelection={(next) => {
+            received.push(next ?? null);
+          }}
+        />
+      </I18nProvider>
+    );
+  }
+  try {
+    await act(async () => root.render(<Wrapper />));
+    await act(flush);
+    const afterInitial = received.length;
+    await act(async () => bump?.());
+    await act(flush);
+    // Unchanged selection must NOT be re-published merely because the callback identity changed.
+    expect(received.length).toBe(afterInitial);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
 });
 
 it('keeps the Git target while typing and publishes only the final directory', async () => {

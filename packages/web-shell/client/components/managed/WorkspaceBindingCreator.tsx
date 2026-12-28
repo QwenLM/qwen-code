@@ -561,6 +561,7 @@ export function WorkspaceBindingCreator({
   const [nextCursor, setNextCursor] = useState<string>();
   const [supported, setSupported] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [unconfirmedRetention, setUnconfirmedRetention] = useState<string>();
   const gitTargetId =
     !creationOnly &&
     (!explicitWorkspaceId || explicitWorkspaceId === selected) &&
@@ -569,24 +570,25 @@ export function WorkspaceBindingCreator({
     )
       ? selected
       : undefined;
+  const gitSelectionCallback = useRef(onGitSelection);
+  gitSelectionCallback.current = onGitSelection;
   useEffect(() => {
-    if (!onGitSelection) return;
+    const publishTo = gitSelectionCallback.current;
+    if (!publishTo) return;
     if (loading) return;
     if (!gitTargetId) {
-      onGitSelection();
+      if (unconfirmedRetention && unconfirmedRetention === selected) return;
+      publishTo(undefined);
       return;
     }
-    const publish = () =>
-      onGitSelection({ workspaceId: gitTargetId, cwdRelative });
+    const publish = () => publishTo({ workspaceId: gitTargetId, cwdRelative });
     if (!cwdEdited.current) {
       publish();
       return;
     }
     const timer = setTimeout(publish, 300);
     return () => clearTimeout(timer);
-  }, [onGitSelection, gitTargetId, cwdRelative, loading]);
-  const gitSelectionCallback = useRef(onGitSelection);
-  gitSelectionCallback.current = onGitSelection;
+  }, [gitTargetId, cwdRelative, loading, unconfirmedRetention, selected]);
   useEffect(() => () => gitSelectionCallback.current?.(), []);
   const [busy, setBusy] = useState(true);
   // True only while a creation request is in flight. Neither `busy` (also set
@@ -992,6 +994,7 @@ export function WorkspaceBindingCreator({
     const abort = new AbortController();
     lifetime.current = abort;
     setLoading(true);
+    setUnconfirmedRetention(undefined);
     setError(undefined);
     void (async () => {
       try {
@@ -1081,6 +1084,7 @@ export function WorkspaceBindingCreator({
               );
               setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');
             } else {
+              setUnconfirmedRetention(previous);
               setError(
                 `${t('managed.workspaceLoadFailed')} ${message(failure)}`,
               );

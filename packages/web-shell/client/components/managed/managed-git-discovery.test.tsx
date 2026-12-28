@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
 
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
@@ -403,16 +409,15 @@ it('aborts in-flight focus probes on read 403 so a late reply cannot resurrect t
   }
 });
 
-it('retries an initial transient 503 probe automatically without requiring focus', async () => {
+it('bounds initial transient retries to two attempts on the 2s and 5s schedule', async () => {
   const fetch = vi
     .fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(
+    .mockResolvedValue(
       Response.json(
         { error: { code: 'workspace_files_busy' } },
         { status: 503 },
       ),
-    )
-    .mockResolvedValueOnce(reply(data));
+    );
   const provider = host(fetch);
   const container = document.body.appendChild(document.createElement('div'));
   const root = createRoot(container);
@@ -438,16 +443,27 @@ it('retries an initial transient 503 probe automatically without requiring focus
     return <div>{git.access ? 'granted' : 'off'}</div>;
   }
   try {
+    vi.useFakeTimers();
     await act(async () => root.render(<Probe />));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
     expect(container.textContent).toBe('off');
-    await act(async () => new Promise((done) => setTimeout(done, 2500)));
+    await act(async () => vi.advanceTimersByTimeAsync(1999));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(container.textContent).toBe('granted');
+    await act(async () => vi.advanceTimersByTimeAsync(4999));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    await act(async () => vi.advanceTimersByTimeAsync(20000));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toBe('off');
   } finally {
+    vi.useRealTimers();
     await act(async () => root.unmount());
     container.remove();
   }
-}, 10000);
+});
 
 it('keeps the grant and dialog on a 409 workspace_git_not_repository read failure', async () => {
   const fetch = vi
@@ -544,16 +560,73 @@ it('retries an initial HTTP 408 probe automatically', async () => {
     return <div>{git.access ? 'granted' : 'off'}</div>;
   }
   try {
+    vi.useFakeTimers();
     await act(async () => root.render(<Probe />));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
     expect(container.textContent).toBe('off');
-    await act(async () => new Promise((done) => setTimeout(done, 2400)));
+    await act(async () => vi.advanceTimersByTimeAsync(1999));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(fetch).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(50));
     expect(container.textContent).toBe('granted');
+    expect(fetch).toHaveBeenCalledTimes(2);
   } finally {
+    vi.useRealTimers();
     await act(async () => root.unmount());
     container.remove();
   }
-}, 10000);
+});
+
+it('does not arm background retries when a focus recheck fails transiently with a held grant', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(reply(data))
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'workspace_files_busy' } },
+        { status: 503 },
+      ),
+    );
+  const provider = host(fetch);
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe() {
+    const summary = makeManagedSessionSummary('s', {
+      workspace,
+      worktree: {
+        ...session,
+        id: 't',
+        revision: 2,
+        state: 'ready',
+        branch: 'test',
+        baseCommit: 'abc',
+        operationId: 'op',
+      },
+    });
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    await act(async () => {});
+    expect(container.textContent).toBe('granted');
+    vi.useFakeTimers();
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    await act(async () => vi.advanceTimersByTimeAsync(20000));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toBe('granted');
+  } finally {
+    vi.useRealTimers();
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
 
 it('keeps the dialog open when a read fails with HTTP 408', async () => {
   const fetch = vi
@@ -610,6 +683,44 @@ it('keeps the dialog open when a read fails with HTTP 408', async () => {
     await act(async () => root.unmount());
     container.remove();
     opener.remove();
+  }
+});
+
+it('does not even probe a stub discovery provider for a revision-0 worktree summary', async () => {
+  const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+  const provider = {
+    ...host(vi.fn()),
+    gitDiscovery: { capabilities, readWorkspaceGit: vi.fn() },
+  };
+  const worktree = {
+    ...session,
+    id: 't',
+    revision: 0,
+    state: 'ready' as const,
+    branch: 'test',
+    baseCommit: 'abc',
+    operationId: 'op',
+  };
+  const summary = makeManagedSessionSummary('s', { workspace, worktree });
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe() {
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    await act(async () => new Promise((done) => setTimeout(done, 30)));
+    expect(capabilities).not.toHaveBeenCalled();
+    expect(container.textContent).toBe('off');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
   }
 });
 
