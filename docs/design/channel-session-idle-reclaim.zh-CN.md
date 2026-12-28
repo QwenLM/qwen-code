@@ -64,8 +64,8 @@ if (
 }
 ```
 
-只有会话 reaper 传入 `allowChannelSubscribers: true`。detach 关闭路径保留原
-保护，因此仍有其他订阅者的用户会话不会因为一次部分 detach 被关闭。
+只有会话 reaper 与 `maxSessions` 容量 LRU 驱逐传入 `allowChannelSubscribers: true`。
+detach 关闭路径保留原保护，因此仍有其他订阅者的用户会话不会因为一次部分 detach 被关闭。
 
 其他保护全部不变：
 

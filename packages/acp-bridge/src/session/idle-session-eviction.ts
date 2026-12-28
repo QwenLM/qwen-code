@@ -637,8 +637,11 @@ export function createSessionIdleControls<
           beforeFirstClose,
         ),
       getCandidates: () => deps.getEntries().values(),
+      // Allow evicting idle channel sessions pinned only by their worker SSE
+      // pump so background channel bursts cannot starve foreground sessions at
+      // maxSessions; non-channel sessions still require subscriberCount === 0.
       isEligible: (entry) =>
-        deps.isAutoCloseCandidate(entry, false) && !deps.hasLocalBlocker(entry),
+        deps.isAutoCloseCandidate(entry, true) && !deps.hasLocalBlocker(entry),
       evictCandidate: async (entry) => (
         await deps.closeForReason(entry, 'max_sessions_eviction'),
         deps.getEntries().get(entry.sessionId) !== entry

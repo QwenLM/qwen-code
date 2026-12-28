@@ -18,7 +18,10 @@ import {
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { SessionSourceError } from '@qwen-code/qwen-code-core/services/session-sources.js';
-import { InvalidSessionTranscriptTurnAnchorError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  InvalidSessionTranscriptCursorError,
+  InvalidSessionTranscriptTurnAnchorError,
+} from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   SessionTranscriptChangedError,
   SessionWriterConflictError,
@@ -943,34 +946,91 @@ describe('sendBridgeError session writer errors', () => {
     });
   });
 
-  it('maps an invalid transcript turn anchor to the public 400 contract', () => {
-    const { response, status, json } = responseMock();
+  it('maps invalid transcript cursor and turn anchor errors to 400 and logs structured warn context', () => {
+    for (const entry of [
+      {
+        error: new InvalidSessionTranscriptTurnAnchorError(),
+        code: 'invalid_turn_anchor',
+        ctx: { anchorMode: 'at_record_id', hasSnapshot: true },
+      },
+      {
+        error: new InvalidSessionTranscriptCursorError(),
+        code: 'invalid_transcript_cursor',
+        ctx: {
+          anchorMode: 'before_record_id',
+          direction: 'backward',
+          hasSnapshot: false,
+        },
+      },
+    ]) {
+      const { response, status, json } = responseMock();
+      const daemonLog = {
+        warn: vi.fn(),
+        error: vi.fn(),
+      } as unknown as DaemonLogger;
 
-    sendBridgeError(response, new InvalidSessionTranscriptTurnAnchorError(), {
-      sessionId: 'session-1',
-    });
+      sendBridgeError(
+        response,
+        entry.error,
+        {
+          route: 'GET /session/:id/transcript',
+          sessionId: 'session-1',
+          ...entry.ctx,
+        },
+        daemonLog,
+      );
 
-    expect(status).toHaveBeenCalledWith(400);
-    expect(json).toHaveBeenCalledWith({
-      error: 'Invalid transcript turn anchor',
-      code: 'invalid_turn_anchor',
-      sessionId: 'session-1',
-    });
+      expect(status).toHaveBeenCalledWith(400);
+      expect(json).toHaveBeenCalledWith({
+        error: entry.error.message,
+        code: entry.code,
+        sessionId: 'session-1',
+      });
+      expect(daemonLog.warn).toHaveBeenCalledWith(entry.error.message, {
+        route: 'GET /session/:id/transcript',
+        sessionId: 'session-1',
+        errorType: entry.error.name,
+        errorCode: entry.code,
+        ...entry.ctx,
+      });
+      expect(daemonLog.error).not.toHaveBeenCalled();
+    }
   });
 
-  it('maps a serialized invalid turn anchor to the public 400 contract', () => {
-    const { response, status, json } = responseMock();
-    const error = Object.assign(new Error('Invalid transcript turn anchor'), {
-      data: { errorKind: 'invalid_turn_anchor' },
-    });
+  it('maps a serialized invalid turn anchor and cursor to 400 with warn logging', () => {
+    for (const [errorKind, message] of [
+      ['invalid_turn_anchor', 'Invalid transcript turn anchor'],
+      ['invalid_transcript_cursor', 'Invalid transcript cursor'],
+    ] as const) {
+      const { response, status, json } = responseMock();
+      const daemonLog = {
+        warn: vi.fn(),
+        error: vi.fn(),
+      } as unknown as DaemonLogger;
+      const error = Object.assign(new Error(message), {
+        data: { errorKind },
+      });
 
-    sendBridgeError(response, error);
+      sendBridgeError(
+        response,
+        error,
+        { route: 'GET /session/:id/transcript', anchorMode: 'cursor' },
+        daemonLog,
+      );
 
-    expect(status).toHaveBeenCalledWith(400);
-    expect(json).toHaveBeenCalledWith({
-      error: 'Invalid transcript turn anchor',
-      code: 'invalid_turn_anchor',
-    });
+      expect(status).toHaveBeenCalledWith(400);
+      expect(json).toHaveBeenCalledWith({
+        error: message,
+        code: errorKind,
+      });
+      expect(daemonLog.warn).toHaveBeenCalledWith(message, {
+        route: 'GET /session/:id/transcript',
+        errorType: 'Error',
+        errorCode: errorKind,
+        anchorMode: 'cursor',
+      });
+      expect(daemonLog.error).not.toHaveBeenCalled();
+    }
   });
 
   it('maps an operation the session does not offer to 400', () => {

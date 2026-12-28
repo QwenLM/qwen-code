@@ -68,9 +68,10 @@ if (
 }
 ```
 
-Only the session reaper passes `allowChannelSubscribers: true`. The
-detach-close path keeps the original guard, so a user-owned session that still
-has another subscriber is not closed by a partial detach.
+Only the session reaper and `maxSessions` LRU capacity eviction pass
+`allowChannelSubscribers: true`. The detach-close path keeps the original
+guard, so a user-owned session that still has another subscriber is not closed
+by a partial detach.
 
 All other guards remain unchanged:
 
