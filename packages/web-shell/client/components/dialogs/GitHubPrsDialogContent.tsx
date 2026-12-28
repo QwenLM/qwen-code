@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -33,6 +34,7 @@ import type {
   DaemonSessionPrActivity,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { ManagedPrListTimeout } from '../managed/managed-pr-list-timeout';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
@@ -479,13 +481,25 @@ function fallbackPullRequest(
   };
 }
 
+type PrListQuery = DaemonGitHubPullRequestsQuery & {
+  cacheMode?: 'prefer' | 'revalidate';
+  ifEntryId?: string;
+};
+
+type PrListResult = DaemonGitHubPullRequestList & {
+  cacheState?: 'fresh' | 'stale' | 'live';
+  entryId?: string;
+  remainingMs?: number;
+  retryAfterMs?: number;
+};
+
 export interface GitHubPrsAdapter {
-  listPullRequests: (
-    query: DaemonGitHubPullRequestsQuery,
-  ) => Promise<DaemonGitHubPullRequestList>;
+  githubPrListCache?: boolean;
+  listPullRequests: (query: PrListQuery) => Promise<PrListResult>;
   listPullRequestFiles: (
     prNumber: number,
     repo?: string,
+    signal?: AbortSignal,
   ) => Promise<DaemonGitHubPullRequestFiles>;
   supportsRefresh?: boolean;
   readOnly?: boolean;
@@ -526,6 +540,7 @@ export function GitHubPrsContent(props: GitHubPrsContentProps) {
   return (
     <GitHubPrsContentInner
       {...props}
+      githubPrListCache={props.adapter.githubPrListCache}
       listPullRequests={props.adapter.listPullRequests}
       detailListFiles={props.adapter.listPullRequestFiles}
       decisionSupported={false}
@@ -548,6 +563,7 @@ export function GitHubPrsContentInner({
   onActionTriggered,
   onCreatePr,
   reloadNonce,
+  githubPrListCache,
   listPullRequests,
   detailListFiles,
   decisionSupported,
@@ -559,13 +575,9 @@ export function GitHubPrsContentInner({
   activityByPrUrl = EMPTY_ACTIVITY_MAP,
   recordBoundSession,
 }: Omit<GitHubPrsContentProps, 'adapter'> & {
-  listPullRequests: (
-    query: DaemonGitHubPullRequestsQuery,
-  ) => Promise<DaemonGitHubPullRequestList>;
-  detailListFiles: (
-    prNumber: number,
-    repo?: string,
-  ) => Promise<DaemonGitHubPullRequestFiles>;
+  githubPrListCache?: boolean;
+  listPullRequests: GitHubPrsAdapter['listPullRequests'];
+  detailListFiles: GitHubPrsAdapter['listPullRequestFiles'];
   decisionSupported?: boolean;
   renderDecisionConsole?: (args: PrDecisionConsoleRenderArgs) => ReactNode;
   renderPrRowActions?: (args: PrRowActionsRenderArgs) => ReactNode;
@@ -656,6 +668,7 @@ export function GitHubPrsContentInner({
     }
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
+      if (entryRef.current && Date.now() >= entryRef.current.expires) return;
       commitServerSearch(nextValue);
     }, SEARCH_DEBOUNCE_MS);
   };
@@ -701,8 +714,89 @@ export function GitHubPrsContentInner({
     setLimit(PR_LIST_DEFAULT_LIMIT);
   };
 
+  const hasExplicitQuery =
+    stateFilter !== 'open' ||
+    serverAuthor !== undefined ||
+    committedSearch !== undefined ||
+    limit !== PR_LIST_DEFAULT_LIMIT;
+  const negotiated =
+    githubPrListCache === true && !hasExplicitQuery && limit === 30;
+  const [entry, setEntry] = useState<{
+    id: string;
+    expires: number;
+    revalidate: boolean;
+  }>();
+  const entryRef = useRef<typeof entry>(undefined);
+  const [background, setBackground] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const restoreFocus = useRef(false);
+  const searchPaused = useRef(false);
+  useLayoutEffect(() => {
+    if (searchPaused.current && !selectedPr && list?.available) {
+      searchPaused.current = false;
+      handleSearchInputChange(searchInput);
+    }
+  });
+
+  const clearView = useCallback((preserveSearch = false) => {
+    if (!preserveSearch) {
+      searchPaused.current = false;
+      if (debounceTimerRef.current !== null) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    }
+    const active = document.activeElement;
+    if (contentRef.current?.contains(active)) restoreFocus.current = true;
+    restoreRowNumberRef.current = null;
+    setSelectedPr(null);
+    setSelectedPrRepo(undefined);
+    entryRef.current = undefined;
+    setEntry(undefined);
+    listRef.current = null;
+    setList(null);
+    setRefreshError(null);
+    setTimedOut(false);
+    setBackground(false);
+    setRefreshing(false);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (document.activeElement === document.body) {
+      const root = contentRef.current;
+      (
+        root?.querySelector<HTMLElement>(
+          '[data-testid="github-prs-retry"], [data-testid="github-prs-refresh"]',
+        ) ?? root
+      )?.focus();
+    }
+  });
+
+  const searchScope = useRef({ workspaceCwd, listPullRequests });
+  useLayoutEffect(() => {
+    if (!githubPrListCache) return;
+    clearView(
+      searchScope.current.workspaceCwd === workspaceCwd &&
+        searchScope.current.listPullRequests === listPullRequests,
+    );
+    searchScope.current = { workspaceCwd, listPullRequests };
+    setExpired(false);
+    setError(null);
+    setLoading(true);
+    return () => abortRef.current?.abort();
+  }, [
+    githubPrListCache,
+    negotiated,
+    clearView,
+    listPullRequests,
+    workspaceCwd,
+  ]);
+
   const loadPullRequests = useCallback(
-    (mode: 'query' | 'refresh') => {
+    (mode: 'query' | 'refresh' | 'revalidate') => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -713,7 +807,20 @@ export function GitHubPrsContentInner({
         listRef.current = null;
         setList(null);
       }
-      if (mode === 'refresh') {
+      const started = Date.now();
+      if (mode === 'refresh' && entryRef.current?.revalidate) {
+        entryRef.current = { ...entryRef.current, revalidate: false };
+        setEntry(entryRef.current);
+      }
+      const current = entryRef.current;
+      const ifEntryId =
+        negotiated && mode !== 'query' && current && current.expires > started
+          ? current.id
+          : undefined;
+      setBackground(mode === 'revalidate');
+      setTimedOut(false);
+      setExpired(false);
+      if (mode !== 'query') {
         if (listRef.current === null) {
           setLoading(true);
           setRefreshing(false);
@@ -730,12 +837,15 @@ export function GitHubPrsContentInner({
         setRefreshError(null);
       }
 
-      const hasExplicitQuery =
-        stateFilter !== 'open' ||
-        serverAuthor !== undefined ||
-        committedSearch !== undefined ||
-        limit !== PR_LIST_DEFAULT_LIMIT;
-      const query: DaemonGitHubPullRequestsQuery = {
+      const query: PrListQuery = {
+        ...(negotiated
+          ? {
+              state: 'open',
+              limit: 30,
+              cacheMode: mode === 'revalidate' ? 'revalidate' : 'prefer',
+              ...(ifEntryId ? { ifEntryId } : {}),
+            }
+          : {}),
         ...(hasExplicitQuery
           ? {
               state: stateFilter,
@@ -755,6 +865,50 @@ export function GitHubPrsContentInner({
           if (requestSeqRef.current !== seq || controller.signal.aborted) {
             return;
           }
+          if (negotiated) {
+            const { entryId, remainingMs, cacheState } = result;
+            if (
+              result.available &&
+              (!cacheState ||
+                !Number.isFinite(result.fetchedAt) ||
+                (cacheState !== 'live' && !entryId) ||
+                (entryId
+                  ? !Number.isFinite(remainingMs)
+                  : remainingMs !== undefined))
+            ) {
+              throw new Error('Invalid managed PR list');
+            }
+            if (!result.available || !entryId || searchPaused.current) {
+              clearView(result.available);
+            } else {
+              setTimedOut(false);
+              setSelectedPr((prev) =>
+                prev &&
+                result.pullRequests.some((p) => p.number === prev.number)
+                  ? prev
+                  : null,
+              );
+            }
+            if (result.available && entryId && remainingMs !== undefined) {
+              const next = {
+                id: entryId,
+                expires: started + remainingMs,
+                revalidate:
+                  mode === 'query' &&
+                  cacheState === 'stale' &&
+                  !result.retryAfterMs,
+              };
+              if (next.expires <= Date.now()) {
+                clearView();
+                setExpired(true);
+                setLoading(false);
+                return;
+              }
+              entryRef.current = next;
+              setEntry(next);
+            }
+            setBackground(false);
+          }
           listRef.current = result;
           setList(result);
           setNow(Date.now() / 1000);
@@ -767,6 +921,29 @@ export function GitHubPrsContentInner({
           if (requestSeqRef.current !== seq || controller.signal.aborted) {
             return;
           }
+          if (negotiated) {
+            if (
+              err instanceof ManagedPrListTimeout &&
+              current &&
+              current === entryRef.current &&
+              ifEntryId === err.retainEntryId
+            ) {
+              const expires = Math.min(
+                current.expires,
+                started + err.remainingMs,
+              );
+              if (expires > Date.now()) {
+                const retained = { ...current, expires, revalidate: false };
+                entryRef.current = retained;
+                setEntry(retained);
+                setTimedOut(true);
+                setBackground(false);
+                setRefreshing(false);
+                return;
+              }
+            }
+            clearView();
+          }
           const parsed = parsePrsLoadError(err);
           if (listRef.current !== null) {
             setRefreshError(parsed);
@@ -778,6 +955,9 @@ export function GitHubPrsContentInner({
         });
     },
     [
+      clearView,
+      negotiated,
+      hasExplicitQuery,
       committedSearch,
       limit,
       listPullRequests,
@@ -787,6 +967,35 @@ export function GitHubPrsContentInner({
       workspaceCwd,
     ],
   );
+
+  useEffect(() => {
+    if (!entry || entry !== entryRef.current) return;
+    let pending = entry.revalidate;
+    const expire = () => {
+      if (entry !== entryRef.current) return;
+      abortRef.current?.abort();
+      clearView();
+      setExpired(true);
+      setLoading(false);
+    };
+    const check = () => {
+      if (entry !== entryRef.current) return;
+      if (Date.now() >= entry.expires) expire();
+      else if (pending && !document.hidden) {
+        pending = false;
+        loadPullRequests('revalidate');
+      }
+    };
+    const timer = setTimeout(expire, Math.max(0, entry.expires - Date.now()));
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    check();
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [entry, clearView, loadPullRequests]);
 
   const lastReloadNonceRef = useRef(reloadNonce ?? 0);
   useEffect(() => {
@@ -898,7 +1107,7 @@ export function GitHubPrsContentInner({
             state: t(`workspacePrsS2.state.${stateFilter}`),
           });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (selectedPr) {
       onSubtitleChange?.(`#${selectedPr.number}`);
       return;
@@ -910,15 +1119,23 @@ export function GitHubPrsContentInner({
     loadPullRequests('refresh');
   }, [loadPullRequests]);
 
+  const notice =
+    timedOut || background ? (
+      <div role="status" className="text-xs text-muted-foreground">
+        {timedOut ? t('managed.prListTimeout') : t('githubPrs.refreshing')}
+      </div>
+    ) : null;
   if (selectedPr) {
     return (
       <div className={styles.content} ref={contentRef}>
+        {notice}
         <GitHubPrDetailViewContent
           pr={selectedPr}
           workspaceCwd={workspaceCwd}
           repo={selectedPrRepo}
           now={now}
           listFiles={detailListFiles}
+          cancelFileRequest={negotiated}
           decisionSupported={decisionSupported ?? false}
           renderDecisionConsole={renderDecisionConsole}
           readOnly={readOnly}
@@ -939,11 +1156,18 @@ export function GitHubPrsContentInner({
   const showFilterBar =
     error?.kind !== 'cli_unavailable' &&
     !(list !== null && !list.available) &&
-    (list !== null || !isDefaultView);
+    (list !== null || !isDefaultView || (negotiated && loading));
 
   let body: ReactNode;
   if (loading && list === null) {
     body = <div className={styles.placeholder}>{t('githubPrs.loading')}</div>;
+  } else if (expired) {
+    body = (
+      <GitHubPrsErrorState
+        error={{ kind: 'failed', detail: t('managed.prListExpired') }}
+        onRetry={handleRefresh}
+      />
+    );
   } else if (error && list === null) {
     body = <GitHubPrsErrorState error={error} onRetry={handleRefresh} />;
   } else if (!list || !list.available) {
@@ -1007,6 +1231,11 @@ export function GitHubPrsContentInner({
             onNewWorktreeSession={onNewWorktreeSession}
             onBoundToSession={recordBoundSession}
             onOpenDetail={(pr) => {
+              if (negotiated && debounceTimerRef.current !== null) {
+                searchPaused.current = true;
+                clearTimeout(debounceTimerRef.current);
+                debounceTimerRef.current = null;
+              }
               setSelectedPr(pr);
               setSelectedPrRepo(undefined);
             }}
@@ -1018,7 +1247,11 @@ export function GitHubPrsContentInner({
   }
 
   return (
-    <div className={styles.content} ref={contentRef}>
+    <div
+      className={styles.content}
+      ref={contentRef}
+      tabIndex={githubPrListCache ? -1 : undefined}
+    >
       {showFilterBar && (
         <GitHubPrsFilterBar
           searchInput={searchInput}
@@ -1030,7 +1263,7 @@ export function GitHubPrsContentInner({
           onQuickFilterChange={handleQuickFilterChange}
           sortOrder={sortOrder}
           onSortOrderChange={setSortOrder}
-          counts={counts}
+          counts={list ? counts : undefined}
           truncated={Boolean(list?.truncated)}
           loadedCount={rawPullRequests.length}
           limit={list?.limit ?? limit}
@@ -1038,10 +1271,11 @@ export function GitHubPrsContentInner({
           onLoadMore={setLimit}
         />
       )}
+      {notice}
       {list?.available ? (
         <GitHubPrsToolbar
           fetchedAt={list.fetchedAt}
-          refreshing={refreshing}
+          refreshing={refreshing && !background}
           refreshError={refreshError}
           canRefresh={supportsRefresh}
           onRefresh={handleRefresh}

@@ -42,7 +42,7 @@ final class WorkspaceGitProtocol {
         };
     }
 
-    private static boolean path(Object value) {
+    static boolean path(Object value) {
         if (!(value instanceof String file) || file.length() > 1024 || file.indexOf('\\') >= 0
                 || file.matches("(?s)^[a-zA-Z]:.*")
                 || file.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE)) {
