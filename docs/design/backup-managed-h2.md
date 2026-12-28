@@ -4,7 +4,7 @@
 
 ## Boundary
 
-The backup engine streams bytes but cannot decide whether an H2 store is offline or which keys belong with it. `packages/serve/src/backup/managed.ts` adapts the storage doctor to the engine. No CLI, scheduling, OSS, live database, MySQL or workspace backup is included.
+The backup engine streams bytes but cannot decide whether an H2 store is offline or which keys belong with it. `packages/serve/src/backup/managed.ts` adapts the storage doctor to the engine. The CLI entry is provided by [Offline Managed H2 in the backup CLI](backup-cli-managed.md). Scheduling, OSS, live database, MySQL and workspace backup remain out of scope.
 
 ## Contract
 
@@ -14,4 +14,4 @@ The backup engine streams bytes but cannot decide whether an H2 store is offline
 
 ## Acceptance and follow-up
 
-`managed.test.ts` must round-trip synthetic bytes and keys through the engine, stream beyond the buffered limit, reject busy stores (including `internalPort` listeners started before or during export), unsafe restore targets, BOM or corrupted controls and late failures, release locks on interruption and roll back live files after a metadata failure. Run the doctor, state and engine suites alongside it. Local Linux container verification also boots a real `managed-local` Spring Boot service on an H2 store, exports it offline through the encrypted engine, restores it, and boots a second service to `db=UP` on the restored store. Reading business encrypted records through authenticated service APIs and running on macOS/Windows remain follow-up checks before CLI integration.
+`managed.test.ts` must round-trip synthetic bytes and keys through the engine, stream beyond the buffered limit, reject busy stores (including `internalPort` listeners started before or during export), unsafe restore targets, BOM or corrupted controls and late failures, release locks on interruption and roll back live files after a metadata failure. Run the doctor, state and engine suites alongside it. Local Linux container verification also boots a real `managed-local` Spring Boot service on an H2 store, backs it up offline with `qwen backup create --managed-data-dir`, restores it with `qwen backup restore --managed-data-dir`, and boots a second service to `db=UP` on the restored store. Reading business encrypted records through authenticated service APIs and running on macOS/Windows remain follow-up checks.
