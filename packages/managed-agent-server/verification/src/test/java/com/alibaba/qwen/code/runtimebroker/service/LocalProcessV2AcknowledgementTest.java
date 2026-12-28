@@ -222,6 +222,35 @@ class LocalProcessV2AcknowledgementTest {
         verify(transport, never()).acknowledgeV2(any(), any(), any());
     }
 
+    @Test
+    void localProcessV4SettledNotStartedSkipsWorkerAcknowledgement() {
+        JdbcDataSource source = newH2("local-v4-skip-ack");
+        ManagedSchema.initialize(source);
+        RuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(source, PROTECTOR);
+        RuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
+        RuntimeScope scope = new RuntimeScope("tenant-1", "ws-1", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope, null, "local-process", "storage-1");
+        RuntimeBindingRecord binding = readyBinding(bindings, request);
+        RuntimeSession rtSession = new RuntimeSession("harness-4", "rt-sess-4", "bootstrap", scope);
+        admitReadySession(bindings, sessions, binding, rtSession);
+        Map<String, Object> reference = Map.of(
+                "sessionId", "rt-sess-4", "promptId", "prompt-4", "callId", "call-v4",
+                "argsDigest", "sha256:" + "d".repeat(64), "resultProtocol", 4);
+        ToolExecutionRecord settled = new ToolExecutionRecord(
+                "exec-v4", "idem-v4", binding.getBindingId(), binding.getGeneration(),
+                "harness-4", "rt-sess-4", "prompt-4", "call-v4",
+                "sha256:" + "d".repeat(64), reference,
+                ToolExecutionRecord.State.SETTLED, "not_started",
+                Map.of("executionStatus", "not_started", "responseParts", List.of()), 1L, false,
+                null, null, 0L, 0L, Instant.now());
+        RuntimeTransport transport = mock(RuntimeTransport.class);
+        new RuntimeToolAcknowledgements(sessions, transport)
+                .acknowledgePersistedTools(binding, settled).toCompletableFuture().join();
+        verify(transport, never()).acknowledgeV4(any(), any(), any(), any(), any());
+    }
+
     static RuntimeBindingRecord readyBinding(RuntimeBindingRepository bindings,
             RuntimeProvisionRequest request) {
         RuntimeBindingRecord created = bindings.findOrCreate(request);
