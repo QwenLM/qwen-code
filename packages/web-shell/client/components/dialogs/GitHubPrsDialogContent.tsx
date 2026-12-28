@@ -878,8 +878,17 @@ export function GitHubPrsContentInner({
             ) {
               throw new Error('Invalid managed PR list');
             }
-            if (!entryId || entryId !== current?.id || !result.available)
+            if (!result.available || !entryId || searchPaused.current) {
               clearView(result.available);
+            } else {
+              setTimedOut(false);
+              setSelectedPr((prev) =>
+                prev &&
+                result.pullRequests.some((p) => p.number === prev.number)
+                  ? prev
+                  : null,
+              );
+            }
             if (result.available && entryId && remainingMs !== undefined) {
               const next = {
                 id: entryId,

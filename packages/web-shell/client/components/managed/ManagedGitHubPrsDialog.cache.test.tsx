@@ -289,6 +289,32 @@ it('renders filter chips without counts while initial cached list is loading', a
   }
 });
 
+it('keeps open detail without pending search on SWR replacement and advances entry', async () => {
+  files.mockResolvedValue({ available: false });
+  const next = Promise.withResolvers<unknown>();
+  list
+    .mockResolvedValueOnce(stale)
+    .mockReturnValueOnce(next.promise)
+    .mockResolvedValue(fresh);
+  await render();
+  await click('pr-row-2');
+  const back = button('pr-detail-back')!;
+  expect(back).not.toBeNull();
+  await act(async () => {
+    back.focus();
+  });
+  await act(async () => {
+    next.resolve({ ...fresh, entryId: 'b', cacheState: 'fresh' });
+  });
+  expect(button('pr-detail-back')).not.toBeNull();
+  expect(document.activeElement).toBe(back);
+  expect(list).toHaveBeenCalledTimes(2);
+  await click('pr-detail-back');
+  await click('github-prs-refresh');
+  expect(list).toHaveBeenCalledTimes(3);
+  expect(list.mock.calls[2]![1]).toMatchObject({ ifEntryId: 'b' });
+});
+
 it('prefers only default queries and never loops on a stale replacement', async () => {
   list
     .mockResolvedValueOnce(stale)
