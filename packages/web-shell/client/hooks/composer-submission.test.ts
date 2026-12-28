@@ -339,3 +339,20 @@ it('strips a parser-unvalidated mid-line fragment via known previews', () => {
   expect(withoutRestoredSnapshots(text, [])).toBe(text);
   expect(withoutRestoredSnapshots(text, [], [known])).toBe('ask');
 });
+
+it('strips a surviving known-preview suffix after deleting its prefix', () => {
+  const preview = previewTag('CONFIDENTIAL-alpha').serialized!;
+  const edited = preview.slice(preview.indexOf('{"row":2'));
+  expect(withoutRestoredSnapshots(`${edited}\n\ncompare`, [], [preview])).toBe(
+    'compare',
+  );
+});
+
+it('strips a space-edited banner-less preview without cached previews', () => {
+  const preview = previewTag().serialized!;
+  const edited = `${preview
+    .slice(TABLE_PREVIEW_PREFIX.length + 1)
+    .replace('"rowBasis":', '"rowBasis": ')
+    .replace('"omitted":', '"omitted": ')}\n\ncompare`;
+  expect(withoutRestoredSnapshots(edited, [])).toBe('compare');
+});

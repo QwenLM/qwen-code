@@ -324,6 +324,115 @@ describe('useComposerCore cross-device input history sync', () => {
     expect(latest!.searchState.searchMatches).toEqual(['compare']);
   });
 
+  it('strips a surviving preview suffix from local and draft-save history', async () => {
+    const onSubmit = vi.fn();
+    const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+    let revision = 0;
+    const loadInputHistory = vi.fn(async () => ({
+      notModified: false,
+      kind: 'prompt',
+      entries: [],
+      revision: `rev${++revision}`,
+    }));
+    currentWorkspace = {
+      workspaceCwd: '/repo/primary',
+      capabilities: { features: ['workspace_input_history'] },
+      actions: { loadInputHistory, recordInputHistory },
+      client: makeFakeClient(),
+    };
+    await mount({ onSubmit });
+    const tag = selectionTag(
+      {
+        source: 'CSV',
+        columns: [0],
+        rowCount: 1,
+        sourceRow: () => 2,
+        heading: () => 'heading',
+        value: () => 'CONFIDENTIAL-alpha',
+      },
+      'en',
+    );
+    const preview = tag.serialized!;
+    const original = `${preview}\n\ncompare`;
+    const edited = original.slice(original.indexOf('{"row":2'));
+    act(() => {
+      latest!.handle.setText(original);
+      latest!.handle.restoreInputAnnotations?.(
+        createInputAnnotationsFromComposerTags(original, [tag]),
+      );
+    });
+    act(() => latest!.handle.setText(edited));
+    act(() => latest!.handle.saveCurrentDraftToHistory());
+    await waitFor(() => {
+      expect(recordInputHistory).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'prompt', entry: 'compare' }),
+      );
+    });
+    expect(JSON.stringify(recordInputHistory.mock.calls)).not.toContain(
+      'CONFIDENTIAL-alpha',
+    );
+    await act(async () => latest!.submitText());
+    expect(onSubmit.mock.calls[0][0]).toBe(edited);
+    await act(async () => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMatches).toEqual(['compare']);
+  });
+
+  it('strips a space-edited preview after remount in both history paths', async () => {
+    const onSubmit = vi.fn();
+    const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+    let revision = 0;
+    const loadInputHistory = vi.fn(async () => ({
+      notModified: false,
+      kind: 'prompt',
+      entries: [],
+      revision: `rev${++revision}`,
+    }));
+    currentWorkspace = {
+      workspaceCwd: '/repo/primary',
+      capabilities: { features: ['workspace_input_history'] },
+      actions: { loadInputHistory, recordInputHistory },
+      client: makeFakeClient(),
+    };
+    await mount({ onSubmit });
+    const tag = selectionTag(
+      {
+        source: 'CSV',
+        columns: [0],
+        rowCount: 1,
+        sourceRow: () => 2,
+        heading: () => 'heading',
+        value: () => 'CONFIDENTIAL-alpha',
+      },
+      'en',
+    );
+    const preview = tag.serialized!;
+    const edited = `${preview
+      .slice(TABLE_PREVIEW_PREFIX.length + 1)
+      .replace('"rowBasis":', '"rowBasis": ')
+      .replace('"omitted":', '"omitted": ')}\n\ncompare`;
+    act(() => latest!.handle.setText(edited));
+    act(() => root?.unmount());
+    container?.remove();
+    root = null;
+    container = null;
+    latest = null;
+    await mount({ onSubmit });
+    expect(latest!.handle.getText()).toBe(edited);
+    act(() => latest!.handle.saveCurrentDraftToHistory());
+    await waitFor(() => {
+      expect(recordInputHistory).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'prompt', entry: 'compare' }),
+      );
+    });
+    expect(JSON.stringify(recordInputHistory.mock.calls)).not.toContain(
+      'CONFIDENTIAL-alpha',
+    );
+    await act(async () => latest!.submitText());
+    expect(onSubmit.mock.calls[0][0]).toBe(edited);
+    await act(async () => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMatches).toEqual(['compare']);
+  });
+
   it('stashes a shell-mode draft into shell history before editing a command', async () => {
     const recordInputHistory = vi.fn().mockResolvedValue(undefined);
     const loadInputHistory = vi.fn(async ({ kind }: { kind?: string }) => ({

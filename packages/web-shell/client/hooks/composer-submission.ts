@@ -511,20 +511,66 @@ function stripPreviewSpans(text: string, removed: ReadonlySet<string>): string {
 
 const KNOWN_PREVIEW_SEED = 24;
 
+function excludedRemovedRanges(
+  text: string,
+  removed: ReadonlySet<string>,
+): PreviewSpan[] {
+  const ranges: PreviewSpan[] = [];
+  for (const serialized of removed) {
+    let index = text.indexOf(serialized);
+    while (index >= 0) {
+      ranges.push({ start: index, end: index + serialized.length });
+      index = text.indexOf(serialized, index + 1);
+    }
+  }
+  return ranges;
+}
+
+function overlapsRanges(
+  ranges: readonly PreviewSpan[],
+  start: number,
+  end: number,
+): boolean {
+  return ranges.some((range) => start < range.end && end > range.start);
+}
+
+function stripKnownPreviewSuffixLines(
+  text: string,
+  knownPreviews: readonly string[],
+  removed: ReadonlySet<string>,
+): string {
+  if (!knownPreviews.length) return text;
+  const excluded = excludedRemovedRanges(text, removed);
+  const ranges: PreviewSpan[] = [];
+  let lineStart = 0;
+  while (lineStart < text.length) {
+    const lineBreak = text.indexOf('\n', lineStart);
+    const lineEnd = lineBreak < 0 ? text.length : lineBreak;
+    const trimmed = text.slice(lineStart, lineEnd).trim();
+    if (
+      trimmed.length >= KNOWN_PREVIEW_SEED &&
+      /^[{}[\]",\d-]/.test(trimmed) &&
+      knownPreviews.some(
+        (serialized) =>
+          serialized.length >= trimmed.length && serialized.endsWith(trimmed),
+      ) &&
+      !overlapsRanges(excluded, lineStart, lineEnd)
+    ) {
+      ranges.push({ start: lineStart, end: lineEnd });
+    }
+    if (lineBreak < 0) break;
+    lineStart = lineBreak + 1;
+  }
+  return removeRanges(text, ranges);
+}
+
 function stripKnownPreviewLines(
   text: string,
   knownPreviews: readonly string[],
   removed: ReadonlySet<string>,
 ): string {
   if (!knownPreviews.length) return text;
-  const excluded: PreviewSpan[] = [];
-  for (const serialized of removed) {
-    let index = text.indexOf(serialized);
-    while (index >= 0) {
-      excluded.push({ start: index, end: index + serialized.length });
-      index = text.indexOf(serialized, index + 1);
-    }
-  }
+  const excluded = excludedRemovedRanges(text, removed);
   const isExcluded = (position: number) =>
     excluded.some(({ start, end }) => position >= start && position < end);
   const ranges: PreviewSpan[] = [];
@@ -600,12 +646,19 @@ export function withoutRestoredSnapshots(
   }
   const remaining = (body + text.slice(cursor)).trim();
   if (!remaining) return remaining;
-  if (!hasTablePreview(remaining) && !knownPreviews.length) return remaining;
+  if (!hasPossibleTablePreview(remaining) && !knownPreviews.length) {
+    return remaining;
+  }
 
   // Edits invalidate individual ranges and can insert newlines in a sample.
   // A literal copy of an intact reference in the question stays user text.
+  const withoutSuffix = stripKnownPreviewSuffixLines(
+    remaining,
+    knownPreviews,
+    removed,
+  );
   return stripKnownPreviewLines(
-    stripPreviewSpans(remaining, removed),
+    stripPreviewSpans(withoutSuffix, removed),
     knownPreviews,
     removed,
   );
