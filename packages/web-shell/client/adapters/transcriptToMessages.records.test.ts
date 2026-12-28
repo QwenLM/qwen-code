@@ -81,3 +81,58 @@ describe('per-tool records identity', () => {
     expect(group?.tools[0]?.sourceRecordIds).toEqual(['tool-1']);
   });
 });
+
+describe('display-only background recovery', () => {
+  it('keeps display-only recovery notices without an awaiting marker', () => {
+    const backgroundTask = {
+      taskId: 'bg_aaaa0001',
+      kind: 'shell',
+      status: 'cancelled',
+      displayOnly: true,
+    };
+    expect(
+      transcriptBlocksToDaemonMessages([
+        block({
+          id: 'recovery-live',
+          kind: 'assistant',
+          text: 'Background shell bg_aaaa0001 was interrupted by daemon shutdown.',
+          streaming: false,
+          clientReceivedAt: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          meta: {
+            source: 'background_task_completed',
+            qwenDiscreteMessage: true,
+            backgroundTask,
+          },
+        }),
+      ]),
+    ).toMatchObject([
+      {
+        role: 'system',
+        source: 'background_task_completed',
+        data: { awaitingProcessing: false, displayOnly: true },
+      },
+    ]);
+    expect(
+      transcriptBlocksToDaemonMessages([
+        block({
+          id: 'recovery-history',
+          kind: 'status',
+          source: 'background_task_completed',
+          text: 'Background shell bg_aaaa0001 was interrupted by session close.',
+          data: backgroundTask,
+          clientReceivedAt: 2,
+          createdAt: 2,
+          updatedAt: 2,
+        }),
+      ]),
+    ).toMatchObject([
+      {
+        role: 'system',
+        source: 'background_task_completed',
+        data: { awaitingProcessing: false, displayOnly: true },
+      },
+    ]);
+  });
+});
