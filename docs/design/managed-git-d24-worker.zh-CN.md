@@ -12,6 +12,10 @@
 
 `managed-workspace-git.ts` 检查精确目录，不回退父仓或接受嵌套检出。派发前核验 Git 目录和完整元数据。执行后复核：读操作绑定相同元数据；写操作可能改变索引、对象、引用和配置，因此绑定稳定目录身份及工作树指针。后验失败不能证明回滚，调用方仍须隔离与对账。
 
+握手与请求键的映射是有意设计的：`workspaceGitIndex` 对应 `gitIndex`，`workspaceGitRefs` 对应 `gitRefs`，而 `workspaceGitPlan` 与 `workspaceGitRefsPlan` 都对应 `gitPlan`。索引提交计划要求 `commitTime`；引用计划由 `input` 中的 `refsVersion` 选定且不带 `commitTime`，不存在 `gitRefsPlan` 线路键。`gitKeys` 包含 `gitClone` 只是为了让普通 probe 返回 `workspace_git_unsupported`：已有根身份不能授权新克隆预留，因此不声明 `workspaceGitClone` 能力。
+
+`--help` 声明的是本构建的协议支持，不代表平台可服务或有权限。与参考 Worker 契约一致，四项能力无条件列出；`runGitProbe` 对 `win32`、`gitClone`、非 `local-files` 的 `nodeId` 以及 SSH `identity` 或 `marker` 字段显式返回 `workspace_git_unsupported`。消费方必须把能力检查与 LOCAL 平台准入结合，并读取对应键下的 `{protocolVersion:1, operation|error, data?}` 文档，不能复用读取信封。
+
 Session 链接工作树仅支持引用：当前索引引擎要求 `.git` 为目录。在此拒绝索引执行和计划，不得转向主检出。普通检出的 `gitIndex` 提交使用与计划相同的 `commitTime`。`gitRefs` 及其计划不接受时间戳。
 
 ## 验收

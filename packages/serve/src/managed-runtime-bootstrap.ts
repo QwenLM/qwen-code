@@ -40,6 +40,7 @@ import {
 
 const MARKER = '.qwen-managed-storage.json';
 const MAX_BYTES = 64 * 1024;
+// workspaceGitRefsPlan rides gitPlan with refsVersion; gitClone is refused on ordinary probes.
 const gitKeys = ['gitIndex', 'gitPlan', 'gitRefs', 'gitClone'] as const;
 const MAX_UPLOAD_REQUEST_BYTES = 12 * 1024 * 1024;
 const READY_WAIT_STEPS_MS = [10, 25, 50];
