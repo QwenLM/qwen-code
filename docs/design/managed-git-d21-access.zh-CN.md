@@ -10,7 +10,7 @@
 
 在新 `READ_COMMITTED` 事务中执行（`requireFreshTransaction` 拒绝嵌套调用）。先用 `WorkspaceFileStore.resolveScope` 不加行锁解析作用域，再按 D20 围栏获取的同向顺序加锁：先锁根所有者 `ma_workspace`（共享锁），普通路径再经 `verifiedRoot` 锁 `ma_storage` 与 `ma_storage_owner`，持锁路径随后锁 `ma_storage_owner`，最后对 `ma_session_worktree` 做 `FOR UPDATE` 当前读核对 `READY`、存储、物理标识及哈希中的修订。该顺序避免相对 `fence.acquire` 出现 `ma_storage`/`ma_workspace` 反向锁序，并使复核与并发工作树阻断或清理串行化。要求会话本人所有、写入者受独占管理、唯一托管 LOCAL 存储具备完成创建回执且注册挂载匹配，拒绝导入、外部存储与复用。禁止父目录查找、嵌套仓库、符号链接和元数据硬链接。每次遍历最多 100000 项、深度小于 128。
 
-目标绑定操作者对应的作用域修订、上下文摘要、操作族、物理存储、公共目录、检出以及托管工作树标识和修订。三项物理引用均使用账本要求的 `LocalStorageOwners.physicalKey`。READY 会话工作树必须精确匹配计划且不能切换分支；调用方复核时必须传入真实派发的操作。索引与引用目标不可混用。HEAD 不属于授权身份。
+目标绑定操作者对应的作用域修订、上下文摘要、操作族、物理存储、公共目录、检出以及托管工作树标识和修订。三项物理引用均使用账本要求的 `LocalStorageOwners.physicalKey`。READY 会话工作树必须精确匹配计划且不能切换分支；目标绑定操作**族**而非单个操作，调用方须在同一族内 resolve 并以该族的操作复核，会话工作树在所有路径都拒绝 `switchBranch`。索引与引用目标不可混用。HEAD 不属于授权身份。
 
 ## 持锁复核
 

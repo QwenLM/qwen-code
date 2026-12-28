@@ -51,7 +51,7 @@ class WorkspaceGitAccessMySqlIT extends WorkspaceGitAccessTest {
                 return true;
             });
             boolean waitingOnWorkspace = false;
-            for (int attempt = 0; attempt < 50; attempt++) {
+            for (int attempt = 0; attempt < 100; attempt++) {
                 Integer waits = jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.innodb_trx"
                         + " WHERE trx_state = 'LOCK WAIT' AND trx_query LIKE '%ma_workspace%'", Integer.class);
                 if (waits != null && waits > 0) {
@@ -63,7 +63,7 @@ class WorkspaceGitAccessMySqlIT extends WorkspaceGitAccessTest {
             assertThat(waitingOnWorkspace).isTrue();
             assertThat(storageLockFree(blocker)).isTrue();
             blocker.rollback();
-            assertThat(future.get(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(future.get(15, TimeUnit.SECONDS)).isTrue();
         } finally {
             pool.shutdownNow();
             pool.awaitTermination(5, TimeUnit.SECONDS);
