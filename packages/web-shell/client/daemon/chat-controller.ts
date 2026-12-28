@@ -14,6 +14,7 @@ import type {
   ModelSelectionController,
   PendingApproval,
   PendingQuestion,
+  PlanApprovalSelection,
   QuestionAnswer,
   SessionChatController,
   SessionOpsController,
@@ -94,7 +95,11 @@ export interface DaemonChatControllerDeps {
     onAdmitted: (promptId: string) => void,
   ): Promise<Admission>;
   cancelPrompt(): Promise<Admission>;
-  submitPermission(requestId: string, optionId: string): Promise<Admission>;
+  submitPermission(
+    requestId: string,
+    optionId: string,
+    planSelection?: PlanApprovalSelection,
+  ): Promise<Admission>;
   submitQuestionAnswers(
     requestId: string,
     answers: readonly QuestionAnswer[],
@@ -505,7 +510,11 @@ export function createDaemonChatController(
         ? { ...out, target: { ...out.target, turnId: cancelTarget } }
         : out;
     },
-    async respondApproval(id: string, optionId: string): Promise<IntentResult> {
+    async respondApproval(
+      id: string,
+      optionId: string,
+      planSelection?: PlanApprovalSelection,
+    ): Promise<IntentResult> {
       if (hasLiveDecision(id) || inFlightRequestIds.has(id)) {
         return { admission: 'rejected', target: target({ requestId: id }) };
       }
@@ -513,7 +522,7 @@ export function createDaemonChatController(
       const { operationId, result } = await intents.dispatch(
         'approval',
         target({ requestId: id }),
-        () => deps.submitPermission(id, optionId),
+        () => deps.submitPermission(id, optionId, planSelection),
       );
       inFlightRequestIds.delete(id);
       if (result.admission !== 'accepted') {

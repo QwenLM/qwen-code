@@ -50,6 +50,7 @@ import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
   BUNDLED_SKILLS_MANIFEST_FILENAME,
   bindSkillBodyErrorHandler,
+  cloneSkillConfig,
   ensureSkillBodyLoaded,
   materializeBundledSkillFromManifest,
   parseBundledSkillsManifest,
@@ -1188,24 +1189,23 @@ export class SkillManager {
               `Extension "${extension.name}" skill "${skill.name}" has invalid priority (${typeof skill.priority}: ${String(skill.priority)}); treating as 0.`,
             );
           }
-          skills.push({
-            ...skill,
-            // The registry identity carries the owner, so two extensions
-            // shipping `pdf` contribute two names and a reader can tell where
-            // a skill came from. The manifest and the workspace
-            // extension-skill store keep using the authored spelling;
-            // `Config.isSkillEnabled` bridges the two.
-            name: qualifySkillName(extension.name, skill.name),
-            authoredName: skill.name,
-            extensionName: extension.name,
-            extensionDisplayName: extension.displayName,
-            // Normalize so downstream consumers reading `skill.priority`
-            // (e.g. the `/skills` display sort) observe the same value
-            // reflected by the warning above.
-            priority: hasInvalidPriority
-              ? 0
-              : (skill.priority as number | undefined),
-          });
+          const cloned = cloneSkillConfig(skill);
+          // The registry identity carries the owner, so two extensions
+          // shipping `pdf` contribute two names and a reader can tell where
+          // a skill came from. The manifest and the workspace
+          // extension-skill store keep using the authored spelling;
+          // `Config.isSkillEnabled` bridges the two.
+          cloned.name = qualifySkillName(extension.name, skill.name);
+          cloned.authoredName = skill.name;
+          cloned.extensionName = extension.name;
+          cloned.extensionDisplayName = extension.displayName;
+          // Normalize so downstream consumers reading `skill.priority`
+          // (e.g. the `/skills` display sort) observe the same value
+          // reflected by the warning above.
+          cloned.priority = hasInvalidPriority
+            ? 0
+            : (skill.priority as number | undefined);
+          skills.push(cloned);
         });
       }
       debugLogger.debug(

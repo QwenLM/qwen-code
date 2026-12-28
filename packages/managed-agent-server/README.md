@@ -257,6 +257,15 @@ structures retain the legacy text fallback; private fields are excluded.
 See the complete design:
 [English](../../docs/design/2026-10-19-managed-inline-tool-details.md) |
 [简体中文](../../docs/design/2026-10-19-managed-inline-tool-details.zh-CN.md).
+Multiple expanded cards in one Session can be queried together through
+`/api/agent/web-shell/v1/tool-details/batch-get` (up to 20 `itemIds` per batch,
+deduplicated within the limit, total response capped at 1 MiB UTF-8 JSON, served
+from one bounded backward history scan of up to 512 transactions and 16 MiB).
+Each entry is keyed by `itemId` with closed status `available`, `unavailable`
+(covering missing records and IDs from another Session without existence leaks),
+or `limit_exceeded`. See
+[English](../../docs/design/2026-12-28-managed-tool-details-batch.md) |
+[简体中文](../../docs/design/2026-12-28-managed-tool-details-batch.zh-CN.md).
 
 ## Tool publication storage
 
@@ -1267,6 +1276,18 @@ Other child Sessions, including those with Hooks or MCP, do not, and neither do
 foreground-only workers or Sessions whose definition pins a Hook catalog without
 an MCP server.
 
+Callers can opt a Session out of `ask_user_question` at creation by passing
+`ask_user_question_enabled: false` to `POST /v1/agents/sessions` or
+`askUserQuestionEnabled: false` to `POST /api/agent/web-shell/v1/sessions/create`
+(requires Harness capability `ask-user-question-control/1`). The setting applies
+from the first Turn (including input submitted at creation), persists across
+idle suspension and Harness reattachment, and is inherited by child Sessions
+spawned from that Session. Omitting the field or passing `true` preserves the
+profile's default eligibility and cannot enable questions on an ineligible
+profile. Disabling `ask_user_question` leaves command/file approvals and
+`exit_plan_mode` unchanged; if a model still attempts `ask_user_question`, the
+Harness returns a clear tool refusal without creating a pending Action.
+
 In a Session with Hooks, PreToolUse and PermissionRequest run before the
 question is shown, in every approval mode, and either may refuse it. A
 PermissionRequest allow has no effect, because only the user can answer.
@@ -2172,16 +2193,65 @@ guards. If your Hook service is on an internal network, start the Worker with
 that Worker, whoever published it, so limit what the Worker can reach with your
 network policy. `169.254.169.254`, `100.100.100.200` and the known metadata host
 names stay refused. Other metadata addresses are inside the ranges that the switch
-opens, for example the AWS container credentials at `169.254.170.2`, so block those
-in the network policy. A local-process Worker takes the variable from the server
-process and an external Worker from its own environment; an SSH Worker does not
-support it.
+opens, for example the AWS addresses `169.254.170.2` (container credentials) and
+`fd00:ec2::254` (instance metadata), so block those in the network policy. An address
+outside the refused ranges, such as `192.0.0.192` on Oracle Cloud, needs the policy even
+without the switch. A local-process Worker takes the variable from the server process
+and an external Worker from its own environment; an SSH Worker does not support it.
 
 See the linked [English design](../../docs/design/2026-10-24-managed-extension-packages.md)
 and [Chinese design](../../docs/design/2026-10-24-managed-extension-packages.zh-CN.md).
 Local focused tests, macOS developer receipts and the existing Linux static-extension
 gate below establish different boundaries. Complete package Linux/SSH cleanup,
 fault injection and real-provider qualification remain separate acceptance gates.
+
+### Platform packages
+
+A deployment can add its own packages to every new Session, for example the Hooks and
+MCP servers of the platform that embeds Managed Agent. Set
+`QWEN_MANAGED_AGENT_PLATFORM_PACKAGES_FILE` to a JSON file:
+
+```json
+{
+  "packages": [
+    {
+      "id": "guard",
+      "revision": "3",
+      "archive": "guard-3.tar.gz",
+      "target": { "platform": "linux", "arch": "any" },
+      "settings": "/run/secrets/guard.json"
+    }
+  ]
+}
+```
+
+- `target` must be the platform and architecture that the package itself declares. Startup
+  does not compare the two; with a mismatch every new Session is refused.
+- `archive` is an original extension ZIP or tar.gz. `settings` is optional and names a
+  JSON object of string values, such as credentials from a Secret. Relative paths start
+  at the directory of the list.
+- The server reads the list, the archives and the settings at startup. An invalid list
+  or a missing archive directory stops startup. A change needs a restart, and changed
+  archive bytes need a new `revision`. It reaches new Sessions only.
+- The caller needs no right to manage extensions and cannot leave the packages out. The
+  deployment needs extension packages (`qwen.managed-agent.extensions.enabled`), an archive
+  directory (`qwen.managed-agent.extensions.artifact-directory`) or its own
+  `ExtensionArchiveStorage` bean, extension execution and a Hosted Harness that advertises
+  `managed-package-preparation/1`.
+  `self-service-enabled` is not needed. Settings are stored encrypted with the Runtime
+  credential key.
+- A Session without a Workspace, or whose tool profile cannot run extensions, is refused
+  with `platform_packages_unsupported`. When a package cannot be installed, the Session
+  is refused with `platform_package_unavailable` and the server log names the package. A
+  later change that drops or replaces a package is refused with
+  `platform_package_required`.
+- Child agents are off in these Sessions, because some children start without their
+  parent's packages and would run tools without its Hooks.
+- Skill grants and MCP `trust: true` need the source ID `platform-packages` in the
+  matching `*-allowed-sources` list.
+
+An embedding application can supply the list itself with a
+`ManagedPlatformPackageSource` bean, which replaces the file.
 
 ## Managed-only Skill and MCP installation
 

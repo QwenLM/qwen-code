@@ -565,7 +565,8 @@ export async function readGitHubRepoIdentity(
   const gitVersion = dirs.directoryVersion(check.gitRoot);
   const cwdVersion = dirs.directoryVersion(dirs.base);
   if (!gitVersion || !cwdVersion) throw new Error();
-  return createHash('sha256')
+  const key = createHash('sha256')
     .update(JSON.stringify([gitVersion, cwdVersion, host, target.repo]))
     .digest('hex');
+  return { key, repo: target.repo };
 }
