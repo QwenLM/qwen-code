@@ -294,7 +294,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     'Create a workspace from an existing directory on the remote worker.',
   workspaceAllowedRootsHint: 'Allowed roots (tap to fill):',
   workspacePathHint:
-    'Enter a path under an allowed root, then probe it before creating.',
+    'Enter a path under an allowed root. Probe to verify it; Create re-checks the directory before materializing.',
   workspacePathLabel: 'Remote directory path',
   workspacePathPlaceholder: '/path/to/repository',
   workspaceDisplayNameLabel: 'Workspace display name (optional)',
@@ -502,7 +502,8 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   workspaceBindTitle: (nodeName) => `在 ${nodeName} 上绑定工作区`,
   workspaceBindDescription: '使用远程 Worker 上已有的目录创建工作区。',
   workspaceAllowedRootsHint: '允许的根目录（点击填入）：',
-  workspacePathHint: '请输入允许根目录下的路径，然后先探测目录再创建工作区。',
+  workspacePathHint:
+    '请输入允许根目录下的路径。可先探测校验；创建时会再次校验目录。',
   workspacePathLabel: '远端目录路径',
   workspacePathPlaceholder: '/path/to/repository',
   workspaceDisplayNameLabel: '工作区名称（可选）',

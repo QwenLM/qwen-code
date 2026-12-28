@@ -826,6 +826,9 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     const dialog = portalRoot.querySelector(
       '[data-testid="worker-workspace-bind-dialog"]',
     )!;
+    expect(
+      dialog.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
     await act(async () => {
       findButtonByText(dialog, 'Probe directory')!.click();
     });
@@ -861,6 +864,14 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     await vi.waitFor(() => {
       expect(onWorkspaceCreated).toHaveBeenCalledTimes(1);
     });
+    await vi.waitFor(() => {
+      expect(
+        dialog.querySelector('[data-testid="workspace-created-result"]'),
+      ).not.toBeNull();
+    });
+    expect(
+      dialog.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
   });
 
   it('stops waiting when the registered worker is revoked', async () => {

@@ -338,6 +338,12 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     probeAllowed && activeProbe?.canonicalPath
       ? activeProbe.canonicalPath.trim()
       : cleanTargetPath;
+  const canCreate =
+    !createBusy &&
+    Boolean(node) &&
+    Boolean(cleanTargetPath) &&
+    !probeBlocked &&
+    (!fromWizard || (probeAllowed && !createdWorkspace));
 
   const probeReason = probeBlockedReason ?? 'local_policy_denied';
 
@@ -607,7 +613,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
             </fieldset>
           </div>
 
-          {summaryPath && !probeBlocked && (
+          {summaryPath && canCreate && (
             <div className="shrink-0 pb-3">
               <p
                 className="max-h-16 overflow-y-auto text-xs text-muted-foreground [overflow-wrap:anywhere]"
@@ -633,16 +639,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
             >
               {copy.close}
             </Button>
-            <Button
-              type="submit"
-              disabled={
-                createBusy ||
-                !node ||
-                !targetPath.trim() ||
-                probeBlocked ||
-                (fromWizard && (!probeAllowed || !!createdWorkspace))
-              }
-            >
+            <Button type="submit" disabled={!canCreate}>
               {createBusy ? copy.workspaceCreating : copy.workspaceCreate}
             </Button>
           </DialogFooter>
