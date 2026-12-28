@@ -90,6 +90,38 @@ it.each([true, false, undefined, 'true'])(
 );
 
 it.each([
+  [
+    'non-tool-call source',
+    {
+      ...action,
+      inboxResponseEligible: true,
+      source: { kind: 'user_operation', id: 'call-approve' },
+    },
+  ],
+  [
+    'source id differs from functionCallId',
+    {
+      ...action,
+      inboxResponseEligible: true,
+      source: { kind: 'tool_call', id: 'other-call' },
+    },
+  ],
+  [
+    'already decided with a decision receipt',
+    {
+      ...action,
+      inboxResponseEligible: true,
+      decisionReceiptId: 'receipt-1',
+    },
+  ],
+])('projects Inbox eligibility false for %s', async (_name, act) => {
+  const { provider } = setup({ data: [act], hasMore: false });
+  expect(await provider.actions!.listPending('a', request)).toMatchObject([
+    { actionId: 'approve', inboxResponseEligible: false },
+  ]);
+});
+
+it.each([
   ['blank toolName', { ...action, toolName: ' ' }],
   [
     'permission option description object',

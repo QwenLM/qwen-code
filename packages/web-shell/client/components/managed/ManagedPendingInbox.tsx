@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ListChecksIcon, RefreshCwIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -17,7 +17,10 @@ import {
   DialogTrigger,
 } from '../ui/dialog';
 import { Input } from '../ui/input';
-import type { ManagedAgentProvider } from './managed-agent-provider';
+import type {
+  ManagedAgentActionResponse,
+  ManagedAgentProvider,
+} from './managed-agent-provider';
 import {
   fetchManagedFleetSnapshot,
   MAX_MANAGED_FLEET_SESSIONS,
@@ -50,6 +53,12 @@ export function ManagedPendingInbox({
       : undefined;
   const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState<ManagedFleetPendingItem>();
+  const [retryAnswer, setRetryAnswer] = useState<{
+    locator: string;
+    response: ManagedAgentActionResponse;
+  }>();
+  const searchRef = useRef<HTMLInputElement>(null);
+  const lastDetail = useRef<ManagedFleetPendingItem | undefined>(undefined);
   const detail =
     open &&
     snapshot &&
@@ -58,12 +67,44 @@ export function ManagedPendingInbox({
     snapshot.pendingQueue.includes(selected)
       ? selected
       : undefined;
+  useEffect(() => {
+    setRetryAnswer(undefined);
+    lastDetail.current = undefined;
+  }, [provider, clientId]);
+  useEffect(() => {
+    if (!open) {
+      lastDetail.current = undefined;
+      return;
+    }
+    if (detail) {
+      lastDetail.current = detail;
+      return;
+    }
+    const previous = lastDetail.current;
+    if (!previous) return;
+    lastDetail.current = undefined;
+    const row = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-web-shell-managed-pending-item]',
+      ),
+    ).find(
+      (element) =>
+        element.dataset.webShellManagedPendingItem === previous.actionId,
+    );
+    const target =
+      row?.querySelector<HTMLButtonElement>(
+        '[data-web-shell-managed-pending-open]',
+      ) ?? searchRef.current;
+    target?.focus();
+  }, [detail, open]);
   function jump(item: ManagedFleetPendingItem) {
     changeOpen(false);
+    setRetryAnswer(undefined);
     onOpenSession(item);
   }
   function refresh() {
     setSelected(undefined);
+    setRetryAnswer(undefined);
     setResult(undefined);
     setRevision((value) => value + 1);
   }
@@ -109,7 +150,15 @@ export function ManagedPendingInbox({
           <span className="truncate">{t('sessionsOverview.fleet.inbox')}</span>
         </Button>
       </DialogTrigger>
-      <DialogContent className="grid-cols-1 sm:max-w-[min(42rem,calc(100%-2rem))]">
+      <DialogContent
+        className="grid-cols-1 sm:max-w-[min(42rem,calc(100%-2rem))]"
+        onEscapeKeyDown={(event) => {
+          if (detail) {
+            event.preventDefault();
+            setSelected(undefined);
+          }
+        }}
+      >
         <DialogHeader className="pe-6">
           <DialogTitle>{t('sessionsOverview.fleet.inbox')}</DialogTitle>
           <DialogDescription>
@@ -123,6 +172,18 @@ export function ManagedPendingInbox({
             item={detail}
             provider={provider}
             clientId={clientId}
+            retryAnswer={
+              retryAnswer?.locator === detail.inboxTarget
+                ? retryAnswer?.response
+                : undefined
+            }
+            onRetryAnswer={(response) =>
+              setRetryAnswer(
+                response
+                  ? { locator: detail.inboxTarget ?? '', response }
+                  : undefined,
+              )
+            }
             onBack={() => setSelected(undefined)}
             onOpen={() => jump(detail)}
             onComplete={refresh}
@@ -131,6 +192,7 @@ export function ManagedPendingInbox({
           <>
             <div className="flex items-center gap-2">
               <Input
+                ref={searchRef}
                 type="search"
                 aria-label={t('common.search')}
                 placeholder={t('common.search')}

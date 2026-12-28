@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { ManagedPendingInbox } from './ManagedPendingInbox';
 import type {
+  ManagedAgentPendingAction,
   ManagedAgentPendingPermissionAction,
   ManagedAgentProvider,
 } from './managed-agent-provider';
@@ -112,6 +113,7 @@ async function press(label = 'Yes, allow once') {
 afterEach(() => {
   if (root) act(() => root.unmount());
   host.remove();
+  vi.useRealTimers();
 });
 
 it('leaves unsupported and incomplete input on the jump path', () => {
@@ -402,18 +404,10 @@ it.each(['forbidden', 'unknown', 'accepted', 'remount'])(
     if (failure === 'remount') {
       await act(async () => root.render(null));
       await open();
-      await press('Blue');
-      listPending.mockRejectedValueOnce(Error('offline'));
+      expect(button('Try again')).toBeUndefined();
+      expect(button('Submit').disabled).toBe(true);
       await press('Submit');
       expect(respond).toHaveBeenCalledTimes(1);
-      await press('Submit');
-      expect(respond).toHaveBeenCalledTimes(1);
-      await press('Red');
-      await press('Submit');
-      expect(respond).toHaveBeenCalledTimes(2);
-      expect(respond.mock.calls[1]?.[2].idempotencyKey).toBe(
-        respond.mock.calls[0]?.[2].idempotencyKey,
-      );
       return;
     }
     if (failure === 'unknown') {
@@ -513,7 +507,7 @@ it('rejects a different locator and a receiptless completion for an admitted att
   expect(confirmResponse).toHaveBeenCalledTimes(2);
 });
 
-it('refuses a changed question answer after reopening an unknown outcome with feedback', async () => {
+it('restores the explicit question retry after reopening the detail within the same page', async () => {
   const { open, listPending, respond } = setup();
   const question = {
     kind: 'question' as const,
@@ -540,16 +534,250 @@ it('refuses a changed question answer after reopening an unknown outcome with fe
     ],
   };
   listPending.mockResolvedValue([question]);
-  respond.mockRejectedValueOnce(Error('offline'));
+  respond
+    .mockRejectedValueOnce(Error('offline'))
+    .mockImplementationOnce(async (_, __, options) => {
+      options.onAccepted?.(op);
+      options.onSettlement?.(decided);
+    });
   await open();
   await press('Red');
   await press('Submit');
   expect(respond).toHaveBeenCalledTimes(1);
-  await act(async () => root.render(null));
-  await open();
+  expect(button('Try again')).toBeTruthy();
+  expect(button('Submit').disabled).toBe(true);
+  await press('back');
+  await click('[data-web-shell-managed-pending-open]');
   expect(document.body.textContent).toContain('could not be confirmed');
-  await press('Blue');
-  await press('Submit');
-  expect(respond).toHaveBeenCalledTimes(1);
-  expect(document.body.textContent).toContain('Failed to submit answer');
+  expect(button('Submit').disabled).toBe(true);
+  await press('Try again');
+  expect(respond).toHaveBeenCalledTimes(2);
+  expect(respond.mock.calls[1]?.[2].idempotencyKey).toBe(
+    respond.mock.calls[0]?.[2].idempotencyKey,
+  );
+});
+
+it('returns focus to the row that opened the detail and falls back to search after completion', async () => {
+  const { open, respond } = setup();
+  await open();
+  expect(document.activeElement?.textContent?.toLowerCase()).toContain('back');
+  await press('back');
+  expect(document.activeElement).toBe(
+    document.querySelector('[data-web-shell-managed-pending-open]'),
+  );
+  await click('[data-web-shell-managed-pending-open]');
+  respond.mockImplementationOnce(async (_, __, options) => {
+    options.onAccepted?.(op);
+    options.onSettlement?.(decided);
+  });
+  await press();
+  expect(document.activeElement).toBe(
+    document.querySelector('input[type="search"]'),
+  );
+});
+
+it('steps back on Escape in the detail and closes the Inbox from the list', async () => {
+  const { open } = setup();
+  await open();
+  expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+  await act(async () => {
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+  const search = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  );
+  expect(search).toBeTruthy();
+  expect(document.activeElement).toBe(
+    document.querySelector('[data-web-shell-managed-pending-open]'),
+  );
+  await act(async () => {
+    search!.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('navigates instead of opening an eligible row whose expiry has passed', async () => {
+  const { render, jump, respond } = setup();
+  await render();
+  await click('[data-web-shell-pending-inbox]');
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(action.expiresAt + 1);
+  try {
+    await click('[data-web-shell-managed-pending-open]');
+  } finally {
+    clock.mockRestore();
+  }
+  expect(jump).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'a' }));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(button('Yes, allow once')).toBeUndefined();
+  expect(respond).not.toHaveBeenCalled();
+});
+
+it('distinguishes a failed target read from a vanished target and retries it', async () => {
+  const { render, listPending, respond } = setup();
+  await render();
+  await click('[data-web-shell-pending-inbox]');
+  listPending.mockRejectedValueOnce(Error('502'));
+  await click('[data-web-shell-managed-pending-open]');
+  expect(document.body.textContent).not.toContain(
+    'The request you opened is unavailable.',
+  );
+  expect(document.body.textContent).toContain(
+    'Pending requests could not be loaded.',
+  );
+  await press('Try again');
+  expect(button('Yes, allow once')).toBeTruthy();
+  expect(respond).not.toHaveBeenCalled();
+});
+
+it('keeps the detail retryable when the pre-send target read fails', async () => {
+  const { open, listPending, respond } = setup();
+  await open();
+  listPending.mockRejectedValueOnce(Error('502'));
+  await press('Yes, allow once');
+  expect(respond).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain(
+    'The request you opened is unavailable.',
+  );
+  expect(document.body.textContent).toContain(
+    'Pending requests could not be loaded.',
+  );
+  await press('Try again');
+  expect(button('Yes, allow once')).toBeTruthy();
+  expect(respond).not.toHaveBeenCalled();
+});
+
+it('expires an open detail by timer and clears the timer on unmount', async () => {
+  const { open } = setup();
+  vi.useFakeTimers({ now: Date.now() });
+  const clear = vi.spyOn(globalThis, 'clearTimeout');
+  try {
+    await open();
+    expect(button('Yes, allow once')).toBeTruthy();
+    await act(async () => {
+      vi.advanceTimersByTime(action.expiresAt - Date.now() + 1);
+    });
+    expect(document.body.textContent).toContain(
+      'The request you opened is unavailable.',
+    );
+    expect(button('Yes, allow once')).toBeUndefined();
+    await act(async () => root.render(null));
+    expect(clear).toHaveBeenCalled();
+  } finally {
+    clear.mockRestore();
+  }
+});
+
+it('keeps Check status reachable when an admitted detail expires', async () => {
+  const { open, respond } = setup();
+  respond.mockImplementationOnce(async (_, __, options) => {
+    options.onAccepted?.(op);
+    throw { status: 403 };
+  });
+  vi.useFakeTimers({ now: Date.now() });
+  await open();
+  await press();
+  expect(button('Check status')).toBeTruthy();
+  await act(async () => {
+    vi.advanceTimersByTime(action.expiresAt - Date.now() + 1);
+  });
+  expect(button('Check status')).toBeTruthy();
+  expect(document.body.textContent).not.toContain(
+    'The request you opened is unavailable.',
+  );
+});
+
+it('rejects non-canonical or unsupported structured questions', () => {
+  const baseQuestion = {
+    sessionId: 'owner',
+    actionId: 'a',
+    functionCallId: 'call',
+    inputRevision: 1,
+    policyRevision: 'hosted-user-question/1',
+    expiresAt: Date.now() + 600000,
+    inboxResponseEligible: true,
+    kind: 'question',
+    toolName: 'ask_user_question',
+    questions: [
+      {
+        id: 'q1',
+        prompt: 'Pick one',
+        multiple: false,
+        required: true,
+        allowText: true,
+        options: [
+          { id: 'q1o1', label: 'Red', description: 'Warm' },
+          { id: 'q1o2', label: 'Blue', description: 'Cool' },
+        ],
+      },
+    ],
+  };
+  expect(
+    inboxTarget(baseQuestion as unknown as ManagedAgentPendingAction, 'owner'),
+  ).toBeDefined();
+  const withQuestion = (patch: Record<string, unknown>) =>
+    ({
+      ...baseQuestion,
+      questions: [{ ...baseQuestion.questions![0], ...patch }],
+    }) as ManagedAgentPendingAction;
+  const patches: ManagedAgentPendingAction[] = [
+    { ...baseQuestion, questions: [] },
+    {
+      ...baseQuestion,
+      questions: [1, 2, 3, 4, 5].map((index) => ({
+        ...baseQuestion.questions![0],
+        id: `q${index}`,
+      })),
+    },
+    withQuestion({ required: false }),
+    withQuestion({ multiple: 'no' }),
+    withQuestion({ allowText: false }),
+    withQuestion({ prompt: ' ' }),
+    withQuestion({ id: 'other' }),
+    withQuestion({ options: [baseQuestion.questions![0].options[0]] }),
+    withQuestion({
+      options: [1, 2, 3, 4, 5].map((index) => ({
+        ...baseQuestion.questions![0].options[0],
+        id: `q1o${index}`,
+      })),
+    }),
+    withQuestion({
+      options: [
+        { ...baseQuestion.questions![0].options[0], id: 'other' },
+        baseQuestion.questions![0].options[1],
+      ],
+    }),
+    withQuestion({
+      options: [
+        { ...baseQuestion.questions![0].options[0], label: ' ' },
+        baseQuestion.questions![0].options[1],
+      ],
+    }),
+    withQuestion({
+      options: [
+        { ...baseQuestion.questions![0].options[0], description: ' ' },
+        baseQuestion.questions![0].options[1],
+      ],
+    }),
+    withQuestion({
+      options: [
+        { ...baseQuestion.questions![0].options[0], recommended: false },
+        baseQuestion.questions![0].options[1],
+      ],
+    }),
+  ];
+  for (const invalid of patches)
+    expect(inboxTarget(invalid, 'owner')).toBeUndefined();
 });

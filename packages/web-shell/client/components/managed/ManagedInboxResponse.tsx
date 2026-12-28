@@ -40,6 +40,8 @@ export function ManagedInboxResponse({
   onBack,
   onOpen,
   onComplete,
+  retryAnswer,
+  onRetryAnswer,
 }: {
   item: ManagedFleetPendingItem;
   provider: ManagedAgentProvider;
@@ -47,6 +49,8 @@ export function ManagedInboxResponse({
   onBack: () => void;
   onOpen: () => void;
   onComplete: () => void;
+  retryAnswer?: ManagedAgentActionResponse;
+  onRetryAnswer?: (response: ManagedAgentActionResponse | undefined) => void;
 }) {
   const { t } = useI18n();
   const [action, setAction] = useState<ManagedAgentPendingAction>();
@@ -62,10 +66,13 @@ export function ManagedInboxResponse({
   const [answerError, setAnswerError] = useState(false);
   const [expired, setExpired] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
+  const [readAttempt, setReadAttempt] = useState(0);
   const [pending, setPending] = useState(false);
   const [tooLarge, setTooLarge] = useState(false);
-  const [originalAnswer, setOriginalAnswer] =
-    useState<ManagedAgentActionResponse>();
+  const originalAnswer = retryAnswer;
+  const setOriginalAnswer =
+    onRetryAnswer ?? ((_: ManagedAgentActionResponse | undefined) => {});
   const controller = useRef<AbortController | undefined>(undefined);
   const sending = useRef(false);
   const back = useRef<HTMLButtonElement>(null);
@@ -79,6 +86,7 @@ export function ManagedInboxResponse({
   );
   useLayoutEffect(() => {
     back.current?.focus();
+    setReadFailed(false);
     const current = new AbortController();
     controller.current = current;
     const { signal } = current;
@@ -95,14 +103,14 @@ export function ManagedInboxResponse({
         }
       },
       () => {
-        if (!signal.aborted) setUnavailable(true);
+        if (!signal.aborted) setReadFailed(true);
       },
     );
     return () => {
       current.abort();
       clearTimeout(timer);
     };
-  }, [provider, clientId, item]);
+  }, [provider, clientId, item, readAttempt]);
   async function submit(response?: ManagedAgentActionResponse) {
     const signal = controller.current?.signal;
     if (!signal || signal.aborted || !action || sending.current || unavailable)
@@ -111,10 +119,15 @@ export function ManagedInboxResponse({
     setPending(true);
     let attempted = false;
     try {
-      const fresh =
-        response === undefined
-          ? action
-          : await readInboxTarget(provider, clientId, item, signal);
+      let fresh: ManagedAgentPendingAction | undefined = action;
+      if (response !== undefined) {
+        try {
+          fresh = await readInboxTarget(provider, clientId, item, signal);
+        } catch {
+          if (!signal.aborted) setReadFailed(true);
+          return false;
+        }
+      }
       if (signal.aborted) return false;
       if (!fresh || (response !== undefined && fresh.expiresAt <= Date.now())) {
         setUnavailable(true);
@@ -161,6 +174,7 @@ export function ManagedInboxResponse({
     state === 'busy' ||
     state === 'check' ||
     state === 'forbidden' ||
+    (state === 'retry' && !retry) ||
     !!retry;
   return (
     <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
@@ -184,6 +198,13 @@ export function ManagedInboxResponse({
       state === 'blocked' ||
       (expired && state !== 'check' && state !== 'forbidden') ? (
         <p role="alert">{t('sessionsOverview.fleet.inboxUnavailable')}</p>
+      ) : readFailed ? (
+        <>
+          <p role="alert">{t('managed.approval.loadFailed')}</p>
+          <Button onClick={() => setReadAttempt((value) => value + 1)}>
+            {t('common.retry')}
+          </Button>
+        </>
       ) : !action || !request ? (
         <p role="status">{t('common.loading')}</p>
       ) : (
@@ -265,8 +286,6 @@ export function ManagedInboxResponse({
               disabled={disabled}
               showBrowserNotifications={false}
               keyboardActive={false}
-              escapeDismisses
-              onDismiss={onBack}
               onConfirm={async (id, option) => {
                 if (id === action.actionId) await submit(option);
               }}
