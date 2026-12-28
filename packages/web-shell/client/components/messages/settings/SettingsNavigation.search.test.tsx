@@ -4,15 +4,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { SettingsSearch } from './SettingsNavigation';
-
 let root: Root;
 const container = document.createElement('div');
-
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
 });
-
 function renderSearch(
   searchQuery: string,
   onSearchQueryChange: (value: string) => void,
@@ -31,7 +28,6 @@ function renderSearch(
   );
   return container.querySelector<HTMLInputElement>('input[role="searchbox"]')!;
 }
-
 describe('SettingsSearch', () => {
   it('ignores Escape while an IME composition is in progress', () => {
     const onChange = vi.fn();
@@ -48,7 +44,6 @@ describe('SettingsSearch', () => {
     expect(event.defaultPrevented).toBe(false);
     expect(onChange).not.toHaveBeenCalled();
   });
-
   it('returns focus to the search input when the clear button is used', () => {
     const onChange = vi.fn();
     const input = renderSearch('abc', onChange);

@@ -5,6 +5,7 @@ import { I18nProvider } from '../../i18n';
 import { DaemonAvailability } from '../../daemon/availability.js';
 import { DaemonAvailabilityContext } from '../../daemon/availability-context.js';
 import { cleanupReact, flushReact, mountReact } from '../../test/reactHarness';
+import { guardCoveredHostSwitch } from './host-switch-guard';
 
 const state = vi.hoisted(() => ({
   baseUrl: '',
@@ -662,5 +663,21 @@ describe('WorkspaceSection storageKey', () => {
     } finally {
       window.matchMedia = originalMatchMedia;
     }
+  });
+
+  it('guards a covered-host switch once before focusing and refreshing', () => {
+    const focusHost = vi.fn();
+    const afterFocus = vi.fn();
+    let run: (() => void) | undefined;
+    const guard = vi.fn((action: () => void) => {
+      run = action;
+    });
+    guardCoveredHostSwitch(guard, focusHost, afterFocus);
+    expect(guard).toHaveBeenCalledOnce();
+    expect(focusHost).not.toHaveBeenCalled();
+    expect(afterFocus).not.toHaveBeenCalled();
+    act(() => run?.());
+    expect(focusHost).toHaveBeenCalledOnce();
+    expect(afterFocus).toHaveBeenCalledOnce();
   });
 });

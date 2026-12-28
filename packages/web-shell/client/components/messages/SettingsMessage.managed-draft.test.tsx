@@ -12,7 +12,6 @@ import {
   noop,
   subDialogSetting,
 } from '../../test/settingsMessageHarness';
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
   ...(await importOriginal<
     typeof import('@qwen-code/web-shell/daemon-react-sdk')
@@ -28,18 +27,15 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
     },
   }),
 }));
-
 vi.mock('../../daemon/session/DaemonSessionProvider', () => ({
   useDaemonWorkspaceEventSignals: () => undefined,
 }));
-
 const models = [
   { modelId: 'a', label: 'Alpha', reasoningEfforts: ['high', 'low'] },
   { modelId: 'b', label: 'Beta' },
 ];
 const user = { modelId: 'a', reasoningEffort: 'high' };
 const workspace = { modelId: 'a', reasoningEffort: 'low' };
-
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 afterEach(() => {
   for (const { root, container } of mounted.splice(0)) {
@@ -47,13 +43,11 @@ afterEach(() => {
     container.remove();
   }
 });
-
 async function flush() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
-
 type RenderOptions = {
   initialCategory?: string;
   initialScope?: 'user' | 'workspace';
@@ -67,7 +61,6 @@ type RenderOptions = {
     guard: ((action: () => void, onCancel?: () => void) => void) | null,
   ) => void;
 };
-
 async function renderManagedSettings(options: RenderOptions = {}) {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -157,7 +150,6 @@ async function renderManagedSettings(options: RenderOptions = {}) {
     },
   };
 }
-
 async function chooseOption(trigger: HTMLElement, label: string) {
   await act(async () => {
     trigger.dispatchEvent(
@@ -174,14 +166,12 @@ async function chooseOption(trigger: HTMLElement, label: string) {
     );
   });
 }
-
 async function choose(container: HTMLElement, index: number, label: string) {
   await chooseOption(
     container.querySelectorAll<HTMLButtonElement>('[role=combobox]')[index],
     label,
   );
 }
-
 async function chooseModel(container: HTMLElement, label: string) {
   await chooseOption(
     container.querySelector<HTMLButtonElement>(
@@ -190,7 +180,6 @@ async function chooseModel(container: HTMLElement, label: string) {
     label,
   );
 }
-
 function setSearchValue(container: HTMLElement, value: string) {
   const input = container.querySelector<HTMLInputElement>(
     'input[role="searchbox"]',
@@ -204,7 +193,6 @@ function setSearchValue(container: HTMLElement, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
-
 function clickCategory(container: HTMLElement, label: string) {
   const button = Array.from(
     container.querySelectorAll<HTMLButtonElement>('nav button'),
@@ -212,7 +200,6 @@ function clickCategory(container: HTMLElement, label: string) {
   if (!button) throw new Error(`category ${label} not found`);
   act(() => button.click());
 }
-
 function buttonIn(root: ParentNode, text: string): HTMLButtonElement {
   const button = Array.from(
     root.querySelectorAll<HTMLButtonElement>('button'),
@@ -220,7 +207,6 @@ function buttonIn(root: ParentNode, text: string): HTMLButtonElement {
   if (!button) throw new Error(`button "${text}" not found`);
   return button;
 }
-
 const alertDialog = () =>
   document.querySelector<HTMLElement>('[role="alertdialog"]');
 const indicator = (container: HTMLElement) =>
@@ -229,19 +215,16 @@ const modelSelect = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('[aria-label="New session model"]');
 const modifiedButton = (container: HTMLElement) =>
   container.querySelector<HTMLButtonElement>('[data-filter-modified-only]')!;
-
 describe('SettingsMessage managed model default draft guard', () => {
   it('tracks Managed defaults and guards category, search, and scope changes', async () => {
     const { container, fetchMock } = await renderManagedSettings();
     expect(modelSelect(container)).not.toBeNull();
     expect(indicator(container)).toBeNull();
-
     await choose(container, 1, 'Beta');
     expect(indicator(container)).not.toBeNull();
     const dirtyUnload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(dirtyUnload);
     expect(dirtyUnload.defaultPrevented).toBe(true);
-
     clickCategory(container, 'General');
     let dialog = alertDialog();
     expect(dialog).not.toBeNull();
@@ -249,7 +232,6 @@ describe('SettingsMessage managed model default draft guard', () => {
     act(() => buttonIn(dialog!, 'Continue editing').click());
     expect(alertDialog()).toBeNull();
     expect(modelSelect(container)?.textContent).toContain('Beta');
-
     setSearchValue(container, 'zzz-missing');
     expect(alertDialog()).toBeNull();
     expect(
@@ -261,13 +243,11 @@ describe('SettingsMessage managed model default draft guard', () => {
     const hiddenUnload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(hiddenUnload);
     expect(hiddenUnload.defaultPrevented).toBe(true);
-
     setSearchValue(container, '');
     await flush();
     expect(modelSelect(container)?.textContent).toContain('Beta');
     expect(modelSelect(container)?.closest('.hidden')).toBeNull();
     expect(indicator(container)).not.toBeNull();
-
     await choose(container, 1, 'Beta');
     await choose(container, 0, 'Workspace · Project');
     dialog = alertDialog();
@@ -292,25 +272,21 @@ describe('SettingsMessage managed model default draft guard', () => {
       ).length,
     ).toBeGreaterThan(queriesBefore);
   });
-
   it('keeps the Managed draft mounted when Modified only hides the card', async () => {
     const { container } = await renderManagedSettings();
     await choose(container, 1, 'Beta');
     expect(indicator(container)).not.toBeNull();
-
     act(() => modifiedButton(container).click());
     expect(alertDialog()).toBeNull();
     expect(modifiedButton(container).getAttribute('aria-pressed')).toBe('true');
     expect(indicator(container)).not.toBeNull();
     expect(modelSelect(container)?.closest('.hidden')).not.toBeNull();
-
     act(() => modifiedButton(container).click());
     await flush();
     expect(modelSelect(container)?.textContent).toContain('Beta');
     expect(modelSelect(container)?.closest('.hidden')).toBeNull();
     expect(indicator(container)).not.toBeNull();
   });
-
   it('guards the secondary workspace selector while a Managed draft is unsaved', async () => {
     const onWorkspaceChange = vi.fn();
     const { container } = await renderManagedSettings({
@@ -353,7 +329,6 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(onWorkspaceChange).toHaveBeenCalledExactlyOnceWith('/repo/b');
     expect(indicator(container)).toBeNull();
   });
-
   it('guards a focusRequest category jump while a Managed draft is unsaved', async () => {
     const onNavigationChange = vi.fn();
     const { container, rerender } = await renderManagedSettings({
@@ -365,7 +340,6 @@ describe('SettingsMessage managed model default draft guard', () => {
       Array.from(container.querySelectorAll<HTMLButtonElement>('nav button'))
         .find((button) => button.getAttribute('aria-current') === 'page')
         ?.textContent?.trim();
-
     await rerender({
       initialCategory: 'General',
       focusRequest: { targetId: 'setting:some', nonce: 1 },
@@ -376,7 +350,6 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(modelSelect(container)?.textContent).toContain('Beta');
     expect(activeCategory()).toContain('Model');
     expect(onNavigationChange).toHaveBeenCalledWith({ category: 'Model' });
-
     await rerender({
       initialCategory: 'General',
       focusRequest: { targetId: 'setting:some', nonce: 2 },
@@ -388,7 +361,6 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(indicator(container)).toBeNull();
     expect(activeCategory()).toContain('General');
   });
-
   it('does not replay a cancelled focusRequest after the draft is saved', async () => {
     const { container, rerender } = await renderManagedSettings();
     await choose(container, 1, 'Beta');
@@ -420,7 +392,6 @@ describe('SettingsMessage managed model default draft guard', () => {
         ?.value,
     ).toBe('');
   });
-
   it('registers a close guard that confirms or cancels before leaving', async () => {
     const registerCloseGuard =
       vi.fn<
@@ -455,7 +426,6 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(cancel).toHaveBeenCalledOnce();
     expect(cancel2).toHaveBeenCalledOnce();
   });
-
   it('consumes the echoed initialCategory after a manual Model switch without prompting', async () => {
     const onNavigationChange = vi.fn();
     const { container, rerender } = await renderManagedSettings({
@@ -466,12 +436,10 @@ describe('SettingsMessage managed model default draft guard', () => {
     await flush();
     await chooseModel(container, 'Beta');
     expect(indicator(container)).not.toBeNull();
-
     clickCategory(container, 'Model');
     expect(onNavigationChange).toHaveBeenCalledWith({ category: 'Model' });
     expect(alertDialog()).toBeNull();
     expect(modelSelect(container)?.textContent).toContain('Beta');
-
     await rerender({
       initialCategory: 'Model',
       onNavigationChange,
@@ -480,7 +448,6 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(indicator(container)).not.toBeNull();
     expect(modelSelect(container)?.textContent).toContain('Beta');
   });
-
   it('guards external category targets with scope changes and restores both on continue editing', async () => {
     const onNavigationChange = vi.fn();
     const { container, rerender } = await renderManagedSettings({
@@ -490,7 +457,6 @@ describe('SettingsMessage managed model default draft guard', () => {
     });
     await chooseModel(container, 'Beta');
     expect(indicator(container)).not.toBeNull();
-
     await rerender({
       initialCategory: 'General',
       initialScope: 'user',
@@ -499,7 +465,6 @@ describe('SettingsMessage managed model default draft guard', () => {
     const dialog = alertDialog();
     expect(dialog).not.toBeNull();
     expect(indicator(container)).not.toBeNull();
-
     act(() => buttonIn(dialog!, 'Continue editing').click());
     expect(alertDialog()).toBeNull();
     expect(onNavigationChange).toHaveBeenCalledWith({
@@ -509,7 +474,6 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(indicator(container)).not.toBeNull();
     expect(modelSelect(container)?.textContent).toContain('Beta');
   });
-
   it('clears the close guard when SettingsMessage unmounts', async () => {
     const registerCloseGuard =
       vi.fn<

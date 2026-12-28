@@ -740,6 +740,7 @@ import {
 import { withDictationSettings } from './settings/dictation-settings';
 import { useVoiceModelPicker } from './settings/use-voice-model-picker';
 import { WorkspaceDirectoriesSection } from './components/workspaces/WorkspaceDirectoriesSection';
+import { guardCoveredHostSwitch } from './components/workspaces/host-switch-guard';
 import { CodexDiagnostics } from './components/messages/CodexDiagnostics';
 import { DesktopConversationsSection } from './components/desktop/DesktopConversationsSection';
 import {
@@ -12770,10 +12771,14 @@ export function App({
           // error: say so instead of opening a partial split silently.
           pushToast('info', t('session.splitAddFailed'));
         }
-        if (result.kept.length === 0) {
+        const kept = result.kept;
+        if (!areSessionIdsEqual(requested, kept)) {
+          onSplitSessionIdsChangeRef.current?.(kept);
+        }
+        if (kept.length === 0) {
           return;
         }
-        setSplitSessionIds(result.kept);
+        setSplitSessionIds(kept);
         setMainView('split');
       });
     },
@@ -12905,8 +12910,8 @@ export function App({
       return;
     }
     void sanitizeSplitSessionIds(requested).then((result) => {
-      settlePendingSplitOpen(generation);
       if (splitClassificationGenerationRef.current !== generation) {
+        settlePendingSplitOpen(generation);
         if (
           splitClassificationStartGenerationRef.current !==
           splitClassificationGenerationRef.current
@@ -12915,7 +12920,6 @@ export function App({
         }
         return;
       }
-      setSplitViewSettled(true);
       if (result.transientFailures.length > 0) {
         // A named session was lost to a transient (non-404) classification
         // error: say so instead of opening a partial split silently.
@@ -12928,6 +12932,8 @@ export function App({
           areSessionIdsEqual(kept, previousPaneIds) &&
           mainViewRef.current === 'split'
         ) {
+          settlePendingSplitOpen(generation);
+          setSplitViewSettled(true);
           if (!areSessionIdsEqual(requested, kept)) {
             onSplitSessionIdsChangeRef.current?.(kept);
           }
@@ -12936,6 +12942,8 @@ export function App({
         runPanelChange(
           null,
           () => {
+            settlePendingSplitOpen(generation);
+            setSplitViewSettled(true);
             setSplitSessionIds((previous) =>
               areSessionIdsEqual(previous, kept) ? previous : kept,
             );
@@ -12948,6 +12956,7 @@ export function App({
             );
           },
           () => {
+            settlePendingSplitOpen(generation);
             if (
               areSessionIdsEqual(requested, previousPaneIds) ||
               !onSplitSessionIdsChangeRef.current
@@ -12963,6 +12972,8 @@ export function App({
           },
         );
       } else {
+        settlePendingSplitOpen(generation);
+        setSplitViewSettled(true);
         setSplitSessionIds((previous) =>
           areSessionIdsEqual(previous, kept) ? previous : kept,
         );
@@ -18967,7 +18978,8 @@ export function App({
          */
         gitIntent?: SessionGitIntent;
         continuation?: ContinuationDraft;
-        carryManualTitle?: string;
+        carryManualTitle?: string | { displayName: string };
+        rejectOnGuardCancel?: boolean;
       },
     ) => {
       if (
@@ -18990,7 +19002,9 @@ export function App({
       }
       setManagedHome(false);
       pendingManualTitleRef.current = opts?.carryManualTitle
-        ? { displayName: opts.carryManualTitle }
+        ? typeof opts.carryManualTitle === 'string'
+          ? { displayName: opts.carryManualTitle }
+          : opts.carryManualTitle
         : undefined;
       splitClassificationGenerationRef.current += 1;
       artifactLibraryJumpGenRef.current += 1;
@@ -19225,13 +19239,21 @@ export function App({
     ],
   );
   const createNewSession = useCallback(
-    (...args: Parameters<typeof createNewSessionDirect>) =>
-      args[1]?.keepPanel
-        ? createNewSessionDirect(...args)
-        : runOrBlock<Promise<boolean>>(
-            () => createNewSessionDirect(...args),
-            Promise.resolve(false),
-          ),
+    (...args: Parameters<typeof createNewSessionDirect>) => {
+      const opts = args[1];
+      if (opts?.keepPanel) return createNewSessionDirect(...args);
+      if (opts?.rejectOnGuardCancel) {
+        return runOrBlock<Promise<boolean>>(
+          () => createNewSessionDirect(...args),
+          Promise.resolve(false),
+          new DOMException('New session start cancelled', 'AbortError'),
+        );
+      }
+      return runOrBlock<Promise<boolean>>(
+        () => createNewSessionDirect(...args),
+        Promise.resolve(false),
+      );
+    },
     [createNewSessionDirect, runOrBlock],
   );
   /**
@@ -19399,11 +19421,7 @@ export function App({
               added.primary ? undefined : added.cwd,
               acceptedWorkspaces,
             );
-          if (connectionRef.current.sessionId) {
-            await runOrBlock<Promise<void>>(switchAction, Promise.resolve());
-          } else {
-            await switchAction();
-          }
+          await runOrBlock<Promise<void>>(switchAction, Promise.resolve());
         }
         return capabilities !== undefined;
       } catch (error) {
@@ -19589,10 +19607,11 @@ export function App({
           // Multi-daemon (#13727): an already-connected host needs no
           // navigation — focus it in-app and hand the new workspace's
           // preselection to the remounted picker state.
-          guardLeave(() => {
-            daemonTarget.focusHost({ origin: targetOrigin });
-            refreshAllHosts();
-          });
+          guardCoveredHostSwitch(
+            guardLeave,
+            () => daemonTarget.focusHost({ origin: targetOrigin }),
+            refreshAllHosts,
+          );
           return;
         }
         // Navigate to the target daemon so the user lands on the new
@@ -19658,11 +19677,7 @@ export function App({
               added.primary ? undefined : added.cwd,
               acceptedWorkspaces,
             );
-          if (connectionRef.current.sessionId) {
-            await runOrBlock<Promise<void>>(switchAction, Promise.resolve());
-          } else {
-            await switchAction();
-          }
+          await runOrBlock<Promise<void>>(switchAction, Promise.resolve());
         }
         committedScratchCwdRef.current = undefined;
         setScratchOutcome('clear');
@@ -19736,24 +19751,11 @@ export function App({
       ) {
         return;
       }
-      const { targetCwd, sameTarget } = resolveComposerWorkspaceTarget(
-        selectedWorkspaceCwdRef.current,
-        cwd,
-        acceptedWorkspaces,
-      );
-      const current = connectionRef.current;
-      const changesTarget = current.sessionId
-        ? Boolean(targetCwd) && current.workspaceCwd !== targetCwd
-        : !sameTarget || sessionIsStandalone;
-      if (!current.sessionId || !changesTarget) {
-        void switchWorkspace(cwd, acceptedWorkspaces);
-        return;
-      }
       guardLeave(() => {
         void switchWorkspace(cwd, acceptedWorkspaces);
       });
     },
-    [guardLeave, sessionIsStandalone, switchWorkspace],
+    [guardLeave, switchWorkspace],
   );
   // A workspace picked on another connected host (#13727): focus that host
   // in-app (no document reload), carrying the target cwd and any typed draft
@@ -21983,22 +21985,25 @@ export function App({
           new DOMException('New session run was superseded', 'AbortError'),
         );
       }
-      const prevTitleBeforeCreate = pendingManualTitleRef.current;
+      const carriedManualTitleToken = request.sessionTitle
+        ? { displayName: request.sessionTitle }
+        : undefined;
       const createPromise = createNewSession(
         { kind: 'workspace', cwd: targetCwd },
-        request.sessionTitle
-          ? { carryManualTitle: request.sessionTitle }
-          : undefined,
+        {
+          ...(carriedManualTitleToken
+            ? { carryManualTitle: carriedManualTitleToken }
+            : {}),
+          rejectOnGuardCancel: true,
+        },
       );
-      // Capture the exact object identity that `createNewSession` synchronously
-      // installed before its first `await`, so an overlapping run can neither
-      // claim nor clear another run's title object.
-      const carriedManualTitleToken =
-        request.sessionTitle &&
-        pendingManualTitleRef.current !== prevTitleBeforeCreate
-          ? pendingManualTitleRef.current
-          : undefined;
-      const created = await createPromise;
+      let created: boolean;
+      try {
+        created = await createPromise;
+      } catch (error) {
+        disarmCarriedAutofixTitle(carriedManualTitleToken);
+        throw error;
+      }
       if (autofixNewSessionAttemptRef.current !== startAttempt) {
         disarmCarriedAutofixTitle(carriedManualTitleToken);
         throw new DOMException('New session run was superseded', 'AbortError');

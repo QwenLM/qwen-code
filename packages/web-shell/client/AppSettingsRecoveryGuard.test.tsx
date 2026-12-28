@@ -8,7 +8,6 @@ import {
   renderApp,
   testState,
 } from './test/app-fixture';
-
 describe('App standalone recovery with the settings leave guard', () => {
   it('resets the recovery check when the settings discard guard cancels loading', async () => {
     mockConnection.sessionContext = { kind: 'standalone' };
@@ -40,17 +39,14 @@ describe('App standalone recovery with the settings leave guard', () => {
       await Promise.resolve();
     });
     await flush();
-
     expect(checkButton().disabled).toBe(true);
     expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
     expect(cancelGuard).toBeDefined();
-
     await act(async () => {
       cancelGuard?.();
       await Promise.resolve();
     });
     await flush();
-
     expect(checkButton().disabled).toBe(false);
     expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
   });

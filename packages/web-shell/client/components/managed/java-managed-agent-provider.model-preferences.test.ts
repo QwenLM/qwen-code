@@ -1,13 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
-
 function jsonResponse(value: unknown): Response {
   return new Response(JSON.stringify(value), {
     status: 200,
     headers: { 'content-type': 'application/json' },
   });
 }
-
 describe('managed model preference snapshots', () => {
   it('rejects malformed model preference snapshots', async () => {
     const valid = {

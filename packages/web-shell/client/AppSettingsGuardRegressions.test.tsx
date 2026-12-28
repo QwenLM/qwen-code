@@ -1,0 +1,306 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { act, createRef } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  clickSubmit,
+  flush,
+  mockConnection,
+  mockSessionActions,
+  mockWorkspace,
+  mockWorkspaceActions,
+  renderApp,
+  testState,
+} from './test/app-fixture';
+import type { WebShellApi } from './App';
+const ws = (id: string, cwd: string, primary: boolean) => ({
+  id,
+  cwd,
+  primary,
+  trusted: true,
+});
+const PRIMARY = ws('primary', '/tmp/project', true);
+const SECONDARY = ws('secondary', '/work/secondary', false);
+function draftContext(): void {
+  mockConnection.sessionId = undefined;
+  mockConnection.workspaceCwd = '/tmp/project';
+  mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+}
+function setFeatures(features: string[], workspaces: unknown[]): void {
+  mockWorkspace.capabilities = {
+    ...mockWorkspace.capabilities,
+    features,
+    workspaces,
+  } as typeof mockWorkspace.capabilities;
+}
+async function openSettings(container: HTMLElement): Promise<void> {
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="open-sidebar-settings"]')
+      ?.click(),
+  );
+  await flush();
+}
+function captureGuard(): { action?: () => void; cancel?: () => void } {
+  const captured: { action?: () => void; cancel?: () => void } = {};
+  act(() =>
+    testState.latestSettingsRegisterCloseGuard?.((action, cancel) => {
+      captured.action = action;
+      captured.cancel = cancel;
+    }),
+  );
+  return captured;
+}
+const paletteCwd = () => testState.latestCommandPalette?.selectedWorkspaceCwd;
+describe('App settings leave-guard regressions', () => {
+  it('guards draft workspace switches from the command palette', async () => {
+    draftContext();
+    setFeatures([], [PRIMARY, SECONDARY]);
+    const { container } = renderApp();
+    await flush();
+    await openSettings(container);
+    const guard = captureGuard();
+    await act(async () =>
+      testState.latestCommandPalette?.onSelectWorkspace?.('/work/secondary'),
+    );
+    expect(guard.action).toBeDefined();
+    expect(paletteCwd()).toBe('/tmp/project');
+    await act(async () => guard.cancel?.());
+    expect(paletteCwd()).toBe('/tmp/project');
+  });
+  it('guards adding a workspace while Settings is open without a session', async () => {
+    draftContext();
+    setFeatures(['dynamic_workspace_registration'], [PRIMARY]);
+    const added = ws('payments', '/tmp/payments', false);
+    mockWorkspaceActions.addWorkspace.mockResolvedValue(added);
+    mockWorkspace.refreshCapabilities.mockResolvedValue({
+      ...mockWorkspace.capabilities,
+      workspaces: [...mockWorkspace.capabilities.workspaces, added],
+    });
+    const { container } = renderApp();
+    await flush();
+    await openSettings(container);
+    const guard = captureGuard();
+    act(() => testState.latestChatEditorProps?.onOpenExistingWorkspace?.());
+    let adding!: Promise<void>;
+    await act(async () => {
+      adding = testState.latestAddWorkspaceDialogProps!.onAdd(
+        '/tmp/payments',
+        true,
+      );
+      await Promise.resolve();
+    });
+    expect(guard.action).toBeDefined();
+    expect(paletteCwd()).toBe('/tmp/project');
+    await act(async () => {
+      guard.cancel?.();
+      await adding;
+    });
+    expect(paletteCwd()).toBe('/tmp/project');
+  });
+  it('guards a scratch-workspace retry switch while Settings is open', async () => {
+    draftContext();
+    setFeatures(['scratch_workspace_registration'], [PRIMARY]);
+    const scratch = ws('scratch', '/managed/scratch', false);
+    mockWorkspaceActions.addScratchWorkspace.mockResolvedValue({
+      ...scratch,
+      persisted: false,
+    });
+    mockWorkspace.refreshCapabilities.mockResolvedValueOnce(undefined);
+    const { container } = renderApp();
+    await flush();
+    await openSettings(container);
+    const guard = captureGuard();
+    await act(async () => {
+      testState.latestChatEditorProps?.onCreateScratchWorkspace?.();
+      await vi.waitFor(() =>
+        expect(mockWorkspace.refreshCapabilities).toHaveBeenCalledOnce(),
+      );
+    });
+    await flush();
+    mockWorkspace.refreshCapabilities.mockResolvedValue({
+      ...mockWorkspace.capabilities,
+      workspaces: [PRIMARY, scratch],
+    });
+    const refresh = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Refresh workspace list',
+    );
+    expect(refresh).toBeDefined();
+    await act(async () => {
+      refresh!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(guard.action).toBeDefined();
+    expect(paletteCwd()).toBe('/tmp/project');
+    await act(async () => guard.cancel?.());
+    expect(paletteCwd()).toBe('/tmp/project');
+  });
+  it('silences a cancelled autofix start and disarms its title after a failed create', async () => {
+    draftContext();
+    setFeatures(['autofix_pr_watches'], [PRIMARY]);
+    const toasts: string[] = [];
+    const { container } = renderApp({ onToast: (_t, m) => toasts.push(m) });
+    await flush();
+    await openSettings(container);
+    let guard = captureGuard();
+    const start = (sessionTitle: string) =>
+      testState.autofixCtx!.startInNewSession!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle,
+      });
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = start('Autofix PR #42');
+      await Promise.resolve();
+    });
+    expect(guard.action).toBeDefined();
+    await act(async () => {
+      guard.cancel?.();
+      await pending;
+    });
+    expect(toasts).toEqual([]);
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    guard = captureGuard();
+    mockSessionActions.clearSession.mockRejectedValueOnce(
+      new Error('clear failed'),
+    );
+    await act(async () => {
+      pending = start('Autofix PR #42');
+      await Promise.resolve();
+    });
+    await act(async () => {
+      guard.action?.();
+      await pending;
+    });
+    mockSessionActions.createSession.mockResolvedValue({
+      sessionId: 'ordinary-session',
+    });
+    mockSessionActions.renameSession.mockClear();
+    testState.prompt = 'ordinary question';
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.renameSession).not.toHaveBeenCalledWith(
+      'Autofix PR #42',
+    );
+  });
+  it('keeps restored pane usage tabs while a controlled split waits on Settings guard', async () => {
+    mockConnection.sessionId = 'session-1';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    setFeatures(
+      ['standalone_sessions_v1'],
+      mockWorkspace.capabilities.workspaces,
+    );
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    let rejectClassification!: (reason: unknown) => void;
+    mockWorkspace.client.getStandaloneSession.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectClassification = reject;
+      }),
+    );
+    const tab = {
+      id: 'context-usage:pane-session',
+      kind: 'context_usage',
+      title: 'Pane context usage',
+      sessionId: 'pane-session',
+      closeWithPane: true,
+    };
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: tab.id,
+          tabs: [tab],
+        },
+      }),
+    );
+    window.history.replaceState(null, '', '/settings?category=Model');
+    try {
+      renderApp({ splitSessionIds: ['pane-session'] }, undefined, true, true);
+      await flush();
+      const guard = captureGuard();
+      await act(async () =>
+        rejectClassification(
+          new DaemonHttpError(
+            404,
+            { code: 'standalone_session_not_found' },
+            'Not found',
+          ),
+        ),
+      );
+      await flush();
+      expect(guard.action).toBeDefined();
+      const paneButton = () =>
+        document.body.querySelector('button[title="Pane context usage"]');
+      expect(paneButton()).not.toBeNull();
+      await act(async () => guard.cancel?.());
+      await flush();
+      expect(paneButton()).not.toBeNull();
+      const persisted = JSON.parse(
+        window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
+          '{}',
+      );
+      expect(
+        persisted['/tmp/project\0session-1'].tabs.map(
+          (item: { id: string }) => item.id,
+        ),
+      ).toContain('context-usage:pane-session');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+  it('notifies a controlled host when an equality openSplitView drops a pane', async () => {
+    mockConnection.sessionId = 'session-1';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    setFeatures(
+      ['standalone_sessions_v1'],
+      mockWorkspace.capabilities.workspaces,
+    );
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    const notFound = new DaemonHttpError(
+      404,
+      { code: 'standalone_session_not_found' },
+      'Not found',
+    );
+    const handlers = new Map<
+      string,
+      { resolve: (value: unknown) => void; reject: (reason: unknown) => void }
+    >();
+    mockWorkspace.client.getStandaloneSession.mockRejectedValue(notFound);
+    const onChange = vi.fn();
+    const shellRef = createRef<WebShellApi>();
+    const props = {
+      sidebar: false,
+      splitSessionIds: ['s1', 's2'],
+      onSplitSessionIdsChange: onChange,
+      shellRef,
+    };
+    const { rerender } = renderApp(props);
+    await flush();
+    onChange.mockClear();
+    setFeatures(
+      ['standalone_sessions_v1'],
+      mockWorkspace.capabilities.workspaces,
+    );
+    mockWorkspace.client.getStandaloneSession.mockImplementation(
+      (sessionId: string) =>
+        new Promise((resolve, reject) => {
+          handlers.set(sessionId, { resolve, reject });
+        }),
+    );
+    rerender(props);
+    await act(async () => shellRef.current?.openSplitView());
+    await act(async () => {
+      handlers.get('s1')!.reject(notFound);
+      handlers.get('s2')!.resolve({ state: 'creating', sessionId: 's2' });
+    });
+    await flush();
+    expect(onChange).toHaveBeenCalledWith(['s1']);
+  });
+});

@@ -43,12 +43,19 @@ export function useSettingsLeaveGuard(activePanel: string | null) {
     [],
   );
   const runOrBlock = useCallback(
-    <T>(action: () => T, blocked: T): T | Promise<Awaited<T>> => {
+    <T>(
+      action: () => T,
+      blocked: T,
+      blockedError?: unknown,
+    ): T | Promise<Awaited<T>> => {
       if (activePanelRef.current !== 'settings' || !guardRef.current) {
         return action();
       }
       return new Promise<Awaited<T>>((resolve, reject) => {
-        const resolveBlocked = () => resolve(blocked as Awaited<T>);
+        const resolveBlocked = () => {
+          if (blockedError !== undefined) reject(blockedError);
+          else resolve(blocked as Awaited<T>);
+        };
         pendingCancelsRef.current.add(resolveBlocked);
         guardLeave(
           () => {

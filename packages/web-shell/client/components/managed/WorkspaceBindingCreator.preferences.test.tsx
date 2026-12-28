@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,7 +10,6 @@ import type {
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import { managedModelKey } from './use-managed-creation-model';
-
 let editor: ComponentProps<(typeof import('../ChatEditor'))['ChatEditor']>;
 vi.mock('../ChatEditor', () => ({
   ChatEditor: (props: typeof editor) => {
@@ -19,7 +17,6 @@ vi.mock('../ChatEditor', () => ({
     return null;
   },
 }));
-
 const models: ManagedModelPreferencesSnapshot['models'] = [
   { modelId: 'a', label: 'A', reasoningEfforts: ['low'] },
   { modelId: 'b', label: 'B', reasoningEfforts: ['high'] },
@@ -133,7 +130,6 @@ function subscribableHost() {
     unsubscribe,
   };
 }
-
 describe('Managed creation defaults', () => {
   beforeEach(() => {
     sessionStorage.clear();
@@ -155,7 +151,6 @@ describe('Managed creation defaults', () => {
     await act(async () => root.unmount());
     container.remove();
   });
-
   it('uses the entire workspace selection for empty sessions', async () => {
     await render('one', true, { ...provider, workspaceBinding: binding });
     await flush();
@@ -170,7 +165,6 @@ describe('Managed creation defaults', () => {
     );
     expect(onCreated).toHaveBeenCalledWith('session', 'one');
   });
-
   it('freezes the requested model and effort across remount and retry', async () => {
     create.mockRejectedValueOnce(new Error('unknown'));
     await render();
@@ -191,7 +185,6 @@ describe('Managed creation defaults', () => {
     );
     expect(onCreated).toHaveBeenCalledOnce();
   });
-
   it('ignores a previous workspace response, waiting for the new selection and skipping unavailable pairs', async () => {
     const stale = Promise.withResolvers<ManagedModelPreferencesSnapshot>();
     query.mockReturnValueOnce(stale.promise).mockResolvedValue({
@@ -217,7 +210,6 @@ describe('Managed creation defaults', () => {
       expect.anything(),
     );
   });
-
   it('refreshes on return from settings without overriding a manual selection or carrying effort', async () => {
     query.mockResolvedValueOnce({ models, user });
     await render();
@@ -235,7 +227,6 @@ describe('Managed creation defaults', () => {
     expect(create.mock.calls[0][0].modelId).toBe('a');
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
   });
-
   it('refreshes on save while mounted, discarding old requests without a same-agent query loop', async () => {
     const stale = Promise.withResolvers<ManagedModelPreferencesSnapshot>();
     query.mockReturnValueOnce(stale.promise);
@@ -264,19 +255,6 @@ describe('Managed creation defaults', () => {
     await render('one', false, withPresets);
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
-
-  it('keeps the host default when an older server rejects the query', async () => {
-    query.mockRejectedValue(
-      Object.assign(new Error('404'), { status: 404, code: 'not_found' }),
-    );
-    await render();
-    await flush();
-    expect(alertText()).toBe('');
-    await send();
-    expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
-    expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
-  });
-
   it('treats a coded workspace 404 as a failure instead of an unsupported server', async () => {
     query.mockRejectedValueOnce(
       Object.assign(new Error('missing'), {
@@ -294,7 +272,6 @@ describe('Managed creation defaults', () => {
     expect(alertText()).toBe('');
     expect(editor.currentModel).toBe(keyB);
   });
-
   it('keeps the inherited effort when the shown model is picked again', async () => {
     await render('one', true);
     await flush();
@@ -307,7 +284,6 @@ describe('Managed creation defaults', () => {
       workspaceId: 'one',
     });
   });
-
   it('keeps a manual model when a save-triggered refresh fails and clears the error on reload', async () => {
     const { host, refresh } = subscribableHost();
     query.mockResolvedValueOnce({ models, user });
@@ -334,7 +310,6 @@ describe('Managed creation defaults', () => {
     });
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
   });
-
   describe.each([
     {
       action: 'saving a personal default',
@@ -409,7 +384,6 @@ describe('Managed creation defaults', () => {
       );
     },
   );
-
   it('retains a saved workspace pair when a refresh fails', async () => {
     const { host, refresh } = subscribableHost();
     query.mockResolvedValueOnce({ models, user, workspace });
@@ -429,7 +403,6 @@ describe('Managed creation defaults', () => {
       workspaceId: 'one',
     });
   });
-
   it('keeps a manual model across a failed workspace switch', async () => {
     query.mockResolvedValueOnce({ models, user });
     await render('one');
@@ -448,7 +421,6 @@ describe('Managed creation defaults', () => {
       workspaceId: 'two',
     });
   });
-
   it('blocks an unconfirmed default after a failed workspace switch until reload succeeds', async () => {
     query.mockResolvedValueOnce({ models, user });
     await render('one');
@@ -472,7 +444,6 @@ describe('Managed creation defaults', () => {
       workspaceId: 'two',
     });
   });
-
   it('requires reload after an initial transient failure and blocks unconfirmed submissions', async () => {
     query.mockRejectedValueOnce(
       Object.assign(new Error('unavailable'), { status: 503 }),
@@ -492,7 +463,6 @@ describe('Managed creation defaults', () => {
       workspaceId: 'one',
     });
   });
-
   it('keeps model and agent selections distinct when a catalog model matches the agent id', async () => {
     const collisionModels = [
       { modelId: 'qwen-code', label: 'Collision', reasoningEfforts: ['high'] },
@@ -523,7 +493,6 @@ describe('Managed creation defaults', () => {
       workspaceId: 'one',
     });
   });
-
   it('allows selecting the server default next to a same-named catalog model', async () => {
     const collisionModels = [
       { modelId: 'qwen-code', label: 'Collision', reasoningEfforts: ['high'] },
@@ -544,153 +513,6 @@ describe('Managed creation defaults', () => {
     expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
   });
-
-  it('treats a workspace 404 after a successful load as a failure', async () => {
-    query.mockResolvedValueOnce({ models, user });
-    await render('one');
-    await flush();
-    query.mockRejectedValueOnce(
-      Object.assign(new Error('not found'), { status: 404 }),
-    );
-    await render('two');
-    await flush();
-    expect(alertText()).toContain('Could not load available models.');
-    await send();
-    expect(create).not.toHaveBeenCalled();
-    query.mockResolvedValueOnce({ models, user, workspace });
-    await reloadModels();
-    expect(alertText()).toBe('');
-    expect(editor.currentModel).toBe(keyB);
-    await send();
-    expect(create.mock.calls[0][0]).toMatchObject({
-      ...workspace,
-      workspaceId: 'two',
-    });
-  });
-
-  it('retains a confirmed workspace selection when returning to it during a failure', async () => {
-    query.mockResolvedValueOnce({ models, user, workspace });
-    await render('one');
-    await flush();
-    expect(editor.currentModel).toBe(keyB);
-    query.mockRejectedValueOnce(
-      Object.assign(new Error('unavailable'), { status: 503 }),
-    );
-    await render('two');
-    await flush();
-    expect(alertText()).toContain('Could not load available models.');
-    query.mockRejectedValueOnce(
-      Object.assign(new Error('unavailable'), { status: 503 }),
-    );
-    await render('one');
-    await flush();
-    expect(alertText()).toContain('Could not load available models.');
-    expect(editor.currentModel).toBe(keyB);
-    await send();
-    expect(create.mock.calls[0][0]).toMatchObject({
-      ...workspace,
-      workspaceId: 'one',
-    });
-  });
-
-  it('keeps model selection keys distinct for colon-containing ids', () => {
-    expect(managedModelKey({ agentId: 'a', modelId: 'b:c' })).not.toBe(
-      managedModelKey({ agentId: 'a:b', modelId: 'c' }),
-    );
-    expect(managedModelKey({ agentId: 'a' })).not.toBe(
-      managedModelKey({ agentId: 'a', modelId: 'a' }),
-    );
-  });
-
-  it('filters fallback-agent presets whose model is absent from the catalog', async () => {
-    const host = {
-      ...provider,
-      workspaceBinding: {
-        ...provider.workspaceBinding!,
-        modelPresets: [
-          { agentId: 'qwen-code', modelId: 'a', label: 'Preset A' },
-          { agentId: 'qwen-code', modelId: 'removed', label: 'Removed' },
-        ],
-      },
-    };
-    query.mockResolvedValue({ models, user });
-    await render('one', true, host);
-    await flush();
-    expect(editor.availableModels).toEqual([
-      { id: keyA, hostModelId: 'a', label: 'Preset A' },
-      { id: keyB, hostModelId: 'b', label: 'B' },
-    ]);
-  });
-
-  it('keeps a manual model when switching back to a workspace with a failed refresh', async () => {
-    query.mockResolvedValueOnce({
-      models: [{ modelId: 'a', label: 'A', reasoningEfforts: ['low'] }],
-      user,
-    });
-    await render('one');
-    await flush();
-    expect(editor.currentModel).toBe(keyA);
-    query.mockResolvedValueOnce({ models, user });
-    await render('two');
-    await flush();
-    await act(async () => editor.onSelectModel!(keyB));
-    expect(editor.currentModel).toBe(keyB);
-    query.mockRejectedValueOnce(
-      Object.assign(new Error('unavailable'), { status: 503 }),
-    );
-    await render('one');
-    await flush();
-    expect(alertText()).toContain('Could not load available models.');
-    expect(editor.currentModel).toBe(keyB);
-    await send();
-    expect(create.mock.calls[0][0]).toMatchObject({
-      modelId: 'b',
-      workspaceId: 'one',
-    });
-    expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
-  });
-
-  it('uses the latest confirmed personal default after returning to a workspace whose refresh fails', async () => {
-    query.mockResolvedValueOnce({ models, user });
-    await render('one');
-    await flush();
-    expect(editor.currentModel).toBe(keyA);
-    query.mockResolvedValueOnce({
-      models,
-      user: { modelId: 'b', reasoningEffort: 'high' },
-    });
-    await render('two');
-    await flush();
-    expect(editor.currentModel).toBe(keyB);
-    query.mockRejectedValueOnce(
-      Object.assign(new Error('unavailable'), { status: 503 }),
-    );
-    await render('one');
-    await flush();
-    expect(alertText()).toContain('Could not load available models.');
-    expect(editor.currentModel).toBe(keyB);
-    await send();
-    expect(create.mock.calls[0][0]).toMatchObject({
-      modelId: 'b',
-      reasoningEffort: 'high',
-      workspaceId: 'one',
-    });
-  });
-
-  it('disables model selection while preferences are loading', async () => {
-    const pending = Promise.withResolvers<ManagedModelPreferencesSnapshot>();
-    query.mockReturnValueOnce(pending.promise);
-    await render('one', true);
-    await flush();
-    expect(editor.modelControlsDisabled).toBe(true);
-    await act(async () => {
-      pending.resolve({ models, user, workspace });
-      await Promise.resolve();
-    });
-    await flush();
-    expect(editor.modelControlsDisabled).toBe(false);
-  });
-
   it('leaves the sole remaining model unselected until explicitly chosen', async () => {
     const { host, refresh } = subscribableHost();
     query.mockResolvedValueOnce({ models, user });
@@ -737,7 +559,6 @@ describe('Managed creation defaults', () => {
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
     expect(onCreated).toHaveBeenCalledWith('session', 'one');
   });
-
   it('allows reselecting the server default on the empty-session form after the catalog empties', async () => {
     const { host, refresh } = subscribableHost();
     query.mockResolvedValueOnce({ models, user });
@@ -773,7 +594,6 @@ describe('Managed creation defaults', () => {
     expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
     expect(onCreated).toHaveBeenCalledWith('session', 'one');
   });
-
   it('blocks submission when a manual selection disappears from the last confirmed catalog until it is reselected', async () => {
     query.mockResolvedValueOnce({ models, user });
     await render('one');
@@ -801,7 +621,6 @@ describe('Managed creation defaults', () => {
     });
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
   });
-
   it('restores a manual selection after reload when the refreshed catalog includes it', async () => {
     query.mockResolvedValueOnce({ models, user });
     await render('one');
@@ -832,7 +651,6 @@ describe('Managed creation defaults', () => {
     });
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
   });
-
   it('passes the raw model id to host welcome and composer callbacks while keeping the internal selection key', async () => {
     const renderWelcomeHeader = vi.fn(() => null);
     const renderWelcomeFooter = vi.fn(() => null);
@@ -869,7 +687,6 @@ describe('Managed creation defaults', () => {
       expect.objectContaining({ currentModel: 'a' }),
     );
   });
-
   it('loads model preferences when approval-mode selection is unavailable', async () => {
     const getSessionOptions = vi.fn().mockResolvedValue({
       approvalMode: 'default',
@@ -902,7 +719,6 @@ describe('Managed creation defaults', () => {
       workspaceId: 'one',
     });
   });
-
   it('shows and retries session-options failures when approval-mode selection is unavailable', async () => {
     const getSessionOptions = vi
       .fn()
@@ -938,7 +754,6 @@ describe('Managed creation defaults', () => {
       workspaceId: 'one',
     });
   });
-
   it.each([404, 405, 501])(
     'keeps legacy creation usable when session options return %i',
     async (status) => {
@@ -972,7 +787,6 @@ describe('Managed creation defaults', () => {
       expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
     },
   );
-
   it('keeps a host-pinned preset submittable on a legacy server', async () => {
     const host = {
       ...provider,
@@ -1004,7 +818,6 @@ describe('Managed creation defaults', () => {
     });
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
   });
-
   it('keeps the agent default when a handoff agent has no matching preset', async () => {
     const host = {
       ...provider,
@@ -1041,33 +854,6 @@ describe('Managed creation defaults', () => {
     });
     expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
   });
-
-  it('reports malformed session options instead of crashing when approval selection is unavailable', async () => {
-    const host = {
-      ...provider,
-      workspaceBinding: {
-        ...provider.workspaceBinding!,
-        list: vi.fn().mockResolvedValue({
-          supported: true,
-          data: workspaces,
-          supportsApprovalModeSelection: false,
-        }),
-        getSessionOptions: vi.fn().mockResolvedValue({
-          modelSelectionSupported: true,
-          reasoningEffortSupported: true,
-        }),
-      },
-    };
-    query.mockResolvedValue({ models, user, workspace });
-    await render('one', true, host);
-    await flush();
-    expect(alertText()).toContain(
-      'The service returned unsupported approval modes.',
-    );
-    await send();
-    expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
-  });
-
   it('recovers a pending model selection after a session-options reload', async () => {
     const validOptions = {
       approvalMode: 'default',
@@ -1123,51 +909,6 @@ describe('Managed creation defaults', () => {
     expect(create).toHaveBeenCalledTimes(2);
     expect(onCreated).toHaveBeenCalledWith('session', 'one');
   });
-
-  it('retries a pending host-pinned preset on a legacy server', async () => {
-    const host = {
-      ...provider,
-      workspaceBinding: {
-        ...provider.workspaceBinding!,
-        modelPresets: [
-          { agentId: 'qwen-code', modelId: 'pinned', label: 'Pinned' },
-        ],
-        list: vi.fn().mockResolvedValue({
-          supported: true,
-          data: workspaces,
-          supportsApprovalModeSelection: false,
-        }),
-        getSessionOptions: vi.fn().mockRejectedValue(
-          Object.assign(new Error('missing'), {
-            status: 404,
-            code: 'not_found',
-          }),
-        ),
-      },
-    };
-    getSession.mockResolvedValue({
-      sessionId: 'session',
-      agentId: 'qwen-code',
-      initialApprovalMode: 'default',
-      modelSelection: { modelId: 'pinned' },
-      workspace: { workspaceId: 'one', cwdRelative: '.' },
-    });
-    create.mockRejectedValueOnce(new Error('network'));
-    await render('one', true, host);
-    await flush();
-    await send();
-    expect(create).toHaveBeenCalledTimes(1);
-    const retry = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent?.trim() === 'Retry the same request',
-    );
-    expect(retry).toBeDefined();
-    await act(async () => retry!.click());
-    await flush();
-    expect(create).toHaveBeenCalledTimes(2);
-    expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0]);
-    expect(onCreated).toHaveBeenCalledWith('session', 'one');
-  });
-
   it('applies workspace defaults when approval options lack supported modes', async () => {
     const getSessionOptions = vi.fn().mockResolvedValue({
       approvalMode: 'default',

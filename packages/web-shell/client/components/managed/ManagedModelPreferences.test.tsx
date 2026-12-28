@@ -6,7 +6,6 @@ import { I18nProvider } from '../../i18n';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import { ManagedModelPreferences } from './ManagedModelPreferences';
 import { ManagedSettingsDraftContext } from './managed-settings-draft';
-
 const models = [
   { modelId: 'a', label: 'Alpha', reasoningEfforts: ['high', 'low'] },
   { modelId: 'b', label: 'Beta' },
@@ -18,7 +17,6 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
 });
-
 async function mount(
   fetch: typeof globalThis.fetch,
   query = '',
@@ -44,7 +42,6 @@ async function mount(
     ),
   );
 }
-
 async function mountWithResetGuard(
   provider: ReturnType<typeof createJavaManagedAgentProvider>,
 ) {
@@ -83,7 +80,6 @@ async function mountWithResetGuard(
     )!;
   return { guarded, save };
 }
-
 async function choose(index: number, label: string) {
   const trigger =
     container.querySelectorAll<HTMLButtonElement>('[role=combobox]')[index];
@@ -102,7 +98,6 @@ async function choose(index: number, label: string) {
     );
   });
 }
-
 it.each(['serve.newSessionModel', 'serve.newSessionEffort'])(
   'matches the raw setting key %s in settings search',
   async (query) => {
@@ -113,7 +108,6 @@ it.each(['serve.newSessionModel', 'serve.newSessionEffort'])(
     expect(container.textContent).toContain('Alpha');
   },
 );
-
 it('guards switching scope while a managed default draft is unsaved', async () => {
   const guardNavigation = vi.fn<(action: () => void) => void>();
   const bodies: Array<Record<string, unknown>> = [];
@@ -147,7 +141,6 @@ it('guards switching scope while a managed default draft is unsaved', async () =
   await act(async () => guardNavigation.mock.calls[0][0]());
   expect(bodies).toEqual([{}, { workspaceId: 'w' }]);
 });
-
 it('guards the Retry reload while a managed default draft is unsaved', async () => {
   const guardNavigation = vi.fn<(action: () => void) => void>();
   let queries = 0;
@@ -183,7 +176,6 @@ it('guards the Retry reload while a managed default draft is unsaved', async () 
   });
   expect(queries).toBe(2);
 });
-
 it('clears the draft when the selection returns to the effective value', async () => {
   await mount(async (url) => {
     if (String(url).endsWith('/workspaces/query'))
@@ -218,7 +210,6 @@ it('clears the draft when the selection returns to the effective value', async (
   await choose(2, 'High');
   expect(save().disabled).toBe(true);
 });
-
 it('clears an unsupported stored reasoning effort when the model is selected', async () => {
   const bodies: Array<Record<string, unknown>> = [];
   const limited = [{ modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] }];
@@ -257,7 +248,6 @@ it('clears an unsupported stored reasoning effort when the model is selected', a
   });
   expect(bodies).toEqual([{ selection: { modelId: 'a' } }]);
 });
-
 it('does not create a workspace draft for an inherited stale user effort', async () => {
   const limited = [{ modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] }];
   await mount(async (url) => {
@@ -285,7 +275,6 @@ it('does not create a workspace draft for an inherited stale user effort', async
   )!;
   expect(save.disabled).toBe(true);
 });
-
 it('keeps a discarded stale layer dismissed after switching scope', async () => {
   const limited = [{ modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] }];
   const provider = createJavaManagedAgentProvider({
@@ -335,7 +324,6 @@ it('keeps a discarded stale layer dismissed after switching scope', async () => 
   });
   expect(save().disabled).toBe(true);
 });
-
 it('does not auto-draft from the previous scope snapshot when switching workspaces', async () => {
   const limited = [
     { modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] },
@@ -417,7 +405,6 @@ it('does not auto-draft from the previous scope snapshot when switching workspac
   });
   expect(save().disabled).toBe(true);
 });
-
 it('offers a server-default option to clear a draft when no layer exists', async () => {
   await mount(async (url) => {
     if (String(url).endsWith('/workspaces/query'))
@@ -444,7 +431,6 @@ it('offers a server-default option to clear a draft when no layer exists', async
     container.querySelector('[aria-label="New session model"]')?.textContent,
   ).toContain('Server default model');
 });
-
 it('falls back to the user scope when a selected workspace disappears from the directory', async () => {
   const queries: Array<Record<string, unknown>> = [];
   let directoryGone = false;
@@ -495,7 +481,6 @@ it('falls back to the user scope when a selected workspace disappears from the d
   });
   expect(queries.at(-1)).toEqual({});
 });
-
 it('ignores a late workspace response after switching back to personal settings', async () => {
   const pending = Promise.withResolvers<Response>();
   await mount(async (url, init) => {
@@ -520,7 +505,6 @@ it('ignores a late workspace response after switching back to personal settings'
   expect(container.textContent).toContain('Alpha');
   expect(container.textContent).not.toContain('Beta');
 });
-
 it('writes only the personal workspace layer and reset reveals the inherited model', async () => {
   const writes: unknown[] = [];
   await mount(async (url, init) => {
@@ -555,7 +539,6 @@ it('writes only the personal workspace layer and reset reveals the inherited mod
   expect(container.textContent).toContain('Alpha');
   expect(container.textContent).toContain('High');
 });
-
 it('keeps the draft after a failed save and retries the same effort', async () => {
   const writes: unknown[] = [];
   await mount(async (url, init) => {
@@ -585,20 +568,17 @@ it('keeps the draft after a failed save and retries the same effort', async () =
   );
   expect(container.querySelector('[role=status]')?.textContent).toBe('Saved');
 });
-
 it('shows an unavailable notice on a legacy server', async () => {
   await mount(async () => Response.json({}, { status: 404 }));
   expect(container.textContent).toContain('No models available');
   expect(container.querySelectorAll('[role=combobox]')).toHaveLength(0);
   expect(container.querySelectorAll('button')).toHaveLength(0);
 });
-
 it('shows an unavailable notice when no models are configured', async () => {
   await mount(async () => Response.json({ models: [] }));
   expect(container.textContent).toContain('No models available');
   expect(container.querySelectorAll('[role=combobox]')).toHaveLength(0);
 });
-
 it('keeps a reset entry when the catalog is empty but a saved layer exists', async () => {
   const writes: unknown[] = [];
   await mount(async (url, init) => {
@@ -625,7 +605,6 @@ it('keeps a reset entry when the catalog is empty but a saved layer exists', asy
   expect(writes).toEqual([{}]);
   expect(container.querySelector('[role=status]')?.textContent).toBe('Saved');
 });
-
 it('treats an early missing-route 404 during the initial load as unsupported', async () => {
   const pendingUser = Promise.withResolvers<Response>();
   await mount(async (url, init) => {
@@ -655,7 +634,6 @@ it('treats an early missing-route 404 during the initial load as unsupported', a
     pendingUser.resolve(Response.json({ models, user }));
   });
 });
-
 it('treats an early coded workspace 404 during the initial load as a failure', async () => {
   const pendingUser = Promise.withResolvers<Response>();
   await mount(async (url, init) => {
@@ -691,7 +669,6 @@ it('treats an early coded workspace 404 during the initial load as a failure', a
     pendingUser.resolve(Response.json({ models, user }));
   });
 });
-
 it('treats a workspace 404 after a successful query as a failure', async () => {
   await mount(async (url, init) => {
     if (String(url).endsWith('/workspaces/query'))
