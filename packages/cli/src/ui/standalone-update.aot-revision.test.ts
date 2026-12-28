@@ -79,6 +79,7 @@ it
       .update(fs.readFileSync(file))
       .digest('hex');
     const target = version + '-r2';
+    const ossRelease = `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code/bun-aot-preview-v${target}`;
     const release = `https://github.com/QwenLM/qwen-code/releases/download/bun-aot-preview-v${target}`;
     const filename = 'qwen-code-linux-arm64-bun-aot-preview.tar.gz';
     fetch.mockClear().mockImplementation(async (url: string) => {
@@ -96,8 +97,11 @@ it
       await performStandaloneUpdate(installed, target);
     }
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      ossRelease + '/' + filename,
       release + '/' + filename,
+      ossRelease + '/SHA256SUMS',
       release + '/SHA256SUMS',
+      ossRelease + '/SHA256SUMS.sig',
       release + '/SHA256SUMS.sig',
     ]);
     expect(fs.existsSync(path.join(installed, 'lib/qwen-aot'))).toBe(!skip);

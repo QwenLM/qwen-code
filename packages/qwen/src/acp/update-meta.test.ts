@@ -6,9 +6,15 @@
 
 import type {
   AgentSideConnection,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
   SessionNotification,
 } from '@agentclientprotocol/sdk';
-import { CoreEvent, coreEvents } from '@qwen-code/core';
+import {
+  BRAND_PROTOCOL_NAMESPACE,
+  CoreEvent,
+  coreEvents,
+} from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { wrapConnectionWithUpdateMeta } from './update-meta.js';
 
@@ -16,6 +22,7 @@ const ID = '11111111-1111-4111-8111-11111111111a';
 
 class FakeConnection {
   readonly updates: SessionNotification[] = [];
+  readonly permissions: RequestPermissionRequest[] = [];
   readonly extCalls: Array<{
     method: string;
     params: Record<string, unknown>;
@@ -23,6 +30,13 @@ class FakeConnection {
 
   async sessionUpdate(notification: SessionNotification): Promise<void> {
     this.updates.push(notification);
+  }
+
+  async requestPermission(
+    params: RequestPermissionRequest,
+  ): Promise<RequestPermissionResponse> {
+    this.permissions.push(params);
+    return { outcome: { outcome: 'selected', optionId: 'proceed_once' } };
   }
 
   async extMethod(
@@ -472,5 +486,364 @@ describe('wrapConnectionWithUpdateMeta', () => {
     ]);
     tracker.clearSession(ID);
     expect(tracker.getAvailableCommands(ID.toUpperCase())).toBeUndefined();
+  });
+
+  it('promotes namespaced toolName and kind on tool_call and inherits them onto tool_call_update', async () => {
+    const { raw, connection } = setup();
+    const original: SessionNotification = {
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-1',
+        status: 'pending',
+        title: 'echo ok',
+        kind: 'other',
+        _meta: {
+          [BRAND_PROTOCOL_NAMESPACE]: { toolName: 'Bash' },
+        },
+      },
+    };
+
+    await connection.sessionUpdate(original);
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-1',
+        status: 'in_progress',
+      },
+    });
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-1',
+        status: 'completed',
+        rawOutput: 'ok\n',
+      },
+    });
+
+    // Does not mutate caller object.
+    expect(original.update._meta).not.toHaveProperty('toolName');
+    expect(raw.updates).toEqual([
+      {
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-1',
+          status: 'pending',
+          title: 'echo ok',
+          kind: 'execute',
+          _meta: {
+            [BRAND_PROTOCOL_NAMESPACE]: { toolName: 'Bash' },
+            toolName: 'Bash',
+          },
+        },
+      },
+      {
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call-1',
+          status: 'in_progress',
+          kind: 'execute',
+          _meta: { toolName: 'Bash' },
+        },
+      },
+      {
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call-1',
+          status: 'completed',
+          rawOutput: 'ok\n',
+          kind: 'execute',
+          _meta: { toolName: 'Bash' },
+        },
+      },
+    ]);
+  });
+
+  it('normalizes requestPermission and propagates toolName/kind to follow-up tool_call_update frames', async () => {
+    const { raw, connection, tracker } = setup();
+
+    await connection.requestPermission({
+      sessionId: ID.toUpperCase(),
+      options: [
+        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+      ],
+      toolCall: {
+        toolCallId: 'perm-call-1',
+        status: 'pending',
+        title: 'echo m8-acceptance-ok',
+        kind: 'other',
+        rawInput: { command: 'echo m8-acceptance-ok' },
+        _meta: {
+          [BRAND_PROTOCOL_NAMESPACE]: { toolName: 'Bash' },
+        },
+      },
+    });
+
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'perm-call-1',
+        status: 'completed',
+        rawOutput: 'm8-acceptance-ok\n',
+      },
+    });
+
+    expect(raw.permissions).toHaveLength(1);
+    expect(raw.permissions[0].toolCall).toMatchObject({
+      toolCallId: 'perm-call-1',
+      kind: 'execute',
+      _meta: {
+        [BRAND_PROTOCOL_NAMESPACE]: { toolName: 'Bash' },
+        toolName: 'Bash',
+      },
+    });
+    expect(raw.updates[0]).toMatchObject({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'perm-call-1',
+        status: 'completed',
+        kind: 'execute',
+        _meta: { toolName: 'Bash' },
+      },
+    });
+
+    tracker.clearSession(ID);
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'perm-call-1',
+        status: 'completed',
+      },
+    });
+    expect(raw.updates[1].update._meta).toBeUndefined();
+    expect(raw.updates[1].update).not.toHaveProperty('kind');
+  });
+
+  it('leaves metadata-only toolLifecycle frames untouched', async () => {
+    const { raw, connection } = setup();
+    const lifecycleFrame: SessionNotification = {
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'sub-1',
+        _meta: { toolLifecycle: { toolName: 'Read', callId: 'sub-1' } },
+      },
+    };
+    await connection.sessionUpdate(lifecycleFrame);
+    expect(raw.updates[0]).toBe(lifecycleFrame);
+  });
+
+  it('does not synthesize requestPermission on connections that omit it and maps shell/NotebookRead kinds', async () => {
+    const minimal = {
+      updates: [] as SessionNotification[],
+      async sessionUpdate(n: SessionNotification) {
+        this.updates.push(n);
+      },
+    };
+    const { connection, tracker } = wrapConnectionWithUpdateMeta(
+      minimal as unknown as AgentSideConnection,
+    );
+    cleanups.push(() => tracker.dispose());
+    expect(connection.requestPermission).toBeUndefined();
+
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'nb-1',
+        status: 'pending',
+        title: 'Read notebook',
+        kind: 'other',
+        _meta: { [BRAND_PROTOCOL_NAMESPACE]: { toolName: 'NotebookRead' } },
+      },
+    });
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'sh-1',
+        status: 'pending',
+        title: 'ls',
+        kind: 'other',
+        _meta: { [BRAND_PROTOCOL_NAMESPACE]: { toolName: 'shell' } },
+      },
+    });
+    expect(minimal.updates[0].update).toMatchObject({
+      kind: 'read',
+      _meta: { toolName: 'NotebookRead' },
+    });
+    expect(minimal.updates[1].update).toMatchObject({
+      kind: 'execute',
+      _meta: { toolName: 'shell' },
+    });
+
+    for (const [idx, toolName] of [
+      'EnterPlanMode',
+      'ExitPlanMode',
+      'enter_plan_mode',
+      'exit_plan_mode',
+    ].entries()) {
+      await connection.sessionUpdate({
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: `plan-${idx}`,
+          status: 'pending',
+          title: toolName,
+          kind: 'other',
+          _meta: { [BRAND_PROTOCOL_NAMESPACE]: { toolName } },
+        },
+      });
+      expect(minimal.updates[2 + idx].update).toMatchObject({
+        kind: 'switch_mode',
+        _meta: { toolName },
+      });
+    }
+  });
+
+  it('leaves outbound mode updates untouched for standalone ACP (including dontAsk)', async () => {
+    const { raw, connection, tracker } = setup();
+    tracker.setConfigReader(() => ({
+      getPermissionMode: () => 'dontAsk',
+      isPlanMode: () => false,
+    }));
+
+    const modeUpdate: SessionNotification = {
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: 'dontAsk',
+      },
+    };
+    const configUpdate: SessionNotification = {
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          {
+            type: 'select',
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            currentValue: 'dontAsk',
+            options: [{ value: 'dontAsk', name: "Don't Ask" }],
+          },
+        ],
+      },
+    };
+
+    await connection.sessionUpdate(modeUpdate);
+    await connection.sessionUpdate(configUpdate);
+
+    expect(raw.updates[0]).toBe(modeUpdate);
+    expect(raw.updates[1]).toBe(configUpdate);
+  });
+
+  it('normalizes outbound current_mode_update and config_option_update to daemon mode vocabulary when enabled', async () => {
+    const { raw, connection, tracker } = setup();
+    tracker.setDaemonModeVocabulary(true);
+
+    // Without config reader, translates kernel mode ids directly.
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: 'acceptEdits',
+      },
+    });
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          {
+            type: 'select',
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            currentValue: 'dontAsk',
+            options: [{ value: 'dontAsk', name: "Don't Ask" }],
+          },
+        ],
+      },
+    });
+
+    expect(raw.updates[0]).toEqual({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: 'auto-edit',
+      },
+    });
+    expect(raw.updates[1].update).toMatchObject({
+      sessionUpdate: 'config_option_update',
+      configOptions: [
+        expect.objectContaining({
+          id: 'mode',
+          currentValue: 'default',
+          options: expect.arrayContaining([
+            expect.objectContaining({ value: 'plan' }),
+            expect.objectContaining({ value: 'auto-edit' }),
+          ]),
+        }),
+      ],
+    });
+
+    // With config reader in plan mode, reports 'plan' even when harness emits 'acceptEdits'.
+    tracker.setConfigReader(() => ({
+      getPermissionMode: () => 'acceptEdits',
+      isPlanMode: () => true,
+    }));
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: 'acceptEdits',
+      },
+    });
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          {
+            type: 'select',
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            currentValue: 'acceptEdits',
+            options: [{ value: 'acceptEdits', name: 'Accept Edits' }],
+          },
+        ],
+      },
+    });
+    expect(raw.updates[2]).toEqual({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: 'plan',
+      },
+    });
+    expect(raw.updates[3].update).toMatchObject({
+      sessionUpdate: 'config_option_update',
+      configOptions: [
+        expect.objectContaining({
+          id: 'mode',
+          currentValue: 'plan',
+          options: expect.arrayContaining([
+            expect.objectContaining({ value: 'plan' }),
+            expect.objectContaining({ value: 'auto-edit' }),
+          ]),
+        }),
+      ],
+    });
   });
 });

@@ -105,7 +105,8 @@ class ManagedSchemaTest {
                             "owner_actor_key")),
             Map.entry("ma_ops_audit_log", List.of("audit_id")),
             Map.entry("ma_ops_harness_drain", List.of("instance_id")),
-            Map.entry("ma_ops_tenant_throttle", List.of("tenant_id")));
+            Map.entry("ma_ops_tenant_throttle", List.of("tenant_id")),
+            Map.entry("ma_workspace_git_journal", List.of("operation_id")));
 
     @Test
     void journalPackRangesRemainUniqueUntilRetired() throws Exception {
@@ -177,6 +178,10 @@ class ManagedSchemaTest {
                 assertTrue(uniqueKeys.values().stream()
                         .anyMatch(columns -> List.copyOf(columns.values()).equals(BUSINESS_KEYS.get(table))),
                         table + " business key " + BUSINESS_KEYS.get(table));
+                if (table.equals("ma_workspace_git_journal")) {
+                    assertTrue(uniqueKeys.values().stream().anyMatch(columns -> List.copyOf(columns.values())
+                            .equals(List.of("tenant_id", "actor_id", "request_id"))), table + " request key");
+                }
                 for (String column : BUSINESS_KEYS.get(table)) {
                     try (var columns = connection.getMetaData().getColumns(null, null, table, column)) {
                         assertTrue(columns.next(), table + "." + column);
@@ -232,7 +237,7 @@ class ManagedSchemaTest {
     void preservesSessionAndTurnModelsAcrossRestart() throws Exception {
         DataSource source = source();
         ManagedSchema.initialize(source);
-        assertEquals(14, ManagedSchema.schemaVersion(source));
+        assertEquals(15, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             statement.execute("INSERT INTO ma_session (tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
                     + " VALUES ('tenant','session','qwen-code',1,1)");
@@ -241,7 +246,7 @@ class ManagedSchemaTest {
                     + "'prompt','[]','digest','COMPLETED',1,1)");
         }
         ManagedSchema.initialize(source);
-        assertEquals(14, ManagedSchema.schemaVersion(source));
+        assertEquals(15, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort,is_model_config_reasoning,is_ask_user_question_enabled FROM ma_session")) {
                 assertTrue(row.next());
@@ -279,7 +284,7 @@ class ManagedSchemaTest {
         ManagedSchema.initialize(source);
         ManagedSchema.initialize(source);
         ManagedSchema.validate(source);
-        assertEquals(14, ManagedSchema.schemaVersion(source));
+        assertEquals(15, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection()) {
             assertEquals(
                     ManagedSchemaContract.TABLES, ManagedSchemaCatalog.tables(connection).keySet());
@@ -295,7 +300,7 @@ class ManagedSchemaTest {
             receipt(connection, "workspace", "WORKSPACE_CREATE");
         }
         ManagedSchema.initialize(source);
-        assertEquals(14, ManagedSchema.schemaVersion(source));
+        assertEquals(15, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             try (var row = statement.executeQuery("SELECT COUNT(*) FROM ma_request_receipt")) {
                 assertTrue(row.next());
