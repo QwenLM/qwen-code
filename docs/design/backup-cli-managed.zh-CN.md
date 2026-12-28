@@ -9,6 +9,7 @@
 ## 决策
 
 - 两条命令都需传入 `--repository-id ID --key-file KEY`，与[目录 CLI](2026-12-26-backup-cli-directory.zh-CN.md) 一致。创建 Managed 快照时，`excluded` 列出 `context`、`memories` 和 `sessions`。
+- 两条命令都拒绝解析后以空白字符结尾的 `--managed-data-dir` 路径，因为启动器会去掉参数末尾的空白，可能打开另一个实例。路径中间允许有空格。
 - Managed 快照绝不包含上下文文件，因此 `context.fileName` 校验仅限普通模式，绝不阻止 Managed 备份。普通 `create` 仍会在发布前拒绝不支持的 `context.fileName` 配置项。Managed `create` 仅在未设置 `QWEN_RUNTIME_DIR` 时读取设置；设置了 `QWEN_RUNTIME_DIR` 时不读设置即可解析数据根，因此设置文件损坏也不会阻碍恢复。恢复从不依赖当前上下文文件名。
 - 导出、导入均校验 Managed 状态，包括运行时凭据密钥。该密钥随状态加密备份，不是单独保存的私有 32 字节恢复密钥。POSIX 下恢复目录权限为 `0700`，状态文件为 `0600`。
 - 先停止 Managed。随后 `backup create --to REPO --managed-data-dir SOURCE` 在启动锁下仅流式导出 Managed 数据。使用绝对路径，仓库和恢复密钥须在 SOURCE 外。拒绝 `--include-sessions`。

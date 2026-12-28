@@ -9,6 +9,7 @@ The directory CLI handles ordinary data. Connect it to the [offline H2 adapter](
 ## Decisions
 
 - Supply `--repository-id ID --key-file KEY` for both commands, as in the [directory CLI](2026-12-26-backup-cli-directory.md). Managed creation reports `context`, `memories` and `sessions` in `excluded`.
+- Both commands reject trailing whitespace in the resolved `--managed-data-dir` path because the launcher trims its argument and could open a different installation. Internal spaces are allowed.
 - Managed snapshots never contain context files, so `context.fileName` validation is ordinary-only and never blocks a Managed backup. Ordinary `create` still rejects unsupported `context.fileName` entries before publication. Managed `create` reads settings only when `QWEN_RUNTIME_DIR` is unset; with `QWEN_RUNTIME_DIR` set it resolves roots without reading settings, so damaged settings do not block recovery. Restore never depends on current context names.
 - Validate Managed state, including the runtime credential key, on export and import. This key travels with the encrypted state; it is not the separate private 32-byte recovery key. On POSIX the restored directory is `0700` and state is `0600`.
 - Stop Managed first. Then `backup create --to REPO --managed-data-dir SOURCE` streams only Managed data under the launcher lock. Use absolute paths and keep the repository and recovery key outside SOURCE. Reject `--include-sessions`.

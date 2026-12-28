@@ -170,8 +170,18 @@ it('round trips only offline Managed H2 and separates restore modes', async () =
   });
   await fs.unlink(path.join(home, 'settings.json'));
   const restore = ['restore', snapshot.snapshotId, '--from', target];
-  const dest = path.join(root, 'restored');
+  const dest = path.join(root, 'restored data');
   const into = ['--managed-data-dir', dest];
+  const before = (await fs.readdir(root)).sort();
+  for (const invalid of [`${dest} `, `${dest} ${path.sep}`]) {
+    await expect(
+      run(...restore, '--managed-data-dir', invalid),
+    ).rejects.toThrow('trailing whitespace');
+  }
+  expect((await fs.readdir(root)).sort()).toEqual(before);
+  await expect(
+    run('create', '--to', target, '--managed-data-dir', `${source}\t`),
+  ).rejects.toThrow('trailing whitespace');
   await expect(run(...restore)).rejects.toThrow('Specify --to');
   await expect(run(...restore, '--to', dest, ...into)).rejects.toThrow();
   await expect(run(...restore, '--to', dest)).rejects.toThrow(

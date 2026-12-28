@@ -261,6 +261,10 @@ async function run(options: Options) {
     }
     if (managed !== undefined) {
       step = 'validate absolute Managed data directory';
+      if (/\s$/u.test(path.resolve(managed)))
+        throw new Error(
+          '--managed-data-dir must not have trailing whitespace because the Managed launcher trims it.',
+        );
       if (action === 'create') {
         await outsideRoots(managed, [target]);
         if (path.relative(await realpath(managed), managed))
