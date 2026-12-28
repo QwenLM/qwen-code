@@ -78,6 +78,11 @@ export function useSubSessionAttention(
         const local =
           savedRef.current?.key === key ? savedRef.current.versions : undefined;
         const merged = local ? merge(fresh, local) : fresh;
+        if (local && merged.size !== local.size) {
+          const next = { key, versions: merged };
+          savedRef.current = next;
+          setSaved(next);
+        }
         if (merged.size !== fresh.size) write(key, merged);
         onStoreChange();
       };

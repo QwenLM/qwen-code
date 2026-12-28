@@ -204,17 +204,20 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     const failed = makeSubSession({ id: 'f', status: 'failed' });
     const rawTasks = [failed];
     const inputRef = createRef<HTMLInputElement>();
+    const slotRef = createRef<HTMLDivElement>();
     const onReturnToInput = vi.fn(() => inputRef.current?.focus());
     function Stateful() {
       const [tasks, setTasks] = useState(rawTasks);
       return (
         <>
           <input ref={inputRef} />
+          <div ref={slotRef} />
           <ComposerTaskChips
             tasks={rawTasks}
             sessionKey="s"
             includeAgents={false}
             onSelectTask={vi.fn()}
+            listContainerRef={slotRef}
             onReturnToInput={onReturnToInput}
             subSessionFleet={{
               subSessions: tasks,
@@ -251,12 +254,17 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     expect(container.querySelector('button[data-kind="session"]')).toBeNull();
   });
 
-  it('draws a warning progress segment for interrupted issues', () => {
+  it('draws a warning progress segment for interrupted and unknown issues', () => {
+    const done = makeSubSession({ id: 'd', status: 'completed' });
     const interrupted = makeSubSession({ id: 'i', status: 'interrupted' });
-    renderChips({
-      tasks: [interrupted],
-      fleet: { subSessions: [interrupted] },
+    const unknown = makeSubSession({
+      id: 'u',
+      status: 'failed',
+      lostContact: true,
     });
+    const failed = makeSubSession({ id: 'f', status: 'failed' });
+    const tasks = [done, interrupted, unknown, failed];
+    renderChips({ tasks, fleet: { subSessions: tasks } });
     act(() =>
       container.querySelector<HTMLButtonElement>('button[data-fleet]')!.click(),
     );
@@ -264,7 +272,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     const widths = Array.from(bar.children).map((segment) =>
       Number.parseFloat((segment as HTMLElement).style.width),
     );
-    expect(widths.reduce((sum, width) => sum + width, 0)).toBeCloseTo(100, 1);
+    expect(widths).toEqual([25, 50, 25]);
   });
 
   it('keeps the reconnecting row reachable after all other issues are acknowledged', () => {

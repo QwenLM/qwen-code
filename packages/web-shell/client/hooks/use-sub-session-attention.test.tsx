@@ -196,11 +196,13 @@ describe('useSubSessionAttention', () => {
   it('reconciles a concurrent write from another tab instead of losing local acknowledgements', () => {
     const first = makeTask('f1');
     const second = makeTask('f2');
+    const third = makeTask('f3');
+    const tasks = [first, second, third];
     const api: { current?: Attention } = {};
     act(() =>
       root!.render(
         <Probe
-          tasks={[first, second]}
+          tasks={tasks}
           daemon="https://daemon-a"
           parent="parent-1"
           api={api}
@@ -210,14 +212,16 @@ describe('useSubSessionAttention', () => {
     act(() => api.current!.acknowledge!([first]));
 
     const key = storageKey('https://daemon-a', 'parent-1');
-    const secondVersion = JSON.stringify([
-      second.daemonLink,
-      second.sessionId,
-      second.id,
-      second.startTime,
-      second.status,
-      second.endTime,
-    ]);
+    const versionOf = (task: Task) =>
+      JSON.stringify([
+        task.daemonLink,
+        task.sessionId,
+        task.id,
+        task.startTime,
+        task.status,
+        task.endTime,
+      ]);
+    const secondVersion = versionOf(second);
     window.localStorage.setItem(key, JSON.stringify([secondVersion]));
     act(() => window.dispatchEvent(new StorageEvent('storage', { key })));
 
@@ -225,6 +229,16 @@ describe('useSubSessionAttention', () => {
     expect(reconciled).toHaveLength(2);
     expect(reconciled).toContain(secondVersion);
     expect([...api.current!.acknowledged]).toHaveLength(2);
+
+    const thirdVersion = versionOf(third);
+    window.localStorage.setItem(key, JSON.stringify([thirdVersion]));
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key })));
+
+    const reconciledAgain = JSON.parse(window.localStorage.getItem(key)!);
+    expect(reconciledAgain).toHaveLength(3);
+    expect(reconciledAgain).toContain(secondVersion);
+    expect(reconciledAgain).toContain(thirdVersion);
+    expect([...api.current!.acknowledged]).toHaveLength(3);
   });
 
   it('keeps the current view usable when storage is unavailable', () => {
