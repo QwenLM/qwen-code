@@ -1878,7 +1878,7 @@ export class BridgeClient implements Client {
           ))
         )
           return { accepted: false };
-        this.activateGoalTurn(sessionId, entry, params);
+        this.activateGoalTurn(entry, params);
         return { accepted: true };
       }
       const turn = parseBackgroundNotificationTurn(params);
@@ -3465,7 +3465,7 @@ export class BridgeClient implements Client {
       }
       const entry = this.resolveEntry(sessionId);
       if (!entry || !this.ownsSession(sessionId) || entry.closing) return;
-      this.activateGoalTurn(sessionId, entry, params);
+      this.activateGoalTurn(entry, params);
       return;
     }
     if (method === CHILD_NOTIFICATIONS.endTurn) {
@@ -4249,7 +4249,6 @@ export class BridgeClient implements Client {
   }
 
   private activateGoalTurn(
-    sessionId: string,
     entry: BridgeClientSessionEntry,
     params: Record<string, unknown>,
   ): void {
@@ -4265,7 +4264,7 @@ export class BridgeClient implements Client {
     }
     entry.goalTurnActive = true;
     entry.goalTurnId = goalTurnId;
-    this.onGoalTurnStart?.(sessionId);
+    this.onGoalTurnStart?.(entry.sessionId);
   }
 
   /**
