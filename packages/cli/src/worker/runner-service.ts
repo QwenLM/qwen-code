@@ -9,7 +9,10 @@ import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { withPersonalWorkerLock } from './personal-worker-policy.js';
+import {
+  resolvePhysicalConfigPath,
+  withPersonalWorkerLock,
+} from './personal-worker-policy.js';
 import {
   buildServicePathEnv,
   escapeSystemdArg,
@@ -117,6 +120,61 @@ function unitPath() {
   return path.join(path.dirname(servicePath), unit);
 }
 
+const systemdEscapes: Record<string, string> = {
+  a: '\x07',
+  b: '\b',
+  f: '\f',
+  n: '\n',
+  r: '\r',
+  s: ' ',
+  t: '\t',
+  v: '\v',
+  '\\': '\\',
+  '"': '"',
+  "'": "'",
+};
+
+// Read literal ExecStart arguments without invoking a shell. Hex and octal
+// escapes encode bytes, so decode UTF-8 only after assembling the whole word.
+function systemdArguments(command: string): string[] {
+  const args: string[] = [];
+  let quote: string | undefined;
+  let word: Buffer[] = [];
+  const tokens =
+    /\\(?:x[\da-fA-F]{2}|[0-7]{3}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)|["']|\s+|[^\s"'\\]+/g;
+  for (const [token] of (command + ' ').matchAll(tokens)) {
+    if (!quote && /^\s/.test(token)) {
+      if (word.length) {
+        args.push(
+          Buffer.concat(word)
+            .toString()
+            .replace(/%%|\$\$/g, (pair) => pair[0]),
+        );
+        word = [];
+      }
+    } else if (token === quote) {
+      quote = undefined;
+    } else if (!quote && (token === '"' || token === "'")) {
+      quote = token;
+      word.push(Buffer.alloc(0));
+    } else if (token.startsWith('\\x') && token.length === 4) {
+      word.push(Buffer.from(token.slice(2), 'hex'));
+    } else if (/^\\[0-7]{3}$/.test(token)) {
+      word.push(Buffer.from([Number.parseInt(token.slice(1), 8)]));
+    } else if (/^\\[uU]/.test(token) && token.length > 2) {
+      const code = Number.parseInt(token.slice(2), 16);
+      word.push(
+        Buffer.from(code <= 0x10ffff ? String.fromCodePoint(code) : token),
+      );
+    } else if (token.startsWith('\\')) {
+      word.push(Buffer.from(systemdEscapes[token[1]] ?? token));
+    } else {
+      word.push(Buffer.from(token));
+    }
+  }
+  return args;
+}
+
 export async function assertRunnerDisconnected(
   configPath: string,
 ): Promise<void> {
@@ -133,14 +191,18 @@ export async function assertRunnerDisconnected(
     .filter((line) => !/^\s*[#;]/.test(line))
     .join('\n')
     .replace(/\\\n/g, ' ');
-  const expected = escapeSystemdArg(configPath);
   for (const line of definition.split('\n')) {
-    if (!/^\s*ExecStart\s*=/.test(line)) continue;
-    for (const option of line.matchAll(/\s--config(?:\s+|=)/g)) {
-      const args = line.slice(option.index + option[0].length);
+    const command = /^\s*ExecStart\s*=(.*)$/.exec(line)?.[1];
+    if (!command) continue;
+    const args = systemdArguments(command);
+    for (const [index, arg] of args.entries()) {
+      const value =
+        arg === '--config' ? args[index + 1] : /^--config=(.*)$/.exec(arg)?.[1];
       if (
-        args.startsWith(expected) &&
-        !/\S/.test(args.charAt(expected.length))
+        value &&
+        (value === configPath ||
+          (path.isAbsolute(value) &&
+            resolvePhysicalConfigPath(value) === configPath))
       ) {
         throw new Error(
           'Run "qwen worker runner disable" before disconnecting this worker. For a modified or linked unit, stop and remove it manually.',

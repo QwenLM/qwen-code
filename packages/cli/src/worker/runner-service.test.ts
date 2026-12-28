@@ -247,6 +247,61 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await assertRunnerDisconnected(args[6]);
   });
 
+  it.each([
+    ["--config '/tmp/paired.json'", '/tmp/paired.json'],
+    ['--config "/tmp/paired.json"', '/tmp/paired.json'],
+    ['--config /tmp/paired\\x20worker.json', '/tmp/paired worker.json'],
+    ['--config=/tmp/paired.json', '/tmp/paired.json'],
+    ['"--config=/tmp/paired worker.json"', '/tmp/paired worker.json'],
+    ['--config /tmp/paired\\sworker.json', '/tmp/paired worker.json'],
+    ['--config /tmp/paired\\040worker.json', '/tmp/paired worker.json'],
+    ['--config /tmp/\\xc3\\xa9.json', '/tmp/é.json'],
+    ['--config /tmp/\\u00e9.json', '/tmp/é.json'],
+    ['--config "/tmp/with \\"quotes\\".json"', '/tmp/with "quotes".json'],
+  ])(
+    'recognizes the systemd argument %s on disconnect',
+    async (option, config) => {
+      await manageRunnerService('enable', args);
+      await fs.writeFile(
+        file,
+        `[Service]\nExecStart=/bin/qwen worker runner start ${option} --manager-config /tmp/runner.json\n`,
+      );
+      await expect(assertRunnerDisconnected(config)).rejects.toThrow(
+        'runner disable',
+      );
+      await assertRunnerDisconnected(config.slice(0, -1));
+      await assertRunnerDisconnected('/tmp/runner.json');
+    },
+  );
+
+  it('recognizes a symlink to the same pairing in an edited unit', async () => {
+    await manageRunnerService('enable', args);
+    const config = path.join(root, 'worker.json');
+    const alias = path.join(root, 'worker alias.json');
+    await fs.writeFile(config, '{}');
+    await fs.symlink(config, alias);
+    await fs.writeFile(
+      file,
+      `[Service]\nExecStart=/bin/qwen worker runner start --config '${alias}'\n`,
+    );
+    await expect(
+      assertRunnerDisconnected(await fs.realpath(config)),
+    ).rejects.toThrow('runner disable');
+  });
+
+  it('ignores config-like text inside a different argument or directive', async () => {
+    await manageRunnerService('enable', args);
+    await fs.writeFile(
+      file,
+      [
+        '[Service]',
+        'Environment="EXTRA= --config /tmp/worker.json "',
+        'ExecStart=/bin/qwen worker runner start --manager-config "/tmp/with --config /tmp/worker.json inside" --config /tmp/worker.json.bak',
+      ].join('\n'),
+    );
+    await assertRunnerDisconnected('/tmp/worker.json');
+  });
+
   it('stops a resumed service if restoring autostart fails', async () => {
     await manageRunnerService('enable', args);
     await manageRunnerService('drain');

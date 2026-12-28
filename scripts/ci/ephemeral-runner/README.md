@@ -423,7 +423,11 @@ verification fails during shutdown, fleet retries once and exits nonzero if
 resources still cannot be verified clean. Restart after changing either
 configuration or rotating the device token. After changing the label set or
 slot count or rotating the token, refresh **Local service status** and enable
-the host again. Label order and repository or pool ID casing do not affect approval.
+the host again. Label order and repository or pool ID casing do not affect
+approval. Changing the case of a label value requires approval again.
+When upgrading or rolling back across the Gateway change that normalizes
+repository names, pool IDs and label order, the first report can invalidate
+an older grant. Review the reported configuration and re-enable that node.
 Recovery also cleans up slots above a reduced limit before starting new ones.
 Within a gateway tenant, the first enable permanently pairs a node with
 one repository and pool ID. Drain and revocation keep this binding. To replace

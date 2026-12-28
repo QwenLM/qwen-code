@@ -313,6 +313,14 @@ test('retains the previous pool on a rejected deletion until a successful retry'
   );
 });
 
+test('a cleanup probe leaves an unmarked state directory unclaimed', async (t) => {
+  const f = await managerFixture(t);
+  const manager = createManager(f.config, { ...f, fleetNodeId: worker.nodeId });
+  await manager.start({ cleanupOnly: true });
+  assert.ok(!(await readdir(f.config.stateDir)).includes('fleet-pool.json'));
+  assert.ok(!f.calls.some((call) => call.program === 'gh'));
+});
+
 test('rejects malformed fleet identities before attempting cleanup', async (t) => {
   const f = await managerFixture(t);
   const manager = createManager(f.config, { ...f, fleetNodeId: worker.nodeId });
