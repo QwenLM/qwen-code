@@ -786,7 +786,7 @@ async function assertUntrackedInGitAncestor(
   }
 }
 
-export function assertManagedLocalH2PathShape(canonical: string): void {
+function assertManagedLocalGitPathShape(canonical: string): void {
   if (canonical.split(/[\\/]+/u).some((segment) => segment === '.git')) {
     throw new Error(
       `Managed data directory "${canonical}" cannot be inside a .git metadata directory. Use --managed-data-dir outside the repository metadata.`,
@@ -797,11 +797,10 @@ export function assertManagedLocalH2PathShape(canonical: string): void {
       `Managed data directory "${canonical}" cannot contain "${path.delimiter}" because GIT_CEILING_DIRECTORIES uses it as the path list separator. Use a different --managed-data-dir.`,
     );
   }
-  assertValidH2DataPath(canonical);
 }
 
 async function validateGitAncestors(canonical: string): Promise<string[]> {
-  assertManagedLocalH2PathShape(canonical);
+  assertManagedLocalGitPathShape(canonical);
   const gitAncestors = await findGitAncestors(canonical);
   if (await isReservedDataRoot(canonical)) {
     throw new Error(
@@ -836,16 +835,21 @@ function assertValidH2DataPath(canonical: string): void {
   }
 }
 
+export function assertManagedLocalH2PathShape(canonical: string): void {
+  assertManagedLocalGitPathShape(canonical);
+  assertValidH2DataPath(canonical);
+}
+
 export async function validateManagedLocalH2RestorePath(
   canonical: string,
 ): Promise<void> {
-  assertManagedLocalH2PathShape(canonical);
   // Stricter than startup: ambient Git roots have no launcher-written .gitignore here.
   if ((await validateGitAncestors(canonical)).length > 0) {
     throw new Error(
       `Managed data directory "${canonical}" must be outside every Git worktree. Use a directory outside the project.`,
     );
   }
+  assertValidH2DataPath(canonical);
 }
 
 export async function validateManagedLocalH2RestoreTarget(

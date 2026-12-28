@@ -21,7 +21,6 @@ import {
   isSessionBackupPath,
   streamBackupFiles,
 } from '@qwen-code/serve/backup/sources.js';
-import { normalizeManagedLocalDataDirectory } from '@qwen-code/serve/managed-local-frontdoor-options.js';
 import { assertManagedLocalH2PathShape } from '@qwen-code/serve/managed-local-state.js';
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
@@ -264,17 +263,7 @@ async function run(options: Options) {
     if (managed !== undefined) {
       step = 'validate absolute Managed data directory';
       const resolved = path.resolve(managed);
-      const launcherTrimmed = (value: string) => {
-        try {
-          return normalizeManagedLocalDataDirectory(value);
-        } catch {
-          return value;
-        }
-      };
-      if (
-        launcherTrimmed(managed) !== managed ||
-        launcherTrimmed(resolved) !== resolved
-      )
+      if (managed.trim() !== managed || resolved.trim() !== resolved)
         throw new Error(
           '--managed-data-dir must not have leading or trailing whitespace because the Managed launcher trims it.',
         );

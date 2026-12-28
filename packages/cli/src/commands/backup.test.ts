@@ -173,7 +173,7 @@ it('round trips only offline Managed H2 and separates restore modes', async () =
   const dest = path.join(root, 'restored data');
   const into = ['--managed-data-dir', dest];
   const before = (await fs.readdir(root)).sort();
-  for (const invalid of [`${dest} `, `${dest} ${path.sep}`]) {
+  for (const invalid of [`${dest} `, `${dest} ${path.sep}`, `${dest}:extra `]) {
     await expect(
       run(...restore, '--managed-data-dir', invalid),
     ).rejects.toThrow('trailing whitespace');

@@ -341,6 +341,29 @@ describe.skipIf(process.platform === 'win32')(
       ).rejects.toThrow(/already belongs to an embedded H2 database/u);
     });
 
+    it('opens a MySQL-backed state in a directory whose name contains a semicolon', async () => {
+      const mysqlDir = path.join(temporary, 'mysql;data');
+      const mysql = {
+        engine: 'mysql' as const,
+        url: 'jdbc:mysql://127.0.0.1:3306/qwen_semi',
+        username: 'qwen',
+        password: 'pw',
+        displayTarget: 'mysql://127.0.0.1:3306/qwen_semi',
+        passwordSourceConfigured: true,
+      };
+      const opened = await openManagedLocalState(mysqlDir, {
+        cliVersion: '0.31.0',
+        database: mysql,
+      });
+      await opened.release();
+      const binding = await readManagedLocalStorageMeta(mysqlDir);
+      expect(binding.corrupt).toBe(false);
+      expect(binding.meta).toMatchObject({
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_semi',
+      });
+    });
+
     it('refuses ambiguous recovery from corrupt storage metadata without H2 files', async () => {
       const corruptDir = path.join(temporary, 'corrupt-meta-data');
       const created = await openManagedLocalState(corruptDir, {
