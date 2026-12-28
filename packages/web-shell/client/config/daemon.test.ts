@@ -216,7 +216,7 @@ describe('buildDaemonConnectionUrl', () => {
     const { buildDaemonConnectionUrl } = await import('./daemon');
     const result = buildDaemonConnectionUrl(
       'http://remote.example:4170/',
-      'http://localhost:5173/app/session/old?workspace=one&context=live&theme=light&split=a,b#token=secret',
+      'http://localhost:5173/app/session/old?workspace=one&context=live&inboxEvent=E123&theme=light&split=a,b#token=secret',
     );
     expect(result).toBe(
       'http://localhost:5173/app?theme=light&daemon=http%3A%2F%2Fremote.example%3A4170',
