@@ -145,16 +145,72 @@ describe('InboxEvents', () => {
     inbox.prs('a', 's', [pr]);
     expect(inbox.closedIds()).toEqual([]);
   });
+  it('backfills across workspaces and keeps displaced versions out of active evidence', () => {
+    const original = new InboxEvents();
+    original.prs('a', 's', [pr]);
+    original.prs('b', 's', [{ ...pr, url: 'https://github.com/o/r/pull/1' }]);
+    const { rows } = JSON.parse(original.serialize());
+    for (const row of rows) delete row.eventNumber;
+    const inbox = new InboxEvents(rows);
+    expect(inbox.revision).toBeGreaterThan(0);
+    const both = new Set(['a', 'b']);
+    expect(inbox.current(both).map((e) => e.eventNumber)).toEqual([2, 1]);
+    const first = inbox.current(visible)[0]!;
+    inbox.prs('a', 's', [pr]);
+    expect(inbox.current(visible)).toEqual([first]);
+    inbox.prs('a', 's', [{ ...pr, state: 'merged' }]);
+    expect(inbox.current(visible)).toMatchObject([
+      {
+        id: first.id,
+        version: expect.not.stringMatching(first.version),
+        eventNumber: 3,
+      },
+    ]);
+    inbox.removeSession('a', 's');
+    const restored = new InboxEvents(JSON.parse(inbox.serialize()));
+    expect(restored.lookup(1, visible)).toEqual(first);
+    expect(restored.lookup(1, new Set())).toBeUndefined();
+    expect(restored.lookup(3, visible)?.kind).toBe('pr_merged_cleanup');
+    expect(restored.current(visible)).toEqual([]);
+    expect(restored.hasRow(first.id)).toBe(false);
+    expect(restored.refs()).toHaveLength(1);
+    expect(restored.livePrAttention().map((p) => p.workspaceId)).toEqual(['b']);
+    restored.prs('a', 's', [pr]);
+    expect(restored.current(visible)[0]?.eventNumber).toBe(4);
+  });
+
+  it('bounds retired versions and never recycles even with no active rows', () => {
+    const inbox = new InboxEvents();
+    for (let i = 0; i <= 1000; i++) {
+      inbox.issues([issue]);
+      inbox.issues([]);
+    }
+    const saved = JSON.parse(inbox.serialize());
+    const restored = new InboxEvents(saved);
+    expect(restored.lookup(1, visible)).toBeUndefined();
+    expect(restored.lookup(2, visible)?.eventNumber).toBe(2);
+    restored.issues([issue]);
+    expect(restored.current(visible)[0]?.eventNumber).toBe(1002);
+    expect(new InboxEvents({ ...saved, highWater: 1 }).restored).toBe(false);
+    const exhausted = new InboxEvents({
+      ...saved,
+      highWater: Number.MAX_SAFE_INTEGER,
+    });
+    expect(exhausted.restored).toBe(true);
+    exhausted.issues([issue]);
+    expect(exhausted.current(visible)).toEqual([]);
+  });
+
   it('bounds event count and rejects corrupt or oversized snapshots', () => {
     const inbox = new InboxEvents();
     for (let i = 0; i <= 1000; i++)
       inbox.session('a', { ...idle, sessionId: `s${i}`, hasTurnError: true });
-    const rows = JSON.parse(inbox.serialize());
+    const { rows } = JSON.parse(inbox.serialize());
     expect(rows).toHaveLength(1000);
     expect(rows[0].sessionId).toBe('s0');
     for (let i = 0; i <= 1000; i++)
       inbox.session('a', { ...idle, sessionId: `s${i}`, hasTurnError: true });
-    expect(JSON.parse(inbox.serialize())).toEqual(rows);
+    expect(JSON.parse(inbox.serialize()).rows).toEqual(rows);
     expect(new InboxEvents([...rows, rows[0]]).current(visible)).toEqual([]);
     expect(
       new InboxEvents([{ ...rows[0], workspaceId: undefined }]).current(
@@ -276,7 +332,12 @@ describe('daemon sampling', () => {
       await writeFile(file, '{broken');
       collector = start();
       expect(collector.current()).toEqual([]);
-      expect(warn).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(collector.durable()).toBe(false);
+      expect(collector.current()[0]?.kind).toBe('daemon_issue');
+      expect(collector.current()[0]?.eventNumber).toBeUndefined();
+      expect(await readFile(file, 'utf8')).toBe('{broken');
     } finally {
       await collector.stop();
       await rm(root, { recursive: true, force: true });
@@ -491,13 +552,20 @@ describe('daemon sampling', () => {
         { ...pr, activity: { ...pr.activity!, headSha: 'b' } },
       ]);
       expect(changed).toHaveBeenCalledTimes(2);
+      expect(inbox.current()[0]?.eventNumber).toBeUndefined();
+      expect(inbox.lookup(2)).toBeUndefined();
+      expect(inbox.lookup(1)?.eventNumber).toBe(1);
       runtime.trusted = false;
+      expect(inbox.lookup(1)).toBeUndefined();
       await vi.advanceTimersByTimeAsync(3000);
       expect(changed).toHaveBeenCalledTimes(3);
       await rm(dir, { force: true });
       await vi.advanceTimersByTimeAsync(3000);
       expect(changed).toHaveBeenCalledTimes(4);
+      expect(inbox.lookup(2)).toBeUndefined();
       runtime.trusted = true;
+      expect(inbox.lookup(2)?.eventNumber).toBe(2);
+      expect(inbox.lookup(2)).toEqual(inbox.current()[0]);
       await vi.advanceTimersByTimeAsync(3000);
       expect(changed).toHaveBeenCalledTimes(5);
       await vi.advanceTimersByTimeAsync(3000);
@@ -530,9 +598,7 @@ describe('daemon sampling', () => {
       await vi.advanceTimersByTimeAsync(3000);
       const files = await readdir(dir);
       expect(files).toHaveLength(1);
-      const rows = JSON.parse(
-        await readFile(join(dir, files[0]!), 'utf8'),
-      ) as unknown[];
+      const { rows } = JSON.parse(await readFile(join(dir, files[0]!), 'utf8'));
       expect(rows).toHaveLength(5);
     } finally {
       await inbox.stop();
