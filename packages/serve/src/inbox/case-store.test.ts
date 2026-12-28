@@ -141,6 +141,75 @@ it('keeps unambiguous legacy decisions through reference recovery until a new ve
   }
 });
 
+it('keeps a mixed legacy decision exact after recovery and a later proposal', () => {
+  const p1 = propose('resume_session', 'automatic');
+  const rows = JSON.parse(readFileSync(file, 'utf8'));
+  delete rows[0].proposals;
+  writeFileSync(file, JSON.stringify(rows));
+  store = open();
+  store.recoverRef('ci', '1', '2');
+  const retried = store.decide(p1.id, {
+    revision: p1.revision,
+    choice: 'retry',
+  });
+  const p2 = store.propose(
+    p1.id,
+    store.analyze(p1.id, retried.revision).revision,
+    {
+      action: 'resume_session',
+      targetSessionId: 's2',
+      settingsRevision: 1,
+      reason: 'fix2',
+      expectedOutcome: 'green',
+    },
+    ['p'],
+    'automatic',
+  );
+  const d2 = p2.decision!.id;
+  const assertExact = () => {
+    const first = open().trace('w', signal.event);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.decisions.map((d) => d.id)).toEqual([p1.decisionId]);
+    expect(first[0]?.history).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          state: 'ready',
+          reason: 'automatic',
+          decisionId: p1.decisionId,
+        }),
+        expect.objectContaining({
+          state: 'pending',
+          reason: 'retry',
+          decisionId: p1.decisionId,
+        }),
+      ]),
+    );
+    expect(first[0]?.executions).toEqual([]);
+    const second = open().trace('w', changed.event)[0]?.decisions ?? [];
+    expect(second.map((d) => d.id).sort()).toEqual([p1.decisionId, d2].sort());
+    expect(second).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: d2,
+          action: 'resume_session',
+          targetSessionId: 's2',
+        }),
+      ]),
+    );
+  };
+  assertExact();
+  const [row] = JSON.parse(readFileSync(file, 'utf8'));
+  expect(row.legacyRefs).toEqual([signal.event, changed.event]);
+  expect(row.proposals).toEqual([
+    {
+      id: d2,
+      action: 'resume_session',
+      targetSessionId: 's2',
+      eventRefs: [changed.event],
+    },
+  ]);
+});
+
 it('keeps recovered proposal snapshots exact after a later proposal and a third version', () => {
   const p1 = propose('resume_session', 'automatic');
   store.recoverRef('ci', '1', '2');

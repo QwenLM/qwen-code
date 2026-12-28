@@ -421,6 +421,8 @@ export function createInboxCaseStore(deps: Dependencies) {
           }
         }
         if (singleSeen) {
+          // `seen` is append-only, so a single-ref legacy reset can only run
+          // before an alias chain exists; later recoveries extend it.
           row.legacyRefs = [
             { id, version: from },
             { id, version: to },
@@ -672,6 +674,8 @@ export function createInboxCaseStore(deps: Dependencies) {
             .map((p) => [p.id, p]),
         );
         const ids = new Set(plans.keys());
+        // Legacy aliases fail closed unless they cover every seen ref; see
+        // docs/design/inbox-number-s3.md for the recovery invariant.
         const legacyUnambiguous =
           row.seen.length === 1 ||
           (row.legacyRefs !== undefined &&
