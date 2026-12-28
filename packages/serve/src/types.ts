@@ -692,11 +692,14 @@ export interface CapabilitiesEnvelope {
     trusted: boolean;
     /** New whenever the workspace is registered again; routing only. */
     workspaceGeneration?: string;
+    scopedFiles?: boolean;
     crossWorkspaceSessionReferences?: boolean;
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
     codexDiagnostics?: boolean;
+    localCodex?: boolean;
     workflowsEnabled?: boolean;
+    generatedUiAvailable?: boolean;
     removable?: boolean;
     startup?: boolean;
     kind?: 'live';

@@ -1,0 +1,39 @@
+# 加速 PR CI 与基于受影响范围的增量测试
+
+[English](2026-12-25-ci-speedup-and-scoped-testing.md) | [简体中文](2026-12-25-ci-speedup-and-scoped-testing.zh-CN.md)
+
+## 问题背景
+
+根据 `QwenLM/qwen-code` 在 `2026-12-25` 的线上实测数据，普通 PR 在必选门禁 `Test (ubuntu-latest)` 上需要等待 **42–58 分钟**，`ci.yml` 完整结束需要 **70–113 分钟**，且小范围改动也会触发大量无关重跑：
+
+- **作用域隔离过窄**：`.github/scripts/ci/isolated-workspace.mjs` 仅覆盖 `packages/web-shell/client/` 和 4 个极小叶子包。改动 `packages/cli`、`packages/serve`、任意 channel 适配器、`packages/worker-gateway` / `packages/node-repl` 等叶子包，或仅修改单测文件（`*.test.ts`），都会退化为全量跑 35 个 workspace（约 4,700 个单测文件）、全部 287 个 `scripts/tests` 以及全部 84 个 no-AK 集成测试。
+- **业务 PR 重复执行 CI 元测试**：`scripts/tests` 中有 135+ 个用例测的是 GitHub workflow、发布脚本、triage/autofix/verify-pr 机器人与基准脚本（如 `qwen-triage-workflow.test.js` 207s、`qwen-autofix-weakening-workflow.test.js` 192s、`strict-pr-verifier.test.js` 116s），在每个不涉及 `.github/` 或 `scripts/` 的业务 PR 上白白消耗 **7–12 分钟/shard**；`Lint & Static` 中的 `Run .github/scripts helper tests` 每次也消耗 **~74s**。
+- **前置构建与打包耗时高**：`Build unit-test tree` 耗时 **7.3–9.6 分钟**并阻塞所有下游 shard。其中 `packages/web-shell` 串行执行 5 个构建步骤占了构建耗时的 74%（约 190s，包含已在 `Lint & Static` 校验过的 `generate:notices`），`XZ_OPT='-3 -T2'` 压缩归档也耗时 **42–53s**。
+- **`web-shell E2E Smoke` 串行等待且触发面过宽**：4 个 Playwright shard（约 1,250 个 `@smoke` 用例，单 shard 30–55m）不仅在 `test_ubuntu` 结束后才启动，还会被无关 channel 适配器和纯单测改动触发。
+
+## 设计方案
+
+- **受信任基线的 PR 作用域分类器（`.github/scripts/ci/pr-test-scope.mjs`）**：
+  在 `classify_pr` 中复用已拉取的受信任基线 compare 文件列表（不增加额外 GitHub API 调用），对空列表、格式异常或达到 300 条上限的截断列表一律 fail-closed 回退全量。
+  - `run_ci_meta_tests`：仅当所有非文档改动均位于 `packages/` 或 `integrations/` 下、未触碰任何 `package.json` / `qwen-extension.json`，且未触碰 CI 元测试显式读取的产品文件（含 `integration-tests/**`、`packages/web-shell/playwright*.config.ts`、`packages/web-shell/client/e2e/visuals/`、`packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts`、Java 目录与卫星包树）时为 `false`。
+  - `affected_workspaces` 与 `extra_tests`：当所有代码改动均位于 workspace 源码树（`<dir>/src/`、`packages/web-shell/client/`，以及非 `src/` 的工作区测试/一致性/E2E 目录 `packages/sdk-typescript/test/`、`packages/acp-protocol/conformance/`、`packages/qwen/e2e/`、`packages/cua-driver/typescript/test/`、`integrations/external-context-mem0/test/`）时，基于受信任的 workspace manifest 计算传递反向依赖闭包，并补齐经审计的非 manifest 运行时依赖边（`packages/web-shell -> cli/serve`）。不再将 `packages/core` 放入 `EXTRA_REVERSE_EDGES['packages/web-shell']`（避免 `acp-bridge`、`acp-protocol`、`sdk-typescript`、`channels/*` 与 `web-shell+serve` 传递触发 `FULL_SUITE_TRIGGER_WORKSPACES`），改为通过 `extra_tests`（`QWEN_CI_EXTRA_TESTS`）精确触发单文件契约测试 `packages/core:src/managed-runtime/managed-event-envelope.test.ts`。触及 `packages/core` 生产源码的改动保持全量单测；纯单测改动（`*.test.*`、`*.spec.*`、`__snapshots__/`）仅跑被改动测试所在的 workspace。`isolated-workspace.mjs` 与 `pr-test-scope.mjs` 均将 `docs/` 之外的免测 Markdown（如 `packages/web-shell/README.md`）视为无害文档；Java+TS 混合 PR 忽略纯 `java_only` 与卫星目录文件以计算 TS 工作区范围（同时保持 `run_ci_meta_tests: true`）。
+  - `skip_unit_tests` 与 `skip_no_ak_integration`：为纯 `integration-tests/**` PR（`skip_unit_tests: true`、`run_ci_meta_tests: true`，保留 `test_build` + `integration_no_ak` + `typecheck:integration` + `scripts/tests` + `HELPER_TESTS`）和纯 `packages/web-shell/client/e2e/**`（含 `playwright*.config.ts`）PR（`skip_unit_tests: true`、`skip_no_ak_integration: true`，保留 `test_build` + `web_shell_e2e_smoke`，触及 `playwright.config.ts` 或 `global-setup.ts` 时额外通过 `extra_tests` 运行 `mockDaemon-fixture.test.ts`，触及 `playwright*.config.ts`、`client/e2e/visuals/` 或 `sessionListDensityFixture.ts` 时保持 `run_ci_meta_tests: true`）提供轻量路径。纯单测 PR 或不涉及 no-AK 集成覆盖包的受影响闭包同样设置 `skip_no_ak_integration: true`。
+- **`ci_meta_only` 配置档、收窄 Java 豁免与 `java_only` 静态检查精简（`.github/scripts/ci/classify-profile.mjs` + `ci.yml`）**：
+  - 新增严格 fail-closed 的 `ci_meta_only` 配置档，覆盖非核心 CI 的 `.github/workflows/*.yml`（排除 `ci.yml`、`e2e.yml`、`codeql.yml`、`build-*.yml` 及被产品单测读取的 `qwen-autofix.yml`）、非核心 CI 的 `.github/scripts/**`（排除 `ci.yml` 自身门禁/分类器/执行脚本及产品单测读取脚本）、不依赖 `dist/` 的 CI 元 `scripts/tests`、仅被 `scripts/tests` / `.github/scripts` 读取的 30 个 `CI_META_READ_MARKDOWN` 文档，以及经审计的独立卫星包目录（`packages/sdk-python/`、排除受 `check-desktop-isolation.js` 校验的 `gradle/wrapper/` 后的 `packages/mobile-shell/`、`packages/desktop/`、`packages/live-host/`、`packages/cua-driver/python/`、`docs-site/`、`deploy/`）。`ci_meta_only` 跳过 `test_build`、单测 shard、`integration_no_ak` 与 `web_shell_e2e_smoke`，在 `lint_and_static` 中执行 ESLint/Prettier/actionlint/shellcheck/yamllint、完整 `HELPER_TESTS` 与关联的 `scripts/tests`（通过 `git diff --name-only --no-renames` 传给 `select-scripts-tests.mjs --ci-meta-for-files`）。
+  - 从 `TEST_READ_MARKDOWN` 移除经验证的纯路径字面量误报 README，并强化 `classify-profile.test.mjs` 对各 profile 边界的读盘测试守卫。
+  - 将 `JAVA_FILES_READ_BY_TYPESCRIPT` 从整个 `packages/managed-agent-server/contracts/` 收窄为 TS 单测实际读取的精确路径（OpenAPI 资源、`WorkspaceToolProfiles.java`、`DefaultManagedExtensionPermissionPolicy.java`、`ManagedLoopSkill.java` 与 `verification/src/test/resources/`）。
+  - 在 `lint_and_static` 中对 `java_only` 跳过纯 JS 检查步骤（依赖审计、lockfile、包边界、i18n、Web Shell/VS Code notices 与 `HELPER_TESTS`），保留 Flyway、schema、契约版本、增量 lint/Prettier 以及 Java 关联 `scripts/tests`（Java 混改受 helper 测试覆盖的 `.github` 文件时 fail-closed 回退 `full`）。
+- **产品 PR 与 `ci_meta_only` 共用的 `scripts/tests` 筛选器（`.github/scripts/ci/select-scripts-tests.mjs`）**：
+  当 `QWEN_CI_SKIP_WORKFLOW_TESTS=1` 时，`run-unit-test-lanes.sh` 过滤掉 CI/workflow/发布/autofix/triage/verify-pr/Java-CI/基准类元测试，保留全部产品契约测试；在 `ci_meta_only` 下通过 `--ci-meta-for-files` 仅运行与变更文件直接相关的非 `dist` `scripts/tests`（无法计算 diff 时 fail-closed 运行全部 `--ci-meta` 套件）。`Lint & Static` 中的 `Run .github/scripts helper tests` 门禁为 `(full || ci_meta_only) && scripts_unit != 'true' && run_ci_meta_tests != 'false'`。`main` push、`merge_group`、`workflow_dispatch` 及触碰核心 CI 文件的 PR 保持全量校验。
+- **`run-unit-test-lanes.sh` 受影响 workspace 并行调度与定向 `extra_tests`**：
+  当设置 `QWEN_CI_SKIP_UNIT_TESTS=1` 时跳过全部 workspace 单测，仅按需执行 `QWEN_CI_EXTRA_TESTS` 与 `scripts/tests`。当设置 `QWEN_CI_AFFECTED_WORKSPACES` 时，将重型包（`packages/serve`、`packages/core`）与次级包（`packages/cli`、channel、叶子包）及 `QWEN_CI_EXTRA_TESTS` 定向单测拆分到主/副双泳道并行执行；仅当闭包包含 `cli`/`core`/`serve` 生产代码时才运行 `test:standalone:runtimes:ci`。
+- **`packages/web-shell` 构建并行化与更快归档**：
+  `packages/web-shell/scripts/build-steps.mjs` 先统一清理 `dist/`，再并行执行应用 Vite 构建、库 Vite 构建、transcript Vite 构建（将库与 transcript 产物暂存到仓库根目录外的 `os.tmpdir()`，避免 `staticCompression` 竞态并防止 `@tailwindcss/vite` 的 Oxide 扫描器扫到其他子构建产出的 JS，确保 `transcript.js` 与串行构建逐字节一致）和 `tsc -p tsconfig.lib.json`，最后合并回 `dist/`；`QWEN_CI_TEST_TREE=1` 时跳过已在 `Lint & Static` 校验的 `generate:notices`。`test_build` 归档改为 `XZ_OPT='-0 -T4'` 提速压缩。
+- **`web-shell E2E Smoke` 解除串行等待并收窄触发面**：
+  `web_shell_e2e_smoke` 的 `needs` 精简为 `[classify_pr, test_build, lint_and_static]`，在 lint 和构建通过后立即与单测、集成测试并行；`classify-web-shell-smoke.mjs` 排除非浏览器单测，并将 channel 触发范围收敛为 `packages/channels/{base,email,github}/`。
+
+## 验收与验证
+
+- 为 `pr-test-scope.mjs`、`select-scripts-tests.mjs` 及更新后的 `classify-web-shell-smoke.mjs` 提供单元测试（覆盖 fail-closed 边界）。
+- 运行受影响的 CI 契约测试（`ci-platform-lanes.test.js`、`ci-isolated-workspace.test.js`、`web-shell-managed-host-workflow.test.js`、`check-ci-budget.mjs`、`check-workflow-size.sh`）并同步更新 `.size-baseline`。
+- `main` 合入后 push、`merge_group` 和手动 `workflow_dispatch` 保持 100% 全量校验不变。

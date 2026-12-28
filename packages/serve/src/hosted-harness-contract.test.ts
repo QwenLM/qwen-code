@@ -68,6 +68,7 @@ describe('Hosted Harness private contract', () => {
         'public-child-agents/1',
         'external-workspace-package-children/1',
         'approval-selection/1',
+        'ask-user-question-control/1',
         'auto-approval/1',
         'permission-rules/1',
         'live-approval-selection/1',
@@ -143,12 +144,14 @@ describe('Hosted Harness private contract', () => {
         'holder-channel/1',
         'first-placement/1',
         'managed-package-preparation-link/1',
+        'hosted-session-import/1',
         'boot-lease/1',
       ]),
     );
     expect(features('pod-a', false)).not.toContain(
       'managed-package-preparation-link/1',
     );
+    expect(features('pod-a', false)).not.toContain('hosted-session-import/1');
     expect(features('pod-a', false)).not.toContain('work-pull/1');
     expect(features('pod-a', false)).not.toContain('holder-channel/1');
     expect(features('pod-a', false)).not.toContain('first-placement/1');

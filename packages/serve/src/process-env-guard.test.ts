@@ -200,6 +200,22 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/managed-git/changes/changes.ts',
+    {
+      reason:
+        'Session changes resolves git via host PATH without inheriting credentials or Git configuration from the host environment.',
+      accesses: { 'key:PATH': 1, 'key:SYSTEMROOT': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/workspace-git-read.ts',
+    {
+      reason:
+        'The read-only Workspace Git runner passes only host PATH (plus Windows SYSTEMROOT when set) from its process environment to git subprocesses, with a scrubbed env (dev-null HOME and XDG, C locale, global config and optional locks disabled), for git executable lookup and OS startup without forwarding deployment credentials.',
+      accesses: { 'key:PATH': 1, 'key:SYSTEMROOT': 2 },
+    },
+  ],
+  [
     'packages/acp-bridge/src/session/session-control-plane.ts',
     {
       reason: 'The ACP bridge debug switch is process-scoped.',
@@ -340,7 +356,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'Managed Runtime startup selects its deployment-owned MCP and Hook manifests and the delegated cgroup root for process isolation from the process environment; definitions are then scoped by tenant and workspace. Extension preflight and Shell children copy only the target Runtime environment allowlist through managedExtensionEnvironment, with settings from the selected extension.',
       accesses: {
         whole: 1,
-        'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 1,
+        'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 2,
         'key:QWEN_MANAGED_HOOK_CONFIG': 1,
         'key:QWEN_MANAGED_MCP_CONFIG': 1,
       },
@@ -374,10 +390,11 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/managed-hook-runtime.ts',
     {
       reason:
-        'Hook commands use the Runtime host PATH and Windows SystemRoot for executable lookup and OS startup, and the deployment-owned cgroup root for process-tree isolation; HOME and USERPROFILE come from the verified Session directory. Extension Hooks pass the target Runtime environment through managedExtensionEnvironment to copy only its allowlist.',
+        'Hook commands use the Runtime host PATH and Windows SystemRoot for executable lookup and OS startup, the deployment-owned cgroup root for process-tree isolation, and the deployment-owned switch that lets HTTP Hooks reach private networks; HOME and USERPROFILE come from the verified Session directory. Extension Hooks pass the target Runtime environment through managedExtensionEnvironment to copy only its allowlist.',
       accesses: {
         whole: 1,
         'key:PATH': 1,
+        'key:QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK': 1,
         'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 1,
         'key:SystemRoot': 2,
       },
@@ -421,13 +438,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown. The launcher also resolves the opt-in worker-gateway deployment configuration from that same environment before any destructive local-storage reset and again after opening state, and scrubs worker-gateway variables from child-process environments.',
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown. The launcher also resolves the opt-in worker-gateway deployment configuration from that same environment before any destructive local-storage reset and again after opening state, and scrubs worker-gateway variables from child-process environments. At startup it also reads QWEN_MANAGED_AGENT_SECURITY_PROFILE and enumerates process.env keys to reject non-canonical spellings and shared security profiles.',
       accesses: {
         'computed:name': 3,
+        'computed:profileKey': 1,
         'key:OTEL_SERVICE_NAME': 2,
         'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
         'key:QWEN_SERVER_TOKEN': 1,
-        whole: 5,
+        whole: 6,
       },
     },
   ],
@@ -473,6 +491,22 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_MANAGED_RUNTIME_PASSTHROUGH_ENV': 1,
         whole: 2,
       },
+    },
+  ],
+  [
+    'packages/serve/src/managed-workspace-github-identity.ts',
+    {
+      reason:
+        'The one-shot identity worker uses PATH to find Git and HOME to apply the same global url.*.insteadOf rules as workspace-token list requests.',
+      accesses: { 'key:HOME': 1, 'key:PATH': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/managed-workspace-github.ts',
+    {
+      reason:
+        'The shared Workspace GitHub worker defaults its env argument to process.env so local_gh mode passes the daemon ambient environment through to gh; token mode instead builds an isolated env from a safe passthrough subset and never reads the whole environment for the token path.',
+      accesses: { whole: 1 },
     },
   ],
   [
@@ -529,6 +563,22 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/__tests__/create-parent-worktree-fixture.ts',
+    {
+      reason:
+        "The fixture builds a fake WorkspaceRuntime's effectiveEnv from the test process environment with QWEN_HOME overridden to a temp directory so settings lookups during session restore stay isolated; unlike the *.test.ts files that import it, this helper is inside the scanned roots.",
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/__tests__/hosted-workspace-tool-turn-fixture.ts',
+    {
+      reason:
+        'The fixture sizes its approval wait budget from the runner name, as the *.test.ts monolith it was extracted from did; unlike that file, this one is inside the scanned roots.',
+      accesses: { 'key:RUNNER_NAME': 1 },
+    },
+  ],
+  [
     'packages/serve/src/__tests__/managed-runtime-session-worker-fixture.ts',
     {
       reason:
@@ -554,6 +604,22 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_RUNTIME_DIR': 2,
         'computed:key': 2,
       },
+    },
+  ],
+  [
+    'packages/serve/src/server/__tests__/worktree-retention-fixture.ts',
+    {
+      reason:
+        'The fixture drives real git with a cleared environment that inherits only PATH, as the *.test.ts case it was extracted from did; unlike that file, this one is inside the scanned roots.',
+      accesses: { 'key:PATH': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/server/__tests__/worktree-retention-mocks.ts',
+    {
+      reason:
+        'The mock clones a bare object store with real git under a cleared environment that inherits only PATH; unlike the *.test.ts case it was extracted from, this file is inside the scanned roots.',
+      accesses: { 'key:PATH': 1 },
     },
   ],
   [
@@ -611,7 +677,9 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'refcount on startup failure — four accesses: read, stamp, restore-delete, restore-write. The inherit-drop ' +
         'for other profiles applies to the per-daemon base env copy, not process.env. ' +
         'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup. ' +
-        'The whole-object read passed to the reload result filter applies the Managed launcher child-env exclusions after env overrides reload.',
+        'The whole-object read passed to the reload result filter applies the Managed launcher child-env exclusions after env overrides reload. ' +
+        'One more whole-object read hands the loaded daemon environment to snapshotGeneratedUiModelEnv, which copies it ' +
+        'minus workspace-sourced keys so a project .env cannot redirect the usage model endpoint or inject credentials.',
       accesses: {
         'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
         'computed:HOSTED_HARNESS_CAPABILITY_DIGEST_ENV': 1,
@@ -629,7 +697,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_SERVE_NO_MCP_POOL': 1,
         'key:QWEN_SERVE_NO_PERSISTENT_REGISTRATION': 1,
         'key:VITEST_WORKER_ID': 1,
-        whole: 8,
+        whole: 9,
       },
     },
   ],
@@ -813,6 +881,17 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'precedence (GH_CONFIG_DIR, XDG_CONFIG_HOME, APPDATA, HOME) is ' +
         'process-scoped: it describes the daemon’s gh login, not any one ' +
         'workspace’s overlay.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/server/session-move-worktree.ts',
+    {
+      reason:
+        'Worktree migration git plumbing copies the daemon process environment once ' +
+        'and strips repository-locating GIT_* overrides while preserving user/system ' +
+        'git config pass-through (GIT_CONFIG_GLOBAL/GIT_CONFIG_NOSYSTEM), so its git ' +
+        'operations agree with core GitWorktreeService config behavior.',
       accesses: { whole: 1 },
     },
   ],

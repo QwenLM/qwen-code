@@ -159,6 +159,55 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': 'Issues',
   'managedLocalOps.issues.severity.error': 'Error',
   'managedLocalOps.issues.severity.warning': 'Warning',
+  'managedLocalOps.worker.title': 'Personal Worker on this machine',
+  'managedLocalOps.worker.gatewayOffline': 'Gateway offline',
+  'managedLocalOps.worker.connecting': 'Connecting to gateway',
+  'managedLocalOps.worker.reconnecting': 'Reconnecting to gateway',
+  'managedLocalOps.worker.gatewayOnline': 'Gateway online',
+  'managedLocalOps.worker.gatewayUnverified': 'Gateway connection unverified',
+  'managedLocalOps.worker.sharingNotice':
+    'Concurrent local and remote writes to shared directories are not isolated. Use separate worktrees.',
+  'managedLocalOps.worker.invalidPairing':
+    'Invalid pairing input. Use an HTTPS origin (HTTP only on loopback). Check that directories exist and exclude the entire home and private data.',
+  'managedLocalOps.worker.pairFailed':
+    'Pairing failed. Refresh to check status, verify gateway access and directory permissions, then retry with a fresh token if still unpaired.',
+  'managedLocalOps.worker.requestFailed':
+    'Request failed. Check the local service and refresh status.',
+  'managedLocalOps.worker.tokenRequired': 'Enter a one-time enrollment token.',
+  'managedLocalOps.worker.rootsInvalid':
+    'Enter 1–32 directories, one absolute path per line.',
+  'managedLocalOps.worker.processRunning': 'Process running',
+  'managedLocalOps.worker.processStopped': 'Process stopped',
+  'managedLocalOps.worker.autoStartOn': 'Auto-start on',
+  'managedLocalOps.worker.autoStartOff': 'Auto-start off',
+  'managedLocalOps.worker.exitedHint':
+    'Process exited. Select Start to resume manually.',
+  'managedLocalOps.worker.allowedRoots': 'Read/write directories',
+  'managedLocalOps.worker.shell': 'Shell',
+  'managedLocalOps.worker.shellAllowed': 'allowed',
+  'managedLocalOps.worker.shellDenied': 'denied',
+  'managedLocalOps.worker.lifecycleNote':
+    'Start enables auto-start; Stop disables it. Disconnect removes local credentials, not the remote registration. Pairing again requires a fresh token.',
+  'managedLocalOps.worker.start': 'Start',
+  'managedLocalOps.worker.stop': 'Stop',
+  'managedLocalOps.worker.disconnect': 'Disconnect locally',
+  'managedLocalOps.worker.disconnectConfirm':
+    'Stop the process and remove local credentials? The remote registration will remain.',
+  'managedLocalOps.worker.pairAgain': 'Pair again',
+  'managedLocalOps.worker.pairAgainConfirm':
+    'Stop and delete local credentials before entering a fresh token? This cannot be undone. The remote registration will remain.',
+  'managedLocalOps.worker.pairSummary':
+    'Pair this machine (does not start the Worker)',
+  'managedLocalOps.worker.pairNotice':
+    'Only pair with a trusted gateway. Remote tasks can read and write the granted directories. Shell commands run as your local user and may access files outside those directories.',
+  'managedLocalOps.worker.gatewayUrl': 'Gateway URL',
+  'managedLocalOps.worker.enrollmentToken': 'One-time enrollment token',
+  'managedLocalOps.worker.allowedDirs':
+    'Allowed directories (one absolute path per line)',
+  'managedLocalOps.worker.allowedDirsHint':
+    'Up to 32 existing project directories. Exclude the entire home, .qwen and local service data.',
+  'managedLocalOps.worker.allowShell': 'Allow Shell commands',
+  'managedLocalOps.worker.pair': 'Pair',
 };
 export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managedLocalOps.title': 'ローカル Managed ランタイム',
@@ -308,6 +357,56 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': '問題',
   'managedLocalOps.issues.severity.error': 'エラー',
   'managedLocalOps.issues.severity.warning': '警告',
+  'managedLocalOps.worker.title': 'このマシンの Personal Worker',
+  'managedLocalOps.worker.gatewayOffline': 'ゲートウェイはオフラインです',
+  'managedLocalOps.worker.connecting': 'ゲートウェイに接続しています',
+  'managedLocalOps.worker.reconnecting': 'ゲートウェイに再接続しています',
+  'managedLocalOps.worker.gatewayOnline': 'ゲートウェイはオンラインです',
+  'managedLocalOps.worker.gatewayUnverified': 'ゲートウェイ接続は未確認です',
+  'managedLocalOps.worker.sharingNotice':
+    'ローカルとリモートで同じディレクトリを共有する場合、同時書き込みは分離されません。別の worktree を使用してください。',
+  'managedLocalOps.worker.invalidPairing':
+    'ペアリング入力が無効です。HTTPS のゲートウェイルート URL を使用してください（HTTP はループバックのみ）。ディレクトリが存在し、ホーム全体やプライベートデータを含まないことを確認してください。',
+  'managedLocalOps.worker.pairFailed':
+    'ペアリングに失敗しました。状態を更新してゲートウェイとディレクトリの権限を確認し、未ペアリングの場合は新しいトークンで再試行してください。',
+  'managedLocalOps.worker.requestFailed':
+    'リクエストに失敗しました。ローカルサービスを確認し、状態を更新してください。',
+  'managedLocalOps.worker.tokenRequired':
+    'ワンタイム登録トークンを入力してください。',
+  'managedLocalOps.worker.rootsInvalid':
+    '1～32 個の絶対パスを 1 行に 1 つ入力してください。',
+  'managedLocalOps.worker.processRunning': 'プロセス実行中',
+  'managedLocalOps.worker.processStopped': 'プロセス停止中',
+  'managedLocalOps.worker.autoStartOn': '自動起動オン',
+  'managedLocalOps.worker.autoStartOff': '自動起動オフ',
+  'managedLocalOps.worker.exitedHint':
+    'プロセスが終了しました。「開始」を選択して手動で再開してください。',
+  'managedLocalOps.worker.allowedRoots': '読み書き可能なディレクトリ',
+  'managedLocalOps.worker.shell': 'シェル',
+  'managedLocalOps.worker.shellAllowed': '許可',
+  'managedLocalOps.worker.shellDenied': '禁止',
+  'managedLocalOps.worker.lifecycleNote':
+    '開始で自動起動を有効にし、停止で無効にします。切断はローカル認証情報のみを削除し、リモート登録は維持します。再ペアリングには新しいトークンが必要です。',
+  'managedLocalOps.worker.start': '開始',
+  'managedLocalOps.worker.stop': '停止',
+  'managedLocalOps.worker.disconnect': 'ローカル切断',
+  'managedLocalOps.worker.disconnectConfirm':
+    'プロセスを停止してローカル認証情報を削除しますか？リモート登録は維持されます。',
+  'managedLocalOps.worker.pairAgain': '再ペアリング',
+  'managedLocalOps.worker.pairAgainConfirm':
+    'プロセスを停止してローカル認証情報を削除してから、新しいトークンを入力しますか？元のペアリングは復元できません。リモート登録は維持されます。',
+  'managedLocalOps.worker.pairSummary':
+    'このマシンをペアリングする（Worker は自動起動しません）',
+  'managedLocalOps.worker.pairNotice':
+    '信頼できるゲートウェイとのみペアリングしてください。リモートタスクは許可されたディレクトリを読み書きできます。Shell を許可するとローカルユーザーとしてコマンドを実行でき、許可ディレクトリ外にアクセスする可能性があります。',
+  'managedLocalOps.worker.gatewayUrl': 'ゲートウェイ URL',
+  'managedLocalOps.worker.enrollmentToken': 'ワンタイム登録トークン',
+  'managedLocalOps.worker.allowedDirs':
+    '許可ディレクトリ（1 行に 1 つの絶対パス）',
+  'managedLocalOps.worker.allowedDirsHint':
+    '最大 32 個の既存プロジェクトディレクトリ。ホーム全体、.qwen、ローカルサービスのデータは指定しないでください。',
+  'managedLocalOps.worker.allowShell': 'Shell コマンドを許可',
+  'managedLocalOps.worker.pair': 'ペアリング',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -453,6 +552,52 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': '异常与警告',
   'managedLocalOps.issues.severity.error': '错误',
   'managedLocalOps.issues.severity.warning': '警告',
+  'managedLocalOps.worker.title': '本机个人 Worker',
+  'managedLocalOps.worker.gatewayOffline': '网关离线',
+  'managedLocalOps.worker.connecting': '正在连接网关',
+  'managedLocalOps.worker.reconnecting': '正在重连网关',
+  'managedLocalOps.worker.gatewayOnline': '网关在线',
+  'managedLocalOps.worker.gatewayUnverified': '网关连接未确认',
+  'managedLocalOps.worker.sharingNotice':
+    '本地与远端共享目录时，不保证并发写入隔离。建议使用独立的 worktree。',
+  'managedLocalOps.worker.invalidPairing':
+    '配对参数无效。请使用 HTTPS 网关根地址（仅回环地址可用 HTTP），检查目录是否存在且不涉及主目录整体或私有数据。',
+  'managedLocalOps.worker.pairFailed':
+    '配对操作失败。请刷新确认状态，检查网关和目录权限，仍未配对时使用新令牌重试。',
+  'managedLocalOps.worker.requestFailed':
+    '操作失败，请检查本机服务并刷新状态。',
+  'managedLocalOps.worker.tokenRequired': '请输入一次性注册令牌。',
+  'managedLocalOps.worker.rootsInvalid':
+    '请填写 1–32 个授权目录，每行一个绝对路径。',
+  'managedLocalOps.worker.processRunning': '进程运行中',
+  'managedLocalOps.worker.processStopped': '进程已停止',
+  'managedLocalOps.worker.autoStartOn': '自动启动已开启',
+  'managedLocalOps.worker.autoStartOff': '自动启动已关闭',
+  'managedLocalOps.worker.exitedHint': '进程已退出，请点击“启动”手动恢复。',
+  'managedLocalOps.worker.allowedRoots': '可读写目录',
+  'managedLocalOps.worker.shell': 'Shell 命令',
+  'managedLocalOps.worker.shellAllowed': '允许',
+  'managedLocalOps.worker.shellDenied': '禁止',
+  'managedLocalOps.worker.lifecycleNote':
+    '启动会开启自动启动，停止会关闭自动启动。断开仅删除本机凭据，不注销远端节点。重新配对需要新令牌。',
+  'managedLocalOps.worker.start': '启动',
+  'managedLocalOps.worker.stop': '停止',
+  'managedLocalOps.worker.disconnect': '断开本机',
+  'managedLocalOps.worker.disconnectConfirm':
+    '停止进程并删除本机凭据？远端节点将保留。',
+  'managedLocalOps.worker.pairAgain': '重新配对',
+  'managedLocalOps.worker.pairAgainConfirm':
+    '先停止进程并删除本机凭据，再填写新令牌。原配对无法恢复，远端节点将保留。继续？',
+  'managedLocalOps.worker.pairSummary': '配对本机（不会自动启动）',
+  'managedLocalOps.worker.pairNotice':
+    '仅配对可信网关。远端任务可读写授权目录。允许 Shell 可用本机账户执行命令，访问范围可能超出授权目录。',
+  'managedLocalOps.worker.gatewayUrl': '网关地址',
+  'managedLocalOps.worker.enrollmentToken': '一次性注册令牌',
+  'managedLocalOps.worker.allowedDirs': '授权目录（每行一个绝对路径）',
+  'managedLocalOps.worker.allowedDirsHint':
+    '最多 32 个已存在的项目目录。不要授权整个主目录、.qwen 或本机服务数据目录。',
+  'managedLocalOps.worker.allowShell': '允许执行 Shell 命令',
+  'managedLocalOps.worker.pair': '配对',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -599,6 +744,52 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': '異常與警告',
   'managedLocalOps.issues.severity.error': '錯誤',
   'managedLocalOps.issues.severity.warning': '警告',
+  'managedLocalOps.worker.title': '本機個人 Worker',
+  'managedLocalOps.worker.gatewayOffline': '閘道離線',
+  'managedLocalOps.worker.connecting': '正在連線閘道',
+  'managedLocalOps.worker.reconnecting': '正在重新連線閘道',
+  'managedLocalOps.worker.gatewayOnline': '閘道線上',
+  'managedLocalOps.worker.gatewayUnverified': '閘道連線未確認',
+  'managedLocalOps.worker.sharingNotice':
+    '本機與遠端共用目錄時，不保證並行寫入隔離。建議使用獨立的 worktree。',
+  'managedLocalOps.worker.invalidPairing':
+    '配對參數無效。請使用 HTTPS 閘道根位址（僅迴圈位址可用 HTTP），檢查目錄是否存在且不涉及主目錄整體或私有資料。',
+  'managedLocalOps.worker.pairFailed':
+    '配對操作失敗。請重新整理確認狀態，檢查閘道和目錄權限，仍未配對時使用新權杖重試。',
+  'managedLocalOps.worker.requestFailed':
+    '操作失敗，請檢查本機服務並重新整理狀態。',
+  'managedLocalOps.worker.tokenRequired': '請輸入一次性註冊權杖。',
+  'managedLocalOps.worker.rootsInvalid':
+    '請填寫 1–32 個授權目錄，每行一個絕對路徑。',
+  'managedLocalOps.worker.processRunning': '程序執行中',
+  'managedLocalOps.worker.processStopped': '程序已停止',
+  'managedLocalOps.worker.autoStartOn': '自動啟動已開啟',
+  'managedLocalOps.worker.autoStartOff': '自動啟動已關閉',
+  'managedLocalOps.worker.exitedHint': '程序已結束，請點擊「啟動」手動恢復。',
+  'managedLocalOps.worker.allowedRoots': '可讀寫目錄',
+  'managedLocalOps.worker.shell': 'Shell 指令',
+  'managedLocalOps.worker.shellAllowed': '允許',
+  'managedLocalOps.worker.shellDenied': '禁止',
+  'managedLocalOps.worker.lifecycleNote':
+    '啟動會開啟自動啟動，停止會關閉自動啟動。中斷僅刪除本機憑證，不註銷遠端節點。重新配對需要新權杖。',
+  'managedLocalOps.worker.start': '啟動',
+  'managedLocalOps.worker.stop': '停止',
+  'managedLocalOps.worker.disconnect': '中斷本機',
+  'managedLocalOps.worker.disconnectConfirm':
+    '停止程序並刪除本機憑證？遠端節點將保留。',
+  'managedLocalOps.worker.pairAgain': '重新配對',
+  'managedLocalOps.worker.pairAgainConfirm':
+    '先停止程序並刪除本機憑證，再填寫新權杖。原配對無法恢復，遠端節點將保留。繼續？',
+  'managedLocalOps.worker.pairSummary': '配對本機（不會自動啟動）',
+  'managedLocalOps.worker.pairNotice':
+    '僅配對可信閘道。遠端工作可讀寫授權目錄。允許 Shell 可用本機帳戶執行命令，存取範圍可能超出授權目錄。',
+  'managedLocalOps.worker.gatewayUrl': '閘道位址',
+  'managedLocalOps.worker.enrollmentToken': '一次性註冊權杖',
+  'managedLocalOps.worker.allowedDirs': '授權目錄（每行一個絕對路徑）',
+  'managedLocalOps.worker.allowedDirsHint':
+    '最多 32 個已存在的專案目錄。不要授權整個主目錄、.qwen 或本機服務資料目錄。',
+  'managedLocalOps.worker.allowShell': '允許執行 Shell 命令',
+  'managedLocalOps.worker.pair': '配對',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -749,6 +940,57 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': 'Проблемы',
   'managedLocalOps.issues.severity.error': 'Ошибка',
   'managedLocalOps.issues.severity.warning': 'Предупреждение',
+  'managedLocalOps.worker.title': 'Personal Worker на этом компьютере',
+  'managedLocalOps.worker.gatewayOffline': 'Шлюз недоступен',
+  'managedLocalOps.worker.connecting': 'Подключение к шлюзу',
+  'managedLocalOps.worker.reconnecting': 'Переподключение к шлюзу',
+  'managedLocalOps.worker.gatewayOnline': 'Шлюз в сети',
+  'managedLocalOps.worker.gatewayUnverified':
+    'Подключение к шлюзу не подтверждено',
+  'managedLocalOps.worker.sharingNotice':
+    'При общем доступе к каталогам одновременная запись локально и удалённо не изолируется. Используйте отдельные worktree.',
+  'managedLocalOps.worker.invalidPairing':
+    'Недопустимые параметры привязки. Используйте HTTPS-адрес корня шлюза (HTTP только для loopback). Проверьте существование каталогов и исключите весь домашний каталог и личные данные.',
+  'managedLocalOps.worker.pairFailed':
+    'Не удалось выполнить привязку. Обновите состояние, проверьте доступ к шлюзу и права на каталоги, затем повторите с новым токеном, если привязка не завершена.',
+  'managedLocalOps.worker.requestFailed':
+    'Запрос не выполнен. Проверьте локальную службу и обновите состояние.',
+  'managedLocalOps.worker.tokenRequired':
+    'Введите одноразовый токен регистрации.',
+  'managedLocalOps.worker.rootsInvalid':
+    'Укажите от 1 до 32 каталогов, по одному абсолютному пути в строке.',
+  'managedLocalOps.worker.processRunning': 'Процесс выполняется',
+  'managedLocalOps.worker.processStopped': 'Процесс остановлен',
+  'managedLocalOps.worker.autoStartOn': 'Автозапуск включён',
+  'managedLocalOps.worker.autoStartOff': 'Автозапуск отключён',
+  'managedLocalOps.worker.exitedHint':
+    'Процесс завершён. Нажмите «Запустить», чтобы возобновить вручную.',
+  'managedLocalOps.worker.allowedRoots': 'Каталоги для чтения и записи',
+  'managedLocalOps.worker.shell': 'Оболочка',
+  'managedLocalOps.worker.shellAllowed': 'Разрешено',
+  'managedLocalOps.worker.shellDenied': 'Запрещено',
+  'managedLocalOps.worker.lifecycleNote':
+    'Запуск включает автозапуск, остановка отключает его. Отключение удаляет только локальные учётные данные, удалённая регистрация сохраняется. Для новой привязки нужен новый токен.',
+  'managedLocalOps.worker.start': 'Запустить',
+  'managedLocalOps.worker.stop': 'Остановить',
+  'managedLocalOps.worker.disconnect': 'Отключить локально',
+  'managedLocalOps.worker.disconnectConfirm':
+    'Остановить процесс и удалить локальные учётные данные? Удалённая регистрация сохранится.',
+  'managedLocalOps.worker.pairAgain': 'Привязать заново',
+  'managedLocalOps.worker.pairAgainConfirm':
+    'Остановить процесс и удалить локальные учётные данные, затем ввести новый токен? Исходную привязку восстановить нельзя. Удалённая регистрация сохранится.',
+  'managedLocalOps.worker.pairSummary':
+    'Привязать этот компьютер (Worker не запускается автоматически)',
+  'managedLocalOps.worker.pairNotice':
+    'Привязывайте только к доверенному шлюзу. Удалённые задачи могут читать и записывать разрешённые каталоги. При разрешённом Shell команды выполняются от имени локального пользователя и могут обращаться к файлам вне этих каталогов.',
+  'managedLocalOps.worker.gatewayUrl': 'Адрес шлюза',
+  'managedLocalOps.worker.enrollmentToken': 'Одноразовый токен регистрации',
+  'managedLocalOps.worker.allowedDirs':
+    'Разрешённые каталоги (по одному абсолютному пути в строке)',
+  'managedLocalOps.worker.allowedDirsHint':
+    'До 32 существующих каталогов проектов. Не указывайте весь домашний каталог, .qwen или каталог данных локальной службы.',
+  'managedLocalOps.worker.allowShell': 'Разрешить команды Shell',
+  'managedLocalOps.worker.pair': 'Привязать',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -896,4 +1138,53 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': 'المشكلات',
   'managedLocalOps.issues.severity.error': 'خطأ',
   'managedLocalOps.issues.severity.warning': 'تحذير',
+  'managedLocalOps.worker.title': 'Personal Worker على هذا الجهاز',
+  'managedLocalOps.worker.gatewayOffline': 'البوابة غير متصلة',
+  'managedLocalOps.worker.connecting': 'جارٍ الاتصال بالبوابة',
+  'managedLocalOps.worker.reconnecting': 'جارٍ إعادة الاتصال بالبوابة',
+  'managedLocalOps.worker.gatewayOnline': 'البوابة متصلة',
+  'managedLocalOps.worker.gatewayUnverified': 'اتصال البوابة غير مؤكَّد',
+  'managedLocalOps.worker.sharingNotice':
+    'عند مشاركة الدلائل محلياً وعن بُعد، لا تُعزل الكتابة المتزامنة. استخدم worktrees منفصلة.',
+  'managedLocalOps.worker.invalidPairing':
+    'مدخلات الاقتران غير صالحة. استخدم عنوان جذر HTTPS للبوابة (HTTP محلي فقط). تحقق من وجود الدلائل واستبعد مجلد المنزل بالكامل والبيانات الخاصة.',
+  'managedLocalOps.worker.pairFailed':
+    'فشل الاقتران. حدّث الحالة وتحقق من الوصول إلى البوابة وصلاحيات الدلائل، ثم أعد المحاولة برمز جديد إذا لم تكن مقترناً بعد.',
+  'managedLocalOps.worker.requestFailed':
+    'فشل الطلب. تحقق من الخدمة المحلية وحدّث الحالة.',
+  'managedLocalOps.worker.tokenRequired': 'أدخل رمز تسجيل لمرة واحدة.',
+  'managedLocalOps.worker.rootsInvalid':
+    'أدخل من 1 إلى 32 دليلاً، مساراً مطلقاً واحداً في كل سطر.',
+  'managedLocalOps.worker.processRunning': 'العملية قيد التشغيل',
+  'managedLocalOps.worker.processStopped': 'العملية متوقفة',
+  'managedLocalOps.worker.autoStartOn': 'التشغيل التلقائي مفعّل',
+  'managedLocalOps.worker.autoStartOff': 'التشغيل التلقائي متوقف',
+  'managedLocalOps.worker.exitedHint':
+    'توقفت العملية. اختر «تشغيل» للاستئناف يدوياً.',
+  'managedLocalOps.worker.allowedRoots': 'الدلائل القابلة للقراءة والكتابة',
+  'managedLocalOps.worker.shell': 'أوامر Shell',
+  'managedLocalOps.worker.shellAllowed': 'مسموح',
+  'managedLocalOps.worker.shellDenied': 'ممنوع',
+  'managedLocalOps.worker.lifecycleNote':
+    'التشغيل يفعّل التشغيل التلقائي، والإيقاف يعطّله. قطع الاتصال يحذف بيانات الاعتماد المحلية فقط ولا يلغي التسجيل البعيد. تتطلب إعادة الاقتران رمزاً جديداً.',
+  'managedLocalOps.worker.start': 'تشغيل',
+  'managedLocalOps.worker.stop': 'إيقاف',
+  'managedLocalOps.worker.disconnect': 'قطع الاتصال محلياً',
+  'managedLocalOps.worker.disconnectConfirm':
+    'إيقاف العملية وحذف بيانات الاعتماد المحلية؟ سيبقى التسجيل البعيد.',
+  'managedLocalOps.worker.pairAgain': 'إعادة الاقتران',
+  'managedLocalOps.worker.pairAgainConfirm':
+    'إيقاف العملية وحذف بيانات الاعتماد المحلية ثم إدخال رمز جديد؟ لا يمكن التراجع. سيبقى التسجيل البعيد.',
+  'managedLocalOps.worker.pairSummary':
+    'اقتران هذا الجهاز (لن يبدأ Worker تلقائياً)',
+  'managedLocalOps.worker.pairNotice':
+    'اقترن فقط ببوابة موثوقة. يمكن للمهام البعيدة قراءة الدلائل المصرّح بها وكتابتها. عند السماح بـ Shell تُنفّذ الأوامر باسم المستخدم المحلي وقد تصل إلى ملفات خارج تلك الدلائل.',
+  'managedLocalOps.worker.gatewayUrl': 'عنوان البوابة',
+  'managedLocalOps.worker.enrollmentToken': 'رمز تسجيل لمرة واحدة',
+  'managedLocalOps.worker.allowedDirs':
+    'الدلائل المصرّح بها (مسار مطلق واحد في كل سطر)',
+  'managedLocalOps.worker.allowedDirsHint':
+    'حتى 32 دليلاً لمشاريع موجودة. لا تسمح بمجلد المنزل بالكامل أو ‎.qwen‎ أو بيانات الخدمة المحلية.',
+  'managedLocalOps.worker.allowShell': 'السماح بأوامر Shell',
+  'managedLocalOps.worker.pair': 'اقتران',
 };

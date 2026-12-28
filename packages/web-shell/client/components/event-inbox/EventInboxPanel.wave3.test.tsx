@@ -893,7 +893,7 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
       expect(mockClient.analyzeInbox).not.toHaveBeenCalled();
       fireEvent.click(within(progressAfter).getByText('History'));
       expect(progressAfter.querySelectorAll('details li')).toHaveLength(3);
-      expect(progressAfter.textContent).toContain('dispatch_failed');
+      expect(progressAfter.textContent).toContain('Dispatch failed');
       if (caseState === 'awaiting_user') {
         const retry = screen.getByRole('button', {
           name: 'Retry',
@@ -915,16 +915,18 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
         await waitFor(() =>
           expect(screen.queryByTestId('inbox-case-outcome-card')).toBeNull(),
         );
-        expect(screen.queryByText('Dispatch failed')).toBeNull();
         const pendingHistorySummary = screen.getByText('History');
-        const pendingProgress =
-          pendingHistorySummary.closest('details')?.parentElement;
+        const pendingHistoryDetails = pendingHistorySummary.closest('details');
+        const pendingProgress = pendingHistoryDetails?.parentElement;
+        expect(screen.getByText('Dispatch failed').closest('details')).toBe(
+          pendingHistoryDetails,
+        );
         expect(pendingProgress?.querySelector('strong')?.textContent).toBe(
           'Pending',
         );
         fireEvent.click(pendingHistorySummary);
         expect(pendingProgress?.querySelectorAll('details li')).toHaveLength(4);
-        expect(pendingProgress?.textContent).toContain('dispatch_failed');
+        expect(pendingProgress?.textContent).toContain('Dispatch failed');
         expect(pendingProgress?.textContent).toContain('retry');
         await waitFor(() =>
           expect(

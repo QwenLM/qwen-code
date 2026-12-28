@@ -219,6 +219,8 @@ class HostedHookReplyLossFaultGatesIT {
         model.setExecutor(modelExecutor);
         model.createContext("/v1/chat/completions", this::modelReply);
         model.start();
+        proxy = HostedSessionRelayForwardingProxy.start("hook-broker", temporary.resolve("proxy.log"));
+        proxy.forwardTo(URI.create("http://127.0.0.1:" + brokerPort));
         spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
                 .sources(StoreFaultConfiguration.class)
                 .run("--server.address=127.0.0.1", "--server.port=" + port,
@@ -229,7 +231,7 @@ class HostedHookReplyLossFaultGatesIT {
                         "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
                         "--qwen.managed-agent.definition-tool-profiles=" + PROFILE,
                         "--qwen.managed-agent.session-store.enabled=true",
-                        "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                        "--qwen.managed-agent.session-store.base-url=" + proxy.baseUrl(),
                         "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=3s",
@@ -258,8 +260,6 @@ class HostedHookReplyLossFaultGatesIT {
                 tenant, WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
         jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                 + " VALUES (?, 'workspace', ?, 'OPERATOR')", tenant, "actor".getBytes(StandardCharsets.UTF_8));
-        proxy = HostedSessionRelayForwardingProxy.start("hook-broker", temporary.resolve("proxy.log"));
-        proxy.forwardTo(URI.create("http://127.0.0.1:" + brokerPort));
         startHarness();
     }
 
@@ -328,7 +328,7 @@ class HostedHookReplyLossFaultGatesIT {
 
     @Test
     @Timeout(300)
-    void fg13aStatusReplyLossStaysUnknownUntilTheNextPollOnMySql() throws Exception {
+    void fg13aStatusReplyLossIsReadAgainAndTheTurnGoesOnOnMySql() throws Exception {
         boot("60000", "1000", "hook-solo");
         proxy.arm(HostedSessionRelayForwardingProxy.Rule.drop(
                 (method, path, body) -> path.contains("/control") && body.contains("\"kind\":\"hook-status\""),
@@ -337,29 +337,13 @@ class HostedHookReplyLossFaultGatesIT {
         String session = createSession(definition.path("id").asText(), "initial");
         submit(session, "FG13_STATUS_LOSS");
         waitFor(() -> assertThat(events("hook.call")).hasSize(1));
-        // The dropped poll answer cannot prove the end, so the gate records
-        // the honest unknown instead of guessing.
-        waitFor(() -> {
-            JsonNode execution = hookExecution(session);
-            assertThat(execution.at("/run/state").asText()).isEqualTo("recovery_blocked");
-            assertThat(execution.at("/run/execution").asText()).isEqualTo("outcome_unknown");
-        });
-        assertThat(events("hook.call")).hasSize(1);
-        // A later poll of the same owner resolves the receipt the worker
-        // still holds, without a second physical call.
-        String executionId = hookExecution(session).path("hookExecutionId").asText();
-        HarnessSessionRef attach = attachment(spring.getBean(HarnessConnector.class), session);
-        assertThat(attach).as("Session attachment").isNotNull();
-        waitFor(() -> {
-            var status = hookStatus(session, executionId, attach);
-            assertThat(status.statusCode()).as("hook status: %s", status.body()).isEqualTo(200);
-            assertThat(json.readTree(status.body()).path("state").asText()).isEqualTo("settled");
-        });
+        // The dropped poll answer proves nothing about the Hook, so the
+        // Harness asks again, and the Turn goes on with the receipt the
+        // worker holds.
         waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
         assertThat(hookResult(session).path("outcome").asText()).isEqualTo("success");
-        // The allow lands when the one-second hold ends, after the first
-        // unknown observation, so it is asserted only past the settlement.
-        waitFor(() -> assertThat(events("hook.allow")).hasSize(1));
+        waitFor(() -> assertThat(modelRequests.toString()).contains(PROOF));
+        assertThat(events("hook.allow")).hasSize(1);
         assertThat(events("hook.call")).hasSize(1);
         assertThat(Files.readString(temporary.resolve("proxy.log"))).contains("PROXY dropped hook-status-reply");
         assertThat(modelFailure.get()).isNull();
@@ -369,11 +353,13 @@ class HostedHookReplyLossFaultGatesIT {
     // the Harness that reported the block stays the only one.
     @Test
     @Timeout(300)
-    void aTurnBlockedByALostHookStatusContinuesInTheSameHarnessOnMySql() throws Exception {
+    void aTurnBlockedByARefusedHookStatusContinuesInTheSameHarnessOnMySql() throws Exception {
         boot("60000", "1000", "hook-solo", null, "PostToolUse");
-        proxy.arm(HostedSessionRelayForwardingProxy.Rule.drop(
+        proxy.arm(HostedSessionRelayForwardingProxy.Rule.reject(
                 (method, path, body) -> path.contains("/control") && body.contains("\"kind\":\"hook-status\""),
-                "hook-status-reply"));
+                409,
+                "{\"code\":\"runtime_broker_rejected\",\"error\":\"refused\"}",
+                "hook-status-refusal"));
         JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
         String session = createSession(definition.path("id").asText(), "initial");
         String turn = submit(session, "FG13_STATUS_LOSS");
@@ -385,6 +371,37 @@ class HostedHookReplyLossFaultGatesIT {
         assertThat(turnColumn(turn, "error_code")).isNull();
         assertThat(events("hook.call")).as("physical calls").hasSize(1);
         assertThat(modelRequests).hasSize(2);
+        assertThat(harness.isAlive()).isTrue();
+        assertThat(Files.readString(temporary.resolve("proxy.log"))).contains("PROXY rejected hook-status-refusal");
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(300)
+    void aTurnWhoseAnswersAreRefusedIsRepeatedOnceAndStillCancelsOnMySql() throws Exception {
+        boot("60000", "1000", "hook-solo");
+        for (int answer : List.of(2, 3)) {
+            proxy.arm(HostedSessionRelayForwardingProxy.Rule.reject(
+                    (method, path, body) -> path.contains("/transactions:commit") && modelRequests.size() == answer,
+                    409,
+                    "{\"error\":{\"code\":\"fixture_refusal\",\"message\":\"refused\"}}",
+                    "answer-refusal-" + answer));
+        }
+        JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
+        String session = createSession(definition.path("id").asText(), "initial");
+        String turn = submit(session, "FG13_ANSWER_REFUSED");
+        waitFor(() -> assertThat(Files.readString(temporary.resolve("proxy.log")))
+                .contains("PROXY rejected answer-refusal-2").contains("PROXY rejected answer-refusal-3"));
+        waitFor(() -> assertThat(turnColumn(turn, "error_code")).isEqualTo("hosted_harness_recovery_blocked"));
+
+        api("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.cancel", "turn_id", turn), "cancel", 202);
+        waitFor(() -> assertThat(turnColumn(turn, "status")).isEqualTo("CANCELLED"));
+        assertThat(modelRequests).hasSize(3);
+        assertThat(events("hook.call")).as("physical calls").hasSize(1);
+
+        String next = submit(session, "FG13_NEXT_MESSAGE");
+        waitFor(() -> assertThat(turnColumn(next, "status")).isEqualTo("COMPLETED"));
         assertThat(harness.isAlive()).isTrue();
         assertThat(modelFailure.get()).isNull();
     }
@@ -491,24 +508,12 @@ class HostedHookReplyLossFaultGatesIT {
         String session = createSession(definition.path("id").asText(), "initial");
         submit(session, "FG13_DENY_LOSS");
         waitFor(() -> assertThat(events("hook.call")).hasSize(1));
-        // The dropped settled reply leaves the honest unknown first.
-        waitFor(() -> {
-            JsonNode execution = hookExecution(session);
-            assertThat(execution.at("/run/state").asText()).isEqualTo("recovery_blocked");
-            assertThat(execution.at("/run/execution").asText()).isEqualTo("outcome_unknown");
-        });
+        // The next poll finds the decision the dropped reply carried, and
+        // the Turn goes on with it.
+        waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
+        waitFor(() -> assertThat(modelRequests.toString()).contains("call_FG13_DENY_LOSS"));
         assertThat(events("hook.deny")).hasSize(1);
         assertThat(events("hook.allow")).isEmpty();
-        // A later read of the same operation returns the same decision.
-        String executionId = hookExecution(session).path("hookExecutionId").asText();
-        HarnessSessionRef attach = attachment(spring.getBean(HarnessConnector.class), session);
-        assertThat(attach).as("Session attachment").isNotNull();
-        waitFor(() -> {
-            var status = hookStatus(session, executionId, attach);
-            assertThat(status.statusCode()).as("hook status: %s", status.body()).isEqualTo(200);
-            assertThat(json.readTree(status.body()).path("state").asText()).isEqualTo("settled");
-        });
-        waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
         assertThat(events("hook.call")).hasSize(1);
         JsonNode denied = hookResult(session);
         assertThat(denied.path("outcome").asText()).isEqualTo("success");
@@ -538,24 +543,12 @@ class HostedHookReplyLossFaultGatesIT {
         String session = createSession(definition.path("id").asText(), "initial");
         submit(session, "FG13_FAILCLOSED_LOSS");
         waitFor(() -> assertThat(events("hook.call")).hasSize(1));
-        // The dropped settled reply leaves the honest unknown first.
-        waitFor(() -> {
-            JsonNode execution = hookExecution(session);
-            assertThat(execution.at("/run/state").asText()).isEqualTo("recovery_blocked");
-            assertThat(execution.at("/run/execution").asText()).isEqualTo("outcome_unknown");
-        });
+        // The next poll finds the failure the dropped reply carried, and the
+        // Turn goes on with the wrapped block.
+        waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
+        waitFor(() -> assertThat(modelRequests.toString()).contains("call_FG13_FAILCLOSED_LOSS"));
         assertThat(events("hook.fail")).hasSize(1);
         assertThat(events("hook.allow")).isEmpty();
-        // A later read of the same operation settles the wrapped failure.
-        String executionId = hookExecution(session).path("hookExecutionId").asText();
-        HarnessSessionRef attach = attachment(spring.getBean(HarnessConnector.class), session);
-        assertThat(attach).as("Session attachment").isNotNull();
-        waitFor(() -> {
-            var status = hookStatus(session, executionId, attach);
-            assertThat(status.statusCode()).as("hook status: %s", status.body()).isEqualTo(200);
-            assertThat(json.readTree(status.body()).path("state").asText()).isEqualTo("settled");
-        });
-        waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
         assertThat(events("hook.call")).hasSize(1);
         JsonNode failed = hookResult(session);
         assertThat(failed.path("success").asBoolean()).isFalse();
@@ -913,7 +906,7 @@ class HostedHookReplyLossFaultGatesIT {
                             "FG13_STORE_INTENT", "FG13_STORE_DISPATCH",
                             "FG13_STORE_SETTLE", "FG13_ACK_SETTLE",
                             "FG13_ACK_DISPATCH", "FG13_ACK_REGISTRATION",
-                            "FG13_STORE_PLAN_SETTLE").contains(prompt);
+                            "FG13_STORE_PLAN_SETTLE", "FG13_ANSWER_REFUSED").contains(prompt);
             var chunk = json.createObjectNode().put("id", "hook-fault").put("object", "chat.completion.chunk")
                     .put("created", 0).put("model", "hook-fault-fixture");
             var choice = chunk.putArray("choices").addObject().put("index", 0);

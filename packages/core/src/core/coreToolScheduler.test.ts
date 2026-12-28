@@ -1495,6 +1495,7 @@ describe('CoreToolScheduler', () => {
           }),
           isInteractive: () => options.isInteractive ?? true,
           getInputFormat: () => options.inputFormat,
+          getSdkMode: () => options.inputFormat === InputFormat.STREAM_JSON,
           getExperimentalZedIntegration: () => false,
           getActiveTodoWorkChainOwner: options.getActiveTodoWorkChainOwner,
           // Threaded into resolveDeferredToolCall so the bridge's exclusion
@@ -6532,6 +6533,8 @@ describe('CoreToolScheduler', () => {
       autoModeFallback: {
         reason: 'classifier_unavailable',
         message: expect.stringContaining('Switching to Default Mode'),
+        detail:
+          'Stage 1 flagged this as risky; stage 2 review was unavailable.',
       },
     });
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
@@ -10318,7 +10321,10 @@ describe('CoreToolScheduler request queueing', () => {
     expect(internals.toolCalls[0]).toMatchObject({
       status: 'awaiting_approval',
       confirmationDetails: {
-        autoModeFallback: { reason: 'consecutive_block' },
+        autoModeFallback: {
+          reason: 'consecutive_block',
+          detail: 'protected write',
+        },
       },
     });
     expect(hookSystem.firePermissionDeniedEvent).toHaveBeenCalledOnce();
@@ -12257,6 +12263,7 @@ describe('CoreToolScheduler telemetry spans', () => {
     canUpdateOutput?: boolean;
     isInteractive?: boolean;
     inputFormat?: InputFormat;
+    sdkMode?: boolean;
     shouldAvoidPermissionPrompts?: boolean;
     experimentalZedIntegration?: boolean;
     approvalMode?: ApprovalMode;
@@ -12307,6 +12314,7 @@ describe('CoreToolScheduler telemetry spans', () => {
           // Consumed by canPromptForAskBounce when a PreToolUse hook says 'ask'.
           isInteractive: () => options.isInteractive ?? true,
           getInputFormat: () => options.inputFormat ?? InputFormat.TEXT,
+          getSdkMode: () => options.sdkMode ?? false,
           getExperimentalZedIntegration: () =>
             options.experimentalZedIntegration ?? false,
           getIdeMode: () => options.ideMode ?? false,
@@ -14659,18 +14667,21 @@ describe('CoreToolScheduler telemetry spans', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('denies a PreToolUse ask in non-interactive mode', async () => {
-    const execute = vi.fn();
-    const { onAllToolCallsComplete } = await scheduleWithAsk({
-      execute,
-      isInteractive: false,
-      inputFormat: InputFormat.TEXT,
-    });
+  it.each([InputFormat.TEXT, InputFormat.STREAM_JSON])(
+    'denies a PreToolUse ask in non-interactive mode without a host (%s)',
+    async (inputFormat) => {
+      const execute = vi.fn();
+      const { onAllToolCallsComplete } = await scheduleWithAsk({
+        execute,
+        isInteractive: false,
+        inputFormat,
+      });
 
-    await expectNotExecuted(onAllToolCallsComplete, 'error', execute);
-    // Never awaited approval → no blocked span.
-    expect(getBlockedSpans()).toHaveLength(0);
-  });
+      await expectNotExecuted(onAllToolCallsComplete, 'error', execute);
+      // Never awaited approval → no blocked span.
+      expect(getBlockedSpans()).toHaveLength(0);
+    },
+  );
 
   it('denies a PreToolUse ask for background agents', async () => {
     const execute = vi.fn();
@@ -14806,7 +14817,7 @@ describe('CoreToolScheduler telemetry spans', () => {
   it.each([
     [
       'asks in non-interactive STREAM_JSON (client can answer control requests)',
-      { inputFormat: InputFormat.STREAM_JSON },
+      { inputFormat: InputFormat.STREAM_JSON, sdkMode: true },
     ],
     [
       'asks in non-interactive mode under the Zed integration',

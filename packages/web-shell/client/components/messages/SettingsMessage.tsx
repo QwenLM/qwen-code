@@ -668,6 +668,7 @@ export function SettingsMessage({
         modelManagementFilterMatch: modelDefaults.filterMatch,
         t,
         hasAppearance,
+        localAppearance,
       }),
     [
       categories,
@@ -680,6 +681,7 @@ export function SettingsMessage({
       t,
       workspaceSettingsWritable,
       hasAppearance,
+      localAppearance,
     ],
   );
 

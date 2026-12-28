@@ -306,6 +306,7 @@ interface MediatorPending {
   readonly desktopProject?: true;
   readonly sessionId: string;
   readonly promptId: string | undefined;
+  readonly childRequestId: string | undefined;
   readonly workflowApprovalToolCallId: string | undefined;
   /** Captured at request issue time so live-reload of the daemon
    * policy doesn't change the rules under in-flight requests. */
@@ -447,6 +448,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         requestId: record.requestId,
         sessionId: record.sessionId,
         promptId: record.promptId,
+        childRequestId: record.childRequestId,
         workflowApprovalToolCallId: record.workflowApprovalToolCallId,
         desktopProject: record.desktopProject,
         policy,
@@ -719,6 +721,14 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     this.cancelPending(
       sessionId,
       (pending) => pending.workflowApprovalToolCallId === undefined,
+      'agent_cancelled',
+    );
+  }
+
+  cancelChildPermission(sessionId: string, childRequestId: string): void {
+    this.cancelPending(
+      sessionId,
+      (pending) => pending.childRequestId === childRequestId,
       'agent_cancelled',
     );
   }
@@ -1365,6 +1375,9 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       requestId: pending.requestId,
       sessionId: pending.sessionId,
       ...(pending.promptId ? { promptId: pending.promptId } : {}),
+      ...(pending.childRequestId
+        ? { childRequestId: pending.childRequestId }
+        : {}),
       ...(pending.workflowApprovalToolCallId
         ? { workflowApprovalToolCallId: pending.workflowApprovalToolCallId }
         : {}),

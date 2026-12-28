@@ -80,6 +80,30 @@ describe('SessionChannelDeliveries', () => {
     });
   });
 
+  it("keeps only the latest progress of each recurring job's checks", async () => {
+    pending.add(CHAIN);
+    deliveries.submitScheduledRun(CHAIN, delivery, 'waiting');
+    deliveries.recordReply(CHAIN, 'a: 10%', 'job-a');
+    deliveries.recordReply(CHAIN, 'b: 20%', 'job-b');
+    deliveries.recordReply(CHAIN, 'upload finished');
+    deliveries.recordReply(CHAIN, 'a: 72 rows verified', 'job-a');
+    deliveries.recordReply(CHAIN, 'a: already reported, loop stopped');
+    pending.clear();
+    await settle();
+
+    const { text, replyStarts } = submit.mock.calls[1]![0];
+    const replies = [
+      'b: 20%',
+      'upload finished',
+      'a: 72 rows verified',
+      'a: already reported, loop stopped',
+    ];
+    expect(text).toBe(replies.join('\n\n'));
+    expect(replyStarts.map((start: number) => text.slice(start))).toEqual(
+      [1, 2, 3].map((first) => replies.slice(first).join('\n\n')),
+    );
+  });
+
   it('drops the oldest text when the later replies exceed the limit', async () => {
     pending.add(CHAIN);
     deliveries.submitScheduledRun(CHAIN, delivery, 'waiting');

@@ -108,6 +108,217 @@ async function openFixture(
   return { daemon, scenario };
 }
 
+for (const touch of [false, true]) {
+  test.describe(touch ? 'touch' : 'mouse', () => {
+    test.use({ hasTouch: touch, isMobile: touch });
+    test('@smoke keeps both ends of a compact keyboard selection visible', async ({
+      page,
+    }, testInfo) => {
+      await openFixture(page, testInfo, {
+        width: touch ? 390 : 1280,
+        theme: touch ? 'dark' : 'light',
+        markdown: [
+          '## Fullscreen table acceptance',
+          '',
+          '| Name | Category | Score |',
+          '| --- | --- | --- |',
+          ...Array.from({ length: 26 }, (_, i) => `| Item ${i} | A | ${i} |`),
+        ].join('\n'),
+      });
+      const density = page.getByRole('button', { name: 'Table density' });
+      await density.click();
+      await page
+        .getByRole('menuitemradio', { name: 'Compact', exact: true })
+        .click();
+      await expect(density).toBeFocused();
+      const grid = page.getByRole('table').locator('..');
+      await grid.press('Enter');
+      await grid.press('ArrowRight');
+      await grid.press('ArrowRight');
+      await grid.press('Shift+ArrowDown');
+      const bar = page.locator('[data-table-statistics]');
+      await expect(bar).toContainText('Selected 2');
+      const first = grid.locator(
+        'td[data-row-index="0"][data-column-index="2"]',
+      );
+      await expect(first).toBeInViewport({ ratio: 0.99 });
+      for (let i = 2; i < 26; i++) await grid.press('Shift+ArrowDown');
+      await expect(bar).toContainText('Selected 26');
+      const last = grid.locator(
+        'td[data-row-index="25"][data-column-index="2"]',
+      );
+      await expect(last).toBeInViewport();
+      await expect
+        .poll(async () => {
+          const cell = (await last.boundingBox())!;
+          return cell.y + cell.height - (await bar.boundingBox())!.y;
+        })
+        .toBeLessThanOrEqual(1);
+    });
+
+    test('drags through the inline statistics bar and copies the exact range', async ({
+      page,
+      context,
+    }, testInfo) => {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await openFixture(page, testInfo, {
+        width: touch ? 390 : 1280,
+        theme: touch ? 'dark' : 'light',
+        markdown: fixture + '\n\nFollow-up paragraph.'.repeat(10),
+      });
+      const grid = page.getByRole('table').locator('..');
+      const bar = page.locator('[data-table-statistics]');
+      await grid.press('Enter');
+      await grid.press('Shift+ArrowDown');
+      await grid.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      await expect(bar).toBeInViewport();
+      const box = (await bar.boundingBox())!;
+      const first = page.locator(
+        'td[data-row-index="1"][data-column-index="0"]',
+      );
+      const start = (await first.boundingBox())!;
+      const x = start.x + start.width / 2;
+      const y = start.y + start.height / 2;
+      const end = box.y + box.height / 2;
+      expect(end - y).toBeGreaterThan(100);
+      const cdp = await context.newCDPSession(page);
+      const move = (
+        type: 'touchStart' | 'touchMove' | 'touchEnd',
+        top: number,
+      ) =>
+        cdp.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: type === 'touchEnd' ? [] : [{ x, y: top }],
+        });
+      if (touch) await move('touchStart', y);
+      else {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+      }
+      await expect(bar).toHaveCount(0);
+      const next = (await page
+        .locator('td[data-row-index="2"][data-column-index="0"]')
+        .boundingBox())!;
+      const middle = next.y + next.height / 2;
+      if (touch) await move('touchMove', middle);
+      else await page.mouse.move(x, middle);
+      await expect(bar).toHaveCSS('position', 'static');
+      const row = await page.evaluate(
+        ({ x, end }) =>
+          Number(
+            document.elementFromPoint(x, end)?.closest('td')?.dataset.rowIndex,
+          ),
+        { x, end },
+      );
+      expect(row).toBeGreaterThan(2);
+      if (touch) await move('touchMove', end);
+      else await page.mouse.move(x, end);
+      await expect(page.locator('td[class*="selectedCell"]')).toHaveCount(row);
+      if (touch) await move('touchEnd', end);
+      else await page.mouse.up();
+      await expect(bar).toHaveCSS('position', 'sticky');
+      const clipboard = () =>
+        page.evaluate(() => navigator.clipboard.readText());
+      await bar.getByRole('button', { name: 'Copy statistics' }).click();
+      await expect
+        .poll(clipboard)
+        .toBe(`Selected ${row}\tNon-empty ${row}\tNumeric 0\tBlank 0`);
+      await page
+        .getByRole('button', { name: 'Copy text', exact: true })
+        .click();
+      await expect
+        .poll(clipboard)
+        .toBe(
+          Array.from(
+            { length: row },
+            (_, i) => `Item ${String(i + 2).padStart(2, '0')}`,
+          ).join('\n'),
+        );
+    });
+  });
+}
+
+test('keeps selection statistics independent of the analysis sample', async ({
+  page,
+}, testInfo) => {
+  const rows = Array.from({ length: 100 }, () => '| Alpha | 0 |');
+  await openFixture(page, testInfo, {
+    markdown: [
+      '## Fullscreen table acceptance',
+      '',
+      '| Category | Score |',
+      '| --- | --- |',
+      ...rows,
+      '| Alpha | 42 |',
+      '| Alpha | 90 |',
+      '| Beta | 99 |',
+    ].join('\n'),
+  });
+  await page
+    .getByRole('button', { name: 'Filter Category', exact: true })
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Category' });
+  await dialog.getByRole('checkbox', { name: /Beta/ }).uncheck();
+  await dialog.getByRole('button', { name: 'Confirm' }).click();
+  const grid = page.getByRole('table').locator('..');
+  await grid.press('Enter');
+  await grid.press('Shift+ArrowRight');
+  await page.keyboard.down('Shift');
+  for (let i = 0; i < 100; i++) await page.keyboard.press('ArrowDown');
+  await page.keyboard.up('Shift');
+  const bar = page.locator('[data-table-statistics]');
+  await expect(bar).toContainText('Selected 202');
+  await expect(bar).toContainText('Sum 42');
+  await page.locator('[data-web-shell-table-chart-trigger]').click();
+  const status = page.locator('[data-web-shell-table-chart] > [role="status"]');
+  await expect(status).toContainText(
+    'Total rows: 103 · Filtered rows: 102 · Selection 101 × 2',
+  );
+  await expect(status).toContainText('Analysis sample: First 100 × 2');
+  await expect(status).toContainText('Omitted: 1 rows, 0 columns');
+  await page.locator('[data-web-shell-analysis-open]').click();
+  await page.locator('[data-web-shell-column-profile-toggle]').click();
+  const profile = page.locator('[data-web-shell-column-profile]');
+  await profile.getByRole('combobox', { name: 'Column' }).selectOption('1');
+  await expect(profile.locator('dd').last()).toHaveText('0');
+  await expect(bar).toContainText('Sum 42');
+});
+
+test('copies filtered statistics separately and never aggregates a partial range', async ({
+  page,
+  context,
+}, testInfo) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const large = 'x'.repeat(4097);
+  await openFixture(page, testInfo, {
+    markdown: `## Fullscreen table acceptance\n\n| Category | Score |\n| --- | --- |\n| Alpha | 0.1 |\n| Beta | 99 |\n| Alpha | 0.2 |\n| Alpha | ${large} |`,
+  });
+  await page
+    .getByRole('button', { name: 'Filter Category', exact: true })
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Category' });
+  await dialog.getByRole('checkbox', { name: /Beta/ }).uncheck();
+  await dialog.getByRole('button', { name: 'Confirm' }).click();
+  const bar = page.locator('[data-table-statistics]');
+  await expect(bar).toHaveCount(0);
+  await page.locator('td[data-row-index="0"][data-column-index="1"]').click();
+  const grid = page.getByRole('table').locator('..');
+  await grid.press('Shift+ArrowDown');
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await bar.getByRole('button', { name: 'Copy statistics' }).click();
+  await expect
+    .poll(clipboard)
+    .toBe(
+      'Filtered selection\tSelected 2\tNon-empty 2\tNumeric 2\tBlank 0\tSum 0.3\tAverage 0.15\tMin 0.1\tMax 0.2',
+    );
+  await grid.press('Shift+ArrowDown');
+  await expect(bar).toContainText('Selection too large for statistics');
+  await expect(bar.getByRole('button')).toHaveCount(0);
+  await expect(bar).not.toContainText('Sum');
+  await page.getByRole('button', { name: 'Copy text', exact: true }).click();
+  await expect.poll(clipboard).toBe(`0.1\n0.2\n${large}`);
+});
+
 test('table fullscreen baseline', async ({ page }, testInfo) => {
   test.skip(
     process.env['TABLE_FULLSCREEN_BASELINE'] !== '1',
@@ -129,7 +340,7 @@ test.describe('enhanced table fullscreen', () => {
     'After-change acceptance only.',
   );
 
-  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width @smoke', async ({
+  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width', async ({
     page,
   }, testInfo) => {
     const symbols = ['✓', '⚠', '☺', '⛹'];
@@ -225,7 +436,7 @@ test.describe('enhanced table fullscreen', () => {
       control: /details for row 2$/,
     },
   ]) {
-    test(`keeps ${action} clickable while a nearby tooltip is open @smoke`, async ({
+    test(`keeps ${action} clickable while a nearby tooltip is open`, async ({
       page,
     }, testInfo) => {
       await openFixture(page, testInfo, {
@@ -244,7 +455,7 @@ test.describe('enhanced table fullscreen', () => {
     });
   }
 
-  test('selects or opens a data cell covered by a tooltip @smoke', async ({
+  test('selects or opens a data cell covered by a tooltip', async ({
     page,
   }, testInfo) => {
     await page.clock.install();
@@ -401,10 +612,39 @@ test.describe('enhanced table fullscreen', () => {
     await page
       .getByRole('button', { name: 'Sort by Name, ascending', exact: true })
       .click();
+    await page
+      .getByRole('button', { name: 'Filter Category', exact: true })
+      .click();
+    const filter = page.getByRole('dialog', { name: 'Category', exact: true });
+    await filter.getByRole('checkbox', { name: /Beta/ }).uncheck();
+    await filter.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await page
+      .getByRole('button', { name: 'Custom columns', exact: true })
+      .click();
+    await page
+      .getByRole('checkbox', { name: 'Reference', exact: true })
+      .first()
+      .uncheck();
+    await page.keyboard.press('Escape');
+    const resize = page.getByRole('separator', {
+      name: 'Resize Name',
+      exact: true,
+    });
+    await resize.focus();
+    await page.keyboard.press('ArrowRight');
+    const columnWidth = await resize.getAttribute('aria-valuenow');
     const firstCell = table.locator(
       'td[data-row-index="0"][data-column-index="0"]',
     );
-    await expect(firstCell).toHaveText('Item 80');
+    const assertLayout = async () => {
+      await expect(firstCell).toHaveText('Item 79');
+      await expect(page.locator('td[data-column-index="0"]')).toHaveCount(40);
+      await expect(
+        page.getByRole('columnheader', { name: /^Reference/ }),
+      ).toHaveCount(0);
+      await expect(resize).toHaveAttribute('aria-valuenow', columnWidth!);
+    };
+    await assertLayout();
 
     const menus = [
       ['Table density', '[data-density-menu]'],
@@ -419,7 +659,7 @@ test.describe('enhanced table fullscreen', () => {
       await expect(page.locator(menu)).toHaveCount(0);
       await page.goBack();
       await expect(table).toBeVisible();
-      await expect(firstCell).toHaveText('Item 80');
+      await assertLayout();
     }
 
     await table
@@ -431,7 +671,7 @@ test.describe('enhanced table fullscreen', () => {
     await expect(page.getByRole('tooltip')).toHaveCount(0);
     await page.goBack();
     await expect(table).toBeVisible();
-    await expect(firstCell).toHaveText('Item 80');
+    await assertLayout();
 
     await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
     await expect(
@@ -465,7 +705,7 @@ test.describe('enhanced table fullscreen', () => {
 
     await page.goBack();
     await expect(table).toBeVisible();
-    await expect(firstCell).toHaveText('Item 80');
+    await assertLayout();
   });
 
   test('preserves sorting, filters, column settings, density, details and selection', async ({
@@ -645,7 +885,7 @@ test.describe('enhanced table fullscreen', () => {
     await expect(copyTable).toBeInViewport({ ratio: 1 });
   });
 
-  test('@smoke keeps English numeric selection actions visible in a narrow window', async ({
+  test('keeps English numeric selection actions visible in a narrow window', async ({
     page,
   }, testInfo) => {
     await openFixture(page, testInfo, { width: 570, theme: 'light' });
@@ -689,7 +929,7 @@ test.describe('enhanced table fullscreen', () => {
     }
   });
 
-  test('@smoke keeps the English toolbar actions in view without a selection', async ({
+  test('keeps the English toolbar actions in view without a selection', async ({
     page,
   }, testInfo) => {
     await openFixture(page, testInfo, { width: 1010, theme: 'light' });
@@ -704,7 +944,7 @@ test.describe('enhanced table fullscreen', () => {
     ).toBe(0);
   });
 
-  test('@smoke compacts the mid-width toolbar only while cells are selected', async ({
+  test('compacts the mid-width toolbar only while cells are selected', async ({
     page,
   }, testInfo) => {
     // The desktop chrome leaves the toolbar container ~500px narrower than
@@ -731,7 +971,7 @@ test.describe('enhanced table fullscreen', () => {
     await expect(copyLabel).toBeVisible();
   });
 
-  test('@smoke keeps every toolbar action in view after selecting a numeric cell at desktop width', async ({
+  test('keeps every toolbar action in view after selecting a numeric cell at desktop width', async ({
     page,
   }, testInfo) => {
     const longScore = '1234567890.123456';
@@ -1315,6 +1555,7 @@ test.describe('enhanced table fullscreen', () => {
         ).toBeVisible();
         await expect.poll(pageModality).toEqual(baseline);
         await page.keyboard.press('Escape');
+        await expect(columns).toBeFocused();
 
         for (const [column, operatorName, optionName] of [
           ['Category', 'Text filter for Category', 'Equals'],
@@ -1431,7 +1672,7 @@ test.describe('enhanced table fullscreen', () => {
     });
   }
 
-  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane @smoke', async ({
+  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane', async ({
     page,
   }, testInfo) => {
     await openFixture(page, testInfo, {

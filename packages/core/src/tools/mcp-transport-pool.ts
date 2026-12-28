@@ -15,6 +15,7 @@ import {
 import {
   defaultPoolEntryOptions,
   PoolEntry,
+  type McpCallConnection,
   type PooledConnection,
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
@@ -45,6 +46,7 @@ import {
 } from './session-mcp-view.js';
 import { isMcpEventsActive } from '../mcp/events/register-event-tools.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
+import type { McpDirectClient } from './mcp-tool.js';
 import type { ToolRegistry } from './tool-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import type { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
@@ -138,10 +140,14 @@ export class McpTransportPool {
   private readonly entries = new Map<ConnectionId, PoolEntry>();
   private readonly unpooledIds = new Set<ConnectionId>();
   private readonly spawnInFlight = new Map<ConnectionId, InFlightSpawn>();
+  /** Entries of spawns in flight; they count in the status of their name. */
+  private readonly connecting = new Set<PoolEntry>();
   /** Every lease a session holds, for `releaseSession`. */
   private readonly sessionLeases = new Map<string, Set<PooledConnection>>();
   /** Aborts for the acquires a session is still waiting on. */
   private readonly sessionWaits = new Map<string, Set<AbortController>>();
+  /** The entry behind an SDK client that tools call, also once it is closed. */
+  private readonly entryOfClient = new WeakMap<McpDirectClient, PoolEntry>();
   /** What each entry reserved its budget slot with. */
   private readonly budgetHolders = new WeakMap<PoolEntry, object>();
   /**
@@ -520,6 +526,31 @@ export class McpTransportPool {
     ).finally(finish);
   }
 
+  /**
+   * The connection a tool call on `client` uses now. Undefined when `client`
+   * is not of this pool, such as a server hosted by the session's client.
+   */
+  connectionOf(client: McpDirectClient): McpCallConnection | undefined {
+    return this.entryOfClient.get(client)?.connection;
+  }
+
+  /**
+   * Reconnect the entry a call failed on, for every session that shares it.
+   * Joins a restart that is running and leaves a newer connection alone.
+   * Returns whether the entry has a newer connection than `failed` now.
+   */
+  async reconnect(failed: McpCallConnection): Promise<boolean> {
+    const { entry } = failed;
+    if (entry.isTerminated()) return false;
+    if (entry.connection !== failed && !entry.restarting) return true;
+    const [result] = await this.restartByName(entry.serverName, {
+      entryIndex: entry.entryIndex,
+    });
+    if (!result?.restarted) return false;
+    // The restart joined may be the one that opened `failed`.
+    return entry.connection !== failed || this.reconnect(failed);
+  }
+
   // the pool-level
   // `onEntryEvent(id, listener)` subscriber API was removed since
   // it had zero callers — F4 (status stream route) was supposed to
@@ -622,7 +653,7 @@ export class McpTransportPool {
    */
   aggregateStatusByName(serverName: string): MCPServerStatus {
     let sawConnecting = false;
-    for (const entry of this.entries.values()) {
+    for (const entry of [...this.entries.values(), ...this.connecting]) {
       if (entry.serverName !== serverName || !entry.speaksForName) continue;
       const s = entry.getLocalStatus();
       if (s === MCPServerStatus.CONNECTED) return MCPServerStatus.CONNECTED;
@@ -643,7 +674,7 @@ export class McpTransportPool {
    */
   publishStatus(serverName: string): boolean {
     let held = false;
-    for (const entry of this.entries.values()) {
+    for (const entry of [...this.entries.values(), ...this.connecting]) {
       if (
         entry.serverName === serverName &&
         entry.speaksForName &&
@@ -807,6 +838,7 @@ export class McpTransportPool {
     view: SessionMcpView,
     reconnectOwner?: object,
   ): PooledConnection {
+    this.entryOfClient.set(entry.client.getDirectClient(), entry);
     const lease: PooledConnection = entry.attach(sessionId, view, {
       release: () => {
         const leases = this.sessionLeases.get(sessionId);
@@ -954,6 +986,7 @@ export class McpTransportPool {
    * id can host a respawned one), and the slot is dropped by holder.
    */
   private evictEntry(id: ConnectionId, entry: PoolEntry): void {
+    this.connecting.delete(entry);
     if (this.entries.get(id) === entry) {
       this.entries.delete(id);
       this.unpooledIds.delete(id);
@@ -1062,9 +1095,11 @@ export class McpTransportPool {
     );
     entryRef.current = entry;
     if (holder) this.budgetHolders.set(entry, holder);
+    this.connecting.add(entry);
 
     let handshake: Promise<unknown> | undefined;
     try {
+      this.publishStatus(serverName);
       //
       // bound the `connect()` + `discoverAndReturn()` sequence with
       // a wall-clock timeout matching
@@ -1120,6 +1155,7 @@ export class McpTransportPool {
       // had just set. Setting first means the aggregator sees the
       // entry mid-`active` transition and returns CONNECTED.
       publish(entry);
+      this.connecting.delete(entry);
       entry.markActive(snap.tools, snap.prompts, snap.resources);
       debugLogger.info(
         `Spawned pool entry ${id} (entryIndex=${entryIndex}, transport=${transport})`,
@@ -1232,6 +1268,7 @@ export class McpTransportPool {
     wait.signal.addEventListener('abort', leave, { once: true });
     let handshake: Promise<unknown> | undefined;
     try {
+      this.publishStatus(serverName);
       const connecting = this.connectAndDiscover(
         entry,
         cfg,
@@ -1246,6 +1283,8 @@ export class McpTransportPool {
         );
       }
       entry.markActive(snap.tools, snap.prompts, snap.resources);
+      // Status listeners run inside `markActive` and may give the server up.
+      if (wait.signal.aborted) throw acquireAborted(serverName);
       settled();
       return this.lease(entry, sessionId, view, options?.reconnectOwner);
     } catch (err) {
@@ -1295,6 +1334,7 @@ export class McpTransportPool {
         !needsResourceConnection?.() ||
         client.getStatus() !== MCPServerStatus.CONNECTED
       ) {
+        entry.recordError(error);
         throw error;
       }
       entry.catalogFailure = { error };

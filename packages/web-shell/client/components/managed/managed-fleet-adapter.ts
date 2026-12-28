@@ -173,6 +173,7 @@ export interface ManagedFleetSnapshot {
 }
 
 export interface FetchManagedFleetOptions {
+  readonly pendingOnly?: boolean;
   readonly clientId?: string;
   readonly currentSessionId?: string;
   readonly seededWorkspaces?: readonly ManagedAgentWorkspace[];
@@ -276,6 +277,10 @@ function summarizePermissionPreview(
   const safeTool = sanitizeSingleLine(toolName, 64);
   const snippet = previewText ? extractPreviewSnippet(previewText) : undefined;
   return formatPreviewSummary(safeTool, snippet);
+}
+
+export function managedFleetActionKey(item: ManagedFleetPendingItem): string {
+  return JSON.stringify([item.actionSessionId, item.actionId]);
 }
 
 export function normalizeManagedPendingActions(
@@ -878,6 +883,7 @@ export async function fetchManagedFleetSnapshot(
     seededWorkspaces,
     localWorkspaces = [],
     localSessions = [],
+    pendingOnly,
     readLocalWorkspaceGit,
     maxEnrichedSessions = MAX_ENRICHED_MANAGED_SESSIONS,
     concurrency = MANAGED_FLEET_CONCURRENCY,
@@ -981,11 +987,18 @@ export async function fetchManagedFleetSnapshot(
   const optionKey = (workspaceId: string, cwdRelative: string) =>
     `${workspaceId}\0${cwdRelative}`;
 
-  const activeSessions = sessionPage.sessions.filter(
-    (session) =>
-      session.lifecycleStatus !== 'archived' &&
-      session.lifecycleStatus !== 'deleted',
-  );
+  const seenActiveSessionIds = new Set<string>();
+  const activeSessions = sessionPage.sessions.filter((session) => {
+    if (
+      session.lifecycleStatus === 'archived' ||
+      session.lifecycleStatus === 'deleted'
+    ) {
+      return false;
+    }
+    if (seenActiveSessionIds.has(session.sessionId)) return false;
+    seenActiveSessionIds.add(session.sessionId);
+    return true;
+  });
 
   // Prioritize running sessions first, then most recently updated active sessions.
   const rankedForEnrichment = [...activeSessions].sort((a, b) => {
@@ -996,7 +1009,7 @@ export async function fetchManagedFleetSnapshot(
   });
   const enrichedIds = new Set(
     rankedForEnrichment
-      .slice(0, Math.max(0, maxEnrichedSessions))
+      .slice(0, pendingOnly ? 0 : Math.max(0, maxEnrichedSessions))
       .map((session) => session.sessionId),
   );
   const unenrichedSessionIds = new Set(
@@ -1039,7 +1052,11 @@ export async function fetchManagedFleetSnapshot(
     ManagedSessionWorktreeOptions
   >();
 
-  if (provider.sessionWorktrees && referencedWorkspaceIds.length > 0) {
+  if (
+    !pendingOnly &&
+    provider.sessionWorktrees &&
+    referencedWorkspaceIds.length > 0
+  ) {
     const worktreesApi = provider.sessionWorktrees;
     let worktreeWarned = false;
     await runBounded(
@@ -1102,7 +1119,7 @@ export async function fetchManagedFleetSnapshot(
   // and invoked ONLY for uniquely candidate-matched local workspaces (zero GitHub API).
   const localGitByCwd = new Map<string, DaemonWorkspaceGitStatus>();
   let localGitWarned = false;
-  if (readLocalWorkspaceGit && localWorkspaces.length > 0) {
+  if (!pendingOnly && readLocalWorkspaceGit && localWorkspaces.length > 0) {
     const candidateCwds = new Set<string>();
     for (const workspaceId of referencedWorkspaceIds) {
       const workspace = workspacesMap.get(workspaceId);
@@ -1145,7 +1162,14 @@ export async function fetchManagedFleetSnapshot(
     components['schemas']['ManagedDiagnosticActivityPage']
   >();
 
-  let actionsWarned = false;
+  let actionsWarned = Boolean(
+    pendingOnly &&
+      activeSessions.some(
+        (session) =>
+          session.lifecycleStatus !== 'closed' &&
+          (!provider.actions || session.capabilities.actions !== true),
+      ),
+  );
   let tasksWarned = false;
   let activityWarned = false;
 
@@ -1157,16 +1181,53 @@ export async function fetchManagedFleetSnapshot(
   );
   const actionsApi = provider.actions;
   if (actionsApi && actionSessions.length > 0) {
-    await runBounded(actionSessions, concurrency, signal, async (session) => {
+    const groups: ManagedAgentSessionSummary[][] = [];
+    let batch: ManagedAgentSessionSummary[] = [];
+    const seen = new Set<string>();
+    for (const session of actionSessions) {
+      if (seen.has(session.sessionId)) continue;
+      seen.add(session.sessionId);
+      if (
+        !actionsApi.listPendingBatch ||
+        session.capabilities.actionQueryBatch !== true
+      ) {
+        groups.push([session]);
+        continue;
+      }
+      if (batch.length === 10) batch = [];
+      if (!batch.length) groups.push(batch);
+      batch.push(session);
+    }
+    await runBounded(groups, concurrency, signal, async (group) => {
+      const targets = group.map(({ sessionId, capabilities }) => ({
+        sessionId,
+        ...(capabilities.childAgents === true ? { includeChildren: true } : {}),
+      }));
       try {
-        const pendingActions = await actionsApi.listPending(session.sessionId, {
-          clientId,
-          ...(session.capabilities.childAgents === true
-            ? { includeChildren: true }
-            : {}),
-          signal,
-        });
-        actionsBySessionId.set(session.sessionId, pendingActions);
+        if (
+          actionsApi.listPendingBatch &&
+          group[0]!.capabilities.actionQueryBatch === true
+        ) {
+          const results = await actionsApi.listPendingBatch(targets, {
+            clientId,
+            signal,
+          });
+          for (const { sessionId } of targets) {
+            const actions = results.get(sessionId);
+            if (actions) actionsBySessionId.set(sessionId, actions);
+            else actionsWarned = true;
+          }
+        } else {
+          const { sessionId, ...scope } = targets[0]!;
+          actionsBySessionId.set(
+            sessionId,
+            await actionsApi.listPending(sessionId, {
+              clientId,
+              ...scope,
+              signal,
+            }),
+          );
+        }
       } catch (error: unknown) {
         if (isAbortError(error)) throw error;
         actionsWarned = true;
@@ -1230,26 +1291,26 @@ export async function fetchManagedFleetSnapshot(
     string,
     ManagedFleetPendingItem[]
   >();
-  const actionOwnerByActionId = new Map<string, string>();
+  const preferredActionByKey = new Map<string, ManagedFleetPendingItem>();
   for (const session of activeSessions) {
-    const normalized = normalizeManagedPendingActions(
-      session,
-      workspaceLabelFor(session),
-      actionsBySessionId.get(session.sessionId) ?? [],
-      nowMs,
-    );
+    let normalized: ManagedFleetPendingItem[];
+    try {
+      normalized = normalizeManagedPendingActions(
+        session,
+        workspaceLabelFor(session),
+        actionsBySessionId.get(session.sessionId) ?? [],
+        nowMs,
+      );
+    } catch {
+      if (!partialWarnings.includes('actions')) partialWarnings.push('actions');
+      continue;
+    }
     normalizedActionsBySessionId.set(session.sessionId, normalized);
     for (const action of normalized) {
-      const currentOwner = actionOwnerByActionId.get(action.actionId);
-      if (!currentOwner) {
-        actionOwnerByActionId.set(action.actionId, session.sessionId);
-        continue;
-      }
-      if (
-        currentOwner !== action.actionSessionId &&
-        session.sessionId === action.actionSessionId
-      ) {
-        actionOwnerByActionId.set(action.actionId, session.sessionId);
+      const key = managedFleetActionKey(action);
+      const current = preferredActionByKey.get(key);
+      if (!current || (current.isChildSession && !action.isChildSession)) {
+        preferredActionByKey.set(key, action);
       }
     }
   }
@@ -1264,7 +1325,7 @@ export async function fetchManagedFleetSnapshot(
       normalizedActionsBySessionId.get(session.sessionId) ?? []
     ).filter(
       (action) =>
-        actionOwnerByActionId.get(action.actionId) === session.sessionId,
+        preferredActionByKey.get(managedFleetActionKey(action)) === action,
     );
     const pendingApprovals = normalizedActions.filter(
       (item) => item.kind === 'approval',

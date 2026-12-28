@@ -20,20 +20,20 @@ Issue #14449 跟踪 Hosted Hook 两个域的 Stage F 故障门禁轮次。FG13c 
    会按记录自身的 `runtimeSessionId` 回落到 `hook-status`，这正是物理调用保持一次
    的原因。
 3. **四格、各自一套夹具。** 前两格都让 solo 命令保持 1 秒后放行；派发回复丢失
-   必须通过 status 解析，status 回复丢失必须先保持未知，直到同一 owner 的后续
-   轮询把它结算。两者都不得增加第二次物理调用。第三格在注册提交前丢弃 catalog
+   必须通过 status 解析；status 回复丢失后，Harness 必须再次查询，并让 Turn
+   继续。两者都不得增加第二次物理调用。第三格在注册提交前丢弃 catalog
    回复：准入失败后协调器重试该 Turn，重试必须只注册一次，且保持定义里 pin 的
    catalog 修订。第四格向本地 HTTP 端点发送请求并丢弃端点回复：回执保持未知，
    工具不会运行，请求绝不重发。
 
 ## 用例
 
-| 用例                 | 注入                                                                                     | 期望                                                                                                                                                                 |
-| -------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `execute-reply-lost` | `PreToolUse` 命令 Hook 运行中；broker 代理在 worker 已接收后丢弃 `hook-execute` 的回复。 | 恰好一次物理调用；重试通过 owner 状态解析同一操作；记录结算 `settled` 且 `outcome=success`；放行结果只到达模型一次；代理日志记录这次丢弃。                           |
-| `status-reply-lost`  | 同样的 solo 命令；broker 代理在派发后丢弃一次 `hook-status` 轮询的回复。                 | 丢失的轮询无法证明结束，因此记录先落 `recovery_blocked` / `outcome_unknown`；随后对同一 owner 的轮询把它结算为 `success`，物理调用仍恰好一次，代理日志记录这次丢弃。 |
-| `catalog-reply-lost` | broker 代理丢弃第一次 `hook-catalog` 控制调用的回复，此时注册尚未提交。                  | 准入失败，协调器重试该 Turn；重试只结算一条 `hook_registration`，修订等于定义里 pin 的值；Hook 恰好运行一次，代理日志记录这次丢弃。                                  |
-| `http-reply-lost`    | `PreToolUse` HTTP Hook 向本地端点发起请求；端点消费请求后丢弃回复。                      | 端点只收到一次请求；记录保持 `recovery_blocked` / `outcome_unknown`；工具不会运行；端点绝不被再次调用。                                                              |
+| 用例                 | 注入                                                                                     | 期望                                                                                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `execute-reply-lost` | `PreToolUse` 命令 Hook 运行中；broker 代理在 worker 已接收后丢弃 `hook-execute` 的回复。 | 恰好一次物理调用；重试通过 owner 状态解析同一操作；记录结算 `settled` 且 `outcome=success`；放行结果只到达模型一次；代理日志记录这次丢弃。       |
+| `status-reply-lost`  | 同样的 solo 命令；broker 代理在派发后丢弃一次 `hook-status` 轮询的回复。                 | 丢失的轮询不能说明 Hook 的任何状态，因此 Harness 再次轮询同一 owner：记录结算为 `success`，Turn 继续，物理调用仍恰好一次，代理日志记录这次丢弃。 |
+| `catalog-reply-lost` | broker 代理丢弃第一次 `hook-catalog` 控制调用的回复，此时注册尚未提交。                  | 准入失败，协调器重试该 Turn；重试只结算一条 `hook_registration`，修订等于定义里 pin 的值；Hook 恰好运行一次，代理日志记录这次丢弃。              |
+| `http-reply-lost`    | `PreToolUse` HTTP Hook 向本地端点发起请求；端点消费请求后丢弃回复。                      | 端点只收到一次请求；记录保持 `recovery_blocked` / `outcome_unknown`；工具不会运行；端点绝不被再次调用。                                          |
 
 ## 变异见证
 
@@ -43,9 +43,8 @@ Issue #14449 跟踪 Hosted Hook 两个域的 Stage F 故障门禁轮次。FG13c 
   `outcome_unknown`，而不是回落到回执查询（例如去掉 `fire` 里的 `hook-status`
   兜底）。记录因此永不结算，`settled` 断言失败。execute 的 operation-id 幂等
   是另一个见证：显式重放 `hook-execute`。
-- `status-reply-lost`：去掉 `fire` 循环里如实记录 unknown 的提交分支（轮询无法
-  证明结束时写 `recovery_blocked` / `outcome_unknown` 的那一支）。记录会停在
-  `running`，状态断言失败。
+- `status-reply-lost`：让 `fire` 循环在一次没有得到回答的轮询后退出。记录会落到
+  `recovery_blocked` / `outcome_unknown`，Turn 停止，`settled` 断言失败。
 - `catalog-reply-lost`：把丢失的 catalog 回复当成空 catalog 吞掉，让 `configure`
   在未注册 pin 的情况下继续。Turn 因此没有 Hook 可跑，`hook.call` 与“只有一条注册”
   两条断言都会失败。另一个见证：在注册提交前就把 catalog 缓存进内存，重试直接读
