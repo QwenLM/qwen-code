@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewResult;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewScope;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewScopeChangedException;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
@@ -35,7 +36,7 @@ final class WorkspaceGitHubPreviewSupport {
             Supplier<WorkspaceToken> credentials) {
         var verified = verifyLocal(tenant, actor, selection, null, credentials);
         if (!verified.credential().equals(credentials.get())) {
-            throw WorkspaceFileStore.changed();
+            throw new PreviewScopeChangedException(verified.scope(), false);
         }
         return verified.scope();
     }
@@ -54,7 +55,7 @@ final class WorkspaceGitHubPreviewSupport {
         // A confirmed change has no stable identity to return. Only the exact signal revokes other tabs.
         if ("previewScopeChanged".equals(contents.get("kind"))) {
             throw contents.size() == 2 && Integer.valueOf(1).equals(contents.get("protocolVersion"))
-                    ? WorkspaceFileStore.changed() : WorkspaceFileStore.unavailable();
+                    ? new PreviewScopeChangedException(verified.scope(), true) : WorkspaceFileStore.unavailable();
         }
         if (!(contents.get("gitIdentity") instanceof String observed) || !observed.matches("[0-9a-f]{64}")) {
             throw WorkspaceFileStore.unavailable();
@@ -62,9 +63,16 @@ final class WorkspaceGitHubPreviewSupport {
         String key = verified.scope().gitIdentity();
         if (!key.equals(observed) || !key.equals(previewIdentity(verified.root(), verified.before()))
                 || !verified.credential().equals(credentials.get())) {
-            throw WorkspaceFileStore.changed();
+            throw new PreviewScopeChangedException(verified.scope(), false);
         }
-        requirePreviewScope(tenant, actor, verified.locator(), verified.before(), verified.root());
+        try {
+            requirePreviewScope(tenant, actor, verified.locator(), verified.before(), verified.root());
+        } catch (ManagedAgentException error) {
+            if ("workspace_file_scope_changed".equals(error.getCode())) {
+                throw new PreviewScopeChangedException(verified.scope(), false);
+            }
+            throw error;
+        }
         Map<String, Object> payload = mapper.convertValue(contents,
                 mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
         payload.remove("gitIdentity");

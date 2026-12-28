@@ -189,6 +189,10 @@ final class ManagedGitHubPrPreviewCache {
         bumpWorkspaceRotationEpoch(tenant, workspaceId);
     }
 
+    synchronized void noteWorkspaceScopeChange(String tenant, String workspaceId) {
+        bumpWorkspaceEpoch(tenant, workspaceId);
+    }
+
     synchronized EpochTicket noteCredentialRotationAndRefresh(EpochTicket ticket) {
         if (ticket == null) {
             return null;
@@ -218,7 +222,8 @@ final class ManagedGitHubPrPreviewCache {
     }
 
     synchronized ObservedRepo findObservedRepo(String tenant, String actor, String workspaceId, String cwdRelative,
-            long maxGenerationExclusive, PreviewScope observedScope) {
+            long maxGenerationExclusive, PreviewScope observedScope, long nowNanos) {
+        pruneExpired(nowNanos);
         ObservedRepo fallback = null;
         for (SummaryEntry entry : entries.values()) {
             LocalScopeKey scope = entry.key().localScope();
@@ -455,9 +460,9 @@ final class ManagedGitHubPrPreviewCache {
         }
     }
 
-    synchronized void revokeObservedRepository(boolean proofInvalidated, String tenant, String observedActor,
-            String workspaceId, String cwdRelative, String repositoryId, String repositoryName,
-            PreviewScope observedScope, long maxGenerationExclusive) {
+    synchronized void revokeObservedRepository(boolean proofInvalidated, boolean remoteProofRejected,
+            String tenant, String observedActor, String workspaceId, String cwdRelative,
+            String repositoryId, String repositoryName, PreviewScope observedScope, long maxGenerationExclusive) {
         bumpWorkspaceEpoch(tenant, workspaceId);
         List<SummaryKey> doomed = new ArrayList<>();
         for (SummaryEntry entry : entries.values()) {
@@ -465,7 +470,7 @@ final class ManagedGitHubPrPreviewCache {
             if (!scope.tenant().equals(tenant) || !scope.workspaceId().equals(workspaceId)) {
                 continue;
             }
-            if (matchesObservedInvalidation(proofInvalidated, scope.actor(), scope.cwdRelative(),
+            if (matchesObservedInvalidation(proofInvalidated, remoteProofRejected, scope.actor(), scope.cwdRelative(),
                     entry.repositoryId(), entry.repositoryName(), entry.scope(), entry.generation(),
                     observedActor, cwdRelative, repositoryId, repositoryName, observedScope,
                     maxGenerationExclusive)) {
@@ -485,7 +490,17 @@ final class ManagedGitHubPrPreviewCache {
                 && (!sameActor || observedScope.revision().equals(targetScope.revision()));
     }
 
-    static boolean matchesObservedInvalidation(boolean proofInvalidated,
+    static boolean isAncestorOrDescendantCwd(String first, String second) {
+        if (first == null || second == null) {
+            return false;
+        }
+        if (first.equals(second) || ".".equals(first) || ".".equals(second)) {
+            return true;
+        }
+        return first.startsWith(second + "/") || second.startsWith(first + "/");
+    }
+
+    static boolean matchesObservedInvalidation(boolean proofInvalidated, boolean remoteProofRejected,
             String targetActor, String targetCwd, String targetRepoId, String targetRepoName,
             PreviewScope targetScope, long targetGeneration,
             String observedActor, String observedCwd, String observedRepoId, String observedRepoName,
@@ -503,13 +518,31 @@ final class ManagedGitHubPrPreviewCache {
             return sameCwd || sameRepoName;
         }
         if (maxGenerationExclusive > 0 && targetGeneration < maxGenerationExclusive) {
-            return sameRepoId || sameCwd || sameRepoName;
+            if (sameRepoId || sameCwd || sameRepoName) {
+                return true;
+            }
+            return remoteProofRejected && observedRepoId == null
+                    && isAncestorOrDescendantCwd(observedCwd, targetCwd)
+                    && (observedScope == null
+                    || observedScope.credentialGeneration().equals(targetScope.credentialGeneration()));
         }
-        if (observedScope == null
-                || !matchesObservedScope(targetActor, targetScope, observedActor, observedScope)) {
+        if (observedScope == null) {
             return false;
         }
-        return observedRepoId != null ? sameRepoId : sameCwd;
+        if (sameCwd) {
+            if (!matchesObservedScope(targetActor, targetScope, observedActor, observedScope)) {
+                return false;
+            }
+            return observedRepoId == null || sameRepoId;
+        }
+        if (!observedScope.credentialGeneration().equals(targetScope.credentialGeneration())) {
+            return false;
+        }
+        if (sameRepoId) {
+            return true;
+        }
+        return remoteProofRejected && observedRepoId == null
+                && isAncestorOrDescendantCwd(observedCwd, targetCwd);
     }
 
     synchronized int size() {

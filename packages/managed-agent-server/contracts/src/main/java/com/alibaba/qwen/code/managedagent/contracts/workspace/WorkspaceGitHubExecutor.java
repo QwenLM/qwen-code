@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.contracts.workspace;
 
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken;
 
 import java.util.Map;
@@ -8,6 +9,25 @@ import java.util.function.Supplier;
 /** Executes read-only GitHub PR operations inside a verified Workspace via the shared Node worker. */
 public interface WorkspaceGitHubExecutor {
     record PreviewScope(String revision, String gitIdentity, String credentialGeneration) { }
+
+    final class PreviewScopeChangedException extends ManagedAgentException {
+        private final PreviewScope scope;
+        private final boolean remoteProofRejected;
+
+        public PreviewScopeChangedException(PreviewScope scope, boolean remoteProofRejected) {
+            super(409, "workspace_file_scope_changed", "Workspace changed; select the file again.");
+            this.scope = scope;
+            this.remoteProofRejected = remoteProofRejected;
+        }
+
+        public PreviewScope scope() {
+            return scope;
+        }
+
+        public boolean remoteProofRejected() {
+            return remoteProofRejected;
+        }
+    }
 
     record PreviewResult(PreviewScope scope, Map<String, Object> github) {
         @Override

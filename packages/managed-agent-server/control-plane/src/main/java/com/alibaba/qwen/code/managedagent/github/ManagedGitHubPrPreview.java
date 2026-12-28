@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.github;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewResult;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewScope;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewScopeChangedException;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreviewCache.EpochTicket;
@@ -231,6 +232,7 @@ public final class ManagedGitHubPrPreview {
         FailureKind failureKind = FailureKind.TRANSIENT;
         String invalidatedRepoId = null;
         String invalidatedRepoName = null;
+        boolean remoteProofRejected = false;
         var observedScope = new AtomicReference<PreviewScope>(detail ? handle.scope() : null);
         var hitContext = new AtomicReference<HitContext>();
         var ticketRef = new AtomicReference<>(ticket);
@@ -269,7 +271,7 @@ public final class ManagedGitHubPrPreview {
                 observedScope.set(result.scope());
             }
             Map<String, Object> response = detail
-                    ? checks(handle, id, worker, result, deadline, observed)
+                    ? checks(handle, id, worker, result, deadline, observed, ticketRef.get())
                     : summary(owner, id, result, start, expires, deadline, observed,
                             generation, negotiated, ticketRef.get());
             succeeded = true;
@@ -281,13 +283,19 @@ public final class ManagedGitHubPrPreview {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } catch (ExecutionException failure) {
-            if (isInvalidRequest(failure.getCause())) {
-                directClientError = (ManagedAgentException) failure.getCause();
+            Throwable cause = failure.getCause();
+            if (isInvalidRequest(cause)) {
+                directClientError = (ManagedAgentException) cause;
             } else {
-                failureKind = classifyFailure(failure.getCause());
-                if (failure.getCause() instanceof ProofInvalidatedException invalidated) {
+                failureKind = classifyFailure(cause);
+                if (cause instanceof ProofInvalidatedException invalidated) {
                     invalidatedRepoId = invalidated.repositoryId;
                     invalidatedRepoName = invalidated.repositoryName;
+                } else if (cause instanceof PreviewScopeChangedException scopeChangedEx) {
+                    if (observedScope.get() == null && scopeChangedEx.scope() != null) {
+                        observedScope.set(scopeChangedEx.scope());
+                    }
+                    remoteProofRejected = scopeChangedEx.remoteProofRejected();
                 }
             }
         } catch (TimeoutException | RuntimeException failure) {
@@ -295,6 +303,12 @@ public final class ManagedGitHubPrPreview {
                 directClientError = (ManagedAgentException) failure;
             } else {
                 failureKind = classifyFailure(failure);
+                if (failure instanceof PreviewScopeChangedException scopeChangedEx) {
+                    if (observedScope.get() == null && scopeChangedEx.scope() != null) {
+                        observedScope.set(scopeChangedEx.scope());
+                    }
+                    remoteProofRejected = scopeChangedEx.remoteProofRejected();
+                }
             }
         } finally {
             EpochTicket activeTicket = ticketRef.get();
@@ -308,7 +322,7 @@ public final class ManagedGitHubPrPreview {
                     String repoName = invalidatedRepoName != null ? invalidatedRepoName
                             : (hit != null ? hit.repositoryName() : null);
                     applyFailure(owner, id, handle, detail, generation, effectiveGeneration, activeTicket,
-                            failureKind, repoId, repoName, observedScope.get());
+                            failureKind, remoteProofRejected, repoId, repoName, observedScope.get());
                 }
             } finally {
                 if (activeTicket != null) {
@@ -351,7 +365,7 @@ public final class ManagedGitHubPrPreview {
             entry = lookup.entry();
             Predicate<Handle> staleCred = h -> h.owner().sameWorkspace(tenant, null, workspace)
                     && !h.scope().credentialGeneration().equals(beforeScope.credentialGeneration());
-            if ((removeOlderConflictingHandles(beforeScope, staleCred, generation) & 2) != 0) {
+            if ((removeOlderConflictingHandles(beforeScope, null, null, staleCred, generation) & 2) != 0) {
                 discardConflictingEarlierSummaries(owner, generation, true);
                 if (lookup.ticket() == ticket) {
                     ticketRef.set(cache.noteCredentialRotationAndRefresh(ticket));
@@ -407,12 +421,15 @@ public final class ManagedGitHubPrPreview {
                     || !cache.isEpochUnchanged(ticketRef.get())) {
                 throw unavailable();
             }
-            int removedFlags = removeOlderConflictingHandles(beforeScope, changed, observedGeneration);
+            int removedFlags = removeOlderConflictingHandles(beforeScope,
+                    selected.repositoryId(), selected.repositoryName(), changed, observedGeneration);
             if ((removedFlags & 1) != 0) {
-                discardConflictingEarlierSummaries(owner, observedGeneration, (removedFlags & 2) != 0);
+                discardConflictingEarlierSummaries(owner, observedGeneration, (removedFlags & 6) != 0);
             }
-            if ((removedFlags & 2) != 0 && previewCacheActive) {
+            if ((removedFlags & 2) != 0) {
                 cache.noteCredentialRotation(tenant, workspace);
+            } else if ((removedFlags & 5) != 0) {
+                cache.noteWorkspaceScopeChange(tenant, workspace);
             }
             if (handles.size() >= 128 || handles.putIfAbsent(id, handle) != null) {
                 throw unavailable();
@@ -455,7 +472,7 @@ public final class ManagedGitHubPrPreview {
     }
 
     private void applyFailure(Owner owner, String id, Handle handle, boolean detail, long requestGeneration,
-            long effectiveGeneration, EpochTicket ticket, FailureKind failureKind,
+            long effectiveGeneration, EpochTicket ticket, FailureKind failureKind, boolean remoteProofRejected,
             String repoId, String repoName, PreviewScope observedScope) {
         String tenant = owner.tenant();
         String actor = owner.actor();
@@ -493,7 +510,7 @@ public final class ManagedGitHubPrPreview {
                 if (previewCacheActive && (effectiveRepoId == null || effectiveRepoName == null
                         || effectiveScope == null)) {
                     ObservedRepo observed = cache.findObservedRepo(
-                            tenant, actor, workspace, cwd, effectiveGeneration, effectiveScope);
+                            tenant, actor, workspace, cwd, effectiveGeneration, effectiveScope, clock.getAsLong());
                     if (observed != null) {
                         effectiveRepoId = effectiveRepoId != null ? effectiveRepoId : observed.repositoryId();
                         effectiveRepoName = effectiveRepoName != null ? effectiveRepoName : observed.repositoryName();
@@ -538,21 +555,24 @@ public final class ManagedGitHubPrPreview {
             PreviewScope matchScope = effectiveScope;
             String matchScopeActor = effectiveScopeActor;
             handles.values().removeIf(h -> h.owner().sameWorkspace(tenant, null, workspace)
-                    && ManagedGitHubPrPreviewCache.matchesObservedInvalidation(proofInvalidated,
+                    && ManagedGitHubPrPreviewCache.matchesObservedInvalidation(proofInvalidated, remoteProofRejected,
                     h.owner().actor(), h.owner().workspace().cwdRelative(),
                     h.repositoryId(), h.repositoryName(), h.scope(), h.sequence(),
                     matchScopeActor, cwd, matchRepoId, matchRepoName, matchScope, effectiveGeneration));
             pending.entrySet().removeIf(e -> e.getKey() < requestGeneration
                     && e.getValue().sameWorkspace(tenant, null, workspace)
-                    && e.getValue().workspace().cwdRelative().equals(cwd));
+                    && (e.getValue().workspace().cwdRelative().equals(cwd)
+                    || (remoteProofRejected && ManagedGitHubPrPreviewCache.isAncestorOrDescendantCwd(
+                    cwd, e.getValue().workspace().cwdRelative()))));
             if (previewCacheActive) {
-                cache.revokeObservedRepository(proofInvalidated, tenant, matchScopeActor, workspace, cwd,
+                cache.revokeObservedRepository(proofInvalidated, remoteProofRejected,
+                        tenant, matchScopeActor, workspace, cwd,
                         matchRepoId, matchRepoName, matchScope, effectiveGeneration);
             }
         }
     }
 
-    private int removeOlderConflictingHandles(PreviewScope currentScope,
+    private int removeOlderConflictingHandles(PreviewScope currentScope, String currentRepoId, String currentRepoName,
             Predicate<Handle> changed, long maxGenerationExclusive) {
         int flags = 0;
         var iterator = handles.values().iterator();
@@ -562,6 +582,11 @@ public final class ManagedGitHubPrPreview {
                 flags |= 1;
                 if (!existing.scope().credentialGeneration().equals(currentScope.credentialGeneration())) {
                     flags |= 2;
+                }
+                if (currentRepoId != null && currentRepoName != null
+                        && existing.repositoryName().equalsIgnoreCase(currentRepoName)
+                        && !existing.repositoryId().equals(currentRepoId)) {
+                    flags |= 4;
                 }
                 iterator.remove();
             }
@@ -709,22 +734,39 @@ public final class ManagedGitHubPrPreview {
                     validated.repositoryId(), validated.repositoryName(), generation, now))) {
                 throw unavailable();
             }
-            int removedFlags = removeOlderConflictingHandles(result.scope(), changed, generation);
+            int removedFlags = removeOlderConflictingHandles(result.scope(),
+                    validated.repositoryId(), validated.repositoryName(), changed, generation);
             if ((removedFlags & 1) != 0) {
                 // The replacement handle can itself fail before an old summary returns.
-                discardConflictingEarlierSummaries(owner, generation, (removedFlags & 2) != 0);
+                discardConflictingEarlierSummaries(owner, generation, (removedFlags & 6) != 0);
             }
-            if (handles.size() >= 128 || handles.putIfAbsent(id, handle) != null) {
+            if (handles.size() >= 128 || handles.containsKey(id)) {
+                if (observedLocalScope != null) {
+                    cache.evictConflictingOlderEntries(observedLocalScope,
+                            validated.repositoryId(), validated.repositoryName(), generation, now);
+                }
+                if (previewCacheActive) {
+                    if ((removedFlags & 2) != 0) {
+                        cache.noteCredentialRotation(owner.tenant(), owner.workspace().workspaceId());
+                    } else if ((removedFlags & 5) != 0) {
+                        cache.noteWorkspaceScopeChange(owner.tenant(), owner.workspace().workspaceId());
+                    }
+                }
                 throw unavailable();
             }
+            handles.put(id, handle);
             if (candidate != null) {
                 cache.put(candidate, ticket, now);
             } else if (observedLocalScope != null) {
                 cache.evictConflictingOlderEntries(observedLocalScope,
                         validated.repositoryId(), validated.repositoryName(), generation, now);
             }
-            if ((removedFlags & 2) != 0 && previewCacheActive) {
-                cache.noteCredentialRotation(owner.tenant(), owner.workspace().workspaceId());
+            if (previewCacheActive) {
+                if ((removedFlags & 2) != 0) {
+                    cache.noteCredentialRotation(owner.tenant(), owner.workspace().workspaceId());
+                } else if ((removedFlags & 5) != 0) {
+                    cache.noteWorkspaceScopeChange(owner.tenant(), owner.workspace().workspaceId());
+                }
             }
             return buildSummaryResponse(id, remaining, observed, validated.hasMore(), validated.rows(),
                     negotiated, false, 0L);
@@ -751,7 +793,7 @@ public final class ManagedGitHubPrPreview {
     }
 
     private Map<String, Object> checks(Handle handle, String id, Map<String, Object> worker,
-            PreviewResult result, long deadline, long observed) {
+            PreviewResult result, long deadline, long observed, EpochTicket ticket) {
         var github = result.github();
         synchronized (handles) {
             if ("previewChecks".equals(github.get("kind"))
@@ -764,7 +806,7 @@ public final class ManagedGitHubPrPreview {
             if (!handle.scope().equals(result.scope())) {
                 throw new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace scope changed.");
             }
-            if (handles.get(id) != handle) {
+            if (handles.get(id) != handle || (ticket != null && !cache.isRotationEpochUnchanged(ticket))) {
                 throw unavailable();
             }
             long remaining = remaining(handle.expires(), deadline, clock.getAsLong());
