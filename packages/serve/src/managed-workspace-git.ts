@@ -12,6 +12,10 @@ import type { GitReader, Query } from './workspace-git-read.js';
 import type { Input as IndexInput } from './managed-git/index/index.js';
 import type { Input as RefsInput } from './managed-git/refs/refs.js';
 import {
+  MAX_METADATA_DEPTH,
+  MAX_METADATA_ENTRIES,
+} from './managed-git/metadata.js';
+import {
   sessionWorkspaceFileScope,
   isPrivateWorkspaceSegment,
   isWorkspaceFilePath,
@@ -20,9 +24,7 @@ import {
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
 
-const MAX_METADATA_ENTRIES = 20_000;
 const MAX_CACHE_ENTRIES = 100_000;
-const MAX_METADATA_DEPTH = 32;
 // Leave margin under Java's 30s worker kill so errors still return an envelope.
 const WORKER_DEADLINE_MS = 22_000;
 
@@ -166,7 +168,12 @@ async function verifyReftableTables(...dirs: string[]) {
   }
 }
 
-async function metadataIdentity(common: string, git: string, deadline: number) {
+async function metadataIdentity(
+  common: string,
+  git: string,
+  deadline: number,
+  entries?: Set<string>,
+) {
   const hash = createHash('sha256');
   const hasReftable = Boolean(
     (await stat(path.join(common, 'reftable')))?.isDirectory(),
@@ -209,6 +216,8 @@ async function metadataIdentity(common: string, git: string, deadline: number) {
     if (Date.now() > deadline) throw new MetadataBudgetError();
     const info = await stat(file);
     requireScope(info);
+    if (depth && budget === metadata)
+      entries?.add(file.slice(common.length + 1));
     if ((parent === common || parent === git) && /^sharedindex\./i.test(name)) {
       requireScope(info.isFile());
       return;
@@ -248,6 +257,7 @@ async function checkout(
   scope: SessionWorkspaceFileScope | undefined,
   deadline: number,
   mode: 'read' | 'inspect' | 'exact',
+  entries?: Set<string>,
 ) {
   const exact = mode === 'exact';
   const boundary = scope
@@ -354,7 +364,7 @@ async function checkout(
   }
   const binding = exact ? JSON.stringify(identity) : undefined;
   if (mode !== 'inspect')
-    identity.push(await metadataIdentity(common, git, deadline));
+    identity.push(await metadataIdentity(common, git, deadline, entries));
   return { repo, git, binding, identity: JSON.stringify(identity) };
 }
 
@@ -410,9 +420,15 @@ export async function runGitProbe(
     return failure('workspace_git_unsupported');
   const refs =
     key === 'gitRefs' || (key === 'gitPlan' && 'refsVersion' in mutation);
-  const deadline = Date.now() + WORKER_DEADLINE_MS;
+  let scope: SessionWorkspaceFileScope | undefined;
   try {
-    const scope = sessionWorkspaceFileScope(request['sessionFileScope'], cwd);
+    scope = sessionWorkspaceFileScope(request['sessionFileScope'], cwd);
+  } catch {
+    return failure('invalid_request');
+  }
+  const deadline = Date.now() + WORKER_DEADLINE_MS;
+  const signal = AbortSignal.timeout(WORKER_DEADLINE_MS);
+  try {
     const dirs = await workspaceFileDirectories(
       root,
       cwd,
@@ -420,21 +436,22 @@ export async function runGitProbe(
       scope,
       true,
     );
-    const resolve = () => checkout(root, dirs.base, scope, deadline, 'exact');
+    const resolve = (entries?: Set<string>) =>
+      checkout(root, dirs.base, scope, deadline, 'exact', entries);
     const before = await resolve();
     if (!before) return failure('workspace_git_not_repository');
     // The index engine requires a real .git directory, not a linked worktree.
     if (scope && !refs) return failure('workspace_git_unsupported');
     const { checkedGitDirectory } = await import('./workspace-git-read.js');
     requireScope(
-      (await checkedGitDirectory(dirs.base, deadline)) === before.git,
+      (await checkedGitDirectory(dirs.base, deadline, signal)) === before.git,
     );
     await dirs.verify();
-    requireScope((await resolve())?.identity === before.identity);
-    const ctx = {
-      root: dirs.base,
-      signal: AbortSignal.timeout(Math.max(0, deadline - Date.now())),
-    };
+    const metadataEntries = new Set<string>();
+    requireScope(
+      (await resolve(metadataEntries))?.identity === before.identity,
+    );
+    const ctx = { root: dirs.base, signal, metadataEntries };
     try {
       let result;
       if (refs) {
@@ -478,13 +495,24 @@ export async function runGitProbe(
         requireScope(after.identity === before.identity);
     }
   } catch (error) {
-    if (
-      error instanceof MetadataLimitError ||
-      error instanceof MetadataBudgetError
-    )
-      return failure('workspace_git_unavailable');
-    return failure('workspace_git_scope_invalid');
+    return checkoutFailure(error, signal);
   }
+}
+
+function checkoutFailure(error: unknown, signal: AbortSignal) {
+  const code =
+    error instanceof Error && 'code' in error ? error.code : undefined;
+  if (code === 'workspace_git_not_repository') return failure(code);
+  if (
+    error instanceof MetadataLimitError ||
+    error instanceof MetadataBudgetError ||
+    code === 'workspace_git_unavailable' ||
+    signal.aborted ||
+    (typeof code === 'string' &&
+      /^(?:EACCES|EPERM|EIO|EMFILE|ENFILE)$/.test(code))
+  )
+    return failure('workspace_git_unavailable');
+  return failure('workspace_git_scope_invalid');
 }
 
 function failure(code: string) {
@@ -590,19 +618,7 @@ export async function inspectSessionGit(
     if (signal.aborted) return failure('workspace_git_unavailable');
     return { protocolVersion: 1, ...result };
   } catch (error) {
-    const code =
-      error instanceof Error && 'code' in error ? error.code : undefined;
-    if (code === 'workspace_git_not_repository') return failure(code);
-    if (
-      error instanceof MetadataLimitError ||
-      error instanceof MetadataBudgetError ||
-      code === 'workspace_git_unavailable' ||
-      signal.aborted ||
-      (typeof code === 'string' &&
-        /^(?:EACCES|EPERM|EIO|EMFILE|ENFILE)$/.test(code))
-    )
-      return failure('workspace_git_unavailable');
-    return failure('workspace_git_scope_invalid');
+    return checkoutFailure(error, signal);
   }
 }
 

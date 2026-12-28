@@ -18,6 +18,14 @@ The handshake-to-request mapping is deliberate: `workspaceGitIndex` carries `git
 
 A Session linked worktree supports refs only: the current index engine requires a `.git` directory. Reject index execution and planning there rather than targeting the primary checkout. On a normal checkout use `gitIndex` with the same `commitTime` as the plan. `gitRefs` and its plans never take a timestamp.
 
+## Keeping writes observable
+
+Preparation and direct execution must both leave room for the next metadata scan. Count missing loose refs, reflogs and parent directories against the existing 20,000 entries and 32 directory levels. For stage, reserve a loose object and its directory per selected file with content. For commit, reserve the commit, root tree and each distinct ancestor tree of staged paths, with a directory per object. This conservative estimate can refuse a write near the limit even if Git would reuse objects. The separate cache budget is unchanged.
+
+Refuse projected overflow with `workspace_git_unavailable` before writing. Keep `actual` available within the original scan limits regardless of the projected growth. Git startup failures, timeouts and I/O failures during checkout verification also return `workspace_git_unavailable`. A malformed Session document returns `invalid_request`, while a changed checkout identity returns `workspace_git_scope_invalid`.
+
 ## Acceptance
+
+Test both sides of the depth and entry limits. Confirm that refused operations leave the repository unchanged and observable, and that a missing Git executable is distinguishable from a changed checkout.
 
 In disposable Git repositories compare `gitPlan` (`phase: prepare`, mutation `input`, fixed UTC seconds `commitTime` for commits) with an independent `actual` after execution. Compare `head`, `symbolicRef`, `index`, `files`, `refs`, `config` within each engine. Verify unchanged repository bytes during prediction and observation, conditional write conflicts and refusal of ambiguous or unsafe probes. On top of #22796, verify three mutually exclusive modes. `read` keeps bounded discovery, full metadata checks and existing read budgets. `inspect` retains the Session snapshot, private metadata and common config checks without binding shared object timestamps. `exact` requires the selected checkout. Both inspection and exact replies use the serialized success line for their independent 2 MiB limits.

@@ -156,6 +156,47 @@ posixIt.each(['stage', 'unstage', 'commit'] as const)(
   15000,
 );
 
+posixIt.each(['stage', 'commit'] as const)(
+  'reserves loose objects before %s and keeps actual available',
+  async (operation) => {
+    mkdirSync(path('dir'));
+    write('dir/file', 'new');
+    if (operation === 'commit') git('add', 'dir/file');
+    const p = await preview();
+    const { commitTime, ...fields } = commit;
+    const input =
+      operation === 'commit'
+        ? { ...p.guard, ...fields }
+        : { ...p.guard, operation, files: p.select('dir/file') };
+    const metadataEntries = new Set(
+      readdirSync(path('.git'), { recursive: true, encoding: 'utf8' }),
+    );
+    // Stage needs one blob. Commit needs two trees and the commit object.
+    const needed = operation === 'commit' ? 6 : 2;
+    while (metadataEntries.size < 20_000 - needed)
+      metadataEntries.add(String(metadataEntries.size));
+    const ctx = { root, signal: new AbortController().signal, metadataEntries };
+    const observe = (phase: string) =>
+      plan(ctx, {
+        phase,
+        input,
+        ...(operation === 'commit' && { commitTime }),
+      });
+    const original = metadata();
+    const prepared = await observe('prepare');
+    if (prepared.operation !== 'prepare') throw new Error();
+    metadataEntries.add('one-too-many');
+    await expect(observe('prepare')).rejects.toMatchObject({ status: 503 });
+    await expect(
+      run(ctx, input.operation === 'commit' ? { ...input, commitTime } : input),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(metadata()).toEqual(original);
+    expect(await observe('actual')).toMatchObject({
+      data: { actual: prepared.data.before },
+    });
+  },
+);
+
 posixIt(
   'rejects mismatched plan and commit envelopes before writing',
   async () => {

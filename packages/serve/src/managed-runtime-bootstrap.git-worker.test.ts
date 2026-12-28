@@ -8,7 +8,9 @@ import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -147,6 +149,12 @@ describe.skipIf(process.platform === 'win32')('LOCAL Git worker', () => {
     expect(await send({ gitIndex: preview })).toMatchObject({
       gitIndex: { error: { code: 'workspace_git_unsupported' } },
     });
+    expect(
+      await send({
+        gitRefs: refs,
+        sessionFileScope: { ...scope, worktreeId: 'other' },
+      }),
+    ).toMatchObject({ gitRefs: { error: { code: 'invalid_request' } } });
     for (const sessionFileScope of [
       undefined,
       { ...scope, worktreeRootIdentity: identity(root) },
@@ -188,12 +196,12 @@ describe.skipIf(process.platform === 'win32')('LOCAL Git worker', () => {
     ).data;
     const input = {
       operation: 'createBranch',
-      name: 'topic',
+      name: 'a/'.repeat(29) + 'x',
       expectedHead: head,
       refsVersion,
     };
     await settle('gitRefs', input);
-    expect(git('rev-parse', 'refs/heads/topic')).toBe(head);
+    expect(git('rev-parse', `refs/heads/${input.name}`)).toBe(head);
     const switching = { ...input, operation: 'switchBranch' };
     for (const [key, payload] of Object.entries({
       gitRefs: switching,
@@ -206,6 +214,75 @@ describe.skipIf(process.platform === 'win32')('LOCAL Git worker', () => {
       });
     }
     expect(git('branch', '--show-current')).toBe('main');
+  });
+
+  it('checks the projected reflog depth before planning or creating a branch', async () => {
+    const { gitRefs } = await send({ gitRefs: refs });
+    const { head, refsVersion } = (
+      gitRefs as { data: { head: string; refsVersion: string } }
+    ).data;
+    const input = {
+      operation: 'createBranch',
+      name: 'a/'.repeat(30) + 'x',
+      expectedHead: head,
+      refsVersion,
+    };
+    const listing = () =>
+      readdirSync(join(root, '.git'), { recursive: true }).sort();
+    const before = listing();
+    const unavailable = { error: { code: 'workspace_git_unavailable' } };
+    const plan = (phase: string) =>
+      send({ gitPlan: { protocolVersion: 1, phase, input } });
+    expect(await plan('prepare')).toMatchObject({ gitPlan: unavailable });
+    expect(await send({ gitRefs: { ...refs, ...input } })).toMatchObject({
+      gitRefs: unavailable,
+    });
+    expect(listing()).toEqual(before);
+    expect(await plan('actual')).toMatchObject({
+      gitPlan: { operation: 'actual' },
+    });
+  });
+
+  it('distinguishes missing Git from malformed scope and checkout drift', async () => {
+    expect(await send({ gitRefs: refs, sessionFileScope: {} })).toMatchObject({
+      gitRefs: { error: { code: 'invalid_request' } },
+    });
+    vi.stubEnv('PATH', root);
+    try {
+      for (const key of ['gitIndex', 'gitRefs']) {
+        expect(
+          await send({ [key]: key === 'gitIndex' ? preview : refs }),
+        ).toMatchObject({
+          [key]: { error: { code: 'workspace_git_unavailable' } },
+        });
+      }
+      expect(
+        await send({
+          gitRefs: refs,
+          localRootIdentity: { ...identity(root), inode: '0' },
+        }),
+      ).toMatchObject({
+        gitRefs: { error: { code: 'workspace_git_scope_invalid' } },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('discards a write reply if the object directory was replaced', async () => {
+    const head = git('rev-parse', 'HEAD');
+    vi.spyOn(index, 'run').mockImplementationOnce(async () => {
+      const objects = join(root, '.git/objects');
+      renameSync(objects, objects + '-old');
+      mkdirSync(objects);
+      return { operation: 'stage', data: { v: 1, head } };
+    });
+    expect(
+      await send({ gitIndex: { protocolVersion: 1, operation: 'stage' } }),
+    ).toMatchObject({
+      gitIndex: { error: { code: 'workspace_git_scope_invalid' } },
+    });
+    expect(index.run).toHaveBeenCalledOnce();
   });
 
   it('does not discover parents, accept nested repositories or follow metadata links', async () => {
