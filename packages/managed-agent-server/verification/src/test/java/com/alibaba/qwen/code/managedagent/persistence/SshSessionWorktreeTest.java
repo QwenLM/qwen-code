@@ -810,6 +810,7 @@ class SshSessionWorktreeTest {
                         "data", Map.of("v", 1, "available", false, "entries", List.of(), "hasMore", false)));
             }
             if ("probe".equals(op) && gitRequest != null && !request.containsKey("github") && !request.containsKey("files")) {
+                assertThat(request).containsEntry("readOnlyCwd", true).containsEntry("cwdRelative", gitRequest.get("cwdRelative"));
                 return Map.of("qwenVersion", gitQwenVersion, "identity", gitRequest.get("identity"), "marker", gitRequest.get("marker"));
             }
             if (request.containsKey("github")) {

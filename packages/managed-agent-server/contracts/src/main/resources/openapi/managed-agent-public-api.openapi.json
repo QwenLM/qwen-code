@@ -12995,16 +12995,6 @@
           }
         }
       },
-      "TrustedActorRequired": {
-        "description": "Trusted actor required.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ErrorEnvelope"
-            }
-          }
-        }
-      },
       "Unavailable": {
         "description": "A dependency such as the Hosted Harness is unavailable; retry later.",
         "content": {

@@ -10,6 +10,8 @@ Boot and list responses do not authorize Git. D7 requests `operation: capabiliti
 
 Reuse WorkspaceFileStore Git scope before and after worker negotiation: Workspace reader or visible Session with create access, files enabled, valid storage and worktree identity. Use the existing four read permits and bounded selected worker help, not status, history or a fleet scan. LOCAL and SSH_LOCAL require `workspaceGit: 1`; only READY LOCAL Session worktrees can expose D10 inspection with independent `workspaceGitInspect: 1` and D8 server support. This is a hint, not repository detection or an authorization lease. Actual operations repeat all checks.
 
+For SSH Git discovery the server sets `readOnlyCwd: true` on the internal identity probe. The selected directory must be readable and traversable. Ordinary probes and storage root checks still require write access. Older workers ignore the flag and can refuse discovery on a read-only subdirectory.
+
 ## Integration and acceptance
 
 D13 regenerates Web Shell types against the combined D8 and D13 OpenAPI. A worktree ID and revision must travel together with a Session ID; inspection requires all three. H verifies mixed grants, revocation during probing, old and malformed workers, missing D8, ordinary Sessions, remote targets and changed worktree revisions. Only matching positive results may enable menus. Check the contract stays below 1 MiB and existing reads remain unchanged.
