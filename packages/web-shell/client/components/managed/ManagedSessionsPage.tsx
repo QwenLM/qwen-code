@@ -1246,7 +1246,7 @@ function ManagedSessionsContent({
     workspaceId,
     sessionId,
     interactive,
-    summary: filesTerminated ? undefined : summary,
+    summary: filesSummary,
     findSession: (id) => {
       const target =
         lifecycleSummaries.find((s) => s.sessionId === id) ??

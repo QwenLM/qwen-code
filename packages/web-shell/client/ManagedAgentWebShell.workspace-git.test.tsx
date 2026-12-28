@@ -68,6 +68,20 @@ describe('ManagedAgentWebShell enableWorkspaceGit forwarding', () => {
 
     await act(async () => {
       root.render(
+        <ManagedAgentWebShell
+          baseUrl=""
+          enableWorkspaceGit
+          discoverWorkspaceGit
+        />,
+      );
+    });
+    expect(observed.providers.at(-1)?.gitDiscovery?.capabilities).toBeTypeOf(
+      'function',
+    );
+    expect(observed.providers.at(-1)?.workspaceGit).toBeUndefined();
+
+    await act(async () => {
+      root.render(
         <ManagedAgentWebShell baseUrl="" enableWorkspaceGit={false} />,
       );
     });
