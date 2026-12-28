@@ -132,6 +132,24 @@ export default {
   'PNG preview unavailable. Press Esc, then Enter to open locally.':
     'PNG-Vorschau nicht verfügbar. Zum lokalen Öffnen Esc und dann Enter drücken.',
   'toolDisplayName.VideoGen': 'Videogenerierung',
+  'toolDisplayName.ImageGen': 'Bildgenerierung',
+  'toolDisplayName.DownsampleImage': 'Bild verkleinern',
+  'toolDisplayName.DownscaleVideo': 'Video verkleinern',
+  'toolDisplayName.DownsampleAudio': 'Audio reduzieren',
+  'toolDisplayName.ExtractKeyframes': 'Schlüsselbilder extrahieren',
+  'toolDisplayName.ExtractAudio': 'Audio extrahieren',
+  'toolDisplayName.ClipVideo': 'Video zuschneiden',
+  'toolDisplayName.ClipImage': 'Bild zuschneiden',
+  'toolDisplayName.ClipAudio': 'Audio zuschneiden',
+  'toolDisplayName.CaptionImage': 'Bild beschreiben',
+  'toolDisplayName.CaptionAudio': 'Audio beschreiben',
+  'toolDisplayName.OcrImage': 'Text im Bild erkennen (OCR)',
+  'toolDisplayName.UnderstandVideoSegments': 'Videoabschnitte auswerten',
+  'toolDisplayName.ConvertImage': 'Bild konvertieren',
+  'toolDisplayName.TranscribeAudio': 'Audio transkribieren',
+  'toolDisplayName.RecallMediaMemory': 'Medienspeicher abrufen',
+  '[fixed-only: runs via media policies, not the model]':
+    '[nur fest: Ausführung über Medienrichtlinien, nicht durch das Modell]',
   Usage: 'Verbrauch',
   Account: 'Konto',
   'Subscription plan': 'Abonnement',
@@ -186,9 +204,41 @@ export default {
   'Workflow mode: on (unavailable)': 'Workflow-Modus: ein (nicht verfügbar)',
   'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.':
     'Umschalt+Auf/Ab oder BildAuf/BildAb zum Lesen; Strg+Pos1/Ende für ersten/neuesten Eintrag.',
+  "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
+    'Das wöchentliche Guthaben ist aufgebraucht.{{reset}} Bitte warten oder mit /upgrade mehr Guthaben erhalten.',
+  "You've used up your weekly credits.{{reset}} Please try again after the reset.":
+    'Das wöchentliche Guthaben ist aufgebraucht.{{reset}} Bitte nach dem Reset erneut versuchen.',
+  "You've used up your credits.{{reset}} Please try again after the reset.":
+    'Das Guthaben ist aufgebraucht.{{reset}} Bitte nach dem Reset erneut versuchen.',
+  ' Your credits are expected to reset in {{time}}.':
+    ' Das Guthaben wird voraussichtlich in {{time}} zurückgesetzt.',
+  '{{days}} and {{hours}}': '{{days}} und {{hours}}',
+  '1 day': '1 Tag',
+  '{{count}} days': '{{count}} Tagen',
+  '1 hour': '1 Stunde',
+  '{{count}} hours': '{{count}} Stunden',
+  Retry: 'Erneut versuchen',
+  'Connecting…': 'Verbindung wird hergestellt…',
+  'Loading models from provider…': 'Modelle werden vom Anbieter geladen…',
+  'Could not list models. Enter model IDs manually.':
+    'Modelle konnten nicht aufgelistet werden. Bitte Modell-IDs manuell eingeben.',
+  'Recommended models · provider list unavailable, showing built-ins':
+    'Empfohlene Modelle · Anbieterliste nicht verfügbar, integrierte Modelle werden angezeigt',
   'Generated UI': 'Generated UI',
   'Enable bundled Generated UI in supported local sessions. Restart the owning session to apply changes.':
     'Aktiviert die integrierte Generated UI in unterstützten lokalen Sitzungen. Starten Sie die zugehörige Sitzung neu, um Änderungen anzuwenden.',
+  'Cannot disable an extension-provided MCP server here.':
+    'Ein von einer Erweiterung bereitgestellter MCP-Server kann hier nicht deaktiviert werden.',
+  'Cleared authentication for "{{name}}".':
+    'Authentifizierung für "{{name}}" gelöscht.',
+  'MCP "{{name}}" disabled for all projects.':
+    'MCP "{{name}}" für alle Projekte deaktiviert.',
+  'Enable extension "{{name}}" to manage this MCP server.':
+    'Aktivieren Sie die Erweiterung "{{name}}", um diesen MCP-Server zu verwalten.',
+  'Extension-provided MCP servers cannot be favorited.':
+    'Von Erweiterungen bereitgestellte MCP-Server können nicht als Favoriten markiert werden.',
+  'User level': 'Benutzerebene',
+  'Project level': 'Projektebene',
 
   // ============================================================================
   // Help / UI Components
@@ -249,6 +299,8 @@ export default {
   'docs/keyboard-shortcuts.md': 'docs/keyboard-shortcuts.md',
   'for help on Qwen Code': 'für Hilfe zu Qwen Code',
   'show version info': 'Versionsinformationen anzeigen',
+  'show paths for current session files and logs':
+    'Pfade der aktuellen Sitzungsdateien und Protokolle anzeigen',
   'submit a bug report': 'Fehlerbericht einreichen',
   Status: 'Status',
 
@@ -277,6 +329,10 @@ export default {
     'Verfügbare Qwen Code Werkzeuge auflisten. Verwendung: /tools [desc]',
   'Open the skills panel (browse, search, toggle, pick).':
     'Skills-Panel öffnen (durchsuchen, suchen, ein/aus, auswählen).',
+  'Move this session to a new working directory':
+    'Diese Sitzung in ein neues Arbeitsverzeichnis verschieben',
+  'Wait for background agents to finish or stop them in /tasks before changing directories.':
+    'Warten Sie, bis die Hintergrund-Agenten fertig sind, oder stoppen Sie sie unter /tasks, bevor Sie das Verzeichnis wechseln.',
   'Manage Skills': 'Skills verwalten',
   'Skills configuration saved.': 'Skills-Konfiguration gespeichert.',
   'Skills configuration saved, but refresh failed: {{error}}. Restart to ensure the new state is applied.':
@@ -355,6 +411,14 @@ export default {
     'Die Unterhaltung kann nicht zu diesem Turn zurückgespult werden: Er passt nicht mehr zum Modellverlauf (z. B. nach einem erneuten Versuch). Bitte einen aktuelleren Turn versuchen.',
   '{{count}} file changed': '{{count}} Datei geändert',
   '{{count}} files changed': '{{count}} Dateien geändert',
+  '…and {{hidden}} more (showing first {{shown}})':
+    '…und {{hidden}} weitere (die ersten {{shown}} werden angezeigt)',
+  '(binary)': '(binär)',
+  '(binary, new)': '(binär, neu)',
+  '(new)': '(neu)',
+  '(new, partial)': '(neu, unvollständig)',
+  '(deleted)': '(gelöscht)',
+  '(binary, deleted)': '(binär, gelöscht)',
   'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
     '{{files}} kann nicht sicher wiederhergestellt werden. Die Dateien wurden geändert oder ihr Verlauf ist unvollständig.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
@@ -390,12 +454,28 @@ export default {
     'Gesprächsverlauf löschen und Kontext freigeben',
   'Compresses the context by replacing it with a summary.':
     'Komprimiert den Kontext durch Ersetzen mit einer Zusammenfassung.',
+  'Fast context compression without AI. Strips old tool outputs and thinking parts.':
+    'Schnelle Kontextkomprimierung ohne KI. Entfernt alte Tool-Ausgaben und Überlegungen.',
   'open full Qwen Code documentation in your browser':
     'Vollständige Qwen Code Dokumentation im Browser öffnen',
   'Configuration not available.': 'Konfiguration nicht verfügbar.',
   'Connect an LLM provider': 'LLM-Anbieter verbinden',
-  'Copy the last AI response to clipboard (/copy N for Nth-latest)':
-    'Letzte KI-Antwort in die Zwischenablage kopieren (/copy N für die N-letzte)',
+  'Copy to clipboard: reply, code (by lang), LaTeX, or Mermaid. N = Nth-latest message, index = block number':
+    'In die Zwischenablage kopieren: Antwort, Code (nach Sprache), LaTeX oder Mermaid. N = N-letzte Nachricht, index = Blocknummer',
+  'Show working-tree change stats versus HEAD':
+    'Änderungsstatistik des Arbeitsverzeichnisses gegenüber HEAD anzeigen',
+  'Could not determine current working directory.':
+    'Aktuelles Arbeitsverzeichnis konnte nicht ermittelt werden.',
+  'Failed to compute git diff stats':
+    'Git-Diff-Statistik konnte nicht berechnet werden',
+  'No diff available. Either this is not a git repository, HEAD is missing, or a merge/rebase/cherry-pick/revert is in progress.':
+    'Kein Diff verfügbar. Entweder ist dies kein Git-Repository, HEAD fehlt oder es läuft gerade ein Merge/Rebase/Cherry-Pick/Revert.',
+  'Clean working tree — no changes against HEAD.':
+    'Arbeitsverzeichnis sauber, keine Änderungen gegenüber HEAD.',
+  '{{count}} file changed, +{{added}} / -{{removed}}':
+    '{{count}} Datei geändert, +{{added}} / -{{removed}}',
+  '{{count}} files changed, +{{added}} / -{{removed}}':
+    '{{count}} Dateien geändert, +{{added}} / -{{removed}}',
 
   // ============================================================================
   // Commands - Agents
@@ -406,6 +486,14 @@ export default {
     'Bestehende Unteragenten verwalten (anzeigen, bearbeiten, löschen).',
   'Create a new subagent with guided setup.':
     'Neuen Unteragenten mit geführter Einrichtung erstellen.',
+  'Create a reusable skill from a knowledge source (file, URL, conversation, or text).':
+    'Einen wiederverwendbaren Skill aus einer Wissensquelle erstellen (Datei, URL, Unterhaltung oder Text).',
+  'The current model or provider does not support native video input for /learn. Switch to a video-capable model on an OpenAI-compatible provider and try again.':
+    'Das aktuelle Modell oder der aktuelle Anbieter unterstützt keine native Videoeingabe für /learn. Wechseln Sie zu einem videofähigen Modell bei einem OpenAI-kompatiblen Anbieter und versuchen Sie es erneut.',
+  'YouTube page URLs cannot be sent as native video input. Download the video into your workspace and pass the local video file path to /learn.':
+    'URLs von YouTube-Seiten können nicht als native Videoeingabe gesendet werden. Laden Sie das Video in Ihren Arbeitsbereich herunter und übergeben Sie den lokalen Pfad der Videodatei an /learn.',
+  'The local video could not be attached for /learn.':
+    'Das lokale Video konnte nicht für /learn angehängt werden.',
 
   // ============================================================================
   // Agents - Management Dialog
@@ -579,6 +667,15 @@ export default {
   Settings: 'Einstellungen',
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     'Um Änderungen zu sehen, muss Qwen Code neu gestartet werden. Drücken Sie r, um jetzt zu beenden und Änderungen anzuwenden.',
+  'Tool Mode': 'Tool-Modus',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Tools direkt aufrufen, jeden exec-Aufruf in einer neuen JavaScript-Sandbox ausführen oder JavaScript-Bindungen in der Hauptsitzung über exec-Aufrufe hinweg beibehalten. Im Sicherheitsmodus und im Bare-Modus werden Tools direkt aufgerufen.',
+  Direct: 'Direkt',
+  'Code Mode': 'Code-Modus',
+  'Persistent REPL': 'Persistente REPL',
+  'Mods (Experimental)': 'Mods (experimentell)',
+  'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
+    'Experimentelle Mods aus aktivierten Erweiterungen in vertrauenswürdigen lokalen Terminal-, Headless- und ACP-Sitzungen aktivieren. Neustart erforderlich.',
   // ============================================================================
   // Settings Labels
   // ============================================================================
@@ -649,6 +746,8 @@ export default {
     'Modellspezifische Nutzungsstatistiken anzeigen.',
   'Show tool-specific usage statistics.':
     'Werkzeugspezifische Nutzungsstatistiken anzeigen.',
+  'Show skill-specific usage statistics.':
+    'Skill-spezifische Nutzungsstatistiken anzeigen.',
   'Show daily token usage statistics.':
     'Tägliche Token-Nutzungsstatistiken anzeigen.',
   'Show monthly token usage statistics.':
@@ -718,6 +817,31 @@ export default {
   'Uninstall an extension': 'Erweiterung deinstallieren',
   'No extensions installed.': 'Keine Erweiterungen installiert.',
   'Extension "{{name}}" not found.': 'Erweiterung "{{name}}" nicht gefunden.',
+  'The scope to install the extension in: "user" (global, default) or "project" (current workspace only).':
+    'Der Bereich, in dem die Erweiterung installiert werden soll: "user" (global, Standard) oder "project" (nur aktueller Arbeitsbereich).',
+  'Extension "{{name}}" installed successfully and enabled for the current workspace.':
+    'Erweiterung "{{name}}" erfolgreich installiert und für den aktuellen Arbeitsbereich aktiviert.',
+  'Marketplace "{{name}}" not found.': 'Marketplace "{{name}}" nicht gefunden.',
+  'No marketplace sources added yet.':
+    'Noch keine Marketplace-Quellen hinzugefügt.',
+  'No marketplaces added yet.': 'Noch keine Marketplaces hinzugefügt.',
+  'Adds a marketplace source (Claude format).':
+    'Fügt eine Marketplace-Quelle hinzu (Claude-Format).',
+  'The marketplace source to add: owner/repo (GitHub), a git or https URL, or a local path.':
+    'Die hinzuzufügende Marketplace-Quelle: owner/repo (GitHub), eine Git- oder https-URL oder ein lokaler Pfad.',
+  'Removes a marketplace source.': 'Entfernt eine Marketplace-Quelle.',
+  'The name of the marketplace to remove.':
+    'Der Name des zu entfernenden Marketplace.',
+  'Lists configured marketplace sources.':
+    'Listet konfigurierte Marketplace-Quellen auf.',
+  'Re-fetches a marketplace source and its plugin listing.':
+    'Ruft eine Marketplace-Quelle und ihre Plugin-Liste erneut ab.',
+  'The name of the marketplace to update.':
+    'Der Name des zu aktualisierenden Marketplace.',
+  'Manage marketplace sources for discovering extensions.':
+    'Marketplace-Quellen zum Entdecken von Erweiterungen verwalten.',
+  'You need at least one command before continuing.':
+    'Zum Fortfahren ist mindestens ein Befehl erforderlich.',
   'No extensions to update.': 'Keine Erweiterungen zum Aktualisieren.',
   'Usage: /extensions install <source>':
     'Verwendung: /extensions install <Quelle>',
@@ -759,6 +883,16 @@ export default {
   'The github URL, local path, or marketplace source (marketplace-url:plugin-name) of the extension to install.':
     'Die GitHub-URL, der lokale Pfad oder die Marketplace-Quelle (marketplace-url:plugin-name) der zu installierenden Erweiterung.',
   'The git ref to install from.': 'Die Git-Referenz für die Installation.',
+  '--registry is only applicable for npm extensions.':
+    '--registry ist nur für npm-Erweiterungen anwendbar.',
+  'Custom npm registry URL (only for npm extensions).':
+    'Benutzerdefinierte npm-Registry-URL (nur für npm-Erweiterungen).',
+  '--ref is not applicable for npm extensions. Use @version suffix instead (e.g. @scope/package@1.2.0).':
+    '--ref ist für npm-Erweiterungen nicht anwendbar. Verwenden Sie stattdessen das Suffix @version (z. B. @scope/package@1.2.0).',
+  'Installs an extension from a git repository URL, local path, scoped npm package (@scope/name), or claude marketplace (marketplace-url:plugin-name).':
+    'Installiert eine Erweiterung aus einer Git-Repository-URL, einem lokalen Pfad, einem npm-Paket mit Scope (@scope/name) oder einem Claude-Marketplace (marketplace-url:plugin-name).',
+  Description: 'Beschreibung',
+  'Delete Session': 'Sitzung löschen',
   'Enable auto-update for this extension.':
     'Automatisches Update für diese Erweiterung aktivieren.',
   'Enable pre-release versions for this extension.':
@@ -805,6 +939,7 @@ export default {
   'Update all extensions.': 'Alle Erweiterungen aktualisieren.',
   'Either an extension name or --all must be provided':
     'Entweder ein Erweiterungsname oder --all muss angegeben werden',
+  'List installed extensions': 'Installierte Erweiterungen auflisten',
   'Lists installed extensions.': 'Listet installierte Erweiterungen auf.',
   'Path:': 'Pfad:',
   'Source:': 'Quelle:',
@@ -930,6 +1065,8 @@ export default {
   // ============================================================================
   'Manage Qwen Code hooks': 'Qwen Code-Hooks verwalten',
   'List all configured hooks': 'Alle konfigurierten Hooks auflisten',
+  'No hooks were loaded.': 'Es wurden keine Hooks geladen.',
+  'skipped (invalid args)': 'übersprungen (ungültige Argumente)',
   // Hooks - Dialog
   Hooks: 'Hooks',
   'A hook stopped the turn: {{reason}}':
@@ -969,6 +1106,20 @@ export default {
   'No hook config selected': 'Keine Hook-Konfiguration ausgewählt',
   'To modify or remove this hook, edit settings.json directly or ask Qwen to help.':
     'Um diesen Hook zu ändern oder zu entfernen, bearbeiten Sie settings.json direkt oder fragen Sie Qwen.',
+  'Safe mode is on, so no hooks run in this session.':
+    'Der Sicherheitsmodus ist aktiv, daher werden in dieser Sitzung keine Hooks ausgeführt.',
+  'Bare mode is on, so no hooks run in this session.':
+    'Der Bare-Modus ist aktiv, daher werden in dieser Sitzung keine Hooks ausgeführt.',
+  'All hooks are disabled by the disableAllHooks setting.':
+    'Alle Hooks sind durch die Einstellung disableAllHooks deaktiviert.',
+  'Timeout:': 'Zeitlimit:',
+  'Status message:': 'Statusmeldung:',
+  'Condition:': 'Bedingung:',
+  'Options:': 'Optionen:',
+  'Skill:': 'Skill:',
+  'runs in background': 'läuft im Hintergrund',
+  'runs once': 'läuft einmal',
+  sequential: 'sequenziell',
   // Hooks - Disabled Step
   'Hook Configuration - Disabled': 'Hook-Konfiguration - Deaktiviert',
   'All hooks are currently disabled. You have {{count}} that are not running.':
@@ -1119,6 +1270,8 @@ export default {
     'Das Agent-Tool ist nicht verfügbar; Fork kann nicht gestartet werden.',
   'Failed to launch fork: {{error}}':
     'Fork konnte nicht gestartet werden: {{error}}',
+  'the background agent could not be started.':
+    'der Hintergrund-Agent konnte nicht gestartet werden.',
   'User launched a background fork via /fork: {{directive}}':
     'Benutzer hat über /fork einen Hintergrund-Fork gestartet: {{directive}}',
   'Forked into a background agent. It inherits this conversation and runs without blocking — track it in the background tasks panel; it reports back when done.':
@@ -1229,6 +1382,8 @@ export default {
     'GitHub CLI (gh) ist nicht verfügbar oder hat das Zeitlimit überschritten. Geben Sie die vollständige PR-URL an, um ohne gh zu binden.',
   'Consolidate managed auto-memory topic files.':
     'Verwaltete Auto-Speicher-Themendateien konsolidieren.',
+  'Import MCP servers from Claude configs':
+    'MCP-Server aus Claude-Konfigurationen importieren',
   'Could not retrieve tool registry.':
     'Werkzeugregister konnte nicht abgerufen werden.',
   "Successfully authenticated and refreshed tools for '{{name}}'.":
@@ -1278,8 +1433,108 @@ export default {
   // ============================================================================
   'Switch the model for this session (--fast for suggestion model, [model-id] to switch immediately).':
     'Modell für diese Sitzung wechseln (--fast für Vorschlagsmodell)',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, [model-id] to switch immediately).':
+    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Modell zur Sprachtranskription, [model-id] für sofortigen Wechsel).',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Modell zur Sprachtranskription, --vision für das Vision-Bridge-Modell, --project zum Speichern in den Projekteinstellungen, --global zum Speichern in den Benutzereinstellungen, [model-id] für sofortigen Wechsel oder [model-id] [prompt], um einen einzelnen Prompt mit einem anderen Modell auszuführen; der Inline-Prompt wird unverändert und ohne @file-Auflösung gesendet).',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Modell zur Sprachtranskription, --vision für das Vision-Bridge-Modell, --compaction für das Modell zur Chat-Komprimierung, --image für das Bildgenerierungsmodell, --video für das Videogenerierungsmodell, --project zum Speichern in den Projekteinstellungen, --global zum Speichern in den Benutzereinstellungen, [model-id] für sofortigen Wechsel oder [model-id] [prompt], um einen einzelnen Prompt mit einem anderen Modell auszuführen; der Inline-Prompt wird unverändert und ohne @file-Auflösung gesendet).',
+  "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
+    "Ein einmaliger Modellwechsel per Inline-Prompt wird in diesem Modus nicht unterstützt. Führen Sie zuerst '/model {{model}}' aus und senden Sie dann Ihren Prompt.",
+  "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
+    "Ein einmaliger Modellwechsel per Inline-Prompt kann den Anbieter nicht wechseln. '{{model}}' gehört zu einem anderen Anbieter. Führen Sie zuerst '/model {{model}}' aus und senden Sie dann Ihren Prompt.",
+  "⚠ '{{model}}' is not a known image-capable model; the vision bridge may fail on images.":
+    "⚠ '{{model}}' ist nicht als bildfähiges Modell bekannt; die Vision-Bridge kann bei Bildern fehlschlagen.",
   'Set a lighter model for prompt suggestions and speculative execution':
     'Leichteres Modell für Eingabevorschläge und spekulative Ausführung festlegen',
+  'Toggle voice dictation input': 'Spracheingabe per Diktat umschalten',
+  'Set the model for voice transcription':
+    'Modell für die Sprachtranskription festlegen',
+  'Set the image-capable model used to transcribe images for a text-only main model':
+    'Bildfähiges Modell festlegen, das Bilder für ein reines Text-Hauptmodell in Text umsetzt',
+  'Set the model used to generate images':
+    'Modell für die Bildgenerierung festlegen',
+  'Set the model used for chat compression (auto-compaction)':
+    'Modell für die Chat-Komprimierung festlegen (automatische Komprimierung)',
+  'Persist the model selection to the project settings (workspace scope)':
+    'Modellauswahl in den Projekteinstellungen speichern (Arbeitsbereich)',
+  'Persist the model selection to the user settings (global scope)':
+    'Modellauswahl in den Benutzereinstellungen speichern (global)',
+  'Select Fast Model': 'Schnelles Modell auswählen',
+  'Select Vision Model': 'Vision-Modell auswählen',
+  'Video API': 'Video-API',
+  'Video Model': 'Videomodell',
+  'Select Video Model': 'Videomodell auswählen',
+  'Selected video model is unavailable.':
+    'Das ausgewählte Videomodell ist nicht verfügbar.',
+  'Set the model used to generate videos':
+    'Modell für die Videogenerierung festlegen',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    'Wählen Sie mit /model --video eine eindeutige Videoroute. Legen Sie in modelProviders videoOnly, videoProtocol, eine HTTPS-baseUrl und envKey fest.',
+  'Select Image Model': 'Bildmodell auswählen',
+  'Select Compaction Model': 'Komprimierungsmodell auswählen',
+  'Select Voice Model': 'Diktatmodell auswählen',
+  'Vision Model': 'Vision-Modell',
+  'Image Model': 'Bildmodell',
+  'Compaction Model': 'Komprimierungsmodell',
+  'Compaction model override cleared':
+    'Abweichendes Komprimierungsmodell zurückgesetzt',
+  'Current compaction model: {{compactionModel}}\nUse "/model --compaction <model-id>" to set compaction model, or "/model --compaction clear" to clear the override.':
+    'Aktuelles Komprimierungsmodell: {{compactionModel}}\nMit "/model --compaction <model-id>" das Komprimierungsmodell festlegen oder mit "/model --compaction clear" die Abweichung zurücksetzen.',
+  'not set (falls back to the main model)':
+    'nicht gesetzt (verwendet das Hauptmodell)',
+  'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
+    'Konfigurieren Sie Modelle in settings.modelProviders und stellen Sie sicher, dass die erforderlichen Umgebungsvariablen gesetzt sind. Führen Sie im interaktiven Modus /auth aus, um Anbieter zu konfigurieren oder zu wechseln, oder /model --compaction ohne Modell, um aus den konfigurierten Modellen zu wählen.',
+  'Voice Model': 'Diktatmodell',
+  'No voice detected. Please start speaking':
+    'Keine Stimme erkannt. Bitte sprechen',
+  'Selected compaction model is unavailable.':
+    'Das ausgewählte Komprimierungsmodell ist nicht verfügbar.',
+  'Selected voice model is unavailable.':
+    'Das ausgewählte Diktatmodell ist nicht verfügbar.',
+  'Selected image model is unavailable.':
+    'Das ausgewählte Bildmodell ist nicht verfügbar.',
+  "Voice model '{{model}}' is configured more than once. Remove duplicate model ids before selecting it for voice transcription.":
+    "Das Diktatmodell '{{model}}' ist mehrfach konfiguriert. Entfernen Sie doppelte Modell-IDs, bevor Sie es für die Sprachtranskription auswählen.",
+  'Voice dictation: {{status}} (mode: {{mode}}, {{modelText}}).':
+    'Sprachdiktat: {{status}} (Modus: {{mode}}, {{modelText}}).',
+  'model: {{voiceModel}}': 'Modell: {{voiceModel}}',
+  'no voice model selected': 'kein Diktatmodell ausgewählt',
+  'Voice dictation disabled.': 'Sprachdiktat deaktiviert.',
+  'Usage: /voice [hold|tap|off|status]':
+    'Verwendung: /voice [hold|tap|off|status]',
+  'No voice model selected. Run /model --voice to choose one before enabling voice dictation.':
+    'Kein Diktatmodell ausgewählt. Wählen Sie mit /model --voice eines aus, bevor Sie das Sprachdiktat aktivieren.',
+  'Voice dictation enabled (tap mode). Tap Space at an empty prompt to start, tap again or pause to stop and submit, using {{voiceModel}}.':
+    'Sprachdiktat aktiviert (Tippmodus). Bei leerem Prompt zum Starten die Leertaste drücken; erneut drücken oder eine Sprechpause machen, um zu stoppen und zu senden. Modell: {{voiceModel}}.',
+  'Voice dictation enabled (hold mode). Hold Space at an empty prompt to dictate with {{voiceModel}}.':
+    'Sprachdiktat aktiviert (Haltemodus). Bei leerem Prompt die Leertaste gedrückt halten, um mit {{voiceModel}} zu diktieren.',
+  'No models are configured.': 'Es sind keine Modelle konfiguriert.',
+  'Configured models: {{models}}.': 'Konfigurierte Modelle: {{models}}.',
+  'Configure a unique model id in settings.modelProviders or run /model --voice to select an available model.':
+    'Konfigurieren Sie eine eindeutige Modell-ID in settings.modelProviders oder wählen Sie mit /model --voice ein verfügbares Modell aus.',
+  "Voice model '{{modelName}}' is not configured.":
+    "Das Diktatmodell '{{modelName}}' ist nicht konfiguriert.",
+  "Voice model '{{modelName}}' cannot be used for transcription.":
+    "Das Diktatmodell '{{modelName}}' kann nicht für die Transkription verwendet werden.",
+  "Voice model '{{modelName}}' cannot be used for transcription. Configure an OpenAI-compatible model with baseUrl in settings.modelProviders.":
+    "Das Diktatmodell '{{modelName}}' kann nicht für die Transkription verwendet werden. Konfigurieren Sie ein OpenAI-kompatibles Modell mit baseUrl in settings.modelProviders.",
+  'Configure an OpenAI-compatible model with baseUrl in settings.modelProviders.':
+    'Konfigurieren Sie ein OpenAI-kompatibles Modell mit baseUrl in settings.modelProviders.',
+  'Microphone access is denied. Enable it for your terminal in System Settings → Privacy & Security → Microphone, then restart voice dictation.':
+    'Der Zugriff auf das Mikrofon wurde verweigert. Aktivieren Sie ihn für Ihr Terminal unter Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon und starten Sie das Sprachdiktat neu.',
+  'Voice dictation is not supported on {{platform}}.':
+    'Sprachdiktat wird auf {{platform}} nicht unterstützt.',
+  'Voice dictation needs microphone access, which is unavailable in this WSL session. Use WSLg/PulseAudio, or run Qwen Code on a host with a microphone.':
+    'Sprachdiktat benötigt Zugriff auf das Mikrofon, der in dieser WSL-Sitzung nicht verfügbar ist. Verwenden Sie WSLg/PulseAudio oder führen Sie Qwen Code auf einem Host mit Mikrofon aus.',
+  'Voice dictation needs microphone access. macOS will ask the first time you record — approve it, then start again. Your first recording may be empty while the dialog is open.':
+    'Sprachdiktat benötigt Zugriff auf das Mikrofon. macOS fragt bei der ersten Aufnahme nach. Stimmen Sie zu und starten Sie dann erneut. Die erste Aufnahme kann leer sein, solange der Dialog geöffnet ist.',
+  'Voice: recording': 'Sprache: wird aufgenommen',
+  'Voice: transcribing': 'Sprache: wird transkribiert',
+  'Voice: refining': 'Sprache: wird überarbeitet',
+  'listening…': 'hört zu…',
+  'transcribing…': 'wird transkribiert…',
+  'refining…': 'wird überarbeitet…',
   'Content generator configuration not available.':
     'Inhaltsgenerator-Konfiguration nicht verfügbar.',
   'Authentication type not available.':
@@ -1397,21 +1652,31 @@ export default {
   'disabled (rejected)': 'deaktiviert (abgelehnt)',
   'disabled (folder not trusted)':
     'deaktiviert (Ordner nicht vertrauenswürdig)',
+  'disabled (persistently disabled in settings)':
+    'deaktiviert (dauerhaft in den Einstellungen deaktiviert)',
   'disabled (turned off for this session)':
     'deaktiviert (für diese Sitzung ausgeschaltet)',
+  'disabled (auto-muted after repeated failures)':
+    'deaktiviert (nach wiederholten Fehlern automatisch stummgeschaltet)',
   'Server:': 'Server:',
   Reconnect: 'Neu verbinden',
   'View tools': 'Werkzeuge anzeigen',
+  'View resources': 'Ressourcen anzeigen',
   'Status:': 'Status:',
+  'Key:': 'Schlüssel:',
+  'Mute:': 'Stummschaltung:',
   'Command:': 'Befehl:',
   'Working Directory:': 'Arbeitsverzeichnis:',
   'No server selected': 'Kein Server ausgewählt',
   'Error:': 'Fehler:',
   tool: 'Werkzeug',
   tools: 'Werkzeuge',
+  resource: 'Ressource',
+  resources: 'Ressourcen',
   connected: 'verbunden',
   connecting: 'verbindet',
   disconnected: 'getrennt',
+  'needs authentication': 'Authentifizierung erforderlich',
   error: 'Fehler',
 
   // MCP Server List
@@ -1444,6 +1709,18 @@ export default {
   Parameters: 'Parameter',
   'No tool selected': 'Kein Werkzeug ausgewählt',
   Server: 'Server',
+  'No resources available for this server.':
+    'Für diesen Server sind keine Ressourcen verfügbar.',
+  'Resources for {{serverName}}': 'Ressourcen für {{serverName}}',
+  'No resource selected': 'Keine Ressource ausgewählt',
+  'Resource Detail': 'Ressourcendetails',
+  'URI:': 'URI:',
+  'MIME Type:': 'MIME-Typ:',
+  'Size:': 'Größe:',
+  '{{count}} bytes': '{{count}} Byte',
+  'Reference in chat': 'Im Chat referenzieren',
+  'MCP server': 'MCP-Server',
+  'MCP resource server': 'MCP-Ressourcenserver',
 
   // Invalid tool related translations
   '{{count}} invalid tools': '{{count}} ungültige Werkzeuge',
@@ -1520,12 +1797,75 @@ export default {
     '\n⚠ Das kostenlose Qwen OAuth-Kontingent wurde am 2026-04-15 eingestellt. Bitte wählen Sie eine andere Option.\n',
   'Paid \u00B7 Up to 6,000 requests/5 hrs \u00B7 All Alibaba Cloud Coding Plan Models':
     'Kostenpflichtig \u00B7 Bis zu 6.000 Anfragen/5 Std. \u00B7 Alle Alibaba Cloud Coding Plan Modelle',
+  'For teams · Paid · Up to 6,000 requests/5 hrs · All Alibaba Cloud Coding Plan Models':
+    'Für Teams · Kostenpflichtig · Bis zu 6.000 Anfragen/5 Std. · Alle Modelle des Alibaba Cloud Coding Plan',
+  'For individual developers · Pay per model call · 5-hour/weekly quotas':
+    'Für die Einzelentwicklung · Abrechnung pro Modellaufruf · 5-Stunden-/Wochenkontingente',
+  Subscribe: 'Abonnieren',
+  'Paid subscription plans from Alibaba Cloud ModelStudio':
+    'Kostenpflichtige Abonnements von Alibaba Cloud ModelStudio',
+  'Select Subscription Plan': 'Abonnement auswählen',
   'Alibaba Cloud Coding Plan': 'Alibaba Cloud Coding Plan',
+  'Alibaba Cloud Token Plan': 'Alibaba Cloud Token Plan',
+  'Pay-as-you-go tokens · Configure ModelStudio standard API key':
+    'Token nach Verbrauch · Standard API Key für ModelStudio konfigurieren',
+  'For individuals · Pay-as-you-go tokens · Dedicated Token Plan endpoint':
+    'Für Einzelpersonen · Token nach Verbrauch · Eigener Token-Plan-Endpunkt',
+  'For teams/companies · Credits deducted by token usage · Dedicated API key and base URL':
+    'Für Teams/Unternehmen · Guthaben wird nach Token-Verbrauch abgezogen · Eigener API Key und eigene Base URL',
+  'Token Plan documentation': 'Dokumentation zum Token Plan',
   'Bring your own API key': 'Eigenen API Key verwenden',
   'Browser-based authentication with third-party providers (e.g. OpenRouter, ModelScope)':
     'Browserbasierte Authentifizierung mit externen Anbietern (z. B. OpenRouter, ModelScope)',
   'Authentication is enforced to be {{enforcedType}}, but you are currently using {{currentType}}.':
     'Authentifizierung ist auf {{enforcedType}} festgelegt, aber Sie verwenden derzeit {{currentType}}.',
+  'Qwen Subscription': 'Qwen-Abonnement',
+  'Qwen Account with Subscription': 'Qwen-Konto mit Abonnement',
+  'Unlock Qwen Code + Agent with Plus/Pro Plan at chat.qwen.ai':
+    'Qwen Code + Agent mit dem Plus- oder Pro-Plan auf chat.qwen.ai freischalten',
+  'Opening chat.qwen.ai in your browser… Sign in there to connect Qwen Code.':
+    'chat.qwen.ai wird im Browser geöffnet… Melden Sie sich dort an, um Qwen Code zu verbinden.',
+  "If the browser didn't open, visit:":
+    'Falls sich der Browser nicht geöffnet hat, besuchen Sie:',
+  'Waiting for sign-in…': 'Warten auf Anmeldung…',
+  'c to copy link · Esc to cancel':
+    'c zum Kopieren des Links · Esc zum Abbrechen',
+  'Authentication timed out. Please try again or select a different authentication method.':
+    'Zeitüberschreitung bei der Authentifizierung. Bitte erneut versuchen oder eine andere Authentifizierungsmethode auswählen.',
+  'Signed in as {{email}}': 'Angemeldet als {{email}}',
+  'Signed in successfully · {{email}}': 'Erfolgreich angemeldet · {{email}}',
+  'Current plan: Qwen {{plan}}. Qwen Code is ready.':
+    'Aktueller Plan: Qwen {{plan}}. Qwen Code ist bereit.',
+  'Model: {{model}}. Run /upgrade to upgrade your plan, /usage to view usage, /model to switch models, or /effort to change reasoning effort.':
+    'Modell: {{model}}. Mit /upgrade den Plan erweitern, mit /usage den Verbrauch anzeigen, mit /model das Modell wechseln oder mit /effort die Denkintensität ändern.',
+  'Common commands: /usage   /upgrade   /model   /effort   /status   /logout':
+    'Häufige Befehle: /usage   /upgrade   /model   /effort   /status   /logout',
+  'Signed in as {{email}} (Qwen {{plan}})':
+    'Angemeldet als {{email}} (Qwen {{plan}})',
+  'Qwen {{plan}} is active · usage is included with your plan':
+    'Qwen {{plan}} ist aktiv · Nutzung ist im Plan enthalten',
+  'Model: {{model}}': 'Modell: {{model}}',
+  'Qwen Code is included with Qwen Plus and Pro':
+    'Qwen Code ist in Qwen Plus und Pro enthalten',
+  "You're signed in with a {{plan}} account, which doesn't include Qwen Code. Choose Plus or Pro in your browser; this terminal continues automatically after you subscribe.":
+    'Sie sind mit einem {{plan}}-Konto angemeldet, das Qwen Code nicht enthält. Wählen Sie im Browser Plus oder Pro; dieses Terminal fährt nach dem Abschluss des Abonnements automatisch fort.',
+  'Waiting for your subscription to become active…':
+    'Warten auf Aktivierung des Abonnements…',
+  'Your Qwen session has expired. Run /auth to sign in again.':
+    'Ihre Qwen-Sitzung ist abgelaufen. Führen Sie /auth aus, um sich erneut anzumelden.',
+  'Your login credentials are no longer valid. Run /auth to sign in again.':
+    'Ihre Anmeldedaten sind nicht mehr gültig. Führen Sie /auth aus, um sich erneut anzumelden.',
+  'Checking your subscription…': 'Abonnement wird geprüft…',
+  'Retry Connection': 'Verbindung erneut versuchen',
+  'View Plans': 'Pläne anzeigen',
+  'Opens the Qwen Code plans page in your browser':
+    'Öffnet die Seite mit den Qwen Code Plänen im Browser',
+  'Switch Provider': 'Anbieter wechseln',
+  'Use another account': 'Anderes Konto verwenden',
+  'Choose another model provider': 'Anderen Modellanbieter auswählen',
+  'Sign out': 'Abmelden',
+  'Enter to select, ↑↓ to navigate · Esc to close':
+    'Enter zum Auswählen, ↑↓ zum Navigieren · Esc zum Schließen',
   'Qwen OAuth Authentication': 'Qwen OAuth-Authentifizierung',
   'Please visit this URL to authorize:':
     'Bitte besuchen Sie diese URL zur Autorisierung:',
@@ -1563,6 +1903,8 @@ export default {
   // Dialogs - Model
   // ============================================================================
   'Select Model': 'Modell auswählen',
+  ' (this project)': ' (dieses Projekt)',
+  ' (global)': ' (global)',
   'API Key': 'API Key',
   '(default)': '(Standard)',
   '(not set)': '(nicht gesetzt)',
@@ -1575,6 +1917,33 @@ export default {
   audio: 'Audio',
   video: 'Video',
   'not set': 'nicht gesetzt',
+  'Current voice model: {{voiceModel}}\nUse "/model --voice <model-id>" to set voice model.':
+    'Aktuelles Diktatmodell: {{voiceModel}}\nMit "/model --voice <model-id>" das Diktatmodell festlegen.',
+  'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.':
+    'Aktuelles Vision-Modell: {{visionModel}}\nMit "/model --vision <model-id>" das Vision-Bridge-Modell festlegen.',
+  'Set the vision bridge timeout in seconds (use with --vision)':
+    'Zeitlimit der Vision-Bridge in Sekunden festlegen (zusammen mit --vision verwenden)',
+  '--timeout can only be used with --vision.':
+    '--timeout kann nur zusammen mit --vision verwendet werden.',
+  'Invalid --timeout value "{{value}}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.':
+    'Ungültiger --timeout-Wert "{{value}}". Verwenden Sie eine positive ganze Zahl in Sekunden, z. B. 60, 60s oder 90000ms.',
+  'Vision bridge timeout: {{timeout}}':
+    'Zeitlimit der Vision-Bridge: {{timeout}}',
+  'Saved vision bridge timeout {{timeout}}{{scope}}. A higher-priority setting keeps the effective timeout at {{effectiveTimeout}}.':
+    'Zeitlimit der Vision-Bridge {{timeout}}{{scope}} gespeichert. Durch eine Einstellung mit höherer Priorität gilt weiterhin das Zeitlimit {{effectiveTimeout}}.',
+  'Vision bridge timeout: {{timeout}}\nUse "/model --vision --timeout <seconds>" to change it.':
+    'Zeitlimit der Vision-Bridge: {{timeout}}\nMit "/model --vision --timeout <seconds>" ändern.',
+  '{{timeout}} (default)': '{{timeout}} (Standard)',
+  'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.':
+    'Aktuelles Bildmodell: {{imageModel}}\nMit "/model --image <model-id>" das Bildgenerierungsmodell festlegen.',
+  "Voice model '{{modelName}}' is ambiguous. Configure a unique model id before using /model --voice.":
+    "Das Diktatmodell '{{modelName}}' ist nicht eindeutig. Konfigurieren Sie eine eindeutige Modell-ID, bevor Sie /model --voice verwenden.",
+  "Image model '{{modelName}}' matches multiple configured endpoints. Run /model --image without an argument and choose the exact endpoint.":
+    "Das Bildmodell '{{modelName}}' passt zu mehreren konfigurierten Endpunkten. Führen Sie /model --image ohne Argument aus und wählen Sie den genauen Endpunkt.",
+  "Image model '{{modelName}}' must declare a valid HTTPS baseUrl and credential environment variable.":
+    "Für das Bildmodell '{{modelName}}' müssen eine gültige HTTPS-baseUrl und eine Umgebungsvariable für die Zugangsdaten angegeben sein.",
+  "'{{model}}' must declare a valid HTTPS baseUrl and credential environment variable.":
+    "Für '{{model}}' müssen eine gültige HTTPS-baseUrl und eine Umgebungsvariable für die Zugangsdaten angegeben sein.",
   none: 'keine',
   unknown: 'unbekannt',
   // ============================================================================
@@ -1663,8 +2032,13 @@ export default {
   'Press Ctrl+C again to exit.': 'Drücken Sie erneut Ctrl+C zum Beenden.',
   'Press Ctrl+D again to exit.': 'Drücken Sie erneut Ctrl+D zum Beenden.',
   'Press Esc again to clear.': 'Drücken Sie erneut Esc zum Löschen.',
-  'Press ↑ to edit queued messages':
-    'Drücken Sie ↑, um Nachrichten in der Warteschlange zu bearbeiten',
+  'Ctrl+Q to queue · ↑ to edit queued messages':
+    'Ctrl+Q zum Einreihen · ↑ zum Bearbeiten eingereihter Nachrichten',
+  'Enter to steer · Ctrl+Q to queue':
+    'Enter zum Steuern · Ctrl+Q zum Einreihen',
+  '{{count}} queued': '{{count}} in Warteschlange',
+  'Queue message for the next turn':
+    'Nachricht für die nächste Runde einreihen',
 
   // ============================================================================
   // MCP Status
@@ -1785,6 +2159,8 @@ export default {
   Cache: 'Cache',
   Latency: 'Latenz',
   'Code Impact': 'Code-Änderungen',
+  'Failed to load stats. Press r to retry.':
+    'Statistiken konnten nicht geladen werden. r drücken, um es erneut zu versuchen.',
   net: 'netto',
   streak: 'Serie',
   best: 'Rekord',
@@ -1838,6 +2214,25 @@ export default {
     '[dream] Speicher-Konsolidierung (prüft {{count}} Sitzung)',
   '[dream] memory consolidation (reviewing {{count}} sessions)':
     '[dream] Speicher-Konsolidierung (prüft {{count}} Sitzungen)',
+  '{{count}} session': '{{count}} Sitzung',
+  '{{count}} sessions': '{{count}} Sitzungen',
+  '{{count}} topic': '{{count}} Thema',
+  '{{count}} topics': '{{count}} Themen',
+  '{{count}} tokens': '{{count}} Token',
+  '{{count}} tool call': '{{count}} Tool-Aufruf',
+  '{{count}} tool calls': '{{count}} Tool-Aufrufe',
+  '{{count}} event': '{{count}} Ereignis',
+  '{{count}} events': '{{count}} Ereignisse',
+  '{{count}} dropped': '{{count}} verworfen',
+  'pid {{pid}}': 'PID {{pid}}',
+  'exit {{exitCode}}': 'Exit-Code {{exitCode}}',
+  'Sessions reviewing': 'Geprüfte Sitzungen',
+  Progress: 'Fortschritt',
+  'Resume blocked': 'Fortsetzen blockiert',
+  'Working dir': 'Arbeitsverzeichnis',
+  'Output file': 'Ausgabedatei',
+  'Topics touched ({{count}})': 'Bearbeitete Themen ({{count}})',
+  '{{count}} more': '{{count}} weitere',
   '... and {{count}} more': '... und {{count}} weitere',
   'The TOML format is deprecated. Would you like to migrate them to Markdown format?':
     'Das TOML-Format ist veraltet. Möchten Sie sie ins Markdown-Format migrieren?',
@@ -1946,6 +2341,16 @@ export default {
   'API key cannot be empty.': 'API Key darf nicht leer sein.',
   'You can get your Coding Plan API key here':
     'Sie können Ihren Coding Plan API Key hier erhalten',
+  'You can get your Token Plan API key here':
+    'Hier erhalten Sie Ihren Token Plan API Key',
+  'API key is stored in settings.env. You can migrate it to a .env file for better security.':
+    'Der API Key wird in settings.env gespeichert. Für mehr Sicherheit können Sie ihn in eine .env-Datei verschieben.',
+  'New model configurations are available for Alibaba Cloud Coding Plan. Update now?':
+    'Für Alibaba Cloud Coding Plan sind neue Modellkonfigurationen verfügbar. Jetzt aktualisieren?',
+  'Coding Plan configuration updated successfully. New models are now available.':
+    'Coding Plan-Konfiguration erfolgreich aktualisiert. Neue Modelle sind jetzt verfügbar.',
+  'Coding Plan API key not found. Please re-authenticate with Coding Plan.':
+    'Coding Plan API Key nicht gefunden. Bitte erneut mit Coding Plan authentifizieren.',
   'Failed to update Coding Plan configuration: {{message}}':
     'Fehler beim Aktualisieren der Coding Plan-Konfiguration: {{message}}',
 
@@ -1953,11 +2358,23 @@ export default {
   // Auth Dialog - View Titles and Labels
   // ============================================================================
   'Coding Plan': 'Coding Plan',
+  QwenCloud: 'QwenCloud',
+  'QwenCloud · Access Method': 'QwenCloud · Zugriffsmethode',
+  'Official recommended setup: Token Plan or Standard API Key':
+    'Offiziell empfohlene Einrichtung: Token Plan oder Standard API Key',
+  'Pay-as-you-go · Connect with an existing platform API key':
+    'Abrechnung nach Verbrauch · Mit vorhandenem API Key der Plattform verbinden',
+  'Subscription with a monthly Credit quota · Dedicated endpoint (Personal and Team editions)':
+    'Abonnement mit monatlichem Guthabenkontingent · Eigener Endpunkt (Personal- und Team-Edition)',
+  'China — 千问AI平台': 'China — 千问AI平台',
+  'International — QwenCloud': 'International — QwenCloud',
+  Platform: 'Plattform',
   Custom: 'Benutzerdefiniert',
   'Select Region for Coding Plan': 'Region für Coding Plan auswählen',
   'Choose based on where your account is registered':
     'Wählen Sie basierend auf dem Registrierungsort Ihres Kontos',
   'Enter Coding Plan API Key': 'Coding Plan API Key eingeben',
+  'Enter Token Plan API Key': 'Token Plan API Key eingeben',
 
   // ============================================================================
   // Coding Plan International Updates
@@ -1974,6 +2391,223 @@ export default {
   '% context used': '% Kontext verwendet',
   'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
     'Der Text in der Zwischenablage überschreitet das Limit von {{limit}} MiB. Versuchen Sie, weniger Text einzufügen.',
+  'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
+    'Bilder können nicht aus der Zwischenablage eingefügt werden, weil das native Zwischenablagemodul nicht geladen werden konnte. Installieren Sie Qwen Code neu oder verwenden Sie die Installation über npm.',
+  'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
+    'Bilder können nicht aus der Zwischenablage eingefügt werden: Es wurde kein unterstütztes Zwischenablage-Tool erreicht. Installieren Sie unter Linux `wl-clipboard` (Wayland) oder `xclip` (X11) oder setzen Sie DISPLAY/WAYLAND_DISPLAY, wenn keine grafische Oberfläche läuft.',
+  ' · {{marketplace}} (Tab to clear)':
+    ' · {{marketplace}} (Tab zum Zurücksetzen)',
+  '"{{name}}" {{state}}.': '"{{name}}" {{state}}.',
+  '(Tab / ←→ to switch)': '(Tab / ←→ zum Wechseln)',
+  '+ Add new marketplace': '+ Neuen Marketplace hinzufügen',
+  '+ Install a new extension': '+ Neue Erweiterung installieren',
+  Actions: 'Aktionen',
+  'Add Marketplace': 'Marketplace hinzufügen',
+  'Add a marketplace in the Sources tab to discover extensions.':
+    'Fügen Sie im Tab „Quellen“ einen Marketplace hinzu, um Erweiterungen zu entdecken.',
+  'Add new': 'Neu hinzufügen',
+  'Add to Favorites': 'Zu Favoriten hinzufügen',
+  'Added "{{name}}" to favorites.': '"{{name}}" zu Favoriten hinzugefügt.',
+  'Added marketplace "{{name}}".': 'Marketplace "{{name}}" hinzugefügt.',
+  'Adding...': 'Wird hinzugefügt...',
+  'Back to extension list': 'Zurück zur Erweiterungsliste',
+  'Browse extensions ({{count}})': 'Erweiterungen durchsuchen ({{count}})',
+  'By: {{a}}': 'Von: {{a}}',
+  'Change scope': 'Bereich ändern',
+  'Change scope for "{{name}}":': 'Bereich für "{{name}}" ändern:',
+  'Changing scope...': 'Bereich wird geändert...',
+  'Uninstalling "{{name}}"...': '"{{name}}" wird deinstalliert...',
+  'Update available for "{{name}}".': 'Update für "{{name}}" verfügbar.',
+  '"{{name}}" is already up to date.': '"{{name}}" ist bereits aktuell.',
+  'Checking "{{name}}" for updates...':
+    '"{{name}}" wird auf Updates geprüft...',
+  '"{{name}}" does not support update checks.':
+    '"{{name}}" unterstützt keine Update-Prüfung.',
+  '"{{name}}" cannot be update-checked (Claude marketplace plugins update by reinstalling).':
+    '"{{name}}" kann nicht auf Updates geprüft werden (Plugins aus dem Claude-Marketplace werden durch Neuinstallation aktualisiert).',
+  'Failed to check "{{name}}" for updates.':
+    '"{{name}}" konnte nicht auf Updates geprüft werden.',
+  'Claude plugin marketplace': 'Claude-Plugin-Marketplace',
+  Commands: 'Befehle',
+  'Components:': 'Komponenten:',
+  'Could not load this marketplace.':
+    'Dieser Marketplace konnte nicht geladen werden.',
+  'Current: {{scope}}': 'Aktuell: {{scope}}',
+  Disabled: 'Deaktiviert',
+  Discover: 'Entdecken',
+  'Disabling "{{name}}"...': '"{{name}}" wird deaktiviert...',
+  'Disabling MCP "{{name}}"...': 'MCP "{{name}}" wird deaktiviert...',
+  'Discover extensions': 'Erweiterungen entdecken',
+  'Discovering extensions...': 'Erweiterungen werden gesucht...',
+  'Enabling "{{name}}"...': '"{{name}}" wird aktiviert...',
+  'Enabling MCP "{{name}}"...': 'MCP "{{name}}" wird aktiviert...',
+  'Enter extension source:': 'Quelle der Erweiterung eingeben:',
+  'Enter marketplace source (Claude format):':
+    'Quelle des Marketplace eingeben (Claude-Format):',
+  'Examples:': 'Beispiele:',
+  'Extension details': 'Erweiterungsdetails',
+  'Extension v{{version}}': 'Erweiterung v{{version}}',
+  'Extensions are not available in this environment.':
+    'Erweiterungen sind in dieser Umgebung nicht verfügbar.',
+  'Failed to open {{url}}': '{{url}} konnte nicht geöffnet werden',
+  Favorites: 'Favoriten',
+  'Global (User Scope)': 'Global (Benutzerbereich)',
+  'Install Extension': 'Erweiterung installieren',
+  'Install for the current workspace (project scope)':
+    'Für den aktuellen Arbeitsbereich installieren (Projektbereich)',
+  'Install for you (user scope)':
+    'Für das eigene Konto installieren (Benutzerbereich)',
+  'Install {{count}} extension(s) to which scope?':
+    'In welchem Bereich {{count}} Erweiterung(en) installieren?',
+  Installed: 'Installiert',
+  'Installed extension "{{name}}".': 'Erweiterung "{{name}}" installiert.',
+  'Installed extensions ({{count}}):':
+    'Installierte Erweiterungen ({{count}}):',
+  'Installed {{count}} extension(s).': '{{count}} Erweiterung(en) installiert.',
+  '{{name}}: installed, but the scope rollback failed — it may be disabled at all scopes; re-enable it from the Installed tab.':
+    '{{name}}: installiert, aber das Zurücksetzen des Bereichs ist fehlgeschlagen. Die Erweiterung ist möglicherweise in allen Bereichen deaktiviert; aktivieren Sie sie im Tab „Installiert“ wieder.',
+  'Could not change scope, and the rollback also failed — "{{name}}" may be disabled at all scopes. Re-enable it from the Installed tab. ({{error}})':
+    'Der Bereich konnte nicht geändert werden und auch das Zurücksetzen ist fehlgeschlagen. "{{name}}" ist möglicherweise in allen Bereichen deaktiviert. Aktivieren Sie die Erweiterung im Tab „Installiert“ wieder. ({{error}})',
+  'Installed {{ok}}, failed {{fail}}: {{detail}}':
+    '{{ok}} installiert, {{fail}} fehlgeschlagen: {{detail}}',
+  'Installing...': 'Wird installiert...',
+  'Last updated: {{date}}': 'Zuletzt aktualisiert: {{date}}',
+  MCP: 'MCP',
+  'MCP "{{name}}" {{state}}.': 'MCP "{{name}}" {{state}}.',
+  'MCP servers': 'MCP-Server',
+  'Mark for Update': 'Zum Aktualisieren vormerken',
+  Marketplaces: 'Marketplaces',
+  'No extensions discovered.': 'Keine Erweiterungen gefunden.',
+  'No extensions match your search.': 'Keine Erweiterungen passen zur Suche.',
+  'No extensions or marketplaces added yet.':
+    'Noch keine Erweiterungen oder Marketplaces hinzugefügt.',
+  'No homepage available.': 'Keine Homepage verfügbar.',
+  'No installable extensions selected.':
+    'Keine installierbaren Erweiterungen ausgewählt.',
+  'No plugins or MCP servers installed.':
+    'Keine Plugins oder MCP-Server installiert.',
+  None: 'Keine',
+  'Note: Uninstall permanently removes this extension.':
+    'Hinweis: Durch das Deinstallieren wird diese Erweiterung dauerhaft entfernt.',
+  'Open homepage': 'Homepage öffnen',
+  'Project (Workspace)': 'Projekt (Arbeitsbereich)',
+  'Refreshed {{count}} extension(s).': '{{count}} Erweiterung(en) neu geladen.',
+  'Remove from Favorites': 'Aus Favoriten entfernen',
+  'Remove marketplace': 'Marketplace entfernen',
+  'Remove marketplace "{{name}}"?': 'Marketplace "{{name}}" entfernen?',
+  'Removed "{{name}}" from favorites.': '"{{name}}" aus Favoriten entfernt.',
+  'Removed marketplace "{{name}}".': 'Marketplace "{{name}}" entfernt.',
+  'Scope:': 'Bereich:',
+  'Set "{{name}}" scope to {{scope}}.':
+    'Bereich von "{{name}}" auf {{scope}} gesetzt.',
+  Sources: 'Quellen',
+  'Type to search · Space to toggle · Enter to view · Ctrl+R refresh · Esc to go back':
+    'Tippen zum Suchen · Leertaste zum Umschalten · Enter zum Anzeigen · Ctrl+R zum Neuladen · Esc zum Zurückgehen',
+  Uninstall: 'Deinstallieren',
+  'Uninstalled "{{name}}".': '"{{name}}" deinstalliert.',
+  'Update Now': 'Jetzt aktualisieren',
+  'Update marketplace': 'Marketplace aktualisieren',
+  'Update marketplace (last updated {{date}})':
+    'Marketplace aktualisieren (zuletzt aktualisiert: {{date}})',
+  'Could not update marketplace "{{name}}".':
+    'Marketplace "{{name}}" konnte nicht aktualisiert werden.',
+  'Updated "{{name}}".': '"{{name}}" aktualisiert.',
+  'Updated marketplace "{{name}}".': 'Marketplace "{{name}}" aktualisiert.',
+  'Use the Discover tab to find and install plugins.':
+    'Im Tab „Entdecken“ lassen sich Plugins finden und installieren.',
+  'Version: {{v}}': 'Version: {{v}}',
+  'Will install:': 'Wird installiert:',
+  'Would open: {{url}}': 'Würde öffnen: {{url}}',
+  'Y/Enter to confirm · N/Esc to cancel':
+    'Y/Enter zum Bestätigen · N/Esc zum Abbrechen',
+  'Press R to retry · Esc to go back':
+    'R zum erneuten Versuchen · Esc zum Zurückgehen',
+  'Enter to select · R refresh · Esc to go back':
+    'Enter zum Auswählen · R zum Neuladen · Esc zum Zurückgehen',
+  'from {{marketplace}}': 'aus {{marketplace}}',
+  installed: 'installiert',
+  '{{count}} Agents': '{{count}} Agenten',
+  '{{count}} Workflows': '{{count}} Workflows',
+  '{{count}} Commands': '{{count}} Befehle',
+  '{{count}} MCP': '{{count}} MCP',
+  '{{count}} Skills': '{{count}} Skills',
+  '{{count}} available extensions': '{{count}} verfügbare Erweiterungen',
+  '↑ more above': '↑ weitere oben',
+  '↑↓ navigate · Enter open · d remove marketplace · Esc close':
+    '↑↓ navigieren · Enter öffnen · d Marketplace entfernen · Esc schließen',
+  '↑↓ navigate · Enter select · Esc close':
+    '↑↓ navigieren · Enter auswählen · Esc schließen',
+  '↑↓ navigate · Enter select · d remove marketplace · Esc close':
+    '↑↓ navigieren · Enter auswählen · d Marketplace entfernen · Esc schließen',
+  '↑↓ navigate · Space enable/disable · f favorite · Enter details · Esc close':
+    '↑↓ navigieren · Leertaste aktivieren/deaktivieren · f Favorit · Enter Details · Esc schließen',
+  '↓ more below': '↓ weitere unten',
+  '⚠ Make sure you trust an extension before installing, updating, or using it. We cannot verify what MCP servers, files, or other software an extension includes, or that it works as intended. See the extension homepage for more information.':
+    '⚠ Installieren, aktualisieren und verwenden Sie nur Erweiterungen, denen Sie vertrauen. Wir können nicht prüfen, welche MCP-Server, Dateien oder andere Software eine Erweiterung enthält oder ob sie wie vorgesehen funktioniert. Weitere Informationen finden Sie auf der Homepage der Erweiterung.',
+  'toolDisplayName.Exec': 'Ausführen',
+  'toolDisplayName.Edit': 'Bearbeiten',
+  'toolDisplayName.WriteFile': 'Datei schreiben',
+  'toolDisplayName.ReadFile': 'Datei lesen',
+  'toolDisplayName.ZoomImage': 'Bild vergrößern',
+  'toolDisplayName.Grep': 'Grep',
+  'toolDisplayName.Glob': 'Glob',
+  'toolDisplayName.Shell': 'Befehl ausführen',
+  'toolDisplayName.Shell Command': 'Shell-Befehl',
+  'toolDisplayName.TodoList': 'Aufgabenliste',
+  'toolDisplayName.Goal': 'Ziel',
+  'toolDisplayName.UpdateGoal': 'Ziel aktualisieren',
+  'toolDisplayName.ProposeGoal': 'Ziel vorschlagen',
+  'toolDisplayName.SaveMemory': 'Erinnerung speichern',
+  'toolDisplayName.ManageMemory': 'Speicher verwalten',
+  'toolDisplayName.SearchMemory': 'Speicher durchsuchen',
+  'toolDisplayName.Agent': 'Agent',
+  'toolDisplayName.Advisor': 'Advisor',
+  'toolDisplayName.Artifact': 'Artefakt',
+  'toolDisplayName.RecordArtifact': 'Artefakt erfassen',
+  'toolDisplayName.RecordSource': 'Quelle erfassen',
+  'toolDisplayName.ReportFindings': 'Befunde melden',
+  'toolDisplayName.DisplayImage': 'Bild anzeigen',
+  'toolDisplayName.PruneToolResult': 'Tool-Ergebnis kürzen',
+  'toolDisplayName.Skill': 'Skill',
+  'toolDisplayName.EnterPlanMode': 'Plan-Modus starten',
+  'toolDisplayName.ExitPlanMode': 'Plan-Modus beenden',
+  'toolDisplayName.WebFetch': 'Webseite abrufen',
+  'toolDisplayName.WebSearch': 'Websuche',
+  'toolDisplayName.ListFiles': 'Dateien auflisten',
+  'toolDisplayName.Lsp': 'LSP',
+  'toolDisplayName.AskUserQuestion': 'Rückfrage stellen',
+  'toolDisplayName.AskUserQuestionAsync': 'Rückfrage stellen (asynchron)',
+  'toolDisplayName.WaitForUserInput': 'Auf Eingabe warten',
+  'toolDisplayName.CronCreate': 'Geplante Aufgabe erstellen',
+  'toolDisplayName.CronList': 'Geplante Aufgaben auflisten',
+  'toolDisplayName.CronDelete': 'Geplante Aufgabe löschen',
+  'toolDisplayName.AutofixPr': 'PR automatisch korrigieren',
+  'toolDisplayName.LoopWakeup': 'Schleife fortsetzen',
+  'toolDisplayName.CreateSubSession': 'Untersitzung erstellen',
+  'toolDisplayName.ListSubSessions': 'Untersitzungen auflisten',
+  'toolDisplayName.WaitSubSessions': 'Auf Untersitzungen warten',
+  'toolDisplayName.ListAgents': 'Agenten auflisten',
+  'toolDisplayName.GetContextRemaining': 'Verbleibenden Kontext abfragen',
+  'toolDisplayName.TaskCreate': 'Aufgabe erstellen',
+  'toolDisplayName.TaskUpdate': 'Aufgabe aktualisieren',
+  'toolDisplayName.TaskList': 'Aufgaben auflisten',
+  'toolDisplayName.TaskStop': 'Aufgabe stoppen',
+  'toolDisplayName.TeamCreate': 'Team erstellen',
+  'toolDisplayName.TeamDelete': 'Team löschen',
+  'toolDisplayName.TeamPlanApproval': 'Teamplan genehmigen',
+  'toolDisplayName.SendMessage': 'Nachricht senden',
+  'toolDisplayName.RequestShutdown': 'Beenden anfordern',
+  'toolDisplayName.StructuredOutput': 'Strukturierte Ausgabe',
+  'toolDisplayName.Monitor': 'Monitor',
+  'toolDisplayName.NotebookEdit': 'Notebook bearbeiten',
+  'toolDisplayName.ToolSearch': 'Tools suchen',
+  'toolDisplayName.ToolCall': 'Tool aufrufen',
+  'toolDisplayName.EnterWorktree': 'Worktree öffnen',
+  'toolDisplayName.ExitWorktree': 'Worktree verlassen',
+  'toolDisplayName.Workflow': 'Workflow',
+  'toolDisplayName.ReadMcpResource': 'MCP-Ressource lesen',
+  'toolDisplayName.McpEvents': 'MCP-Ereignisse',
+  'toolDisplayName.SubscribeMcpEvent': 'MCP-Ereignis abonnieren',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'Kontext überschreitet Limit! Verwenden Sie /compress oder /clear zum Reduzieren.',
   'No API response yet. Send a message to see actual usage.':
@@ -2053,6 +2687,38 @@ export default {
   'Failed to authenticate with Coding Plan: {{error}}':
     'Authentifizierung mit Coding Plan fehlgeschlagen: {{error}}',
   '阿里云百炼 (aliyun.com)': '阿里云百炼 (aliyun.com)',
+  'Get or set any setting by dot-path key':
+    'Beliebige Einstellung über ihren Schlüssel in Punktnotation lesen oder setzen',
+  'Invalid boolean value: "{{value}}". Use "true" or "false".':
+    'Ungültiger boolescher Wert: "{{value}}". Verwenden Sie "true" oder "false".',
+  'Cannot toggle a number setting. Provide a value: key=<number>.':
+    'Eine Zahleneinstellung kann nicht umgeschaltet werden. Geben Sie einen Wert an: key=<number>.',
+  'Invalid number value: "{{value}}".': 'Ungültiger Zahlenwert: "{{value}}".',
+  'Cannot toggle a string setting. Provide a value: key=<value>.':
+    'Eine Texteinstellung kann nicht umgeschaltet werden. Geben Sie einen Wert an: key=<value>.',
+  'Cannot toggle an enum setting. Provide one of: {{options}}.':
+    'Eine Auswahleinstellung kann nicht umgeschaltet werden. Geben Sie einen dieser Werte an: {{options}}.',
+  'Invalid enum value: "{{value}}". Valid values: {{options}}.':
+    'Ungültiger Auswahlwert: "{{value}}". Gültige Werte: {{options}}.',
+  'Setting "{{type}}" type cannot be set via /config. Edit settings.json directly.':
+    'Einstellungen vom Typ "{{type}}" können nicht über /config gesetzt werden. Bearbeiten Sie settings.json direkt.',
+  'Unsupported setting type: "{{type}}".':
+    'Nicht unterstützter Einstellungstyp: "{{type}}".',
+  'Available settings:': 'Verfügbare Einstellungen:',
+  'Unknown setting key: "{{key}}". Did you mean "{{suggestion}}"?':
+    'Unbekannter Einstellungsschlüssel: "{{key}}". Meinten Sie "{{suggestion}}"?',
+  'Unknown setting key: "{{key}}".':
+    'Unbekannter Einstellungsschlüssel: "{{key}}".',
+  'Failed to set "{{key}}": {{error}}':
+    '"{{key}}" konnte nicht gesetzt werden: {{error}}',
+  'Set {{key}} = {{value}}': '{{key}} = {{value}} gesetzt',
+  '(This setting requires a restart to take effect.)':
+    '(Diese Einstellung wird erst nach einem Neustart wirksam.)',
+  '(Security-sensitive setting — verify you are not exposing credentials.)':
+    '(Sicherheitsrelevante Einstellung: Prüfen Sie, dass Sie keine Zugangsdaten offenlegen.)',
+  'Setting tools.approvalMode to "yolo" is blocked via /config for security reasons. Edit settings.json directly if you understand the risks.':
+    'Das Setzen von tools.approvalMode auf "yolo" ist über /config aus Sicherheitsgründen gesperrt. Bearbeiten Sie settings.json direkt, wenn Sie die Risiken verstehen.',
+  '(empty)': '(leer)',
   Global: 'Global',
   'Alibaba Cloud (alibabacloud.com)': 'Alibaba Cloud (alibabacloud.com)',
   'Select region for Coding Plan:': 'Region für Coding Plan auswählen:',
@@ -2105,6 +2771,11 @@ export default {
     'Die Denkintensität des aktuellen Modells festlegen.',
   'The current model does not expose reasoning effort tiers.':
     'Beim aktuellen Modell lässt sich die Denkintensität nicht auswählen.',
+  'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
+    'Ausgabestil auswählen, der die Form der Antworten bestimmt ({{styles}} oder der Name eines eigenen Stils).',
+  'It is saved but does not apply while this workspace is untrusted.':
+    'Die Einstellung ist gespeichert, gilt aber nicht, solange dieser Arbeitsbereich nicht vertrauenswürdig ist.',
+  'Set or control a session goal': 'Sitzungsziel festlegen oder steuern',
   'Exited plan mode. Previous approval mode restored.':
     'Plan-Modus verlassen. Vorheriger Genehmigungsmodus wiederhergestellt.',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
@@ -2117,6 +2788,21 @@ export default {
 
   // === Core: added from PR #3328 ===
   'Open the memory manager.': 'Den Speicher-Manager öffnen.',
+  'Show current process memory diagnostics':
+    'Speicherdiagnose des aktuellen Prozesses anzeigen',
+  'Record a CPU profile for Chrome DevTools analysis':
+    'CPU-Profil zur Analyse in den Chrome DevTools aufzeichnen',
+  'Roll back a standalone update to the previous version':
+    'Ein Standalone-Update auf die vorherige Version zurücksetzen',
+  'Rollback is not available in ACP mode.':
+    'Das Zurücksetzen ist im ACP-Modus nicht verfügbar.',
+  'Rollback is only available for standalone installations.':
+    'Das Zurücksetzen ist nur für Standalone-Installationen verfügbar.',
+  'Rollback successful. Restart your terminal to use the previous version.':
+    'Zurücksetzen erfolgreich. Starten Sie Ihr Terminal neu, um die vorherige Version zu verwenden.',
+  'Rollback failed:': 'Zurücksetzen fehlgeschlagen:',
+  'Rollback on Windows requires manual intervention. Rename qwen-code.old to qwen-code in your installation directory.':
+    'Unter Windows muss das Zurücksetzen manuell erfolgen. Benennen Sie qwen-code.old in Ihrem Installationsverzeichnis in qwen-code um.',
   'Save a durable memory to the memory system.':
     'Eine dauerhafte Erinnerung im Speichersystem speichern.',
   'Open MCP management dialog': 'MCP-Verwaltungsdialog öffnen',
@@ -2175,6 +2861,15 @@ export default {
     'Eine kurze Nebenfrage stellen, ohne die Hauptunterhaltung zu beeinflussen',
   'Get a second opinion on the current conversation from a reviewer model':
     'Eine zweite Meinung zur aktuellen Unterhaltung von einem Prüfmodell einholen',
+  'Configure the Advisor model': 'Advisor-Modell konfigurieren',
+  'Disable Advisor': 'Advisor deaktivieren',
+  'Select Advisor Model': 'Advisor-Modell auswählen',
+  'Advisor disabled': 'Advisor deaktiviert',
+  'Advisor set to {{model}}': 'Advisor auf {{model}} gesetzt',
+  'Selected Advisor model is unavailable.':
+    'Das ausgewählte Advisor-Modell ist nicht verfügbar.',
+  'Advisor configuration is unavailable.':
+    'Die Advisor-Konfiguration ist nicht verfügbar.',
   'Consulting advisor...': 'Berater wird konsultiert...',
   'Advisor review failed: {{error}}':
     'Berater-Überprüfung fehlgeschlagen: {{error}}',
@@ -2238,8 +2933,28 @@ export default {
   'Loading suggestions...': 'Vorschläge werden geladen...',
   'Show context window usage breakdown. Use "/context detail" for per-item breakdown.':
     'Die Aufschlüsselung der Nutzung des Kontextfensters anzeigen. Für Details pro Element "/context detail" verwenden.',
+  'Save the context window for the current model.':
+    'Kontextfenster für das aktuelle Modell speichern.',
   'Show per-item context usage breakdown.':
     'Die Aufschlüsselung der Kontextnutzung pro Element anzeigen.',
+  'No compression needed.': 'Keine Komprimierung erforderlich.',
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    'Kontext-Token (Prompt / Auto / Hart): {{prompt}} / {{auto}} / {{hard}}',
+  'Session duration: {{duration}}': 'Sitzungsdauer: {{duration}}',
+  'Prompts: {{count}}': 'Prompts: {{count}}',
+  'API requests: {{count}}': 'API-Anfragen: {{count}}',
+  'Tokens — prompt: {{prompt}}, output: {{output}}':
+    'Token – Prompt: {{prompt}}, Ausgabe: {{output}}',
+  'Tool calls: {{total}} ({{success}} ok, {{fail}} fail)':
+    'Tool-Aufrufe: {{total}} ({{success}} erfolgreich, {{fail}} fehlgeschlagen)',
+  'Files: +{{added}} / -{{removed}} lines':
+    'Dateien: +{{added}} / -{{removed}} Zeilen',
+  prompt: 'Prompt',
+  output: 'Ausgabe',
+  cached: 'Cache',
+  'Estimated cost: ${{cost}}': 'Geschätzte Kosten: ${{cost}}',
+  'No model usage data yet.': 'Noch keine Daten zur Modellnutzung.',
+  'No tool usage data yet.': 'Noch keine Daten zur Tool-Nutzung.',
 
   // === Missing key backfill ===
   'for shell mode': 'für Shell-Modus',
@@ -2273,6 +2988,7 @@ export default {
   'No failed request to retry.':
     'Keine fehlgeschlagene Anfrage zum Wiederholen.',
   'to retry last request': 'um die letzte Anfrage erneut zu versuchen',
+  'to queue for the next turn': 'zum Einreihen für die nächste Runde',
   'Invalid API key. Coding Plan API keys start with "sk-sp-". Please check.':
     'Ungültiger API Key. Coding Plan API Keys beginnen mit "sk-sp-". Bitte prüfen.',
   'Invalid API key. Pay-as-you-go keys start with "sk-" or "sk-ws-". Token Plan keys ("sk-sp-") need the Token Plan entry instead.':
@@ -2322,18 +3038,26 @@ export default {
   Less: 'Weniger',
   More: 'Mehr',
   Sessions: 'Sitzungen',
+  days: 'Tage',
   Duration: 'Dauer',
   Projects: 'Projekte',
+  Name: 'Name',
   'Loading stats...': 'Statistiken werden geladen...',
+  '↑ tabs · r to cycle dates · esc to close':
+    '↑ Tabs · r zum Wechseln des Zeitraums · Esc zum Schließen',
+  Cost: 'Kosten',
   '(no data)': '(keine Daten)',
   d: 'd',
   h: 'h',
   m: 'm',
   Input: 'Eingabe',
+  'Tool calls': 'Tool-Aufrufe',
+  'Code changes': 'Codeänderungen',
   Models: 'Modelle',
   'All time': 'Gesamtzeitraum',
   'Last 7 days': 'Letzte 7 Tage',
   'Last 30 days': 'Letzte 30 Tage',
+  'N/A': 'k. A.',
   'Show usage statistics dashboard.': 'Nutzungsstatistik-Dashboard anzeigen.',
 
   // Stats Dashboard — keyboard hints (not translated)
@@ -2341,6 +3065,7 @@ export default {
   'tab \xB7 r dates \xB7 \u2190\u2192 month \xB7 esc':
     'tab \xB7 r dates \xB7 \u2190\u2192 month \xB7 esc',
   'tab \xB7 r dates \xB7 esc': 'tab \xB7 r dates \xB7 esc',
+  Session: 'Sitzung',
 
   // Stats Dashboard — missing labels
   'API Requests': 'API-Anfragen',
@@ -2419,6 +3144,8 @@ export default {
     'Führen Sie /update aus, um das Update auf dem Host zu installieren.',
   'Run /update to install the update.':
     'Führen Sie /update aus, um das Update zu installieren.',
+  '⚠️ History gap: earlier conversation was lost before this point (storage interruption) and could not be recovered.':
+    '⚠️ Lücke im Verlauf: Die frühere Unterhaltung vor diesem Punkt ging verloren (Speicherunterbrechung) und konnte nicht wiederhergestellt werden.',
 
   // ============================================================================
   // reload-plugins command
@@ -2451,6 +3178,19 @@ export default {
     'Failed to refresh extension content. Run /reload-plugins to apply updates.',
   'Extension reload did not complete. Run /reload-plugins to try again.':
     'Extension reload did not complete. Run /reload-plugins to try again.',
+  'Precondition check': 'Vorbedingung prüfen',
+  'Precondition not met — this scheduled run was skipped.':
+    'Vorbedingung nicht erfüllt. Diese geplante Ausführung wurde übersprungen.',
+  'The precondition check was cancelled — this scheduled run was skipped.':
+    'Die Prüfung der Vorbedingung wurde abgebrochen. Diese geplante Ausführung wurde übersprungen.',
+  'The precondition check was interrupted — this scheduled run was skipped.':
+    'Die Prüfung der Vorbedingung wurde unterbrochen. Diese geplante Ausführung wurde übersprungen.',
+  'The precondition check failed — this scheduled run was skipped.':
+    'Die Prüfung der Vorbedingung ist fehlgeschlagen. Diese geplante Ausführung wurde übersprungen.',
+  'Running this scheduled task in a new session: {{link}}':
+    'Diese geplante Aufgabe wird in einer neuen Sitzung ausgeführt: {{link}}',
+  'This scheduled run could not be started: {{error}}':
+    'Diese geplante Ausführung konnte nicht gestartet werden: {{error}}',
   'Session recording stopped after a write failure. New messages for the affected session will not be saved. Check disk space and permissions, then start a new session to resume recording. See the debug log for details.':
     'Die Sitzungsaufzeichnung wurde nach einem Schreibfehler beendet. Neue Nachrichten der betroffenen Sitzung werden nicht gespeichert. Prüfen Sie Speicherplatz und Berechtigungen und starten Sie anschließend eine neue Sitzung, um die Aufzeichnung fortzusetzen. Weitere Details finden Sie im Debug-Protokoll.',
   'Session recording stopped after a write failure. New messages for the affected session will not be saved. Check disk space and permissions, then run `/clear` to start a new recorded session. See the debug log for details.':
@@ -2517,6 +3257,64 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     'Änderungen durch den Auto-Skill-Kurator sind nur in vertrauenswürdigen Arbeitsbereichen verfügbar. Stufen Sie diesen Ordner mit `/trust` als vertrauenswürdig ein und versuchen Sie es erneut.',
   'Kept model as {{model}}': 'Modell als {{model}} beibehalten',
+  'Review messages held from other Qwen Code sessions (accept | deny), and manage trusted controllers (controllers | revoke)':
+    'Zurückgehaltene Nachrichten aus anderen Qwen Code Sitzungen prüfen (accept | deny) und vertrauenswürdige Controller verwalten (controllers | revoke)',
+  'Create a git commit with an AI-drafted message':
+    'Git-Commit mit einer von KI entworfenen Nachricht erstellen',
+  'Could not request an authorization link. Please try signing in again.':
+    'Es konnte kein Autorisierungslink angefordert werden. Bitte erneut anmelden.',
+  'Could not complete authorization. Please try signing in again.':
+    'Die Autorisierung konnte nicht abgeschlossen werden. Bitte erneut anmelden.',
+  'Could not read or save Qwen credentials. Check local file permissions and disk space.':
+    'Die Qwen-Zugangsdaten konnten nicht gelesen oder gespeichert werden. Prüfen Sie die lokalen Dateiberechtigungen und den Speicherplatz.',
+  'Could not refresh your Qwen session. Please try again.':
+    'Ihre Qwen-Sitzung konnte nicht erneuert werden. Bitte erneut versuchen.',
+  'You are signed out locally, but the remote session could not be revoked.':
+    'Sie sind lokal abgemeldet, aber die Remote-Sitzung konnte nicht widerrufen werden.',
+  'Could not remove local Qwen credentials. Check local file permissions.':
+    'Die lokalen Qwen-Zugangsdaten konnten nicht entfernt werden. Prüfen Sie die lokalen Dateiberechtigungen.',
+  'Authorization or access was denied.':
+    'Autorisierung oder Zugriff wurde verweigert.',
+  'Too many requests. Please try again later.':
+    'Zu viele Anfragen. Bitte später erneut versuchen.',
+  'The network request failed or timed out.':
+    'Die Netzwerkanfrage ist fehlgeschlagen oder hat das Zeitlimit überschritten.',
+  'The service returned an invalid response.':
+    'Der Dienst hat eine ungültige Antwort zurückgegeben.',
+  'Model: {{model}} · Run /usage to see your plan usage':
+    'Modell: {{model}} · Mit /usage den Verbrauch im Plan anzeigen',
+  'Type your request, or /usage': 'Anfrage eingeben oder /usage',
+  'Try:': 'Beispiele:',
+  'Open Qwen subscription plans': 'Qwen-Abonnements öffnen',
+  'Could not open your browser. Visit {{url}}':
+    'Der Browser konnte nicht geöffnet werden. Besuchen Sie {{url}}',
+  'Qwen subscription plans: {{url}}': 'Qwen-Abonnements: {{url}}',
+  'Sign out of your Qwen account': 'Vom Qwen-Konto abmelden',
+  'This connection does not require /logout. Use /auth to switch model providers.':
+    'Für diese Verbindung ist /logout nicht erforderlich. Mit /auth den Modellanbieter wechseln.',
+  'This command is only available with Qwen Subscription login. Use /auth to sign in to Qwen Subscription.':
+    'Dieser Befehl ist nur bei Anmeldung mit Qwen-Abonnement verfügbar. Mit /auth beim Qwen-Abonnement anmelden.',
+  'Wait for the current response to finish before signing out.':
+    'Warten Sie mit dem Abmelden, bis die aktuelle Antwort abgeschlossen ist.',
+  'You are signed out, but the saved authentication selection could not be cleared.':
+    'Sie sind abgemeldet, aber die gespeicherte Authentifizierungsauswahl konnte nicht gelöscht werden.',
+  'Signed out of Qwen. Use /auth to sign in with another account.':
+    'Von Qwen abgemeldet. Mit /auth bei einem anderen Konto anmelden.',
+  'Tip: Run /usage to see your plan usage.':
+    'Tipp: Mit /usage den Verbrauch im Plan anzeigen.',
+  'Copied to clipboard': 'In die Zwischenablage kopiert',
+  'Copy failed': 'Kopieren fehlgeschlagen',
+  '(API error: {{error}})': '(API-Fehler: {{error}})',
+  'API error': 'API-Fehler',
+  '{{reason}} · retrying in {{seconds}}s · attempt {{attempt}}/{{max}}':
+    '{{reason}} · neuer Versuch in {{seconds}} s · Versuch {{attempt}}/{{max}}',
+  '←/→ browse earlier answers': '←/→ frühere Antworten durchblättern',
+  'c copy': 'c kopieren',
+  'x clear history': 'x Verlauf löschen',
+  'Tip: Use /btw to ask a quick side question without interrupting the current work':
+    'Tipp: Mit /btw eine kurze Nebenfrage stellen, ohne die laufende Arbeit zu unterbrechen',
+  '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
+    '(Das Modell hat versucht, {{tool}} aufzurufen, statt direkt zu antworten. Formulieren Sie die Frage um oder stellen Sie sie in der Hauptunterhaltung.)',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
     'Verwendung: /hooks [list | doctor | disable <Ziel|--broken|--all> | enable <Ziel|--all> | remove <Ziel> [--scope <Bereich>]]',
   'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
@@ -2627,4 +3425,8 @@ export default {
     'Leertaste oder d zum Umschalten · Esc zum Zurückgehen',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Um Hooks hinzuzufügen oder zu ändern, bearbeiten Sie settings.json direkt oder fragen Sie Qwen Code.',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'Erinnerungen sind unverbindlicher Kontext und keine erzwungenen Regeln. Verwenden Sie /permissions für Regeln, die erzwungen werden müssen.',
+  'advisory context only; use /permissions for enforced rules':
+    'nur unverbindlicher Kontext; für erzwungene Regeln /permissions verwenden',
 };
