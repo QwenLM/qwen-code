@@ -357,6 +357,8 @@ describe('AgentTool', () => {
       queueMessage: vi.fn(),
       // agent.ts later calls the returned unsubscribe; vi.fn() would throw.
       bridgeApprovalEvents: vi.fn().mockReturnValue(vi.fn()),
+      hasApprovalChangeCallback: vi.fn().mockReturnValue(false),
+      assertCanStartBackgroundAgent: vi.fn(),
     };
     const stubMonitorRegistry = {
       setAgentNotificationCallback: vi.fn(),
@@ -4267,6 +4269,65 @@ describe('AgentTool', () => {
             subagentName: 'fork',
           }),
         );
+      },
+    );
+
+    it.each([
+      ['terminal without approvals', true, false, false, undefined, false],
+      ['terminal without approvals', true, false, false, false, false],
+      ['terminal without approvals', true, false, false, true, false],
+      ['TTY stream-json', true, false, false, undefined, false, 'stream-json'],
+      ['terminal with approvals', true, false, true, undefined, true],
+      ['ACP', true, true, false, undefined, true],
+      ['SDK stream-json', false, false, false, undefined, true, 'stream-json'],
+      ['one-shot', false, false, false, undefined, true],
+    ] as const)(
+      'handles a full fork pool for %s (interactive=%s, ACP=%s, approvals=%s, background=%s)',
+      async (
+        _,
+        interactive,
+        acp,
+        approvals,
+        background,
+        waits,
+        inputFormat: ReturnType<Config['getInputFormat']> = 'text',
+      ) => {
+        vi.mocked(config.isInteractive).mockReturnValue(interactive);
+        vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(acp);
+        config.getInputFormat = vi.fn().mockReturnValue(inputFormat);
+        withMessaging();
+        const registry = config.getBackgroundTaskRegistry();
+        vi.mocked(registry.tryReserveBackgroundSlot).mockReturnValue(undefined);
+        vi.mocked(registry.hasApprovalChangeCallback).mockReturnValue(
+          approvals,
+        );
+        vi.mocked(registry.assertCanStartBackgroundAgent).mockImplementation(
+          () => {
+            throw new Error('No background agent slots available');
+          },
+        );
+
+        const result = await runFork(
+          forkParams('fork task', { run_in_background: background }),
+        );
+        if (waits) {
+          expect(registry.waitForBackgroundSlot).toHaveBeenCalledOnce();
+          expect(registry.register).toHaveBeenCalledOnce();
+          expect(result.error).toBeUndefined();
+        } else {
+          expect(registry.assertCanStartBackgroundAgent).toHaveBeenCalledWith(
+            'parent-model',
+          );
+          expect(registry.waitForBackgroundSlot).not.toHaveBeenCalled();
+          expect(AgentHeadless.create).not.toHaveBeenCalled();
+          expect(result.error?.message).toContain(
+            'No background agent slots available',
+          );
+          expect(result.returnDisplay).toMatchObject({
+            status: 'failed',
+            executionMode: 'background',
+          });
+        }
       },
     );
 

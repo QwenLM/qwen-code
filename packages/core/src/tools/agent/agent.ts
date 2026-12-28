@@ -1496,6 +1496,7 @@ type PendingConfirmation = Pick<
   AgentResultDisplay,
   | 'pendingConfirmation'
   | 'pendingConfirmationCallId'
+  | 'pendingConfirmationKey'
   | 'pendingConfirmationAgent'
 >;
 
@@ -1764,6 +1765,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       (!untakenAnswers.size && pendingConfirmations.values().next().value) || {
         pendingConfirmation: undefined,
         pendingConfirmationCallId: undefined,
+        pendingConfirmationKey: undefined,
         pendingConfirmationAgent: undefined,
       };
     const preserveProtocolPayloads = !this.config.isInteractive();
@@ -1962,6 +1964,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         pendingConfirmations.set(event.callId, {
           pendingConfirmation: details,
           pendingConfirmationCallId: event.callId,
+          pendingConfirmationKey: randomUUID(),
           pendingConfirmationAgent: undefined,
         });
 
@@ -2005,6 +2008,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         pendingConfirmations.set(callId, {
           pendingConfirmation: nested.pendingConfirmation,
           pendingConfirmationCallId: nested.pendingConfirmationCallId,
+          pendingConfirmationKey: nested.pendingConfirmationKey ?? randomUUID(),
           pendingConfirmationAgent:
             nested.pendingConfirmationAgent ?? nested.subagentName,
         });
@@ -3370,6 +3374,16 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           backgroundOwnerId,
         );
         if (!backgroundSlotReservation) {
+          // Without a background approval UI, waiting here can block the
+          // whole turn behind a parked approval.
+          if (
+            isFork &&
+            this.config.isInteractive() &&
+            !this.config.getExperimentalZedIntegration() &&
+            !registry.hasApprovalChangeCallback()
+          ) {
+            registry.assertCanStartBackgroundAgent(subagentModelId);
+          }
           const queueText = this.formatSlotQueueText(registry.getQueuedCount());
           this.updateDisplay(
             {

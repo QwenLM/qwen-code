@@ -2325,6 +2325,14 @@ describe('BackgroundTaskRegistry', () => {
   });
 
   describe('permission bubbling (pending approvals)', () => {
+    it('tracks when the background approval callback is available', () => {
+      expect(registry.hasApprovalChangeCallback()).toBe(false);
+      registry.setApprovalChangeCallback(vi.fn());
+      expect(registry.hasApprovalChangeCallback()).toBe(true);
+      registry.setApprovalChangeCallback(undefined);
+      expect(registry.hasApprovalChangeCallback()).toBe(false);
+    });
+
     /** Registers `agentId` and parks approval `c1` answered by `respond`. */
     function park(
       agentId: string,

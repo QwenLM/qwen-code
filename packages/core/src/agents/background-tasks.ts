@@ -2020,6 +2020,10 @@ export class BackgroundTaskRegistry {
     this.approvalChangeCallback = cb;
   }
 
+  hasApprovalChangeCallback(): boolean {
+    return this.approvalChangeCallback !== undefined;
+  }
+
   /**
    * Receives each approval that a foreground agent waits for, at any depth,
    * once. For sessions that have a host to ask instead of an inline prompt.
