@@ -142,6 +142,38 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     tmpDirs = [];
   });
 
+  it.each(['worker', 'parent'])(
+    'does not promise the session a shell routed to %s',
+    (target) => {
+      const shellId = 'bg_aabbccdd';
+      const session = vi.fn();
+      const route = vi.fn(() => true);
+      registry.setNotificationCallback(session);
+      registry.setAgentNotificationCallback(target, route);
+      registry.register({
+        shellId,
+        ownerAgentId: 'worker',
+        ownerAncestorAgentIds: ['parent'],
+        command: 'echo ok',
+        cwd,
+        status: 'running',
+        startTime: 1,
+        outputPath: join(cwd, 'owned.output'),
+        abortController: new AbortController(),
+      });
+      const rejection = shellTool.validateToolParams({
+        command: `sleep 5 # intentional-sleep: wait for ${shellId}`,
+        is_background: false,
+      });
+      expect(rejection).toContain('Check the status file when needed');
+      expect(rejection).not.toContain('<task-notification>');
+      expect(rejection).toContain('task_stop');
+      registry.complete(shellId, 0, 2000);
+      expect(route).toHaveBeenCalledOnce();
+      expect(session).not.toHaveBeenCalled();
+    },
+  );
+
   it('only blocks intentional sleep for a complete running shell id in this registry', () => {
     const shellId = 'bg_a1b2c3d4';
     const check = (reason: string) =>
@@ -322,7 +354,10 @@ describe('background shell status sidecar (integration, real spawn)', () => {
         const id = extractPath(text, 'id');
         expect(text).toContain('Do not sleep or poll');
         if (routed) expect(text).toContain(`<task-notification> for ${id}`);
-        else expect(text).not.toContain('<task-notification>');
+        else {
+          expect(text).not.toContain('<task-notification>');
+          expect(text).toContain('Check the status file when needed');
+        }
         expect(text).toContain('read the output file after completion');
         expect(text).not.toContain('/tasks');
         expect(text).not.toMatch(/update_goal|task_stop/);

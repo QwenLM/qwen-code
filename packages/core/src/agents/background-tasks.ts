@@ -908,7 +908,16 @@ export class BackgroundTaskRegistry {
       const parent = entry.parentAgentId;
       const chain = [parent, ...this.getAncestorAgentIds(parent)];
       const cycle = chain.indexOf(entry.agentId);
-      this.shellAncestors.set(entry, cycle < 0 ? chain : chain.slice(0, cycle));
+      const prior = existing && this.shellAncestors.get(existing);
+      const next = cycle < 0 ? chain : chain.slice(0, cycle);
+      // A restart may reuse the task or replace it with a copy. Keep a
+      // missing parent's known suffix only when the new path agrees.
+      const keepPrior =
+        prior &&
+        cycle < 0 &&
+        !this.agents.has(next[next.length - 1]) &&
+        next.every((id, index) => prior[index] === id);
+      this.shellAncestors.set(entry, keepPrior ? prior : next);
     }
     this.agents.set(entry.agentId, entry);
     this.releaseFinishingWaiters(entry.agentId, true);
@@ -1557,7 +1566,27 @@ export class BackgroundTaskRegistry {
    * Only delivery checks liveness. Approval routing still walks live tasks. */
   getAncestorAgentIds(agentId: string): string[] {
     const entry = this.agents.get(agentId);
-    return entry ? [...(this.shellAncestors.get(entry) ?? [])] : [];
+    if (!entry) return [];
+    const saved = this.shellAncestors.get(entry);
+    if (!saved) return [];
+    const chain = [...saved];
+    // Sidecars are recovered in filename order. A missing parent at
+    // registration may now supply the rest of the chain.
+    const seen = new Set([agentId, ...chain]);
+    let tail = chain.at(-1);
+    extend: while (tail) {
+      const parent = this.agents.get(tail);
+      const suffix = parent && this.shellAncestors.get(parent);
+      if (!suffix?.length) break;
+      for (const id of suffix) {
+        if (seen.has(id)) break extend;
+        seen.add(id);
+        chain.push(id);
+      }
+      tail = chain.at(-1);
+    }
+    if (chain.length > saved.length) this.shellAncestors.set(entry, [...chain]);
+    return chain;
   }
 
   /**

@@ -565,7 +565,7 @@ describe('InProcessBackend', () => {
     const notify = set.mock.calls.at(-1)[1];
     const enqueue = vi.spyOn(respawned, 'enqueueMessage');
     expect(notify('display', 'next result')).toBe(true);
-    expect(enqueue).toHaveBeenCalledWith('next result');
+    expect(enqueue).toHaveBeenCalledWith('next result', undefined, undefined);
   });
 
   it('stopAgent reassigns the active agent and removes the stopped id from navigation', async () => {

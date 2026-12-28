@@ -25,6 +25,35 @@ export function confirmShellInputs(inputs: AgentExternalInput[]): void {
   }
 }
 
+// Each agent instance owns its outstanding claims. Abort and teardown may
+// both run, so remove each claim before invoking its fallback.
+export class PendingShellInputs {
+  private readonly pending = new Map<Notice, () => void>();
+
+  track(input: Notice, fallback: () => void): void {
+    this.pending.set(input, fallback);
+    claims.set(input, () => this.pending.delete(input));
+  }
+
+  release(input: Notice): void {
+    const fallback = this.pending.get(input);
+    if (!fallback) return;
+    this.pending.delete(input);
+    claims.delete(input);
+    fallback();
+  }
+
+  releaseAll(queue?: AgentExternalInput[]): void {
+    for (const input of this.pending.keys()) {
+      if (queue) {
+        const index = queue.indexOf(input);
+        if (index >= 0) queue.splice(index, 1);
+      }
+      this.release(input);
+    }
+  }
+}
+
 /** Admission to the queue is tentative until the model stream opens.
  * A hook, timeout or abort may stop the loop even after it drained the queue.
  */
@@ -35,32 +64,19 @@ export function registerHeadlessShellNotifications(
 ): () => void {
   const shells = config.getBackgroundShellRegistry();
   const tasks = config.getBackgroundTaskRegistry();
-  const pending = new Map<Notice, () => void>();
+  const pending = new PendingShellInputs();
   shells.setAgentNotificationCallback(
     agentId,
     (_display, text, _meta, onUndelivered) => {
       if (!canAccept()) return false;
       const input: Notice = { kind: 'notification', text };
       if (!tasks.queueExternalInput(agentId, input)) return false;
-      if (onUndelivered) {
-        pending.set(input, onUndelivered);
-        claims.set(input, () => pending.delete(input));
-      }
+      if (onUndelivered) pending.track(input, onUndelivered);
       return true;
     },
   );
   return () => {
     shells.setAgentNotificationCallback(agentId, undefined);
-    if (!pending.size) return;
-    const queue = tasks.get(agentId)?.pendingMessages;
-    for (const [input, fallback] of pending) {
-      if (queue) {
-        const index = queue.indexOf(input);
-        if (index >= 0) queue.splice(index, 1);
-      }
-      claims.delete(input);
-      pending.delete(input);
-      fallback();
-    }
+    pending.releaseAll(tasks.get(agentId)?.pendingMessages);
   };
 }

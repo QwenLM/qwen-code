@@ -39,7 +39,15 @@ export function runningShellGuidance(config: Config, id: string): string {
     return registry.hasAgentNotificationCallback(owner) ? automatic : status;
   }
   const stop = `To stop the now-background process: \`task_stop({ task_id: '${id}' })\`.`;
-  if (!registry.hasNotificationCallback) {
+  // The sleep guard can reference another agent's shell. The session
+  // cannot count on a notice while an owner or ancestor can accept it.
+  const task = registry.get(id);
+  const routed =
+    task?.ownerAgentId &&
+    [task.ownerAgentId, ...(task.ownerAncestorAgentIds ?? [])].some((agent) =>
+      registry.hasAgentNotificationCallback(agent),
+    );
+  if (!registry.hasNotificationCallback || routed) {
     return `${status}\n${stop}`;
   }
   const next =

@@ -40,7 +40,12 @@ describe('BackgroundAgentResumeService shell delivery', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function seedPaused(sessionId: string, agentId: string, description: string) {
+  function seedPaused(
+    sessionId: string,
+    agentId: string,
+    description: string,
+    parentAgentId: string | null = null,
+  ) {
     const metaPath = getAgentMetaPath(tempDir, sessionId, agentId);
     const outputFile = getAgentJsonlPath(tempDir, sessionId, agentId);
     const timestamp = new Date().toISOString();
@@ -49,7 +54,7 @@ describe('BackgroundAgentResumeService shell delivery', () => {
       agentType: 'researcher',
       description,
       parentSessionId: sessionId,
-      parentAgentId: null,
+      parentAgentId,
       createdAt: timestamp,
       status: 'running',
       subagentName: 'researcher',
@@ -338,6 +343,42 @@ describe('BackgroundAgentResumeService shell delivery', () => {
       scheduler.mockRestore();
       registry.disposeResidentAgent(id);
     }
+  });
+
+  it('recovers the full shell route when sidecars load child first', async () => {
+    seedPaused('ordered', 'a-leaf', 'leaf', 'b-parent');
+    seedPaused('ordered', 'b-parent', 'mid', 'c-root');
+    seedPaused('ordered', 'c-root', 'root');
+    registry.reset();
+    const { service } = createService({ subagent: stubSubagent({}) });
+    const loaded = await service.loadPausedBackgroundAgents('ordered');
+    expect(loaded.map((t) => t.agentId)).toEqual([
+      'a-leaf',
+      'b-parent',
+      'c-root',
+    ]);
+    expect(registry.getAncestorAgentIds('a-leaf')).toEqual([
+      'b-parent',
+      'c-root',
+    ]);
+  });
+
+  it('falls back immediately when a completed resident still has its route', async () => {
+    const id = 'resident';
+    seedPaused('refusal', id, 'continue');
+    const { service, backgroundShellRegistry: shells } = createService({
+      subagent: stubSubagent({}),
+    });
+    const session = startShell(shells, id);
+    await service.resumeBackgroundAgent(id, 'continue');
+    await waitForStatus(id, 'completed');
+    expect(shells.hasAgentNotificationCallback(id)).toBe(true);
+    const queue = vi.spyOn(registry, 'queueExternalInput');
+    shells.complete('late', 0, 2000);
+    expect(queue).toHaveReturnedWith(false);
+    expect(session).toHaveBeenCalledOnce();
+    registry.disposeResidentAgent(id);
+    expect(session).toHaveBeenCalledOnce();
   });
 
   it('declines an aborted resume even while the task still looks running', async () => {

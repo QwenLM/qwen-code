@@ -238,7 +238,7 @@ export class InProcessBackend implements Backend {
     });
     shells.setAgentNotificationCallback(
       config.agentId,
-      (_displayText, modelText) => {
+      (_displayText, modelText, _meta, onUndelivered) => {
         if (
           this.cleanedUp ||
           this.agents.get(config.agentId) !== interactive ||
@@ -247,7 +247,7 @@ export class InProcessBackend implements Backend {
           retireShellRoute();
           return false;
         }
-        interactive.enqueueMessage(modelText);
+        interactive.enqueueMessage(modelText, undefined, onUndelivered);
         return true;
       },
     );

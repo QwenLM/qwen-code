@@ -1197,7 +1197,7 @@ export class AgentCore {
     };
     const commitShells = () => {
       if (!shells.length) return;
-      const delivered = shells;
+      const delivered = shells.filter(isPendingShell);
       shells = [];
       confirmShellInputs(delivered);
       this.emitExternalInputEvents(delivered);
