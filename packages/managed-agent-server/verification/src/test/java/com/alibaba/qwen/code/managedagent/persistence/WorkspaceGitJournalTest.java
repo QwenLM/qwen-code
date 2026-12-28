@@ -491,7 +491,8 @@ class WorkspaceGitJournalTest {
                         "registrationId", "g2", "parentId", PARENT, "sourceJobId", job.operationId()), calls::incrementAndGet));
 
         var failedJob = journal.move(journal.move(job, "running", START, NONE), "failed",
-                Map.of("proof", notDispatchedProof(job.operationId())), NONE);        assertThat(failedJob.state()).isEqualTo("failed");
+                Map.of("proof", notDispatchedProof(job.operationId())), NONE);
+        assertThat(failedJob.state()).isEqualTo("failed");
         var failedRetryIntent = cloneIntent("fresh-key");
         failedRetryIntent.put("sourceJobId", failedJob.operationId());
         var retried = journal.admit("tenant", "actor", "retry-from-failed", "cloneRetry", failedJob.operationId(), HASH,
