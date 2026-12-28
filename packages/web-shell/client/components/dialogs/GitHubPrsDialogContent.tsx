@@ -36,6 +36,7 @@ import type {
 import { useI18n } from '../../i18n';
 import { ManagedPrListTimeout } from '../managed/managed-pr-list-timeout';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
@@ -747,7 +748,7 @@ export function GitHubPrsContentInner({
         debounceTimerRef.current = null;
       }
     }
-    const active = document.activeElement;
+    const active = getShadowAwareActiveElement(contentRef.current);
     if (contentRef.current?.contains(active)) restoreFocus.current = true;
     restoreRowNumberRef.current = null;
     setSelectedPr(null);
@@ -765,13 +766,13 @@ export function GitHubPrsContentInner({
   useLayoutEffect(() => {
     if (!restoreFocus.current) return;
     restoreFocus.current = false;
-    if (document.activeElement === document.body) {
-      const root = contentRef.current;
+    const root = contentRef.current;
+    if (root && isFocusUnclaimed(root.getRootNode())) {
       (
-        root?.querySelector<HTMLElement>(
+        root.querySelector<HTMLElement>(
           '[data-testid="github-prs-retry"], [data-testid="github-prs-refresh"]',
         ) ?? root
-      )?.focus();
+      ).focus();
     }
   });
 
@@ -882,19 +883,19 @@ export function GitHubPrsContentInner({
               clearView(result.available);
             } else {
               setTimedOut(false);
-              const hadFocus = Boolean(
-                contentRef.current?.contains(document.activeElement),
+              if (
+                contentRef.current?.contains(
+                  getShadowAwareActiveElement(contentRef.current),
+                )
+              ) {
+                restoreFocus.current = true;
+              }
+              setSelectedPr((prev) =>
+                prev &&
+                result.pullRequests.some((p) => p.number === prev.number)
+                  ? prev
+                  : null,
               );
-              setSelectedPr((prev) => {
-                if (
-                  prev &&
-                  result.pullRequests.some((p) => p.number === prev.number)
-                ) {
-                  return prev;
-                }
-                if (prev && hadFocus) restoreFocus.current = true;
-                return null;
-              });
             }
             if (result.available && entryId && remainingMs !== undefined) {
               const next = {

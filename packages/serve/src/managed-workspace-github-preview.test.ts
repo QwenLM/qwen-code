@@ -35,16 +35,24 @@ import { runManagedWorkspaceGitHub } from './managed-workspace-github.js';
 import { runManagedRuntimeBootstrap } from './managed-runtime-bootstrap.js';
 import { fetchManagedGitHubGraphQL } from './managed-workspace-github-preview.js';
 
-const gh = vi.hoisted(() => vi.fn());
+const ghState = vi.hoisted(() => ({
+  fn: vi.fn(),
+  realGhPath: null as string | null,
+}));
+const gh = ghState.fn;
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
+  const nodePath = await import('node:path');
   const { promisify } = await import('node:util');
   const execFile = original.execFile.bind(null);
   Object.defineProperty(execFile, promisify.custom, {
-    value: (file: string, args: string[], options: object) =>
-      file === 'gh'
-        ? gh(args, options)
-        : promisify(original.execFile)(file, args, options),
+    value: (file: string, args: string[], options: object) => {
+      const base = nodePath.basename(file).toLowerCase();
+      return file !== ghState.realGhPath &&
+        (file === 'gh' || base === 'gh' || base === 'gh.exe')
+        ? ghState.fn(args, options)
+        : promisify(original.execFile)(file, args, options);
+    },
   });
   return { ...original, execFile };
 });
@@ -207,58 +215,83 @@ describe('managed GitHub preview v1', () => {
   });
   beforeEach(() => {
     gh.mockReset();
+    ghState.realGhPath = null;
   });
   afterAll(() => rmSync(root, { force: true, recursive: true }));
 
   describe('listVerified', () => {
     const request = { ...preview, operation: 'listVerified' };
 
-    it('resolves gh from HOME/.local/bin when PATH lacks gh', async () => {
-      const sandbox = mkdtempSync(path.join(os.tmpdir(), 'gh-fallback-'));
-      try {
-        const emptyBin = path.join(sandbox, 'empty-bin');
-        const home = path.join(sandbox, 'home');
-        const localBin = path.join(home, '.local', 'bin');
-        mkdirSync(emptyBin);
-        mkdirSync(localBin, { recursive: true });
-        const payload = path.join(sandbox, 'payload.json');
-        writeFileSync(payload, list([]).stdout, 'utf8');
-        const script = path.join(localBin, 'gh');
-        writeFileSync(
-          script,
-          `#!/bin/sh\n[ "$GH_TOKEN" = "fallback-token" ] || exit 3\n[ "$GH_PROMPT_DISABLED" = "1" ] || exit 4\nexec /bin/cat "${payload}"\n`,
-        );
-        chmodSync(script, 0o755);
-        const env = {
-          PATH: emptyBin,
-          HOME: home,
-          GH_TOKEN: 'fallback-token',
-        } as NodeJS.ProcessEnv;
-        const result = await fetchManagedGitHubGraphQL(
-          request,
-          'github.com/org/repo',
-          root,
-          env,
-        );
-        expect(result).toMatchObject({
-          kind: 'ok',
-          repositoryId: 'R',
-          repositoryName: 'Org/Repo',
-          pullRequests: [],
-          limit: 30,
-          truncated: false,
-        });
+    it.skipIf(process.platform === 'win32')(
+      'resolves gh from HOME/.local/bin when PATH lacks gh',
+      async () => {
+        const sandbox = mkdtempSync(path.join(os.tmpdir(), 'gh-fallback-'));
+        const shQuote = (value: string) =>
+          "'" + value.replaceAll("'", "'\\''") + "'";
+        try {
+          const emptyBin = path.join(sandbox, 'empty-bin');
+          const home = path.join(sandbox, 'home');
+          const localBin = path.join(home, '.local', 'bin');
+          mkdirSync(emptyBin);
+          mkdirSync(localBin, { recursive: true });
+          const payload = path.join(sandbox, 'payload.json');
+          writeFileSync(payload, list([]).stdout, 'utf8');
+          const script = path.join(localBin, 'gh');
+          writeFileSync(
+            script,
+            `#!/bin/sh\n[ "$GH_TOKEN" = "fallback-token" ] || exit 3\n[ "$GH_PROMPT_DISABLED" = "1" ] || exit 4\nexec ${shQuote(process.execPath)} -e 'process.stdout.write(require("node:fs").readFileSync(process.argv[1],"utf8"))' ${shQuote(payload)}\n`,
+          );
+          chmodSync(script, 0o755);
+          const env = {
+            PATH: emptyBin,
+            HOME: home,
+            GH_TOKEN: 'fallback-token',
+          } as NodeJS.ProcessEnv;
+          ghState.realGhPath = script;
+          const result = await fetchManagedGitHubGraphQL(
+            request,
+            'github.com/org/repo',
+            root,
+            env,
+          );
+          expect(result).toMatchObject({
+            kind: 'ok',
+            repositoryId: 'R',
+            repositoryName: 'Org/Repo',
+            pullRequests: [],
+            limit: 30,
+            truncated: false,
+          });
 
-        expect(resolveGhBinary(env, root)).toBe(script);
-        writeFileSync(script, '#!/bin/sh\nexit 9\n');
-        chmodSync(script, 0o755);
-        await expect(
-          fetchManagedGitHubGraphQL(request, 'github.com/org/repo', root, env),
-        ).rejects.toMatchObject({ code: 9 });
-      } finally {
-        rmSync(sandbox, { recursive: true, force: true });
-      }
-    });
+          expect(resolveGhBinary(env, root)).toBe(script);
+          writeFileSync(script, '#!/bin/sh\nexit 9\n');
+          chmodSync(script, 0o755);
+          await expect(
+            fetchManagedGitHubGraphQL(
+              request,
+              'github.com/org/repo',
+              root,
+              env,
+            ),
+          ).rejects.toMatchObject({ code: 9 });
+
+          ghState.realGhPath = null;
+          gh.mockResolvedValueOnce(list([]));
+          expect(
+            await fetchManagedGitHubGraphQL(
+              request,
+              'github.com/org/repo',
+              root,
+              env,
+            ),
+          ).toMatchObject({ kind: 'ok', pullRequests: [] });
+          expect(gh).toHaveBeenCalledTimes(1);
+        } finally {
+          ghState.realGhPath = null;
+          rmSync(sandbox, { recursive: true, force: true });
+        }
+      },
+    );
     const failed = { protocolVersion: 1, kind: 'listUnavailable' };
     const page = {
       ...empty,

@@ -378,6 +378,131 @@ it('does not pull focus to refresh when SWR drops the open PR while focus is out
   expect(document.activeElement).not.toBe(button('github-prs-refresh'));
 });
 
+it('restores focus to refresh when SWR drops a focused list row', async () => {
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(stale).mockReturnValueOnce(next.promise);
+  await render();
+  const row2 = button('pr-row-2')!;
+  expect(row2).not.toBeNull();
+  await act(async () => {
+    row2.focus();
+  });
+  expect(document.activeElement).toBe(row2);
+  await act(async () => {
+    next.resolve({
+      ...fresh,
+      entryId: 'b',
+      cacheState: 'fresh',
+      pullRequests: [
+        {
+          ...fresh.pullRequests[0],
+          number: 9,
+          title: 'Replacement PR',
+          url: 'https://github.com/a/b/pull/9',
+        },
+      ],
+    });
+  });
+  expect(button('pr-row-2')).toBeNull();
+  expect(button('pr-row-9')).not.toBeNull();
+  expect(document.activeElement).toBe(button('github-prs-refresh'));
+});
+
+it('keeps focus on a surviving list row across SWR replacement', async () => {
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(stale).mockReturnValueOnce(next.promise);
+  await render();
+  const row2 = button('pr-row-2')!;
+  expect(row2).not.toBeNull();
+  await act(async () => {
+    row2.focus();
+  });
+  expect(document.activeElement).toBe(row2);
+  await act(async () => {
+    next.resolve({ ...fresh, entryId: 'b', cacheState: 'fresh' });
+  });
+  expect(document.activeElement).toBe(button('pr-row-2'));
+});
+
+it('does not pull focus to refresh when SWR drops a list row while focus is outside content', async () => {
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(stale).mockReturnValueOnce(next.promise);
+  await render();
+  expect(button('pr-row-2')).not.toBeNull();
+  await act(async () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+  });
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => {
+    next.resolve({
+      ...fresh,
+      entryId: 'b',
+      cacheState: 'fresh',
+      pullRequests: [],
+    });
+  });
+  expect(button('pr-row-2')).toBeNull();
+  expect(document.activeElement).not.toBe(button('github-prs-refresh'));
+});
+
+it('restores focus inside a shadow-DOM portal root when SWR drops the open PR', async () => {
+  files.mockResolvedValue({ available: false });
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(stale).mockReturnValueOnce(next.promise);
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const portal = document.createElement('div');
+  const mount = document.createElement('div');
+  shadow.append(portal, mount);
+  document.body.append(host);
+  const shadowReactRoot = createRoot(mount);
+  try {
+    await act(async () =>
+      shadowReactRoot.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={api}
+              githubPrListCache
+              workspaceId="w"
+              workspaceLabel="Repo"
+              clientId="c"
+              sessions={[]}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    const row2 = shadow.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-row-2"]',
+    )!;
+    await act(async () => row2.click());
+    const back = shadow.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-detail-back"]',
+    )!;
+    await act(async () => back.focus());
+    expect(shadow.activeElement).toBe(back);
+    expect(document.activeElement).toBe(host);
+    await act(async () => {
+      next.resolve({
+        ...fresh,
+        entryId: 'b',
+        cacheState: 'fresh',
+        pullRequests: [],
+      });
+    });
+    const refresh = shadow.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-refresh"]',
+    )!;
+    expect(shadow.querySelector('[data-testid="pr-detail-back"]')).toBeNull();
+    expect(shadow.activeElement).toBe(refresh);
+  } finally {
+    await act(async () => shadowReactRoot.unmount());
+    host.remove();
+  }
+});
+
 it('prefers only default queries and never loops on a stale replacement', async () => {
   list
     .mockResolvedValueOnce(stale)

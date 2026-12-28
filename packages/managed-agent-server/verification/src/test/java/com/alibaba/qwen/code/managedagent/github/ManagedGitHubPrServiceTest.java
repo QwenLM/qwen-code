@@ -229,11 +229,16 @@ class ManagedGitHubPrServiceTest {
         String overWorkspace = "w".repeat(129);
         String maxCwd = "a".repeat(1024);
         String overCwd = "a".repeat(1025);
+        String unicodeCwd600 = "\uD834\uDD1E".repeat(600);
+        String unicodeCwd1024 = "\uD834\uDD1E".repeat(1024);
+        String unicodeCwd1025 = "\uD834\uDD1E".repeat(1025);
         for (var invalid : List.of(
                 Map.<String, Object>of("workspaceId", "", "cacheMode", "prefer"),
                 Map.<String, Object>of("workspaceId", " ", "cacheMode", "prefer"),
                 Map.<String, Object>of("workspaceId", overWorkspace, "cacheMode", "prefer"),
-                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", overCwd, "cacheMode", "prefer"))) {
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", overCwd, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd1025,
+                        "cacheMode", "prefer"))) {
             assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, invalid))
                     .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                         assertThat(error.getStatus()).isEqualTo(400);
@@ -249,6 +254,10 @@ class ManagedGitHubPrServiceTest {
                 Map.of("workspaceId", maxWorkspace, "cacheMode", "prefer"))).isSameAs(ok);
         assertThat(service.listWorkspacePrs(TENANT, ACTOR,
                 Map.of("workspaceId", WORKSPACE, "cwdRelative", maxCwd, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd600, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd1024, "cacheMode", "prefer"))).isSameAs(ok);
     }
 
     @Test
