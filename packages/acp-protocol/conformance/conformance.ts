@@ -31,6 +31,8 @@ import { createSandbox, type Sandbox } from './sandbox.js';
 interface CaseContext {
   daemon: Daemon;
   model: FakeModel;
+  /** The user's home directory, with the settings in `.qwen`. */
+  home: string;
   /** The workspace the child runs in. */
   project: string;
   runtimeDir: string;
@@ -93,6 +95,7 @@ const run = (body: Case) =>
   body({
     daemon: daemon!,
     model: model!,
+    home: sandbox!.home,
     project: sandbox!.project,
     runtimeDir: sandbox!.runtimeDir,
     child,
