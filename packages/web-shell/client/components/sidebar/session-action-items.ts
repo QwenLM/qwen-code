@@ -21,6 +21,13 @@ export type WebShellSidebarSessionInlineActionItem =
   | 'delete';
 
 export interface WebShellSidebarSessionActionsOptions {
+  /** Return an opener only if the host recognizes this verified destination. */
+  getTransferredSessionOpener?: (target: {
+    linkName: string;
+    receiverId: string;
+    workspaceId: string;
+    sessionId: string;
+  }) => (() => void) | undefined;
   /** Session action items to show. Defaults to all. */
   items?: readonly WebShellSidebarSessionActionItem[];
   /**
