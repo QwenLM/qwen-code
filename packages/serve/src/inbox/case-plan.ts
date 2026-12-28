@@ -13,8 +13,11 @@ import { z } from 'zod';
 import { effectiveWatching, isHardBlockerEvent } from './cluster.js';
 import {
   completeInboxDecision,
+  completeInboxDecisionWithUsage,
   INBOX_PROMPT_MAX_BYTES,
   promptText,
+  sanitizeInboxDecisionUsage,
+  type InboxDecisionUsageMetadata,
   type InboxModelRoute,
 } from './conversation-model.js';
 import type { InboxExperienceEntry } from './experience-store.js';
@@ -458,7 +461,19 @@ export async function planInboxCase(input: InboxCasePlanInput) {
       experienceCandidates,
       maintenancePreference(input),
     );
-    const raw = await completeInboxDecision(route, prompt, signal);
+    let raw: string;
+    let usage: InboxDecisionUsageMetadata | undefined;
+    if (policy.mode === 'observe') {
+      const completion = await completeInboxDecisionWithUsage(
+        route,
+        prompt,
+        signal,
+      );
+      raw = completion.text;
+      usage = sanitizeInboxDecisionUsage(completion.metadata, route.apiKey);
+    } else {
+      raw = await completeInboxDecision(route, prompt, signal);
+    }
     if (!trusted() || raw.length > 8192) return human;
     const {
       choice: selected,
@@ -484,14 +499,21 @@ export async function planInboxCase(input: InboxCasePlanInput) {
         ? { targetSessionId: target?.sessionId }
         : {}),
     };
+    if (policy.mode === 'observe') {
+      return {
+        state: 'simulated',
+        decision,
+        mode: 'observe',
+        policyIds: policy.policyIds,
+        ...(usage ? { usage } : {}),
+      } as const;
+    }
     const state =
-      policy.mode === 'observe'
-        ? 'simulated'
-        : option.action === 'escalate_human' || policy.mode === 'assist'
-          ? 'awaiting_user'
-          : option.action === 'defer'
-            ? 'deferred'
-            : 'ready';
+      option.action === 'escalate_human' || policy.mode === 'assist'
+        ? 'awaiting_user'
+        : option.action === 'defer'
+          ? 'deferred'
+          : 'ready';
     return {
       state,
       decision,

@@ -946,6 +946,11 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'OPS_UI_INDEX',
   'OPS_UI_SCRIPT',
   'OPS_UI_STYLES',
+  // Internal operator host model-catalog routes on the isolated internal
+  // listener (operator credential required), never a client capability.
+  'MODEL_CATALOG_GET',
+  'MODEL_CATALOG_PUT',
+  'MODEL_CATALOG_DELETE',
 ]);
 
 /**
