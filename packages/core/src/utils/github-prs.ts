@@ -5,6 +5,7 @@
  */
 
 import { execFile, type ExecFileException } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   accessSync,
   constants as fsConstants,
@@ -4043,11 +4044,19 @@ export async function fetchGitHubPullRequestFiles(
 // `reviewThreads(last: 100)` with each thread's first comment review state
 // and author counts unresolved submitted inline threads, and
 // `latestOpinionatedReviews(last: 20)` reads active approving and
-// changes-requested reviewer logins (~555 max GraphQL nodes instead of
-// 10,100). Raw comment bodies are processed in memory
-// only — never returned verbatim — to derive a bounded sanitized `excerpt` for
-// the winning latest comment and a closed-enum `verification` summary.
+// changes-requested reviewer logins. Only the final reply ID and state are
+// sampled in addition to the first comment. Raw comment bodies are processed
+// in memory only — never returned verbatim — to derive a bounded sanitized
+// `excerpt` for the winning latest comment and a closed-enum `verification` summary.
 const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
+      headRefOid
+      timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+        nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } }
+      }
+      reviewRequests(first: 20) {
+        pageInfo { hasNextPage }
+        nodes { requestedReviewer { ... on User { login } } }
+      }
       comments(last: 15) {
         nodes { id createdAt updatedAt body author { login } }
       }
@@ -4060,16 +4069,21 @@ const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
         }
       }
       latestOpinionatedReviews(last: 20) {
+        pageInfo { hasPreviousPage }
         nodes {
+          id
           state
           submittedAt
+          commit { oid }
           author { login }
         }
       }
       reviewThreads(last: 100) {
         pageInfo { hasPreviousPage }
         nodes {
+          id
           isResolved
+          latest: comments(last: 1) { nodes { id state } }
           comments(first: 1) {
             nodes {
               author { login }
@@ -4092,6 +4106,15 @@ ${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
 export interface GitHubPullRequestCommentActivity {
+  attentionReview?: {
+    headSha: string;
+    requestKey?: string;
+    targetsCurrentHead?: boolean;
+    threadKey?: string;
+    rerequestedAt?: number;
+    noRequests?: true;
+    noThreads?: true;
+  };
   /** GitHub's review decision for the PR; `null` when reported as no decision. */
   reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
@@ -4178,6 +4201,128 @@ function commentNodes(value: unknown): unknown[] {
   if (value === null || typeof value !== 'object') return [];
   const nodes = (value as Record<string, unknown>)['nodes'];
   return Array.isArray(nodes) ? nodes : [];
+}
+
+function completeNodes(value: unknown, limit: number): unknown[] | undefined {
+  const page = value as {
+    nodes?: unknown;
+    pageInfo?: { hasPreviousPage?: unknown };
+  } | null;
+  if (
+    page?.pageInfo?.hasPreviousPage !== false ||
+    !Array.isArray(page.nodes) ||
+    page.nodes.length > limit
+  )
+    return undefined;
+  return page.nodes;
+}
+
+function validNodeId(id: unknown): id is string {
+  return (
+    typeof id === 'string' &&
+    id.length <= 256 &&
+    id.trim().length > 0 &&
+    !hasControlChar(id)
+  );
+}
+
+function attentionKey(ids: string[]): string {
+  return createHash('sha256')
+    .update(JSON.stringify(ids.sort()))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function reviewRequests(record: Record<string, unknown>, headSha: string) {
+  const nodes = completeNodes(record['latestOpinionatedReviews'], 20);
+  if (!nodes) return undefined;
+  const active = new Set(
+    commentNodes(record['reviewRequests']).map(
+      (n) =>
+        (n as { requestedReviewer?: { login?: string } } | null)
+          ?.requestedReviewer?.login,
+    ),
+  );
+  const requests = new Map<string, number>();
+  for (const item of commentNodes(record['timelineItems'])) {
+    const event = item as {
+      createdAt?: string;
+      requestedReviewer?: { login?: string };
+    } | null;
+    const login = event?.requestedReviewer?.login;
+    if (login && active.has(login) && event?.createdAt)
+      requests.set(login, Date.parse(event.createdAt));
+  }
+  let rerequestedAt = Infinity;
+  const ids = new Set<string>();
+  let targetsCurrentHead = false;
+  for (const node of nodes) {
+    const review = node as {
+      id?: unknown;
+      state?: unknown;
+      submittedAt?: unknown;
+      author?: { login?: string };
+      commit?: { oid?: unknown };
+    } | null;
+    if (review?.state === 'APPROVED' || review?.state === 'DISMISSED') continue;
+    const oid = review?.commit?.oid;
+    if (
+      review?.state !== 'CHANGES_REQUESTED' ||
+      !validNodeId(review.id) ||
+      typeof review.submittedAt !== 'string' ||
+      !Number.isFinite(Date.parse(review.submittedAt)) ||
+      typeof oid !== 'string' ||
+      !HEAD_SHA_PATTERN.test(oid)
+    )
+      return undefined;
+    ids.add(review.id);
+    const requested = requests.get(review.author?.login ?? '');
+    rerequestedAt = Math.min(
+      rerequestedAt,
+      requested && requested > Date.parse(review.submittedAt) ? requested : NaN,
+    );
+    targetsCurrentHead ||= oid.toLowerCase() === headSha;
+  }
+  return ids.size
+    ? {
+        requestKey: attentionKey([...ids]),
+        targetsCurrentHead,
+        ...(Number.isFinite(rerequestedAt) ? { rerequestedAt } : {}),
+      }
+    : { noRequests: true as const };
+}
+
+function unresolvedThreadEvidence(value: unknown) {
+  const nodes = completeNodes(value, 100);
+  if (!nodes) return undefined;
+  const ids = new Set<string>();
+  for (const node of nodes) {
+    const thread = node as {
+      id?: unknown;
+      isResolved?: unknown;
+      latest?: unknown;
+      comments?: unknown;
+    } | null;
+    if (thread?.isResolved === true) continue;
+    if (thread?.isResolved !== false) return undefined;
+    const first = commentNodes(thread.comments)[0] as
+      | { pullRequestReview?: { state?: unknown } }
+      | undefined;
+    if (first?.pullRequestReview?.state === 'PENDING') continue;
+    const last = commentNodes(thread.latest)[0] as
+      | { id?: unknown; state?: unknown }
+      | undefined;
+    if (
+      !validNodeId(thread.id) ||
+      !validNodeId(last?.id) ||
+      last.state !== 'SUBMITTED'
+    )
+      return undefined;
+    ids.add(JSON.stringify([thread.id, last.id]));
+  }
+  return ids.size
+    ? { threadKey: attentionKey([...ids]) }
+    : { noThreads: true as const };
 }
 
 /** Parse one GraphQL pullRequest node into bounded comment/thread/approver metadata. */
@@ -4292,7 +4437,21 @@ function parseGhPrCommentActivityRecord(
     ? mapReviewDecision(record['reviewDecision'])
     : undefined;
 
+  const head = record['headRefOid'];
+  const headSha =
+    typeof head === 'string' && HEAD_SHA_PATTERN.test(head)
+      ? head.toLowerCase()
+      : undefined;
   return {
+    ...(headSha
+      ? {
+          attentionReview: {
+            headSha,
+            ...reviewRequests(record, headSha),
+            ...unresolvedThreadEvidence(threadsContainer),
+          },
+        }
+      : {}),
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(latestComment ? { latestComment } : {}),
     ...(recentComments.length > 0 ? { recentComments } : {}),

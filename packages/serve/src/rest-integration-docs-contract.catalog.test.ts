@@ -196,6 +196,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       commentId: true,
     };
     const activityFields: Record<keyof SessionPrActivity, true> = {
+      inboxAttention: true,
       observedAt: true,
       commentsObservedAt: true,
       headSha: true,
@@ -236,6 +237,20 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       commentId: 'IC_verify_1',
     };
     const fullActivity: SessionPrActivity = {
+      inboxAttention: {
+        headSha: 'abcdef1',
+        observedAt: '2026-12-12T00:00:00Z',
+        validUntil: '2026-12-12T00:10:00Z',
+        complete: false,
+        reasons: [
+          {
+            kind: 'thread',
+            key: 'thread',
+            state: 'action',
+            evidence: 'unresolved',
+          },
+        ],
+      },
       observedAt: '2026-12-12T00:00:00Z',
       commentsObservedAt: '2026-12-12T00:00:00Z',
       headSha: 'abcdef1',

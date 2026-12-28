@@ -4558,6 +4558,50 @@
             "type": "string",
             "pattern": "^[0-9a-fA-F]{7,64}$"
           },
+          "inboxAttention": {
+            "type": "object",
+            "description": "Advisory PR attention snapshot, not an execution or approval signal. Incomplete or expired evidence cannot establish resolution.",
+            "required": [
+              "headSha",
+              "observedAt",
+              "validUntil",
+              "complete",
+              "reasons"
+            ],
+            "properties": {
+              "headSha": { "type": "string", "pattern": "^[0-9a-fA-F]{7,64}$" },
+              "observedAt": { "type": "string", "format": "date-time" },
+              "validUntil": { "type": "string", "format": "date-time" },
+              "complete": { "type": "boolean" },
+              "reasons": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "required": ["kind", "key", "state", "evidence"],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": ["review", "thread", "ci", "conflict", "behind"]
+                    },
+                    "key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": ["action", "waiting", "unknown", "cleared"]
+                    },
+                    "evidence": {
+                      "type": "string",
+                      "pattern": "^[a-z_]{1,64}$"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "isDraft": {
             "type": "boolean"
           },

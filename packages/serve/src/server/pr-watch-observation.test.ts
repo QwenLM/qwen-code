@@ -2328,8 +2328,10 @@ describe('runPrWatchObservationTick', () => {
     } as unknown as WorkspaceRuntime;
   }
 
-  it('claims ownership, observes the bound PR and advances the offset', async () => {
-    const view = vi.fn(async (url: string) => okResult(url));
+  it('persists attention during the existing tick without another view', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { reviewDecision: 'changes_requested' }),
+    );
     const offsets = new Map<string, number>();
     const result = await runPrWatchObservationTick(
       [runtime('/ws')],
@@ -2346,7 +2348,16 @@ describe('runPrWatchObservationTick', () => {
     expect(view).toHaveBeenCalledTimes(1);
     expect(offsets.get('/ws')).toBe(1);
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    expect((await readPrWatchState(dir, id)).kind).toBe('state');
+    expect(await readPrWatchState(dir, id)).toMatchObject({
+      kind: 'state',
+      state: {
+        reviewDecision: 'changes_requested',
+        inboxAttention: {
+          complete: false,
+          reasons: [{ kind: 'review', state: 'action' }],
+        },
+      },
+    });
   });
 
   it('prunes unbound watch files for observation-only ticks on complete scans and preserves them on partial scans (R2-16)', async () => {

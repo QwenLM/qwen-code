@@ -14,6 +14,8 @@ import {
 } from '@qwen-code/channel-github/pr-ci-failure';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  isPrAttention,
+  type PrAttention,
   isValidSessionPrCommentActivity,
   isValidSessionPrMergeStateStatus,
   isValidSessionPrUnresolvedReviewThreadAuthors,
@@ -108,6 +110,7 @@ export interface AutofixWatchOwner {
 
 export interface PrWatchState {
   pr: PrWatchIdentity;
+  inboxAttention?: PrAttention;
   autofix?: AutofixWatchOwner;
   lastBoundAt?: string;
   observedAt?: string;
@@ -1112,6 +1115,10 @@ export function parsePrWatchState(
       number: state.pr.number,
     },
     ...(owner ? { autofix: owner } : {}),
+    ...(isPrAttention(state.inboxAttention) &&
+    state.inboxAttention.headSha === state.headSha
+      ? { inboxAttention: state.inboxAttention }
+      : {}),
     ...(state.lastBoundAt !== undefined
       ? { lastBoundAt: state.lastBoundAt }
       : {}),

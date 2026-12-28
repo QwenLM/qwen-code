@@ -26,6 +26,45 @@ describe('isDaemonSessionPrInfo', () => {
     }
   });
 
+  it('accepts only bounded, unique inbox reasons for the activity head', () => {
+    const headSha = 'abcdef1';
+    const observedAt = '2026-12-10T00:00:00Z';
+    const reason = {
+      kind: 'ci',
+      key: 'ci:1',
+      state: 'action',
+      evidence: 'failed',
+    };
+    const summary = {
+      headSha,
+      observedAt,
+      validUntil: '2026-12-10T00:02:00Z',
+      complete: true,
+      reasons: [reason],
+    };
+    const accepts = (inboxAttention: unknown) =>
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { headSha, observedAt, inboxAttention },
+      });
+    expect(accepts(summary)).toBe(true);
+    expect(accepts(undefined)).toBe(true);
+    expect(accepts({ ...summary, headSha: 'abcdef2' })).toBe(false);
+    expect(accepts({ ...summary, validUntil: 'bad' })).toBe(false);
+    expect(accepts({ ...summary, reasons: [reason, reason] })).toBe(false);
+    for (const invalid of [
+      { kind: 'other' },
+      { key: ' ' },
+      { key: 'x'.repeat(257) },
+      { state: 'done' },
+      { evidence: 1 },
+    ]) {
+      expect(
+        accepts({ ...summary, reasons: [{ ...reason, ...invalid }] }),
+      ).toBe(false);
+    }
+  });
+
   it('rejects a state outside the enum', () => {
     // A dropped or inverted state clause would change what
     // DaemonClient's `body.prs.filter(isDaemonSessionPrInfo)` and the

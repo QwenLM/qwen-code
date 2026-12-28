@@ -46,6 +46,84 @@ const issue = {
 } as const;
 
 describe('InboxEvents', () => {
+  it('changes PR attention versions when a stable reason key changes', () => {
+    const inbox = new InboxEvents();
+    const base = {
+      ...pr,
+      activity: {
+        ...pr.activity!,
+        headSha: 'head-a',
+        inboxAttention: {
+          headSha: 'head-a',
+          observedAt: idle.createdAt,
+          validUntil: '2026-12-01T01:10:00Z',
+          complete: true,
+          reasons: [
+            {
+              kind: 'ci' as const,
+              key: 'run-1',
+              state: 'action' as const,
+              evidence: 'checks_failed',
+            },
+          ],
+        },
+      },
+    };
+    inbox.prs('a', 's', [base]);
+    const first = inbox.current(visible)[0]!;
+    const firstFingerprint = inbox.fingerprintOf(first.id);
+    inbox.prs('a', 's', [
+      {
+        ...base,
+        activity: {
+          ...base.activity!,
+          inboxAttention: {
+            ...base.activity!.inboxAttention!,
+            reasons: [
+              {
+                kind: 'ci' as const,
+                key: 'run-2',
+                state: 'action' as const,
+                evidence: 'checks_failed',
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    const second = inbox.current(visible)[0]!;
+    expect(second.version).not.toBe(first.version);
+    expect(inbox.fingerprintOf(second.id)).not.toBe(firstFingerprint);
+  });
+
+  it('does not create an attention row for a complete waiting-only snapshot', () => {
+    const inbox = new InboxEvents();
+    inbox.prs('a', 's', [
+      {
+        ...pr,
+        activity: {
+          ...pr.activity!,
+          reviewDecision: 'changes_requested',
+          inboxAttention: {
+            headSha: 'head-a',
+            observedAt: idle.createdAt,
+            validUntil: '2026-12-01T01:10:00Z',
+            complete: true,
+            reasons: [
+              {
+                kind: 'review',
+                key: 'review-1',
+                state: 'waiting',
+                evidence: 'rerequested',
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    expect(inbox.current(visible)).toEqual([]);
+  });
+
   it('requires an observed completion edge, not cold idle, missing rows or reload', () => {
     const inbox = new InboxEvents();
     inbox.session('a', idle);

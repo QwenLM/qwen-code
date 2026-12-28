@@ -7,6 +7,7 @@
 import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import lockfile from 'proper-lockfile';
 import { isNodeError } from '../utils/errors.js';
 import { atomicWriteJSON } from '../utils/atomicFileWrite.js';
@@ -105,8 +106,24 @@ export function isValidSessionPrMergeStateStatus(
   );
 }
 
+export type PrAttentionReason = {
+  kind: 'review' | 'thread' | 'ci' | 'conflict' | 'behind';
+  key: string;
+  state: 'action' | 'waiting' | 'unknown' | 'cleared';
+  evidence: string;
+};
+
+export type PrAttention = {
+  headSha: string;
+  observedAt: string;
+  validUntil: string;
+  complete: boolean;
+  reasons: PrAttentionReason[];
+};
+
 export interface SessionPrActivity {
   observedAt: string;
+  inboxAttention?: PrAttention;
   /** Last successful comment-activity query; absent when never read or failing. */
   commentsObservedAt?: string;
   headSha?: string;
@@ -440,6 +457,41 @@ function isValidReviewerLoginList(
   );
 }
 
+export function isPrAttention(value: unknown): value is PrAttention {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Partial<PrAttention>;
+  if (
+    typeof v.headSha !== 'string' ||
+    !/^[0-9a-f]{7,64}$/i.test(v.headSha) ||
+    !isValidTimestamp(v.observedAt) ||
+    !isValidTimestamp(v.validUntil) ||
+    typeof v.complete !== 'boolean' ||
+    !Array.isArray(v.reasons) ||
+    v.reasons.length > 5
+  ) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const reason of v.reasons) {
+    if (
+      !reason ||
+      !['review', 'thread', 'ci', 'conflict', 'behind'].includes(reason.kind) ||
+      seen.has(reason.kind) ||
+      !['action', 'waiting', 'unknown', 'cleared'].includes(reason.state) ||
+      typeof reason.key !== 'string' ||
+      reason.key.length > 256 ||
+      !reason.key.trim() ||
+      hasControlOrBidiCharacter(reason.key) ||
+      typeof reason.evidence !== 'string' ||
+      !/^[a-z_]{1,64}$/.test(reason.evidence)
+    ) {
+      return false;
+    }
+    seen.add(reason.kind);
+  }
+  return true;
+}
+
 function isValidActivity(value: unknown): value is SessionPrActivity {
   if (value === null || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
@@ -450,6 +502,9 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
     (v['headSha'] === undefined ||
       (typeof v['headSha'] === 'string' &&
         /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&
+    (v['inboxAttention'] === undefined ||
+      (isPrAttention(v['inboxAttention']) &&
+        v['inboxAttention'].headSha === v['headSha'])) &&
     (v['isDraft'] === undefined || typeof v['isDraft'] === 'boolean') &&
     (v['mergeable'] === undefined ||
       v['mergeable'] === 'mergeable' ||
@@ -1505,6 +1560,7 @@ export function sameSessionPrActivity(
     left.observedAt === right.observedAt &&
     left.commentsObservedAt === right.commentsObservedAt &&
     left.headSha === right.headSha &&
+    isDeepStrictEqual(left.inboxAttention, right.inboxAttention) &&
     left.isDraft === right.isDraft &&
     left.mergeable === right.mergeable &&
     left.mergeStateStatus === right.mergeStateStatus &&

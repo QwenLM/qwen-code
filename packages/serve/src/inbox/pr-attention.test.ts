@@ -1,0 +1,248 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, it } from 'vitest';
+import {
+  parsePrWatchState,
+  type PrWatchState,
+} from '../server/pr-watch-store.js';
+import { derivePrAttention } from './pr-attention.js';
+
+const headSha = '7b00a36'.padEnd(40, '0');
+const observedAt = '2026-12-28T04:40:00.000Z';
+const current: PrWatchState = {
+  pr: { host: 'github.com', repo: 'QwenLM/qwen-code', number: 21206 },
+  headSha,
+  state: 'open',
+  observedAt,
+  commentsObservedAt: observedAt,
+  detailObservedAt: observedAt,
+  checks: 'pending',
+  mergeableObserved: 'mergeable',
+  mergeStateStatus: 'blocked',
+  reviewDecision: 'changes_requested',
+};
+const review = {
+  headSha,
+  requestKey: 'r1',
+  targetsCurrentHead: false,
+  noThreads: true,
+} as const;
+const interval = 300000;
+
+it('distinguishes #21206 from a confirmed re-review after the new head', () => {
+  const first = derivePrAttention(undefined, current, interval, review);
+  expect(first).toMatchObject({
+    complete: false,
+    validUntil: '2026-12-28T04:50:00.000Z',
+    reasons: [{ state: 'unknown', evidence: 'prior_review' }],
+  });
+  const restored = parsePrWatchState({ ...current, inboxAttention: first });
+  expect(restored?.inboxAttention).toEqual(first);
+  const later = { ...current, observedAt: '2026-12-28T04:45:00Z' };
+  const next = { ...review, rerequestedAt: Date.parse('2026-12-28T04:41:00Z') };
+  const waiting = derivePrAttention(restored!, later, interval, next);
+  expect(waiting).toMatchObject({
+    complete: true,
+    reasons: [{ state: 'waiting', evidence: 'rerequested' }],
+  });
+  const withThread = { ...current, unresolvedReviewThreads: 1 };
+  const before = derivePrAttention(undefined, withThread, interval, {
+    ...review,
+    noThreads: undefined,
+    threadKey: 'thread1',
+  });
+  expect(
+    derivePrAttention(
+      { ...withThread, inboxAttention: before },
+      later,
+      interval,
+      next,
+    )?.reasons[0]?.state,
+  ).toBe('waiting');
+  const skipped = derivePrAttention(
+    { ...later, inboxAttention: waiting },
+    later,
+    interval,
+  );
+  expect(skipped?.reasons[0]?.state).toBe('waiting');
+  expect(
+    derivePrAttention(
+      { ...later, inboxAttention: skipped },
+      later,
+      interval,
+      next,
+    )?.reasons[0]?.state,
+  ).toBe('waiting');
+  const late = '2026-12-28T05:00:00Z';
+  expect(
+    derivePrAttention(
+      restored!,
+      {
+        ...current,
+        observedAt: late,
+        detailObservedAt: late,
+        checks: 'failing',
+      },
+      interval,
+    ),
+  ).toMatchObject({
+    complete: false,
+    validUntil: '2026-12-28T05:10:00.000Z',
+    reasons: [{ state: 'unknown' }, { state: 'action' }],
+  });
+  expect(
+    derivePrAttention(restored!, later, interval, {
+      ...next,
+      rerequestedAt: Date.parse(observedAt),
+    })?.reasons[0]?.state,
+  ).toBe('unknown');
+  expect(
+    derivePrAttention(
+      restored!,
+      { ...later, checks: 'failing' },
+      interval,
+      next,
+      'ci:2:1',
+    )?.reasons,
+  ).toMatchObject([{ state: 'waiting' }, { state: 'action', key: 'ci:2:1' }]);
+  expect(
+    derivePrAttention(restored!, later, interval, { ...next, requestKey: 'r2' })
+      ?.reasons[0]?.state,
+  ).toBe('action');
+});
+
+it('preserves blockers on incomplete, truncated, expired or cross-head reads', () => {
+  const state = { ...current, unresolvedReviewThreads: 1 };
+  const inboxAttention = derivePrAttention(undefined, state, interval, {
+    headSha,
+    threadKey: 't1',
+    requestKey: 'r1',
+    targetsCurrentHead: true,
+  });
+  const previous = { ...state, inboxAttention };
+  for (const summary of [
+    derivePrAttention(previous, current, interval),
+    derivePrAttention(
+      previous,
+      { ...current, unresolvedReviewThreadsTruncated: true },
+      interval,
+      review,
+    ),
+    derivePrAttention(
+      previous,
+      { ...current, observedAt: '2026-12-28T04:55:00Z' },
+      interval,
+      review,
+    ),
+    derivePrAttention(previous, current, interval, {
+      ...review,
+      headSha: 'a'.repeat(40),
+    }),
+  ]) {
+    expect(summary).toMatchObject({
+      complete: false,
+      reasons: [{ state: 'action' }, { state: 'action', key: 't1' }],
+    });
+  }
+  expect(
+    derivePrAttention(
+      previous,
+      { ...current, reviewDecision: 'approved' },
+      interval,
+      { headSha, noThreads: true, noRequests: true },
+    )?.reasons,
+  ).toMatchObject([{ state: 'cleared' }, { state: 'cleared' }]);
+});
+
+it('starts a new generation when a cleared merge blocker recurs', () => {
+  const sample = { headSha, noThreads: true, noRequests: true } as const;
+  const blocked: PrWatchState = {
+    ...current,
+    reviewDecision: 'approved',
+    checks: 'passing',
+    mergeableObserved: 'conflicting',
+    mergeStateStatus: 'behind',
+  };
+  const first = derivePrAttention(undefined, blocked, interval, sample)!;
+  const cleared = derivePrAttention(
+    { ...blocked, inboxAttention: first },
+    {
+      ...blocked,
+      observedAt: '2026-12-28T04:45:00Z',
+      detailObservedAt: '2026-12-28T04:45:00Z',
+      mergeableObserved: 'mergeable',
+      mergeStateStatus: 'clean',
+    },
+    interval,
+    sample,
+  )!;
+  const recurring = derivePrAttention(
+    {
+      ...blocked,
+      inboxAttention: cleared,
+    },
+    {
+      ...blocked,
+      observedAt: '2026-12-28T04:50:00Z',
+      detailObservedAt: '2026-12-28T04:50:00Z',
+    },
+    interval,
+    sample,
+  )!;
+  expect(recurring.reasons).toMatchObject([
+    { kind: 'conflict', state: 'action', key: 'conflict:2026-12-28T04:50:00Z' },
+    { kind: 'behind', state: 'action', key: 'behind:2026-12-28T04:50:00Z' },
+  ]);
+});
+
+it('tracks checks and merge gates independently without emitting healthy cards', () => {
+  const good: PrWatchState = {
+    ...current,
+    reviewDecision: 'approved',
+    checks: 'passing',
+    mergeStateStatus: 'clean',
+  };
+  const sample = { headSha, noThreads: true, noRequests: true } as const;
+  expect(derivePrAttention(undefined, good, interval, sample)).toBeUndefined();
+  const failing: PrWatchState = {
+    ...good,
+    checks: 'failing',
+    mergeableObserved: 'conflicting',
+    mergeStateStatus: 'behind',
+  };
+  failing.inboxAttention = derivePrAttention(
+    undefined,
+    failing,
+    interval,
+    sample,
+  );
+  expect(failing.inboxAttention?.reasons.map((r) => r.kind)).toEqual([
+    'ci',
+    'conflict',
+    'behind',
+  ]);
+  expect(
+    derivePrAttention(failing, { ...good, checks: 'pending' }, interval, sample)
+      ?.reasons,
+  ).toMatchObject([
+    { state: 'waiting' },
+    { state: 'cleared' },
+    { state: 'cleared' },
+  ]);
+  expect(
+    derivePrAttention(failing, { ...good, checks: 'none' }, interval, sample)
+      ?.reasons[0]?.state,
+  ).not.toBe('cleared');
+  expect(
+    derivePrAttention(failing, good, interval, sample)?.reasons.every(
+      (r) => r.state === 'cleared',
+    ),
+  ).toBe(true);
+  expect(
+    derivePrAttention(failing, { ...good, state: 'merged' }, interval),
+  ).toBeUndefined();
+});

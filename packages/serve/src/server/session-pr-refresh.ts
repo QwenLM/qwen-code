@@ -494,6 +494,9 @@ function activityFromWatchState(
   if (state.state !== undefined && state.state !== 'open') return undefined;
   return {
     observedAt: state.detailObservedAt,
+    ...(state.inboxAttention && state.inboxAttention.headSha === state.headSha
+      ? { inboxAttention: structuredClone(state.inboxAttention) }
+      : {}),
     ...(state.commentsObservedAt !== undefined
       ? { commentsObservedAt: state.commentsObservedAt }
       : {}),
@@ -654,6 +657,7 @@ async function watchProjectionForBinding(
           (!Number.isFinite(watchCommentsAt) ||
             watchCommentsAt < sidecarCommentsAt);
         if (watchHasOlderComments) {
+          delete activity.inboxAttention;
           activity.commentsObservedAt = previousActivity.commentsObservedAt;
           if (previousActivity.approvedBy !== undefined) {
             activity.approvedBy = [...previousActivity.approvedBy];
@@ -1837,6 +1841,7 @@ export async function refreshBoundSessionPr(
   options: {
     archiveCoordinator?: SessionPrArchiveLane;
     prWatch: PrWatchObservationTickDeps;
+    intervalMs?: number;
     onClaimed: () => void;
     signal?: AbortSignal;
     suppressTransitionFiles?: Set<string>;
@@ -1968,6 +1973,7 @@ export async function refreshBoundSessionPr(
         : {}),
       ...(options.signal ? { signal: options.signal } : {}),
       rateLimitedScopes,
+      intervalMs: options.intervalMs ?? DEFAULT_SESSION_PR_REFRESH_INTERVAL_MS,
       onCommentsObserved: () => {
         commentsObserved = true;
       },
@@ -2641,6 +2647,7 @@ export function startSessionPrRefreshTimer(deps: {
         const res = await refreshBoundSessionPr(runtime, sessionId, prNumber, {
           archiveCoordinator: deps.getArchiveCoordinator?.(),
           prWatch: watchDeps,
+          intervalMs,
           onClaimed: () => {
             activeWatchDir = watchDeps.watchDir;
           },

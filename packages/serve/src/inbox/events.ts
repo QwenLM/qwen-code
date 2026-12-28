@@ -482,12 +482,16 @@ export class InboxEvents {
         const fresh =
           a.commentsObservedAt &&
           Date.parse(a.commentsObservedAt) >= Date.parse(a.observedAt);
+        const attentionAction = a.inboxAttention?.complete
+          ? a.inboxAttention.reasons.some((reason) => reason.state === 'action')
+          : true;
         if (
-          a.checks === 'failing' ||
-          a.mergeable === 'conflicting' ||
-          a.reviewDecision === 'changes_requested' ||
-          threads > 0 ||
-          a.mergeStateStatus === 'behind'
+          attentionAction &&
+          (a.checks === 'failing' ||
+            a.mergeable === 'conflicting' ||
+            a.reviewDecision === 'changes_requested' ||
+            threads > 0 ||
+            a.mergeStateStatus === 'behind')
         ) {
           this.clearResolvedPrAttention(id);
           this.put(
@@ -495,6 +499,10 @@ export class InboxEvents {
             'pr_attention',
             [
               a.headSha,
+              ...(a.inboxAttention?.reasons
+                .filter((reason) => reason.state === 'action')
+                .map((reason) => `${reason.kind}:${reason.key}`)
+                .sort() ?? []),
               a.checks,
               a.failingChecksTotal,
               a.failingChecks,
