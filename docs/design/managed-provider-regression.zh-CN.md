@@ -14,7 +14,7 @@
 
 ## Provider 矩阵
 
-- **Local** — `DeploymentEvidenceTest.withdrawalAfterLocalPlaceholderAllowsSameSeedRetry` 模拟占位和同种子重试，不启动进程。另有 `DurableLocalProcessRuntimeProvisionerTest` 使用本地进程与存储验证原 Worker 接管，并由 `drainedStopTombstonesTheExactWorkerAndConfirmsItsExit` 验证退出。退出不证明数据已擦除。
+- **Local** — `DeploymentEvidenceTest.withdrawalAfterLocalPlaceholderAllowsSameSeedRetry` 模拟占位和同种子重试，不启动进程。另有 `DurableLocalProcessRuntimeProvisionerTest` 使用本地进程与存储验证原 Worker 接管，并由 `drainedStopTombstonesTheExactWorkerAndConfirmsItsExit` 验证原 Worker 墓碑与退出。退出不证明数据已擦除。
 - **SSH** — `DeploymentEvidenceProviderTest` 使用 `SshRuntimeProvisioner`、模拟 bootstrap 和回环 HTTP。记录意图后撤销可阻止启动；更新证明后沿用句柄和种子。另有 `SshRuntimeInteropTest` 通过回环 SSH 验证 master 接管、执行、排空回执和 PID 退出，不是远端部署。
 - **external-scratch** — 新增 `DeploymentEvidenceProviderTest.scratchExpiryDuringObservationDeniesReuseWithoutReplacingPlacement`，使用 `ExternalRuntimeProvisioner`、模拟客户端和模拟身份核验。缺证明时预期零次 provision，随后允许分配一次。在观察存活资源期间将时钟推进到撤销可信截止时间：即使返回 `RUNNING`，`warm` 也必须以 `runtime_deployment_evidence_required` 拒绝。更高版本快照应恢复原租约且不重新分配。另有 `ExternalRuntimeWorkerFaultGateTest` 使用 CLI Worker 和模拟分配器。释放或遗忘落位不等于排空停止回执。
 - **external-workspace** — `DeploymentEvidenceProviderTest` 使用 `ExternalWorkspaceProvisioner`、模拟注册和客户端。分配调用前撤销仍保留句柄和种子供重试。`ExternalWorkspaceProvisionerTest` 覆盖原端点重连及满足条件时的排空。`RuntimeExternalWorkspaceDrainTest.withdrawalAfterAuthorizationStillDrainsWithoutReplay` 模拟不重放及 `detach → ack → stop → cleanup`。仅凭 Worker 回执无法证明宿主终止或数据已擦除。
