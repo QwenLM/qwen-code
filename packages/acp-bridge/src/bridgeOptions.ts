@@ -895,6 +895,12 @@ export const MAX_SUB_SESSION_NAME_CHARS = 200;
  * the `create_sub_session` tool requests a sub-session.
  */
 export interface CreateSubSessionInfo {
+  /** Host-owned authorization for a new, local plan implementation. */
+  approvedPlan?: {
+    mode: ApprovalMode;
+    cwd: string;
+    assertCurrent(): void;
+  };
   isolation?: 'worktree';
   /** Stack the new worktree on another session's committed HEAD in the same
    * workspace. Requires `isolation: 'worktree'`; excludes `baseRef`. */

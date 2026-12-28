@@ -2069,6 +2069,8 @@ export function createSubSessionLauncher(
     // The caller's tool never saw a person's launch, so the daemon reports
     // its completion even for a new session in this workspace.
     const byPerson = byPersonLocal || remote?.byPerson === true;
+    const plan = info.approvedPlan;
+    plan?.assertCurrent();
     if (stopAc.signal.aborted) {
       throw new Error(
         'The daemon is shutting down; cannot create a sub-session.',
@@ -2103,6 +2105,9 @@ export function createSubSessionLauncher(
       inheritedAutomaticMemory =
         callerSnapshot?.automaticMemoryOptOut === true ? 'off' : undefined;
       standalone = isReservedStandaloneSessionSourceType(caller.sourceType);
+      if (plan && (standalone || isolatedWorkspace)) {
+        throw new Error('Plan implementation requires a local workspace.');
+      }
       standaloneService = standalone
         ? getStandaloneSessionService?.()
         : undefined;
@@ -2161,7 +2166,8 @@ export function createSubSessionLauncher(
           : 'This workspace uses consensus approvals and does not support tool follow-ups. Open the destination session and send the message there.',
       );
     }
-    const reportsBack = notifySentCompletion || remote || reusing || byPerson;
+    const reportsBack =
+      !plan && (notifySentCompletion || remote || reusing || byPerson);
     const report =
       info.completion === 'sent' && reportsBack
         ? (remote?.report ?? localReport)
@@ -2262,7 +2268,8 @@ export function createSubSessionLauncher(
     let onPromptDispatched: (() => void) | undefined;
     const named = remote !== undefined || assertLocalCurrent !== undefined;
     const guardedSent =
-      info.completion === 'sent' && (named || info.isolation === 'worktree');
+      info.completion === 'sent' &&
+      (named || !!plan || info.isolation === 'worktree');
     let worktree: BridgeSession['worktree'];
     let worktreeAllowedRoots: string[] | undefined;
     const failedSpawnTeardowns: Array<Promise<boolean>> = [];
@@ -2603,6 +2610,10 @@ export function createSubSessionLauncher(
         const startupConfig = selection.startupConfig;
         const spawning = bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
+          ...(plan ? { approvalMode: plan.mode } : {}),
+          ...(plan && plan.cwd !== boundWorkspace
+            ? { initialCwd: { path: plan.cwd, allowedRoots: [plan.cwd] } }
+            : {}),
           ...(startupConfig ? { startupConfig } : {}),
           ...(selection.modelServiceId
             ? { modelServiceId: selection.modelServiceId }
@@ -2667,7 +2678,8 @@ export function createSubSessionLauncher(
       // Without the marker on disk, a restart would let the child delegate
       // again and lose where it came from.
       if (
-        (remote?.link ||
+        (plan ||
+          remote?.link ||
           (maxDepth > 1 && !byPerson && !isScheduledTaskRunSource(info))) &&
         !reusing &&
         sub.parentSessionPersisted !== true
@@ -2711,7 +2723,25 @@ export function createSubSessionLauncher(
             approvalModeBeforeStart?: ApprovalMode;
           }
         | undefined;
-      if (remote || localToolFollowUp) {
+      if (plan) {
+        const child = await readApprovalMode(bridge, sessionId);
+        dispatchApproval = {
+          expectedApprovalMode: plan.mode,
+          assertCanDispatch() {
+            plan.assertCurrent();
+            child.assertCurrent();
+            if (
+              child.mode !== plan.mode ||
+              bridge.getSessionExecutionSnapshot(sessionId).effectiveCwd !==
+                plan.cwd
+            ) {
+              throw new Error(
+                'Sub-session permissions or working directory differ from the approved plan.',
+              );
+            }
+          },
+        };
+      } else if (remote || localToolFollowUp) {
         let childApproval = await readApprovalMode(bridge, sessionId);
         const originalMode = childApproval.mode;
         if (originalMode === undefined) {
@@ -2760,8 +2790,8 @@ export function createSubSessionLauncher(
             ? { approvalModeBeforeStart: originalMode }
             : {}),
         };
-        dispatchApproval.assertCanDispatch();
       }
+      dispatchApproval?.assertCanDispatch();
 
       if (!reusing) {
         try {

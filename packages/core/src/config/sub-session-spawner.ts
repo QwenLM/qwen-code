@@ -14,6 +14,8 @@
  * sub-session and run a prompt in it. */
 export interface SubSessionSpawnRequest {
   prompt: string;
+  /** Issued to exit_plan_mode by the daemon after explicit approval. */
+  planApprovalId?: string;
   isolation?: 'worktree';
   /** Stack the new worktree on another session's committed HEAD in the same
    * workspace. Requires `isolation: 'worktree'`; excludes `baseRef`. */
