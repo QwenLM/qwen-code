@@ -80,6 +80,7 @@ import type {
   ManagedAgentProvider,
   ManagedAgentWorkspace,
   ManagedApprovalMode,
+  ManagedModelOption,
   ManagedSessionOptions,
   ManagedModelPreset,
   ManagedInputBlock,
@@ -105,6 +106,7 @@ import {
   useComputeNodesMessages,
 } from './compute-nodes/compute-nodes-messages';
 import {
+  directoryProbeReason,
   pathBasename,
   PersonalWorkerDirectoryBrowser,
 } from './compute-nodes/PersonalWorkerDirectoryBrowser';
@@ -416,6 +418,7 @@ export function WorkspaceBindingCreator({
   const [personalWorkerNodesLoading, setPersonalWorkerNodesLoading] =
     useState(false);
   const [personalWorkerBrowsing, setPersonalWorkerBrowsing] = useState(false);
+  const [workerProbeError, setWorkerProbeError] = useState<string>();
   const personalWorkerBrowsingRef = useRef(false);
   const handlePersonalWorkerBrowsingChange = useCallback(
     (nextBusy: boolean) => {
@@ -453,6 +456,9 @@ export function WorkspaceBindingCreator({
   const [sessionOptions, setSessionOptions] = useState<
     ManagedSessionOptions & { agentId: string }
   >();
+  const [catalogModels, setCatalogModels] = useState<
+    readonly ManagedModelOption[] | null
+  >(null);
   const [optionsLoading, setOptionsLoading] = useState(false);
   const [optionsError, setOptionsError] = useState<string>();
   const [optionsRevision, setOptionsRevision] = useState(0);
@@ -533,9 +539,46 @@ export function WorkspaceBindingCreator({
   const [cwdDraft, setCwdDraft] = useState<string>();
   const cwdEdited = useRef(Boolean(handoff?.cwdRelative));
   const modelPresets = binding.modelPresets ?? [];
+  const otherAgentPresets = modelPresets.filter(
+    (item) => item.agentId !== binding.agentId,
+  );
+  const includeDefaultPreset =
+    modelPresets.length === 0 ||
+    modelPresets.some(
+      (item) => item.agentId === binding.agentId && !item.modelId,
+    );
+  const reservedPresetKeys = new Set<string>([
+    ...(includeDefaultPreset ? [binding.agentId] : []),
+    ...otherAgentPresets.map((item) => item.modelId ?? item.agentId),
+  ]);
+  const effectivePresets: readonly ManagedModelPreset[] =
+    catalogModels !== null
+      ? [
+          ...(includeDefaultPreset || catalogModels.length === 0
+            ? [
+                {
+                  agentId: binding.agentId,
+                  label:
+                    modelPresets.find(
+                      (item) =>
+                        item.agentId === binding.agentId && !item.modelId,
+                    )?.label ?? t('managed.modelDefault'),
+                },
+              ]
+            : []),
+          ...catalogModels
+            .filter((item) => !reservedPresetKeys.has(item.modelId))
+            .map((item) => ({
+              agentId: binding.agentId,
+              modelId: item.modelId,
+              label: item.label,
+            })),
+          ...otherAgentPresets,
+        ]
+      : modelPresets;
   const availableModels: readonly ManagedModelPreset[] =
-    modelPresets.length > 0
-      ? modelPresets
+    effectivePresets.length > 0
+      ? effectivePresets
       : [{ agentId: binding.agentId, label: t('managed.modelDefault') }];
   const [selectedModel, setSelectedModel] = useState(() => {
     const preferred: ManagedModelPreset =
@@ -550,6 +593,30 @@ export function WorkspaceBindingCreator({
   const selectedPreset = availableModels.find(
     (item) => (item.modelId ?? item.agentId) === selectedModel,
   );
+  const fallbackPreset =
+    availableModels.find(
+      (item) => item.agentId === binding.agentId && !item.modelId,
+    ) ??
+    availableModels.find((item) => item.agentId === binding.agentId) ??
+    availableModels[0]!;
+  const fallbackModelValue = fallbackPreset.modelId ?? fallbackPreset.agentId;
+  useEffect(() => {
+    if (
+      !selectedPreset &&
+      !(
+        handoff?.agentId === binding.agentId &&
+        selectedModel === binding.agentId
+      )
+    ) {
+      setSelectedModel(fallbackModelValue);
+    }
+  }, [
+    selectedPreset,
+    handoff?.agentId,
+    binding.agentId,
+    selectedModel,
+    fallbackModelValue,
+  ]);
   const agentId = selectedPreset?.agentId ?? binding.agentId;
   const modelId = selectedPreset?.modelId;
 
@@ -667,6 +734,7 @@ export function WorkspaceBindingCreator({
     setCreationTarget('remote-worker');
     setSelectedRemoteNodeId(preferred.nodeId);
     setPersonalWorkerPath(preferred.allowedRoots[0] ?? '');
+    setWorkerProbeError(undefined);
   }, [
     binding.personalWorker,
     creationTarget,
@@ -719,6 +787,7 @@ export function WorkspaceBindingCreator({
       if (nodeId === selectedRemoteNodeId) return;
       setSelectedRemoteNodeId(nodeId);
       setWorkspaceError(undefined);
+      setWorkerProbeError(undefined);
       const nextNode = personalWorkerNodes.find(
         (node) => node.nodeId === nodeId,
       );
@@ -920,6 +989,8 @@ export function WorkspaceBindingCreator({
                   setPersonalWorkerIsolation(isolation);
                   setWorkspaceError(undefined);
                 }}
+                probeError={workerProbeError}
+                onProbeErrorChange={setWorkerProbeError}
                 onBrowsingChange={handlePersonalWorkerBrowsingChange}
                 disabled={workspaceCreating}
               />
@@ -945,8 +1016,22 @@ export function WorkspaceBindingCreator({
     ? effectiveTarget
     : workerSupport.executionTarget;
 
+  const showWorkspaceFields =
+    activeExecutionTarget !== 'remote-worker' ||
+    Boolean(binding.personalWorker);
   const submittingRemoteWorkspace =
     workspaceCreating && activeExecutionTarget === 'remote-worker';
+  const remoteTargetCannotCreate =
+    personalWorkerBrowsing ||
+    Boolean(workerProbeError) ||
+    !selectedPersonalWorkerNode?.online ||
+    Boolean(selectedPersonalWorkerNode?.draining) ||
+    selectedPersonalWorkerNode?.status !== 'ACTIVE' ||
+    !personalWorkerPath.trim() ||
+    personalWorkerPath.trim().length > 1024 ||
+    (workspaceName.trim().length > 0 &&
+      !validWorkspaceName(workspaceName.trim()));
+  const cleanPersonalWorkerPath = personalWorkerPath.trim();
 
   async function updatePending(value?: PendingCreation) {
     const abort = commandLifetime.current;
@@ -1103,9 +1188,32 @@ export function WorkspaceBindingCreator({
           !isManagedInitialApprovalMode(options.approvalMode) ||
           !Array.isArray(options.availableApprovalModes) ||
           !options.availableApprovalModes.every(isManagedInitialApprovalMode) ||
-          !options.availableApprovalModes.includes(options.approvalMode)
+          !options.availableApprovalModes.includes(options.approvalMode) ||
+          (options.models !== undefined &&
+            (!Array.isArray(options.models) ||
+              options.models.some(
+                (item) =>
+                  typeof item?.modelId !== 'string' ||
+                  !item.modelId.trim() ||
+                  typeof item.label !== 'string' ||
+                  !item.label.trim(),
+              ) ||
+              new Set(options.models.map((item) => item.modelId)).size !==
+                options.models.length))
         ) {
           throw new Error(t('managed.approvalOptionsInvalid'));
+        }
+        if (agentId === binding.agentId) {
+          if (options.modelSelectionSupported && options.models !== undefined) {
+            setCatalogModels(options.models);
+          } else if (
+            options.modelSelectionSupported === false &&
+            Array.isArray(options.models)
+          ) {
+            setCatalogModels([]);
+          } else {
+            setCatalogModels(null);
+          }
         }
         setSessionOptions((current) => ({
           ...options,
@@ -1136,6 +1244,58 @@ export function WorkspaceBindingCreator({
     t,
   ]);
 
+  useEffect(() => {
+    if (
+      !supportsApprovalModeSelection ||
+      agentId === binding.agentId ||
+      !binding.getSessionOptions
+    )
+      return;
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        const options = await binding.getSessionOptions!(binding.agentId, {
+          clientId,
+          signal: abort.signal,
+        });
+        if (abort.signal.aborted) return;
+        if (
+          options.models !== undefined &&
+          (!Array.isArray(options.models) ||
+            options.models.some(
+              (item) =>
+                typeof item?.modelId !== 'string' ||
+                !item.modelId.trim() ||
+                typeof item.label !== 'string' ||
+                !item.label.trim(),
+            ) ||
+            new Set(options.models.map((item) => item.modelId)).size !==
+              options.models.length)
+        )
+          return;
+        if (options.modelSelectionSupported && options.models !== undefined) {
+          setCatalogModels(options.models);
+        } else if (
+          options.modelSelectionSupported === false &&
+          Array.isArray(options.models)
+        ) {
+          setCatalogModels([]);
+        } else {
+          setCatalogModels(null);
+        }
+      } catch {
+        /* Non-blocking catalog discovery when viewing another agent preset. */
+      }
+    })();
+    return () => abort.abort();
+  }, [
+    binding,
+    clientId,
+    agentId,
+    supportsApprovalModeSelection,
+    optionsRevision,
+  ]);
+
   const currentOptions =
     sessionOptions?.agentId === agentId ? sessionOptions : undefined;
   const supportedSkillsSource = currentOptions?.skillsSupported
@@ -1151,7 +1311,13 @@ export function WorkspaceBindingCreator({
     provider,
     clientId,
     currentOptions?.inputAttachments && !worktreeRequested
-      ? { workspaceId: selected, cwdRelative }
+      ? {
+          workspaceId: selected,
+          cwdRelative,
+          filesSupported: isPersonalWorkerWorkspaceId(selected)
+            ? false
+            : undefined,
+        }
       : undefined,
   );
   const approvalReady =
@@ -1421,7 +1587,7 @@ export function WorkspaceBindingCreator({
           session.modelSelection?.modelId !== attempt.modelId) ||
         (attempt.approvalMode !== undefined &&
           session.initialApprovalMode !== attempt.approvalMode) ||
-        ((modelPresets.length > 0 || session.agentId !== undefined) &&
+        ((effectivePresets.length > 0 || session.agentId !== undefined) &&
           session.agentId !== attempt.agentId) ||
         !session.workspace ||
         session.workspace.workspaceId !== attempt.workspaceId ||
@@ -1460,7 +1626,10 @@ export function WorkspaceBindingCreator({
       ) {
         await updatePending(undefined);
         if (abort.signal.aborted) return;
-        if (failure.code === 'unsupported_approval_mode')
+        if (
+          failure.code === 'unsupported_approval_mode' ||
+          failure.code === 'unsupported_model'
+        )
           setOptionsRevision((value) => value + 1);
         if (failure.code === 'invalid_cwd') setPathError(message(failure));
         else setError(message(failure));
@@ -1576,8 +1745,9 @@ export function WorkspaceBindingCreator({
       const firstSubmission = !attempt;
       let frozenThisCall = false;
       if (!attempt) {
+        if (workerProbeError) return;
         const node = selectedPersonalWorkerNode;
-        const cleanPath = personalWorkerPath;
+        const cleanPath = personalWorkerPath.trim();
         if (cleanPath.length > 1024) {
           setWorkspaceError(
             computeCopy.workspaceProbeBlocked('path_exceeds_1024_characters'),
@@ -1589,7 +1759,7 @@ export function WorkspaceBindingCreator({
           !node.online ||
           node.draining ||
           node.status !== 'ACTIVE' ||
-          !cleanPath.trim()
+          !cleanPath
         )
           return;
         workspaceCreatingRef.current = true;
@@ -1602,26 +1772,12 @@ export function WorkspaceBindingCreator({
             { clientId, signal: abort.signal },
           );
           if (abort.signal.aborted) return;
-          const canonicalTarget = probed.canonicalPath ?? '';
-          if (
-            !probed.exists ||
-            !probed.isDirectory ||
-            !probed.allowed ||
-            !canonicalTarget ||
-            canonicalTarget.length > 1024
-          ) {
-            const reason =
-              canonicalTarget.length > 1024
-                ? 'path_too_long'
-                : probed.reason ||
-                  (!probed.exists
-                    ? 'not_found'
-                    : !probed.isDirectory
-                      ? 'not_a_directory'
-                      : 'local_policy_denied');
-            setWorkspaceError(computeCopy.workspaceProbeBlocked(reason));
+          const reason = directoryProbeReason(probed);
+          if (reason) {
+            setWorkerProbeError(computeCopy.workspaceProbeBlocked(reason));
             return;
           }
+          const canonicalTarget = probed.canonicalPath!.trim();
           const displayName = (
             workspaceName.trim() || personalWorkerPathBasename(canonicalTarget)
           ).trim();
@@ -1653,7 +1809,7 @@ export function WorkspaceBindingCreator({
           frozenThisCall = true;
         } catch (failure) {
           if (!abort.signal.aborted) {
-            setWorkspaceError(formatWorkerGatewayError(failure, computeCopy));
+            setWorkerProbeError(formatWorkerGatewayError(failure, computeCopy));
           }
           return;
         } finally {
@@ -2300,7 +2456,7 @@ export function WorkspaceBindingCreator({
               </Select>
             </>
           )}
-          {modelPresets.length > 0 && (
+          {effectivePresets.length > 0 && (
             <>
               <label className="block text-sm" htmlFor="managed-model-select">
                 {t('managed.modelPreset')}
@@ -2894,145 +3050,184 @@ export function WorkspaceBindingCreator({
         }}
       >
         <DialogContent
-          className="sm:max-w-lg"
+          className="flex flex-col overflow-hidden p-0 sm:max-w-lg"
           onCloseAutoFocus={(event) => {
             if (directoryPicker || workerSupport.bindDialogOpen)
               event.preventDefault();
           }}
         >
           <form
-            className="min-w-0 space-y-4"
+            className="flex min-h-0 min-w-0 flex-col"
             onSubmit={(event) => {
               event.preventDefault();
               void createWorkspace();
             }}
           >
-            <DialogHeader>
+            <DialogHeader className="shrink-0 px-4 pt-4 pe-12 pb-2">
               <DialogTitle>{t('managed.newWorkspaceTitle')}</DialogTitle>
               <DialogDescription>
-                {t('managed.newWorkspaceDescription')}
+                {activeExecutionTarget === 'remote-worker'
+                  ? computeCopy.workspaceBindDescription
+                  : t('managed.newWorkspaceDescription')}
               </DialogDescription>
             </DialogHeader>
-            {workerSupport.targetSectionNode}
-            {(activeExecutionTarget !== 'remote-worker' ||
-              Boolean(binding.personalWorker)) && (
-              <>
-                {activeExecutionTarget !== 'remote-worker' && (
-                  <>
-                    {onOpenLocalWorkspace && (
-                      <WorkspaceExecutionSelect
-                        value="managed"
-                        onValueChange={(mode) => {
-                          if (mode === 'daemon') openLocalWorkspace();
-                        }}
-                        disabled={
-                          busy || workspaceCreating || Boolean(pendingWorkspace)
-                        }
-                      />
-                    )}
-                    {(canSelectDirectory || canImportLocalDirectory) &&
-                      binding.directories &&
-                      !pendingWorkspace && (
-                        <div className="space-y-2">
-                          {!canImportLocalDirectory && (
-                            <>
-                              <label id="managed-directory-root-label">
-                                {t('managed.workspaceDirectoryRoot')}
-                              </label>
-                              <Select
-                                value={
-                                  directorySource ||
-                                  items.find((item) => item.canSelectDirectory)
-                                    ?.workspaceId ||
-                                  ''
-                                }
-                                onValueChange={setDirectorySource}
-                              >
-                                <SelectTrigger aria-labelledby="managed-directory-root-label">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {items
-                                    .filter((item) => item.canSelectDirectory)
-                                    .map((item) => (
-                                      <SelectItem
-                                        key={item.workspaceId}
-                                        value={item.workspaceId}
-                                      >
-                                        {item.displayName}
-                                      </SelectItem>
-                                    ))}
-                                </SelectContent>
-                              </Select>
-                            </>
-                          )}
-                          <Button
-                            type="button"
-                            variant="outline"
-                            disabled={
-                              workspaceCreating ||
-                              (!canImportLocalDirectory &&
-                                !items.some((item) => item.canSelectDirectory))
-                            }
-                            data-testid="managed-workspace-choose-directory"
-                            onClick={() => void browseDirectories()}
-                          >
-                            {t('managed.workspaceChooseDirectory')}
-                          </Button>
-                        </div>
+            <div className="min-h-0 space-y-3 overflow-y-auto px-4 pt-1 pb-4">
+              {workerSupport.targetSectionNode}
+              {showWorkspaceFields && (
+                <>
+                  {activeExecutionTarget !== 'remote-worker' && (
+                    <>
+                      {onOpenLocalWorkspace && (
+                        <WorkspaceExecutionSelect
+                          value="managed"
+                          onValueChange={(mode) => {
+                            if (mode === 'daemon') openLocalWorkspace();
+                          }}
+                          disabled={
+                            busy ||
+                            workspaceCreating ||
+                            Boolean(pendingWorkspace)
+                          }
+                        />
                       )}
-                  </>
-                )}
-                {(pendingWorkspace?.sourceWorkspaceId ||
-                  pendingWorkspace?.localPath ||
-                  pendingWorkspace?.personalWorkerPath) && (
-                  <p className="text-sm [overflow-wrap:anywhere]">
-                    {pendingWorkspace.personalWorkerPath
-                      ? computeCopy.workspacePathLabel
-                      : t('managed.workspaceDirectory')}
-                    :{' '}
-                    {pendingWorkspace.personalWorkerPath ??
-                      pendingWorkspace.localPath ??
-                      pendingWorkspace.cwdRelative}
-                  </p>
-                )}
-                <div className="space-y-2">
-                  <label htmlFor="managed-new-workspace-name">
-                    {t('managed.newWorkspaceName')}
-                  </label>
-                  <Input
-                    id="managed-new-workspace-name"
-                    value={pendingWorkspace?.displayName ?? workspaceName}
-                    disabled={workspaceCreating || Boolean(pendingWorkspace)}
-                    maxLength={128}
-                    placeholder={
-                      activeExecutionTarget === 'remote-worker' &&
-                      personalWorkerPath.trim()
-                        ? personalWorkerPathBasename(personalWorkerPath.trim())
-                        : undefined
-                    }
-                    autoComplete="off"
-                    onChange={(event) => {
-                      setWorkspaceName(event.target.value);
-                      setWorkspaceError(undefined);
-                    }}
-                  />
-                  {pendingWorkspace && !workspaceCreating && (
-                    <p className="text-sm text-muted-foreground">
-                      {t('managed.newWorkspaceUncertain')}
+                      {(canSelectDirectory || canImportLocalDirectory) &&
+                        binding.directories &&
+                        !pendingWorkspace && (
+                          <div className="space-y-2">
+                            {!canImportLocalDirectory && (
+                              <>
+                                <label id="managed-directory-root-label">
+                                  {t('managed.workspaceDirectoryRoot')}
+                                </label>
+                                <Select
+                                  value={
+                                    directorySource ||
+                                    items.find(
+                                      (item) => item.canSelectDirectory,
+                                    )?.workspaceId ||
+                                    ''
+                                  }
+                                  onValueChange={setDirectorySource}
+                                >
+                                  <SelectTrigger aria-labelledby="managed-directory-root-label">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {items
+                                      .filter((item) => item.canSelectDirectory)
+                                      .map((item) => (
+                                        <SelectItem
+                                          key={item.workspaceId}
+                                          value={item.workspaceId}
+                                        >
+                                          {item.displayName}
+                                        </SelectItem>
+                                      ))}
+                                  </SelectContent>
+                                </Select>
+                              </>
+                            )}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              disabled={
+                                workspaceCreating ||
+                                (!canImportLocalDirectory &&
+                                  !items.some(
+                                    (item) => item.canSelectDirectory,
+                                  ))
+                              }
+                              data-testid="managed-workspace-choose-directory"
+                              onClick={() => void browseDirectories()}
+                            >
+                              {t('managed.workspaceChooseDirectory')}
+                            </Button>
+                          </div>
+                        )}
+                    </>
+                  )}
+                  {(pendingWorkspace?.sourceWorkspaceId ||
+                    pendingWorkspace?.localPath ||
+                    pendingWorkspace?.personalWorkerPath) && (
+                    <p className="text-sm [overflow-wrap:anywhere]">
+                      {pendingWorkspace.personalWorkerPath
+                        ? computeCopy.workspacePathLabel
+                        : t('managed.workspaceDirectory')}
+                      :{' '}
+                      {pendingWorkspace.personalWorkerPath ??
+                        pendingWorkspace.localPath ??
+                        pendingWorkspace.cwdRelative}
                     </p>
                   )}
-                  {workspaceCreating && (
-                    <p role="status">{t('managed.newWorkspaceCreating')}</p>
-                  )}
-                  {workspaceError && (
-                    <p role="alert" className="text-sm text-destructive">
-                      {workspaceError}
+                  <div className="space-y-2">
+                    <label htmlFor="managed-new-workspace-name">
+                      {t('managed.newWorkspaceName')}
+                    </label>
+                    <Input
+                      id="managed-new-workspace-name"
+                      className="scroll-my-4"
+                      onFocus={(event) =>
+                        event.currentTarget.scrollIntoView?.({
+                          block: 'nearest',
+                        })
+                      }
+                      value={pendingWorkspace?.displayName ?? workspaceName}
+                      disabled={workspaceCreating || Boolean(pendingWorkspace)}
+                      maxLength={128}
+                      placeholder={
+                        activeExecutionTarget === 'remote-worker' &&
+                        personalWorkerPath.trim()
+                          ? personalWorkerPathBasename(
+                              personalWorkerPath.trim(),
+                            )
+                          : undefined
+                      }
+                      autoComplete="off"
+                      onChange={(event) => {
+                        setWorkspaceName(event.target.value);
+                        setWorkspaceError(undefined);
+                      }}
+                    />
+                    {pendingWorkspace && !workspaceCreating && (
+                      <p className="text-sm text-muted-foreground">
+                        {t('managed.newWorkspaceUncertain')}
+                      </p>
+                    )}
+                    {workspaceCreating && (
+                      <p role="status">{t('managed.newWorkspaceCreating')}</p>
+                    )}
+                    {workspaceError && (
+                      <p role="alert" className="text-sm text-destructive">
+                        {workspaceError}
+                      </p>
+                    )}
+                  </div>
+                  {workerSupport.gatewayHintNode}
+                </>
+              )}
+            </div>
+            {showWorkspaceFields && (
+              <>
+                {activeExecutionTarget === 'remote-worker' &&
+                  !remoteTargetCannotCreate &&
+                  !pendingWorkspace &&
+                  selectedPersonalWorkerNode &&
+                  personalWorkerPath.trim() && (
+                    <p
+                      data-testid="workspace-create-summary"
+                      className="max-h-16 shrink-0 overflow-y-auto px-4 pb-2 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                    >
+                      {computeCopy.workspaceCreateSummary(
+                        selectedPersonalWorkerNode.displayName?.trim() ||
+                          selectedPersonalWorkerNode.nodeId,
+                        cleanPersonalWorkerPath,
+                        personalWorkerIsolation === 'session'
+                          ? computeCopy.workspaceIsolationSession
+                          : computeCopy.workspaceIsolationWorkspace,
+                      )}
                     </p>
                   )}
-                </div>
-                {workerSupport.gatewayHintNode}
-                <DialogFooter className="sm:flex-wrap">
+                <DialogFooter className="mx-0 mb-0 shrink-0 flex-row flex-wrap justify-end">
                   <Button
                     type="button"
                     variant="outline"
@@ -3074,14 +3269,7 @@ export function WorkspaceBindingCreator({
                       Boolean(pending) ||
                       (!pendingWorkspace &&
                         (activeExecutionTarget === 'remote-worker'
-                          ? personalWorkerBrowsing ||
-                            !selectedPersonalWorkerNode?.online ||
-                            selectedPersonalWorkerNode.draining ||
-                            selectedPersonalWorkerNode.status !== 'ACTIVE' ||
-                            !personalWorkerPath.trim() ||
-                            personalWorkerPath.length > 1024 ||
-                            (workspaceName.trim().length > 0 &&
-                              !validWorkspaceName(workspaceName.trim()))
+                          ? remoteTargetCannotCreate
                           : !canCreateWorkspace ||
                             !validWorkspaceName(workspaceName.trim())))
                     }

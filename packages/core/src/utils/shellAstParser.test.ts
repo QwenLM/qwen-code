@@ -86,6 +86,12 @@ describe('isShellCommandReadOnlyAST', () => {
     'echo "costs $\n$(rm -rf src)"',
     "cat <<'E'# $(rm -rf src)\nE",
     "cat <<'E' \\ # $(rm -rf src)\nE",
+    'find . `` -delete',
+    'find . ` `-delete',
+    'sort a `` -o b',
+    'find . -delete<<E\nE',
+    'ls;find . -delete<<-E\nE\n',
+    "ls &&\n  sort a -ob<<'E'\nE",
   ])('does not trust a tree that hides a command: %j', async (command) => {
     expect(await classifyShellCommandSafety(command)).toBe('unknown');
   });
@@ -98,6 +104,9 @@ describe('isShellCommandReadOnlyAST', () => {
       'echo "one\n\\two\n$HOME"\nls',
       "grep -e 'a\n\\b' a.txt",
       "cat <<'E'\nuse \\rm # x\nE\nls",
+      'cat<<E\na\nE',
+      'cat a<<-E\na\nE\nls',
+      "grep -n '```' a.md",
       'ls |\n  sort',
       'ls &&\n  cat a',
       'echo "$HOME costs 5 $"',

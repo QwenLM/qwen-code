@@ -99,6 +99,7 @@ const TYPED_CHILD_TO_DAEMON_NOTIFICATIONS = [
 
 const DAEMON_TO_CHILD_REQUESTS = [
   ...TYPED_DAEMON_TO_CHILD_REQUESTS,
+  'qwen/control/channel/prepare_shutdown',
   'qwen/control/compiled-index/reload',
   'qwen/control/session/artifacts/persist',
   'qwen/control/session/background_notification',
@@ -118,6 +119,7 @@ const DAEMON_TO_CHILD_REQUESTS = [
   'qwen/control/session/managed-conversation-binding/release',
   'qwen/control/session/mod_row',
   'qwen/control/session/recap',
+  'qwen/control/session/recovered-shells-delivered',
   'qwen/control/session/side_task',
   'qwen/control/session/task/cancel',
   'qwen/control/session/task/retry-download',

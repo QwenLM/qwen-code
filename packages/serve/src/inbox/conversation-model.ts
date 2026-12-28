@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { buildAnthropicUsageMetadata } from '@qwen-code/qwen-code-core/core/anthropicContentGenerator/usage.js';
 import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
 import {
   INBOX_HTTP_MODEL_ID_PREFIX,
@@ -508,12 +509,191 @@ function parseResponse(
   }
 }
 
+interface DecisionTokens {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+}
+
+const count = z
+  .int()
+  .nonnegative()
+  .nullable()
+  .transform((value) => value ?? undefined)
+  .optional();
+const safeModelId = z
+  .string()
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/)
+  .refine((value) => !value.includes('://') && !isInboxHttpModelId(value));
+
+function validTokenBudget(tokens: DecisionTokens): boolean {
+  if (tokens.inputTokens === undefined)
+    return (
+      tokens.cacheReadTokens === undefined &&
+      tokens.cacheCreationTokens === undefined
+    );
+  const read = tokens.cacheReadTokens ?? 0;
+  const creation = tokens.cacheCreationTokens ?? 0;
+  return (
+    Number.isSafeInteger(tokens.inputTokens) &&
+    read <= tokens.inputTokens &&
+    creation <= tokens.inputTokens - read
+  );
+}
+
+const tokenFields = {
+  inputTokens: count,
+  outputTokens: count,
+  cacheReadTokens: count,
+  cacheCreationTokens: count,
+};
+
+const decisionTokensSchema = z.object(tokenFields).refine(validTokenBudget);
+
+export const inboxDecisionUsageSchema = z
+  .object({
+    configuredModel: safeModelId.optional(),
+    responseModel: safeModelId.optional(),
+    ...tokenFields,
+  })
+  .refine(validTokenBudget);
+
+export type InboxDecisionUsageMetadata = z.infer<
+  typeof inboxDecisionUsageSchema
+>;
+
+function compactTokens(tokens: DecisionTokens): DecisionTokens {
+  return {
+    ...(tokens.inputTokens !== undefined && {
+      inputTokens: tokens.inputTokens,
+    }),
+    ...(tokens.outputTokens !== undefined && {
+      outputTokens: tokens.outputTokens,
+    }),
+    ...(tokens.cacheReadTokens !== undefined && {
+      cacheReadTokens: tokens.cacheReadTokens,
+    }),
+    ...(tokens.cacheCreationTokens !== undefined && {
+      cacheCreationTokens: tokens.cacheCreationTokens,
+    }),
+  };
+}
+
+export function sanitizeInboxDecisionUsage(
+  usage: unknown,
+  secret?: string,
+): InboxDecisionUsageMetadata | undefined {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage))
+    return undefined;
+  const record = usage as Record<string, unknown>;
+  const safeModel = (value: unknown): value is string =>
+    safeModelId.safeParse(value).success &&
+    (!secret || !(value as string).includes(secret));
+  const tokens = decisionTokensSchema.safeParse(record);
+  const sanitized: InboxDecisionUsageMetadata = {
+    ...(safeModel(record['configuredModel']) && {
+      configuredModel: record['configuredModel'],
+    }),
+    ...(safeModel(record['responseModel']) && {
+      responseModel: record['responseModel'],
+    }),
+    ...(tokens.success ? compactTokens(tokens.data) : {}),
+  };
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
+
+const usageSchemas = {
+  openai: z
+    .object({
+      prompt_tokens: count,
+      completion_tokens: count,
+      prompt_tokens_details: z
+        .object({ cached_tokens: count })
+        .nullish()
+        .transform((value) => value ?? undefined),
+    })
+    .transform((u) => ({
+      inputTokens: u.prompt_tokens,
+      outputTokens: u.completion_tokens,
+      cacheReadTokens: u.prompt_tokens_details?.cached_tokens,
+    })),
+  gemini: z
+    .object({
+      promptTokenCount: count,
+      candidatesTokenCount: count,
+      cachedContentTokenCount: count,
+      thoughtsTokenCount: count,
+      totalTokenCount: count,
+    })
+    .transform((u) => {
+      const candidates = u.candidatesTokenCount ?? 0;
+      const thoughts = u.thoughtsTokenCount ?? 0;
+      const hasCounts =
+        u.candidatesTokenCount !== undefined ||
+        u.thoughtsTokenCount !== undefined;
+      const derived =
+        u.totalTokenCount !== undefined && u.promptTokenCount !== undefined
+          ? u.totalTokenCount - u.promptTokenCount
+          : undefined;
+      const outputTokens =
+        derived !== undefined &&
+        u.totalTokenCount !== undefined &&
+        u.totalTokenCount > 0 &&
+        u.promptTokenCount !== undefined &&
+        u.promptTokenCount > 0 &&
+        derived >= 0 &&
+        (!hasCounts ||
+          (derived >= candidates && derived <= candidates + thoughts))
+          ? derived
+          : hasCounts
+            ? candidates + thoughts
+            : undefined;
+      return {
+        inputTokens: u.promptTokenCount,
+        outputTokens,
+        cacheReadTokens: u.cachedContentTokenCount,
+      };
+    }),
+  anthropic: z
+    .object({
+      input_tokens: count,
+      output_tokens: count,
+      cache_read_input_tokens: count,
+      cache_creation_input_tokens: count,
+    })
+    .transform((u) => ({
+      inputTokens:
+        u.input_tokens === undefined
+          ? undefined
+          : buildAnthropicUsageMetadata({
+              inputTokens: u.input_tokens,
+              cacheReadTokens: u.cache_read_input_tokens ?? 0,
+              cacheCreationTokens: u.cache_creation_input_tokens ?? 0,
+              cacheCreationTokensReported:
+                u.cache_creation_input_tokens !== undefined,
+            }).promptTokenCount,
+      outputTokens: u.output_tokens,
+      cacheReadTokens: u.cache_read_input_tokens,
+      cacheCreationTokens: u.cache_creation_input_tokens,
+    })),
+};
+
+function decisionTokens(
+  protocol: InboxModelProtocol,
+  usage: unknown,
+): DecisionTokens {
+  const parsed = usageSchemas[protocol].safeParse(usage);
+  if (!parsed.success || !validTokenBudget(parsed.data)) return {};
+  return compactTokens(parsed.data);
+}
+
 async function completeWithOptions(
   route: InboxCompletionRoute,
   messages: ReadonlyArray<{ role: string; content: string }>,
   signal: AbortSignal,
   options: CompletionOptions,
-): Promise<string> {
+) {
   signal.throwIfAborted();
   const protocol = route.protocol ?? 'openai';
   const { headers, body } = await buildRequest(
@@ -573,7 +753,7 @@ async function completeWithOptions(
   } catch {
     throw new CompletionError('invalid', 'Invalid inbox response');
   }
-  return parseResponse(protocol, payload, options);
+  return { text: parseResponse(protocol, payload, options), payload };
 }
 
 export async function complete(
@@ -581,15 +761,24 @@ export async function complete(
   messages: ReadonlyArray<{ role: string; content: string }>,
   signal: AbortSignal,
 ): Promise<string> {
-  return completeWithOptions(route, messages, signal, {});
+  return (await completeWithOptions(route, messages, signal, {})).text;
 }
 
-export function completeInboxDecision(
+export async function completeInboxDecision(
   route: InboxModelRoute,
   prompt: string,
   signal: AbortSignal,
 ): Promise<string> {
-  return completeWithOptions(
+  return (await completeInboxDecisionWithUsage(route, prompt, signal)).text;
+}
+
+export async function completeInboxDecisionWithUsage(
+  route: InboxModelRoute,
+  prompt: string,
+  signal: AbortSignal,
+): Promise<{ text: string; metadata: InboxDecisionUsageMetadata }> {
+  const { protocol, model, apiKey } = route;
+  const { text, payload } = await completeWithOptions(
     route,
     [{ role: 'user', content: prompt }],
     signal,
@@ -599,6 +788,24 @@ export function completeInboxDecision(
       requireExplicitStop: true,
     },
   );
+  const reply = payload as Record<string, unknown>;
+  const gemini = protocol === 'gemini';
+  const responseModel = gemini ? reply['modelVersion'] : reply['model'];
+  return {
+    text,
+    metadata:
+      sanitizeInboxDecisionUsage(
+        {
+          configuredModel: model,
+          responseModel,
+          ...decisionTokens(
+            protocol,
+            gemini ? reply['usageMetadata'] : reply['usage'],
+          ),
+        },
+        apiKey,
+      ) ?? {},
+  };
 }
 
 export async function completeSupervisor(
@@ -607,5 +814,7 @@ export async function completeSupervisor(
   signal: AbortSignal,
 ): Promise<string> {
   if (isInboxHttpModelId(route.id)) throw new CompletionError('unavailable');
-  return completeWithOptions(route, messages, signal, SUPERVISOR_COMPLETION);
+  return (
+    await completeWithOptions(route, messages, signal, SUPERVISOR_COMPLETION)
+  ).text;
 }

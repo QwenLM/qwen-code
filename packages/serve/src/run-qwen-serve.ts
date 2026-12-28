@@ -219,6 +219,12 @@ import {
 } from './permission-audit.js';
 import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
 import { initDaemonLogger, type DaemonLogger } from './daemon-logger.js';
+import {
+  createAccessAuditSink,
+  installAccessAuditMiddleware,
+  pendingUpgradeAudit,
+  type AccessAuditSink,
+} from './server/access-audit.js';
 import { resolveDaemonLogBaseDirForRun } from './daemon-log-base-dir.js';
 import {
   createDeferredChannelWebhookAuth,
@@ -2941,6 +2947,7 @@ function createDelegatingServeApp(
   bootstrapApp: Application,
   getRuntimeApp: () => Application | undefined,
   options: {
+    accessAudit?: AccessAuditSink;
     waitForDeferredRuntimeRoutes?: boolean;
     startRuntime?: () => boolean;
     runtimeReady?: Promise<void>;
@@ -2950,6 +2957,7 @@ function createDelegatingServeApp(
   } = {},
 ): Application {
   const app = express();
+  installAccessAuditMiddleware(app, options.accessAudit);
   app.use((req: Request, res: Response, next: NextFunction) => {
     const dispatch = async (): Promise<void> => {
       let target = getRuntimeApp();
@@ -4580,6 +4588,10 @@ async function runQwenServeImpl(
   // collapses to "did we resolve real assets".
   const webShellMounted = !!webShellDir;
   const serveAppLifecycle = new ServeAppLifecycleController();
+  const accessAudit: AccessAuditSink = createAccessAuditSink(
+    daemonLog.getLogPath() ?? '',
+    { stderr: writeStderrLine },
+  );
   const liveDiscoveryStableBaseDir = path.resolve(
     deps.liveDiscoveryStableBaseDir ?? path.join(os.homedir(), '.qwen'),
   );
@@ -9228,6 +9240,7 @@ async function runQwenServeImpl(
       generatedUiModelEnv: snapshotGeneratedUiModelEnv(process.env),
       runtimePlatform: deps.runtimePlatform,
       daemonLog,
+      accessAudit,
       getChannelWorkerSnapshot,
       getChannelWorkerSnapshots,
       getChannelRestoreFailures: () => channelRestoreFailures.list(),
@@ -10068,6 +10081,7 @@ async function runQwenServeImpl(
   const app =
     runtimeApp ??
     createDelegatingServeApp(bootstrapApp, () => runtimeApp, {
+      accessAudit,
       waitForDeferredRuntimeRoutes,
       startRuntime: () => startRuntimeForRequest?.() ?? false,
       runtimeReady,
@@ -11543,6 +11557,7 @@ async function runQwenServeImpl(
                     }
                     finalErr ??= normalizedCleanupError;
                   }
+                  await accessAudit.close();
                   if (loggerPublished || loggerSignalOwned) {
                     writeDaemonLifecycleBestEffort(() => {
                       if (finalErr) {
@@ -11841,6 +11856,7 @@ async function runQwenServeImpl(
         );
         try {
           const discoveryLogPath = daemonLog.getLogPath();
+          const auditLogPath = accessAudit.getPath();
           const managedLocalDiscovery = deps.managedLocalWeb
             ? buildDaemonDiscoveryManagedLocal({
                 dataDirectory: deps.managedLocalWeb.dataDirectory,
@@ -11874,6 +11890,7 @@ async function runQwenServeImpl(
             web: opts.serveWebShell !== false,
             requireAuth: opts.requireAuth === true,
             ...(discoveryLogPath ? { logPath: discoveryLogPath } : {}),
+            ...(auditLogPath ? { auditLogPath } : {}),
             pidNamespace: currentPidNamespace(),
             ...(managedLocalDiscovery
               ? { managedLocal: managedLocalDiscovery }
@@ -12192,6 +12209,11 @@ async function runQwenServeImpl(
     }> = [];
     let acpWsTransportAttached = false;
     let preTransportUpgradeGateClosed = false;
+    const pendingAudits = new WeakMap<Duplex, (status?: number) => void>();
+    const finishPendingAudit = (socket: Duplex, status?: number) => {
+      pendingAudits.get(socket)?.(status);
+      pendingAudits.delete(socket);
+    };
     const dropPreTransportUpgrade = (socket: Duplex): void => {
       const index = preTransportUpgrades.findIndex(
         (queued) => queued.socket === socket,
@@ -12202,6 +12224,7 @@ async function runQwenServeImpl(
       socket: Duplex,
       retryable: boolean,
     ): void => {
+      finishPendingAudit(socket, 503);
       // Retry-After only while the daemon may still finish booting (queue
       // overflow); the settle/failure flushes are terminal — this process
       // never retries the runtime startup.
@@ -12230,6 +12253,7 @@ async function runQwenServeImpl(
           // first and returns immediately once the transport is attached,
           // so the acp-http listener performs the real upgrade (auth, path
           // routing, handshake) exactly as for a direct arrival.
+          pendingAudits.delete(socket);
           server.emit('upgrade', req, socket, head);
         } else {
           rejected += 1;
@@ -12260,6 +12284,11 @@ async function runQwenServeImpl(
       head: Buffer,
     ): void => {
       if (acpWsTransportAttached) return;
+      pendingAudits.set(
+        socket,
+        pendingUpgradeAudit(accessAudit, req.socket?.remoteAddress, req.url),
+      );
+      socket.once('close', () => finishPendingAudit(socket));
       if (preTransportUpgradeGateClosed) {
         answerPreTransportUpgrade503(socket, false);
         return;
