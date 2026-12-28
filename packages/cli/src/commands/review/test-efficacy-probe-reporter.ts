@@ -11,51 +11,96 @@ export const PROBE_REPORTER =
   '--reporter=data:text/javascript,' +
   encodeURIComponent(String.raw`
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-function makeRunner(VitestTestRunner, getFn) {
-  // Vitest 3 calls runTask after beforeEach and onTaskFinished before any
-  // teardown. Only inspect errors appended in that window, even on retries.
+function makeRunner(VitestTestRunner, getFn, chai, AssertionError) {
+  // Snapshots and custom matchers can throw ordinary Errors. Keep the actual
+  // objects so catching a mismatch and throwing an unrelated error won't count.
+  const mismatches = new WeakSet();
+  function record(error) {
+    if (error && typeof error === 'object') mismatches.add(error);
+    throw error;
+  }
+  function watch(target, key) {
+    const original = target[key];
+    target[key] = function (...args) {
+      try {
+        const value = original.apply(this, args);
+        return value instanceof Promise ? value.catch(record) : value;
+      } catch (error) {
+        record(error);
+      }
+    };
+  }
+  const extend = chai.expect.extend;
+  chai.expect.extend = function (expect, matchers) {
+    const value = extend.call(this, expect, matchers);
+    for (const name of Object.keys(matchers)) watch(chai.Assertion.prototype, name);
+    return value;
+  };
+
   return class extends VitestTestRunner {
-    starts = new WeakMap();
-    runTask(test) {
-      this.starts.set(test, test.result.errors?.length ?? 0);
-      return getFn(test)();
+    constructor(config) {
+      super(config);
+      watch(this.snapshotClient, 'assert');
     }
-    onTaskFinished(test) {
-      const first = this.starts.get(test);
-      this.starts.delete(test);
-      test.meta.qwenBodyAssertion = first !== undefined &&
-        (test.result.errors?.slice(first).some(isAssertion) ?? false);
+    onBeforeTryTask(test, options) {
+      // A retry can fail in setup without ever entering runTask.
+      test.meta.qwenBodyAssertion = false;
+      return super.onBeforeTryTask(test, options);
+    }
+    // A thrown error is still the original object here. Vitest serializes it
+    // after runTask and appends teardown errors later, even on a retry.
+    async runTask(test) {
+      const first = test.result.errors?.length ?? 0;
+      try {
+        await getFn(test)();
+      } catch (error) {
+        test.meta.qwenBodyAssertion = (Array.isArray(error) ? error : [error]).some(e =>
+          mismatches.has(e) || e instanceof chai.AssertionError ||
+          e instanceof AssertionError || e?.name === 'TestingLibraryElementError'
+        );
+        throw error;
+      } finally {
+        // expect.soft records its error directly instead of throwing.
+        if (test.result.errors?.slice(first).some(e => e.name === 'AssertionError')) {
+          test.meta.qwenBodyAssertion = true;
+        }
+      }
+    }
+    onAfterRunTask(test) {
+      // Vitest flips it.fails after teardown. A final failure here means
+      // the expected failure did not happen.
+      if (test.fails) test.meta.qwenBodyAssertion = test.result.state === 'fail';
+      return super.onAfterRunTask(test);
     }
   };
-  // Vitest can serialize a custom matcher's constructor while preserving
-  // only "Error" as its name. A plain Error with the same message is not it.
-  function isAssertion(error) {
-    if (!error || typeof error !== 'object') return false;
-    return error.name === 'AssertionError' ||
-      error.name === 'TestingLibraryElementError' ||
-      error.constructor?.name === 'JestExtendError' ||
-      error.constructor === 'Function<JestExtendError>' ||
-      (error.name === 'Error' && 'expected' in error && 'actual' in error &&
-        /^Snapshot \x60.+\x60 mismatched$/.test(error.message));
-  }
 }
 
 export default class {
   onInit(ctx) {
+    // All projects run under the same CLI. A child package can depend on a
+    // different major with an incompatible runner and a separate task map.
+    const require = createRequire(realpathSync(process.argv[1]));
+    if (!ctx.version.startsWith('3.') || require('vitest/package.json').version !== ctx.version) {
+      console.error('test-efficacy: unsupported Vitest runner version', ctx.version);
+      return;
+    }
+    const vitest = require.resolve('vitest/runners');
+    const runner = createRequire(vitest).resolve('@vitest/runner');
+    const source = 'import { VitestTestRunner } from ' + JSON.stringify(pathToFileURL(vitest)) + ';\n' +
+      'import { getFn } from ' + JSON.stringify(pathToFileURL(runner)) + ';\n' +
+      'import { chai } from ' + JSON.stringify(new URL('./index.js', pathToFileURL(vitest))) + ';\n' +
+      'import { AssertionError } from "node:assert";\n' +
+      'export default (' + makeRunner + ')(VitestTestRunner, getFn, chai, AssertionError);';
+    const url = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
     for (const {config} of ctx.projects) {
-      // Preserve custom runners. Without positive evidence we stay inconclusive.
-      if (config.runner) continue;
-      // Resolve both modules inside the probe, including in an offline guest.
-      const require = createRequire(join(config.root, 'package.json'));
-      const vitest = require.resolve('vitest/runners');
-      const runner = createRequire(vitest).resolve('@vitest/runner');
-      const source = 'import { VitestTestRunner } from ' + JSON.stringify(pathToFileURL(vitest)) + ';\n' +
-        'import { getFn } from ' + JSON.stringify(pathToFileURL(runner)) + ';\n' +
-        'export default (' + makeRunner + ')(VitestTestRunner, getFn);';
-      config.runner = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+      if (config.runner) {
+        console.error('test-efficacy: custom runner retained, body assertions unavailable');
+        continue;
+      }
+      config.runner = url;
     }
   }
 }

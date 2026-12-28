@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
   mkdtempSync,
-  readFileSync,
+  mkdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -39,6 +39,42 @@ const cases = [
     name: 'snapshot mismatch',
     file: 'snapshot.test.js',
     body: "import { it, expect } from 'vitest'; it('changed', () => expect(2).toMatchInlineSnapshot('1'));",
+    verdict: 'gated',
+  },
+  {
+    name: 'snapshot properties',
+    file: 'properties.test.js',
+    body: "import { it, expect } from 'vitest'; it('changed', () => expect({x:1}).toMatchSnapshot({x:2}));",
+    verdict: 'gated',
+  },
+  {
+    name: 'expected failure that unexpectedly passes',
+    file: 'fails.test.js',
+    body: "import { it, expect } from 'vitest'; it.fails('regression', () => expect(1).toBe(1));",
+    verdict: 'gated',
+  },
+  {
+    name: 'throwing matcher',
+    file: 'throws.test.js',
+    body: "import { it, expect } from 'vitest'; expect.extend({ toBeTwo(){ throw new Error('not two') } }); it('fails',()=>expect(1).toBeTwo());",
+    verdict: 'gated',
+  },
+  {
+    name: 'unrelated error after a caught matcher failure',
+    file: 'caught.test.js',
+    body: "import { it, expect } from 'vitest'; it('fails',()=>{ try { expect(2).toMatchInlineSnapshot('1') } catch {} throw Object.assign(new Error('Snapshot `x` mismatched'), { expected:1, actual:2 }); });",
+    verdict: 'inconclusive',
+  },
+  {
+    name: 'soft assertion',
+    file: 'soft.test.js',
+    body: "import { it, expect } from 'vitest'; it('soft',()=>expect.soft(1).toBe(2));",
+    verdict: 'gated',
+  },
+  {
+    name: 'child project with a different Vitest major',
+    file: 'child/other.test.js',
+    body: "it('uses the parent runner',()=>expect(1).toBe(2));",
     verdict: 'gated',
   },
   {
@@ -182,12 +218,31 @@ describe('classifyProbeRun with real Vitest reporter output', () => {
     writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
     writeFileSync(
       join(root, 'vitest.config.mjs'),
-      "export default { test: { include: ['*.test.js'], environment: 'node', pool: 'forks', maxWorkers: 1, minWorkers: 1, fileParallelism: false } };\n",
+      "export default { test: { maxWorkers: 1, minWorkers: 1, fileParallelism: false, projects: [{ test: { name: 'main', include: ['*.test.js'] } }, './child'] } };\n",
+    );
+    // The child runs the root CLI. Its own Vitest must never supply a runner.
+    const child = join(root, 'child');
+    const foreign = join(child, 'node_modules', 'vitest');
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(
+      join(child, 'vitest.config.mjs'),
+      "export default { test: { name: 'child', globals: true } };",
+    );
+    writeFileSync(
+      join(foreign, 'package.json'),
+      JSON.stringify({
+        name: 'vitest',
+        version: '1.6.1',
+        exports: { './runners': './foreign.mjs' },
+      }),
+    );
+    writeFileSync(
+      join(foreign, 'foreign.mjs'),
+      "throw new Error('Loaded the child runner');",
     );
     for (const entry of cases) {
       writeFileSync(join(root, entry.file), entry.body);
     }
-    const report = join(root, 'report.json');
     const run = spawnSync(
       process.execPath,
       [
@@ -197,15 +252,14 @@ describe('classifyProbeRun with real Vitest reporter output', () => {
         join(root, 'vitest.config.mjs'),
         '--reporter=json',
         PROBE_REPORTER,
-        '--outputFile',
-        report,
       ],
       { cwd: root, encoding: 'utf8', timeout: 30_000 },
     );
     expect(run.error).toBeUndefined();
     expect(run.signal).toBeNull();
     expect(run.status).toBe(1);
-    stdout = readFileSync(report, 'utf8');
+    // Match the direct and guest commands, which read JSON from stdout.
+    stdout = run.stdout;
     exitCode = run.status ?? -1;
     const parsed = JSON.parse(stdout) as { testResults: unknown[] };
     expect(parsed.testResults).toHaveLength(cases.length);
