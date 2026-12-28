@@ -1,6 +1,70 @@
 import { describe, expect, it, vi } from 'vitest';
 import { chartNumber, chartSample } from './chart-data';
 
+it.each([
+  [100, 20, 0, 0],
+  [101, 2, 1, 0],
+  [3, 21, 0, 1],
+])(
+  'reports omissions relative to the %i × %i input',
+  (rowCount, width, omittedRows, omittedColumns) => {
+    const sample = chartSample({
+      source: 'CSV',
+      totalRows: 1000,
+      returnedRows: 200,
+      filteredRows: 120,
+      previewTruncated: true,
+      rowCount,
+      columns: Array.from({ length: width }, (_, i) => i),
+      sourceRow: (i) => i + 2,
+      heading: () => '',
+      value: () => '',
+    });
+    expect(sample.scope).toStrictEqual({
+      totalRows: 1000,
+      returnedRows: 200,
+      filteredRows: 120,
+      previewTruncated: true,
+      input: 'selection',
+      inputRows: rowCount,
+      inputColumns: width,
+      sampleRows: rowCount - omittedRows,
+      sampleColumns: width - omittedColumns,
+      omittedRows,
+      omittedColumns,
+    });
+  },
+);
+
+it('builds result scope and numeric cells from one typed read per coordinate', () => {
+  const values = [null, '', 0, false, 'NULL'];
+  const value = vi.fn((i: number) => values[i]!);
+  const sample = chartSample({
+    source: 'data-result/v1',
+    result: { returnedRows: values.length },
+    previewTruncated: true,
+    rowCount: values.length,
+    columns: [0],
+    sourceRow: (i) => i + 1,
+    heading: () => 'Mixed',
+    value,
+  });
+  expect(value).toHaveBeenCalledTimes(5);
+  expect(sample.scope).toMatchObject({
+    input: 'result',
+    totalRows: undefined,
+    returnedRows: 5,
+    previewTruncated: true,
+    omittedRows: 0,
+    omittedColumns: 0,
+  });
+  expect(sample.columns[0]).toMatchObject({
+    values,
+    numbers: [null, null, 0, null, null],
+    count: 1,
+  });
+});
+
 describe('chart numbers', () => {
   it('accepts signed decimals, including exact zero and small fractions', () => {
     for (const raw of [
@@ -73,6 +137,15 @@ it('reads only the first 100 × 20 supplied coordinates, preserving raw cells an
     sourceRow,
     heading,
     value,
+  });
+  expect(sample.scope).toEqual({
+    input: 'selection',
+    inputRows: 50000,
+    inputColumns: 30,
+    sampleRows: 100,
+    sampleColumns: 20,
+    omittedRows: 49900,
+    omittedColumns: 10,
   });
   expect(sourceRow).toHaveBeenCalledTimes(100);
   expect(sample.rows).toEqual(Array.from({ length: 100 }, (_, i) => 200 - i));

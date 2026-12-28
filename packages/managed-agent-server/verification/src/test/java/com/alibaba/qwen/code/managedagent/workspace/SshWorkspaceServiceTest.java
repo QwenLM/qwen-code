@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.provisioning.ssh.SshConnectionManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -253,6 +254,35 @@ class SshWorkspaceServiceTest {
             assertThat(service.get("tenant", "actor", operation.operationId()).status()).isEqualTo("failed");
         }
         org.mockito.Mockito.verify(connections, org.mockito.Mockito.never()).bootstrap(any(), any());
+    }
+
+    @Test
+    void githubForwardsSessionFileScopeWhenPresentAndOmitsWhenNull() {
+        var operation = store.begin("tenant", "actor", "key-gh", "mac", "/work/project", "Project");
+        var intent = store.claim("tenant", "actor", operation.operationId(), "owner");
+        store.reserve(intent, "owner", Map.of("nodeId", "mac", "identity", IDENTITY, "marker", marker(intent),
+                "qwenVersion", "0.25.1"));
+        store.complete(intent, "owner");
+        properties.getRuntimeBroker().getSsh().setEnabled(true);
+        var binding = new ContextBinding(
+                "tenant", intent.workspaceId(), 1L, intent.storageId(), "sub", "cfg", 1);
+        var scope = Map.<String, Object>of("worktreeRoot", "/work/wt-1");
+        var github = Map.<String, Object>of("protocolVersion", 1, "operation", "resolve", "ref", "#42");
+        when(connections.bootstrap(any(), any())).thenReturn(Map.of(
+                "qwenVersion", "0.25.1",
+                "github", Map.of("protocolVersion", 1, "kind", "ok")));
+
+        try (var service = new SshWorkspaceService(properties, store, connections)) {
+            service.github(binding, scope, github);
+            service.github(binding, github);
+        }
+
+        var captor = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(connections, org.mockito.Mockito.times(2)).bootstrap(any(), captor.capture());
+        assertThat(captor.getAllValues().get(0).get("sessionFileScope")).isEqualTo(scope);
+        assertThat(captor.getAllValues().get(0).get("github")).isEqualTo(github);
+        assertThat(captor.getAllValues().get(1)).doesNotContainKey("sessionFileScope");
+        assertThat(captor.getAllValues().get(1).get("github")).isEqualTo(github);
     }
 
     private static final Map<String, Object> IDENTITY = Map.of("root", "/work/project", "hostId", "host",

@@ -168,6 +168,9 @@ export function TokenUsagePanel({
           setStatus(snapshot);
           setLastUpdated(Date.now());
           setError(null);
+          if (snapshot.unavailable) {
+            pollingPausedRef.current = true;
+          }
         })
         .catch((loadError: unknown) => {
           if (!mountedRef.current) return;

@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -197,7 +198,8 @@ test('hides the empty no-workspace group while keeping New session available', a
 
   await expect(page.getByTestId('standalone-active-group')).toHaveCount(0);
   await clickNewTask(page);
-  await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer-editor]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer-submit]')).toBeHidden();
   await selectNoWorkspaceTarget(page);
   await fillComposer(page, 'Start the first standalone conversation');
   await page.locator('[data-web-shell-composer-submit]').click();
@@ -760,7 +762,7 @@ test('standalone Recents keeps lifecycle actions on exact standalone routes', as
   await expect(
     page.getByText('Renamed conversation', { exact: true }),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   await page
     .getByRole('navigation', { name: 'Settings' })
     .getByRole('button', { name: 'Archived conversations', exact: true })
