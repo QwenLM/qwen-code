@@ -783,7 +783,6 @@ describe('PluginManagerPage MCP workspace selection', () => {
       findButton('open skill')?.click();
     });
     expect(findButton('back to skills')).toBeDefined();
-
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -798,12 +797,10 @@ describe('PluginManagerPage MCP workspace selection', () => {
     });
     expect(findButton('back to skills')).toBeUndefined();
     expect(findButton('open skill')).toBeDefined();
-
     await act(async () => {
       findButton('open skill')?.click();
     });
     expect(findButton('back to skills')).toBeDefined();
-
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -821,7 +818,6 @@ describe('PluginManagerPage MCP workspace selection', () => {
     ).not.toBeNull();
     expect(findButton('back to skills')).toBeUndefined();
   });
-
   it('targets initialWorkspaceCwd on Extensions and follows navigationRequest updates', async () => {
     await act(async () => {
       root.render(

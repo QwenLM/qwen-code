@@ -1586,7 +1586,10 @@ export async function refreshWorkspaceSkillFromSource(
   const root = await resolveSkillRoot(workspaceCwd, skill);
   assertWritableSkillRoot(root, scope);
 
-  if (!(await isCanonicalManagedSkillRoot(workspaceCwd, root, scope))) {
+  if (
+    path.basename(root.realRoot) !== root.skillName ||
+    !(await isCanonicalManagedSkillRoot(workspaceCwd, root, scope))
+  ) {
     fileError(
       'skill_not_refreshable',
       'This skill is not installed in the managed Qwen skill directory',
@@ -1616,6 +1619,13 @@ export async function refreshWorkspaceSkillFromSource(
     ? path.dirname(installResult.installedPath)
     : root.skillDir;
   const refreshedRealRoot = await fs.realpath(refreshedDir);
+  if (refreshedRealRoot !== root.realRoot) {
+    fileError(
+      'skill_not_refreshable',
+      'This skill was not refreshed in place',
+      409,
+    );
+  }
   const afterHashes = await hashSkillFiles(refreshedRealRoot);
 
   const added: string[] = [];

@@ -290,7 +290,6 @@ describe('useDaemonSkills', () => {
       expect(filesClient.refreshFromSource).toHaveBeenCalledWith('x', scope);
     }
   });
-
   it('does not route a legacy secondary workspace to primary', async () => {
     function SecondaryHookHost() {
       result = useDaemonSkills({

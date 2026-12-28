@@ -14,6 +14,11 @@ import {
   runNavigationWithGuardAsync,
 } from '../../unsaved-navigation-guard';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const githubSource = {
+  type: 'github' as const,
+  url: 'https://raw.githubusercontent.com/o/r/main/SKILL.md',
+  installedAt: '2026-12-21T00:00:00.000Z',
+};
 const { connectionState, skillsState, workspaceState } = vi.hoisted(() => ({
   connectionState: {
     current: {
@@ -156,15 +161,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       scope: 'workspace',
       writable: true,
       files: [{ path: 'SKILL.md', size: 30 }],
-      ...(name === 'gh-skill'
-        ? {
-            source: {
-              type: 'github' as const,
-              url: 'https://raw.githubusercontent.com/o/r/main/SKILL.md',
-              installedAt: '2026-12-21T00:00:00.000Z',
-            },
-          }
-        : {}),
+      ...(name === 'gh-skill' ? { source: githubSource } : {}),
     }));
     skillsState.current.readFile.mockResolvedValue({
       skillName: 'gh-skill',
@@ -478,16 +475,11 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(proceed).toHaveBeenCalledOnce();
   });
   it('keeps the dirty draft when a source refresh makes no changes', async () => {
-    const source = {
-      type: 'github',
-      url: 'https://raw.githubusercontent.com/o/r/main/SKILL.md',
-      installedAt: '2026-12-21T00:00:00.000Z',
-    };
-    mockSkillFiles(source);
+    mockSkillFiles(githubSource);
     skillsState.current.refreshFromSource.mockResolvedValue({
       skillName: 'gh-skill',
       scope: 'workspace',
-      source,
+      source: githubSource,
       changes: { added: [], updated: [], removed: [], unchanged: 1 },
     });
     const editor = await renderAndOpenSkill();
@@ -506,18 +498,13 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
   });
   it('reloads the editor after a source refresh that changes SKILL.md', async () => {
-    const source = {
-      type: 'github',
-      url: 'https://raw.githubusercontent.com/o/r/main/SKILL.md',
-      installedAt: '2026-12-21T00:00:00.000Z',
-    };
-    mockSkillFiles(source);
+    mockSkillFiles(githubSource);
     const updated =
       '---\nname: gh-skill\ndescription: From GitHub\n---\n\nRefreshed body\n';
     skillsState.current.refreshFromSource.mockResolvedValue({
       skillName: 'gh-skill',
       scope: 'workspace',
-      source,
+      source: githubSource,
       changes: { added: [], updated: ['SKILL.md'], removed: [], unchanged: 0 },
     });
     const editor = await renderAndOpenSkill();

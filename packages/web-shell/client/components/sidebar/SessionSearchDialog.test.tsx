@@ -521,7 +521,6 @@ it('defers palette action activation while a navigation guard is active', async 
     expect(onOpenScheduledTasks).not.toHaveBeenCalled();
     expect(portal.querySelector('input')?.value).toBe('Scheduled');
     expect(portal.querySelector('[role="option"]')).not.toBeNull();
-
     await act(async () => {
       continueGuardedNavigation(guarded[0]!);
     });
@@ -531,7 +530,6 @@ it('defers palette action activation while a navigation guard is active', async 
     unregister();
   }
 });
-
 it('runs non-navigating language actions without asking the guard', async () => {
   const change = vi.fn();
   const guard = vi.fn();
@@ -558,7 +556,6 @@ it('runs non-navigating language actions without asking the guard', async () => 
     unregister();
   }
 });
-
 it('runs side-panel usage actions without asking the guard', async () => {
   const openUsage = vi.fn();
   const guard = vi.fn();
@@ -577,7 +574,6 @@ it('runs side-panel usage actions without asking the guard', async () => {
     unregister();
   }
 });
-
 it('resets the highlight to the first result when the query changes', async () => {
   await render();
   await key('ArrowDown');

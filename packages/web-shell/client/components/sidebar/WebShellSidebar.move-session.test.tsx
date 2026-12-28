@@ -350,11 +350,9 @@ describe('WebShellSidebar move session', () => {
       expect(guarded).toHaveLength(1);
       expect(workspace.client.moveSession).not.toHaveBeenCalled();
       expect(loadSession).not.toHaveBeenCalled();
-
       await act(async () => guarded[0]!());
       expect(workspace.client.moveSession).toHaveBeenCalledTimes(1);
       expect(loadSession).not.toHaveBeenCalled();
-
       await act(async () =>
         response.resolve({ sessionId: 's1', workspaceCwd: OTHER_CWD }),
       );
@@ -363,7 +361,6 @@ describe('WebShellSidebar move session', () => {
       unregister();
     }
   });
-
   it('replaces the current history entry when following a move', async () => {
     connection.sessionId = 's1';
     renderSidebar({}, 's1');
@@ -775,7 +772,6 @@ describe('WebShellSidebar move session', () => {
       unregister();
     }
   });
-
   it('moves the parent group even when the child is selected first', async () => {
     active.sessions = [
       {

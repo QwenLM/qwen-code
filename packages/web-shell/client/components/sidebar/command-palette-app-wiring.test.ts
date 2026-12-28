@@ -442,7 +442,6 @@ describe('useAppCommandPalette', () => {
       expect(args.setPluginNavigationRequest).not.toHaveBeenCalled();
       expect(args.openPanel).not.toHaveBeenCalled();
       expect(guarded).toHaveLength(1);
-
       act(() => continueGuardedNavigation(guarded[0]!));
       expect(args.setPluginInitialTab).toHaveBeenCalledExactlyOnceWith(
         'skills',
@@ -453,7 +452,6 @@ describe('useAppCommandPalette', () => {
       unregister();
     }
   });
-
   it('runs palette commands through the shared editor and closes panels', () => {
     vi.useFakeTimers();
     try {

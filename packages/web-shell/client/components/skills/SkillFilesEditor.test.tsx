@@ -427,7 +427,7 @@ describe('SkillFilesEditor', () => {
     await renderEditor({ listFiles, readFile: vi.fn(), onSourceLoaded });
     await act(async () => root.unmount());
     root = createRoot(container);
-    await act(async () => {
+    await act(async () =>
       resolveList({
         skillName: 'demo-skill',
         level: 'project',
@@ -436,12 +436,11 @@ describe('SkillFilesEditor', () => {
         files: [{ path: 'SKILL.md', size: 20 }],
         source: {
           type: 'github',
-          url: 'https://raw.githubusercontent.com/o/r/main/demo/SKILL.md',
+          url: 'https://github.com/o/r',
           installedAt: '2026-12-20T00:00:00.000Z',
         },
-      });
-    });
-    await flush();
+      }),
+    );
     expect(onSourceLoaded).not.toHaveBeenCalled();
   });
 });

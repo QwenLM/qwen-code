@@ -903,6 +903,41 @@ describe('workspace-skill-files', () => {
     expect(refreshed.source.installedAt).toBe(meta?.installedAt);
     expect(refreshed.source.refreshedAt).toBeTruthy();
   });
+  it('rejects refreshing a case-variant skill directory instead of installing a duplicate', async () => {
+    const workspace = await makeTempDir('qwen-skill-refresh-case-');
+    await createWorkspaceSkill(workspace, {
+      name: 'remote-demo',
+      description: 'One',
+      scope: 'workspace',
+    });
+    const skillsRoot = path.join(workspace, '.qwen', 'skills');
+    const skillDir = path.join(skillsRoot, 'Remote-Demo');
+    await fs.rename(path.join(skillsRoot, 'remote-demo'), skillDir);
+    await fs.writeFile(
+      path.join(skillDir, '.qwen-skill-source.json'),
+      '{"type":"github","url":"https://raw.githubusercontent.com/o/r/main/SKILL.md","installedAt":"2026-12-22T00:00:00.000Z"}',
+      'utf8',
+    );
+    const descriptor = {
+      name: 'remote-demo',
+      level: 'project' as const,
+      installedPath: path.join(skillDir, 'SKILL.md'),
+    };
+    const install = vi.fn();
+    await expect(
+      refreshWorkspaceSkillFromSource(
+        workspace,
+        descriptor,
+        'workspace',
+        install,
+      ),
+    ).rejects.toMatchObject({
+      code: 'skill_not_refreshable',
+      statusCode: 409,
+    });
+    expect(install).not.toHaveBeenCalled();
+    expect(await fs.readdir(skillsRoot)).toEqual(['Remote-Demo']);
+  });
   it('fails refresh when the workspace generation closes during install', async () => {
     const workspace = await makeTempDir('qwen-skill-refresh-closed-');
     const rawUrl =

@@ -244,7 +244,6 @@ describe('navigation ownership', () => {
       expect(controller!.route.page).toBe('plugins');
       expect(guarded).toHaveLength(1);
       expect(bubbled).toEqual([]);
-
       await act(async () => {
         const replayed = new Promise<void>((resolve) => {
           window.addEventListener('popstate', () => resolve(), { once: true });
@@ -255,7 +254,6 @@ describe('navigation ownership', () => {
       });
       expect(window.location.pathname).toBe('/agentic-code/session/p');
       expect(controller!.route.page).toBe('chat');
-
       unregister();
       await act(async () => {
         await traverseBack();
@@ -267,7 +265,6 @@ describe('navigation ownership', () => {
       window.removeEventListener('popstate', appListener);
     }
   });
-
   it('direct page return is an empty target and popstate does not write history', () => {
     window.history.replaceState(null, '', '/agentic-code/goals');
     render();
