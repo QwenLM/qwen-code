@@ -724,6 +724,127 @@ it('does not even probe a stub discovery provider for a revision-0 worktree summ
   }
 });
 
+it.each([['workspace_file_scope_changed'], ['workspace_file_unavailable']])(
+  'keeps the grant and dialog on transient 409 %s read failures',
+  async (code) => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(reply(data))
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { code, message: `transient-marker-${code}` } },
+          { status: 409 },
+        ),
+      );
+    const provider = host(fetch);
+    let openFn:
+      | ((
+          target: { sessionId: string },
+          trigger: HTMLButtonElement | null,
+        ) => void)
+      | undefined;
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    function Probe() {
+      const summary = makeManagedSessionSummary('s', {
+        workspace,
+        worktree: {
+          ...session,
+          id: 't',
+          revision: 2,
+          state: 'ready',
+          branch: 'test',
+          baseCommit: 'abc',
+          operationId: 'op',
+        },
+      });
+      const git = useManagedGitDialog({
+        provider,
+        interactive: true,
+        sessionId: 's',
+        summary,
+      });
+      openFn = git.openGit;
+      return (
+        <I18nProvider language="en">
+          <div data-state={git.access ? 'granted' : 'off'}>{git.gitDialog}</div>
+        </I18nProvider>
+      );
+    }
+    const opener = document.body.appendChild(document.createElement('button'));
+    try {
+      await act(async () => root.render(<Probe />));
+      await act(async () => openFn?.({ sessionId: 's' }, opener));
+      await vi.waitFor(() => {
+        const retry = [
+          ...document.querySelectorAll('[role=dialog] button'),
+        ].find((b) => b.textContent === 'Try again');
+        expect(retry).toBeTruthy();
+      });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(container.firstElementChild?.getAttribute('data-state')).toBe(
+        'granted',
+      );
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      opener.remove();
+    }
+  },
+);
+
+it('treats a synchronously throwing discovery capabilities implementation as a transient failure without unmounting the tree', async () => {
+  let calls = 0;
+  const provider = {
+    ...host(vi.fn()),
+    gitDiscovery: {
+      readWorkspaceGit: vi.fn(),
+      capabilities: () => {
+        calls++;
+        if (calls === 1) throw new Error('sync boom');
+        return Promise.resolve({ gitInspect: false });
+      },
+    },
+  };
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe() {
+    const summary = makeManagedSessionSummary('s', {
+      workspace,
+      worktree: {
+        ...session,
+        id: 't',
+        revision: 2,
+        state: 'ready',
+        branch: 'test',
+        baseCommit: 'abc',
+        operationId: 'op',
+      },
+    });
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  try {
+    vi.useFakeTimers();
+    await act(async () => root.render(<Probe />));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(container.textContent).toBe('off');
+    expect(calls).toBe(1);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(calls).toBe(2);
+    expect(container.textContent).toBe('granted');
+  } finally {
+    vi.useRealTimers();
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it.each([
   { worktreeId: 't', worktreeRevision: 0 },
   { worktreeId: 't' },

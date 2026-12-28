@@ -32,13 +32,16 @@ function sameGitScope(a: GitScope, b: GitScope): boolean {
 }
 
 function isAccessLoss(error: unknown): boolean {
-  return (
-    error instanceof JavaManagedAgentHttpError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 408 &&
-    error.status !== 429
-  );
+  if (!(error instanceof JavaManagedAgentHttpError)) return false;
+  if (error.status === 408 || error.status === 429) return false;
+  if (error.status === 409) {
+    return !(
+      error.code === 'workspace_git_not_repository' ||
+      error.code === 'workspace_file_scope_changed' ||
+      error.code === 'workspace_file_unavailable'
+    );
+  }
+  return error.status >= 400 && error.status < 500;
 }
 
 function sessionScope(
@@ -137,8 +140,10 @@ export function useManagedGitDialog({
     let attempt = 0;
     const run = () => {
       if (abort.signal.aborted) return;
-      void discovery
-        .capabilities(JSON.parse(key) as GitScope, abort.signal)
+      void Promise.resolve()
+        .then(() =>
+          discovery.capabilities(JSON.parse(key) as GitScope, abort.signal),
+        )
         .then(
           ({ gitInspect }) => {
             if (abort.signal.aborted) return;
@@ -217,7 +222,6 @@ export function useManagedGitDialog({
                     error.status === 403 ||
                     error.status === 404)
                 ) {
-                  probeRef.current?.abort();
                   setGrant((current) =>
                     current !== undefined &&
                     current.key === key &&
@@ -234,15 +238,7 @@ export function useManagedGitDialog({
         try {
           return await discovery.readWorkspaceGit(request, signal);
         } catch (error) {
-          if (
-            !signal?.aborted &&
-            !(
-              error instanceof JavaManagedAgentHttpError &&
-              error.status === 409 &&
-              error.code === 'workspace_git_not_repository'
-            ) &&
-            isAccessLoss(error)
-          ) {
+          if (!signal?.aborted && isAccessLoss(error)) {
             probeRef.current?.abort();
             setGrant((current) =>
               current !== undefined &&

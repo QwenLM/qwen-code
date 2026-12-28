@@ -562,6 +562,10 @@ export function WorkspaceBindingCreator({
   const [supported, setSupported] = useState(false);
   const [loading, setLoading] = useState(true);
   const [unconfirmedRetention, setUnconfirmedRetention] = useState<string>();
+  const hasGitCallback = Boolean(onGitSelection);
+  const publishedCwdRef = useRef(cwdRelative);
+  const lastActiveGitCallback = useRef(onGitSelection);
+  const wasGitCallbackEnabled = useRef(false);
   const gitTargetId =
     !creationOnly &&
     (!explicitWorkspaceId || explicitWorkspaceId === selected) &&
@@ -573,23 +577,61 @@ export function WorkspaceBindingCreator({
   const gitSelectionCallback = useRef(onGitSelection);
   gitSelectionCallback.current = onGitSelection;
   useEffect(() => {
-    const publishTo = gitSelectionCallback.current;
-    if (!publishTo) return;
-    if (loading) return;
-    if (!gitTargetId) {
-      if (unconfirmedRetention && unconfirmedRetention === selected) return;
-      publishTo(undefined);
+    if (!hasGitCallback) {
+      wasGitCallbackEnabled.current = false;
+      lastActiveGitCallback.current?.(undefined);
       return;
     }
-    const publish = () => publishTo({ workspaceId: gitTargetId, cwdRelative });
-    if (!cwdEdited.current) {
+    const publishTo = gitSelectionCallback.current!;
+    lastActiveGitCallback.current = publishTo;
+    const forcePublish = !wasGitCallbackEnabled.current;
+    if (loading) return;
+    wasGitCallbackEnabled.current = true;
+    if (!gitTargetId) {
+      if (
+        unconfirmedRetention !== undefined &&
+        unconfirmedRetention === selected
+      ) {
+        if (!forcePublish && cwdRelative === publishedCwdRef.current) return;
+        const target = { workspaceId: selected, cwdRelative };
+        const deliver = () => {
+          publishedCwdRef.current = cwdRelative;
+          publishTo(target);
+        };
+        if (cwdEdited.current && !forcePublish) {
+          const timer = setTimeout(deliver, 300);
+          return () => clearTimeout(timer);
+        }
+        deliver();
+      } else {
+        publishTo(undefined);
+      }
+      return;
+    }
+    const publish = () => {
+      publishedCwdRef.current = cwdRelative;
+      publishTo({ workspaceId: gitTargetId, cwdRelative });
+    };
+    if (!cwdEdited.current || forcePublish) {
       publish();
       return;
     }
     const timer = setTimeout(publish, 300);
     return () => clearTimeout(timer);
-  }, [gitTargetId, cwdRelative, loading, unconfirmedRetention, selected]);
-  useEffect(() => () => gitSelectionCallback.current?.(), []);
+  }, [
+    gitTargetId,
+    cwdRelative,
+    loading,
+    hasGitCallback,
+    selected,
+    unconfirmedRetention,
+  ]);
+  useEffect(
+    () => () => {
+      if (wasGitCallbackEnabled.current) lastActiveGitCallback.current?.();
+    },
+    [],
+  );
   const [busy, setBusy] = useState(true);
   // True only while a creation request is in flight. Neither `busy` (also set
   // by the pending-restore window) nor `workspaceCreating` (the add-workspace
@@ -994,7 +1036,6 @@ export function WorkspaceBindingCreator({
     const abort = new AbortController();
     lifetime.current = abort;
     setLoading(true);
-    setUnconfirmedRetention(undefined);
     setError(undefined);
     void (async () => {
       try {
@@ -1033,6 +1074,7 @@ export function WorkspaceBindingCreator({
             if (abort.signal.aborted) return;
             if (retained.workspaceId !== previous)
               throw new Error(t('managed.workspaceLoadFailed'));
+            setUnconfirmedRetention(undefined);
             if (!cwdEdited.current)
               setCwdRelative(retained.defaultCwdRelative ?? '.');
             setItems((current) => [
@@ -1062,6 +1104,7 @@ export function WorkspaceBindingCreator({
           } catch (failure) {
             if (abort.signal.aborted) return;
             if (explicit) {
+              setUnconfirmedRetention(undefined);
               setItems((current) =>
                 current.filter((item) => item.workspaceId !== previous),
               );
@@ -1567,6 +1610,7 @@ export function WorkspaceBindingCreator({
         if (abort.signal.aborted) return;
         handledWorkspaceRequest.current = workspaceId;
         cwdEdited.current = false;
+        setUnconfirmedRetention(undefined);
         setCwdRelative('.');
         setSelected(workspaceId);
         setItems((current) =>
