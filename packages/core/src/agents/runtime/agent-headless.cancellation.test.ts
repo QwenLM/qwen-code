@@ -59,28 +59,44 @@ it.each(['request', 'chunk'])(
   },
 );
 
-it('records a concurrent failure without logging provider details or failing the cancellation', async () => {
-  const { headless, config, send } = await createHeadlessWithChat();
-  const debug = vi.spyOn(config.getDebugLogger(), 'debug');
-  const parent = new AbortController();
-  const failure = new TypeError('private provider detail');
-  failure.name = 'provider-controlled name';
-  send.mockImplementationOnce(async () => {
-    parent.abort();
-    throw failure;
-  });
-  await headless.execute(new ContextState(), parent.signal);
-  expect(headless.getTerminateMode()).toBe(AgentTerminateMode.CANCELLED);
-  expect(headless.getLastError()).toBeUndefined();
-  expect(debug).toHaveBeenCalledWith(
-    expect.stringMatching(
-      /^\[AgentCore\] run [\da-f-]{36} round 1 rejected during cancellation \(TypeError\)$/,
-    ),
-  );
-  expect(debug.mock.calls.flat()).not.toContain(failure);
-  expect(JSON.stringify(debug.mock.calls)).not.toContain(failure.message);
-  expect(JSON.stringify(debug.mock.calls)).not.toContain(failure.name);
-});
+const detail = 'private provider detail';
+const customName = 'provider-controlled name';
+
+it.each([
+  ['TypeError', new TypeError(detail)],
+  ['Error', new Error(detail)],
+  ['string', detail],
+  ['object', { name: customName, message: detail }],
+] as const)(
+  'links a concurrent %s rejection to its round without logging provider details',
+  async (kind, failure) => {
+    const { headless, config, send } = await createHeadlessWithChat();
+    const debug = vi.spyOn(config.getDebugLogger(), 'debug');
+    const parent = new AbortController();
+    if (failure instanceof Error) failure.name = customName;
+    send.mockImplementationOnce(async () => {
+      parent.abort();
+      throw failure;
+    });
+    await headless.execute(new ContextState(), parent.signal);
+    expect(headless.getTerminateMode()).toBe(AgentTerminateMode.CANCELLED);
+    expect(headless.getLastError()).toBeUndefined();
+
+    const start = debug.mock.calls.find(
+      ([line]) =>
+        typeof line === 'string' &&
+        line.includes('round 1 on the shared agent loop'),
+    );
+    const runId = /\(run ([\da-f-]{36})\)$/.exec(String(start?.[0]))?.[1];
+    expect(runId).toBeDefined();
+    expect(debug).toHaveBeenCalledWith(
+      `[AgentCore] run ${runId} round 1 rejected during cancellation (${kind})`,
+    );
+    expect(debug.mock.calls.flat()).not.toContain(failure);
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(detail);
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(customName);
+  },
+);
 
 it.each(['preparation', 'round end'])(
   'preserves a %s failure racing a parent cancel',

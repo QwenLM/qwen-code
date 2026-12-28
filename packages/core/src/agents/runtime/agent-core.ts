@@ -1789,7 +1789,7 @@ export class AgentCore {
       },
     };
     debugLogger.debug(
-      `[AgentCore] subagent ${this.subagentId} round ${round} on the shared agent loop (prompt ${promptId})`,
+      `[AgentCore] subagent ${this.subagentId} round ${round} on the shared agent loop (prompt ${promptId}) (run ${runId})`,
     );
 
     const resetAttempt = () => {
