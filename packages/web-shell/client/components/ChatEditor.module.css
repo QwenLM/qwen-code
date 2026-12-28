@@ -520,6 +520,26 @@
   gap: 0;
 }
 
+/* Let the whole popover scroll if even the minimums don't fit. */
+:global([data-web-shell-model-picker]):has(> .modelPickerContent) {
+  overflow-y: auto;
+}
+
+/* Only the host header is a direct child. Reserve 4rem for the list, 6rem
+   for padding, search and Manage models, and 1px for the footer border. */
+:global([data-web-shell-model-picker]) > .modelPickerContent {
+  max-height: max(
+    2rem,
+    calc(var(--radix-popover-content-available-height) - 10rem - 1px)
+  );
+  overflow-y: auto;
+}
+
+/* One section title and one standard model row. */
+:global([data-web-shell-model-picker]) > .modelPickerContent ~ .dropdownCheck {
+  min-height: 4rem;
+}
+
 /* The anchored picker sits in a desktop window with room to spare, so size it
    to the widest row instead of the floor: a dated suffix then stays on the same
    line as the model it distinguishes. max-content counts the list's scrollbar

@@ -217,6 +217,28 @@ test('keeps search fixed while scrolling and avoids overlapping host overlays @s
   await expect(row(page, beta)).toBeInViewport();
 });
 
+test('keeps filtered models selectable below a tall desktop header @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 360 });
+  await openDemo(page, '?manyModels=1&tallHeader=1');
+  await page.evaluate(() =>
+    window.scrollTo(0, document.documentElement.scrollHeight),
+  );
+  await openPicker(page);
+
+  const search = page.getByRole('searchbox');
+  await search.fill('Beta');
+  const header = page.locator('[data-demo-header="left"]');
+  await expect(header).toBeInViewport();
+  await expect(search).toBeInViewport({ ratio: 1 });
+  await expect(row(page, beta)).toBeInViewport({ ratio: 1 });
+  await row(page, beta).click();
+  await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
+  await openPicker(page);
+  await expect(header).toHaveAttribute('data-current-model', beta);
+});
+
 test('mounts host item details into the unified desktop hover card without legacy overlap', async ({
   page,
 }) => {
