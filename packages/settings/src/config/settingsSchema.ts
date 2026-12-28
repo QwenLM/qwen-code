@@ -3053,6 +3053,16 @@ const SETTINGS_SCHEMA = {
         showInDialog: false,
         mergeStrategy: MergeStrategy.UNION,
       },
+      blockReadsOutsideWorkingDirectories: {
+        type: 'boolean',
+        label: 'Block Reads Outside Working Directories',
+        category: 'Tools',
+        requiresRestart: true,
+        default: false,
+        description:
+          'Block built-in file reads and searches outside working directories and trusted Qwen Code runtime directories in every approval mode.',
+        showInDialog: false,
+      },
       autoMode: {
         type: 'object',
         label: 'Auto Mode',

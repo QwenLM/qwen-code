@@ -705,7 +705,9 @@ export function resolveAndValidatePath(
     return targetDir;
   }
 
-  const resolvedPath = resolvePath(targetDir, relativePath);
+  // Search the same normalized target that was checked. Passing symlink/..
+  // through to a subprocess can select a different directory on POSIX.
+  const resolvedPath = path.resolve(resolvePath(targetDir, relativePath));
   validatePath(config, resolvedPath, options);
   return resolvedPath;
 }

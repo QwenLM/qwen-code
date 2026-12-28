@@ -1471,6 +1471,17 @@ const QWEN_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
   'subscription_credentials.json',
 ]);
 
+const HOME_CREDENTIAL_FILES = [
+  '.git-credentials',
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  '.qwen-extension-git-credentials.json',
+  '.config/gh/hosts.yml',
+  '.config/gcloud/application_default_credentials.json',
+  '.docker/config.json',
+];
+
 function isSensitiveCredentialPath(filePath: string): boolean {
   const normalized = canonicalPath(
     path.posix.normalize(filePath.replace(/\\/g, '/')),
@@ -1491,15 +1502,8 @@ function isSensitiveCredentialPath(filePath: string): boolean {
     const rel = normalized.slice(prefix.length);
     if (
       /^(?:\.ssh|\.aws|\.azure|\.gnupg|\.kube)(?:\/|$)/.test(rel) ||
-      rel === '.git-credentials' ||
-      rel === '.npmrc' ||
-      rel === '.netrc' ||
-      rel === '.pypirc' ||
-      rel === '.qwen-extension-git-credentials.json' ||
-      (isQwenCredential && path.posix.dirname(rel) === QWEN_DIR) ||
-      rel === '.config/gh/hosts.yml' ||
-      rel === '.config/gcloud/application_default_credentials.json' ||
-      rel === '.docker/config.json'
+      HOME_CREDENTIAL_FILES.includes(rel) ||
+      (isQwenCredential && path.posix.dirname(rel) === QWEN_DIR)
     ) {
       return true;
     }
@@ -1566,6 +1570,36 @@ function isReadOperation(op: ShellOperation): boolean {
     op.virtualTool === ToolNames.LS ||
     op.virtualTool === ToolNames.GREP
   );
+}
+
+/** A search of a credential's parent can return the same bytes as a direct read. */
+export function isProtectedExternalRead(
+  filePath: string,
+  toolName: string,
+): boolean {
+  const recursive = toolName === ToolNames.GREP || toolName === ToolNames.GLOB;
+  const homes = getCanonicalHomes();
+  return getCanonicalPathAliases(path.resolve(filePath)).some((target) => {
+    if (
+      isSensitiveCredentialPath(target) ||
+      /^(?:[a-z]:)?\/$/i.test(target) ||
+      /^\/(?:proc|sys|dev)(?:\/|$)/.test(target) ||
+      homes.some((home) => isSameOrAncestor(target, home))
+    )
+      return true;
+    if (!recursive) return false;
+    return (
+      target === '/etc' ||
+      getCanonicalPathAliases(Storage.getGlobalQwenDir()).some((root) =>
+        isSameOrAncestor(target, root),
+      ) ||
+      homes.some((home) =>
+        HOME_CREDENTIAL_FILES.some((file) =>
+          isSameOrAncestor(target, path.posix.join(home, file)),
+        ),
+      )
+    );
+  });
 }
 
 function isSensitiveReadOperation(op: ShellOperation): boolean {

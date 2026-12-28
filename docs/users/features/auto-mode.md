@@ -98,6 +98,44 @@ policy block, and user cancellation stops the review.
 > [Classify all shell commands](#classify-all-shell-commands) to review
 > shell calls that would otherwise be approved.
 
+## Reads outside the working directories
+
+In Auto Mode, the built-in file tools (`read_file`, `zoom_image`, `grep_search`,
+`glob`, and `list_directory`) can read ordinary local files outside your
+workspace without a prompt or a classifier request. For example, a tool can
+open a report saved in a sibling directory. This gives the call read access
+only. Editing the report or running a command there still needs approval.
+
+- In an interactive or ACP session, this applies whenever Auto is active.
+  With `-p`, piped input, or stream-JSON input, select Auto explicitly with
+  `--approval-mode auto` or `tools.approvalMode`. When a script inherits Auto
+  by default, external reads still need approval. A one-shot run declines
+  calls that require a prompt.
+- Matching `permissions.ask` and `permissions.deny` rules still apply. For
+  example, `"Read(~/Documents/**)"` in `permissions.ask` prompts for reads
+  under Documents. Without prior approval, external targets such as
+  `~/.ssh`, `~/.aws`, the home directory itself, filesystem roots, and `/proc`
+  still require confirmation. Checks include symlink targets. Network paths
+  such as `/net` and UNC shares prompt even with an allow rule.
+
+To block external reads in every mode, including YOLO, set this in
+`~/.qwen/settings.json` and restart the session:
+
+```json
+{
+  "permissions": {
+    "blockReadsOutsideWorkingDirectories": true
+  }
+}
+```
+
+The block takes precedence over allow rules. A `true` value in any loaded,
+trusted scope wins. Add another working directory with `--include-directories`
+to include its files. Qwen Code's own file read roots, such as installed
+skills, saved plans, and runtime outputs, stay available. This setting covers
+the five built-in file tools. Shell commands, hooks, and MCP servers have
+separate permissions.
+
 ## Hard rules still win
 
 Auto Mode does **not** replace hard permission rules. Before the classifier

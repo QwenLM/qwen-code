@@ -2243,6 +2243,11 @@
             "type": "string"
           }
         },
+        "blockReadsOutsideWorkingDirectories": {
+          "description": "Block built-in file reads and searches outside working directories and trusted Qwen Code runtime directories in every approval mode.",
+          "type": "boolean",
+          "default": false
+        },
         "autoMode": {
           "description": "Settings consumed by the AUTO approval mode classifier.",
           "type": "object",

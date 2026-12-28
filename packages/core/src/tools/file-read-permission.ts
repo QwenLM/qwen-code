@@ -11,6 +11,14 @@ import { isAnyAutoMemPath } from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
 
+export function isNetworkReadPath(filePath: string): boolean {
+  // Check UNC spelling before resolving a path can collapse its leading slashes.
+  const network = /^(?:[\\/]{2}|\\\?\?\\UNC\\|\/net(?:\/|$))/i;
+  return (
+    network.test(filePath) || network.test(realpathNearestExisting(filePath))
+  );
+}
+
 export function getFileReadDefaultPermission(
   config: Config,
   requestedPath: string,

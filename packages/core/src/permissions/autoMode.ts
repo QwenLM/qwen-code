@@ -56,9 +56,11 @@ import {
   checkExecutableDestructiveCommand,
   collectShellCommandHeads,
   evaluateShellAutoReview,
+  isProtectedExternalRead,
   hasExecutableGitAmend,
   hasProtectedShellWrite,
 } from './auto-shell-review.js';
+import { toolMatchesRuleToolName } from './rule-parser.js';
 import type { PermissionCheckContext } from './types.js';
 
 const autoModeDebugLogger = createDebugLogger('AUTO_MODE');
@@ -67,14 +69,6 @@ const PROTECTED_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.EDIT,
   ToolNames.WRITE_FILE,
   ToolNames.NOTEBOOK_EDIT,
-]);
-
-const EXTERNAL_READ_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-  ToolNames.READ_FILE,
-  ToolNames.ZOOM_IMAGE,
-  ToolNames.GREP,
-  ToolNames.GLOB,
-  ToolNames.LS,
 ]);
 
 const SHELL_LIKE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
@@ -820,12 +814,14 @@ export async function evaluateAutoMode(
     ) {
       return { via: 'fallback', reason: 'external_write' };
     }
-    const readFilePath = EXTERNAL_READ_TOOL_NAMES.has(input.ctx.toolName)
-      ? input.ctx.filePath
-      : undefined;
+    const readFilePath = input.ctx.filePath;
     if (
       readFilePath &&
+      toolMatchesRuleToolName(ToolNames.READ_FILE, input.ctx.toolName) &&
+      !isMcpToolCall(input.ctx) &&
       !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath) &&
+      (input.config.requireExternalReadApprovalInAuto ||
+        isProtectedExternalRead(readFilePath, input.ctx.toolName)) &&
       !(await input.hasSessionAccess?.(readFilePath))
     ) {
       return { via: 'fallback', reason: 'external_read' };

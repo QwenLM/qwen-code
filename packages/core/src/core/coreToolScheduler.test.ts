@@ -7040,7 +7040,7 @@ describe('CoreToolScheduler', () => {
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
   });
 
-  it('checks the current call and path for an external read in AUTO mode', async () => {
+  it('reads an ordinary external file in AUTO without requesting session access', async () => {
     const file = '/other/notes.md';
     const execute = vi.fn().mockResolvedValue(textResult('ok'));
     const hasSessionAccess = vi.fn().mockResolvedValue(true);
@@ -7050,7 +7050,8 @@ describe('CoreToolScheduler', () => {
 
     await scheduleAndSettle(harness, request);
 
-    expect(hasSessionAccess).toHaveBeenCalledWith(request, file);
+    expect(hasSessionAccess).not.toHaveBeenCalled();
+    expect(runSideQueryMock).not.toHaveBeenCalled();
     expect(execute).toHaveBeenCalledOnce();
   });
 

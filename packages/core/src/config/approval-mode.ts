@@ -24,6 +24,9 @@ export interface PermissionRuleSettings {
   deny?: string[];
   /** Tools that run only when allowed outright; no approval mode approves them. */
   allowOnly?: string[];
+  /** Keep the approval boundary when a headless run inherited AUTO. */
+  requireExternalReadApprovalInAuto?: boolean;
+  blockReadsOutsideWorkingDirectories?: boolean;
   /** Settings consumed by the AUTO approval mode classifier. */
   autoMode?: AutoModeSettings;
 }

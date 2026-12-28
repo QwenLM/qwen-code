@@ -25,6 +25,10 @@ import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
+  getFileReadDefaultPermission,
+  isNetworkReadPath,
+} from '../tools/file-read-permission.js';
+import {
   canUsePlanFullAccess,
   getPlanExecutionPolicy,
 } from './plan-execution-policy.js';
@@ -187,12 +191,13 @@ export async function evaluatePermissionFlow(
   // ── L3: Tool's default permission ───────────────────────────────────
   const defaultPermission = await invocation.getDefaultPermission(signal);
 
+  const readTool = toolMatchesRuleToolName(ToolNames.READ_FILE, toolName);
   // Skill checks its own contents before granting a text-only load.
   // Using YOLO at confirmation time would also skip an explicit ask rule.
   const allowPlanRead =
     defaultPermission === 'ask' &&
     !invocation.mcpIdentity &&
-    (toolMatchesRuleToolName(ToolNames.READ_FILE, toolName) ||
+    (readTool ||
       toolName === ToolNames.WEB_SEARCH ||
       toolName === ToolNames.WEB_FETCH) &&
     canUsePlanFullAccess(config, toolName);
@@ -207,6 +212,25 @@ export async function evaluatePermissionFlow(
     invocation.permissionAliases,
     invocation.mcpIdentity,
   );
+  const readPath =
+    readTool && !invocation.mcpIdentity ? pmCtx.filePath : undefined;
+  // Check the canonical target even when the host supplies file IO or a tool
+  // would allow the lexical path. No rule or approval mode can lift this block.
+  if (
+    config.blockReadsOutsideWorkingDirectories &&
+    readPath &&
+    getFileReadDefaultPermission(config, readPath) !== 'allow'
+  ) {
+    return {
+      defaultPermission,
+      finalPermission: 'deny',
+      denyMessage:
+        'Read blocked by permissions.blockReadsOutsideWorkingDirectories. Add the directory to the workspace to allow access.',
+      pmForcedAsk: false,
+      pmCtx,
+      requiresUserInteraction: false,
+    };
+  }
   const {
     finalPermission: ruled,
     pmForcedAsk,
@@ -227,7 +251,10 @@ export async function evaluatePermissionFlow(
     hookMayApproveWrite(config);
   const finalPermission = isUnattendedCommandWrite ? 'ask' : ruled;
   const requiresUserInteraction =
-    invocation.requiresUserInteraction?.() === true;
+    invocation.requiresUserInteraction?.() === true ||
+    (!!readPath &&
+      config.getApprovalMode?.() === ApprovalMode.AUTO &&
+      isNetworkReadPath(readPath));
   const effectivePermission =
     requiresUserInteraction && finalPermission !== 'deny'
       ? 'ask'

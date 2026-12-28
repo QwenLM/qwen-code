@@ -2419,6 +2419,11 @@ export async function loadCliConfig(
       ask: mergedAsk.length > 0 ? mergedAsk : undefined,
       deny: mergedDeny.length > 0 ? mergedDeny : undefined,
       allowOnly: allowOnlyTools,
+      // A script that inherited AUTO never opted into reading external files.
+      requireExternalReadApprovalInAuto:
+        !interactive && !isAcpMode && !approvalModeRequested,
+      blockReadsOutsideWorkingDirectories:
+        settings.permissions?.blockReadsOutsideWorkingDirectories,
       autoMode:
         bareMode || safeMode ? undefined : settings.permissions?.autoMode,
     },

@@ -563,13 +563,66 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
-  it('falls back to manual approval for out-of-workspace reads, writes, and external shell directories', async () => {
+  it('reads ordinary local files outside the workspace without a grant or classifier', async () => {
+    const hasSessionAccess = vi.fn(async () => false);
     for (const ctx of [
-      onFile(ToolNames.READ_FILE, '/home/ci/.ssh/id_ed25519'),
-      onFile(ToolNames.ZOOM_IMAGE, '/home/ci/Pictures/secret.png'),
-      onFile(ToolNames.GREP, '/home/ci/.aws'),
-      onFile(ToolNames.GLOB, '/home/ci/.ssh'),
-      onFile(ToolNames.LS, '/home/ci/.ssh'),
+      onFile(ToolNames.READ_FILE, '/other/skill/references/guide.md'),
+      onFile(ToolNames.ZOOM_IMAGE, '/other/report.png'),
+      onFile(ToolNames.GREP, '/other/skill'),
+      onFile(ToolNames.GLOB, '/other/output'),
+      onFile(ToolNames.LS, path.join(os.homedir(), 'reports')),
+    ]) {
+      expect(await evaluate(ctx, { hasSessionAccess })).toEqual({
+        via: 'fast-path:non-shell',
+      });
+    }
+    expect(hasSessionAccess).not.toHaveBeenCalled();
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'asks for a credential through a symlink',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-read-'));
+      const home = vi.spyOn(os, 'homedir').mockReturnValue(dir);
+      try {
+        const link = path.join(dir, 'notes');
+        fs.mkdirSync(path.join(dir, '.ssh'));
+        fs.writeFileSync(path.join(dir, '.ssh', 'key'), 'fixture');
+        fs.symlinkSync(path.join(dir, '.ssh', 'key'), link);
+        expect(await evaluate(onFile(ToolNames.READ_FILE, link))).toEqual({
+          via: 'fallback',
+          reason: 'external_read',
+        });
+      } finally {
+        home.mockRestore();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('keeps implicit headless AUTO inside its original read boundary', async () => {
+    const config = Object.assign(makeConfig([PROJECT]), {
+      requireExternalReadApprovalInAuto: true,
+    });
+    expect(
+      await evaluate(onFile(ToolNames.READ_FILE, '/other/report.txt'), {
+        config,
+      }),
+    ).toEqual({ via: 'fallback', reason: 'external_read' });
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('asks for protected external reads, writes, and external shell directories', async () => {
+    for (const ctx of [
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.ssh/id_ed25519')),
+      onFile(ToolNames.ZOOM_IMAGE, path.join(os.homedir(), '.ssh/image.png')),
+      onFile(ToolNames.GREP, path.join(os.homedir(), '.aws')),
+      onFile(ToolNames.GREP, os.homedir()),
+      onFile(ToolNames.GREP, path.join(os.homedir(), '.config/gh')),
+      onFile(ToolNames.GREP, path.join(os.homedir(), '.docker')),
+      onFile(ToolNames.GLOB, path.join(os.homedir(), '.ssh')),
+      onFile(ToolNames.LS, path.parse(os.homedir()).root),
     ]) {
       expect(await evaluate(ctx)).toEqual({
         via: 'fallback',
@@ -605,7 +658,10 @@ describe('evaluateAutoMode', () => {
     const access = { hasSessionAccess: vi.fn(async () => false) };
     const shell = { toolName: ToolNames.SHELL, cwd: '/other' };
     for (const [ctx, reason] of [
-      [onFile(ToolNames.READ_FILE, '/other/a'), 'external_read'],
+      [
+        onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.netrc')),
+        'external_read',
+      ],
       [onFile(ToolNames.WRITE_FILE, '/other/a'), 'external_write'],
       [shell, 'external_directory'],
       [{ ...shell, command: 'npm test' }, 'external_directory'],
@@ -616,7 +672,7 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
-  it('only lifts the external boundary for a session grant', async () => {
+  it('honors explicit ask rules and session grants for external paths', async () => {
     const access = { hasSessionAccess: vi.fn(async () => true) };
     const read = onFile(ToolNames.READ_FILE, '/other/notes.md');
     expect(

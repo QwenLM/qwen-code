@@ -495,6 +495,13 @@ describe('resolveAndValidatePath', () => {
     );
   });
 
+  it('normalizes absolute search paths before handing them to a backend', () => {
+    const target = [ws.root, 'link', '..', 'subdir'].join(path.sep);
+    expect(resolveAndValidatePath(ws.config, target)).toBe(
+      path.join(ws.root, 'subdir'),
+    );
+  });
+
   it('allows absolute paths that are permitted by the workspace context', () => {
     ws.withExtraDir('resolve-and-validate-extra-', (extraDir, config) => {
       expect(resolveAndValidatePath(config, extraDir)).toBe(extraDir);

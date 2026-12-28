@@ -19,6 +19,10 @@ import {
 } from 'vitest';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import { evaluatePermissionFlow } from '../core/permissionFlow.js';
+import type { AnyToolInvocation } from './tools.js';
+import { ToolNames } from './tool-names.js';
 import {
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
@@ -139,6 +143,55 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+});
+
+describe('blockReadsOutsideWorkingDirectories', () => {
+  const check = async (name: string, params: Record<string, unknown>) => {
+    const config = Object.assign(makeConfig(), {
+      blockReadsOutsideWorkingDirectories: true,
+      getApprovalMode: () => ApprovalMode.YOLO,
+    });
+    const invocation = {
+      getDefaultPermission: async () => 'allow',
+    } as AnyToolInvocation;
+    return evaluatePermissionFlow(config, invocation, name, params);
+  };
+
+  it('blocks external paths even when the tool allows them in YOLO', async () => {
+    for (const name of [ToolNames.READ_FILE, ToolNames.ZOOM_IMAGE]) {
+      const result = await check(name, { file_path: layout.secretFile });
+      expect(result.finalPermission).toBe('deny');
+      expect(result.denyMessage).toContain(
+        'blockReadsOutsideWorkingDirectories',
+      );
+    }
+    for (const name of [ToolNames.GLOB, ToolNames.GREP, ToolNames.LS]) {
+      expect(
+        (
+          await check(name, {
+            path: layout.secretsDir,
+            file_path: layout.workspace,
+            notebook_path: layout.workspace,
+          })
+        ).finalPermission,
+      ).toBe('deny');
+    }
+    for (const root of [layout.workspace, layout.userSkillsDir]) {
+      expect((await check(ToolNames.LS, { path: root })).finalPermission).toBe(
+        'allow',
+      );
+    }
+  });
+
+  it.skipIf(skipOnWindows)(
+    'blocks a workspace link to an outside file',
+    async () => {
+      const link = path.join(layout.workspace, 'external-read-link');
+      fs.symlinkSync(layout.secretFile, link);
+      const result = await check(ToolNames.READ_FILE, { file_path: link });
+      expect(result.finalPermission).toBe('deny');
+    },
+  );
 });
 
 describe('getFileReadDefaultPermission', () => {

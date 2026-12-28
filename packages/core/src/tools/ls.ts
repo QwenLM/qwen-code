@@ -175,7 +175,8 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
 
   private async listDirectory(signal: AbortSignal): Promise<ToolResult> {
     try {
-      const stats = await fs.stat(this.params.path);
+      const directory = path.resolve(this.params.path);
+      const stats = await fs.stat(directory);
       signal.throwIfAborted();
       if (!stats) {
         // fs.statSync throws on non-existence, so this check might be redundant
@@ -194,7 +195,7 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
         );
       }
 
-      const files = await fs.readdir(this.params.path);
+      const files = await fs.readdir(directory);
       signal.throwIfAborted();
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
       if (files.length === 0) {
@@ -207,10 +208,7 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
       }
 
       const relativePaths = files.map((file) =>
-        path.relative(
-          this.config.getTargetDir(),
-          path.join(this.params.path, file),
-        ),
+        path.relative(this.config.getTargetDir(), path.join(directory, file)),
       );
 
       const fileDiscovery = this.config.getFileService();

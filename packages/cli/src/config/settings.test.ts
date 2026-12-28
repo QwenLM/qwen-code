@@ -1461,6 +1461,26 @@ describe('Settings Loading and Merging', () => {
       });
     });
 
+    it('keeps the user read boundary when a workspace sets it to false', () => {
+      (mockFsExistsSync as Mock).mockReturnValue(true);
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) => {
+          if (p === USER_SETTINGS_PATH || p === MOCK_WORKSPACE_SETTINGS_PATH) {
+            return JSON.stringify({
+              permissions: {
+                blockReadsOutsideWorkingDirectories: p === USER_SETTINGS_PATH,
+              },
+            });
+          }
+          return '{}';
+        },
+      );
+      expect(
+        loadSettings(MOCK_WORKSPACE_DIR).merged.permissions
+          ?.blockReadsOutsideWorkingDirectories,
+      ).toBe(true);
+    });
+
     it('should UNION-merge slashCommands.disabled across user and workspace scopes', () => {
       (mockFsExistsSync as Mock).mockReturnValue(true);
       const userSettings = {

@@ -489,6 +489,16 @@ describe('GrepTool', () => {
       );
     });
 
+    it('keeps glob filters within the approved search directory in the JS fallback', async () => {
+      const result = await run({
+        path: 'sub',
+        pattern: 'world',
+        glob: '../fileA.txt',
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.llmContent).not.toContain('hello world');
+    });
+
     it('should be case-insensitive by default (JS fallback)', async () => {
       expectContent(
         await run({ pattern: 'HELLO' }),

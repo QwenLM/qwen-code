@@ -773,6 +773,18 @@ function mergeSettings(
     safeWorkspace,
     tagMcpServerScope(system, 'system'),
   ) as Settings;
+  // A scope can tighten this boundary, but cannot lift another scope's block.
+  if (
+    [systemDefaults, user, safeWorkspace, system].some(
+      (scope) =>
+        scope.permissions?.blockReadsOutsideWorkingDirectories === true,
+    )
+  ) {
+    merged.permissions = {
+      ...merged.permissions,
+      blockReadsOutsideWorkingDirectories: true,
+    };
+  }
   const operatorMem0 = [systemDefaults, user, system].reduce<
     NonNullable<Settings['memory']>['mem0'] | null
   >(

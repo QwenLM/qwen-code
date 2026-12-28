@@ -184,11 +184,16 @@ class GlobToolInvocation extends BaseToolInvocation<
       entryLimit,
       projectRoot: this.config.getTargetDir(),
       fileFilteringOptions: this.getFileFilteringOptions(),
-      containmentRoot: this.containmentRoot,
+      // A pattern can leave its search directory even without a path argument.
+      containmentRoot:
+        this.containmentRoot ??
+        (this.config.blockReadsOutsideWorkingDirectories
+          ? searchDir
+          : undefined),
     };
     const timeoutMs = this.executionTimeoutMs;
     if (timeoutMs === undefined) {
-      if (this.containmentRoot !== undefined) {
+      if (options.containmentRoot !== undefined) {
         const containedNativeResult = await searchGlobDirectoryContainedNative(
           options,
           this.fileService,

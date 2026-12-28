@@ -508,6 +508,8 @@ Set `agents.defaultBackground` to `false` to run top-level regular subagents in 
 
 The permissions system provides fine-grained control over which tools can run, which require confirmation, and which are blocked.
 
+Set `permissions.blockReadsOutsideWorkingDirectories` to `true` to [block built-in reads and searches outside working directories](../features/auto-mode.md#reads-outside-the-working-directories) in every mode. It defaults to `false`. A block from any trusted settings scope takes precedence over allow rules.
+
 **Decision priority (highest first): `deny` > `ask` > `allow` > _(default/interactive mode)_**
 
 The first matching rule wins. Rules use the format `"ToolName"` or `"ToolName(specifier)"`.
@@ -539,14 +541,13 @@ The first matching rule wins. Rules use the format `"ToolName"` or `"ToolName(sp
 
 Some rule names automatically cover multiple tools:
 
-| Rule name | Tools covered                                        |
-| --------- | ---------------------------------------------------- |
-| `Read`    | `read_file`, `grep_search`, `glob`, `list_directory` |
-| `Edit`    | `edit`, `write_file`, `notebook_edit`                |
+| Rule name | Tools covered                                                      |
+| --------- | ------------------------------------------------------------------ |
+| `Read`    | `read_file`, `zoom_image`, `grep_search`, `glob`, `list_directory` |
+| `Edit`    | `edit`, `write_file`, `notebook_edit`                              |
 
 > [!important]
-> `Read(/path/**)` matches **all four** read tools (file read, grep, glob, and directory listing).
-> To restrict only file reading, use `ReadFile(/path/**)` or `read_file(/path/**)`.
+> `Read(/path/**)` matches all five read tools. For searches the path rule checks the search root.
 
 **Rule syntax examples:**
 

@@ -293,6 +293,26 @@ describe('evaluatePermissionFlow', () => {
     );
   });
 
+  it.each(['/net/host/share/file', String.raw`\\server\share\file`])(
+    'requires human confirmation for network reads in AUTO even with an allow rule: %s',
+    async (filePath) => {
+      const config = mockConfig({
+        getApprovalMode: () => ApprovalMode.AUTO,
+        getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
+      });
+      const result = await evaluatePermissionFlow(
+        config,
+        mockInvocation(),
+        ToolNames.READ_FILE,
+        {
+          file_path: filePath,
+        },
+      );
+      expect(result.finalPermission).toBe('ask');
+      expect(result.requiresUserInteraction).toBe(true);
+    },
+  );
+
   it('passes caller cancellation to intrinsic permission evaluation', async () => {
     const invocation = mockInvocation();
     const controller = new AbortController();

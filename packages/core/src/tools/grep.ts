@@ -635,7 +635,14 @@ class GrepToolInvocation extends BaseToolInvocation<
       const isGit = isGitRepository(absolutePath);
       const gitAvailable = isGit && isCommandAvailable('git').available;
 
-      if (gitAvailable) {
+      // A git pathspec can choose a different root from the approved search.
+      // Let the directory-scoped backends handle such filters instead.
+      const scopedGlob =
+        !glob ||
+        (!glob.startsWith(':') &&
+          !path.isAbsolute(glob) &&
+          !glob.split(/[\\/]/).includes('..'));
+      if (gitAvailable && scopedGlob) {
         strategyUsed = 'git grep';
         // The pattern goes behind `-e` so that one beginning with a dash is
         // read as the pattern instead of as an option. Passed positionally,
@@ -874,6 +881,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         ? new Set(jsCorpus.map(corpusIdentity))
         : null;
 
+      const searchRoot = await fsPromises.realpath(absolutePath);
       const filesIterator = globStream(globPattern, {
         cwd: absolutePath,
         dot: true,
@@ -893,6 +901,10 @@ class GrepToolInvocation extends BaseToolInvocation<
         }
         const fileAbsolutePath = filePath as string;
         try {
+          // A glob may traverse parents or links. Only open files under the
+          // directory approved for this call, as the native search does.
+          const target = await fsPromises.realpath(fileAbsolutePath);
+          if (!isSubpath(searchRoot, target)) continue;
           const content = await fsPromises.readFile(fileAbsolutePath, 'utf8');
           const lines = content.split(/\r?\n/);
           lines.forEach((line, index) => {

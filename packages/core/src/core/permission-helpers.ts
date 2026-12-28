@@ -26,6 +26,8 @@ import {
   normalizeDomainHostname,
 } from '../permissions/rule-parser.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { resolvePath } from '../utils/paths.js';
+import { ToolNames } from '../tools/tool-names.js';
 
 const debugLogger = createDebugLogger('PERMISSIONS');
 
@@ -58,20 +60,20 @@ export function buildPermissionCheckContext(
         : path.resolve(targetDir, toolParams['directory'])
       : undefined;
 
-  // Extract file path — tools use 'file_path', 'notebook_path', or
-  // 'path' (LS / grep / glob).
-  let filePath =
-    typeof toolParams['file_path'] === 'string'
-      ? toolParams['file_path']
-      : undefined;
-  if (
-    filePath === undefined &&
-    typeof toolParams['notebook_path'] === 'string'
-  ) {
+  // Search tools only consume path. Extra file_path or notebook_path fields
+  // must never redirect the permission check away from the actual search.
+  const search = toolName === ToolNames.GREP || toolName === ToolNames.GLOB;
+  let filePath: string | undefined;
+  if (!mcpIdentity && (search || toolName === ToolNames.LS)) {
+    const root = toolParams['path'];
+    if (typeof root === 'string' && root) {
+      filePath = search ? resolvePath(targetDir, root) : root;
+    }
+  } else if (typeof toolParams['file_path'] === 'string') {
+    filePath = toolParams['file_path'];
+  } else if (typeof toolParams['notebook_path'] === 'string') {
     filePath = toolParams['notebook_path'];
-  }
-  if (filePath === undefined && typeof toolParams['path'] === 'string') {
-    // LS uses absolute paths; grep/glob may be relative to targetDir.
+  } else if (typeof toolParams['path'] === 'string') {
     filePath = path.isAbsolute(toolParams['path'])
       ? toolParams['path']
       : path.resolve(targetDir, toolParams['path']);

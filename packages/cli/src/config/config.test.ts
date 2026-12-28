@@ -8133,6 +8133,25 @@ describe('loadCliConfig approval mode', () => {
     expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO);
   });
 
+  it.each([
+    { args: ['-p', 'read'], requireApproval: true },
+    { args: ['-p', 'read', '--approval-mode', 'auto'], requireApproval: false },
+    { args: ['--acp'], requireApproval: false },
+  ])(
+    'applies the AUTO external read policy for $args',
+    async ({ args, requireApproval }) => {
+      process.argv = ['node', 'script.js', ...args];
+      const config = await loadCliConfig(
+        { permissions: { blockReadsOutsideWorkingDirectories: true } },
+        await parseArguments(),
+        undefined,
+        [],
+      );
+      expect(config.requireExternalReadApprovalInAuto).toBe(requireApproval);
+      expect(config.blockReadsOutsideWorkingDirectories).toBe(true);
+    },
+  );
+
   it('should set PLAN approval mode when --approval-mode=plan', async () => {
     process.argv = ['node', 'script.js', '--approval-mode', 'plan'];
     const argv = await parseArguments();

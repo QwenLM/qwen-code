@@ -2917,6 +2917,8 @@ export class Config {
   private readonly permissionsAsk: string[];
   private readonly permissionsDeny: string[];
   readonly permissionsAllowOnly: readonly string[];
+  readonly requireExternalReadApprovalInAuto: boolean;
+  readonly blockReadsOutsideWorkingDirectories: boolean;
   private readonly permissionsAutoMode: AutoModeSettings;
   private readonly toolDiscoveryCommand: string | undefined;
   private readonly toolCallCommand: string | undefined;
@@ -3466,6 +3468,10 @@ export class Config {
     this.permissionsAsk = params.permissions?.ask || [];
     this.permissionsDeny = params.permissions?.deny || [];
     this.permissionsAllowOnly = params.permissions?.allowOnly || [];
+    this.requireExternalReadApprovalInAuto =
+      params.permissions?.requireExternalReadApprovalInAuto ?? false;
+    this.blockReadsOutsideWorkingDirectories =
+      params.permissions?.blockReadsOutsideWorkingDirectories ?? false;
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
     this.toolOutputReferenceResolver = params.toolOutputReferenceResolver;

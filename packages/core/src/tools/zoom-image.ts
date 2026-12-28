@@ -80,7 +80,7 @@ class ZoomImageInvocation extends BaseToolInvocation<
     let view: Awaited<ReturnType<typeof renderNormalizedImageCrop>>;
     try {
       view = await renderNormalizedImageCrop(
-        this.params.file_path,
+        path.resolve(this.params.file_path),
         this.params,
         signal,
       );

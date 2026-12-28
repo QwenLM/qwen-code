@@ -915,6 +915,19 @@ describe('GlobTool', () => {
       expect(reported).not.toContain(path.join(session, 'peek', 'secret.txt'));
     });
 
+    it('contains an implicit search root when external reads are blocked', async () => {
+      const tool = toolWith({
+        blockReadsOutsideWorkingDirectories: true,
+        getTargetDir: () => session,
+        getWorkspaceContext: () => createMockWorkspaceContext(session),
+      });
+      const result = await run({ pattern: '{**/*.ts,../web/*,peek/*}' }, tool);
+      expect(result.llmContent).toContain(
+        path.join(session, 'src', 'index.ts'),
+      );
+      expect(result.llmContent).not.toContain('secret.txt');
+    });
+
     it('answers an existing and a missing outside file alike', async () => {
       const existing = await run(
         { pattern: '[.][.]/web/secret.txt', path: session },

@@ -283,20 +283,16 @@ class ReadFileToolInvocation extends BaseToolInvocation<
     }
 
     const prepareForVisionBridge = shouldRunVisionBridge(this.config);
-    let result = await processSingleFileContent(
-      this.params.file_path,
-      this.config,
-      {
-        offset: this.params.offset ?? undefined,
-        limit: this.params.limit ?? undefined,
-        pages: this.params.pages ?? undefined,
-        preserveUnsupportedImage: prepareForVisionBridge,
-        preparePdfForVisionBridge: prepareForVisionBridge,
-        signal,
-        mediaLimits: this.mediaLimits,
-        readSource: source,
-      },
-    );
+    let result = await processSingleFileContent(absPath, this.config, {
+      offset: this.params.offset ?? undefined,
+      limit: this.params.limit ?? undefined,
+      pages: this.params.pages ?? undefined,
+      preserveUnsupportedImage: prepareForVisionBridge,
+      preparePdfForVisionBridge: prepareForVisionBridge,
+      signal,
+      mediaLimits: this.mediaLimits,
+      readSource: source,
+    });
     signal.throwIfAborted();
 
     if (result.pdfVisionBridgeCandidate) {

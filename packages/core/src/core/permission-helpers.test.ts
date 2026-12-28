@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import os from 'node:os';
 import path from 'node:path';
 import { ToolConfirmationOutcome } from '../tools/tools.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -16,6 +17,18 @@ import {
 import type { PermissionManager } from '../permissions/permission-manager.js';
 
 describe('buildPermissionCheckContext', () => {
+  it.each(['grep_search', 'glob'])(
+    'checks the expanded search root for %s',
+    (tool) => {
+      const ctx = buildPermissionCheckContext(
+        tool,
+        { path: '~/reports' },
+        '/repo',
+      );
+      expect(ctx.filePath).toBe(path.join(os.homedir(), 'reports'));
+    },
+  );
+
   it('uses an absolute directory as the permission cwd', () => {
     expect(
       buildPermissionCheckContext(
