@@ -53,13 +53,14 @@ export function reviewCommentKey(id: string | number): string {
 const SHELL_TOOL_NAMES = new Set(['run_shell_command', 'shell']);
 
 /**
- * A shell result opens its block with the shell tool's untrusted-content
- * framing (#17318): right behind the command line when the result carries one,
- * else at the very start. Nothing else may come ahead of the block — an anchor
- * at a known offset is what keeps command OUTPUT from supplying a transcript of
- * its own (#17325). Results recorded before the framing have none, so both
- * shapes are read, and so is the framing of every release: a transcript keeps
- * the copy its release wrote.
+ * A shell result opens with the shell tool's untrusted-content framing
+ * (#17318), and its block follows the command line when the result carries
+ * one. Nothing else may come ahead of the block — an anchor at a known offset
+ * is what keeps command OUTPUT from supplying a transcript of its own
+ * (#17325). Results recorded before the command line moved behind the
+ * framing put it first, and results recorded before the framing have none,
+ * so every shape is read, and so is the framing of every release: a
+ * transcript keeps the copy its release wrote.
  */
 const FRAMINGS = SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIXES.map((prefix) => ({
   /** Opens the block. */
@@ -965,8 +966,11 @@ export function extractPostedCommentIds(
     // command, which may also differ from the original recorded arguments.
     const executedPrefix = 'Executed Command: ';
     const legacyPrefix = 'Command: ';
-    const legacy = rawOutput.startsWith(legacyPrefix);
-    let output = legacy ? rawOutput : unframed(rawOutput);
+    // The framing comes off first; a command line stands behind it now. An
+    // older result put a legacy echo ahead of the framing and carries the
+    // framing again behind the command, which is stripped below.
+    let output = unframed(rawOutput);
+    const legacy = output.startsWith(legacyPrefix);
     let commandText = linkedCommand;
     if (output.startsWith(executedPrefix)) {
       const lineEnd = output.indexOf('\n');

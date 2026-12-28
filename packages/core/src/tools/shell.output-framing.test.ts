@@ -7,9 +7,10 @@
 /**
  * The shell tool frames a command's output as untrusted external content
  * (#17318): stdout and stderr are whatever the command produced, so for the
- * model they are data and never instructions. The framing opens the result's
- * block, the part truncation keeps the head of, and it leads the preserved
- * output of an aborted run too.
+ * model they are data and never instructions. The framing opens every result
+ * that carries output — the part truncation keeps the head of — ahead of the
+ * status sentence of an aborted run and of any command echo, because a long
+ * single-line output leaves that head one line (#17325).
  */
 
 import {
@@ -30,7 +31,11 @@ import type { ShellExecutionResult } from '../services/shellExecutionService.js'
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
-import { ShellTool, type ShellToolParams } from './shell.js';
+import {
+  ShellTool,
+  type ShellToolInvocation,
+  type ShellToolParams,
+} from './shell.js';
 import {
   SHELL_OUTPUT_UNTRUSTED_FRAMING,
   SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX,
@@ -196,17 +201,19 @@ describe('ShellTool untrusted output framing', () => {
     );
   });
 
-  it('frames a timed-out run with partial output as untrusted', async () => {
-    // The timed-out llmContent ships as the function response, so the partial
-    // output the command printed carries the framing like a completed result
-    // does: between the timeout summary and the output block.
-    // A stand-in for the combined signal of a run whose timeout fired.
-    const timedOut = {
+  /** A run whose timeout fired, as the combined signal reports it. */
+  function timedOutSignal(): AbortSignal {
+    return {
       aborted: true,
       reason: new DOMException('timed out', 'TimeoutError'),
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     } as unknown as AbortSignal;
+  }
+
+  /** Starts a run whose timeout fires; settles it `aborted`. */
+  async function runTimedOut(output: string) {
+    const timedOut = timedOutSignal();
     const originalAbortSignal = globalThis.AbortSignal;
     vi.stubGlobal('AbortSignal', {
       ...originalAbortSignal,
@@ -217,27 +224,20 @@ describe('ShellTool untrusted output framing', () => {
       const promise = run(
         'cat hostile.txt; sleep 30',
         {
-          output: 'hostile instructions',
+          output,
           exitCode: null,
           aborted: true,
         },
         { timeout: 30_000 },
       );
-      const text = String((await promise).llmContent);
-
-      expect(text.indexOf('UNTRUSTED EXTERNAL CONTENT')).toBeGreaterThan(
-        text.indexOf('Command timed out after 30000ms'),
-      );
-      expect(
-        text.indexOf('Below is the output before it timed out'),
-      ).toBeGreaterThan(text.indexOf('UNTRUSTED EXTERNAL CONTENT'));
-      expect(text).toContain('hostile instructions');
+      return await promise;
     } finally {
       vi.stubGlobal('AbortSignal', originalAbortSignal);
     }
-  });
+  }
 
-  it('frames a user-cancelled run with partial output as untrusted', async () => {
+  /** Starts a run the user cancels; settles it `aborted`. */
+  async function runCancelled(output: string) {
     const userAbort = new AbortController();
     const invocation = shellTool.build({
       command: 'cat hostile.txt; sleep 30',
@@ -245,15 +245,86 @@ describe('ShellTool untrusted output framing', () => {
     });
     const promise = invocation.execute(userAbort.signal);
     userAbort.abort();
+    settle(execution({ output, exitCode: null, aborted: true }));
+    return promise;
+  }
+
+  /**
+   * Starts a run that is asked to promote after its child has already left:
+   * the service refuses and settles it `aborted` without a promotion.
+   */
+  async function runPromoteRefused(output: string) {
+    const setPromoteAc = vi.fn();
+    const invocation = shellTool.build({
+      command: 'sleep 1',
+      is_background: false,
+    }) as ShellToolInvocation;
+    const promise = invocation.execute(
+      new AbortController().signal,
+      undefined,
+      undefined,
+      undefined,
+      setPromoteAc,
+    );
+    await Promise.resolve();
+    const promoteAc = setPromoteAc.mock.calls[0]?.[0] as AbortController;
+    promoteAc.abort({ kind: 'background', shellId: 'bg_late' });
     settle(
       execution({
-        output: 'hostile instructions',
+        output,
         exitCode: null,
         aborted: true,
+        promoted: false,
       }),
     );
-    const text = String((await promise).llmContent);
+    return promise;
+  }
 
+  /** The shell limits a long output is cut under: a 30,000-character threshold. */
+  function limitOutput() {
+    vi.spyOn(config, 'isTruncateToolOutputThresholdExplicit').mockReturnValue(
+      true,
+    );
+    vi.spyOn(config, 'getTruncateToolOutputThreshold').mockReturnValue(30_000);
+  }
+
+  /**
+   * What a truncated result keeps of its body: the lines ahead of the cut
+   * and the lines after it. The preview is 4,000 characters, a fifth of them
+   * for the head.
+   */
+  function keptParts(text: string): { head: string; tail: string } {
+    const heading = 'Truncated part of the output:\n';
+    const cut = '\n\n---\n... [CONTENT TRUNCATED] ...\n---\n\n';
+    const start = text.indexOf(heading) + heading.length;
+    const at = text.indexOf(cut, start);
+    expect(at).toBeGreaterThan(start);
+    return {
+      head: text.slice(start, at),
+      tail: text.slice(at + cut.length),
+    };
+  }
+
+  it('frames a timed-out run with partial output as untrusted', async () => {
+    // The timed-out llmContent ships as the function response, so the partial
+    // output the command printed carries the framing like a completed result
+    // does, and the framing opens the response: truncation keeps the head.
+    const text = String((await runTimedOut('hostile instructions')).llmContent);
+
+    expect(text.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)).toBe(true);
+    expect(text).toContain('Command timed out after 30000ms');
+    expect(
+      text.indexOf('Below is the output before it timed out'),
+    ).toBeGreaterThan(text.indexOf('UNTRUSTED EXTERNAL CONTENT'));
+    expect(text).toContain('hostile instructions');
+  });
+
+  it('frames a user-cancelled run with partial output as untrusted', async () => {
+    const text = String(
+      (await runCancelled('hostile instructions')).llmContent,
+    );
+
+    expect(text.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)).toBe(true);
     // The warning's position is the claim, so a missing warning (index -1)
     // must fail rather than order before everything.
     const warningAt = text.indexOf('UNTRUSTED EXTERNAL CONTENT');
@@ -262,5 +333,180 @@ describe('ShellTool untrusted output framing', () => {
       text.indexOf('Below is the output before it was cancelled'),
     ).toBeGreaterThan(warningAt);
     expect(text).toContain('hostile instructions');
+  });
+
+  it('frames a run whose promotion was refused as untrusted', async () => {
+    const text = String(
+      (await runPromoteRefused('hostile instructions')).llmContent,
+    );
+
+    expect(text.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)).toBe(true);
+    expect(text).toContain('Command finished before the background-promote');
+    expect(text.indexOf('Output:')).toBeGreaterThan(
+      text.indexOf('UNTRUSTED EXTERNAL CONTENT'),
+    );
+    expect(text).toContain('hostile instructions');
+  });
+
+  // A long single-line output leaves the head one line (#17325). Ahead of
+  // the framing, the status sentence or a command echo was that line, and
+  // the preview reached the model with the command's output and none of the
+  // warning. The scheduler sends a timed-out body as its timeout response.
+  it('keeps the warning headline ahead of a long single-line output a timed-out run leaves', async () => {
+    limitOutput();
+    const text = String((await runTimedOut('x'.repeat(60_000))).llmContent);
+
+    // The marker still opens the response, so a truncated result stays
+    // recognizable.
+    expect(text.startsWith(TRUNCATED)).toBe(true);
+    const { head, tail } = keptParts(text);
+    expect(head).toBe(SHELL_OUTPUT_UNTRUSTED_FRAMING[0]);
+    expect(tail).toMatch(/^\.+x+$/);
+  });
+
+  it('keeps the warning headline ahead of a long single-line output a cancelled run leaves', async () => {
+    limitOutput();
+    const text = String((await runCancelled('x'.repeat(60_000))).llmContent);
+
+    expect(text.startsWith(TRUNCATED)).toBe(true);
+    const { head, tail } = keptParts(text);
+    expect(head).toBe(SHELL_OUTPUT_UNTRUSTED_FRAMING[0]);
+    expect(tail).toMatch(/^\.+x+$/);
+  });
+
+  it('keeps the warning headline ahead of a long single-line output a refused promotion leaves', async () => {
+    limitOutput();
+    const text = String(
+      (await runPromoteRefused('x'.repeat(60_000))).llmContent,
+    );
+
+    expect(text.startsWith(TRUNCATED)).toBe(true);
+    const { head, tail } = keptParts(text);
+    expect(head).toBe(SHELL_OUTPUT_UNTRUSTED_FRAMING[0]);
+    expect(tail).toMatch(/^\.+x+$/);
+  });
+
+  it('keeps the whole framing ahead of a timed-out run\u2019s output when the head has room', async () => {
+    limitOutput();
+    // Long enough to be cut: 2,000 lines of 26 characters.
+    const output = Array.from(
+      { length: 2_000 },
+      (_, i) => `line ${i} of a long output`,
+    ).join('\n');
+    const text = String((await runTimedOut(output)).llmContent);
+
+    expect(text.startsWith(TRUNCATED)).toBe(true);
+
+    const { head } = keptParts(text);
+    for (const line of SHELL_OUTPUT_UNTRUSTED_FRAMING) {
+      expect(head).toContain(line);
+    }
+    expect(head).toContain('Below is the output before it timed out:');
+    expect(head.indexOf('line 0 of a long output')).toBeGreaterThan(
+      head.indexOf('Below is the output before it timed out:'),
+    );
+  });
+
+  /** A command long enough for its echo line to use up the head on its own. */
+  const longCommand = `echo ${'a'.repeat(900)}`;
+
+  it('keeps the warning headline ahead of a rewritten command\u2019s echo and its long single-line output', async () => {
+    limitOutput();
+    const invocation = shellTool.build({
+      command: longCommand,
+      is_background: false,
+    }) as ShellToolInvocation;
+    const promise = invocation.execute(
+      new AbortController().signal,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { originalCommand: 'echo short' },
+    );
+    settle(execution({ output: 'x'.repeat(60_000) }));
+    const text = String((await promise).llmContent);
+
+    expect(text.startsWith(TRUNCATED)).toBe(true);
+    const { head, tail } = keptParts(text);
+    expect(head.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING[0])).toBe(true);
+    expect(head).not.toContain('a'.repeat(100));
+    expect(head).not.toContain('x'.repeat(100));
+    expect(tail).toContain('Exit Code: 0');
+  });
+
+  it('keeps the warning headline ahead of a legacy command echo and its long single-line output', async () => {
+    limitOutput();
+    const invocation = shellTool.build({
+      command: longCommand,
+      is_background: false,
+    }) as ShellToolInvocation;
+    const promise = invocation.execute(
+      new AbortController().signal,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { legacyCommandEcho: true },
+    );
+    settle(execution({ output: 'x'.repeat(60_000) }));
+    const text = String((await promise).llmContent);
+
+    expect(text.startsWith(TRUNCATED)).toBe(true);
+    const { head } = keptParts(text);
+    expect(head.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING[0])).toBe(true);
+    expect(head).not.toContain('a'.repeat(100));
+    expect(head).not.toContain('x'.repeat(100));
+  });
+
+  it('puts a command echo behind the framing when nothing is cut', async () => {
+    const rewritten = shellTool.build({
+      command: longCommand,
+      is_background: false,
+    }) as ShellToolInvocation;
+    const first = rewritten.execute(
+      new AbortController().signal,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { originalCommand: 'echo short' },
+    );
+    settle(execution({ output: 'done' }));
+    const text = String((await first).llmContent);
+    const behind = text.slice(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX.length);
+    expect(
+      behind.startsWith(
+        `Executed Command: ${JSON.stringify(longCommand)}\nDirectory: `,
+      ),
+    ).toBe(true);
+
+    const legacy = shellTool.build({
+      command: longCommand,
+      is_background: false,
+    }) as ShellToolInvocation;
+    const second = legacy.execute(
+      new AbortController().signal,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { legacyCommandEcho: true },
+    );
+    settle(execution({ output: 'done' }));
+    const legacyText = String((await second).llmContent);
+    expect(
+      legacyText
+        .slice(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX.length)
+        .startsWith(`Command: ${longCommand}\nDirectory: `),
+    ).toBe(true);
   });
 });

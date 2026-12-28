@@ -125,22 +125,22 @@ describe('container execution boundary', () => {
           );
           expect(result.llmContent).toContain('Exit Code: 0');
           expect(result.llmContent).not.toContain('worker-original');
-          // A rewritten command is echoed ahead of everything; a direct one is
-          // not, so the untrusted-output framing opens the result (#17318).
-          // Either way the framing stands between that and the block.
+          // The untrusted-output framing opens the result (#17318), a
+          // rewritten command's echo stands behind it and the block behind
+          // that: truncation keeps a single head line for a long single-line
+          // output, and nothing may take it ahead of the framing (#17325).
           const lines = String(result.llmContent).split('\n');
-          const block = rewritten ? 1 : 0;
+          const framing = SHELL_OUTPUT_UNTRUSTED_FRAMING.length;
+          const echo = rewritten ? 1 : 0;
+          expect(lines.slice(0, framing)).toEqual(
+            SHELL_OUTPUT_UNTRUSTED_FRAMING,
+          );
           if (rewritten) {
-            expect(lines[0]).toEqual(
+            expect(lines[framing]).toEqual(
               `Executed Command: ${JSON.stringify(command)}`,
             );
           }
-          expect(
-            lines.slice(block, block + SHELL_OUTPUT_UNTRUSTED_FRAMING.length),
-          ).toEqual(SHELL_OUTPUT_UNTRUSTED_FRAMING);
-          expect(lines[block + SHELL_OUTPUT_UNTRUSTED_FRAMING.length]).toMatch(
-            /^Directory:/,
-          );
+          expect(lines[framing + echo]).toMatch(/^Directory:/);
         } finally {
           input.end();
           await running;

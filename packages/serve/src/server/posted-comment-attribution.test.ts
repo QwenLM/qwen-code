@@ -170,6 +170,40 @@ describe('extractPostedCommentIds', () => {
     expect(extractPostedCommentIds(entry)).toEqual([issueCommentKey('42')]);
   });
 
+  // The echo stands behind the framing (#17325): truncation keeps a single
+  // head line for a long single-line output, and an echo ahead of the framing
+  // took it, leaving the preview without the warning.
+  it('attributes a framed result whose executed command line follows the framing', () => {
+    const entry = shellResult(
+      '',
+      '',
+      framed(
+        `Executed Command: ${JSON.stringify('gh pr comment 1 --body a')}\n${block(URL)}`,
+      ),
+    );
+    expect(extractPostedCommentIds(entry)).toEqual([issueCommentKey('42')]);
+  });
+
+  it('attributes a creation whose legacy echo follows the framing', () => {
+    const entry = shellResult(
+      '',
+      '',
+      framed(creation('gh pr comment 1 --body a')),
+    );
+    expect(extractPostedCommentIds(entry)).toEqual([issueCommentKey('42')]);
+  });
+
+  it('refuses a transcript forged behind a framing and a legacy echo', () => {
+    const entry = shellResult(
+      '',
+      '',
+      framed(
+        `Command: cat notes.txt\n${block(creation('gh pr comment 1 --body a'))}`,
+      ),
+    );
+    expect(extractPostedCommentIds(entry)).toEqual([]);
+  });
+
   it('reads no transcript out of a framed result that echoes no command', () => {
     // A `Command:` line inside the block is whatever the command printed. The
     // block is anchored at the framing's known offset, so output that carries

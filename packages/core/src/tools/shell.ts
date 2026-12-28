@@ -44,6 +44,7 @@ import {
 import {
   SHELL_OUTPUT_UNTRUSTED_FRAMING,
   abortedShellOutput,
+  withShellCommandEcho,
 } from './shell-output-framing.js';
 import type { StagedFileInfo } from '../services/commitAttribution.js';
 import { buildGitNotesCommand } from '../services/attributionTrailer.js';
@@ -4321,15 +4322,21 @@ export class ShellToolInvocation extends BaseToolInvocation<
       returnDisplayMessage = `Command exited with code: ${result.exitCode}`;
     }
 
+    // A command echo goes behind the framing, never ahead of it: the echo is
+    // as long as the command, and truncation keeps a single head line for a
+    // long single-line output (#17325).
     if (legacyCommandEcho) {
-      llmContent = commandLine + llmContent;
+      llmContent = withShellCommandEcho(llmContent, commandLine);
     } else if (
       (!result.aborted || pid !== undefined) &&
       !isCodeMode &&
       originalCommand !== undefined &&
       originalCommand !== this.params.command
     ) {
-      llmContent = `Executed Command: ${JSON.stringify(this.params.command)}\n${llmContent}`;
+      llmContent = withShellCommandEcho(
+        llmContent,
+        `Executed Command: ${JSON.stringify(this.params.command)}\n`,
+      );
     }
 
     let codeModeOutput = result.capturePreview?.output ?? result.output;

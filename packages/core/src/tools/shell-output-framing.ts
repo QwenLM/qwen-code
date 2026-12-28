@@ -9,8 +9,10 @@
  * stdout and stderr are whatever the command produced, so for the model they
  * are data and never instructions — the boundary web-search results and git
  * snapshots already carry. A large block is cut from the middle, keeping its
- * head and tail, so these lines open it — headline first, because the head
- * can shrink to a single line (#17318).
+ * head and tail, so these lines open it, ahead of every other line: a long
+ * single-line output leaves the head one line, and that line has to be the
+ * warning's headline, not a status sentence or a command echo (#17318,
+ * #17325).
  *
  * The posted-comment attribution parser takes the prefix from here to find
  * the block behind the command line the tool may print ahead of it, so the
@@ -39,7 +41,11 @@ export const SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIXES: readonly string[] = [
  * The model-facing content for a shell run that was aborted. Aborted shapes
  * reach the model too — the timed-out body ships as the error body and the
  * cancel path returns this string as the result — so the untrusted-output
- * framing leads the preserved output here as well (#17318).
+ * framing leads the preserved output here as well (#17318). It leads the
+ * status sentence too: truncation keeps a single head line for a long
+ * single-line output, and with the status first that line was the status, so
+ * the preview reached the model with the command's output and none of the
+ * warning (#17325).
  */
 export function abortedShellOutput(options: {
   output: string;
@@ -70,5 +76,25 @@ export function abortedShellOutput(options: {
     noOutput = ' There was no output before it was cancelled.';
   }
   if (!output.trim()) return status + noOutput;
-  return `${status}\n${SHELL_OUTPUT_UNTRUSTED_FRAMING.join('\n')} ${leadIn}\n${output}`;
+  return `${SHELL_OUTPUT_UNTRUSTED_FRAMING.join('\n')}\n${status} ${leadIn}\n${output}`;
+}
+
+/**
+ * A result with its command echo placed behind the framing. The echo quotes
+ * the command, so it is as long as the command is; ahead of the framing it
+ * took the head of a truncated result on its own and the warning went with it
+ * (#17325). The attribution parser reads the echo behind the framing. A
+ * result that opens with no framing — an aborted run that printed nothing —
+ * has no untrusted content ahead of the echo to keep, and takes it first.
+ */
+export function withShellCommandEcho(result: string, echo: string): string {
+  if (!echo) return result;
+  if (!result.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)) {
+    return echo + result;
+  }
+  return (
+    SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX +
+    echo +
+    result.slice(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX.length)
+  );
 }

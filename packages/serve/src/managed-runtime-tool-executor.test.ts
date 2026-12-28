@@ -64,8 +64,9 @@ import {
   type ManagedToolSet,
 } from './managed-runtime-tool-executor.js';
 
-// A regex source for the untrusted-output framing, which stands between a
-// command header and the block it introduces (#17318).
+// A regex source for the untrusted-output framing, which opens a shell
+// result ahead of its command echo and the block (#17318): truncation keeps
+// a single head line for a long single-line output.
 const FRAMING_SOURCE = SHELL_OUTPUT_UNTRUSTED_FRAMING.map((line) =>
   line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
 ).join('\\n');
@@ -694,7 +695,7 @@ describe.skipIf(process.platform === 'win32')(
             {
               text: expect.stringMatching(
                 new RegExp(
-                  `^Command: sleep 0\\.2\\n${FRAMING_SOURCE}\\nDirectory: `,
+                  `^${FRAMING_SOURCE}\\nCommand: sleep 0\\.2\\nDirectory: `,
                 ),
               ),
             },
@@ -2979,7 +2980,7 @@ describe.skipIf(process.platform === 'win32')(
         );
         expect(text).toMatch(
           new RegExp(
-            `^Command: echo hello > notes\\.md\\n${FRAMING_SOURCE}\\nDirectory: `,
+            `^${FRAMING_SOURCE}\\nCommand: echo hello > notes\\.md\\nDirectory: `,
           ),
         );
         expect(text).not.toContain('record_artifact');
