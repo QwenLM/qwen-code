@@ -1074,7 +1074,10 @@ export function InboxAgent({
                                     <div className="mt-1.5 space-y-1">
                                       <InboxNumber
                                         event={sourceEvent}
-                                        allowLink={allowNumberLink}
+                                        allowLink={
+                                          allowNumberLink &&
+                                          canInspect(sourceEvent)
+                                        }
                                       />
                                       {canInspect(sourceEvent) && (
                                         <Button
@@ -1199,7 +1202,9 @@ export function InboxAgent({
                                 <div className="mt-2 space-y-1">
                                   <InboxNumber
                                     event={sourceEvent}
-                                    allowLink={allowNumberLink}
+                                    allowLink={
+                                      allowNumberLink && canInspect(sourceEvent)
+                                    }
                                   />
                                   <Button
                                     type="button"
@@ -1297,7 +1302,9 @@ export function InboxAgent({
                                 <div className="mt-1.5 space-y-1">
                                   <InboxNumber
                                     event={sourceEvent}
-                                    allowLink={allowNumberLink}
+                                    allowLink={
+                                      allowNumberLink && canInspect(sourceEvent)
+                                    }
                                   />
                                   {canInspect(sourceEvent) && (
                                     <Button
@@ -1477,7 +1484,9 @@ export function InboxAgent({
                                 <div key={id} className="mt-2 space-y-1">
                                   <InboxNumber
                                     event={event}
-                                    allowLink={allowNumberLink}
+                                    allowLink={
+                                      allowNumberLink && canInspect(event)
+                                    }
                                   />
                                   <Button
                                     variant="outline"

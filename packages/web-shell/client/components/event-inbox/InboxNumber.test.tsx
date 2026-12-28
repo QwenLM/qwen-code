@@ -17,7 +17,12 @@ import {
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
-import { InboxRecords, inboxNumber, linkedInboxQuery } from './InboxNumber';
+import {
+  InboxNumber,
+  InboxRecords,
+  inboxNumber,
+  linkedInboxQuery,
+} from './InboxNumber';
 
 const event = {
   id: 'a',
@@ -40,6 +45,7 @@ function records(client: object, number?: number, allowLink = true) {
 }
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   window.history.replaceState(null, '', '/');
 });
@@ -108,6 +114,164 @@ it('loads one snapshot, skips unnumbered and invalid rows and copies only a clea
   );
   expect(getInboxEvent).not.toHaveBeenCalled();
   expect(screen.queryByText('Invalid')).toBeNull();
+});
+it('clears copy feedback after the flash and re-announces in the same live region', async () => {
+  vi.useFakeTimers();
+  window.history.replaceState(null, '', '/event-inbox');
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  render(
+    <I18nProvider language="en">
+      <InboxNumber event={event} allowLink />
+    </I18nProvider>,
+  );
+  const button = screen.getByRole('button', { name: 'Copy number E123' });
+  const status = screen.getByRole('status');
+  await act(async () => {
+    fireEvent.click(button);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(screen.getByRole('status')).toBe(status);
+  expect(status.textContent).toBe('Copied!');
+
+  const pending = Promise.withResolvers<void>();
+  writeText.mockReturnValueOnce(pending.promise);
+  await act(async () => {
+    fireEvent.click(button);
+    await Promise.resolve();
+  });
+  expect(screen.getByRole('status')).toBe(status);
+  expect(status.textContent).toBe('');
+  await act(async () => {
+    pending.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(screen.getByRole('status')).toBe(status);
+  expect(status.textContent).toBe('Copied!');
+
+  act(() => {
+    vi.advanceTimersByTime(2000);
+  });
+  expect(status.textContent).toBe('');
+  await act(async () => {
+    fireEvent.click(button);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(status.textContent).toBe('Copied!');
+});
+it('formats numbered record timestamps with the active UI language', async () => {
+  window.history.replaceState(null, '', '/event-inbox');
+  const occurredAt = Date.UTC(2026, 7, 13, 14, 3);
+  const expected = new Intl.DateTimeFormat('ja', {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+  }).format(new Date(occurredAt));
+  render(
+    <I18nProvider language="ja">
+      <InboxRecords
+        client={
+          {
+            requestRest: vi.fn().mockResolvedValue({
+              ok: true,
+              json: async () => ({
+                events: [
+                  { ...event, occurredAt, summary: 'Japanese numbered turn' },
+                ],
+              }),
+            }),
+          } as unknown as DaemonClient
+        }
+      />
+    </I18nProvider>,
+  );
+  const summary = await screen.findByText('Japanese numbered turn');
+  const article = summary.closest('article');
+  expect(article?.textContent).toContain(expected);
+  expect(screen.queryByText(/No matching record/)).toBeNull();
+});
+it('keeps a 404 browse lookup quiet and reserves Retry for server failures', async () => {
+  const quiet = render(
+    records({
+      requestRest: vi.fn().mockResolvedValue({
+        ok: false,
+        status: 404,
+        json: vi.fn(async () => ({ events: [event] })),
+      }),
+    }),
+  );
+  expect(await screen.findByText(/No matching record/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  quiet.unmount();
+
+  const requestRest = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: vi.fn(async () => ({ events: [event] })),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ events: [event] }),
+    });
+  render(records({ requestRest }));
+  expect(await screen.findByText(/Couldn't load event records/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByText('E123')).toBeTruthy();
+  expect(requestRest).toHaveBeenCalledTimes(2);
+});
+it('shows a retryable failure for rejected requests and malformed JSON', async () => {
+  const rejected = render(
+    records({
+      requestRest: vi.fn().mockRejectedValue(new TypeError('network')),
+    }),
+  );
+  expect(await screen.findByText(/Couldn't load event records/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  rejected.unmount();
+
+  render(
+    records({
+      requestRest: vi.fn().mockResolvedValue({
+        ok: true,
+        json: vi.fn().mockRejectedValue(new SyntaxError('bad json')),
+      }),
+    }),
+  );
+  expect(await screen.findByText(/Couldn't load event records/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+});
+it('aborts a superseded lookup when the number changes', async () => {
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  const getInboxEvent = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  const client = { getInboxEvent };
+  const view = render(records(client, 123));
+  await waitFor(() => expect(getInboxEvent).toHaveBeenCalledTimes(1));
+  const firstSignal = getInboxEvent.mock.calls[0]?.[1] as AbortSignal;
+  expect(firstSignal).toBeInstanceOf(AbortSignal);
+  expect(firstSignal.aborted).toBe(false);
+  view.rerender(records(client, 124));
+  await waitFor(() => expect(getInboxEvent).toHaveBeenCalledTimes(2));
+  const secondSignal = getInboxEvent.mock.calls[1]?.[1] as AbortSignal;
+  expect(firstSignal.aborted).toBe(true);
+  expect(secondSignal.aborted).toBe(false);
+  await act(async () => first.resolve({ event }));
+  await act(async () =>
+    second.resolve({
+      event: { ...event, eventNumber: 124, summary: 'New turn' },
+    }),
+  );
+  expect(await screen.findByText('New turn')).toBeTruthy();
 });
 it('hides a loaded record immediately on query changes and discards late responses', async () => {
   const next = Promise.withResolvers<unknown>();

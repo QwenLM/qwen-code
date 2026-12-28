@@ -5,7 +5,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -13,6 +21,7 @@ import { I18nProvider } from '../../i18n';
 const mocks = vi.hoisted(() => ({
   workspaceBaseUrl: undefined as string | undefined,
   navigationEnabled: true,
+  containerWidth: 1280,
   outerConnection: {
     status: 'connected' as const,
     sessionId: undefined as string | undefined,
@@ -74,7 +83,7 @@ const mockSessionResult = {
   },
 };
 const mockScopedSessionsResult = {
-  sessions: [],
+  sessions: [] as DaemonSessionSummary[],
   stale: false,
   loading: false,
   error: null,
@@ -168,6 +177,19 @@ function renderPanel(props: Partial<EventInboxPanelProps> = {}) {
   );
 }
 
+function makeSession(
+  overrides: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId: 'sess-local',
+    displayName: 'Local failure',
+    workspaceCwd: '/repo/alpha',
+    updatedAt: '2026-12-14T10:00:00.000Z',
+    hasActivePrompt: false,
+    ...overrides,
+  };
+}
+
 class MockResizeObserver {
   constructor(private readonly callback: ResizeObserverCallback) {}
   observe(target: Element) {
@@ -175,7 +197,10 @@ class MockResizeObserver {
       [
         {
           target,
-          contentRect: { width: 1280, height: 800 } as DOMRectReadOnly,
+          contentRect: {
+            width: mocks.containerWidth,
+            height: 800,
+          } as DOMRectReadOnly,
           borderBoxSize: [],
           contentBoxSize: [],
           devicePixelContentBoxSize: [],
@@ -194,6 +219,8 @@ describe('EventInboxPanel numbered records boundaries', () => {
     window.history.replaceState(null, '', '/event-inbox');
     mocks.workspaceBaseUrl = undefined;
     mocks.navigationEnabled = true;
+    mocks.containerWidth = 1280;
+    mockScopedSessionsResult.sessions = [];
     mockClient.getInboxAgent.mockReset();
     mockClient.getInboxAgent.mockResolvedValue(undefined);
     mockClient.getInboxEvent.mockReset();
@@ -349,5 +376,72 @@ describe('EventInboxPanel numbered records boundaries', () => {
       screen.getByRole('button', { name: 'Copy number E123' }),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Copy link E123' })).toBeNull();
+  });
+
+  it('writes inboxEvent for typed numbers and keeps other URL state', async () => {
+    window.history.replaceState(null, '', '/event-inbox?lang=ja#history');
+    mockClient.getInboxEvent.mockResolvedValue({ event: alphaEvent });
+    renderPanel({
+      includeOtherWorkspaces: false,
+      workspaceCwd: '/repo/alpha',
+    });
+    fireEvent.change(screen.getByTestId('event-inbox-search'), {
+      target: { value: 'E123' },
+    });
+    await waitFor(() =>
+      expect(new URL(location.href).searchParams.get('inboxEvent')).toBe(
+        'E123',
+      ),
+    );
+    expect(new URL(location.href).searchParams.get('lang')).toBe('ja');
+    expect(location.hash).toBe('#history');
+    expect(await screen.findByText('Alpha numbered')).toBeTruthy();
+  });
+
+  it('clears selected side pane when popstate enters a numbered deep link', async () => {
+    mocks.containerWidth = 360;
+    mockScopedSessionsResult.sessions = [makeSession({ hasTurnError: true })];
+    mockClient.getInboxEvent.mockResolvedValue({ event: alphaEvent });
+    window.history.replaceState(null, '', '/event-inbox');
+    renderPanel();
+    const card = await screen.findByTestId('event-inbox-card');
+    fireEvent.click(card);
+    expect(
+      await screen.findByTestId('event-inbox-narrow-overlay'),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-side-pane')).toBeTruthy();
+
+    window.history.replaceState(null, '', '/event-inbox?inboxEvent=E123');
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(await screen.findByText('Alpha numbered')).toBeTruthy();
+    expect(screen.queryByTestId('event-inbox-narrow-overlay')).toBeNull();
+    expect(screen.queryByTestId('event-inbox-side-pane')).toBeNull();
+    expect(screen.queryByTestId('event-inbox-card')).toBeNull();
+    expect(screen.getByText('Event record · Read only')).toBeTruthy();
+  });
+
+  it('keeps a numbered deep link from auto-opening decisions when an agent exists', async () => {
+    window.history.replaceState(null, '', '/event-inbox?inboxEvent=E123');
+    mockClient.getInboxAgent.mockResolvedValue({
+      models: [{ id: 'model', label: 'Model' }],
+      messages: [],
+    });
+    mockClient.getInboxAgentStatus.mockResolvedValue({ mode: 'assist' });
+    const cases = Promise.withResolvers<{ items: unknown[] }>();
+    mockClient.listInboxCases.mockReturnValueOnce(cases.promise);
+    mockClient.getInboxEvent.mockResolvedValue({ event: alphaEvent });
+    renderPanel({
+      includeOtherWorkspaces: false,
+      workspaceCwd: '/repo/alpha',
+    });
+    expect(await screen.findByText('Alpha numbered')).toBeTruthy();
+    await waitFor(() => expect(mockClient.listInboxCases).toHaveBeenCalled());
+    await act(async () => {
+      cases.resolve({ items: [] });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(screen.queryByRole('region', { name: 'Inbox Agent' })).toBeNull();
   });
 });

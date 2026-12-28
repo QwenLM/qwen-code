@@ -6,9 +6,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { DaemonClient, DaemonInboxEvent } from '@qwen-code/sdk/daemon';
+import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { Button } from '../ui/button';
+import { formatInboxTimestamp } from './inbox-timestamp';
 
 export function inboxNumber(query: string) {
   const match = /^e([1-9]\d*)$/i.exec(query.trim());
@@ -46,15 +48,33 @@ export function InboxNumber({
   allowLink?: boolean;
 }) {
   const { t } = useI18n();
+  const [copied, flashCopied] = useCopiedFlash();
+  const [failed, setFailed] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!copied && !failed) setFeedback('');
+  }, [copied, failed]);
   if (!numbered(event)) return null;
   const label = `E${event.eventNumber}`;
   const link = allowLink ? shareLink(label) : undefined;
   async function copy(text: string) {
+    setFeedback('');
     try {
       await writeClipboardText(text);
+      if (!mountedRef.current) return;
+      setFailed(false);
+      flashCopied();
       setFeedback(t('code.copied'));
     } catch {
+      if (!mountedRef.current) return;
+      setFailed(true);
       setFeedback(t('trajectory.inspector.copyFailed'));
     }
   }
@@ -186,7 +206,7 @@ export function InboxRecords({
   workspaceIds?: readonly string[];
   allowLink?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
     client: DaemonClient;
@@ -265,7 +285,7 @@ export function InboxRecords({
           <p>{event.summary}</p>
           <p className="text-muted-foreground">
             {[
-              new Date(event.occurredAt).toLocaleString(),
+              formatInboxTimestamp(event.occurredAt, language),
               event.workspaceId,
               event.sessionId,
             ]

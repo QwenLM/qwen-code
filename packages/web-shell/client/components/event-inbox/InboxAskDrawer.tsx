@@ -44,6 +44,7 @@ import {
   type InboxAskTarget,
 } from './inbox-ask-context';
 import { analyzeInboxWithBusyRetry } from './inbox-ask-request';
+import { formatInboxTimestamp } from './inbox-timestamp';
 import styles from './InboxAskDrawer.module.css';
 
 export interface InboxAskDrawerProps {
@@ -75,25 +76,6 @@ const QUICK_PROMPT_KEYS = [
   'promptPrs',
   'promptCleanup',
 ] as const;
-
-const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
-
-function formatTimestamp(at: number, language: string): string {
-  const date = new Date(at);
-  if (!Number.isFinite(date.getTime())) return '';
-  let formatter = dateTimeFormatters.get(language);
-  if (!formatter && typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
-    formatter = new Intl.DateTimeFormat(language, {
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-    });
-    dateTimeFormatters.set(language, formatter);
-  }
-  return formatter ? formatter.format(date) : date.toLocaleString(language);
-}
 
 function resolveInitialScope(
   scopeDefault: InboxAskScope | undefined,
@@ -693,23 +675,24 @@ export function InboxAskDrawer({
                               {visibleIds.map((id) => {
                                 const event = eventsById.get(id);
                                 if (!event) return null;
-                                const formattedTime = formatTimestamp(
+                                const formattedTime = formatInboxTimestamp(
                                   event.occurredAt,
                                   language,
                                 );
                                 const label = formattedTime
                                   ? `${event.summary} · ${formattedTime}`
                                   : event.summary;
+                                const inspectable = canInspectInboxSource(
+                                  event,
+                                  workspaces,
+                                );
                                 return (
                                   <div key={id} className="space-y-1">
                                     <InboxNumber
                                       event={event}
-                                      allowLink={allowNumberLink}
+                                      allowLink={allowNumberLink && inspectable}
                                     />
-                                    {canInspectInboxSource(
-                                      event,
-                                      workspaces,
-                                    ) ? (
+                                    {inspectable ? (
                                       <Button
                                         type="button"
                                         variant="outline"
@@ -834,7 +817,7 @@ export function InboxAskDrawer({
                               <div className="space-y-1">
                                 <InboxNumber
                                   event={actionEvent}
-                                  allowLink={allowNumberLink}
+                                  allowLink={allowNumberLink && canInspect}
                                 />
                                 {canInspect && (
                                   <Button

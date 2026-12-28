@@ -407,6 +407,7 @@ describe('InboxAskDrawer', () => {
               sessionId: 'sess-untrusted',
               summary: 'Untrusted workspace event',
               occurredAt: T0,
+              eventNumber: 77,
             },
           ],
           groups: [
@@ -437,6 +438,7 @@ describe('InboxAskDrawer', () => {
     const { onClose } = renderDrawer({
       client: client as unknown as DaemonClient,
       workspaces: TRUSTED_WORKSPACES,
+      allowNumberLink: true,
     });
 
     fireEvent.change(screen.getByTestId('inbox-ask-input'), {
@@ -450,7 +452,18 @@ describe('InboxAskDrawer', () => {
     const eventNode = screen.getByTestId('inbox-ask-event-evt-untrusted');
     expect(eventNode.tagName).toBe('DIV');
     expect(eventNode.textContent).toContain('Untrusted workspace event');
-    expect(screen.getByTestId('inbox-ask-action-act-untrusted')).toBeTruthy();
+    expect(
+      within(eventNode.parentElement!).getByRole('button', {
+        name: 'Copy number E77',
+      }),
+    ).toBeTruthy();
+    const actionCard = screen.getByTestId('inbox-ask-action-act-untrusted');
+    expect(
+      within(actionCard).getByRole('button', { name: 'Copy number E77' }),
+    ).toBeTruthy();
+    expect(
+      within(actionCard).queryByRole('button', { name: 'Copy link E77' }),
+    ).toBeNull();
     expect(
       screen.queryByTestId('inbox-ask-action-inspect-act-untrusted'),
     ).toBeNull();
