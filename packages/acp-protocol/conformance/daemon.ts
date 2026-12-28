@@ -46,6 +46,9 @@ const DEFAULT_WAIT_MS = 10_000;
 /** What the hook on the user's prompts prints for the terminal: a title. */
 export const TERMINAL_SEQUENCE = '\u001b]0;conformance\u0007';
 
+/** How many MCP servers the operator wants connected at most. */
+export const MCP_BUDGET = 8;
+
 // What the daemon answers unless a case says otherwise.
 const DEFAULT_ANSWERS: ReadonlyArray<readonly [string, Answer]> = [
   [MID_TURN_QUEUE_DRAIN_METHOD, () => ({ messages: [], items: [] })],
@@ -116,6 +119,8 @@ export async function startDaemon(
       QWEN_CODE_PRIVATE_ACP_CAPABILITY:
         initializeRequest._meta[PRIVATE_PARENT_CAPABILITY_META_KEY],
       QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
+      QWEN_SERVE_MCP_CLIENT_BUDGET: String(MCP_BUDGET),
+      QWEN_SERVE_MCP_BUDGET_MODE: 'warn',
     },
   });
   signal.throwIfAborted();
