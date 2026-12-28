@@ -48,6 +48,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -339,7 +340,7 @@ class ExternalShellDispatchLaneTest {
     void withdrawalWhileOpeningChannelAfterHandoffStillDispatches() {
         var fixture = new Fixture();
         var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
-        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        var evidence = spy(new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)));
         evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
         when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
         fixture.channel = new CompletableFuture<>();
@@ -354,6 +355,26 @@ class ExternalShellDispatchLaneTest {
         assertTrue(fixture.events.contains("published"));
         assertNull(fixture.unknown.get());
         verify(fixture.transport).executeV3(any(), any(), any(), any(), any());
+        verify(evidence).handoff(any());
+    }
+
+    @Test
+    @Timeout(15)
+    void withdrawnAfterServiceChannelHandoffStillDispatchesAndFinalizes() {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        evidence.replace(2, null);
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        fixture.answer.complete(Map.of("state", "settled", "result", fixture.workerEnvelope()));
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant,
+                null, "channel");
+        fixture.awaitOutcome();
+        assertEquals(fixture.publishedEnvelope(), fixture.settled.get());
+        assertEquals(List.of("execute", "drain", "published"), fixture.events);
+        assertNull(fixture.unknown.get());
+        verify(fixture.registry, never()).deploymentEvidence();
     }
 
     /**

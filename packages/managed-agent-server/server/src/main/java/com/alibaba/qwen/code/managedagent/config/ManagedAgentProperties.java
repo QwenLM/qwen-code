@@ -909,7 +909,11 @@ public class ManagedAgentProperties
     }
 
     void rejectSharedSecurityProfile() {
-        rejectSharedSecurityProfile(resolveSecurityProfile());
+        String profile = resolveSecurityProfile();
+        rejectSharedSecurityProfile(profile);
+        if (profile != null && !"trusted-local".equals(profile)) {
+            throw new IllegalStateException("Unknown Managed security profile.");
+        }
     }
 
     void validateSecurityProfile(boolean publicLoopback, String mode) {

@@ -473,6 +473,11 @@ const EN: Messages = {
   'managed.result.emptyStream': 'Empty output (0 bytes)',
   'managed.result.close': 'Close output',
   'managed.result.refresh': 'Refresh output',
+  'managed.result.catalog.itemId': 'Item ID',
+  'managed.result.catalog.turnId': 'Turn ID',
+  'managed.result.catalog.reasonCode': 'Reason code',
+  'managed.result.catalog.stdoutArtifact': 'stdout artifact',
+  'managed.result.catalog.noStdoutArtifact': 'No stdout artifact',
   'managed.phase.created': 'Created',
   'managed.creationSkillsFromSettings':
     'Enabled Skills on the Skills page are added to new Managed sessions. Existing sessions keep their original Skills.',

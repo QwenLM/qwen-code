@@ -726,9 +726,7 @@ class RuntimeExecutionDispatcherTest {
         var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
         var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
         evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
-        if (withdraw) {
-            when(registry.deploymentEvidence()).thenReturn(evidence);
-        }
+        when(registry.deploymentEvidence()).thenReturn(evidence);
         var bindings = mock(RuntimeBindingRepository.class);
         var sessions = mock(RuntimeSessionRepository.class);
         var executions = mock(ToolExecutionRepository.class);

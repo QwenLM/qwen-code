@@ -109,6 +109,17 @@ class ManagedAgentStarterTest {
     }
 
     @Test
+    void unknownProfilesRejectWithoutHost() {
+        brokerRunner()
+                .withPropertyValues("qwen.managed-agent.security.profile=unrecognised")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure()).hasRootCauseMessage(
+                            "Unknown Managed security profile.");
+                });
+    }
+
+    @Test
     void hostStartsWhenSecurityProfileOmitted() {
         AtomicInteger attachments = new AtomicInteger();
         brokerRunner()
