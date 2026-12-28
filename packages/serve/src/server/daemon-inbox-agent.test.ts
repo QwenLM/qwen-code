@@ -105,6 +105,7 @@ async function mount(
     inbox: {
       current: () => [event],
       prBinding: () => undefined,
+      lookup: () => undefined,
       subscribe(fn) {
         notify = fn;
         return () => {
