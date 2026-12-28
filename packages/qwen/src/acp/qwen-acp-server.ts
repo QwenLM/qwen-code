@@ -102,11 +102,16 @@ import {
   createSessionRewindController,
   type SessionRewindController,
 } from './ext/session-rewind.js';
+import { handleSessionSavedWorkflow } from './ext/session-saved-workflow.js';
 import {
   createSessionSideActionsController,
   type SessionSideActionsController,
 } from './ext/session-side-actions.js';
 import { handleSessionSupportedCommands } from './ext/session-supported-commands.js';
+import {
+  createSessionTaskController,
+  type SessionTaskController,
+} from './ext/session-tasks.js';
 import {
   handleSessionTitle,
   type SessionTitleSource,
@@ -193,6 +198,7 @@ export class QwenAcpServer extends AcpServer {
   >();
   private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
   private readonly runtimeMcp: RuntimeMcpController;
+  private readonly sessionTasks: SessionTaskController;
   private readonly sessionRewind: SessionRewindController;
   private readonly sessionGoal: SessionGoalController;
   private readonly sessionSideActions: SessionSideActionsController;
@@ -339,6 +345,56 @@ export class QwenAcpServer extends AcpServer {
       this.options.parentCapability !== undefined
         ? isLegacyFolderTrusted(workspaceDir)
         : true;
+    const getSessionWorkspaceCwd = (sessionId: string) => {
+      const config = this.manager.get?.(sessionId)?.requireConfig?.();
+      return (
+        config?.getWorkingDir?.() ??
+        config?.getTargetDir?.() ??
+        getPrimaryDirectory()
+      );
+    };
+    const getSessionProjectRoot = (sessionId: string) => {
+      const config = this.manager.get?.(sessionId)?.requireConfig?.();
+      return (
+        config?.getSessionArtifactProjectRoot?.() ??
+        getSessionWorkspaceCwd(sessionId)
+      );
+    };
+    const isSessionWorkflowToolAvailable = (sessionId: string) => {
+      const config = this.manager.get?.(sessionId)?.requireConfig?.();
+      return config?.isWorkflowToolAvailable?.() !== false;
+    };
+    const savedWorkflowHost = {
+      isLive: (sessionId: string) => this.manager.isLive(sessionId),
+      getWorkspaceCwd: getSessionWorkspaceCwd,
+      getProjectRoot: getSessionProjectRoot,
+      isTrusted: isWorkspaceTrusted,
+      isWorkflowToolAvailable: isSessionWorkflowToolAvailable,
+      getWorkflowConfig: (sessionId: string) =>
+        this.manager.get?.(sessionId)?.requireConfig?.(),
+    };
+    this.sessionTasks = createSessionTaskController({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getTaskRegistry: (sessionId) =>
+        this.manager.get?.(sessionId)?.taskRegistry,
+      getCronManager: (sessionId) =>
+        this.manager.get?.(sessionId)?.requireConfig?.()?.getCronManager?.(),
+      getWorkspaceCwd: getSessionWorkspaceCwd,
+      getProjectRoot: getSessionProjectRoot,
+      getLiveTranscriptPath: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getActiveSessionTranscriptPath?.(),
+      isTrusted: isWorkspaceTrusted,
+      isWorkflowToolAvailable: isSessionWorkflowToolAvailable,
+      stopTask: (sessionId, taskId) =>
+        this.manager.stopTask(
+          this.getCallContext(sessionId),
+          sessionId,
+          taskId,
+        ),
+    });
     const languageHandlers = createLanguageHandlers({
       isLive: (sessionId) => this.manager.isLive(sessionId),
       getPrimaryDirectory,
@@ -774,6 +830,11 @@ export class QwenAcpServer extends AcpServer {
                 })),
           }),
       ],
+      [
+        SERVE_STATUS_EXT_METHODS.sessionSavedWorkflow,
+        (request) => handleSessionSavedWorkflow(request, savedWorkflowHost),
+      ],
+      ...this.sessionTasks.handlers(),
       [
         SERVE_CONTROL_EXT_METHODS.sessionTurnStatus,
         (request) =>
@@ -1769,6 +1830,7 @@ export class QwenAcpServer extends AcpServer {
     this.executingPromptIds.delete(key);
     this.turnLedger.clearSession(key);
     this.sessionStats.clearSession(key);
+    this.sessionTasks.cleanupSession(key);
     this.runtimeMcp.cleanupSession(key);
     this.sessionRewind.cleanupSession(key);
     this.sessionGoal.cleanupSession(key);
