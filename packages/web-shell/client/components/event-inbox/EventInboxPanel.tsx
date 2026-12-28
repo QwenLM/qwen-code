@@ -65,6 +65,7 @@ import {
 } from './inbox-keyboard-guards';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { workspaceLabelForCwd } from '../../utils/workspace';
+import { InboxAuditAlerts, isLocalAuditTarget } from '../DaemonAuditAlerts';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { SessionProgress } from '../SessionProgress';
 import { isAbsolutePath } from '../sidebar/WorkspaceSection';
@@ -1658,6 +1659,12 @@ export function EventInboxPanel({
               </Button>
             </div>
           </header>
+
+          {isLocalAuditTarget(workspace.baseUrl) && (
+            <InboxAuditAlerts
+              key={`${workspace.baseUrl}:${recoveryRevision}`}
+            />
+          )}
 
           <div className={styles.controls}>
             {agent && decisions.available && !showingAgent && (
