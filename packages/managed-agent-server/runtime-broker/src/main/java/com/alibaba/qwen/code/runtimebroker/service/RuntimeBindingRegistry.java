@@ -292,7 +292,18 @@ final class RuntimeBindingRegistry {
     <T> CompletionStage<T> dispatchControl(RuntimeBindingRecord binding,
             Supplier<CompletionStage<T>> dispatch) {
         Runnable release = bindingRepository.beginControlDispatch(binding);
-        return safeStage(dispatch).whenComplete((result, error) -> release.run());
+        CompletionStage<T> stage;
+        try {
+            stage = dispatch.get();
+        } catch (RuntimeException | Error failure) {
+            release.run();
+            return CompletableFuture.failedFuture(failure);
+        }
+        // A failed exchange (including timeout or cancellation) cannot prove the Worker stopped.
+        return stage.thenApply(result -> {
+            release.run();
+            return result;
+        });
     }
 
     void requireUsableLease(SessionContext context) {

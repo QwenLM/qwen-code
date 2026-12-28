@@ -21,6 +21,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransportTestAccess;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
@@ -28,6 +29,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -37,7 +39,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -294,12 +299,61 @@ class WorkspaceGitFenceTest {
             assertThat(listing.join()).isEmpty();
             assertThat(controlCount()).isOne();
             busy(this::acquire);
-            extension.completeExceptionally(new IllegalStateException("async"));
-            assertThatThrownBy(probe::join).hasRootCauseMessage("async");
             assertThatThrownBy(() -> broker.extensionControl(session, ready.getBindingId(), ready.getGeneration(), status)
                     .toCompletableFuture().join()).hasRootCauseMessage("sync");
+            assertThat(controlCount()).isOne();
+            extension.completeExceptionally(new IllegalStateException("async"));
+            assertThatThrownBy(probe::join).hasRootCauseMessage("async");
+            assertThat(controlCount()).isOne();
+            busy(this::acquire);
+        }
+    }
+
+    @Test
+    void timedOutControlStillExcludesGitWhileWorkerIsRunning() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var accepted = new CompletableFuture<Void>();
+        var resume = new CompletableFuture<Void>();
+        var first = new CompletableFuture<Void>();
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                if (!first.complete(null)) {
+                    accepted.complete(null);
+                    resume.orTimeout(10, TimeUnit.SECONDS).join();
+                }
+                byte[] response = "{\"protocolVersion\":1,\"servers\":[]}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        var scope = new RuntimeScope("tenant", binding.getWorkspaceId(), "1", root.toString(),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        var endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        RuntimeProvisioner provisioner = request -> CompletableFuture.completedFuture(
+                new RuntimeLease("worker", endpoint, "test", "lease", 1));
+        var bindings = new JdbcRuntimeBindingRepository(fixture.source, new AesGcmSecretProtector("test", new byte[32]));
+        server.start();
+        try (var client = HttpClient.newHttpClient();
+                var broker = new RuntimeBrokerService(id -> CompletableFuture.completedFuture(scope), provisioner,
+                        HttpRuntimeTransportTestAccess.create(client, Duration.ofSeconds(2)), bindings,
+                        new JdbcRuntimeSessionRepository(fixture.source), new JdbcToolExecutionRepository(fixture.source),
+                        "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            assertThat(broker.mcpDefinitions(session, null).toCompletableFuture().join()).isEmpty();
             assertThat(controlCount()).isZero();
             release(acquire());
+            var pending = broker.mcpDefinitions(session, null).toCompletableFuture();
+            accepted.get(5, TimeUnit.SECONDS);
+            busy(this::acquire);
+            assertThatThrownBy(pending::join).hasCauseInstanceOf(RuntimeBrokerException.class);
+            assertThat(resume.isDone()).isFalse();
+            busy(this::acquire);
+            assertThat(controlCount()).isOne();
+        } finally {
+            resume.complete(null);
+            server.stop(0);
         }
     }
 
