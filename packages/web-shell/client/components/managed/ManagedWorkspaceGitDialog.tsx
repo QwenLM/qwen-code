@@ -188,7 +188,11 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
         root instanceof Document || root instanceof ShadowRoot
           ? root.activeElement
           : null;
-      if (active === dialog || (active !== null && dialog.contains(active)))
+      if (
+        active === dialog ||
+        (active !== null && dialog.contains(active)) ||
+        isFocusUnclaimed(root)
+      )
         button.focus();
     });
   }, [inspectAvailable]);
