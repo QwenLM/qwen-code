@@ -1267,6 +1267,18 @@ Other child Sessions, including those with Hooks or MCP, do not, and neither do
 foreground-only workers or Sessions whose definition pins a Hook catalog without
 an MCP server.
 
+Callers can opt a Session out of `ask_user_question` at creation by passing
+`ask_user_question_enabled: false` to `POST /v1/agents/sessions` or
+`askUserQuestionEnabled: false` to `POST /api/agent/web-shell/v1/sessions/create`
+(requires Harness capability `ask-user-question-control/1`). The setting applies
+from the first Turn (including input submitted at creation), persists across
+idle suspension and Harness reattachment, and is inherited by child Sessions
+spawned from that Session. Omitting the field or passing `true` preserves the
+profile's default eligibility and cannot enable questions on an ineligible
+profile. Disabling `ask_user_question` leaves command/file approvals and
+`exit_plan_mode` unchanged; if a model still attempts `ask_user_question`, the
+Harness returns a clear tool refusal without creating a pending Action.
+
 In a Session with Hooks, PreToolUse and PermissionRequest run before the
 question is shown, in every approval mode, and either may refuse it. A
 PermissionRequest allow has no effect, because only the user can answer.
@@ -2188,9 +2200,12 @@ default, and a refused package Hook counts as failed and blocks the action it
 guards. If your Hook service is on an internal network, start the Worker with
 `QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true`. This applies to every HTTP Hook on
 that Worker, whoever published it, so limit what the Worker can reach with your
-network policy. Cloud metadata endpoints stay refused. A local-process Worker takes
-the variable from the server process and an external Worker from its own
-environment; an SSH Worker does not support it.
+network policy. `169.254.169.254`, `100.100.100.200` and the known metadata host
+names stay refused. Other metadata addresses are inside the ranges that the switch
+opens, for example the AWS container credentials at `169.254.170.2`, so block those
+in the network policy. A local-process Worker takes the variable from the server
+process and an external Worker from its own environment; an SSH Worker does not
+support it.
 
 See the linked [English design](../../docs/design/2026-10-24-managed-extension-packages.md)
 and [Chinese design](../../docs/design/2026-10-24-managed-extension-packages.zh-CN.md).

@@ -2427,6 +2427,8 @@ export interface components {
              * @enum {string}
              */
             toolProfile?: "hosted-workspace-external-files/1" | "hosted-workspace-external-shell/1" | "hosted-workspace-shell/1";
+            /** @description Optional per-Session control for the structured ask_user_question tool. Pass false to disable structured user questions from the first Turn, across resumes, and for child Sessions spawned from this Session, while retaining command/file approvals and exit_plan_mode; requires Harness capability ask-user-question-control/1. Omission or true preserves the Session profile's default eligibility and cannot enable questions on an ineligible profile. Included in creation idempotency when present; omission preserves the existing digest. */
+            askUserQuestionEnabled?: boolean;
         };
         WebShellSubmitRequest: {
             /** @description Trace correlation only. */
