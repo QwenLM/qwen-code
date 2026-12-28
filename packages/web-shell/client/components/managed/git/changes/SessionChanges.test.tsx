@@ -3,6 +3,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '@/i18n';
 import { SessionChanges, type Request, type Result } from './SessionChanges';
 
 const changes = {
@@ -26,7 +27,11 @@ const call =
 const button = (i: number) => host.querySelectorAll('button')[i];
 const render = (sessionId = 'one') =>
   act(async () =>
-    root.render(<SessionChanges locator={{ sessionId }} call={call} />),
+    root.render(
+      <I18nProvider language="en">
+        <SessionChanges locator={{ sessionId }} call={call} />
+      </I18nProvider>,
+    ),
   );
 beforeEach(() => {
   call.mockReset();
@@ -40,19 +45,33 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-it('downloads only the displayed snapshot without rendering patch contents', async () => {
+it('downloads the displayed rename chain snapshot without rendering patch contents', async () => {
   vi.useFakeTimers();
   const createObjectURL = vi.fn(() => 'blob:patch');
   vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
   const click = vi
     .spyOn(HTMLAnchorElement.prototype, 'click')
     .mockImplementation(() => {});
-  call.mockResolvedValueOnce(result).mockResolvedValueOnce({
-    operation: 'patch',
-    data: { v: 1, patch: 'private bytes' },
-  });
+  call
+    .mockResolvedValueOnce({
+      operation: 'changes',
+      data: {
+        ...changes.data,
+        files: [
+          { status: 'R', oldPath: 'a', path: 'b' },
+          { status: 'R', oldPath: 'b', path: 'c' },
+          { status: 'A', path: 'a' },
+        ],
+      },
+    })
+    .mockResolvedValueOnce({
+      operation: 'patch',
+      data: { v: 1, patch: 'private bytes' },
+    });
   await render();
-  expect(host.textContent).toContain('before → after');
+  expect(
+    [...host.querySelectorAll('li code')].map((el) => el.textContent),
+  ).toEqual(['a → b', 'b → c', 'a']);
   expect(call.mock.calls[0][0]).toEqual({
     sessionId: 'one',
     operation: 'changes',
@@ -183,6 +202,21 @@ it('shows a generic error for malformed changes replies', async () => {
     { ...changes.data, snapshot: 'bad' },
     { ...changes.data, files: [{ path: 1, status: 'A' }] },
     { ...changes.data, files: [null] },
+    {
+      ...changes.data,
+      files: [
+        { path: 'dup', status: 'A' },
+        { path: 'dup', status: 'M' },
+      ],
+    },
+    {
+      ...changes.data,
+      files: [{ path: 'renamed', oldPath: '', status: 'R' }],
+    },
+    {
+      ...changes.data,
+      files: [{ path: 'renamed', oldPath: 1, status: 'R' }],
+    },
   ];
   for (const [i, data] of badPayloads.entries()) {
     call.mockResolvedValueOnce({
@@ -223,7 +257,13 @@ it('drops late list and patch rejections after Session changes', async () => {
   expect(host.textContent).not.toContain('secret');
 });
 
-it('refuses a patch reply with an unexpected protocol version', async () => {
+it.each([
+  { v: 2, patch: 'unverified' },
+  { v: 1, patch: 'partial', truncated: true },
+  { v: 1, patch: ' ' },
+  { v: 1, patch: 'a\0b' },
+  { v: 1, patch: 'a\ud800b' },
+])('refuses an invalid patch %j', async (data) => {
   const click = vi
     .spyOn(HTMLAnchorElement.prototype, 'click')
     .mockImplementation(() => {});
@@ -233,7 +273,7 @@ it('refuses a patch reply with an unexpected protocol version', async () => {
   });
   call.mockResolvedValueOnce(result).mockResolvedValueOnce({
     operation: 'patch',
-    data: { v: 2, patch: 'unverified' },
+    data,
   } as unknown as Result);
   await render();
   await act(async () => button(1).click());
@@ -284,4 +324,65 @@ it('deduplicates downloads triggered within the same tick', async () => {
   expect(
     call.mock.calls.filter(([request]) => request.operation === 'patch'),
   ).toHaveLength(1);
+});
+
+it('escapes newline spoofing in file paths instead of rendering phantom rows', async () => {
+  call.mockResolvedValueOnce({
+    operation: 'changes',
+    data: {
+      ...result.data,
+      files: [{ path: 'real.ts\nD secret.ts', status: 'A' }],
+    },
+  });
+  await render();
+  const text = host.querySelector(
+    '[aria-label="Session changes"]',
+  )!.textContent!;
+  expect(text).not.toContain('\nD secret.ts');
+  expect(text).toContain('real.ts');
+});
+
+it('refuses an all-zero baseCommit from a direct caller', async () => {
+  call.mockResolvedValueOnce({
+    operation: 'changes',
+    data: { ...result.data, baseCommit: '0'.repeat(40) },
+  });
+  await render();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    'Session changes unavailable',
+  );
+});
+
+it('escapes zero-width and bidi mark characters in displayed paths', async () => {
+  call.mockResolvedValueOnce({
+    operation: 'changes',
+    data: {
+      ...result.data,
+      files: [
+        { path: 'a\u200fb', status: 'A' },
+        { path: 'b\u200bb', status: 'A' },
+      ],
+    },
+  });
+  await render();
+  const text = host.querySelector(
+    '[aria-label="Session changes"]',
+  )!.textContent!;
+  expect(text).not.toContain('a\u200fb');
+  expect(text).not.toContain('b\u200bb');
+  expect(text).toContain('a\\u200fb');
+  expect(text).toContain('b\\u200bb');
+});
+
+it('does not treat a 500 spoofing workspace_git_too_large as a size limit', async () => {
+  call.mockRejectedValueOnce(
+    Object.assign(new Error('boom'), {
+      status: 500,
+      code: 'workspace_git_too_large',
+    }),
+  );
+  await render();
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+    'Session changes unavailable. Refresh to try again.',
+  );
 });
