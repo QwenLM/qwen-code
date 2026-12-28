@@ -480,9 +480,11 @@ export function createManager(config, dependencies = {}) {
       response.retryAt = quota.until;
     } else if (status >= 200 && status < 300) quota.failures = 0;
     expireWindow(now);
+    const previousWindow = reset !== undefined && reset * 1000 <= now;
     if (
       remaining !== undefined &&
-      (resetAt || (remaining > 0 && remaining <= reserve))
+      (resetAt || (remaining > 0 && remaining <= reserve)) &&
+      !(previousWindow && quota.resetAt > now)
     ) {
       // Concurrent responses can arrive out of order. Never refund spent calls.
       quota.left = Math.min(quota.left ?? Infinity, remaining);
@@ -1554,6 +1556,8 @@ export function createManager(config, dependencies = {}) {
                   );
                 }
                 if (refusal.retryAt) nextDrainCheck = refusal.retryAt;
+                else if (refusal.status === 403 || refusal.status === 429)
+                  nextDrainCheck = Date.now() + backoffDelay(1, true);
               }
             }
             if (remoteSsh && Date.now() < stopAt) {

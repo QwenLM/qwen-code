@@ -187,3 +187,33 @@ test('parallel cleanups share only in-flight pages and discard a failed scan', a
   assert.equal(scans, 3);
   assert.equal(deletes, 1);
 });
+
+test('a stale previous-hour response cannot lower the current budget', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = {};
+  let posts = 0;
+  const manager = createManager(
+    { ...f.config, slots: 3 },
+    {
+      quota,
+      async command(program, args, options) {
+        const result = await f.command(program, args, options);
+        if (program === 'gh' && args.includes('POST')) {
+          posts++;
+          if (posts === 1)
+            return response(4999, Date.now() / 1000 + 3600, result);
+          if (posts === 2) return response(2, Date.now() / 1000 - 100, result);
+        }
+        return result;
+      },
+    },
+  );
+  await manager.cycle(1);
+  await manager.cycle(2);
+  assert.ok(quota.left > 100);
+  assert.ok(quota.resetAt > Date.now());
+  const before = posts;
+  await manager.cycle(3);
+  assert.equal(posts, before + 1);
+});

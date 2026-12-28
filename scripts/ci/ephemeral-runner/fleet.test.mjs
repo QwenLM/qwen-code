@@ -458,6 +458,34 @@ test('failed startup and post-stop cleanup block grants until verified clean', a
   assert.equal(attempts, 6);
 });
 
+test('budget cooldown defers cleanup without reporting a cleanup failure', async () => {
+  let attempts = 0;
+  const f = fixture(async () => {
+    if (++attempts === 1)
+      throw Object.assign(new Error('GitHub budget paused'), {
+        retryAt: Date.now() + 60_000,
+      });
+  });
+  await f.run([false]);
+  assert.equal(f.requests.length, 1);
+  const body = JSON.parse(f.requests[0].body);
+  assert.equal(body.runner.state, 'draining');
+  assert.equal(body.resources.budget, undefined);
+});
+
+test('shutdown during a stopped report cannot start a runner', async () => {
+  const f = fixture();
+  await f.run([
+    () => {
+      f.shutdown.abort();
+      return Response.json({ enabled: true });
+    },
+  ]);
+  assert.equal(f.requests.length, 1);
+  assert.equal(JSON.parse(f.requests[0].body).runner.state, 'stopped');
+  assert.deepEqual(f.events, []);
+});
+
 test('shutdown retries failed cleanup without restarting the manager', async () => {
   let attempts = 0;
   const f = fixture(async () => {

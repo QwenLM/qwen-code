@@ -91,8 +91,18 @@ export async function runFleet(
       state = 'stopped';
       cleanupFailed = false;
     } catch (error) {
-      cleanupFailed = true;
-      console.error('fleet: cleanup failed; remaining in drain', error.message);
+      if (error?.retryAt) {
+        console.error(
+          'fleet: cleanup deferred by budget cooldown',
+          error.message,
+        );
+      } else {
+        cleanupFailed = true;
+        console.error(
+          'fleet: cleanup failed; remaining in drain',
+          error.message,
+        );
+      }
       manager = newManager();
     }
     completion = undefined;
