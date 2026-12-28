@@ -174,6 +174,7 @@ export function literalExtensionCommand(
     entry.ambiguous ||
     config.type !== 'command' ||
     !('commandText' in config) ||
+    config.dollarEscapesResolved !== true ||
     typeof config.commandText !== 'string' ||
     !config.commandText.includes('$$')
   )

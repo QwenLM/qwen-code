@@ -53,8 +53,14 @@ export interface WorkspaceHooksControlHost {
   getApprovalsPath?: () => string;
 }
 
+interface ProjectHooksEnv {
+  readonly files: Record<string, Record<string, string> | null>;
+  readonly settings: unknown;
+}
+
 interface ProjectHooksSubject {
   readonly hooks: Record<string, unknown>;
+  readonly env: ProjectHooksEnv;
   readonly hash: string;
 }
 
@@ -172,7 +178,10 @@ function isRunnableHookEntry(hook: unknown): boolean {
   }
 }
 
-function hasExecFormHook(hooks: Record<string, unknown>): boolean {
+function hasExecFormHook(
+  hooks: Record<string, unknown>,
+  requireEscape = false,
+): boolean {
   return Object.entries(hooks).some(
     ([event, definitions]) =>
       CANONICAL_HASH_HOOK_EVENTS.has(event) &&
@@ -186,6 +195,9 @@ function hasExecFormHook(hooks: Record<string, unknown>): boolean {
               isRecord(hook) &&
               isNonBlankString(hook['command']) &&
               isCommandHookArgs(hook['args']) &&
+              (!requireEscape ||
+                hook['command'].includes('$$') ||
+                hook['args'].some((arg) => arg.includes('$$'))) &&
               typeof hook['type'] === 'string' &&
               (hook['type'] === 'command' ||
                 /\$(?:\w+|\{[^}]+\})/.test(hook['type'])),
@@ -225,10 +237,19 @@ function stripPerHookEnabledFlag(eventDefinitions: unknown): unknown {
 
 export function hashProjectHooksBlock(
   hooks: Record<string, unknown>,
-  env: {
-    readonly files: Record<string, Record<string, string> | null>;
-    readonly settings: unknown;
-  },
+  env: ProjectHooksEnv,
+): string {
+  const execForm = hasExecFormHook(hooks, true)
+    ? 'dollarEscape'
+    : hasExecFormHook(hooks);
+  return hashHookBlock(hooks, env, execForm);
+}
+
+function hashHookBlock(
+  hooks: Record<string, unknown>,
+  env: ProjectHooksEnv,
+  execForm: boolean | 'dollarEscape',
+  stripDisabled = true,
 ): string {
   const reviewedHooks: Record<string, unknown> = Object.create(null);
   for (const [event, definition] of Object.entries(hooks)) {
@@ -237,12 +258,11 @@ export function hashProjectHooksBlock(
       ? stripPerHookEnabledFlag(definition)
       : definition;
   }
-  const execForm = hasExecFormHook(hooks);
   const stable = JSON.stringify(
     {
-      hooks: reviewedHooks,
+      hooks: stripDisabled ? reviewedHooks : hooks,
       env,
-      ...(execForm && { execForm: true }),
+      ...(execForm && { execForm }),
     },
     (_key, value) => {
       if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -352,6 +372,7 @@ function readProjectHooksSubjectSync(
       };
       return {
         hooks,
+        env,
         hash: hashProjectHooksBlock(hooks, env),
       };
     }
@@ -368,6 +389,7 @@ function readProjectHooksSubjectSync(
     };
     return {
       hooks: inMemoryProjectHooks,
+      env,
       hash: hashProjectHooksBlock(inMemoryProjectHooks, env),
     };
   }
@@ -679,6 +701,21 @@ function registerApprovedProjectHooks(
   }
 }
 
+// Keep prior vetoes through the same migrations as LoadedHookApprovals.
+// A legacy hash must never grant approval for a changed invocation.
+function matchesLegacyRejection(
+  { hooks, env }: ProjectHooksSubject,
+  hash: string,
+): boolean {
+  return (
+    hash === hashHookBlock(hooks, env, false) ||
+    hash === hashHookBlock(hooks, env, true) ||
+    ('disabled' in hooks &&
+      (hash === hashHookBlock(hooks, env, hasExecFormHook(hooks), false) ||
+        hash === hashHookBlock(hooks, env, false, false)))
+  );
+}
+
 function decideRuntimeStateForSubject(params: {
   readonly config: Config;
   readonly rootKey: string;
@@ -710,7 +747,9 @@ function decideRuntimeStateForSubject(params: {
   // Explicit rejection of the current block always wins, even in a trusted folder.
   if (
     diskRecord?.status === 'rejected' &&
-    (currentHash === undefined || diskRecord.hash === currentHash)
+    (!subject ||
+      diskRecord.hash === currentHash ||
+      matchesLegacyRejection(subject, diskRecord.hash))
   ) {
     return 'suppressed';
   }

@@ -84,6 +84,16 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
         type: 'command',
         command: command ?? '',
         ...definedFields({
+          // Only the manifest resolver records the original exec words.
+          // A hooks.json file can contain identical display text but run it literally.
+          dollarEscapesResolved:
+            args !== undefined &&
+            (getHookOriginalText(config, 'command')?.includes('$$') ||
+              getHookOriginalStringArray(config, 'args')?.some((word) =>
+                word.includes('$$'),
+              ))
+              ? (true as const)
+              : undefined,
           commandText:
             command !== undefined && args !== undefined
               ? formatCommandHook({ ...config, command, args })

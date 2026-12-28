@@ -1182,6 +1182,8 @@ export interface ServeCommandHookConfig {
   command: string;
   /** Display text for an exec-form hook, with settings placeholders intact. */
   commandText?: string;
+  /** The loader resolved $$ in this exec invocation. Absent for literal hook files. */
+  dollarEscapesResolved?: true;
   name?: string;
   description?: string;
   timeout?: number;

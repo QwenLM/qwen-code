@@ -197,6 +197,9 @@ describe('enrichWorkspaceHooksStatus', () => {
         config: {
           type: 'command',
           command: config.command,
+          ...(scope === 'extensions' && {
+            dollarEscapesResolved: true as const,
+          }),
           commandText: [config.command, ...config.args]
             .map((word) => (/\s/.test(word) ? JSON.stringify(word) : word))
             .join(' '),
@@ -214,6 +217,42 @@ describe('enrichWorkspaceHooksStatus', () => {
       expect(result.hooks.map((row) => row.config)).toEqual(
         status.hooks.map((row) => row.config),
       );
+    },
+  );
+
+  it.each(['executable', 'script'])(
+    'keeps literal $$ in an extension %s when the loader did not resolve escapes',
+    (kind) => {
+      const raw = './a$$b.sh';
+      fs.writeFileSync(path.join(workspace, raw), '', { mode: 0o700 });
+      const command = kind === 'script' ? process.execPath : raw;
+      const args = kind === 'script' ? [raw] : [];
+      const status = baseStatus();
+      status.hooks = [
+        {
+          ...status.hooks[0],
+          source: 'extensions',
+          hookKey: computeHookKey('PreToolUse', 'Bash', {
+            type: 'command',
+            command,
+            args,
+          }),
+          config: {
+            type: 'command',
+            command,
+            commandText: [command, ...args]
+              .map((word) => (/\s/.test(word) ? JSON.stringify(word) : word))
+              .join(' '),
+          },
+          health: { status: 'ok' },
+        },
+      ];
+      const result = enrichWorkspaceHooksStatus(
+        sanitizeChildHooksStatus(status),
+        load(),
+      );
+      expect(result.hooks[0].health).toEqual({ status: 'ok' });
+      expect(result.brokenCount).toBe(0);
     },
   );
 
