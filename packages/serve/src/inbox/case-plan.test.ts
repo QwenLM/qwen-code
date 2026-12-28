@@ -634,7 +634,7 @@ it('attaches sanitized usage only to observe plans across protocols and keeps no
         configuredModel: 'm',
         responseModel: 'gemini-served',
         inputTokens: 20,
-        outputTokens: 7,
+        outputTokens: 22,
         cacheReadTokens: 8,
       },
     ],

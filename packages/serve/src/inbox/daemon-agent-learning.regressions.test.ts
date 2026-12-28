@@ -6,7 +6,6 @@
 
 import {
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -16,28 +15,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEFAULT_INBOX_AGENT_LEARNING,
-  DEFAULT_INBOX_AGENT_SETTINGS,
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import {
   readUserInboxAgentSettings,
   replaceUserInboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
-import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import { DaemonClient, createInboxLearningClient } from '@qwen-code/sdk/daemon';
 import { tagListener } from '../local-control/listener-identity.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { planInboxCase } from './case-plan.js';
 import * as model from './conversation-model.js';
-import { createInboxAgentSettingsService } from './agent-settings.js';
 import { createInboxCaseStore, type InboxCase } from './case-store.js';
-import {
-  createDaemonInboxLearning,
-  type DaemonInboxLearningDeps,
-} from './daemon-agent-learning.js';
+import { type DaemonInboxLearningDeps } from './daemon-agent-learning.js';
 import {
   createInboxEpisodeStore,
   resolveInboxEpisodesFilePath,
@@ -45,9 +37,14 @@ import {
 } from './episode-store.js';
 import type { InboxAuditEntry } from './executor.js';
 import { listenForInboxTest } from './inbox-fixtures.test-helper.js';
+import {
+  LEARNING_TEST_NOW,
+  makeLearningHarness,
+  makeLearningSettings,
+} from './daemon-agent-learning.test-helper.js';
 
 const AUTH = { Authorization: 'Bearer primary-token' };
-const NOW = 1_800_000_000_000;
+const NOW = LEARNING_TEST_NOW;
 
 vi.mock(
   import('@qwen-code/settings/config/serve-inbox-agent-store.js'),
@@ -75,227 +72,21 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function makeSettings(overrides: Partial<InboxAgentSettings> = {}) {
-  return {
-    ...DEFAULT_INBOX_AGENT_SETTINGS,
-    mode: 'assist',
-    workspaceIds: ['ws-a'],
-    modelServiceId: 'm',
-    policies: [
-      {
-        id: 'p-ci',
-        name: 'CI policy',
-        enabled: true,
-        workspaceIds: ['ws-a'],
-        eventKinds: ['pr_attention'],
-        prSignals: ['failingCi'],
-        instructions: '',
-        mode: 'assist',
-        allowedActions: ['dispatch_playbook', 'complete_case'],
-        allowedPlaybooks: ['diagnose_pr_readonly'],
-      },
-    ],
-    learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true },
-    ...overrides,
-  } satisfies InboxAgentSettings;
-}
-
-function makeRuntime(workspaceId = 'ws-a', sshWorkspace = false) {
-  const workspaceCwd = join(home, workspaceId);
-  mkdirSync(workspaceCwd, { recursive: true });
-  return {
-    workspaceId,
-    workspaceCwd,
-    bridge: { getSessionSummary: vi.fn() },
-    sessionRuntimeBaseDir: join(home, `rt-${workspaceId}`),
-    trusted: true,
-    routeFileSystemFactory: sshWorkspace ? { sshWorkspace: true } : {},
-    generationGuard: { closed: false },
-    env: { mode: 'parent-process', overlayKeys: [] },
-  };
-}
-
-function makeLearning(
+const makeSettings = makeLearningSettings;
+const makeLearning = (
   settings: InboxAgentSettings,
   caseStore?: DaemonInboxLearningDeps['caseStore'],
   readEffectiveSettings?: () => InboxAgentSettings,
   now = () => NOW,
-) {
-  const feedback: Array<{ decisionId: string; feedback: string }> = [];
-  replaceUserInboxAgentSettings(settings, () => {});
-  const app = express();
-  app.use(express.json());
-  const runtimeB = makeRuntime('ws-b');
-  const runtime = makeRuntime();
-  const runtimes = [runtime, runtimeB, makeRuntime('ws-ssh', true)];
-  const registry = {
-    getByWorkspaceId: (id: string) =>
-      runtimes.find((runtime) => runtime.workspaceId === id),
-    listAllEntries: () => [],
-  } as unknown as WorkspaceRegistry;
-  const service = createInboxAgentSettingsService(() => ({
-    workspaceIds: runtimes
-      .filter((rt) => rt.trusted)
-      .map((rt) => rt.workspaceId),
-    modelServiceIds: ['m'],
-  }));
-  const handle = createDaemonInboxLearning({
-    app,
-    runtimeToken: 'primary-token',
-    strictGate: (_req, _res, next) => next(),
+) =>
+  makeLearningHarness({
+    home,
     auditFilePath,
-    caseFilePath: `${auditFilePath}.cases`,
-    registry,
-    service,
-    caseStore:
-      caseStore ??
-      ({
-        list: () => ({ items: [] }),
-        journal: () => ({ proposedMode: 'assist', intents: [], feedback }),
-      } as unknown as DaemonInboxLearningDeps['caseStore']),
-    inbox: { current: () => [] },
-    gate: (_req, _res, next) => next(),
-    models: () => [],
-    ...(readEffectiveSettings ? { readEffectiveSettings } : {}),
-    resolveDefaultModelId: () => undefined,
+    settings,
+    caseStore,
+    readEffectiveSettings,
     now,
   });
-  return { app, handle, runtime, runtimeB, feedback, service };
-}
-
-const observation = {
-  workspaceId: 'ws-a',
-  caseId: '40ad9f80-f74e-49e6-96b4-323860792837',
-  caseRevision: 2,
-  action: 'dispatch_playbook',
-  playbookId: 'maintain_pr',
-  prSignals: ['failingCi'],
-} as const;
-
-it('clears observations when model revocation makes the effective mode off', () => {
-  const settings = makeSettings({ mode: 'observe' });
-  let effective = settings;
-  const { handle } = makeLearning(settings, undefined, () => effective);
-  handle.recordObservation(observation);
-  expect(handle.listObservations('ws-a')).toHaveLength(1);
-  effective = { ...settings, mode: 'off' };
-  handle.reconcileScope();
-  handle.recordObservation(observation);
-  effective = settings;
-  expect(handle.listObservations('ws-a')).toEqual([]);
-});
-
-it('bounds observations and drops revoked, disabled and expired data', () => {
-  let time = NOW;
-  const settings = makeSettings({
-    mode: 'observe',
-    workspaceIds: ['ws-a', 'ws-b', 'ws-ssh'],
-    learning: {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-      maxEpisodes: 2,
-      retentionDays: 1,
-    },
-  });
-  const { handle, runtime } = makeLearning(
-    settings,
-    undefined,
-    undefined,
-    () => time,
-  );
-  const { recordObservation: add, listObservations: list } = handle;
-  add({ ...observation, workspaceId: 'ws-ssh' });
-  expect(list('ws-ssh')).toEqual([]);
-  add(observation);
-  add({ ...observation, workspaceId: 'ws-b' });
-  const extra = {
-    ...observation,
-    caseRevision: 3,
-    reason: 'SECRET',
-    prSignals: ['failingCi', 'SECRET'],
-    usage: {
-      configuredModel: 'alias',
-      responseModel: 'served-v2',
-      inputTokens: 20,
-      outputTokens: 7,
-      cacheReadTokens: 8,
-      cacheCreationTokens: 3,
-      reason: 'SECRET',
-      thinking: 'SECRET',
-      cost: 0.99,
-    },
-  };
-  add(extra);
-  const rows = list('ws-a');
-  const expectedUsage = {
-    configuredModel: 'alias',
-    responseModel: 'served-v2',
-    inputTokens: 20,
-    outputTokens: 7,
-    cacheReadTokens: 8,
-    cacheCreationTokens: 3,
-  };
-  expect(rows).toStrictEqual([
-    { ...observation, caseRevision: 3, usage: expectedUsage, recordedAt: NOW },
-  ]);
-  rows[0]!.prSignals.length = 0;
-  rows[0]!.usage!.outputTokens = 999;
-  expect(list('ws-a')[0]).toMatchObject({
-    prSignals: ['failingCi'],
-    usage: expectedUsage,
-  });
-  runtime.trusted = false;
-  handle.reconcileScope();
-  add(observation);
-  runtime.trusted = true;
-  expect(list('ws-a')).toEqual([]);
-  expect(list('ws-b')).toHaveLength(1);
-  time += 86_400_001;
-  expect(list('ws-b')).toEqual([]);
-  add({
-    ...observation,
-    caseRevision: 4,
-    usage: {
-      responseModel: 'https://secret.example/v1',
-      inputTokens: 10,
-      cacheReadTokens: 8,
-      cacheCreationTokens: 3,
-    } as typeof expectedUsage,
-  });
-  expect(list('ws-a')).toStrictEqual([
-    { ...observation, caseRevision: 4, recordedAt: time },
-  ]);
-  expect(list('ws-a')[0]).not.toHaveProperty('usage');
-  replaceUserInboxAgentSettings(
-    { ...settings, learning: DEFAULT_INBOX_AGENT_LEARNING },
-    () => {},
-  );
-  add(extra);
-  replaceUserInboxAgentSettings(settings, () => {});
-  expect(list('ws-a')).toEqual([]);
-});
-
-it('clears scoped and global observations without creating or counting episodes', async () => {
-  const settings = makeSettings({
-    mode: 'observe',
-    workspaceIds: ['ws-a', 'ws-b'],
-  });
-  const { app, handle } = makeLearning(settings);
-  const path = '/daemon/inbox/agent/learning/episodes';
-  handle.recordObservation(observation);
-  handle.recordObservation({ ...observation, workspaceId: 'ws-b' });
-  expect(handle.listObservations('ws-a')).toHaveLength(1);
-  expect(makeLearning(settings).handle.listObservations('ws-a')).toEqual([]);
-  expect(existsSync(resolveInboxEpisodesFilePath(auditFilePath))).toBe(false);
-  await request(app)
-    .delete(`${path}?workspaceId=ws-a`)
-    .set(AUTH)
-    .expect(200, { deletedCount: 0 });
-  expect(handle.listObservations('ws-a')).toEqual([]);
-  expect(handle.listObservations('ws-b')).toHaveLength(1);
-  await request(app).delete(path).set(AUTH).expect(200, { deletedCount: 0 });
-  expect(handle.listObservations('ws-b')).toEqual([]);
-});
 
 it('uses only SDK-confirmed preferences in planning and drops them after revocation', async () => {
   const settings = makeSettings({ mode: 'observe' });

@@ -516,14 +516,23 @@ interface DecisionTokens {
   cacheCreationTokens?: number;
 }
 
-const count = z.int().nonnegative().optional();
+const count = z
+  .int()
+  .nonnegative()
+  .nullish()
+  .transform((value) => value ?? undefined)
+  .optional();
 const safeModelId = z
   .string()
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/)
   .refine((value) => !value.includes('://') && !isInboxHttpModelId(value));
 
 function validTokenBudget(tokens: DecisionTokens): boolean {
-  if (tokens.inputTokens === undefined) return true;
+  if (tokens.inputTokens === undefined)
+    return (
+      tokens.cacheReadTokens === undefined &&
+      tokens.cacheCreationTokens === undefined
+    );
   const read = tokens.cacheReadTokens ?? 0;
   const creation = tokens.cacheCreationTokens ?? 0;
   return (
@@ -599,7 +608,10 @@ const usageSchemas = {
     .object({
       prompt_tokens: count,
       completion_tokens: count,
-      prompt_tokens_details: z.object({ cached_tokens: count }).optional(),
+      prompt_tokens_details: z
+        .object({ cached_tokens: count })
+        .nullish()
+        .transform((value) => value ?? undefined),
     })
     .transform((u) => ({
       inputTokens: u.prompt_tokens,
@@ -611,12 +623,38 @@ const usageSchemas = {
       promptTokenCount: count,
       candidatesTokenCount: count,
       cachedContentTokenCount: count,
+      thoughtsTokenCount: count,
+      totalTokenCount: count,
     })
-    .transform((u) => ({
-      inputTokens: u.promptTokenCount,
-      outputTokens: u.candidatesTokenCount,
-      cacheReadTokens: u.cachedContentTokenCount,
-    })),
+    .transform((u) => {
+      const candidates = u.candidatesTokenCount ?? 0;
+      const thoughts = u.thoughtsTokenCount ?? 0;
+      const hasCounts =
+        u.candidatesTokenCount !== undefined ||
+        u.thoughtsTokenCount !== undefined;
+      const derived =
+        u.totalTokenCount !== undefined && u.promptTokenCount !== undefined
+          ? u.totalTokenCount - u.promptTokenCount
+          : undefined;
+      const outputTokens =
+        derived !== undefined &&
+        u.totalTokenCount !== undefined &&
+        u.totalTokenCount > 0 &&
+        u.promptTokenCount !== undefined &&
+        u.promptTokenCount > 0 &&
+        derived >= 0 &&
+        (!hasCounts ||
+          (derived >= candidates && derived <= candidates + thoughts))
+          ? derived
+          : hasCounts
+            ? candidates + thoughts
+            : undefined;
+      return {
+        inputTokens: u.promptTokenCount,
+        outputTokens,
+        cacheReadTokens: u.cachedContentTokenCount,
+      };
+    }),
   anthropic: z
     .object({
       input_tokens: count,

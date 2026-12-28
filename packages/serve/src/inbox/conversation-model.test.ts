@@ -595,7 +595,7 @@ describe('completeInboxDecisionWithUsage', () => {
       metadata: {
         configuredModel: 'gemini-flash',
         inputTokens: 12,
-        outputTokens: 4,
+        outputTokens: 59,
         cacheReadTokens: 3,
       },
     });

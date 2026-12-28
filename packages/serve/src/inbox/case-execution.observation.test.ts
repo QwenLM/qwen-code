@@ -327,7 +327,7 @@ it('wires sanitized triage usage from live fetch into M7 observations without ch
       usage: {
         configuredModel: 'gemini-flash',
         inputTokens: 15,
-        outputTokens: 5,
+        outputTokens: 35,
         cacheReadTokens: 4,
       },
       recordedAt: NOW,

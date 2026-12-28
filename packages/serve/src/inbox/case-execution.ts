@@ -520,14 +520,10 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         signal,
       });
       signal.throwIfAborted();
-      const current = authorized(c, revision);
+      authorized(c, revision);
       if (!('decision' in decision)) return hold(c, decision.state);
       if (decision.mode === 'observe') {
-        if (
-          learningEnabled &&
-          resolveInboxAgentLearningSettings(current).enabled &&
-          store.get(c.id).case.revision === c.revision
-        ) {
+        if (learningEnabled && store.get(c.id).case.revision === c.revision) {
           const d = decision.decision;
           try {
             deps.onObservation?.({
