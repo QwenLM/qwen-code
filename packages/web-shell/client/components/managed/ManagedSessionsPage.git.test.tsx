@@ -504,3 +504,80 @@ it('keeps the Git dialog open on transient 503 status errors', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it('keeps an open Git dialog across a transient session summary poll failure', async () => {
+  stubMatchMedia(true);
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const summary = makeManagedSessionSummary('s1', {
+    workspace: { workspaceId: 'ws', cwdRelative: '.' },
+  });
+  const getSession = vi
+    .fn()
+    .mockResolvedValueOnce(summary)
+    .mockRejectedValue(
+      new JavaManagedAgentHttpError(503, 'unavailable', 'Transient busy'),
+    );
+  let readSignal: AbortSignal | undefined;
+  const provider: ManagedAgentProvider = {
+    storageKey: 'git-poll',
+    canCancel: false,
+    gitDiscovery: {
+      capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
+      readWorkspaceGit: vi.fn().mockImplementation(
+        (_req: unknown, signal: AbortSignal) =>
+          new Promise(() => {
+            readSignal = signal;
+          }),
+      ),
+    },
+    listSessions: vi.fn().mockResolvedValue({ sessions: [summary] }),
+    getSession,
+    getTranscript: vi
+      .fn()
+      .mockResolvedValue(makeManagedSessionTranscript('s1')),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const trigger = await vi.waitFor(
+      () =>
+        container.querySelector<HTMLElement>(
+          '[aria-label="Session actions: Task s1"]',
+        ),
+      { timeout: 3000 },
+    );
+    await act(async () => {
+      trigger!.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const gitItem = [
+      ...document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+    ].find((item) => item.textContent === 'Git')!;
+    await act(async () => gitItem.click());
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    await act(async () => new Promise((done) => setTimeout(done, 3400)));
+    expect(getSession.mock.calls.length).toBeGreaterThan(1);
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    expect(readSignal?.aborted).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+}, 15000);

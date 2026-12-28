@@ -1562,6 +1562,8 @@ export function WorkspaceBindingCreator({
       .catch((failure: unknown) => {
         if (abort.signal.aborted) return;
         handledWorkspaceRequest.current = workspaceId;
+        cwdEdited.current = false;
+        setCwdRelative('.');
         setSelected(workspaceId);
         setItems((current) =>
           current.filter((item) => item.workspaceId !== workspaceId),

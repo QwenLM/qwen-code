@@ -1247,7 +1247,7 @@ function ManagedSessionsContent({
     interactive,
     summary:
       sessionEnded ||
-      detail.signals?.session ||
+      detail.signals?.session?.final ||
       detail.stoppedLeg ||
       Object.values(detail.signals ?? {}).some((signal) => signal.authFailure)
         ? undefined

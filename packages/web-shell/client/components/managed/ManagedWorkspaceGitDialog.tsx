@@ -148,11 +148,18 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
     notRepo?: boolean;
   }>();
   const [statusRetry, setStatusRetry] = useState(0);
+  const [statusLoading, setStatusLoading] = useState(false);
+  useEffect(() => {
+    if (panel === 'changes' && (!inspectTree || !client?.inspectWorkspaceGit))
+      setPanel('diff');
+  }, [panel, inspectTree, client]);
   useEffect(() => {
     const controller = new AbortController();
+    setStatusLoading(true);
     read({ operation: 'status' }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
+        setStatusLoading(false);
         if (result.operation !== 'status') {
           setSnapshot({ read });
         } else {
@@ -161,6 +168,7 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
+          setStatusLoading(false);
           setSnapshot({
             read,
             notRepo:
@@ -180,7 +188,14 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
     ) : (
       <div className="space-y-2">
         <p role="alert">{t('gitDiff.unavailable')}</p>
-        <Button variant="outline" onClick={() => setStatusRetry((n) => n + 1)}>
+        <Button
+          variant="outline"
+          aria-disabled={statusLoading}
+          onClick={() => {
+            if (statusLoading) return;
+            setStatusRetry((n) => n + 1);
+          }}
+        >
           {t('common.retry')}
         </Button>
       </div>

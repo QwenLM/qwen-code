@@ -326,6 +326,40 @@ it('requires an inspection method', async () => {
   await open(ready, false);
   expect(button('Session changes')).toBeUndefined();
 });
+it('drops inspection without closing the read dialog when inspect returns 403', async () => {
+  await open(unflagged, true, undefined, 's1', true);
+  expect(button('Session changes')).toBeTruthy();
+  fetch.mockImplementation((input) => {
+    const url = String(input);
+    if (url.includes('/workspaces/git/inspect'))
+      return Promise.resolve(
+        Response.json({ error: { code: 'forbidden' } }, { status: 403 }),
+      );
+    if (url.includes('/workspaces/git/read'))
+      return Promise.resolve(
+        Response.json({
+          operation: 'status',
+          data: {
+            v: 2,
+            branch: 'main',
+            detached: false,
+            hasHead: true,
+            staged: 0,
+            unstaged: 0,
+            untracked: 0,
+            conflicted: 0,
+          },
+        }),
+      );
+    return new Promise(() => {});
+  });
+  await click('Session changes');
+  await act(async () => new Promise((done) => setTimeout(done, 30)));
+  expect(document.querySelector('[role=dialog]')).not.toBeNull();
+  expect(button('Session changes')).toBeUndefined();
+  expect(button('Changes')).toBeTruthy();
+});
+
 it.each([
   { ...changes.data, v: 2 },
   { ...changes.data, v: '1' },

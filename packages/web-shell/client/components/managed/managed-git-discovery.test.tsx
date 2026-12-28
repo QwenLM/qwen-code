@@ -3,6 +3,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import { normalizeGitCwd } from './managed-workspace-git';
 import { makeManagedSessionSummary } from './managed-sessions-page.test-helpers';
@@ -275,6 +276,81 @@ it('revokes an existing grant when a focus recheck returns 200 with gitRead fals
     await act(async () => window.dispatchEvent(new Event('focus')));
     expect(container.textContent).toBe('off');
     expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it('aborts in-flight focus probes on read 403 so a late reply cannot resurrect the grant', async () => {
+  const worktree = {
+    ...session,
+    id: 't',
+    revision: 2,
+    state: 'ready' as const,
+    branch: 'main',
+    baseCommit: 'abc',
+    operationId: 'op',
+  };
+  const summary = makeManagedSessionSummary('s', { workspace, worktree });
+  const inFlightRead = Promise.withResolvers<never>();
+  const read = vi.fn().mockReturnValue(inFlightRead.promise);
+  const lateCap = Promise.withResolvers<{ gitInspect: boolean }>();
+  const capabilities = vi
+    .fn()
+    .mockResolvedValueOnce({ gitInspect: true })
+    .mockReturnValueOnce(lateCap.promise);
+  const provider = {
+    ...host(vi.fn()),
+    gitDiscovery: {
+      capabilities,
+      readWorkspaceGit: read,
+      inspectWorkspaceGit: vi.fn(),
+    },
+  };
+  let openFn:
+    | ((
+        target: { sessionId: string },
+        trigger: HTMLButtonElement | null,
+      ) => void)
+    | undefined;
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe() {
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    openFn = git.openGit;
+    return (
+      <div data-state={git.access ? 'granted' : 'off'}>{git.gitDialog}</div>
+    );
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    expect(container.firstElementChild?.getAttribute('data-state')).toBe(
+      'granted',
+    );
+    const opener = document.body.appendChild(document.createElement('button'));
+    await act(async () => openFn?.({ sessionId: 's' }, opener));
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(capabilities).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      inFlightRead.reject(
+        new JavaManagedAgentHttpError(403, 'forbidden', 'Denied'),
+      );
+      await Promise.resolve();
+    });
+    expect(container.firstElementChild?.getAttribute('data-state')).toBe('off');
+    expect(document.querySelector('[role=dialog]')).toBeNull();
+
+    await act(async () => lateCap.resolve({ gitInspect: true }));
+    expect(container.firstElementChild?.getAttribute('data-state')).toBe('off');
+    expect(document.querySelector('[role=dialog]')).toBeNull();
+    opener.remove();
   } finally {
     await act(async () => root.unmount());
     container.remove();

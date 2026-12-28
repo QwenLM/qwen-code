@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
@@ -113,9 +113,11 @@ export function useManagedGitDialog({
     discovery: NonNullable<ManagedAgentProvider['gitDiscovery']>;
     gitInspect: boolean;
   }>();
+  const probeRef = useRef<AbortController>();
   useEffect(() => {
     if (!key || !discovery) return;
     const abort = new AbortController();
+    probeRef.current = abort;
     const recheck = () => setRefresh((n) => n + 1);
     window.addEventListener('focus', recheck);
     void discovery.capabilities(JSON.parse(key) as GitScope, abort.signal).then(
@@ -143,6 +145,7 @@ export function useManagedGitDialog({
       },
     );
     return () => {
+      if (probeRef.current === abort) probeRef.current = undefined;
       abort.abort();
       window.removeEventListener('focus', recheck);
     };
@@ -166,7 +169,27 @@ export function useManagedGitDialog({
     if (!access) return;
     return {
       inspectWorkspaceGit:
-        access.gitInspect === true ? discovery.inspectWorkspaceGit : undefined,
+        access.gitInspect && discovery.inspectWorkspaceGit
+          ? async (request, signal) => {
+              try {
+                return await discovery.inspectWorkspaceGit!(request, signal);
+              } catch (error) {
+                if (
+                  !signal?.aborted &&
+                  error instanceof JavaManagedAgentHttpError &&
+                  (error.status === 401 ||
+                    error.status === 403 ||
+                    error.status === 404)
+                )
+                  setGrant((current) =>
+                    current?.key === key && current.discovery === discovery
+                      ? { ...current, gitInspect: false }
+                      : current,
+                  );
+                throw error;
+              }
+            }
+          : undefined,
       async readWorkspaceGit(request, signal) {
         try {
           return await discovery.readWorkspaceGit(request, signal);
@@ -179,8 +202,14 @@ export function useManagedGitDialog({
               error.code === 'workspace_git_not_repository'
             ) &&
             isAccessLoss(error)
-          )
-            setGrant((current) => (current?.key === key ? undefined : current));
+          ) {
+            probeRef.current?.abort();
+            setGrant((current) =>
+              current?.key === key && current.discovery === discovery
+                ? undefined
+                : current,
+            );
+          }
           throw error;
         }
       },
