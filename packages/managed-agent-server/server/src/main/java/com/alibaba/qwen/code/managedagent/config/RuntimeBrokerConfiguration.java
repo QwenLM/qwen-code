@@ -43,9 +43,16 @@ import org.springframework.transaction.PlatformTransactionManager;
 import javax.sql.DataSource;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 @Configuration
 public class RuntimeBrokerConfiguration {
+    private static volatile Consumer<EmbeddedRuntimeBroker> closeObserver = broker -> {};
+
+    static void observeClosedBrokers(Consumer<EmbeddedRuntimeBroker> observer) {
+        closeObserver = observer;
+    }
+
     @Bean
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
@@ -123,6 +130,7 @@ public class RuntimeBrokerConfiguration {
             ObjectProvider<ActionParkingMetrics> actionParkingMetrics,
             ObjectProvider<ManagedMetrics> metrics,
             ListableBeanFactory beans) {
+        properties.rejectSharedSecurityProfile();
         // A primary candidate must not hide a second host, nor a null factory result look like opt-out.
         String[] hosts = BeanFactoryUtils.beanNamesForTypeIncludingAncestors(beans, DeploymentEvidenceHost.class);
         if (hosts.length > 1 || hosts.length == 1 && !beans.isSingleton(hosts[0])) {
@@ -146,7 +154,11 @@ public class RuntimeBrokerConfiguration {
             broker.configureMetrics(metrics.getIfAvailable(() -> ManagedMetrics.NOOP));
             return broker;
         } catch (RuntimeException | Error failure) {
-            broker.close();
+            try {
+                broker.close();
+            } finally {
+                closeObserver.accept(broker);
+            }
             throw failure;
         }
     }

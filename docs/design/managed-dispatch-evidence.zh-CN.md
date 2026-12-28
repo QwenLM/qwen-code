@@ -8,7 +8,7 @@
 
 ## 决策
 
-授权且通道就绪后，`RuntimeExecutionDispatcher` 从 `RuntimeBindingRegistry` 获取可选的 `DeploymentEvidence`。先准备参数，再用该部署的同一把锁将最后一次时钟和覆盖检查、同步调用 `execute`、`executeV3` 或 `executeV4` 与 `replace` 串行化。检查是准入线性化点：先更新则更新生效，后更新不能撤回交接。同步传输准备可能延迟更新。锁外注册后续处理，不持锁等待完成。该顺序只针对本地交接，不保证网络送达或其他副本。正常路径不增加 SQL、RPC 或线程。
+授权后，`RuntimeExecutionDispatcher` 从 `RuntimeBindingRegistry` 获取可选的 `DeploymentEvidence`。先准备参数。准入检查读取 volatile 快照，不等待交接；`replace` 与 `handoff` 仍由该部署的锁串行化。再用同一把锁将最后一次时钟和覆盖检查、同步调用 `execute`、`executeV3` 或 `executeV4` 与 `replace` 串行化。对于外部 Shell 通道，在交接内打开工作进程通道，再进入调用续体，因此本地拒绝不会创建通道，后续更新也不能撤回已交接的调用。检查是准入线性化点：先更新则更新生效。同步传输准备可能延迟更新。锁外注册后续处理，不持锁等待完成。该顺序只针对本地交接，不保证网络送达或其他副本。正常路径不增加 SQL、RPC 或线程。
 
 ## 结算与验收
 

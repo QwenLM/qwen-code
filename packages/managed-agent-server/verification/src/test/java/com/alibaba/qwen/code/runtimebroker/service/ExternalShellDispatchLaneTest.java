@@ -320,20 +320,40 @@ class ExternalShellDispatchLaneTest {
     }
 
     @Test
-    void withdrawalWhileOpeningChannelPreventsHandoff() {
+    @Timeout(15)
+    void withdrawnBeforeChannelNeverOpensIt() {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant);
+        fixture.awaitOutcome();
+        assertEquals(List.of(), fixture.events);
+        org.mockito.Mockito.verifyNoInteractions(fixture.transport);
+        assertEquals("not_started", fixture.settled.get().get("executionStatus"));
+        assertNull(fixture.unknown.get());
+    }
+
+    @Test
+    @Timeout(15)
+    void withdrawalWhileOpeningChannelAfterHandoffStillDispatches() {
         var fixture = new Fixture();
         var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
         var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
         evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
         when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
         fixture.channel = new CompletableFuture<>();
+        fixture.answer.complete(Map.of("state", "settled", "result", fixture.workerEnvelope()));
         fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant);
         assertEquals(List.of("begin"), fixture.events);
         evidence.replace(2, null);
         fixture.channel.complete("channel");
-        org.mockito.Mockito.verifyNoInteractions(fixture.transport);
-        assertEquals("not_started", fixture.settled.get().get("executionStatus"));
+        fixture.awaitOutcome();
+        assertEquals(fixture.publishedEnvelope(), fixture.settled.get());
+        assertTrue(fixture.events.contains("drain"));
+        assertTrue(fixture.events.contains("published"));
         assertNull(fixture.unknown.get());
+        verify(fixture.transport).executeV3(any(), any(), any(), any(), any());
     }
 
     /**

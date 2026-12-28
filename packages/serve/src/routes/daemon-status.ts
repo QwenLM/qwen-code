@@ -125,17 +125,40 @@ export function registerDaemonStatusRoutes(
     deps.serveAppLifecycle.addAppDrain(inbox.stop);
     app.locals['daemonInbox'] = inbox;
     const allowed = createPrimaryRuntimeCredentialGate(deps.opts.token);
-    app.get('/daemon/inbox', (req, res) => {
-      if (!allowed(req)) {
-        res.status(403).json({
-          code: 'inbox_connection_unsupported',
-          error: 'Primary runtime credential required',
-        });
-        return;
-      }
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ events: inbox.current() });
-    });
+    app.get(
+      ['/daemon/inbox', '/daemon/inbox/events/:eventNumber'],
+      (req, res) => {
+        if (!allowed(req)) {
+          res.status(403).json({
+            code: 'inbox_connection_unsupported',
+            error: 'Primary runtime credential required',
+          });
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        const raw = req.params['eventNumber'];
+        if (raw === undefined) {
+          res.json({ events: inbox.current() });
+          return;
+        }
+        const number = Number(raw);
+        if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(number)) {
+          res.status(400).json({
+            code: 'invalid_event_number',
+            error: 'Invalid event number',
+          });
+          return;
+        }
+        const event = inbox.lookup(number);
+        if (!event) {
+          res
+            .status(404)
+            .json({ code: 'inbox_event_not_found', error: 'Event not found' });
+          return;
+        }
+        res.json({ event });
+      },
+    );
   }
   app.get('/daemon/status', async (req, res) => {
     const parsedQuery = parseDaemonStatusQuery(req.query);

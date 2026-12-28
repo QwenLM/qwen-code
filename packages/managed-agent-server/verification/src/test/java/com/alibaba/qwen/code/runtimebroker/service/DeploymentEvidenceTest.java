@@ -37,6 +37,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
@@ -46,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -175,11 +180,48 @@ class DeploymentEvidenceTest {
             evidence.replace(3, VALID);
             denied(broker.acquirePinned("harness", "new", "bootstrap", null, "claim",
                     binding.getBindingId(), binding.getGeneration()));
+            evidence.replace(4, VALID);
+            broker.warm("harness").toCompletableFuture().join();
+            evidence.replace(2, VALID);
+            denied(broker.warm("harness"));
             assertThrows(IllegalStateException.class, () -> broker.requireDeploymentEvidence(TARGET));
             assertTrue(broker.release("harness", "session").toCompletableFuture().join());
             verify(transport, times(1)).acquire(any(), any());
             verify(transport).release(any(), any());
             assertEquals(1, creations.get());
+        }
+    }
+
+    @Test
+    void handoffSerializesReplaceWithoutBlockingAdmission() throws Exception {
+        when(clock.instant()).thenReturn(START);
+        var evidence = new DeploymentEvidence(TARGET, clock);
+        evidence.replace(1, VALID);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var sender = new Thread(() -> evidence.handoff(() -> {
+            entered.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        }));
+        sender.start();
+        assertTrue(entered.await(2, TimeUnit.SECONDS));
+        var replacer = Executors.newSingleThreadExecutor();
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(1), evidence::requireCurrent);
+            var replaced = replacer.submit(() -> evidence.replace(2, null));
+            assertThrows(TimeoutException.class, () -> replaced.get(200, TimeUnit.MILLISECONDS));
+            release.countDown();
+            replaced.get(2, TimeUnit.SECONDS);
+            assertThrows(RuntimeBrokerException.class, evidence::requireCurrent);
+        } finally {
+            release.countDown();
+            replacer.shutdownNow();
+            sender.join(2_000);
         }
     }
 

@@ -445,6 +445,24 @@ final class RuntimeBrokerSupport {
         return true;
     }
 
+    static Map<String, Object> notStarted(ToolExecutionRecord execution, RuntimeBrokerException denied) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("executionStatus", "not_started");
+        result.put("responseParts", List.of());
+        if (isV3Family(execution.getReference())) {
+            result.put("capture", null);
+        }
+        result.put("error", Map.of("type", denied.getCode(), "message", denied.getMessage()));
+        return result;
+    }
+
+    static boolean shouldDriveDispatch(ToolExecutionRecord record) {
+        // The repository judges the lease: claimDispatch leaves a live claim
+        // alone and fences a lapsed EXECUTING or CANCEL_REQUESTED record.
+        return !record.isTerminal()
+                && record.getState() != ToolExecutionRecord.State.UNKNOWN;
+    }
+
     static Map<String, Object> sshNoStartReceipt(RuntimeBindingRecord binding, ToolExecutionRecord execution) {
         if (!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind())
                 || !execution.isSettled() || !"not_started".equals(execution.getExecutionStatus())

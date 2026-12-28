@@ -22,7 +22,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -340,24 +339,7 @@ final class RuntimeExecutionDispatcher {
             markUnknown(context, executing);
             return CompletableFuture.completedFuture(null);
         }
-        // A dispatch this process did not start (the recovery arm) arrives
-        // without a channel. `begin` is idempotent per execution, so opening it
-        // here gets the same channel the original dispatch used. It runs on the
-        // invocation's own stage, never under the session lock, and it must
-        // complete before the Shell starts: the worker prepares against a
-        // channel that already exists.
-        CompletionStage<String> channel = externalChannelId != null
-                ? CompletableFuture.completedFuture(externalChannelId)
-                : externalShellLane.channel(context, executing, grant);
-        DispatchRenewal renewal = new DispatchRenewal(executing, context, grant, channel);
-        try {
-            renewal.start();
-        } catch (RuntimeException | Error exception) {
-            markUnknown(context, executing);
-            throw exception;
-        }
-        invocations.add(executing.getExecutionCallId());
-        externalShellLane.entered(context, executing);
+        DeploymentEvidence evidence = started ? null : bindingRegistry.deploymentEvidence();
         AtomicReference<Long> runtimeWaitMs = new AtomicReference<>();
         AtomicReference<Long> brokerDispatchMs = new AtomicReference<>();
         AtomicReference<Long> asyncInitialRpcMs = new AtomicReference<>();
@@ -365,13 +347,49 @@ final class RuntimeExecutionDispatcher {
         AtomicLong invokeDoneNanos = new AtomicLong(-1L);
         AtomicBoolean settledSuccessfully = new AtomicBoolean(false);
         AtomicBoolean refused = new AtomicBoolean();
-        CompletionStage<Map<String, Object>> invocation = channel.thenCompose(id -> {
-            runtimeWaitMs.compareAndSet(null,
-                    phaseTimings.consumeRuntimeWaitMs(executing.getExecutionCallId()));
-            invokeStartNanos.set(System.nanoTime());
-            return started ? awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow))
-                    : invoke(context, executing, payload, grant, asyncInitialRpcMs, refused);
-        });
+        AtomicReference<DispatchRenewal> renewalRef = new AtomicReference<>();
+        AtomicReference<CompletionStage<String>> channelRef = new AtomicReference<>();
+        CompletionStage<Map<String, Object>> invocation;
+        try {
+            Supplier<CompletionStage<Map<String, Object>>> activate = () -> {
+                // A dispatch this process did not start (the recovery arm) arrives
+                // without a channel. `begin` is idempotent per execution, so opening it
+                // here gets the same channel the original dispatch used. It runs on the
+                // invocation's own stage, never under the session lock, and it must
+                // complete before the Shell starts: the worker prepares against a
+                // channel that already exists.
+                CompletionStage<String> channel = externalChannelId != null
+                        ? CompletableFuture.completedFuture(externalChannelId)
+                        : externalShellLane.channel(context, executing, grant);
+                channelRef.set(channel);
+                DispatchRenewal renewal = new DispatchRenewal(executing, context, grant, channel);
+                renewal.start();
+                renewalRef.set(renewal);
+                invocations.add(executing.getExecutionCallId());
+                externalShellLane.entered(context, executing);
+                return channel.thenCompose(id -> {
+                    runtimeWaitMs.compareAndSet(null,
+                            phaseTimings.consumeRuntimeWaitMs(executing.getExecutionCallId()));
+                    invokeStartNanos.set(System.nanoTime());
+                    return started ? awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow))
+                            : invoke(context, executing, payload, grant, asyncInitialRpcMs);
+                });
+            };
+            invocation = evidence == null ? activate.get() : evidence.handoff(activate);
+        } catch (RuntimeBrokerException denied) {
+            refused.set(true);
+            channelRef.set(CompletableFuture.completedFuture(null));
+            invocation = CompletableFuture.completedFuture(RuntimeBrokerSupport.notStarted(executing, denied));
+        } catch (RuntimeException | Error exception) {
+            DispatchRenewal renewal = renewalRef.get();
+            if (renewal != null) {
+                renewal.close();
+            }
+            invocations.remove(executing.getExecutionCallId());
+            externalShellLane.left(executing);
+            markUnknown(context, executing);
+            throw exception;
+        }
         return invocation
                 .thenCompose(result -> {
                     long doneAt = System.nanoTime();
@@ -384,7 +402,7 @@ final class RuntimeExecutionDispatcher {
                     }
                     return result == null
                             ? CompletableFuture.<Map<String, Object>>completedFuture(null)
-                            : channel.thenCompose(id -> externalShellLane.move(
+                            : channelRef.get().thenCompose(id -> externalShellLane.move(
                                     context, executing, grant, id, result));
                 })
                 .<Void>handle((result, error) -> {
@@ -395,6 +413,9 @@ final class RuntimeExecutionDispatcher {
                     externalShellLane.left(executing);
                     if (error != null || result == null) {
                         markUnknown(context, executing);
+                        if (error != null) {
+                            bindingRegistry.workerFailed(executing.getBindingId());
+                        }
                         return null;
                     }
                     try {
@@ -449,14 +470,17 @@ final class RuntimeExecutionDispatcher {
                                 executionRepository, executing.getExecutionCallId(), timings);
                     } finally {
                         phaseTimings.clear(executing.getExecutionCallId());
-                        renewal.close();
+                        DispatchRenewal renewal = renewalRef.get();
+                        if (renewal != null) {
+                            renewal.close();
+                        }
                     }
                 });
     }
 
     private CompletionStage<Map<String, Object>> invoke(SessionContext context,
             ToolExecutionRecord executing, Map<String, Object> payload,
-            RuntimePublicationGrant grant, AtomicReference<Long> asyncInitialRpcMs, AtomicBoolean refused) {
+            RuntimePublicationGrant grant, AtomicReference<Long> asyncInitialRpcMs) {
         boolean externalShell = RuntimeExecutionExternalShell.lane(context, executing);
         long rpcStartNanos = System.nanoTime();
         boolean measured = RuntimeToolMeasurements.selected(executing.getReference());
@@ -470,22 +494,8 @@ final class RuntimeExecutionDispatcher {
                 : payload == null
                 ? () -> transport.execute(context.lease(), context.session(), reference)
                 : () -> transport.execute(context.lease(), context.session(), reference, payload);
-        DeploymentEvidence evidence = bindingRegistry.deploymentEvidence();
-        CompletionStage<Map<String, Object>> response;
-        try {
-            // Keep transport failures inside the stage: only the local check proves no handoff.
-            response = evidence == null ? safeStage(send) : evidence.handoff(() -> safeStage(send));
-        } catch (RuntimeBrokerException denied) {
-            refused.set(true);
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("executionStatus", "not_started");
-            result.put("responseParts", List.of());
-            if (RuntimeBrokerSupport.isV3Family(reference)) {
-                result.put("capture", null);
-            }
-            result.put("error", Map.of("type", denied.getCode(), "message", denied.getMessage()));
-            return CompletableFuture.completedFuture(result);
-        }
+        // Keep transport failures inside the stage: only the local check proves no handoff.
+        CompletionStage<Map<String, Object>> response = safeStage(send);
         return measured
                 ? response
                         .thenCompose(answer -> {
@@ -588,6 +598,9 @@ final class RuntimeExecutionDispatcher {
                     .whenComplete((status, error) -> {
                         if (answer.isDone()) {
                             return;
+                        }
+                        if (error != null) {
+                            bindingRegistry.workerFailed(original.getBindingId());
                         }
                         if (nonRetryableToolV3(error)) {
                             answer.completeExceptionally(unwrap(error));

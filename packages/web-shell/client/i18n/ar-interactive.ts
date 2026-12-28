@@ -3161,6 +3161,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'queue.insertTip': 'إدراج في الدور الحالي',
   'queue.insertCommandDisabled': 'لا يمكن إدراج الأوامر في منتصف الدور',
   'queue.sendNow': 'إرسال الآن',
+  'queue.sendingNow': 'جارٍ الإرسال...',
+  'queue.sendNowPending':
+    'تم طلب الإرسال الآن — بانتظار أن تصبح الخطوة الحالية جاهزة للاستلام.',
   'queue.sendNowTip':
     'أرسِل الرسائل المنتظرة الآن مع إيقاف رد النموذج الحالي ما لم يبدأ استدعاء أداة؛ تنتهي الأدوات الجارية أولًا',
   'queue.sendNowFailed': 'فشل إرسال الرسائل المنتظرة الآن',

@@ -165,6 +165,63 @@ class RuntimeExecutionDispatcherTest {
     }
 
     @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void refusedSettleFailurePropagatesWithoutMarkingUnknown() throws Exception {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        var settleEntered = new CountDownLatch(1);
+        var releaseSettle = new CountDownLatch(1);
+        doAnswer(call -> {
+            settleEntered.countDown();
+            try {
+                releaseSettle.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException("settle failed");
+        }).when(fixture.state).settleExecution(any(), any());
+        var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+        field.setAccessible(true);
+        var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(
+                fixture.dispatcher);
+        var dispatchThread = new Thread(() -> fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared));
+        try {
+            dispatchThread.start();
+            assertTrue(settleEntered.await(2, TimeUnit.SECONDS));
+            var completed = dispatches.get("execution");
+            assertNotNull(completed);
+            releaseSettle.countDown();
+            dispatchThread.join(2_000);
+            assertFalse(dispatchThread.isAlive());
+            assertThrows(java.util.concurrent.ExecutionException.class, () -> completed.get(1, TimeUnit.SECONDS));
+        } finally {
+            releaseSettle.countDown();
+            dispatchThread.join(2_000);
+        }
+        verify(fixture.state).settleExecution(eq(fixture.executing), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))));
+        verify(fixture.state, never()).markUnknown(any());
+        verifyNoInteractions(fixture.transport);
+    }
+
+    @Test
+    @Timeout(15)
+    void nonRefusedSettleFailureStillMarksUnknown() {
+        var fixture = new Fixture();
+        doAnswer(call -> {
+            throw new IllegalStateException("settle failed");
+        }).when(fixture.state).settleExecution(any(), any());
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared);
+        fixture.answer.complete(Fixture.RESULT);
+        verify(fixture.state).settleExecution(fixture.executing, Fixture.RESULT);
+        verify(fixture.state).markUnknown(fixture.executing);
+        verify(fixture.state, never()).settleUnstartedBackgroundSiblings(any(), any());
+    }
+
+    @Test
     void synchronousClaimFailureReleasesReservationForRetry() {
         var fixture = new Fixture();
         when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE))
@@ -1560,6 +1617,7 @@ class RuntimeExecutionDispatcherTest {
         private static final Map<String, Object> RESULT = Map.of("executionStatus", "success");
 
         private final RuntimeExecutionState state = mock(RuntimeExecutionState.class);
+        private final RuntimeBindingRegistry registry = mock(RuntimeBindingRegistry.class);
         private final ToolExecutionRepository executions = mock(ToolExecutionRepository.class);
         private final RuntimeProvisioner provisioner = mock(RuntimeProvisioner.class);
         private final RuntimeTransport transport = mock(RuntimeTransport.class);
@@ -1579,7 +1637,6 @@ class RuntimeExecutionDispatcherTest {
         private final RuntimeExecutionDispatcher dispatcher;
 
         private Fixture() {
-            var registry = mock(RuntimeBindingRegistry.class);
             var bindings = mock(RuntimeBindingRepository.class);
             var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                     WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
