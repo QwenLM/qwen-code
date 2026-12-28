@@ -191,6 +191,14 @@ final class RuntimeBindingRegistry {
         sessions.remove(runtimeSessionId, context);
     }
 
+    void removeSession(String runtimeSessionId, RuntimeBindingRecord binding) {
+        CompletableFuture<SessionContext> current = sessions.get(runtimeSessionId);
+        if (current != null && current.isDone() && !current.isCompletedExceptionally()
+                && current.join().binding().sameIdentity(binding)) {
+            sessions.remove(runtimeSessionId, current);
+        }
+    }
+
     void removeSession(String runtimeSessionId) {
         sessions.remove(runtimeSessionId);
     }

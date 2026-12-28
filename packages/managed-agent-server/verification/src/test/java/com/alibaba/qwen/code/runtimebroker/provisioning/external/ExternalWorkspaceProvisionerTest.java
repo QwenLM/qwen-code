@@ -498,7 +498,9 @@ class ExternalWorkspaceProvisionerTest {
                 .withState(RuntimeBindingRecord.State.READY, shared.lease(), Instant.now());
         assertFalse(join(subject.isTerminated(saved)));
         client.observeState = "GONE";
-        assertEquals("runtime_broker_resource_conflict", failure(subject.isTerminated(saved)).getCode());
+        RuntimeBrokerException plainGone = failure(subject.isTerminated(saved));
+        assertEquals("runtime_broker_resource_conflict", plainGone.getCode());
+        assertFalse(plainGone.isRetryable());
         client.termination = Map.of("provisionRequestId", "terminated", "runtimeIncarnation", "incarnation-a",
                 "terminationId", "t".repeat(128));
         assertTrue(join(subject.isTerminated(saved)));
@@ -511,7 +513,9 @@ class ExternalWorkspaceProvisionerTest {
         assertFalse(subject.isUsable(shared.lease()));
 
         client.storage = evidence("confirms", 1);
-        failure(subject.isTerminated(saved));
+        RuntimeBrokerException withStorage = failure(subject.isTerminated(saved));
+        assertEquals("external_storage_registration_mismatch", withStorage.getCode());
+        assertFalse(withStorage.isRetryable());
         client.storage = null;
         for (String state : List.of("STARTING", "UNKNOWN", "RUNNING")) {
             client.observeState = state;

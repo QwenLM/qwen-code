@@ -189,14 +189,16 @@ deterministic logical handle before its first call, sends it on every retry, and
 rejects a response carrying another handle. The provider must bind that handle to
 one immutable physical resource and keep the binding across its own restarts;
 neither a lost response nor a lost worker authorizes replacement under the same
-identity. `observe` is read-only and reports `RUNNING`, `STARTING` or `UNKNOWN`;
-`GONE` and unknown states fail closed. A provider `RUNNING` never establishes
+identity. `observe` is read-only and reports `RUNNING`, `STARTING` or `UNKNOWN`; `GONE`
+fails closed unless it carries a valid termination record, and unknown states
+always fail closed. A provider `RUNNING` never establishes
 identity on its own: the Broker attests the returned origin with the existing
 bearer/lease protocol and keeps every lease, epoch and execution decision.
 
 A shared Workspace on durable external storage can get another Worker after its
 container is gone for good. The provider confirms this by adding `termination`
-to `GONE`, with exactly these three members:
+to `GONE` (without a `storage` member), with exactly these three members
+(`terminationId` must be non-blank and at most 128 characters):
 
 ```json
 {

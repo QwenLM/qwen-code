@@ -1,12 +1,14 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import org.slf4j.Logger;
@@ -19,6 +21,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.failed;
@@ -87,7 +90,9 @@ final class RuntimeTermination {
                     || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest()) || !asked.add(bindingId)) {
                 return CompletableFuture.completedFuture(null);
             }
-            scheduler.schedule(() -> asked.remove(bindingId), ASK_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
+            scheduler.schedule(() -> {
+                asked.remove(bindingId);
+            }, ASK_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
             return provisioner.isTerminated(binding)
                     .thenCompose(terminated -> terminated ? record(binding) : CompletableFuture.completedFuture(null));
         }).whenComplete((ignored, error) -> {
@@ -99,14 +104,40 @@ final class RuntimeTermination {
 
     /** A terminated generation refuses new work with one retryable code. */
     <T> CompletionStage<T> orLost(CompletionStage<T> request, Supplier<CompletionStage<RuntimeBindingRecord>> original) {
-        return settle(request, original, () -> failed(lost()));
+        return settle(request, original, ignored -> failed(lost()));
     }
 
     /** Nothing is left to stop or hand back on a terminated generation. */
     CompletionStage<Boolean> orReleased(CompletionStage<Boolean> request, String harnessSessionId, String runtimeSessionId) {
-        return settle(request, () -> bindingOf(harnessSessionId, runtimeSessionId), () -> {
-            bindingRegistry.removeSession(runtimeSessionId);
+        return settle(request, () -> bindingOf(harnessSessionId, runtimeSessionId), binding -> {
+            bindingRegistry.removeSession(runtimeSessionId, binding);
             return CompletableFuture.completedFuture(true);
+        });
+    }
+
+    CompletionStage<RuntimeBindingRecord> extensionBinding(Supplier<CompletionStage<RuntimeScope>> scopeStage,
+            String harnessId, String bindingId, Long generation, boolean recovery) {
+        if (bindingId == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return scopeStage.get().thenApply(scope -> {
+            if (!ManagedExtensionExecutionProfile.admits(scope.getCapabilityDigest())) {
+                return null;
+            }
+            RuntimeBindingRecord found = bindingRepository.findById(bindingId);
+            boolean shared = found != null && HarnessOwnership.sharesRuntimeSessions(found.getRequest());
+            if (found == null || generation != null && found.getGeneration() != generation
+                    || !found.getRequest().getScope().equals(scope)
+                    || !shared && (!harnessId.equals(found.getRequest().getIsolationKey())
+                            || !"session".equals(found.getRequest().getScope().getIsolationClass()))) {
+                return null;
+            }
+            if (recovery) {
+                bindingRepository.requireHarnessRecovery(found.getRequest(), scope, harnessId, null);
+            } else {
+                bindingRepository.requireHarnessAdmission(found.getRequest(), scope, harnessId, null);
+            }
+            return found;
         });
     }
 
@@ -116,14 +147,15 @@ final class RuntimeTermination {
     }
 
     private <T> CompletionStage<T> settle(CompletionStage<T> request,
-            Supplier<CompletionStage<RuntimeBindingRecord>> original, Supplier<CompletionStage<T>> terminated) {
+            Supplier<CompletionStage<RuntimeBindingRecord>> original,
+            Function<RuntimeBindingRecord, CompletionStage<T>> terminated) {
         return request.exceptionallyCompose(error -> safeStage(original).handle((binding, missing) -> binding)
                 .thenCompose(binding -> {
                     if (binding == null) {
                         return failed(unwrap(error));
                     }
                     if (isTerminated(binding)) {
-                        return terminated.get();
+                        return terminated.apply(binding);
                     }
                     if (!isLost(error)) {
                         workerFailed(binding.getBindingId());
@@ -131,7 +163,7 @@ final class RuntimeTermination {
                     }
                     return record(binding).handle((recorded, failure) -> recorded)
                             .thenCompose(recorded -> recorded != null && isTerminated(recorded)
-                                    ? terminated.get() : failed(unwrap(error)));
+                                    ? terminated.apply(recorded) : failed(unwrap(error)));
                 }));
     }
 

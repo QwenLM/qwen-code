@@ -27,12 +27,13 @@ So one deleted container makes the Workspace unusable for good, even if nothing 
 
 ## Goals and non-goals
 
-- After the provider confirms the end of a container, every Session of the Workspace works again with its next message, on a new container and the same files.
+- After the provider confirms the end of a container, every Session of the Workspace (except a child Session bound to one exact generation) works again with its next message, on a new container and the same files.
 - A command that was cut off is never started again. Its result is reported as unknown.
 - A Turn that was running can be cancelled, and the Session can be used afterwards.
 - Without the confirmation, nothing changes.
 - Not a goal: a container that is paused or not reachable. It may come back and write.
 - Not a goal: ephemeral storage. Its files are lost with the container, so a silent change to an empty Workspace would be wrong.
+- Not a goal: session-isolated external Workspaces and the external foreground-Shell placement. They are bound to one Session rather than shared durable storage, so termination records are refused and the out-of-band ask does not run for them.
 - Not a goal: a container that restarts under the same identity. [The restart design](2026-12-23-managed-external-worker-restart-active-turns.md) covers it.
 
 ## Design
@@ -110,7 +111,7 @@ Three other places need the same rule:
 
 ### 5. The Broker asks when a Worker does not answer
 
-If a request that needs the Worker fails, the Broker asks the provider about this binding, at most once every 10 seconds. The caller does not wait for this. It covers the wait for a running command, reads of its state, and the cancel. An answer other than a termination changes nothing.
+If a request that needs the Worker of a shared (workspace-isolated) external binding fails, the Broker asks the provider about this binding, at most once every 10 seconds. The caller does not wait for this. It covers the wait for a running command, reads of its state, and the cancel. An answer other than a termination changes nothing.
 
 Without this step, a running Turn learns of the loss only when some other Session uses the Workspace.
 
@@ -129,6 +130,7 @@ Without this step, a running Turn learns of the loss only when some other Sessio
 ## Limits
 
 - A Session with an `ABANDONED` call cannot be closed. This limit exists today; see [the restart design](2026-12-23-managed-external-worker-restart-active-turns.md). It was confirmed here. The proof that the writers have stopped would allow a later change to lift it.
+- A child Session bound to one exact generation stays refused with `409 runtime_binding_changed` and does not re-bind to the replacement generation.
 - State inside the container is lost: background processes, and files outside the Workspace.
 - If the provider cannot confirm the termination, the Workspace stays blocked, as today.
 

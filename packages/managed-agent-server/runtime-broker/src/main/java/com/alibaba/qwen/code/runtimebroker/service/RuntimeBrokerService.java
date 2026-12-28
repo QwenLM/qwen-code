@@ -463,8 +463,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             throw invalid("runtime_control_operation_invalid", "Extension mutations require the original Runtime identity.");
         }
         return termination.orLost(extensionControl(harnessId, expectedBindingId, expectedGeneration, immutable, recovery),
-                () -> CompletableFuture.completedFuture(
-                        expectedBindingId == null ? null : bindingRepository.findById(expectedBindingId)));
+                () -> termination.extensionBinding(() -> resolveScope(harnessId, !recovery, null), harnessId,
+                        expectedBindingId, expectedGeneration, recovery));
     }
 
     private CompletionStage<Map<String, Object>> extensionControl(String harnessId, String expectedBindingId,

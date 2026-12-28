@@ -30,13 +30,16 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.io.IOException;
 import java.net.ConnectException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -94,6 +97,11 @@ class ExternalWorkerTerminationTest {
     @Test
     void aFailedCancelAsksTheProviderAndEndsTheLostCall() {
         verifyCancelNoticesTheLoss(h2());
+    }
+
+    @Test
+    void aFailedDispatchAsksTheProviderAndAbandonsTheCall() {
+        verifyDispatchFailureNoticesTheLoss(h2());
     }
 
     @Test
@@ -165,7 +173,19 @@ class ExternalWorkerTerminationTest {
 
             for (Object refused : new Object[] {null, "gone", anotherRequest, anotherBoot, extra, missing, blank, overlong}) {
                 fixture.provider.gone(original, refused);
-                assertTrue(refusal(broker.acquire("s2", "rs-2", "bootstrap")).getStatusCode() >= 409, "record " + refused);
+                RuntimeBrokerException provisionerRefusal = refusal(fixture.external.isTerminated(original));
+                assertEquals(409, provisionerRefusal.getStatusCode(), "record " + refused);
+                assertEquals("runtime_broker_resource_conflict", provisionerRefusal.getCode(), "record " + refused);
+                assertFalse(provisionerRefusal.isRetryable(), "record " + refused);
+                RuntimeBrokerException error = refusal(broker.acquire("s2", "rs-2", "bootstrap"));
+                if (refused == null) {
+                    assertEquals(409, error.getStatusCode(), "record null");
+                    assertEquals("runtime_broker_resource_conflict", error.getCode(), "record null");
+                    assertFalse(error.isRetryable(), "record null");
+                } else {
+                    assertEquals(503, error.getStatusCode(), "record " + refused);
+                    assertEquals(LOST, error.getCode(), "record " + refused);
+                }
                 RuntimeBindingRecord current = fixture.bindings.findById(original.getBindingId());
                 assertTrue(current.isActive() && !current.hasStoppedWriters(), "record " + refused);
                 assertEquals(owner, fixture.owner(), "record " + refused);
@@ -189,6 +209,12 @@ class ExternalWorkerTerminationTest {
                     == RuntimeBindingRecord.State.RELEASED);
             assertTrue(join(broker.release("s1", "rs-1", true)));
             assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "rs-1").getState());
+            assertNull(fixture.jdbc.queryForObject(
+                    "SELECT execution_storage_id FROM ma_runtime_session WHERE runtime_session_id = ?",
+                    byte[].class, "rs-1"));
+            assertFalse(Boolean.TRUE.equals(fixture.jdbc.queryForObject(
+                    "SELECT is_rewind_pending FROM ma_runtime_session WHERE runtime_session_id = ?",
+                    Boolean.class, "rs-1")));
             assertNull(fixture.owner().get("holder_id"));
             assertEquals(1, fixture.provider.provisions.get());
         }
@@ -235,6 +261,33 @@ class ExternalWorkerTerminationTest {
             assertTrue(refusal(broker.cancelExecution("s1", "rs-1", call)).isRetryable());
             await(() -> fixture.executions.findByExecutionCallId(call).getState() == ToolExecutionRecord.State.ABANDONED);
             assertEquals(ToolExecutionRecord.State.ABANDONED, join(broker.cancelExecution("s1", "rs-1", call)).getState());
+        }
+    }
+
+    static void verifyDispatchFailureNoticesTheLoss(DataSource source) {
+        try (var fixture = new Fixture(source); var broker = fixture.broker("broker")) {
+            RuntimeBindingRecord original = fixture.bindings.findById(
+                    join(broker.acquire("s1", "rs-1", "bootstrap")).getBindingId());
+            CompletableFuture<Map<String, Object>> inFlight = new CompletableFuture<>();
+            when(fixture.worker.execute(any(), any(), any())).thenReturn(inFlight);
+
+            String payload = "{\"toolName\":\"read_file\",\"input\":{\"file_path\":\"README.md\"}}";
+            String digest = "sha256:" + DigestUtils.sha256Hex(payload.getBytes(StandardCharsets.UTF_8));
+            Map<String, Object> reference = Map.of("sessionId", "rs-1", "promptId", "turn",
+                    "callId", "call-dispatch", "argsDigest", digest);
+            ToolExecutionRecord prepared = join(broker.prepareExecution("s1", "rs-1", "idem-dispatch", reference));
+            join(broker.startExecution("s1", "rs-1", prepared.getExecutionCallId(), payload));
+
+            fixture.provider.terminate(original);
+            inFlight.completeExceptionally(new RuntimeBrokerException(503, "managed_runtime_unavailable",
+                    "Managed Runtime request failed.", true, new IOException("Connection reset")));
+
+            await(() -> fixture.bindings.findById(original.getBindingId()).getState()
+                    == RuntimeBindingRecord.State.RELEASED);
+            RuntimeBindingRecord released = fixture.bindings.findById(original.getBindingId());
+            assertEquals(RuntimeRecoveryEvidence.PROVIDER_TERMINATION, released.getStopEvidence().source());
+            assertEquals(ToolExecutionRecord.State.ABANDONED,
+                    fixture.executions.findByExecutionCallId(prepared.getExecutionCallId()).getState());
         }
     }
 
@@ -400,6 +453,7 @@ class ExternalWorkerTerminationTest {
         private final ExternalStorageRegistrationStore registrations;
         private final WorkspaceRuntimeResolver resolver = mock(WorkspaceRuntimeResolver.class);
         private final WorkspacePhysicalTransport worker = mock(WorkspacePhysicalTransport.class);
+        private ExternalWorkspaceProvisioner external;
 
         private Fixture(DataSource source) {
             ManagedSchema.initialize(source);
@@ -455,6 +509,7 @@ class ExternalWorkerTerminationTest {
         private RuntimeBrokerService broker(String owner) {
             var external = new ExternalWorkspaceProvisioner(provider, registrations, "provider", Duration.ofSeconds(5),
                     worker, null, bindings);
+            this.external = external;
             closing.add(external);
             var transport = new WorkspaceRuntimeTransport(worker, resolver, ownership, bindings, sessions,
                     external::verifyAcquisition);

@@ -393,6 +393,9 @@ final class RuntimeExecutionDispatcher {
                     externalShellLane.left(executing);
                     if (error != null || result == null) {
                         markUnknown(context, executing);
+                        if (error != null) {
+                            bindingRegistry.workerFailed(executing.getBindingId());
+                        }
                         return null;
                     }
                     try {
