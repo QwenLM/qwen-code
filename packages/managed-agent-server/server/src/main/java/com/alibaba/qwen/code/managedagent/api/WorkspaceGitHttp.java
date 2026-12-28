@@ -58,7 +58,7 @@ final class WorkspaceGitHttp {
                     keys.addAll(Set.of("identity", "message"));
                     identity(request.get("identity"));
                     String message = text(request, "message");
-                    require(message.length() <= 8192 && !message.matches("[\\s\\p{Z}\ufeff]*"));
+                    require(message.codePointCount(0, message.length()) <= 8192 && !message.matches("[\\s\\p{Z}\ufeff]*"));
                 } else {
                     keys.add("files");
                     files(request.get("files"), false);
@@ -86,9 +86,10 @@ final class WorkspaceGitHttp {
                 keys.addAll(Set.of("name", "url"));
                 String name = text(request, "name");
                 var match = CLONE.matcher(text(request, "url"));
-                require(route.equals("clone") && !name.isBlank() && name.length() <= 128
+                require(route.equals("clone") && !name.isBlank() && name.codePointCount(0, name.length()) <= 128
                         && !name.contains("/") && !name.contains("\\") && !name.equals(".") && !name.equals("..")
                         && !name.equalsIgnoreCase(".git") && !UNSAFE.matcher(name).find()
+                        && !edge(name.codePointAt(0)) && !edge(name.codePointBefore(name.length()))
                         && match.matches() && !Set.of(".", "..", ".git").contains(match.group(1).toLowerCase(Locale.ROOT)));
             }
             case "cloneStatus", "cloneCancel", "cloneRetry" -> {
@@ -184,7 +185,7 @@ final class WorkspaceGitHttp {
         var row = object(value);
         String name = text(row, "name");
         String email = text(row, "email");
-        require(row.size() == 2 && !name.isEmpty() && name.length() <= 128 && !UNSAFE.matcher(name).find()
+        require(row.size() == 2 && !name.isEmpty() && name.codePointCount(0, name.length()) <= 128 && !UNSAFE.matcher(name).find()
                 && !name.contains("<") && !name.contains(">")
                 && !edge(name.codePointAt(0)) && !edge(name.codePointBefore(name.length()))
                 && email.length() <= 254 && email.matches("(?i)[a-z0-9_+%-]+(?:\\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\\.[a-z0-9-]+)*"));
@@ -202,7 +203,7 @@ final class WorkspaceGitHttp {
             var row = object(item);
             String path = text(row, "path");
             require(row.size() == (preview ? 4 : 2) && text(row, "version").matches(HASH) && paths.add(path)
-                    && path.length() <= 1024 && !path.contains("\\") && !path.contains("\uFFFD")
+                    && path.codePointCount(0, path.length()) <= 1024 && !path.contains("\\") && !path.contains("\uFFFD")
                     && !path.matches("(?s)[A-Za-z]:.*") && !UNSAFE.matcher(path).find());
             for (String part : path.toLowerCase(Locale.ROOT).split("/", -1)) {
                 require(!Set.of("", ".", "..", ".git", ".qwen-child-workspaces").contains(part) && !part.startsWith(".qwen-managed-"));

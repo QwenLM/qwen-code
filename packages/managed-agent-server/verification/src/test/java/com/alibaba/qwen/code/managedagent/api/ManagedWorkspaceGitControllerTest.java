@@ -264,7 +264,7 @@ class ManagedWorkspaceGitControllerTest {
         send("clone", CLONE.replace("requestId", "actor"), 400);
         send("clone", CLONE.replace("/o/", "/a--b/"), 400);
         send("clone", CLONE.replace("{", "{\"credentialWorkspaceId\":\"w\","), 400);
-        for (String name : List.of(".", "..", ".git", ".GIT", "a/b", "a\\b")) {
+        for (String name : List.of(".", "..", ".git", ".GIT", "a/b", "a\\b", ".git ", ".git.", "\u00a0", " foo")) {
             send("clone", CLONE.replace("\"n\"", mapper.writeValueAsString(name)), 400);
         }
         send("mutate", STAGE.replace("a b", "a\uFFFD"), 400);
@@ -425,5 +425,43 @@ class ManagedWorkspaceGitControllerTest {
         when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(
                 Map.of("operation", "cloneStatus", "data", Map.of("v", 1, "jobId", JOB, "state", "running")));
         send("clone", "{\"operation\":\"cloneStatus\",\"jobId\":\"" + "d".repeat(32) + "\"}", 503);
+    }
+
+    @Test
+    void appliesCodePointLimitsToNamesMessagesAndPaths() throws Exception {
+        when(commands.handle(eq("t"), eq("a"), anyMap())).thenAnswer(call -> {
+            Map<String, Object> req = call.getArgument(2);
+            String op = (String) req.get("operation");
+            return switch (op) {
+                case "cloneStart" -> Map.of("operation", op, "data", Map.of("v", 1, "jobId", JOB, "state", "queued"));
+                case "commit" -> Map.of("operation", op, "data", Map.of("v", 1, "head", HEAD));
+                default -> Map.of("operation", op, "data", Map.of("v", 1, "head", HEAD));
+            };
+        });
+        Map<String, Object> commitBase = Map.of("operation", "commit", "sessionId", "s", "requestId", "r", "target", HASH,
+                "expectedHead", HEAD, "previewId", HASH, "identity", Map.of("name", "A", "email", "a@b"), "message", "m");
+        List<String[]> good = List.of(
+                new String[] {"clone", mapper.writeValueAsString(Map.of("operation", "cloneStart", "name", "😀".repeat(128), "requestId", "r", "url", "https://github.com/o/r"))},
+                new String[] {"mutate", mapper.writeValueAsString(withField(commitBase, "message", "😀".repeat(8192)))},
+                new String[] {"mutate", mapper.writeValueAsString(Map.of("operation", "stage", "sessionId", "s", "requestId", "r", "target", HASH,
+                        "expectedHead", HEAD, "previewId", HASH, "files", List.of(Map.of("path", "😀".repeat(1024), "version", HASH))))});
+        for (String[] c : good) {
+            mvc.perform(post(BASE + c[0]).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                            .contentType(MediaType.APPLICATION_JSON).content(c[1]))
+                    .andExpect(status().isOk());
+        }
+        List<String[]> over = List.of(
+                new String[] {"clone", good.get(0)[1].replace("😀".repeat(128), "😀".repeat(129))},
+                new String[] {"mutate", mapper.writeValueAsString(withField(commitBase, "message", "😀".repeat(8193)))},
+                new String[] {"mutate", mapper.writeValueAsString(Map.of("operation", "stage", "sessionId", "s", "requestId", "r", "target", HASH,
+                        "expectedHead", HEAD, "previewId", HASH, "files", List.of(Map.of("path", "😀".repeat(1025), "version", HASH))))});
+        for (String[] c : over) {
+            mvc.perform(post(BASE + c[0]).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                            .contentType(MediaType.APPLICATION_JSON).content(c[1]))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("invalid_request"));
+        }
+        verify(commands, times(3)).handle(eq("t"), eq("a"), anyMap());
+        verifyNoInteractions(files, inspector);
     }
 }

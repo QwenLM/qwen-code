@@ -11,8 +11,8 @@ D23 仅增加 HTTP 准入。父版提供 `read`（含 `capabilities`）与 G6 `i
 保持 `ManagedWorkspaceGitController.read` 不变。inspect、mutate 和 clone 要求可信调用者，响应禁止缓存。请求体用严格 UTF-8 解码（`CodingErrorAction.REPORT`），把 UTF-16/UTF-32 编码和畸形字节按 400 拒绝，至多忽略一个前导 UTF-8 BOM。映射不设 `consumes`：文档请求仍用 `application/json`，不设 `consumes` 既保留 G6 的 vendor JSON 客户端，也避免在检查调用者之前先返回未声明的 415。拒绝超过 2 MiB 的请求体、重复键、尾随 JSON、未知字段、混合定位和路由不匹配的操作。只回显校验通过的请求 ID。
 
 - `changes` 和 `patch` 只交给 `WorkspaceGitInspector`，仅针对 READY LOCAL Session 工作树。仅 patch 另带 `snapshot`；服务端派生 `baseCommit` 和 `scopeVersion`。保留旧快照冲突、完整序列化响应 2 MiB 上限，不回退父仓。
-- `preview`、`refs` 接受 Session 或 Workspace 加规范相对目录（长度上限 1,024 个 Unicode 码点，交由 `WorkspaceFileStore.Locator` 统一校验）。写请求要求同样的定位、请求 ID、目标、预期 HEAD，以及预览 ID（stage/unstage 要求文件版本，commit 要求身份和消息）或引用版本（分支和远端操作）。身份姓名与文件路径遵循索引引擎的规则，包括拒绝 U+FFFD 与首尾字符限制。
-- 克隆启动接受单段目录名（不能为 `.`、`..`、`.git`，不含 `/` 或 `\`）和匿名 GitHub HTTPS URL。状态、取消、重试要求作业 ID。除状态外均要求请求 ID。不接受客户端指定凭据或调用者。结果将状态和取消绑定到请求作业 ID，`ahead`/`behind` 上限为 JS 安全整数。`refs` 的远端读名按引用引擎输出接受最长 254 字符的点号名（不含 `..`），远端写操作仍用严格名。
+- `preview`、`refs` 接受 Session 或 Workspace 加规范相对目录（长度上限 1,024 个 Unicode 码点，交由 `WorkspaceFileStore.Locator` 统一校验）。写请求要求同样的定位、请求 ID、目标、预期 HEAD，以及预览 ID（stage/unstage 要求文件版本，commit 要求身份和消息）或引用版本（分支和远端操作）。身份姓名与文件路径遵循索引引擎的规则，包括拒绝 U+FFFD 与首尾字符限制。所有 `maxLength` 长度上限（`cwdRelative`、名称、消息、文件路径）按 Unicode 码点计，与 JSON Schema 一致。
+- 克隆启动接受单段目录名（不能为 `.`、`..`、`.git`，不含 `/` 或 `\`，首尾无空白或点）和匿名 GitHub HTTPS URL。状态、取消、重试要求作业 ID。除状态外均要求请求 ID。不接受客户端指定凭据或调用者。结果将状态和取消绑定到请求作业 ID，`ahead`/`behind` 上限为 JS 安全整数。`refs` 的远端读名按引用引擎输出接受最长 254 字符的点号名（不含 `..`），远端写操作仍用严格名。
 
 没有授权实现时，所有新操作返回 409 `workspace_git_unsupported`，不派发。后续处理器须独立检查授权及各操作能力，不从发现结果推断权限。处理器须从 HTTP 请求投影出引擎字段（引擎会拒绝 `sessionId`、`requestId` 等 HTTP 专有字段），并在 `preview`/`refs` 结果 data 中补上 HTTP 绑定摘要 `target`（原始 worker 不输出 `target`）。
 
