@@ -4,8 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Config, MCPServerConfig } from '../config/config.js';
-import { isSdkMcpServerConfig } from '../config/config.js';
+import type { Config } from '../config/config.js';
 import type { ToolRegistry } from './tool-registry.js';
 import {
   McpClient,
@@ -75,8 +74,10 @@ import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tool
 import {
   RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
   isMcpServerExcluded,
+  isSdkMcpServerConfig,
   isWildcardExemptFirstPartyMcpServer,
   matchesAnyServerPattern,
+  type MCPServerConfig,
 } from '../config/mcp-server-config.js';
 export { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.js';
 

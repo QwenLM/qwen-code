@@ -1508,7 +1508,9 @@ export async function processSingleFileContent(
     // `modalities` config the converter uses, so the omni path never
     // swallows a file the vision bridge would otherwise transcribe
     // (bridge only activates when modalities.image is false).
-    let omniModule: typeof import('../omni/index.js') | undefined;
+    let omniModule:
+      | Awaited<ReturnType<Config['loadOmniMediaReader']>>
+      | undefined;
     if (
       ((fileType === 'video' && modalities.video) ||
         (fileType === 'audio' && modalities.audio) ||

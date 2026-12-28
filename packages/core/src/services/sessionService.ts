@@ -5,6 +5,7 @@
  */
 
 import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
+import { SESSION_TITLE_MAX_LENGTH } from './session-title-constants.js';
 import { cleanupWorktreeSidecarsAfterPublish } from './session-move-sidecars.js';
 import {
   removeTransferredTranscript,
@@ -674,11 +675,7 @@ export interface ResumedSessionData
 const MAX_FILES_TO_PROCESS = 10000;
 const SESSION_LIST_STAT_CONCURRENCY = 16;
 
-/**
- * Maximum character length for a session custom title.
- * Shared across CLI, browser, VS Code, and ACP clients.
- */
-export const SESSION_TITLE_MAX_LENGTH = 200;
+export { SESSION_TITLE_MAX_LENGTH };
 
 /**
  * Pattern for validating session file names.

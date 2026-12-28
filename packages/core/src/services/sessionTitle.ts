@@ -26,7 +26,7 @@ import {
 import { runSideQuery } from '../utils/sideQuery.js';
 import { classifyRetryError } from '../utils/retryErrorClassification.js';
 import { stripTerminalControlSequences } from '../utils/terminalSafe.js';
-import { SESSION_TITLE_MAX_LENGTH } from './sessionService.js';
+import { SESSION_TITLE_MAX_LENGTH } from './session-title-constants.js';
 
 const debugLogger = createDebugLogger('SESSION_TITLE');
 

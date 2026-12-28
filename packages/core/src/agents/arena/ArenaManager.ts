@@ -12,8 +12,8 @@ import { Storage } from '../../config/storage.js';
 import {
   APPROVAL_MODES,
   type ApprovalMode,
-  type Config,
-} from '../../config/config.js';
+} from '../../config/approval-mode.js';
+import type { Config } from '../../config/config.js';
 import {
   assembleSystemPrompt,
   getCoreSystemPrompt,

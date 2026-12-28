@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import {
   isSdkMcpServerConfig,
   type MCPServerConfig,
-} from '../config/config.js';
+} from '../config/mcp-server-config.js';
 import type { MCPOAuthConfig } from '../mcp/oauth-provider.js';
 import { type McpTransportKind, mcpTransportOf } from './mcp-client-manager.js';
 import {

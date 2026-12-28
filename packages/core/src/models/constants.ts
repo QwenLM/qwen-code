@@ -7,11 +7,9 @@
 import { DEFAULT_QWEN_MODEL, MAINLINE_CODER_MODEL } from '../config/models.js';
 import { QWEN_SUBSCRIPTION_MODEL } from '../qwen/oauth-config.js';
 
+import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
+import type { AuthType } from '../utils/auth-type.js';
 import type { ModelConfig } from './types.js';
-
-type AuthType = import('../core/contentGenerator.js').AuthType;
-type ContentGeneratorConfig =
-  import('../core/contentGenerator.js').ContentGeneratorConfig;
 
 /**
  * The Kimi K3 generation's 1M window, matched across every id shape it is
@@ -28,8 +26,7 @@ export const KIMI_K3_GENERATION = /^(?:kimi-)?k3(?!-256k)/;
 /**
  * Field keys for model-scoped generation config.
  *
- * Kept in a small standalone module to avoid circular deps. The `import('...')`
- * usage is type-only and does not emit runtime imports.
+ * Keep model configuration type-only to avoid loading the generator here.
  */
 export const MODEL_GENERATION_CONFIG_FIELDS = [
   'samplingParams',

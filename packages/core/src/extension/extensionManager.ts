@@ -55,6 +55,7 @@ import {
 } from './github.js';
 import { assertDirectorySymlinksAreSafe } from './archive-safety.js';
 import { downloadFromNpmRegistry } from './npm.js';
+import { ExtensionUpdateState } from './extension-update-state.js';
 import { redactUrlCredentials } from './redaction.js';
 import type { LoadExtensionContext } from './variableSchema.js';
 import { Override, type AllExtensionsEnablementConfig } from './override.js';
@@ -319,18 +320,7 @@ export interface ExtensionUpdateStatus {
   processed: boolean;
 }
 
-export enum ExtensionUpdateState {
-  CHECKING_FOR_UPDATES = 'checking for updates',
-  UPDATED_NEEDS_RESTART = 'updated, needs restart',
-  UPDATED_WITH_WARNINGS = 'updated with warnings',
-  UPDATING = 'updating',
-  UPDATED = 'updated',
-  UPDATE_AVAILABLE = 'update available',
-  UP_TO_DATE = 'up to date',
-  ERROR = 'error',
-  NOT_UPDATABLE = 'not updatable',
-  UNKNOWN = 'unknown',
-}
+export { ExtensionUpdateState };
 
 export type ExtensionRequestOptions = {
   extensionConfig: ExtensionConfig;

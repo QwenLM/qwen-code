@@ -5,7 +5,7 @@
  */
 
 import type { Config } from '../config/config.js';
-import { SESSION_TITLE_MAX_LENGTH } from '../services/sessionService.js';
+import { SESSION_TITLE_MAX_LENGTH } from '../services/session-title-constants.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripTerminalControlSequences } from '../utils/terminalSafe.js';
 import { SessionStartSource, type HookOutput } from './types.js';

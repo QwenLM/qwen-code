@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Storage } from '../config/storage.js';
 import type { InputModalities } from '../core/contentGenerator.js';
-import { normalize } from '../core/tokenLimits.js';
+import { normalize } from './normalize-model-name.js';
 import { KIMI_K3_GENERATION } from './constants.js';
 import bundledCatalog from './generated/model-registry.json' with { type: 'json' };
 
@@ -341,7 +341,7 @@ const PDF_CARVE_OUT_IDS = new Set([
 ]);
 
 /**
- * `model` must already be normalized (`normalize()` in tokenLimits.ts) so
+ * `model` must already be normalized with `normalize()` so
  * the catalog keys and the regex tables see the same id.
  */
 export function lookupModelCatalog(
