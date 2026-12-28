@@ -257,6 +257,15 @@ structures retain the legacy text fallback; private fields are excluded.
 See the complete design:
 [English](../../docs/design/2026-10-19-managed-inline-tool-details.md) |
 [简体中文](../../docs/design/2026-10-19-managed-inline-tool-details.zh-CN.md).
+Multiple expanded cards in one Session can be queried together through
+`/api/agent/web-shell/v1/tool-details/batch-get` (up to 20 `itemIds` per batch,
+deduplicated within the limit, total response capped at 1 MiB UTF-8 JSON, served
+from one bounded backward history scan of up to 512 transactions and 16 MiB).
+Each entry is keyed by `itemId` with closed status `available`, `unavailable`
+(covering missing records and IDs from another Session without existence leaks),
+or `limit_exceeded`. See
+[English](../../docs/design/2026-12-28-managed-tool-details-batch.md) |
+[简体中文](../../docs/design/2026-12-28-managed-tool-details-batch.zh-CN.md).
 
 ## Tool publication storage
 
@@ -2222,8 +2231,8 @@ MCP servers of the platform that embeds Managed Agent. Set
   JSON object of string values, such as credentials from a Secret. Relative paths start
   at the directory of the list.
 - The server reads the list, the archives and the settings at startup. An invalid list
-  stops startup. A change needs a restart, and changed archive bytes need a new
-  `revision`. It reaches new Sessions only.
+  or a missing archive directory stops startup. A change needs a restart, and changed
+  archive bytes need a new `revision`. It reaches new Sessions only.
 - The caller needs no right to manage extensions and cannot leave the packages out. The
   deployment needs extension packages (`qwen.managed-agent.extensions.enabled`), an archive
   directory (`qwen.managed-agent.extensions.artifact-directory`) or its own
