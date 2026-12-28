@@ -28,7 +28,6 @@ if (
 export { mockExecFile, mockSpawnSync };
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-export const TASKKILL = `${process.env['SystemRoot'] || 'C:\\Windows'}\\System32\\taskkill.exe`;
 
 export type StringExecCallback = (
   error: Error | null,

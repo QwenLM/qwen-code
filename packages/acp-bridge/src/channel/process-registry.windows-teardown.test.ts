@@ -14,7 +14,6 @@ import {
   mockSpawnSync,
   setPlatform,
   type StringExecCallback,
-  TASKKILL,
 } from './__tests__/process-registry-fixtures.js';
 import {
   ProcessRegistry,
@@ -24,6 +23,8 @@ import {
 import { terminateChannel } from './channel-transport.js';
 import { makeChannel } from '../internal/testUtils.js';
 import { BridgeTimeoutError } from '../status.js';
+
+const TASKKILL = `${process.env['SystemRoot'] || 'C:\\Windows'}\\System32\\taskkill.exe`;
 
 function deferTaskkill() {
   let finish!: StringExecCallback;
