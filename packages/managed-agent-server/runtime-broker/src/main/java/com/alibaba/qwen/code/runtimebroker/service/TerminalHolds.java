@@ -234,9 +234,7 @@ final class TerminalHolds {
                 .thenAccept(context -> {
                     context.lock();
                     try {
-                        requireSameSession(context.session(), new RuntimeSession(harness, runtime,
-                                TERMINAL_TURN_KIND, context.session().getScope()));
-                        bindingRegistry.requireReadySessionRecord(context);
+                        requireTerminalSession(context, harness, runtime);
                         ToolExecutionRecord active = activeTerminalHold(context);
                         if (active != null) {
                             requireTerminalHoldOwner(active, harness, runtime);
@@ -269,9 +267,7 @@ final class TerminalHolds {
                     ToolExecutionRecord settled;
                     context.lock();
                     try {
-                        requireSameSession(context.session(), new RuntimeSession(harness, runtime,
-                                TERMINAL_TURN_KIND, context.session().getScope()));
-                        bindingRegistry.requireReadySessionRecord(context);
+                        requireTerminalSession(context, harness, runtime);
                         ToolExecutionRecord active = activeTerminalHold(context);
                         // Only the hold this attach newly admitted may be
                         // discharged, and only while no reusing attach has
@@ -326,5 +322,13 @@ final class TerminalHolds {
         if (executionCallId != null) {
             reusedHolds.remove(executionCallId);
         }
+    }
+
+    private void requireTerminalSession(SessionContext context, String harness, String runtime) {
+        bindingRepository.requireHarnessAdmission(context.binding().getRequest(),
+                context.session().getScope(), harness, null);
+        requireSameSession(context.session(), new RuntimeSession(harness, runtime,
+                TERMINAL_TURN_KIND, context.session().getScope()));
+        bindingRegistry.requireReadySessionRecord(context);
     }
 }

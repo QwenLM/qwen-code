@@ -592,6 +592,39 @@ class DeploymentEvidenceTest {
     }
 
     @Test
+    void terminalCallbacksKeepHarnessLifecycleFence() throws Exception {
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        when(transport.reclaimMount(any(), any())).thenReturn(completedFuture(null));
+        when(transport.releaseMount(any(), any())).thenReturn(completedFuture(true));
+        when(transport.release(any(), any())).thenReturn(completedFuture(true));
+        var source = source();
+        try (var connection = source.getConnection(); var statement = connection.createStatement()) {
+            statement.executeUpdate("INSERT INTO ma_session_head (tenant_id, harness_session_id, session_id,"
+                    + " head_kind, phase, gmt_create, gmt_modified)"
+                    + " VALUES ('tenant', 'harness', 'harness-head', 'HARNESS', 'OPEN', 1, 1)");
+        }
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, managedScope, source)) {
+            var admission = broker.admitTerminalHold("harness", "term-1").toCompletableFuture().join();
+            try (var connection = source.getConnection(); var statement = connection.createStatement()) {
+                statement.executeUpdate("UPDATE ma_session_head SET phase = 'LIFECYCLE_ONLY'"
+                        + " WHERE tenant_id = 'tenant' AND harness_session_id = 'harness'");
+            }
+            failsWithCode(broker.markTerminalPtyEstablished("harness", "term-1"), "runtime_admission_closed");
+            failsWithCode(broker.abandonTerminalHold("harness", "term-1",
+                    admission.hold().getExecutionCallId()), "runtime_admission_closed");
+            try (var connection = source.getConnection(); var statement = connection.createStatement()) {
+                statement.executeUpdate("UPDATE ma_session_head SET phase = 'OPEN'"
+                        + " WHERE tenant_id = 'tenant' AND harness_session_id = 'harness'");
+            }
+            var settled = broker.abandonTerminalHold("harness", "term-1",
+                    admission.hold().getExecutionCallId()).toCompletableFuture().join();
+            assertNotNull(settled);
+            assertEquals(ToolExecutionRecord.State.SETTLED, settled.getState());
+        }
+    }
+
+    @Test
     void savedSessionRecoveryChecksEvidence() {
         when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
         when(transport.reclaimRecoveryMount(any(), any())).thenReturn(completedFuture(null));
@@ -838,5 +871,10 @@ class DeploymentEvidenceTest {
         var failure = assertThrows(CompletionException.class, () -> operation.toCompletableFuture().join());
         assertEquals("runtime_deployment_evidence_required",
                 assertInstanceOf(RuntimeBrokerException.class, failure.getCause()).getCode());
+    }
+
+    private static void failsWithCode(CompletionStage<?> operation, String code) {
+        var failure = assertThrows(CompletionException.class, () -> operation.toCompletableFuture().join());
+        assertEquals(code, assertInstanceOf(RuntimeBrokerException.class, failure.getCause()).getCode());
     }
 }
