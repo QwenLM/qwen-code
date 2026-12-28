@@ -619,7 +619,6 @@ describe('executeBatchWatchStarts', () => {
       ],
     });
   });
-
   it('stops the batch after a cancelled outcome and counts it without failure', async () => {
     const startOne = vi.fn(async () => ({
       ok: false,

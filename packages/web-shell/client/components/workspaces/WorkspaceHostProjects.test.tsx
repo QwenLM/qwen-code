@@ -664,7 +664,6 @@ describe('WorkspaceSection storageKey', () => {
       window.matchMedia = originalMatchMedia;
     }
   });
-
   it('refreshes hosts outside the guard and focuses after it allows', () => {
     const focusHost = vi.fn();
     const refreshHosts = vi.fn();

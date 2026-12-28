@@ -4,7 +4,6 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
-
 const workspace = {
   workspaceId: 'ws-project',
   displayName: 'Project',
@@ -12,7 +11,6 @@ const workspace = {
   state: 'active',
   defaultCwdRelative: '.',
 };
-
 test('continuing to edit after Back out of a dirty Managed draft restores the Settings category and scope URL @smoke', async ({
   page,
 }, testInfo) => {
@@ -81,7 +79,6 @@ test('continuing to edit after Back out of a dirty Managed draft restores the Se
     }
     return route.fulfill({ status: 404, json: { error: 'unexpected route' } });
   });
-
   await page.goto(
     '/?managed=0&managedProvider=java&managedWorkspace=1&language=en',
   );
@@ -109,7 +106,6 @@ test('continuing to edit after Back out of a dirty Managed draft restores the Se
       url.searchParams.get('category') === 'Model' &&
       url.searchParams.get('scope') === 'workspace',
   );
-
   const modelSelect = panel.getByRole('combobox', {
     name: 'New session model',
   });
@@ -119,13 +115,11 @@ test('continuing to edit after Back out of a dirty Managed draft restores the Se
   await expect(
     panel.locator('[data-unsaved-indicator="model-category"]'),
   ).toBeVisible();
-
   await page.goBack();
   const dialog = page.getByRole('alertdialog');
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('Unsaved model default changes');
   await dialog.getByRole('button', { name: 'Continue editing' }).click();
-
   await expect(dialog).toBeHidden();
   await expect(page).toHaveURL(
     (url) =>

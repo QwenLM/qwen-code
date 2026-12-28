@@ -48,7 +48,6 @@ describe('managedDevelopmentOptions', () => {
       }).modelPresets,
     ).toEqual(presets);
   });
-
   it.each([
     '{}',
     '[{"agentId":"a"}]',

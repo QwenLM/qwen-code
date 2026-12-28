@@ -440,7 +440,6 @@ describe('WorkspaceModelDefaultsBridge', () => {
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(onWorkspaceChange).toHaveBeenCalledExactlyOnceWith('/repo/b');
   });
-
   it.each([false, true])(
     'defers a discard during an in-flight save until the save settles (failure: %s)',
     async (fails) => {

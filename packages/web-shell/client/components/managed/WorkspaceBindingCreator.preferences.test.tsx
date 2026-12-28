@@ -32,6 +32,13 @@ const okOptions = () => ({
 const keyA = managedModelKey({ agentId: 'qwen-code', modelId: 'a' });
 const keyB = managedModelKey({ agentId: 'qwen-code', modelId: 'b' });
 const fallbackKey = managedModelKey({ agentId: 'qwen-code' });
+const collisionKey = managedModelKey({
+  agentId: 'qwen-code',
+  modelId: 'qwen-code',
+});
+const collisionModels: ManagedModelPreferencesSnapshot['models'] = [
+  { modelId: 'qwen-code', label: 'Collision', reasoningEfforts: ['high'] },
+];
 const query =
   vi.fn<NonNullable<ManagedAgentProvider['modelPreferences']>['query']>();
 const create = vi.fn();
@@ -426,13 +433,6 @@ describe('Managed creation defaults', () => {
     });
   });
   it('keeps model and agent selections distinct when a catalog model matches the agent id', async () => {
-    const collisionModels = [
-      { modelId: 'qwen-code', label: 'Collision', reasoningEfforts: ['high'] },
-    ];
-    const collisionKey = managedModelKey({
-      agentId: 'qwen-code',
-      modelId: 'qwen-code',
-    });
     query.mockResolvedValue({
       models: collisionModels,
       user: { modelId: 'qwen-code', reasoningEffort: 'high' },
@@ -454,6 +454,42 @@ describe('Managed creation defaults', () => {
       reasoningEffort: 'high',
       workspaceId: 'one',
     });
+  });
+  it('clears the explicit selection when the fallback is reselected after collision or handoff', async () => {
+    query.mockResolvedValue({ models: collisionModels });
+    await render();
+    await flush();
+    await act(async () => editor.onSelectModel!(collisionKey));
+    await act(async () => editor.onSelectModel!(fallbackKey));
+    expect(editor.currentModel).toBe(fallbackKey);
+    await send();
+    expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
+    expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const host = {
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        modelPresets: [
+          { agentId: 'other-agent', modelId: 'foreign', label: 'Foreign' },
+        ],
+      },
+    };
+    await render('one', true, host, {
+      handoff: {
+        sourceSessionId: 'source',
+        agentId: 'qwen-code',
+        text: 'resume',
+        truncated: false,
+      },
+    });
+    await flush();
+    expect(editor.currentModel).toBe(fallbackKey);
+    await act(async () => editor.onSelectModel!(keyA));
+    await act(async () => editor.onSelectModel!(fallbackKey));
+    await send();
+    expect(create.mock.calls[1][0]).not.toHaveProperty('modelId');
   });
   it('leaves the sole remaining model unselected until explicitly chosen', async () => {
     const { host, refresh } = subscribableHost();

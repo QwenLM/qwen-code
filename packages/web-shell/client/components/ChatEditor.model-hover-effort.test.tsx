@@ -1145,7 +1145,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
       search.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
-
   it('filters models by saved channel aliases and reacts to alias storage updates', () => {
     localStorage.clear();
     const channelKey = 'c'.repeat(64);
@@ -1179,7 +1178,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(document.querySelectorAll('[data-model-id]')).toHaveLength(1);
     localStorage.clear();
   });
-
   it('searches raw model ids without matching the shared agent key', () => {
     const raw = 'org/qwen:1';
     const availableModels = Array.from({ length: 9 }, (_, i) => {
@@ -1205,7 +1203,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
       expect(row(raw)).not.toBeNull();
     }
   });
-
   it('keeps internal selection keys while exposing raw model ids to host picker content and callbacks', () => {
     const internalKey = 'model:qwen-code:model-x';
     const rawMount = vi.fn<
@@ -1282,7 +1279,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
     act(() => rawRow.click());
     expect(onSelectModel).toHaveBeenCalledWith(internalKey);
   });
-
   it('uses the raw id for host content on same-named options while selecting distinct internal keys', () => {
     const fallbackKey = 'agent:qwen-code';
     const collisionKey = 'model:qwen-code:qwen-code';

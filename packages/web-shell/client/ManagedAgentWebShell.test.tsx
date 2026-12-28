@@ -798,7 +798,6 @@ describe('ManagedAgentWebShell', () => {
       localStorage.removeItem(APPEARANCE_KEY);
     }
   });
-
   it('copies the font-scale attribute and tokens to host slots and follows preference changes', async () => {
     localStorage.setItem(FONT_SCALE_STORAGE_KEY, 'large');
     const provider = { storageKey: 'slot-font-scale' } as ManagedAgentProvider;

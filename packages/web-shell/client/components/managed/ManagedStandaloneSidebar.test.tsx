@@ -213,7 +213,6 @@ it.each([1280, 390])(
     requests.mockRestore();
   },
 );
-
 it('guards unsaved Managed defaults when closing Settings', async () => {
   await boot();
   await act(async () =>
@@ -340,7 +339,6 @@ it('guards unsaved Managed defaults when closing Settings', async () => {
     dialog.querySelector('[aria-label="New session model"]')?.textContent,
   ).toContain('Managed Model');
 });
-
 it('keeps the unsaved Managed draft mounted while switching language hides search results', async () => {
   const dialog = await openModelSettings();
   const searchInput =
@@ -351,7 +349,6 @@ it('keeps the unsaved Managed draft mounted while switching language hides searc
   expect(
     dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
   ).not.toBeNull();
-
   const languageSelect = dialog.querySelector<HTMLButtonElement>(
     '[role="combobox"][aria-label="Language: UI"]',
   )!;
@@ -369,7 +366,6 @@ it('keeps the unsaved Managed draft mounted while switching language hides searc
     ),
   );
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-
   expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   expect(
     dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
@@ -380,7 +376,6 @@ it('keeps the unsaved Managed draft mounted while switching language hides searc
     ),
   ).toBe(true);
 });
-
 it('clears the hidden Managed draft when discarding from another category', async () => {
   const dialog = await openModelSettings();
   await selectModelSetting(dialog, 'Other Model');
@@ -411,7 +406,6 @@ it('clears the hidden Managed draft when discarding from another category', asyn
     dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
   ).toBeNull();
 });
-
 async function openModelSettings() {
   await boot();
   await act(async () =>
@@ -434,7 +428,6 @@ async function openModelSettings() {
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   return dialog;
 }
-
 async function selectModelSetting(dialog: HTMLElement, label: string) {
   const modelSelect = dialog.querySelector<HTMLButtonElement>(
     '[role="combobox"][aria-label="New session model"]',
@@ -453,7 +446,6 @@ async function selectModelSetting(dialog: HTMLElement, label: string) {
     ),
   );
 }
-
 async function clickSaveAndWait(dialog: HTMLElement, started: Promise<void>) {
   await act(async () => {
     Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
@@ -462,7 +454,6 @@ async function clickSaveAndWait(dialog: HTMLElement, started: Promise<void>) {
     await started;
   });
 }
-
 async function closeDialogAndDiscard(dialog: HTMLElement) {
   await act(async () =>
     dialog
@@ -476,7 +467,6 @@ async function closeDialogAndDiscard(dialog: HTMLElement) {
       .click(),
   );
 }
-
 it('prevents unload while a managed default draft is dirty', async () => {
   const dialog = await openModelSettings();
   await selectModelSetting(dialog, 'Other Model');
@@ -484,7 +474,6 @@ it('prevents unload while a managed default draft is dirty', async () => {
   window.dispatchEvent(dirty);
   expect(dirty.defaultPrevented).toBe(true);
 });
-
 it('closes the discard prompt and applies the queued action when an in-flight save clears the draft', async () => {
   const originalFetch = globalThis.fetch;
   const update = Promise.withResolvers<Response>();
@@ -520,7 +509,6 @@ it('closes the discard prompt and applies the queued action when an in-flight sa
   expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   expect(host.querySelector('[role="dialog"]')).toBeNull();
 });
-
 it.each([false, true])(
   'defers a discard during an in-flight save until the save settles (failure: %s)',
   async (fails) => {
@@ -557,7 +545,6 @@ it.each([false, true])(
     expect(host.querySelector('[role="dialog"]')).toBeNull();
   },
 );
-
 it('groups gateway sessions, keeps the draft mounted and queries archives only on demand', async () => {
   await boot();
   const aside = host.querySelector('aside')!;

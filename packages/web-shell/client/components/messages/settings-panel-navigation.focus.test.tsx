@@ -107,7 +107,6 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     expect(setDaemonStatusTabRequest).toHaveBeenCalledOnce();
     expect(openPanel).toHaveBeenCalledWith('status');
   });
-
   it('tracks the last confirmed settings route across in-panel category changes', () => {
     const replaceSettingsParams = vi.fn();
     const navigation: SettingsNavigationSyncController = {
@@ -123,7 +122,6 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     const navigationRef: MutableRefObject<
       SettingsNavigationSyncController | undefined
     > = { current: navigation };
-
     const { result, rerender } = renderHook(
       ({ route }: { route: SettingsNavigationSyncController['route'] }) =>
         useSettingsPanelNavigation({
@@ -137,12 +135,10 @@ describe('useSettingsPanelNavigation focus deep links', () => {
         }),
       { initialProps: { route: navigation.route } },
     );
-
     expect(result.current.lastSettingsRouteRef.current).toEqual({
       category: 'Daemon',
       scope: 'workspace',
     });
-
     rerender({ route: { page: 'chat', sessionId: 's' } });
     act(() => {
       result.current.handleSettingsNavigationChange({ category: 'Model' });
@@ -152,7 +148,6 @@ describe('useSettingsPanelNavigation focus deep links', () => {
       scope: 'workspace',
     });
   });
-
   it('honors an explicit target scope over the preserved route scope', () => {
     const openPanel = vi.fn();
     const navigationRef: MutableRefObject<

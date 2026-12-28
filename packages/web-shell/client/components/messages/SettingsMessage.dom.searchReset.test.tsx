@@ -93,7 +93,6 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     ).not.toBeNull();
     expect(setValue).not.toHaveBeenCalled();
   });
-
   function multiCategorySettings(): DaemonSettingDescriptor[] {
     return [
       {

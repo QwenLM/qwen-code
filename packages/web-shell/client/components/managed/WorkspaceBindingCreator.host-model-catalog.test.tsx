@@ -11,7 +11,6 @@ import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { managedModelKey } from './use-managed-creation-model';
-
 const k = (agentId: string, modelId?: string) =>
   managedModelKey({ agentId, modelId });
 
@@ -173,24 +172,16 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
     const provider = makeProvider({ createSession });
     const onCreated = await renderCreator(provider);
 
+    const ma = k('qwen-code', 'model-a-128k');
+    const mb = k('qwen-code', 'model-b-32k');
     expect(editorMocks.props?.availableModels).toEqual([
-      expect.objectContaining({
-        id: k('qwen-code'),
-      }),
-      {
-        id: k('qwen-code', 'model-a-128k'),
-        hostModelId: 'model-a-128k',
-        label: 'Model A (128K)',
-      },
-      {
-        id: k('qwen-code', 'model-b-32k'),
-        hostModelId: 'model-b-32k',
-        label: 'Model B (32K)',
-      },
+      expect.objectContaining({ id: k('qwen-code') }),
+      { id: ma, hostModelId: 'model-a-128k', label: 'Model A (128K)' },
+      { id: mb, hostModelId: 'model-b-32k', label: 'Model B (32K)' },
     ]);
 
     await act(async () => {
-      editorMocks.props!.onSelectModel!(k('qwen-code', 'model-b-32k'));
+      editorMocks.props!.onSelectModel!(mb);
       await flush();
     });
     await act(async () => {
