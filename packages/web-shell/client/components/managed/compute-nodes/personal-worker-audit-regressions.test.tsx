@@ -21,6 +21,10 @@ import {
   type AppPersonalWorkerBridge,
 } from './AppPersonalWorkerBridge';
 import { formatPersonalWorkerBadgeText } from './personal-worker-workspace-meta';
+import {
+  COMPUTE_NODES_MESSAGES_EN,
+  COMPUTE_NODES_MESSAGES_ZH,
+} from './compute-nodes-messages';
 import { getWorkerWorkspaceMessages } from './worker-workspace-messages';
 import {
   useManagedSidebarBridge,
@@ -965,5 +969,100 @@ describe('Personal Worker UX audit regressions', () => {
     expect(isolationHint?.textContent).toContain('仅支持文件');
     expect(summary?.textContent).toContain('工作区隔离');
     expect(summary?.textContent).toContain('orangepi6plus');
+  });
+
+  it('blocks creation and hides the summary after a failed probe until the path changes', async () => {
+    const node = makeWorkerNode({
+      displayName: 'orangepi6plus',
+      allowedRoots: ['/root/Work'],
+    });
+    const probeDirectory = vi.fn().mockResolvedValue({
+      exists: false,
+      isDirectory: false,
+      allowed: false,
+      reason: 'outside_allowed_roots',
+    });
+    const createWorkspace = vi.fn();
+    const client = {
+      probeDirectory,
+      createWorkspace,
+    } as unknown as WorkerGatewayClient;
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const input = portal.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    expect(
+      portal.querySelector('[data-testid="workspace-create-summary"]'),
+    ).not.toBeNull();
+    act(() => {
+      setInputValue(input, '/etc/secret');
+    });
+    await act(async () => {
+      Array.from(portal.querySelectorAll('button'))
+        .find((b) => b.textContent?.trim() === 'Probe directory')!
+        .click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const summary = () =>
+      portal.querySelector('[data-testid="workspace-create-summary"]');
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'form button[type="submit"]',
+    )!;
+    expect(summary()).toBeNull();
+    expect(submit.disabled).toBe(true);
+    await act(async () => {
+      submit.form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+
+    act(() => {
+      setInputValue(input, '/root/Work/project-a');
+    });
+    expect(submit.disabled).toBe(false);
+    expect(summary()?.textContent).toContain('/root/Work/project-a');
+  });
+
+  it('localizes every worker directory rejection code in both languages', () => {
+    const codes = [
+      'outside_allowed_roots',
+      'not_found',
+      'path_not_found',
+      'not_a_directory',
+      'invalid_path',
+      'path_unreadable',
+      'directory_unreadable',
+      'no_allowed_roots_configured',
+      'path_unsupported',
+      'local_policy_denied',
+      'path_too_long',
+    ];
+    for (const code of codes) {
+      expect(
+        COMPUTE_NODES_MESSAGES_EN.workspaceProbeBlocked(code),
+      ).not.toContain(code);
+      expect(
+        COMPUTE_NODES_MESSAGES_ZH.workspaceProbeBlocked(code),
+      ).not.toContain(code);
+    }
   });
 });

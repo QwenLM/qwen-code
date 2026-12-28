@@ -67,6 +67,16 @@ export function directoryProbeReason(result: DirectoryProbeResult) {
   );
 }
 
+function isPathWithinRoot(path: string, root: string): boolean {
+  const cleanRoot = root.replace(/[\\/]+$/, '');
+  if (!cleanRoot) return false;
+  return (
+    path === cleanRoot ||
+    path.startsWith(`${cleanRoot}/`) ||
+    path.startsWith(`${cleanRoot}\\`)
+  );
+}
+
 interface BreadcrumbEntry {
   readonly label: string;
   readonly path: string;
@@ -520,7 +530,9 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
         {node.allowedRoots.length > 0 &&
           (!singleRoot ||
             (path !== defaultRoot &&
-              (browseUnsupported || breadcrumbs[0]?.path !== defaultRoot))) && (
+              (browseUnsupported ||
+                breadcrumbs[0]?.path !== defaultRoot ||
+                !isPathWithinRoot(path, defaultRoot)))) && (
             <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               {copy.workspaceAllowedRootsHint}
               {node.allowedRoots.map((root) => (

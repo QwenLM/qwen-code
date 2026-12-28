@@ -1764,7 +1764,7 @@ export function WorkspaceBindingCreator({
             setWorkerProbeError(computeCopy.workspaceProbeBlocked(reason));
             return;
           }
-          const canonicalTarget = probed.canonicalPath!;
+          const canonicalTarget = probed.canonicalPath!.trim();
           const displayName = (
             workspaceName.trim() || personalWorkerPathBasename(canonicalTarget)
           ).trim();

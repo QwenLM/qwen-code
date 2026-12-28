@@ -319,9 +319,19 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
       case 'outside_allowed_roots':
         return 'This path is outside the worker’s allowed roots. Choose an allowed root or one of its subdirectories.';
       case 'not_found':
+      case 'path_not_found':
         return 'Directory not found. Check the path and try again.';
       case 'not_a_directory':
         return 'This path is not a directory. Choose a folder.';
+      case 'invalid_path':
+        return 'Enter an absolute path to a directory on this worker.';
+      case 'path_unreadable':
+      case 'directory_unreadable':
+        return 'The worker cannot read this path. Check its permissions.';
+      case 'no_allowed_roots_configured':
+        return 'This worker has no allowed roots configured.';
+      case 'path_unsupported':
+        return 'This path type is not supported for workspaces.';
       case 'local_policy_denied':
         return 'The worker’s local policy does not allow access to this directory.';
       case 'path_too_long':
@@ -517,9 +527,19 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
       case 'outside_allowed_roots':
         return '该目录超出 Worker 允许的范围，请选择允许的根目录或其子目录。';
       case 'not_found':
+      case 'path_not_found':
         return '目录不存在，请检查路径。';
       case 'not_a_directory':
         return '该路径不是目录，请选择文件夹。';
+      case 'invalid_path':
+        return '请输入该 Worker 上的绝对目录路径。';
+      case 'path_unreadable':
+      case 'directory_unreadable':
+        return 'Worker 无法读取该路径，请检查权限。';
+      case 'no_allowed_roots_configured':
+        return '该 Worker 未配置允许的根目录。';
+      case 'path_unsupported':
+        return '暂不支持用该路径类型创建工作区。';
       case 'local_policy_denied':
         return 'Worker 的本地策略不允许访问该目录。';
       case 'path_too_long':

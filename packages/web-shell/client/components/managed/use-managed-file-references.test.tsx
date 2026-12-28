@@ -124,6 +124,18 @@ describe('Managed file reference snapshots', () => {
     expect(current.error).toBeUndefined();
   });
 
+  it('stops actions when filesSupported flips to false and re-probes when it returns', async () => {
+    await render('.', 'new', true);
+    expect(provider.workspaceFiles!.query).toHaveBeenCalledTimes(1);
+    expect(current.actions).toBeDefined();
+    await render('.', 'new', false);
+    expect(current.actions).toBeUndefined();
+    expect(provider.workspaceFiles!.query).toHaveBeenCalledTimes(1);
+    await render('.', 'new', true);
+    expect(provider.workspaceFiles!.query).toHaveBeenCalledTimes(2);
+    expect(current.actions).toBeDefined();
+  });
+
   it('treats an unsupported file-access capability as absent actions, not an error', async () => {
     vi.mocked(provider.workspaceFiles!.query).mockRejectedValueOnce(
       Object.assign(

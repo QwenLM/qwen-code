@@ -251,6 +251,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
       !node ||
       !cleanTargetPath ||
       createBusy ||
+      probeBlocked ||
       (fromWizard && (!probeAllowed || createdWorkspace))
     )
       return;
@@ -331,6 +332,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     activeProbe.exists &&
     activeProbe.isDirectory &&
     activeProbe.allowed;
+  const probeBlocked = activeProbe !== null && !probeAllowed;
 
   const probeReason =
     activeProbe?.reason ||
@@ -606,7 +608,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
             </fieldset>
           </div>
 
-          {cleanTargetPath && (
+          {cleanTargetPath && !probeBlocked && (
             <div className="shrink-0 pb-3">
               <p
                 className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
@@ -638,6 +640,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                 createBusy ||
                 !node ||
                 !targetPath.trim() ||
+                probeBlocked ||
                 (fromWizard && (!probeAllowed || !!createdWorkspace))
               }
             >

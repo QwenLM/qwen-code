@@ -5,11 +5,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { PersonalWorkerDirectoryBrowser } from './PersonalWorkerDirectoryBrowser';
+import { setInputValue } from './personal-worker-test-fixtures';
 import type { WorkerGatewayNode } from './worker-gateway-client';
 
 function makeNode(): WorkerGatewayNode {
@@ -144,5 +145,59 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
         (b) => b.textContent?.trim() === 'Up',
       ),
     ).toBe(true);
+  });
+
+  it('keeps the single allowed-root shortcut visible for a manually typed path outside the root', async () => {
+    const node = makeNode();
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories: [],
+      truncated: false,
+    }));
+    function Harness() {
+      const [path, setPath] = useState('/Users/alice/Work');
+      return (
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={node}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path={path}
+            onPathChange={setPath}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            onProbeErrorChange={vi.fn()}
+          />
+        </I18nProvider>
+      );
+    }
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    // At the root itself the breadcrumb already provides navigation back.
+    expect(container.textContent).not.toContain('Allowed roots');
+
+    const input = () =>
+      container.querySelector<HTMLInputElement>(
+        '#managed-personal-worker-path',
+      )!;
+    await act(async () => {
+      setInputValue(input(), '/etc/secret');
+    });
+    expect(container.textContent).toContain('Allowed roots');
+    expect(
+      [...container.querySelectorAll('button')].some(
+        (b) => b.textContent?.trim() === '/Users/alice/Work',
+      ),
+    ).toBe(true);
+
+    await act(async () => {
+      setInputValue(input(), '/Users/alice/Work/sub');
+    });
+    expect(container.textContent).not.toContain('Allowed roots');
   });
 });
