@@ -997,8 +997,8 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Daemon log viewer copy reaches the eager EN/ZH-CN/AR catalogs; the transcript
 // build swaps the message module for an empty stub, so only the catalog
 // import/spread lands here. On this workspace (Linux, Node 26.12.1) merged main
-// e1509f16d2953 with the daemon log viewer measures 2,178,844 injected JS bytes
-// with component CSS at 2,070,354, the third-party input mix unchanged from
+// aac575a8fd83f with the daemon log viewer measures 2,178,844 injected JS bytes
+// with component CSS at 2,070,537, the third-party input mix unchanged from
 // merged main, and the forbidden-input guard passing. Re-track with the same
 // 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_844;
