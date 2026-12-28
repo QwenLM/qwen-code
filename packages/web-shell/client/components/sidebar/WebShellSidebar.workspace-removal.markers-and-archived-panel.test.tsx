@@ -459,14 +459,14 @@ describe('WebShellSidebar archived panel controls', () => {
         'button[aria-label="Filter and sort archived conversations"]',
       )!;
     await act(async () => {
-      clickSidebarElement(filterTrigger, true);
+      click(filterTrigger);
       await Promise.resolve();
     });
     const alphabeticalItem = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
     ).find((item) => item.textContent?.trim() === 'Alphabetical')!;
     await act(async () => {
-      clickSidebarElement(alphabeticalItem, true);
+      click(alphabeticalItem);
       await Promise.resolve();
     });
     expect(
