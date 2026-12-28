@@ -802,6 +802,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/routes/session-swarm.ts',
+    {
+      reason:
+        'Per-request experimental.swarm reads each runtime effective environment, bypassing loadSettings so no workspace .env is exported into the daemon; only a runtime declared parent-process falls back to the daemon process environment.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/serve/src/routes/workspace-extensions-controller.ts',
     {
       reason:
