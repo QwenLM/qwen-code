@@ -89,9 +89,9 @@ export async function managerFixture(t) {
       const path = args.find((v) => v.startsWith('/'));
       if (path.includes('generate-jitconfig')) {
         const body = JSON.parse(options.input);
-        if (runner) extraRunners.push(runner);
-        runner = { id: ++runnerCounter, name: body.name };
         if (jitFailure) throw jitFailure();
+        if (runner) extraRunners.push(runner);
+        runner = { id: ++runnerCounter, name: body.name, status: 'online' };
         if (loseJit) throw new Error('network failure');
         return JSON.stringify({ runner, encoded_jit_config: 'jit-secret' });
       }
@@ -113,6 +113,18 @@ export async function managerFixture(t) {
         return '';
       }
       if (listFailure) throw listFailure();
+      if (/\/actions\/runners\/\d+$/.test(path)) {
+        const id = Number(path.split('/').pop());
+        const found = [...(runner ? [runner] : []), ...extraRunners].find(
+          (entry) => entry.id === id,
+        );
+        if (!found) {
+          const error = new Error('gh failed (exit 1, HTTP 404)');
+          error.status = 404;
+          throw error;
+        }
+        return JSON.stringify({ ...found, status: found.status ?? 'online' });
+      }
       const runners = runner ? [runner, ...extraRunners] : extraRunners;
       return JSON.stringify({ runners, total_count: runners.length });
     }

@@ -128,7 +128,9 @@ for (const rollover of [false, true])
   test(`reserve admits cleanup; reset during DELETE: ${rollover}`, async (t) => {
     const f = await managerFixture(t);
     const advance = clock(t);
+    const quota = {};
     const manager = createManager(f.config, {
+      quota,
       async command(program, args, options) {
         const result = await f.command(program, args, options);
         if (args.includes('POST'))
@@ -142,6 +144,11 @@ for (const rollover of [false, true])
     });
     await manager.cycle(1);
     assert.deepEqual(f.runnerList(), []);
+    if (rollover) {
+      assert.equal(quota.left, undefined);
+      assert.equal(quota.resetAt, undefined);
+      assert.equal(quota.generation, 1);
+    }
     if (!rollover) {
       await assert.rejects(manager.cycle(1), /budget paused/);
       assert.equal(f.calls.filter((c) => c.program === 'gh').length, 3);
@@ -658,6 +665,7 @@ test('rejects malformed, duplicate and incomplete scans without deleting', async
 
 test('a 422 with a rate-limit marker backs off before retrying JIT', async (t) => {
   const f = await managerFixture(t);
+  const advance = clock(t);
   t.mock.method(Math, 'random', () => 0);
   let elapsed = 0;
   const attempts = [];
@@ -675,6 +683,7 @@ test('a 422 with a rate-limit marker backs off before retrying JIT', async (t) =
     },
     async sleep(ms) {
       elapsed += ms;
+      advance(ms);
       if (elapsed > 30000) manager.stop();
     },
   });
@@ -765,40 +774,47 @@ exit 1
   });
 });
 
-test('a 403 secondary-limit body marker pauses on the rate-limit ladder', async (t) => {
-  const f = await managerFixture(t);
-  const advance = clock(t);
-  t.mock.method(Math, 'random', () => 0);
-  await writeFile(
-    join(f.config.stateDir, 'gh'),
-    `#!/bin/sh
-printf 'HTTP/2.0 403 Forbidden\\r\\nX-RateLimit-Remaining: 90\\r\\n\\r\\n{"message":"You have exceeded a secondary rate limit."}'
+for (const [label, message] of [
+  ['secondary-rate-limit', 'You have exceeded a secondary rate limit.'],
+  [
+    'abuse-detection',
+    'You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.',
+  ],
+])
+  test(`a 403 ${label} body marker pauses on the rate-limit ladder`, async (t) => {
+    const f = await managerFixture(t);
+    const advance = clock(t);
+    t.mock.method(Math, 'random', () => 0);
+    await writeFile(
+      join(f.config.stateDir, 'gh'),
+      `#!/bin/sh
+printf 'HTTP/2.0 403 Forbidden\\r\\nX-RateLimit-Remaining: 90\\r\\n\\r\\n${JSON.stringify({ message })}'
 exit 1
 `,
-    { mode: 0o755 },
-  );
-  let calls = 0;
-  let elapsed = 0;
-  const attempts = [];
-  const manager = createManager(f.config, {
-    async command(program, args, options) {
-      if (program === 'gh') {
-        calls++;
-        attempts.push(elapsed);
-        if (calls === 2) manager.stop();
-        return command('gh', args, { env: { PATH: f.config.stateDir } });
-      }
-      return f.command(program, args, options);
-    },
-    async sleep(ms) {
-      elapsed += ms;
-      advance(ms);
-      if (elapsed > 30000) manager.stop();
-    },
+      { mode: 0o755 },
+    );
+    let calls = 0;
+    let elapsed = 0;
+    const attempts = [];
+    const manager = createManager(f.config, {
+      async command(program, args, options) {
+        if (program === 'gh') {
+          calls++;
+          attempts.push(elapsed);
+          if (calls === 2) manager.stop();
+          return command('gh', args, { env: { PATH: f.config.stateDir } });
+        }
+        return f.command(program, args, options);
+      },
+      async sleep(ms) {
+        elapsed += ms;
+        advance(ms);
+        if (elapsed > 30000) manager.stop();
+      },
+    });
+    await manager.start();
+    assert.deepEqual(attempts, [0, 15000]);
   });
-  await manager.start();
-  assert.deepEqual(attempts, [0, 15000]);
-});
 
 test('a 90-minute reset is honored until that deadline', async (t) => {
   const f = await managerFixture(t);

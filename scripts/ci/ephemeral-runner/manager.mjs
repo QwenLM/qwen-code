@@ -111,7 +111,7 @@ export function command(
           error.reset = response.reset;
           error.retry = response.retry;
           error.limitMessage =
-            /(?:api|secondary) rate limit exceeded|exceeded a secondary rate limit/i.test(
+            /(?:api|secondary) rate limit exceeded|exceeded a secondary rate limit|secondary rate limit|abuse detection/i.test(
               `${response.body}\n${stderr}`,
             );
         } else error.stderr = stderr.slice(0, 8192);
@@ -436,8 +436,9 @@ export function createManager(config, dependencies = {}) {
     if (requestGeneration !== (quota.generation ?? 0)) return;
     const limited =
       status === 429 ||
-      (status === 403 &&
-        (remaining === 0 || retry !== undefined || limitMessage));
+      limitMessage ||
+      retry !== undefined ||
+      (status === 403 && remaining === 0);
     const exhausted = remaining === 0;
     const rawResetAt = reset * 1000;
     const resetAt =
@@ -573,6 +574,30 @@ export function createManager(config, dependencies = {}) {
     } catch (error) {
       if (error.code === 'ENOENT') return null;
       throw error;
+    }
+  }
+
+  async function ownedSlotName(slot) {
+    try {
+      return (await load(slot))?.name;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function discardPreflight(slot, state) {
+    if ((await ownedSlotName(slot)) !== state.name) return;
+    try {
+      await rm(slotPath(slot), { force: true });
+    } catch (error) {
+      log(
+        `slot ${slot}: could not discard preflight record (${error.code ?? 'error'}); marking rejected`,
+      );
+      try {
+        await save(slot, { ...state, rejected: true });
+      } catch {
+        log(`slot ${slot}: could not mark preflight record rejected`);
+      }
     }
   }
 
@@ -1106,8 +1131,7 @@ export function createManager(config, dependencies = {}) {
       await assertStillOwner();
     } finally {
       // No JIT request was sent. Never unlink a successor's slot record.
-      if (stopping && (await load(slot))?.name === state.name)
-        await rm(slotPath(slot), { force: true });
+      if (stopping) await discardPreflight(slot, state);
     }
     if (stopping) return;
     let result;
@@ -1128,7 +1152,12 @@ export function createManager(config, dependencies = {}) {
         ),
       );
     } catch (error) {
-      await assertStillOwner();
+      let ownershipError;
+      try {
+        await assertStillOwner();
+      } catch (caught) {
+        ownershipError = caught;
+      }
       // No registration was created. A list request during cooldown would
       // strand the preflight intent as an ambiguous lost JIT response.
       if (
@@ -1136,18 +1165,29 @@ export function createManager(config, dependencies = {}) {
         error.status === 429 ||
         (!error.status && error.retryAt)
       ) {
-        await rm(slotPath(slot), { force: true });
+        await discardPreflight(slot, state);
       } else if (
         error.status >= 400 &&
         error.status < 500 &&
         error.status !== 408
       ) {
         state.rejected = true;
-        await save(slot, state);
-        await cleanup(slot, { ...state, uncertain: false });
-      } else {
+        if (!ownershipError) {
+          if ((await ownedSlotName(slot)) === state.name)
+            await save(slot, state);
+          await cleanup(slot, { ...state, uncertain: false });
+        } else {
+          try {
+            if ((await ownedSlotName(slot)) === state.name)
+              await save(slot, state);
+          } catch {
+            // Preserve the ownership-loss error; the successor must reconcile.
+          }
+        }
+      } else if (!ownershipError) {
         await cleanup(slot, state);
       }
+      if (ownershipError) throw ownershipError;
       throw error;
     }
     try {
@@ -1615,6 +1655,7 @@ export function createManager(config, dependencies = {}) {
         config = { ...current, repo, poolId };
         validate(config);
         await runSlots(true);
+        await pruneLogs();
       } finally {
         config = current;
       }
@@ -1717,9 +1758,11 @@ export function createManager(config, dependencies = {}) {
                 error.status === 429 ||
                 error.limitMessage ||
                 error.remaining === 0;
+              const remaining = retryAt - Date.now();
               const delay =
-                retryAt > Date.now()
-                  ? retryAt - Date.now()
+                remaining > 0
+                  ? remaining +
+                    (config.slots > 1 ? Math.floor(Math.random() * 5000) : 0)
                   : backoffDelay(consecutiveFailures, rateLimited);
               if (!stallAlerted && Date.now() - stalledSince >= stallAlertMs) {
                 stallAlerted = true;

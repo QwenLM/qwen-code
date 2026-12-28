@@ -8,6 +8,35 @@ import { createManager } from './manager.mjs';
 const interval = 10_000;
 const timeout = 5_000;
 
+async function readJsonConfig(path, label) {
+  const raw = await readFile(path, 'utf8');
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(`Invalid ${label} JSON`);
+  }
+}
+
+async function withDeadline(promise, signal) {
+  let onAbort;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        onAbort = () =>
+          reject(
+            signal.reason ??
+              new DOMException('The operation was aborted', 'AbortError'),
+          );
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 function reportUrl({ version, serverUrl, nodeId, deviceToken }) {
   const url = URL.parse(serverUrl);
   if (
@@ -58,19 +87,23 @@ export async function runFleet(
   let state = 'draining';
   let completion;
   let lease;
+  let reconcileRetryAt = 0;
   // A stopped manager can resolve even when its final slot cleanup failed.
   // Verify under the pool lock before advertising stopped or accepting grants.
   async function reconcile() {
     try {
       await manager.start({ cleanupOnly: true });
       state = 'stopped';
+      reconcileRetryAt = 0;
     } catch (error) {
       const retryAt = error.retryAt ?? error.cause?.retryAt;
       if (retryAt) {
+        reconcileRetryAt = retryAt;
         console.log(
           `fleet: cleanup paused by GitHub quota until ${new Date(retryAt).toISOString()}; remaining in drain`,
         );
       } else {
+        reconcileRetryAt = 0;
         console.error(
           'fleet: cleanup failed; remaining in drain',
           error.message,
@@ -89,7 +122,8 @@ export async function runFleet(
   signal.addEventListener('abort', drain, { once: true });
   try {
     while (!signal.aborted) {
-      if (state === 'draining' && !completion) await reconcile();
+      if (state === 'draining' && !completion && Date.now() >= reconcileRetryAt)
+        await reconcile();
       if (signal.aborted) break;
       const started = performance.now();
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
@@ -97,7 +131,10 @@ export async function runFleet(
       let enabled = false;
       let failure;
       try {
-        const { bavail, bsize } = await diskStats(stateDir);
+        const { bavail, bsize } = await withDeadline(
+          diskStats(stateDir),
+          deadline,
+        );
         failure = 'transport or invalid response';
         deadline.throwIfAborted();
         const response = await request(url, {
@@ -128,9 +165,9 @@ export async function runFleet(
         enabled = reply.enabled;
       } catch (error) {
         if (!signal.aborted) {
-          if (!failure)
+          if (deadline.aborted) failure = 'timeout';
+          else if (!failure)
             failure = `disk check failed (${error?.code ?? 'unknown'})`;
-          else if (deadline.aborted) failure = 'timeout';
           console.error(`fleet: report failed (${failure}); disabling runners`);
         }
       }
@@ -191,16 +228,16 @@ if (
       process.exitCode = 1;
     } else {
       await runFleet(
-        JSON.parse(await readFile(process.argv[2], 'utf8')),
-        JSON.parse(await readFile(process.argv[3], 'utf8')),
+        await readJsonConfig(process.argv[2], 'manager configuration'),
+        await readJsonConfig(process.argv[3], 'paired worker configuration'),
         shutdown.signal,
       );
     }
-  } catch {
+  } catch (error) {
     console.error(
       shutdown.signal.aborted
-        ? 'fleet: shutdown cleanup failed; check remaining runner resources'
-        : 'fleet: startup failed; check manager and paired worker configuration',
+        ? `fleet: shutdown cleanup failed; check remaining runner resources: ${error?.message ?? error}`
+        : `fleet: startup failed; check manager and paired worker configuration: ${error?.message ?? error}`,
     );
     process.exitCode = 1;
   }

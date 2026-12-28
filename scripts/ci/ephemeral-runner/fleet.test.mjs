@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import {
+  readFile,
+  readdir,
+  rename,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { runFleet } from './fleet.mjs';
 import { createManager } from './manager.mjs';
 import { managerFixture } from './manager-test-fixture.mjs';
@@ -72,50 +81,54 @@ function fixture(cleanup = async () => {}) {
   return { shutdown, requests, events, managers, stats, run };
 }
 
-test('concurrent slots keep distinct resources when both register before Docker creates', async (t) => {
-  const f = await managerFixture(t);
-  f.setFailRemove(true);
-  const registered = Promise.withResolvers();
-  const running = Promise.withResolvers();
-  let networks = 0;
-  let starts = 0;
-  const manager = createManager(
-    { ...f.config, slots: 2 },
-    {
-      ...f,
-      async command(program, args, options) {
-        if (args[0] === 'network' && args[1] === 'create') {
-          if (++networks === 2) registered.resolve();
-          await registered.promise;
-        }
-        if (args[0] === 'start') {
-          if (++starts === 2) {
-            manager.stop();
-            running.resolve();
+test(
+  'concurrent slots keep distinct resources when both register before Docker creates',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await managerFixture(t);
+    f.setFailRemove(true);
+    const registered = Promise.withResolvers();
+    const running = Promise.withResolvers();
+    let networks = 0;
+    let starts = 0;
+    const manager = createManager(
+      { ...f.config, slots: 2 },
+      {
+        ...f,
+        async command(program, args, options) {
+          if (args[0] === 'network' && args[1] === 'create') {
+            if (++networks === 2) registered.resolve();
+            await registered.promise;
           }
-          await running.promise;
-        }
-        return f.command(program, args, options);
+          if (args[0] === 'start') {
+            if (++starts === 2) {
+              manager.stop();
+              running.resolve();
+            }
+            await running.promise;
+          }
+          return f.command(program, args, options);
+        },
       },
-    },
-  );
-  await manager.start();
-  const ids = [];
-  for (const slot of [1, 2]) {
-    const id = (
-      await f.command('docker', ['ps', '--filter', `label=qwen.slot=${slot}`])
-    ).trim();
-    assert.ok(id);
-    ids.push(id);
-  }
-  assert.notEqual(ids[0], ids[1]);
-  assert.equal(f.networkIds().length, 2);
-  assert.equal(f.runnerList().length, 2);
-  f.setFailRemove(false);
-  await createManager(f.config, f).start({ cleanupOnly: true });
-  assert.deepEqual(f.runnerList(), []);
-  assert.deepEqual(f.networkIds(), []);
-});
+    );
+    await manager.start();
+    const ids = [];
+    for (const slot of [1, 2]) {
+      const id = (
+        await f.command('docker', ['ps', '--filter', `label=qwen.slot=${slot}`])
+      ).trim();
+      assert.ok(id);
+      ids.push(id);
+    }
+    assert.notEqual(ids[0], ids[1]);
+    assert.equal(f.networkIds().length, 2);
+    assert.equal(f.runnerList().length, 2);
+    f.setFailRemove(false);
+    await createManager(f.config, f).start({ cleanupOnly: true });
+    assert.deepEqual(f.runnerList(), []);
+    assert.deepEqual(f.networkIds(), []);
+  },
+);
 
 async function leaveFleetSlot(t) {
   const f = await managerFixture(t);
@@ -180,20 +193,21 @@ test('a new pairing can find predecessor resources even after loss of the slot f
 });
 
 test('a malformed predecessor cannot select a standalone pool for cleanup', async (t) => {
-  const f = await managerFixture(t);
-  await writeFile(
-    join(f.config.stateDir, 'fleet-pool.json'),
-    JSON.stringify({
-      repo: f.config.repo,
-      poolId: f.config.poolId,
-    }),
-  );
-  const manager = createManager(f.config, { ...f, fleetNodeId: 'a' });
-  await assert.rejects(
-    manager.start({ cleanupOnly: true }),
-    /Invalid fleet pool state/,
-  );
-  assert.deepEqual(f.calls, []);
+  const inputs = [
+    '{not json',
+    JSON.stringify({ repo: 42, poolId: `fleet-${'a'.repeat(32)}` }),
+    JSON.stringify({ repo: 'owner/repo', poolId: 'local' }),
+  ];
+  for (const input of inputs) {
+    const f = await managerFixture(t);
+    await writeFile(join(f.config.stateDir, 'fleet-pool.json'), input);
+    const manager = createManager(f.config, { ...f, fleetNodeId: 'a' });
+    await assert.rejects(
+      manager.start({ cleanupOnly: true }),
+      /Invalid fleet pool state/,
+    );
+    assert.deepEqual(f.calls, []);
+  }
 });
 
 test('orphan cleanup leaves another pairing with the same pool name alone', async (t) => {
@@ -702,4 +716,187 @@ test('rejects unsafe paired configurations before any report', async () => {
       /Invalid paired worker/,
     );
   }
+  for (const patch of [
+    { version: 2 },
+    { nodeId: ' ' },
+    { deviceToken: 'device secret' },
+  ]) {
+    await assert.rejects(
+      runFleet(config, { ...worker, ...patch }, new AbortController().signal),
+      /Invalid paired worker/,
+    );
+  }
+});
+
+test('fleet accepts loopback http worker URLs', async (t) => {
+  const f = await managerFixture(t);
+  for (const serverUrl of [
+    'http://localhost:8080',
+    'http://127.0.0.1:8080',
+    'http://[::1]:8080',
+  ]) {
+    const shutdown = new AbortController();
+    shutdown.abort();
+    await runFleet(f.config, { ...worker, serverUrl }, shutdown.signal, {
+      statfs: async () => ({ bavail: 3, bsize: 4096 }),
+      makeManager: () => ({}),
+      request: async () => {
+        throw new Error('no request expected');
+      },
+      wait: async () => {},
+    });
+  }
+});
+
+test('quota-paused cleanup is gated until retryAt while reports continue', async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const logs = t.mock.method(console, 'log', () => {});
+  const errors = t.mock.method(console, 'error', () => {});
+  let attempts = 0;
+  const f = fixture(async () => {
+    attempts++;
+    throw Object.assign(new Error('GitHub budget paused'), {
+      retryAt: now + 60_000,
+    });
+  });
+  await assert.rejects(
+    f.run([false, false, false], async () => {
+      now += 10_000;
+    }),
+    /GitHub budget paused/,
+  );
+  assert.equal(attempts, 2);
+  assert.equal(f.stats.managerCreations, 2);
+  assert.equal(errors.mock.callCount(), 0);
+  assert.ok(
+    logs.mock.calls.some((call) =>
+      String(call.arguments[0]).includes('cleanup paused by GitHub quota'),
+    ),
+  );
+  assert.deepEqual(
+    f.requests.map((request) => JSON.parse(request.body).runner.state),
+    ['draining', 'draining', 'draining'],
+  );
+});
+
+test(
+  'a stalled disk check cannot hang shutdown',
+  { timeout: 5000 },
+  async (t) => {
+    const f = await managerFixture(t);
+    const shutdown = new AbortController();
+    const timer = setTimeout(() => shutdown.abort(), 20);
+    let starts = 0;
+    try {
+      await runFleet(f.config, worker, shutdown.signal, {
+        statfs: () => new Promise(() => {}),
+        makeManager: () => ({
+          start: async () => {
+            starts++;
+          },
+          stop() {},
+        }),
+        request: t.mock.fn(),
+        wait: async () => {},
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.equal(starts, 1);
+  },
+);
+
+test('fleet CLI reports the underlying startup error', async (t) => {
+  const f = await managerFixture(t);
+  const dir = f.config.stateDir;
+  const cfg = join(dir, 'cli-config.json');
+  const workerPath = join(dir, 'cli-worker.json');
+  await writeFile(cfg, '{}');
+  await writeFile(
+    workerPath,
+    JSON.stringify({ ...worker, serverUrl: 'http://insecure.example.org' }),
+  );
+  const result = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL('./fleet.mjs', import.meta.url)), cfg, workerPath],
+    { env: { ...process.env, GH_TOKEN: 'local-test' }, encoding: 'utf8' },
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Invalid paired worker configuration/);
+  await writeFile(workerPath, '{"deviceToken":qw_secret_token_123}');
+  const malformed = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL('./fleet.mjs', import.meta.url)), cfg, workerPath],
+    { env: { ...process.env, GH_TOKEN: 'local-test' }, encoding: 'utf8' },
+  );
+  assert.equal(malformed.status, 1);
+  assert.match(malformed.stderr, /Invalid paired worker configuration JSON/);
+  assert.doesNotMatch(malformed.stderr, /qw_secret/);
+});
+
+test('pre-aborted fleet does not start a manager or send reports', async (t) => {
+  const f = await managerFixture(t);
+  const shutdown = new AbortController();
+  shutdown.abort();
+  let starts = 0;
+  const request = t.mock.fn();
+  await runFleet(f.config, worker, shutdown.signal, {
+    statfs: async () => ({ bavail: 3, bsize: 4096 }),
+    makeManager: () => ({
+      start: async () => {
+        starts++;
+      },
+      stop() {},
+    }),
+    request,
+    wait: async () => {},
+  });
+  assert.equal(starts, 0);
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test('non-ok report responses cancel their body', async (t) => {
+  let cancelled = false;
+  t.mock.method(console, 'error', () => {});
+  const f = fixture();
+  await f.run([
+    () => ({
+      ok: false,
+      status: 503,
+      body: {
+        cancel: async () => {
+          cancelled = true;
+        },
+      },
+    }),
+  ]);
+  assert.equal(cancelled, true);
+});
+
+test('re-pairing prunes logs of the recorded predecessor pool', async (t) => {
+  const f = await managerFixture(t);
+  const oldPool = `fleet-${'a'.repeat(32)}`;
+  const oldLog = join(f.config.logDir, `qwen-${oldPool}-old.log`);
+  await writeFile(oldLog, 'old');
+  const old = new Date(Date.now() - 30 * 86400000);
+  await utimes(oldLog, old, old);
+  await writeFile(
+    join(f.config.stateDir, 'fleet-pool.json'),
+    JSON.stringify({ repo: f.config.repo, poolId: oldPool }),
+  );
+  await createManager(f.config, { ...f, fleetNodeId: 'b' }).start({
+    cleanupOnly: true,
+  });
+  await assert.rejects(readFile(oldLog), { code: 'ENOENT' });
+});
+
+test('cleanupOnly does not stamp an unmarked state directory', async (t) => {
+  const f = await managerFixture(t);
+  await createManager(f.config, { ...f, fleetNodeId: 'a' }).start({
+    cleanupOnly: true,
+  });
+  await assert.rejects(readFile(join(f.config.stateDir, 'fleet-pool.json')), {
+    code: 'ENOENT',
+  });
 });
