@@ -50,6 +50,8 @@ import {
   type DaemonMetricsGroupId,
 } from './daemon-metrics-groups';
 import {
+  OAUTH_SECURITY_ISSUE_CODES,
+  isOAuthSecurityIssueCode,
   resolveDaemonIssueNavigation,
   type DaemonIssueNavigationTarget,
 } from './daemon-issue-navigation';
@@ -61,6 +63,7 @@ import {
   getAllowedDaemonOrigin,
   getDaemonToken,
   isDaemonMixedContent,
+  isPageOriginDaemon,
   navigateToDaemon,
 } from '../../config/daemon';
 import {
@@ -81,6 +84,7 @@ import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
 import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { RemoteComputeNodesCard } from '../managed/compute-nodes/RemoteComputeNodesCard';
+import { usePersonalWorkerCatalog } from '../managed/compute-nodes/PersonalWorkerCatalogProvider';
 import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
 import {
   combineDaemonStatusWithManagedOps,
@@ -188,6 +192,7 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'acp_channel_down',
   'acp_channel_quarantined',
   'rate_limit_hits',
+  ...OAUTH_SECURITY_ISSUE_CODES,
   'channel_worker_exited',
   'channel_worker_partial_connect',
   'channel_restore_failed',
@@ -1058,6 +1063,7 @@ function DaemonStatusDialogInner({
   onOpenSession,
   onOpenWorktrees,
   currentSessionId,
+  usageWorkspaceCwd,
   managedLocalOpsEnabled = hasManagedAppMarker(),
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
@@ -1074,6 +1080,7 @@ function DaemonStatusDialogInner({
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onOpenWorktrees?: () => void;
   currentSessionId?: string;
+  usageWorkspaceCwd?: string;
   managedLocalOpsEnabled?: boolean;
 }) {
   const { t, language, isRtl } = useI18n();
@@ -1213,6 +1220,7 @@ function DaemonStatusDialogInner({
     [workspace.baseUrl, workspace.token, managedOpsClient],
   );
   const managedOpsActive = !connectionsOnly && Boolean(managedLocalOpsEnabled);
+  const personalWorkerCatalog = usePersonalWorkerCatalog();
   const managedOps = useManagedLocalOps({
     enabled: managedOpsActive,
     requester: managedOpsRequester,
@@ -1313,16 +1321,74 @@ function DaemonStatusDialogInner({
     Record<string, ChannelRecoveryFeedback>
   >({});
   const channelBusyRef = useRef<Map<string, symbol>>(new Map());
+  const [oauthAckBusyCode, setOAuthAckBusyCode] = useState<string | null>(null);
+  const [oauthAckErrorCode, setOAuthAckErrorCode] = useState<string | null>(
+    null,
+  );
+  const oauthAckRequestIdRef = useRef(0);
   const prevBaseUrlRef = useRef(workspace.baseUrl);
   useEffect(() => {
     if (prevBaseUrlRef.current === workspace.baseUrl) return;
     prevBaseUrlRef.current = workspace.baseUrl;
     channelBusyRef.current.clear();
+    oauthAckRequestIdRef.current += 1;
+    setOAuthAckBusyCode(null);
+    setOAuthAckErrorCode(null);
     setDiagnosticsWorkspaceId(undefined);
     setChannelRecoveryState((prev) =>
       Object.keys(prev).length === 0 ? prev : {},
     );
   }, [workspace.baseUrl]);
+
+  const handleAcknowledgeOAuthIssue = useCallback(
+    async (code: string) => {
+      if (oauthAckBusyCode !== null) return;
+      const requestId = ++oauthAckRequestIdRef.current;
+      const targetBaseUrl = workspace.baseUrl;
+      setOAuthAckBusyCode(code);
+      setOAuthAckErrorCode((prev) => (prev === code ? null : prev));
+      try {
+        const response = await createDaemonRestRequest(
+          targetBaseUrl,
+          workspace.token,
+          (workspace as { client?: DaemonClient }).client,
+        )('/auth/oauth/alerts/ack', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code }),
+        });
+        if (
+          !mountedRef.current ||
+          requestId !== oauthAckRequestIdRef.current ||
+          prevBaseUrlRef.current !== targetBaseUrl
+        ) {
+          return;
+        }
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        refreshAll();
+      } catch {
+        if (
+          !mountedRef.current ||
+          requestId !== oauthAckRequestIdRef.current ||
+          prevBaseUrlRef.current !== targetBaseUrl
+        ) {
+          return;
+        }
+        setOAuthAckErrorCode(code);
+      } finally {
+        if (
+          mountedRef.current &&
+          requestId === oauthAckRequestIdRef.current &&
+          prevBaseUrlRef.current === targetBaseUrl
+        ) {
+          setOAuthAckBusyCode((prev) => (prev === code ? null : prev));
+        }
+      }
+    },
+    [oauthAckBusyCode, workspace, refreshAll],
+  );
 
   const handleCancelSession = useMemo(() => {
     if (!opsClient || typeof opsClient.cancel !== 'function') return undefined;
@@ -1527,6 +1593,52 @@ function DaemonStatusDialogInner({
   const loading = summary.loading || full.loading;
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
+  const usageHostScope =
+    standalone && !managedOpsActive && usageWorkspaceCwd
+      ? JSON.stringify([workspace.baseUrl, usageWorkspaceCwd])
+      : undefined;
+  const usageAuthorityLost = availability === 'auth-required';
+  const usageConnected = !unavailable && workspace.status === 'connected';
+  const usageWorkspaces =
+    usageConnected && usageHostScope
+      ? workspace.capabilities?.workspaces?.filter(
+          (item) => item.cwd === usageWorkspaceCwd && !item.kind && !item.ssh,
+        )
+      : undefined;
+  const usageWorkspace =
+    usageWorkspaces?.length === 1 ? usageWorkspaces[0] : undefined;
+  const usageHostRef = useRef<
+    | {
+        scope: string;
+        workspace: NonNullable<typeof usageWorkspace>;
+      }
+    | undefined
+  >(undefined);
+  useEffect(() => {
+    const retained = usageHostRef.current;
+    if (
+      !usageHostScope ||
+      usageAuthorityLost ||
+      (retained && retained.scope !== usageHostScope) ||
+      (usageConnected && !usageWorkspace)
+    ) {
+      usageHostRef.current = undefined;
+    }
+    if (usageConnected && usageWorkspace && usageHostScope) {
+      usageHostRef.current = {
+        scope: usageHostScope,
+        workspace: usageWorkspace,
+      };
+    }
+  }, [usageConnected, usageAuthorityLost, usageHostScope, usageWorkspace]);
+  const retainedUsageHost = usageHostRef.current;
+  const analysisUsageWorkspace = usageConnected
+    ? usageWorkspace
+    : !usageAuthorityLost &&
+        usageHostScope &&
+        retainedUsageHost?.scope === usageHostScope
+      ? retainedUsageHost.workspace
+      : undefined;
 
   // Pick the fresher overload source between summary and full: compare
   // timestamps first so a failed poll retaining a strictly newer summary
@@ -1994,6 +2106,7 @@ function DaemonStatusDialogInner({
     ? `${backgroundSessions} (${t('daemon.runtime.backgroundOnlyCount', { count: backgroundOnly })})`
     : backgroundSessions;
   const resolvedOverloadReport = overloadReport ?? report;
+  const { canAcknowledgeOAuthAlerts } = resolvedOverloadReport.security;
   const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
   const liveCleanup = resolvedOverloadReport.runtime.cleanup;
   const freshDaemon = resolvedOverloadReport.daemon;
@@ -2387,6 +2500,7 @@ function DaemonStatusDialogInner({
               ? resolveRecoverableChannelIssue(issue, resolvedOverloadReport)
               : null;
             const issueNavigation = resolveDaemonIssueNavigation(issue);
+            const isOAuthAlert = isOAuthSecurityIssueCode(issue.code);
             return (
               <div key={`${issue.code}-${index}`} className={styles.issueRow}>
                 <span
@@ -2410,15 +2524,46 @@ function DaemonStatusDialogInner({
                       onTrigger={handleRestartChannelTarget}
                     />
                   )}
-                  {issueNavigation && (
-                    <button
-                      type="button"
-                      className={styles.issueNavAction}
-                      data-daemon-issue-nav={issue.code}
-                      onClick={() => navigateToSection(issueNavigation.target)}
-                    >
-                      {t(issueNavigation.actionKey)}
-                    </button>
+                  {(issueNavigation || isOAuthAlert) && (
+                    <div className={styles.issueActions}>
+                      {issueNavigation && (
+                        <button
+                          type="button"
+                          className={styles.issueNavAction}
+                          data-daemon-issue-nav={issue.code}
+                          onClick={() =>
+                            navigateToSection(issueNavigation.target)
+                          }
+                        >
+                          {t(issueNavigation.actionKey)}
+                        </button>
+                      )}
+                      {isOAuthAlert && canAcknowledgeOAuthAlerts && (
+                        <button
+                          type="button"
+                          className={styles.issueNavAction}
+                          data-daemon-oauth-ack={issue.code}
+                          disabled={oauthAckBusyCode !== null}
+                          onClick={() =>
+                            void handleAcknowledgeOAuthIssue(issue.code)
+                          }
+                        >
+                          {oauthAckBusyCode === issue.code
+                            ? t('oauthSession.acknowledging')
+                            : t('oauthSession.acknowledgeAlert')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {isOAuthAlert && canAcknowledgeOAuthAlerts === false && (
+                    <span className="text-xs text-muted-foreground">
+                      {t('oauthSession.ackRequiresPrimary')}
+                    </span>
+                  )}
+                  {isOAuthAlert && oauthAckErrorCode === issue.code && (
+                    <span role="alert" className={styles.issueActionError}>
+                      {t('oauthSession.ackFailed')}
+                    </span>
                   )}
                 </div>
               </div>
@@ -2771,7 +2916,9 @@ function DaemonStatusDialogInner({
               onRestartChannelTarget={handleRestartChannelTarget}
             />
 
-            {security.oauthEnabled === true && <OAuthSessionCard />}
+            {security.oauthEnabled === true && (
+              <OAuthSessionCard showAlerts={false} />
+            )}
 
             {connectionCard}
           </div>
@@ -2800,6 +2947,11 @@ function DaemonStatusDialogInner({
                   request={managedOpsRequester}
                   gatewayOrigin={workspace.baseUrl}
                   refreshKey={managedOpsRefreshKey}
+                  onWorkspaceCreated={
+                    isPageOriginDaemon(workspace.baseUrl)
+                      ? personalWorkerCatalog.notifyWorkspaceBound
+                      : undefined
+                  }
                 />
               </ErrorBoundary>
             </>
@@ -2829,7 +2981,24 @@ function DaemonStatusDialogInner({
               <div className={styles.empty}>{t('daemon.usage.failed')}</div>
             }
           >
-            <UsageDashboardTab />
+            <UsageDashboardTab
+              key={workspace.baseUrl}
+              analysisHost={
+                analysisUsageWorkspace?.trusted &&
+                typeof analysisUsageWorkspace.id === 'string' &&
+                /^[a-zA-Z0-9_-]+$/.test(analysisUsageWorkspace.id) &&
+                analysisUsageWorkspace.workspaceGeneration &&
+                analysisUsageWorkspace.generatedUiAvailable !== false &&
+                !analysisUsageWorkspace.kind &&
+                !analysisUsageWorkspace.ssh
+                  ? {
+                      workspace: analysisUsageWorkspace,
+                      baseUrl: workspace.baseUrl,
+                      request: managedOpsRequester,
+                    }
+                  : undefined
+              }
+            />
           </ErrorBoundary>
         </div>
       )}
@@ -2961,6 +3130,7 @@ export function DaemonStatusDialog({
   onOpenSession,
   onOpenWorktrees,
   currentSessionId,
+  usageWorkspaceCwd,
   managedLocalOpsEnabled,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -2975,6 +3145,7 @@ export function DaemonStatusDialog({
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onOpenWorktrees?: () => void;
   currentSessionId?: string;
+  usageWorkspaceCwd?: string;
   managedLocalOpsEnabled?: boolean;
 } = {}) {
   const { t } = useI18n();
@@ -3002,6 +3173,7 @@ export function DaemonStatusDialog({
         onOpenSession={onOpenSession}
         onOpenWorktrees={onOpenWorktrees}
         currentSessionId={currentSessionId}
+        usageWorkspaceCwd={usageWorkspaceCwd}
         managedLocalOpsEnabled={managedLocalOpsEnabled}
       />
     </ErrorBoundary>

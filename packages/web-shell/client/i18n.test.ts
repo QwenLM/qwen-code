@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AUTO_MODE_MESSAGES } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import {
   WEB_SHELL_LANGUAGES,
@@ -9,11 +10,14 @@ import {
   isRtlLanguage,
   languageDirection,
   languageLabel,
+  browserLanguage,
   languageSettingToWebShellLanguage,
   normalizeLanguage,
 } from './i18n';
 import type { WebShellLanguage } from './i18n';
 import { ZH_TW } from './i18n-zh-tw';
+import { JA } from './i18n-ja';
+import { AR } from './i18n-ar';
 import { SIMPLIFIED_ONLY_GLYPHS } from './test/zh-tw-glyphs';
 import { CHANNEL_METHOD_PLATFORMS } from './components/channels/channel-platform';
 import { RU_PART6 } from './i18n-ru-part6';
@@ -189,6 +193,30 @@ const OUTBOUND_CHANNEL_KEYS = [
 ].map((suffix) => `channels.${suffix}`);
 
 describe('web-shell i18n catalog', () => {
+  it.each([
+    ['zh-Hant-HK', 'zh-TW'],
+    ['en-GB', 'en'],
+    ['de', 'ja'],
+  ])('negotiates fr, %s, ja without skipping English', (second, expected) => {
+    vi.stubGlobal('navigator', {
+      language: 'fr',
+      languages: ['fr', second, 'ja'],
+    });
+    try {
+      expect(browserLanguage()).toBe(expected);
+      expect(languageSettingToWebShellLanguage('auto')).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it('falls back to navigator.language without a languages list', () => {
+    try {
+      vi.stubGlobal('navigator', { language: 'zh-CN', languages: [] });
+      expect(browserLanguage()).toBe('zh-CN');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('counts operations in compact summaries without changing expanded labels', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');
@@ -297,6 +325,15 @@ describe('web-shell i18n catalog', () => {
     expect(
       getTranslator('zh-CN')('sidebar.showMoreSessions', { count: 3 }),
     ).toBe('再显示 3 个');
+  });
+
+  it('labels the context-remaining tool in both Chinese catalogs', () => {
+    expect(getTranslator('zh-CN')('toolName.get_context_remaining')).toBe(
+      '查询剩余上下文',
+    );
+    expect(getTranslator('zh-TW')('toolName.get_context_remaining')).toBe(
+      '查詢剩餘上下文',
+    );
   });
 
   it('translates the too-large preview notice wherever the activity row is localized', () => {
@@ -649,6 +686,24 @@ describe('web-shell i18n catalog', () => {
       expect(zh(key, vars)).not.toBe(en(key, vars));
     }
   });
+
+  it.each(WEB_SHELL_LANGUAGES)(
+    'translates every AUTO reason and preserves diagnostics in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      const vars = { detail: ' (timeout)' };
+      for (const [reason, template] of Object.entries(AUTO_MODE_MESSAGES)) {
+        const key = `approval.autoMode.${reason}`;
+        const value = t(key, vars);
+        expect(value).not.toBe(key);
+        if (language !== 'en') expect(value).not.toBe(en(key, vars));
+        if (template.includes('{{detail}}')) {
+          expect(value).toContain('(timeout)');
+        }
+      }
+    },
+  );
 
   it('keeps every browser notification translation in both locales', () => {
     const en = getTranslator('en');
@@ -1649,6 +1704,29 @@ describe('touch follow-up catalog parity', () => {
   });
 });
 
+it('localizes managed.gitChanges keys in every non-EN full managed catalog', () => {
+  const keys = Object.keys(ZH).filter((k) => k.includes('gitChanges'));
+  const catalogs = { 'zh-CN': ZH, 'zh-TW': ZH_TW, ja: JA, ru: RU, ar: AR };
+  expect(keys).toHaveLength(9);
+  const enT = getTranslator('en');
+  for (const key of keys) {
+    const vars = { base: 'abc1234', count: 7 };
+    const en = enT(key, vars);
+    for (const [lang, catalog] of Object.entries(catalogs)) {
+      expect(Object.hasOwn(catalog, key), `${lang}:${key}`).toBe(true);
+      const text = getTranslator(lang as WebShellLanguage)(key, vars);
+      expect(text).not.toBe(en);
+      expect(text).not.toBe(key);
+      if (key.endsWith('summary')) expect(text).toContain('abc1234');
+      if (key.endsWith('summary')) expect(text).toContain('7');
+      if (lang === 'zh-TW') expect(text).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+    }
+  }
+  const sKey = 'managed.gitChanges.summary';
+  expect(enT(sKey, { base: 'b', count: 1 })).toMatch(/· 1 file$/);
+  expect(enT(sKey, { base: 'b', count: 7 })).toMatch(/· 7 files$/);
+});
+
 const SETTINGS_NAV_KEYS = [
   'settings.category.Review',
   'settings.localControl.openDaemonStatus',
@@ -1969,6 +2047,34 @@ describe('PR attention catalog parity', () => {
       expect(sidebarLabel).toBe(dialogLabel);
     }
   });
+});
+
+describe('PR failing-checks label parity', () => {
+  // The generic parity block above only requires a translation to differ from
+  // the key and from English, so any single catalog could drift back to its own
+  // wording while the suite stays green. Pin the exact values and the agreement
+  // with the dialog/autofix surfaces that render the same failing state.
+  it.each(WEB_SHELL_LANGUAGES)(
+    'pins the sidebar failing label to the dialog wording in %s',
+    (language) => {
+      const expected = {
+        en: ['Checks failing', 'Checks failing (2)'],
+        'zh-CN': ['检查失败', '检查失败（2）'],
+        'zh-TW': ['檢查失敗', '檢查失敗（2）'],
+        ru: ['Проверки не проходят', 'Проверки не проходят (2)'],
+        ar: ['الفحوصات فاشلة', 'الفحوصات فاشلة (2)'],
+        ja: ['チェック失敗', 'チェック失敗 (2)'],
+      } as const;
+      const [label, countLabel] = expected[language];
+      expect(getTranslator(language)('sidebar.sessionPrCiFailed')).toBe(label);
+      expect(getTranslator(language)('githubPrs.checksFailing')).toBe(label);
+      expect(
+        getTranslator(language)('sidebar.sessionPrCiFailedCount', {
+          count: 2,
+        }),
+      ).toBe(countLabel);
+    },
+  );
 });
 
 const AUTOFIX_PR_ENTRY_KEYS = [

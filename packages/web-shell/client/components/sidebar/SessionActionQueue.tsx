@@ -1,7 +1,8 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ListFilterIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { sessionActionMessages } from '../../i18n/session-action-queue';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -99,6 +100,19 @@ export function SessionActionQueue({
   const labels = sessionActionMessages[language] ?? sessionActionMessages.en;
   const { filter, open } = view;
   const complete = coverage === 'complete';
+  const status = useRef<HTMLDivElement>(null);
+  const retryButton = useRef<HTMLButtonElement | null>(null);
+  const setRetryButton = useCallback((node: HTMLButtonElement | null) => {
+    const previous = retryButton.current;
+    if (
+      !node &&
+      previous &&
+      getShadowAwareActiveElement(previous) === previous
+    ) {
+      status.current?.focus({ preventScroll: true });
+    }
+    retryButton.current = node;
+  }, []);
   const [retrying, setRetrying] = useState<'idle' | 'pending' | 'active'>(
     'idle',
   );
@@ -217,7 +231,12 @@ export function SessionActionQueue({
           aria-label={labels[filter]}
           className="min-w-0 px-2 text-xs text-foreground [overflow-wrap:anywhere]"
         >
-          <div role="status" className="px-2 py-1 text-muted-foreground">
+          <div
+            ref={status}
+            role="status"
+            tabIndex={-1}
+            className="px-2 py-1 text-muted-foreground"
+          >
             {labels[filter]}{' '}
             <bdi className="tabular-nums">{count(visible.length)}</bdi>
             {!complete && (
@@ -225,6 +244,7 @@ export function SessionActionQueue({
                 {labels[coverage]}
                 {(coverage !== 'loading' || retrying !== 'idle') && onRetry && (
                   <button
+                    ref={setRetryButton}
                     type="button"
                     className={`${control} underline aria-disabled:opacity-50`}
                     aria-disabled={coverage === 'loading' || undefined}

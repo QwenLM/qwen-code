@@ -473,11 +473,15 @@ public class JdbcManagedWorkspaceRegistry
 
     public ResolvedBinding resolveForCreation(String tenantId,
             String actorId, WorkspaceSelection selection) {
-        return resolve(tenantId, actorId, selection, true, false);
+        return resolve(tenantId, actorId, selection, true, false, true);
     }
 
     ResolvedBinding resolveForRead(String tenantId, String actorId, WorkspaceSelection selection) {
-        return resolve(tenantId, actorId, selection, false, false);
+        return resolve(tenantId, actorId, selection, false, false, true);
+    }
+
+    ResolvedBinding resolveForReader(String tenantId, String actorId, WorkspaceSelection selection) {
+        return resolve(tenantId, actorId, selection, false, false, false);
     }
 
     void lockSelectionForCreation(String tenantId, WorkspaceSelection selection) {
@@ -485,8 +489,9 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     private ResolvedBinding resolve(String tenantId, String actorId, WorkspaceSelection selection,
-            boolean lock, boolean requireOwner) {
-        return WorkspaceSelectionResolver.resolve(jdbc, this, tenantId, actorId, selection, lock, requireOwner);
+            boolean lock, boolean requireOwner, boolean requireCreate) {
+        return WorkspaceSelectionResolver.resolve(jdbc, this, tenantId, actorId, selection, lock, requireOwner,
+                requireCreate);
     }
 
     void requireSshNodeAccess(String tenantId, String actorId, String storageId) {
@@ -494,11 +499,11 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     ResolvedBinding resolveOwnedDirectory(String tenant, String actor, String workspace, String cwd) {
-        return resolve(tenant, actor, new WorkspaceSelection(workspace, cwd), true, true);
+        return resolve(tenant, actor, new WorkspaceSelection(workspace, cwd), true, true, true);
     }
 
     ResolvedBinding resolveOwnedDirectoryForRead(String tenant, String actor, String workspace, String cwd) {
-        return resolve(tenant, actor, new WorkspaceSelection(workspace, cwd), false, true);
+        return resolve(tenant, actor, new WorkspaceSelection(workspace, cwd), false, true, true);
     }
 
     static String descriptorRef(String configRef, String policyRef) {

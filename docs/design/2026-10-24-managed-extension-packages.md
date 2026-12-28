@@ -19,7 +19,8 @@ uses the installer's platform. Copying it would move the wrong bytes or secrets.
 The first profile supports static Skills and assets, commands, declarative agents,
 context, MCP, Hooks and versioned settings. It rejects dynamic Skill permissions,
 Hooks, model overrides and path activation, agent-private MCP/Hooks, executors,
-LSP, channels and workflows before lossy conversion. It does not build dependencies.
+LSP and channels before lossy conversion. Workflows are accepted but do not run
+([extension workflows](2026-12-25-managed-extension-workflows.md)). It does not build dependencies.
 The execution targets are local Linux, SSH Linux and opt-in native macOS developer
 process-group supervision. This is not full ordinary-CLI semantic compatibility.
 
@@ -89,7 +90,10 @@ nothing waits in admission. A second Turn, `recovery_required`, a recovery to pr
 content, a later reconfiguration and a command that differs from the receipt stay
 refused. A Turn cannot be marked as submitted to the Harness while the installation is
 unsettled, so an owner lost during activation leaves the original operation
-reconcilable. When the Session has never been bound to a Harness and another replica is
+reconcilable. Turns that were cancelled or failed before any possible submission, for
+example because no Harness claimed the Session in time, do not count against the
+bootstrap: the Harness that serves the next Turn still installs the initial selection.
+When the Session has never been bound to a Harness and another replica is
 still opening it, dispatch polls for that open for a few seconds, honouring cancellation
 and lease loss, before it spends its ordinary retries.
 

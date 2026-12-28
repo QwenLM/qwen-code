@@ -264,6 +264,72 @@ it.each([
   }
   render({ data: [] });
   expect(host.textContent).toContain('没有匹配');
+  if (coverage !== 'loading') {
+    expect(document.activeElement).toBe(host.querySelector('[role="status"]'));
+  }
+});
+
+it('does not steal focus if the user moves away during retry', () => {
+  render({ coverage: 'error' });
+  click('待我处理');
+  act(() => button('重试').focus());
+  click('重试');
+  render({ coverage: 'loading' });
+  const filter = button('筛选会话');
+  act(() => filter.focus());
+  render();
+  expect(document.activeElement).toBe(filter);
+});
+
+it('hands focus to the status region when unmounted inside a ShadowRoot host', () => {
+  const shadowHost = document.createElement('div');
+  document.body.append(shadowHost);
+  const shadow = shadowHost.attachShadow({ mode: 'open' });
+  const mount = document.createElement('div');
+  shadow.append(mount);
+  const shadowRoot = createRoot(mount);
+  function ShadowHarness({
+    coverage,
+  }: {
+    coverage: SessionActionQueueProps['coverage'];
+  }) {
+    const view = useSessionActionView('shadow-scope');
+    return (
+      <I18nProvider language="zh-CN">
+        <SessionActionQueue
+          view={view}
+          coverage={coverage}
+          rows={rows}
+          onSelect={onSelect}
+          onRetry={onRetry}
+        >
+          <div>tree</div>
+        </SessionActionQueue>
+      </I18nProvider>
+    );
+  }
+  const find = (label: string) => {
+    const item = Array.from(
+      shadow.querySelectorAll<HTMLElement>('button,[role="menuitemradio"]'),
+    ).find(
+      (el) =>
+        el.textContent?.startsWith(label) ||
+        el.getAttribute('aria-label') === label,
+    );
+    if (!item) throw new Error(`Missing ${label}`);
+    return item;
+  };
+  try {
+    act(() => shadowRoot.render(<ShadowHarness coverage="error" />));
+    act(() => find('待我处理').click());
+    act(() => find('重试').focus());
+    expect(shadow.activeElement).toBe(find('重试'));
+    act(() => shadowRoot.render(<ShadowHarness coverage="complete" />));
+    expect(shadow.activeElement?.getAttribute('role')).toBe('status');
+  } finally {
+    act(() => shadowRoot.unmount());
+    shadowHost.remove();
+  }
 });
 
 it('restores the selected category per daemon and ignores invalid preferences', () => {

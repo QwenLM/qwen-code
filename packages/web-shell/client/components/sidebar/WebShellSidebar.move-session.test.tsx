@@ -427,6 +427,34 @@ describe('WebShellSidebar move session', () => {
     },
   );
 
+  it('follows the open session after moving from a non-chat route', async () => {
+    connection.sessionId = 's1';
+    renderSidebar({}, 's1');
+    await flushSidebar();
+    window.history.replaceState(null, '', '/settings');
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    const completeMove = await startPendingMove();
+    connection.sessionId = null;
+    renderSidebar({}, 's1');
+    await act(async () => completeMove());
+    expect(loadSession).toHaveBeenCalledExactlyOnceWith('s1', OTHER_CWD);
+  });
+
+  it('does not follow a non-chat-route move after another in-app navigation', async () => {
+    connection.sessionId = 's1';
+    renderSidebar({}, 's1');
+    await flushSidebar();
+    window.history.replaceState(null, '', '/settings');
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    const completeMove = await startPendingMove();
+    window.history.replaceState(null, '', '/');
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    connection.sessionId = null;
+    renderSidebar({}, 's1');
+    await act(async () => completeMove());
+    expect(loadSession).not.toHaveBeenCalled();
+  });
+
   it('does not follow the move while browser history navigation is still loading', async () => {
     connection.sessionId = 's1';
     renderSidebar({}, 's1');
@@ -554,5 +582,239 @@ describe('WebShellSidebar move session', () => {
       '[data-web-shell-session-action-sheet]',
     );
     expect(sheet?.textContent).toContain('Move to workspace…');
+  });
+
+  it('hides Move to workspace for worktree sessions when session_move_worktree_v1 is not advertised', async () => {
+    active.sessions = [
+      {
+        ...makeSession('wt-1', 'Worktree session'),
+        workspaceCwd: '/tmp/project',
+        worktree: {
+          slug: 'feat-wt',
+          path: '/tmp/project/.qwen/worktrees/feat-wt',
+          branch: 'feat/wt',
+        },
+      },
+    ];
+    connection.capabilities = capabilities(['session_move_v1']);
+    workspace.capabilities = connection.capabilities;
+    renderSidebar();
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    expect(menuItem(menu, 'Move to workspace…')).toBeUndefined();
+  });
+
+  it('shows Move to workspace for worktree sessions when session_move_worktree_v1 is advertised', async () => {
+    active.sessions = [
+      {
+        ...makeSession('wt-1', 'Worktree session'),
+        workspaceCwd: '/tmp/project',
+        worktree: {
+          slug: 'feat-wt',
+          path: '/tmp/project/.qwen/worktrees/feat-wt',
+          branch: 'feat/wt',
+        },
+      },
+    ];
+    connection.capabilities = capabilities([
+      'session_move_v1',
+      'session_move_worktree_v1',
+    ]);
+    workspace.capabilities = connection.capabilities;
+    renderSidebar();
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    expect(menuItem(menu, 'Move to workspace…')).toBeDefined();
+  });
+
+  it('moves multiple selected sessions via the multi-select bulk move action', async () => {
+    active.sessions = [
+      {
+        ...makeSession('s1', 'First'),
+        workspaceCwd: '/tmp/project',
+      },
+      {
+        ...makeSession('s2', 'Second'),
+        workspaceCwd: '/tmp/project',
+      },
+    ];
+    workspace.client.moveSession.mockImplementation(
+      async (sessionId: string, opts: { targetCwd: string }) => ({
+        sessionId,
+        workspaceCwd: opts.targetCwd,
+      }),
+    );
+    renderSidebar();
+    await flushSidebar();
+
+    const selectToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select sessions"]',
+    );
+    expect(selectToggle).not.toBeNull();
+    act(() => click(selectToggle!));
+    await flushSidebar();
+
+    const checkboxes = [
+      ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
+    ];
+    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      click(checkboxes[0]!);
+      click(checkboxes[1]!);
+    });
+    await flushSidebar();
+
+    const bulkMoveBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-bulk-move]',
+    );
+    expect(bulkMoveBtn).not.toBeNull();
+    expect(bulkMoveBtn?.disabled).toBe(false);
+    act(() => click(bulkMoveBtn!));
+    await flushSidebar();
+
+    const targetButton = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.includes('/tmp/other'));
+    expect(targetButton).toBeDefined();
+    await act(async () => {
+      click(targetButton!);
+      await Promise.resolve();
+    });
+    await flushSidebar();
+
+    expect(workspace.client.moveSession).toHaveBeenCalledTimes(2);
+    expect(workspace.client.moveSession).toHaveBeenCalledWith('s1', {
+      targetCwd: '/tmp/other',
+      workspaceCwd: '/tmp/project',
+    });
+    expect(workspace.client.moveSession).toHaveBeenCalledWith('s2', {
+      targetCwd: '/tmp/other',
+      workspaceCwd: '/tmp/project',
+    });
+  });
+
+  it('moves the parent group even when the child is selected first', async () => {
+    active.sessions = [
+      {
+        ...makeSession('parent', 'Parent'),
+        workspaceCwd: '/tmp/project',
+      },
+      {
+        ...makeSession('child', 'Child'),
+        parentSessionId: 'parent',
+        workspaceCwd: '/tmp/project',
+      },
+    ];
+    workspace.client.moveSession.mockResolvedValue({
+      sessionId: 'parent',
+      workspaceCwd: OTHER_CWD,
+      movedSessionIds: ['parent', 'child'],
+    });
+    renderSidebar();
+    await flushSidebar();
+
+    const selectToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select sessions"]',
+    );
+    expect(selectToggle).not.toBeNull();
+    act(() => click(selectToggle!));
+    await flushSidebar();
+
+    const toggle = container.querySelector<HTMLElement>(
+      '[class*="sessionTreeToggle"]',
+    );
+    act(() => click(toggle!));
+    await flushSidebar();
+    const checkboxes = [
+      ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
+    ];
+    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      click(checkboxes[1]!);
+      click(checkboxes[0]!);
+    });
+    await flushSidebar();
+
+    const bulkMoveBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-bulk-move]',
+    );
+    expect(bulkMoveBtn).not.toBeNull();
+    act(() => click(bulkMoveBtn!));
+    await flushSidebar();
+
+    const targetButton = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.includes('/tmp/other'));
+    expect(targetButton).toBeDefined();
+    await act(async () => {
+      click(targetButton!);
+      await Promise.resolve();
+    });
+    await flushSidebar();
+
+    expect(workspace.client.moveSession).toHaveBeenCalledTimes(1);
+    expect(workspace.client.moveSession).toHaveBeenCalledWith('parent', {
+      targetCwd: '/tmp/other',
+      workspaceCwd: '/tmp/project',
+    });
+  });
+
+  it('does not follow the starting session when navigation changes during a bulk move', async () => {
+    connection.sessionId = 's2';
+    active.sessions = [makeSession('s1'), makeSession('s2')];
+    active.data = active.sessions;
+    const firstMove = Promise.withResolvers<DaemonSessionMoveResult>();
+    workspace.client.moveSession.mockImplementation((sessionId: string) =>
+      sessionId === 's1'
+        ? firstMove.promise
+        : Promise.resolve({ sessionId, workspaceCwd: OTHER_CWD }),
+    );
+    renderSidebar({}, 's2');
+    await flushSidebar();
+
+    const selectToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select sessions"]',
+    )!;
+    act(() => click(selectToggle));
+    await flushSidebar();
+    const checkboxes = [
+      ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
+    ];
+    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      click(checkboxes[0]!);
+      click(checkboxes[1]!);
+    });
+    await flushSidebar();
+
+    const bulkMoveBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-bulk-move]',
+    )!;
+    act(() => click(bulkMoveBtn));
+    await flushSidebar();
+    const targetBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.includes('/tmp/other'))!;
+    await act(async () => {
+      click(targetBtn);
+      await Promise.resolve();
+    });
+    expect(workspace.client.moveSession).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      window.history.replaceState(null, '', '/session/s9');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      firstMove.resolve({ sessionId: 's1', workspaceCwd: OTHER_CWD });
+    });
+    await flushSidebar();
+
+    expect(workspace.client.moveSession).toHaveBeenCalledTimes(2);
+    expect(loadSession).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/session/s9');
   });
 });

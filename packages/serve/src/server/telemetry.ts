@@ -1191,22 +1191,22 @@ function computeDaemonTelemetryRoute(
       attribution: 'handler_resolved',
     };
   }
-  if (method === 'GET' && /^\/workspace\/[^/]+\/sessions$/.test(path)) {
+  if (method === 'GET' && /^\/workspace\/[^/]+\/sessions$/i.test(path)) {
     return { route: 'GET /workspace/:id/sessions' };
   }
-  if (method === 'GET' && /^\/workspaces\/[^/]+\/sessions$/.test(path)) {
+  if (method === 'GET' && /^\/workspaces\/[^/]+\/sessions$/i.test(path)) {
     return { route: 'GET /workspace/:id/sessions' };
   }
   if (
     method === 'GET' &&
-    /^\/workspaces\/[^/]+\/sessions\/live-state$/.test(path)
+    /^\/workspaces\/[^/]+\/sessions\/live-state$/i.test(path)
   ) {
     return { route: 'GET /workspaces/:workspace/sessions/live-state' };
   }
-  if (method === 'GET' && /^\/workspace\/[^/]+\/session-info$/.test(path)) {
+  if (method === 'GET' && /^\/workspace\/[^/]+\/session-info$/i.test(path)) {
     return { route: 'GET /workspace/:id/session-info' };
   }
-  if (method === 'GET' && /^\/workspaces\/[^/]+\/session-info$/.test(path)) {
+  if (method === 'GET' && /^\/workspaces\/[^/]+\/session-info$/i.test(path)) {
     return { route: 'GET /workspace/:id/session-info' };
   }
   const workspaceArtifactCollection = path.match(
@@ -1349,7 +1349,13 @@ function computeDaemonTelemetryRoute(
   if (method === 'POST' && /^\/autofix-pr\/fleet\/audit$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/audit' };
   }
-  const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/[^/]+\/generated-ui\/events$/i.test(path)
+  ) {
+    return { route: 'GET /workspaces/:workspace/generated-ui/events' };
+  }
+  const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/i;
   const normalized = path.replace(pluralWorkspacePrefix, '/workspace');
   if (method === 'PATCH' && normalized === '/workspace/hooks/state') {
     return { route: 'PATCH /workspace/hooks/state' };
@@ -1359,6 +1365,18 @@ function computeDaemonTelemetryRoute(
   }
   if (pluralWorkspacePrefix.test(path)) {
     const suffix = normalized;
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      /^\/workspace\/generated-ui\/runtime$/i.test(suffix)
+    ) {
+      return { route: `${method} /workspaces/:workspace/generated-ui/runtime` };
+    }
+    if (
+      method === 'POST' &&
+      /^\/workspace\/generated-ui\/usage$/i.test(suffix)
+    ) {
+      return { route: 'POST /workspaces/:workspace/generated-ui/usage' };
+    }
     if (method === 'POST' && suffix === '/workspace/language') {
       return { route: 'POST /workspaces/:workspace/language' };
     }

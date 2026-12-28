@@ -779,10 +779,14 @@ export class HookRunner {
   private readonly reportedMissingCommands = new Set<string>();
   private missingCommandWarningEpoch = 0;
 
-  constructor(allowedHttpUrls?: string[], config?: Config) {
+  constructor(
+    allowedHttpUrls?: string[],
+    config?: Config,
+    allowPrivateNetworkHooks = config?.getAllowPrivateNetworkHooks(),
+  ) {
     this.httpRunner = new HttpHookRunner(
       allowedHttpUrls,
-      config?.getAllowPrivateNetworkHooks(),
+      allowPrivateNetworkHooks,
     );
     this.functionRunner = new FunctionHookRunner();
     this.promptRunner = config ? new PromptHookRunner(config) : null;

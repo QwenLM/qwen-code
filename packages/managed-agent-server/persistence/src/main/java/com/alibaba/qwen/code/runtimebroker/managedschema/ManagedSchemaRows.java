@@ -21,6 +21,7 @@ public final class ManagedSchemaRows {
             "is_accepted_complete",
             "is_activation_record",
             "is_archived",
+            "is_ask_user_question_enabled",
             "owner_only",
             "is_cancel_requested",
             "is_catalog_listed",

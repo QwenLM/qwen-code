@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test, type Locator, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -152,10 +153,7 @@ test('settings can turn off arrow-key prompt history across reloads', async ({
     exact: true,
   });
   const openUiSettings = async () => {
-    await page
-      .getByRole('button', { name: 'Settings', exact: true })
-      .first()
-      .click();
+    await openSidebarSettings(page);
     await page
       .getByRole('navigation', { name: 'Settings' })
       .getByRole('button', { name: /^UI/ })

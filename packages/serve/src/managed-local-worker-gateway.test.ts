@@ -104,6 +104,7 @@ describe('managed-local-worker-gateway', () => {
       publicUrl: 'https://gateway.example.com',
       providerUrl: 'http://127.0.0.1:9781',
       providerToken: VALID_PROVIDER_TOKEN,
+      managementTokenExplicit: false,
       providerId: 'worker-gateway',
       healthPath: '/healthz',
     });

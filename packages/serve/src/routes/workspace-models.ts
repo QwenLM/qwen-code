@@ -75,7 +75,7 @@ import type { ServeModelProviderRuntimeSyncResult } from '../types.js';
 type PersistSettings = (
   workspace: string,
   writes: WorkspaceSettingsWrite[],
-  assertGenerationOpen?: () => void,
+  assertGenerationOpen?: (scope?: SettingScope) => void,
   snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
 ) => Promise<void>;
 
@@ -477,19 +477,27 @@ export function registerWorkspaceModelsRoutes(
       const writtenScopes = [
         ...new Set(plan.writes.map((write) => write.scope)),
       ];
-      const snapshotScopes = (source: typeof loaded) =>
-        JSON.stringify(
-          writtenScopes.map((scope) => source.forScope(scope).originalSettings),
-        );
-      const scopeSnapshot = snapshotScopes(loaded);
-      let checked = false;
-      const assertCanPersist = () => {
+      // Compare each scope against the plan-time snapshot right before that
+      // scope commits, so a concurrent write that lands after the initial
+      // check but before a later scope's whole-record replacement is caught.
+      const scopeSnapshots = new Map(
+        writtenScopes.map((scope) => [
+          scope,
+          JSON.stringify(loaded.forScope(scope).originalSettings),
+        ]),
+      );
+      const assertCanPersist = (commitScope?: SettingScope) => {
         target.assertGenerationOpen();
-        if (checked) return;
-        if (snapshotScopes(loadMutableSettings(target)) !== scopeSnapshot) {
-          throw conflict;
+        const fresh = loadMutableSettings(target);
+        const scopesToCheck = commitScope ? [commitScope] : writtenScopes;
+        for (const scope of scopesToCheck) {
+          if (
+            JSON.stringify(fresh.forScope(scope).originalSettings) !==
+            scopeSnapshots.get(scope)
+          ) {
+            throw conflict;
+          }
         }
-        checked = true;
       };
 
       try {

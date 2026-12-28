@@ -89,7 +89,8 @@ async function openSession(page: Page, baseURL: string | undefined) {
     }
     await voice('trigger').tap();
     await expect(voice('pill')).toBeVisible();
-    if (streaming) await expect(voice('interim')).toHaveText(text);
+    if (streaming)
+      await expect(voice('interim')).toHaveJSProperty('textContent', text);
   };
   const finalize = async (text = spoken) => {
     await expect.poll(() => Boolean(finish)).toBe(true);
@@ -216,17 +217,50 @@ test('a selected file tag alone requires editing before send', async ({
   await expect(tag).toContainText('notes.md');
 });
 
-test('a command prefix in a stopped final requires review without Send', async ({
+for (const { command, label } of [
+  { command: '!pwd', label: 'ascii-plain' },
+  { command: '！pwd', label: 'fullwidth-plain' },
+  { command: '　！pwd', label: 'fullwidth-ideographic-space' },
+]) {
+  test(`a stopped ${label} command final requires review without Send`, async ({
+    page,
+    baseURL,
+  }) => {
+    const { start, voice, finalize, submissions } = await openSession(
+      page,
+      baseURL,
+    );
+    await start(true);
+    await voice('pill').tap();
+    await finalize(command);
+    await expect(voice('review-text')).toHaveJSProperty(
+      'textContent',
+      command.trimStart(),
+    );
+    await expect(voice('review-send')).toHaveCount(0);
+    await expect(voice('edit')).toBeVisible();
+    await expect(voice('discard')).toBeVisible();
+    expect(submissions).toEqual([]);
+  });
+}
+
+test('a reviewed full-width command submits through the shell path', async ({
   page,
   baseURL,
 }) => {
-  const { start, voice, finalize } = await openSession(page, baseURL);
+  const { start, voice, finalize, editor, submissions } = await openSession(
+    page,
+    baseURL,
+  );
   await start(true);
   await voice('pill').tap();
-  await finalize('!pwd');
-  await expect(voice('review-text')).toHaveText('!pwd');
-  await expect(voice('review-send')).toHaveCount(0);
-  await expect(voice('discard')).toBeVisible();
+  await finalize('！pwd');
+  await expect(voice('review-text')).toHaveJSProperty('textContent', '！pwd');
+  await voice('edit').tap();
+  await expect(editor).toHaveValue('！pwd ');
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => submissions.length).toBe(1);
+  expect(submissions[0]).toMatch(/\/shell$/);
 });
 
 for (const stage of ['finalization', 'review']) {
@@ -282,6 +316,7 @@ test('expanding after Stop preserves the selection made before final', async ({
   );
   await finalize();
   await expect(editor).toHaveValue(`${combined} `);
+  await expect(editor).not.toBeFocused();
   expect(submissions).toEqual([]);
 });
 
@@ -392,33 +427,26 @@ test('an empty ordinary draft can discard then send a batch transcript in place'
   await expectSent(spoken);
 });
 
-test('a command prefix in the final transcript requires review after direct Send', async ({
-  page,
-  baseURL,
-}) => {
-  const { start, voice, finalize, expectEditing } = await openSession(
+for (const { command, label } of [
+  { command: '!pwd', label: 'ascii-plain' },
+  { command: ' !pwd', label: 'ascii-space' },
+  { command: '！pwd', label: 'fullwidth-plain' },
+  { command: '　！pwd', label: 'fullwidth-ideographic-space' },
+]) {
+  test(`a ${label} command final requires review after direct Send`, async ({
     page,
     baseURL,
-  );
-  await start(true);
-  await voice('send').tap();
-  await finalize('!pwd');
-  await expectEditing('!pwd');
-});
-
-test('a leading-whitespace command final requires review after direct Send', async ({
-  page,
-  baseURL,
-}) => {
-  const { start, voice, finalize, expectEditing } = await openSession(
-    page,
-    baseURL,
-  );
-  await start(true);
-  await voice('send').tap();
-  await finalize(' !pwd');
-  await expectEditing('!pwd');
-});
+  }) => {
+    const { start, voice, finalize, expectEditing } = await openSession(
+      page,
+      baseURL,
+    );
+    await start(true);
+    await voice('send').tap();
+    await finalize(command);
+    await expectEditing(command.trimStart());
+  });
+}
 
 test('a hidden draft arriving during direct Send is retained for review', async ({
   page,
@@ -433,11 +461,18 @@ test('a hidden draft arriving during direct Send is retained for review', async 
   await expectEditing(combined);
 });
 
-test('a command preview hides direct Send during recording', async ({
-  page,
-  baseURL,
-}) => {
-  const { start, voice } = await openSession(page, baseURL);
-  await start(true, '!pwd');
-  await expect(voice('send')).toHaveCount(0);
-});
+for (const { command, label } of [
+  { command: '!pwd', label: 'ascii-plain' },
+  { command: '！pwd', label: 'fullwidth-plain' },
+  { command: ' ！pwd', label: 'fullwidth-ascii-space' },
+  { command: '　！pwd', label: 'fullwidth-ideographic-space' },
+]) {
+  test(`a ${label} command preview hides direct Send during recording`, async ({
+    page,
+    baseURL,
+  }) => {
+    const { start, voice } = await openSession(page, baseURL);
+    await start(true, command);
+    await expect(voice('send')).toHaveCount(0);
+  });
+}

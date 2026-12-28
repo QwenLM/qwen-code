@@ -439,7 +439,7 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
     ]);
     expect(projected.failures).toEqual({
       byKind: { http: 1 },
-      recent: [{ at: 500, kind: '429' }],
+      recent: [{ executionId: 'e5', at: 500, kind: '429' }],
     });
     expect(summarizeSessionUsage(snapshot).total).toBe(110);
   });
@@ -475,13 +475,7 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
     const bucketO = {
       ...bucket,
       requests: { ...bucket.requests, total: 2, success: 1, error: 1 },
-      tokens: {
-        prompt: 50,
-        candidates: 5,
-        total: 55,
-        cached: 10,
-        thoughts: 0,
-      },
+      tokens: { prompt: 50, candidates: 5, total: 55, cached: 10, thoughts: 0 },
       failures: { http: 0, transport: 0, timeout: 1, other: 0 },
     };
     const sessionTotals = {
@@ -515,12 +509,7 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
             nameTruncated: true,
             metrics: bucketA,
           },
-          {
-            key: keyB,
-            name: null,
-            nameTruncated: false,
-            metrics: bucketB,
-          },
+          { key: keyB, name: null, nameTruncated: false, metrics: bucketB },
         ],
         overflow: bucketO,
         recent: [
@@ -583,7 +572,7 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
     ]);
     expect(snapshot.models[modelKey]!.failures).toEqual({
       byKind: { http: 1 },
-      recent: [{ at: 110, kind: '500' }],
+      recent: [{ executionId: 'a-err', at: 110, kind: '500' }],
     });
     expect(snapshot.models[keyB]!.label).toBe('b'.repeat(12));
     expect(snapshot.models[keyB]!.tokens.total).toBe(220);
@@ -593,7 +582,7 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
     ]);
     expect(snapshot.models[keyB]!.failures).toEqual({
       byKind: { transport: 1 },
-      recent: [{ at: 210, kind: 'transport' }],
+      recent: [{ executionId: 'b-err', at: 210, kind: 'transport' }],
     });
     expect(snapshot.models.overflow!.label).toBe('Other models');
     expect(snapshot.models.overflow!.tokens.total).toBe(55);
@@ -603,7 +592,7 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
     ]);
     expect(snapshot.models.overflow!.failures).toEqual({
       byKind: { timeout: 1 },
-      recent: [{ at: 310, kind: 'timeout' }],
+      recent: [{ executionId: 'o-err', at: 310, kind: 'timeout' }],
     });
   });
 
@@ -719,8 +708,8 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
     expect(snapshot.models[modelKey]!.failures).toEqual({
       byKind: { transport: 1, other: 1 },
       recent: [
-        { at: 10, kind: 'transport' },
-        { at: 20, kind: 'unknown' },
+        { executionId: 'f1', at: 10, kind: 'transport' },
+        { executionId: 'f2', at: 20, kind: 'unknown' },
       ],
     });
   });

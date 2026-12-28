@@ -165,6 +165,7 @@ interface CatalogEntry {
   desiredRevision: number;
   acceptedRevision: number;
   runningRevision?: number;
+  runningRequest?: number;
   runningPromise?: Promise<void>;
   runningStaged?: boolean;
   queuedJob?: QueueJob;
@@ -763,6 +764,28 @@ export class SessionCatalogStore {
     return this.queueSequence;
   }
 
+  getPendingHeadSequences(workspaces: ReadonlySet<string>): number[] {
+    const sequences: number[] = [];
+    for (const entry of this.entries.values()) {
+      const { query, queuedJob, runningRequest, stagedRequest } = entry;
+      if (
+        query.routeKind !== 'qualified' ||
+        query.options.cursor !== undefined ||
+        !workspaces.has(query.workspaceCwd)
+      )
+        continue;
+      if (queuedJob) sequences.push(queuedJob.sequence + 1);
+      if (runningRequest !== undefined) sequences.push(runningRequest);
+      // A staged read can finish before the workspace commits its pages.
+      if (
+        stagedRequest !== undefined &&
+        stagedRequest > (entry.loadedRequest ?? 0)
+      )
+        sequences.push(stagedRequest);
+    }
+    return sequences.sort((a, b) => a - b);
+  }
+
   // Unlike generic page notifications, only a new server snapshot can
   // certify that absent sessions are no longer active.
   subscribeQualifiedWorkspaceHead(
@@ -774,16 +797,16 @@ export class SessionCatalogStore {
     ) => void,
   ): () => void {
     const baseline = this.queueSequence;
-    const seenByKey = new Map<string, number>();
+    const seenByEntry = new WeakMap<CatalogEntry, number>();
     return this.subscribeWorkspacePages(workspaceCwd, () => {
       const ready: Array<{
-        key: string;
+        entry: CatalogEntry;
         page: DaemonSessionListPage;
         options: DaemonSessionListPageOptions;
         sequence: number;
       }> = [];
       for (const entry of this.entries.values()) {
-        const seen = seenByKey.get(entry.key) ?? baseline;
+        const seen = seenByEntry.get(entry) ?? baseline;
         if (
           entry.loadedRequest === undefined ||
           entry.loadedRequest <= seen ||
@@ -798,7 +821,7 @@ export class SessionCatalogStore {
         )
           continue;
         ready.push({
-          key: entry.key,
+          entry,
           page: entry.snapshot.page,
           options: entry.query.options,
           sequence: entry.loadedRequest,
@@ -806,7 +829,7 @@ export class SessionCatalogStore {
       }
       ready.sort((a, b) => a.sequence - b.sequence);
       for (const item of ready) {
-        seenByKey.set(item.key, item.sequence);
+        seenByEntry.set(item.entry, item.sequence);
         listener(item.page, item.sequence, item.options);
       }
     });
@@ -2350,6 +2373,7 @@ export class SessionCatalogStore {
     if (job.background) this.activeBackgroundRequests += 1;
 
     const sequence = job.sequence + 1;
+    entry.runningRequest = sequence;
     const request = this.fetchPage(entry.query);
     let completion: Promise<void>;
     if (job.staged) {
@@ -2433,6 +2457,7 @@ export class SessionCatalogStore {
     revision: number,
   ): void {
     entry.runningRevision = undefined;
+    entry.runningRequest = undefined;
     entry.runningPromise = undefined;
     entry.runningStaged = undefined;
     this.activeRequests -= 1;
