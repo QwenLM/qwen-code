@@ -10,7 +10,7 @@
 
 `daemon-agent-learning.ts` 按实例维护内存日志。第二份审计文件可能在学习删除中途崩溃或离线撤权后残留，因此重启即丢弃观察。仅保留工作区 ID、案例 UUID 和版本、本地时间戳、动作、可选派发剧本、枚举化 PR 信号及可选脱敏 M6 `usage`（`configuredModel`、`responseModel`、`inputTokens`、`outputTokens`、`cacheReadTokens`、`cacheCreationTokens`）。畸形用量会被丢弃但不影响有效观察入账。绝不复制模型文本、`reason`、`expectedOutcome`、思考内容、价格猜测、外部证据、会话 ID 或凭证。
 
-在写入、按作用域读取及复核时，按当前本地信任、授权范围、学习开关、retentionDays 和全局 maxEpisodes 清理。有效模式为 `off` 时清空日志，包括因模型撤权而临时停用的情况。过期按需处理，无法感知两次检查之间的瞬时变更。读取返回独立副本。删除 episode 时同步清理对应观察，不改变 episode 计数。删除之后才完成的计划若仍获授权，视为新观察。
+在写入、按作用域读取及复核时，按当前本地信任、授权范围、学习开关、retentionDays 和全局 maxEpisodes 清理。有效模式为 `off` 时清空日志，包括因模型撤权而临时停用的情况。过期按需处理，无法感知两次检查之间的瞬时变更。读取返回独立副本。仅在 episode 删除成功后清理对应观察，即使删除的 episode 数量为零也要清理。删除失败时保留观察记录。`deletedCount` 仅统计 episode。删除之后才完成的计划若仍获授权，视为新观察。
 
 ## 验收
 

@@ -458,11 +458,12 @@ export function createDaemonInboxLearning(
       store: {
         list: episodeStore.list,
         clear(workspaceId) {
+          const result = episodeStore.clear(workspaceId);
           observations =
             workspaceId === undefined
               ? []
               : observations.filter((row) => row.workspaceId !== workspaceId);
-          return episodeStore.clear(workspaceId);
+          return result;
         },
       },
       backfill,

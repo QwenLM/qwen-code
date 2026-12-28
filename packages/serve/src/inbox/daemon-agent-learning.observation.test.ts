@@ -22,6 +22,7 @@ import {
   observationFixture,
 } from './daemon-agent-learning.test-helper.js';
 import { resolveInboxEpisodesFilePath } from './episode-store.js';
+import { listenForInboxTest } from './inbox-fixtures.test-helper.js';
 
 const AUTH = { Authorization: 'Bearer primary-token' };
 
@@ -170,20 +171,22 @@ it('clears scoped and global observations without creating or counting episodes'
     workspaceIds: ['ws-a', 'ws-b'],
   });
   const { app, handle } = makeLearning(settings);
+  const http = request(await listenForInboxTest(app));
   const path = '/daemon/inbox/agent/learning/episodes';
   handle.recordObservation(observationFixture);
   handle.recordObservation({ ...observationFixture, workspaceId: 'ws-b' });
   expect(handle.listObservations('ws-a')).toHaveLength(1);
   expect(makeLearning(settings).handle.listObservations('ws-a')).toEqual([]);
   expect(existsSync(resolveInboxEpisodesFilePath(auditFilePath))).toBe(false);
-  await request(app)
+  await http
     .delete(`${path}?workspaceId=ws-a`)
     .set(AUTH)
     .expect(200, { deletedCount: 0 });
   expect(handle.listObservations('ws-a')).toEqual([]);
   expect(handle.listObservations('ws-b')).toHaveLength(1);
-  await request(app).delete(path).set(AUTH).expect(200, { deletedCount: 0 });
+  await http.delete(path).set(AUTH).expect(200, { deletedCount: 0 });
   expect(handle.listObservations('ws-b')).toEqual([]);
+  expect(existsSync(resolveInboxEpisodesFilePath(auditFilePath))).toBe(false);
 });
 
 it('records playbook-less observations without inventing a playbook', () => {

@@ -414,6 +414,15 @@ describe('completeInboxDecisionWithUsage', () => {
     [
       'anthropic',
       {
+        input_tokens: 12,
+        output_tokens: 7,
+        cache_read_input_tokens: 8,
+        cache_creation_input_tokens: 0,
+      },
+    ],
+    [
+      'anthropic',
+      {
         input_tokens: 9,
         output_tokens: 7,
         cache_read_input_tokens: 8,
@@ -445,7 +454,7 @@ describe('completeInboxDecisionWithUsage', () => {
           outputTokens: 7,
           cacheReadTokens: 8,
           ...('cache_creation_input_tokens' in usage
-            ? { cacheCreationTokens: 3 }
+            ? { cacheCreationTokens: usage.cache_creation_input_tokens }
             : {}),
         },
       });
@@ -459,6 +468,8 @@ describe('completeInboxDecisionWithUsage', () => {
 
   it.each([
     ['openai', {}],
+    ['openai', { model: 'not a model id' }],
+    ['gemini', { modelVersion: 'a'.repeat(129) }],
     ['openai', { usage: { prompt_tokens: '2' } }],
     [
       'openai',

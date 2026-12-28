@@ -6,8 +6,11 @@
 
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -41,6 +44,7 @@ import {
   LEARNING_TEST_NOW,
   makeLearningHarness,
   makeLearningSettings,
+  observationFixture,
 } from './daemon-agent-learning.test-helper.js';
 
 const AUTH = { Authorization: 'Bearer primary-token' };
@@ -306,6 +310,36 @@ function readEpisodes() {
 }
 
 describe('daemon inbox learning regressions', () => {
+  it.each(['', '?workspaceId=ws-a'])(
+    'keeps observations until DELETE /episodes%s succeeds',
+    async (query) => {
+      const { app, handle } = makeLearning(makeSettings());
+      const item = makeCase();
+      handle.recordDecision(
+        item,
+        { revision: 3, decisionId: 'dec-1', choice: 'accept' },
+        item,
+      );
+      handle.recordObservation(observationFixture);
+      expect(handle.listObservations('ws-a')).toHaveLength(1);
+
+      const http = request(await listenForInboxTest(app));
+      const clear = () =>
+        http.delete(`/daemon/inbox/agent/learning/episodes${query}`).set(AUTH);
+      const file = resolveInboxEpisodesFilePath(auditFilePath);
+      renameSync(file, `${file}.saved`);
+      mkdirSync(file);
+      await clear().expect(503);
+      rmdirSync(file);
+      renameSync(`${file}.saved`, file);
+      expect(handle.listObservations('ws-a')).toHaveLength(1);
+
+      await clear().expect(200, { deletedCount: 1 });
+      expect(readEpisodes()).toEqual([]);
+      expect(handle.listObservations('ws-a')).toEqual([]);
+    },
+  );
+
   it.each([
     ['private receipt', 'agent_private'],
     ['inbox-agent', 'agent_private'],

@@ -519,7 +519,7 @@ interface DecisionTokens {
 const count = z
   .int()
   .nonnegative()
-  .nullish()
+  .nullable()
   .transform((value) => value ?? undefined)
   .optional();
 const safeModelId = z
