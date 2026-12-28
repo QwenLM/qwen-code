@@ -4,7 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setImmediate as tick } from 'node:timers/promises';
+import { RequestError } from '@agentclientprotocol/sdk';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ACTIVE_WORK_HEARTBEAT_VERSION,
+  ACTIVE_WORK_HEARTBEAT_META_KEY,
+  ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
+  ACTIVE_WORK_HOLD_CATEGORIES,
+  ACTIVE_WORK_NOTIFICATION_METHOD,
+  SESSION_RETIREMENT_RECEIPT_META_KEY,
+} from '../index.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import {
   SessionNotFoundError,
@@ -12,6 +26,7 @@ import {
 } from '../bridgeErrors.js';
 import { SERVE_CONTROL_EXT_METHODS } from '../status.js';
 import { makeBridge, makeChannel, WS_A } from '../internal/testUtils.js';
+import { createApprovalModeGuardTracker } from './approval-mode-guard.js';
 
 const MODE_CHANGED = /approval mode changed during delegation/i;
 
@@ -36,7 +51,157 @@ function makeModes(currentModeId: ApprovalMode) {
   };
 }
 
+describe('approval mode guard tracker', () => {
+  function setup() {
+    const entry = { approvalModePublishGeneration: 0 };
+    const reload = { generation: 0, inFlight: 0 };
+    let currentId: string;
+    const hasLiveEntry = (id: string) => id === 'live' || id === currentId;
+    const tracker = createApprovalModeGuardTracker({
+      hasLiveEntry,
+      getLiveEntry: (id) => (hasLiveEntry(id) ? entry : undefined),
+      assertLiveEntry: () => reload,
+      assertBridgeActive: () => {},
+    });
+    const capture = (id: string) => {
+      currentId = id;
+      return tracker.captureGuard(id, { allowIdleEviction: true });
+    };
+    return { tracker, reload, capture };
+  }
+
+  it('retains live histories and invalidates the oldest evicted guard at capacity', () => {
+    const { capture } = setup();
+    const live = capture('live');
+    const evicted = capture('evicted');
+    for (let i = 2; i < 4096; i++) capture(String(i));
+    expect(evicted).not.toThrow();
+    capture('overflow');
+    expect(live).not.toThrow();
+    expect(evicted).toThrow(MODE_CHANGED);
+  });
+
+  it('checks channel and workspace reloads independently during capture', async () => {
+    const { tracker, reload, capture } = setup();
+    reload.inFlight++;
+    expect(() => capture('live')).toThrow(MODE_CHANGED);
+    reload.inFlight--;
+    const gate = deferred();
+    const otherChannel = { generation: 0, inFlight: 0 };
+    const pending = tracker.trackReload(otherChannel, gate.promise);
+    expect(() => capture('live')).toThrow(MODE_CHANGED);
+    gate.resolve();
+    await pending;
+    expect(() => capture('live')).not.toThrow();
+  });
+});
+
 describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
+  it.each(['delete', 'kill', 'retire'] as const)(
+    'blocks pending and confirmed %s',
+    async (operation) => {
+      const root = mkdtempSync(join(tmpdir(), 'guard-'));
+      const sessionId = randomUUID();
+      const entered = deferred();
+      const release = deferred();
+      const v = ACTIVE_WORK_HEARTBEAT_VERSION;
+      const handle = makeChannel({
+        initializeImpl: () => ({
+          protocolVersion: 1,
+          _meta: {
+            [SESSION_RETIREMENT_RECEIPT_META_KEY]: 1,
+            [ACTIVE_WORK_HEARTBEAT_META_KEY]: {
+              v,
+              intervalMs: ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
+              categories: [...ACTIVE_WORK_HOLD_CATEGORIES],
+            },
+          },
+        }),
+        newSessionImpl: () => ({ sessionId }),
+        extMethodImpl: async (method, params) => {
+          if (method !== SERVE_CONTROL_EXT_METHODS.sessionClose) return {};
+          entered.resolve();
+          await release.promise;
+          return {
+            closed: true,
+            holds: [],
+            sessionId,
+            retirementOperationId: params['retirementOperationId'],
+          };
+        },
+      });
+      const bridge = makeBridge({
+        boundWorkspace: root,
+        artifactSnapshotRuntimeBaseDir: root,
+        channelFactory: async () => handle.channel,
+      });
+      try {
+        await bridge.spawnOrAttach({ workspaceCwd: root });
+        const guard = bridge.captureSessionApprovalModeGuard(sessionId, {
+          allowIdleEviction: true,
+        });
+        await handle.agentConnection.extNotification(
+          ACTIVE_WORK_NOTIFICATION_METHOD,
+          { v, seq: 1, sessions: [{ sessionId, holds: [] }] },
+        );
+        await tick();
+        const closing =
+          operation === 'retire'
+            ? bridge.retireSessionIfIdle!({
+                sessionId,
+                operationId: randomUUID(),
+                eventEpoch: bridge.getSessionEventEpoch(sessionId),
+              })
+            : operation === 'kill'
+              ? bridge.killSession(sessionId)
+              : bridge.closeSession(sessionId, undefined, {
+                  forDeletion: true,
+                });
+        await entered.promise;
+        expect(guard).toThrow(SessionNotFoundError);
+        release.resolve();
+        const result = await closing;
+        if (operation === 'retire')
+          expect(result).toMatchObject({ state: 'retired' });
+        expect(bridge.sessionCount).toBe(0);
+        expect(guard).toThrow(SessionNotFoundError);
+      } finally {
+        release.resolve();
+        await bridge.shutdown();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('restores the guard after definitive refusal, not after channel exit', async () => {
+    const handle = makeChannel({
+      extMethodImpl: (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose)
+          throw new RequestError(-32603, 'refused');
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const guard = bridge.captureSessionApprovalModeGuard(sessionId, {
+        allowIdleEviction: true,
+      });
+      await expect(bridge.killSession(sessionId)).resolves.toBe(false);
+      expect(guard).not.toThrow();
+      await expect(
+        bridge.closeSession(sessionId, undefined, { forDeletion: true }),
+      ).rejects.toThrow(/refused/);
+      expect(guard).not.toThrow();
+      handle.crash({ exitCode: 1, signalCode: null });
+      await tick();
+      expect(bridge.sessionCount).toBe(0);
+      expect(guard).toThrow(SessionNotFoundError);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('keeps default strict guard failing with SessionNotFoundError after idle close or reload', async () => {
     const bridge = makeBridge({
       maxDetachedRetainedSessions: 0,
@@ -106,6 +271,8 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
             modes: makeModes(persistedMode),
           }),
           extMethodImpl: (method) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode)
+              return { previous: persistedMode, current: persistedMode };
             if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
               return { closed: true };
             }
@@ -127,6 +294,7 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
       await bridge.resumeSession({
         sessionId: caller.sessionId,
         workspaceCwd: WS_A,
+        approvalMode: persistedMode,
       });
       expect(bridge.sessionCount).toBe(1);
       expect(() => callerGuard()).not.toThrow();
@@ -162,6 +330,8 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
             modes: makeModes(persistedMode),
           }),
           extMethodImpl: (method) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode)
+              return { previous: persistedMode, current: persistedMode };
             if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
               return { closed: true };
             }
@@ -202,82 +372,107 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
     }
   });
 
-  it('rejects in-flight and completed mode changes on a reloaded caller, even after re-eviction', async () => {
-    let persistedMode = ApprovalMode.DEFAULT;
-    let modeGate = deferred<Record<string, unknown>>();
-    const bridge = makeBridge({
-      maxDetachedRetainedSessions: 0,
-      sessionPromptSettledCloseGraceMs: 0,
-      channelFactory: async () =>
-        makeChannel({
-          initializeImpl: () => ({
-            protocolVersion: 1,
-            agentInfo: { name: 'fake', version: '0' },
-            authMethods: [],
-            agentCapabilities: { loadSession: true },
-          }),
-          newSessionImpl: () => ({
-            sessionId: 'caller-reloaded-change',
-            modes: makeModes(persistedMode),
-          }),
-          resumeSessionImpl: () => ({
-            modes: makeModes(persistedMode),
-          }),
-          extMethodImpl: async (method, params) => {
-            if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
-              return { closed: true };
-            }
-            if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode) {
-              const previous = persistedMode;
-              const next = params['mode'] as ApprovalMode;
-              await modeGate.promise;
-              persistedMode = next;
-              return { previous, current: next };
-            }
-            return {};
-          },
-        }).channel,
-    });
-    try {
-      const caller = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const callerGuard = bridge.captureSessionApprovalModeGuard(
-        caller.sessionId,
-        { allowIdleEviction: true },
-      );
-
-      await bridge.detachClient(caller.sessionId, caller.clientId);
-      expect(bridge.sessionCount).toBe(0);
-
-      const resumed = await bridge.resumeSession({
-        sessionId: caller.sessionId,
-        workspaceCwd: WS_A,
+  it.each(['before', 'after'])(
+    'rejects mode changes on a resumed caller closed %s the RPC settles',
+    async (when) => {
+      let persistedMode = ApprovalMode.DEFAULT;
+      const modeGate = deferred();
+      const entered = deferred();
+      let nextId = 1;
+      const bridge = makeBridge({
+        sessionScope: 'thread',
+        maxDetachedRetainedSessions: 0,
+        sessionPromptSettledCloseGraceMs: 0,
+        channelFactory: async () =>
+          makeChannel({
+            initializeImpl: () => ({
+              protocolVersion: 1,
+              agentInfo: { name: 'fake', version: '0' },
+              authMethods: [],
+              agentCapabilities: { loadSession: true },
+            }),
+            newSessionImpl: () => ({
+              sessionId: `caller-reloaded-change-${nextId++}`,
+              modes: makeModes(persistedMode),
+            }),
+            resumeSessionImpl: () => ({
+              modes: makeModes(persistedMode),
+            }),
+            extMethodImpl: async (method, params) => {
+              if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+                return { closed: true };
+              }
+              if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode) {
+                const previous = persistedMode;
+                const next = params['mode'] as ApprovalMode;
+                entered.resolve();
+                await modeGate.promise;
+                persistedMode = next;
+                return { previous, current: next };
+              }
+              return {};
+            },
+          }).channel,
       });
-      expect(() => callerGuard()).not.toThrow();
+      try {
+        const caller = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const callerGuard = bridge.captureSessionApprovalModeGuard(
+          caller.sessionId,
+          { allowIdleEviction: true },
+        );
 
-      modeGate = deferred();
-      const changePromise = bridge.setSessionApprovalMode(
-        caller.sessionId,
-        ApprovalMode.YOLO,
-        { persist: false },
-      );
-      await Promise.resolve();
-      expect(() => callerGuard()).toThrow(MODE_CHANGED);
+        await bridge.detachClient(caller.sessionId, caller.clientId);
+        expect(bridge.sessionCount).toBe(0);
 
-      modeGate.resolve({});
-      await changePromise;
-      expect(() => callerGuard()).toThrow(MODE_CHANGED);
+        const resumed = await bridge.resumeSession({
+          sessionId: caller.sessionId,
+          workspaceCwd: WS_A,
+        });
+        expect(() => callerGuard()).not.toThrow();
 
-      await bridge.detachClient(caller.sessionId, resumed.clientId);
-      expect(bridge.sessionCount).toBe(0);
-      expect(() => callerGuard()).toThrow(MODE_CHANGED);
-    } finally {
-      await bridge.shutdown();
-    }
-  });
+        const liveGuard = bridge.captureSessionApprovalModeGuard(
+          caller.sessionId,
+          {
+            allowIdleEviction: true,
+          },
+        );
+        if (when === 'before')
+          await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const changePromise = bridge.setSessionApprovalMode(
+          caller.sessionId,
+          ApprovalMode.YOLO,
+          { persist: false },
+        );
+        await entered.promise;
+        expect(liveGuard).toThrow(MODE_CHANGED);
+        expect(callerGuard).toThrow(MODE_CHANGED);
 
-  it('rejects evicted caller guards on workspace settings reload (with or without a live channel) and ignores generatedUiOnly', async () => {
+        if (when === 'before') {
+          await bridge.closeSession(caller.sessionId);
+          expect(bridge.sessionCount).toBe(1);
+          expect(callerGuard).toThrow(MODE_CHANGED);
+        }
+        modeGate.resolve();
+        await changePromise;
+        expect(callerGuard).toThrow(MODE_CHANGED);
+        if (when === 'after') {
+          await bridge.detachClient(caller.sessionId, resumed.clientId);
+          expect(bridge.sessionCount).toBe(0);
+          expect(callerGuard).toThrow(MODE_CHANGED);
+        }
+      } finally {
+        modeGate.resolve();
+        await bridge.shutdown();
+      }
+    },
+  );
+
+  it('invalidates evicted callers only for settings reloads, with or without a live channel', async () => {
     let nextId = 1;
+    const entered = deferred();
+    const gate = deferred<Record<string, unknown>>();
     const bridge = makeBridge({
+      sessionScope: 'thread',
       maxDetachedRetainedSessions: 0,
       sessionPromptSettledCloseGraceMs: 0,
       channelFactory: async () =>
@@ -286,7 +481,14 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
             sessionId: `ws-reload-${nextId++}`,
             modes: makeModes(ApprovalMode.YOLO),
           }),
-          extMethodImpl: (method) => {
+          extMethodImpl: (method, params) => {
+            if (
+              method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+              !params['generatedUiOnly']
+            ) {
+              entered.resolve();
+              return gate.promise;
+            }
             if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
               return { closed: true };
             }
@@ -297,6 +499,8 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
     try {
       const caller = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       const sibling = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(sibling.sessionId).not.toBe(caller.sessionId);
+      expect(bridge.sessionCount).toBe(2);
       const guardWhileLiveSibling = bridge.captureSessionApprovalModeGuard(
         caller.sessionId,
         { allowIdleEviction: true },
@@ -311,21 +515,35 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
       );
       expect(() => guardWhileLiveSibling()).not.toThrow();
 
-      await bridge.invokeWorkspaceCommand(
+      const captureSibling = () =>
+        bridge.captureSessionApprovalModeGuard(sibling.sessionId, {
+          allowIdleEviction: true,
+        });
+      const pending = bridge.invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceReload,
         { cwd: WS_A },
       );
-      expect(() => guardWhileLiveSibling()).toThrow(MODE_CHANGED);
+      await entered.promise;
+      expect(captureSibling).toThrow(MODE_CHANGED);
+      gate.resolve({});
+      await pending;
+      expect(guardWhileLiveSibling).toThrow(MODE_CHANGED);
 
-      // Zero live channels: caller is evicted and workspaceReload fails closed.
-      const caller2 = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const guardWithZeroChannels = bridge.captureSessionApprovalModeGuard(
-        caller2.sessionId,
-        { allowIdleEviction: true },
-      );
+      const guardWithZeroChannels = captureSibling();
       await bridge.detachClient(sibling.sessionId, sibling.clientId);
-      await bridge.detachClient(caller2.sessionId, caller2.clientId);
       expect(bridge.sessionCount).toBe(0);
+      const { workspaceReload, workspaceSessionWorkflow } =
+        SERVE_CONTROL_EXT_METHODS;
+      for (const [method, params] of [
+        [workspaceReload, { cwd: WS_A, modelPreferencesOnly: true }],
+        [workspaceReload, { cwd: WS_A, generatedUiOnly: true }],
+        [workspaceSessionWorkflow, { cwd: WS_A }],
+      ] as const) {
+        await expect(
+          bridge.invokeWorkspaceCommand(method, params),
+        ).rejects.toThrow(SessionNotFoundError);
+        expect(guardWithZeroChannels).not.toThrow();
+      }
       await expect(
         bridge.invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceReload,
@@ -334,9 +552,102 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
       ).rejects.toThrow(SessionNotFoundError);
       expect(() => guardWithZeroChannels()).toThrow(MODE_CHANGED);
     } finally {
+      gate.resolve({});
       await bridge.shutdown();
     }
   });
+
+  it('invalidates queued work when a mode switch times out before eviction', async () => {
+    const entered = deferred();
+    const gate = deferred<Record<string, unknown>>();
+    const handle = makeChannel({
+      extMethodImpl: (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode) {
+          entered.resolve();
+          return gate.promise;
+        }
+        return { closed: true };
+      },
+    });
+    const bridge = makeBridge({
+      initializeTimeoutMs: 1000,
+      channelFactory: async () => handle.channel,
+    });
+    try {
+      const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const guard = bridge.captureSessionApprovalModeGuard(sessionId, {
+        allowIdleEviction: true,
+      });
+      vi.useFakeTimers();
+      await Promise.all([
+        expect(
+          bridge.setSessionApprovalMode(sessionId, ApprovalMode.DEFAULT, {
+            persist: false,
+          }),
+        ).rejects.toThrow(/timed out/i),
+        entered.promise.then(() => vi.advanceTimersByTimeAsync(1000)),
+      ]);
+      vi.useRealTimers();
+      gate.resolve({ previous: 'yolo', current: 'default' });
+      await tick();
+      await bridge.closeSession(sessionId);
+      expect(bridge.sessionCount).toBe(0);
+      expect(guard).toThrow(MODE_CHANGED);
+    } finally {
+      gate.resolve({});
+      vi.useRealTimers();
+      await bridge.shutdown();
+    }
+  });
+
+  it.each(['already closing', 'close timed out'])(
+    'invalidates the guard on channel kill: %s',
+    async (scenario) => {
+      const entered = deferred();
+      const gate = deferred<Record<string, unknown>>();
+      const handle = makeChannel({
+        extMethodImpl: (method) => {
+          if (method !== SERVE_CONTROL_EXT_METHODS.sessionClose) return {};
+          entered.resolve();
+          return gate.promise;
+        },
+      });
+      const bridge = makeBridge({
+        initializeTimeoutMs: 1000,
+        channelFactory: async () => handle.channel,
+      });
+      try {
+        const { sessionId } = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+        });
+        const guard = bridge.captureSessionApprovalModeGuard(sessionId, {
+          allowIdleEviction: true,
+        });
+        vi.useFakeTimers();
+        if (scenario === 'already closing') {
+          await Promise.all([
+            expect(bridge.closeSession(sessionId)).rejects.toThrow(
+              /connection closed/i,
+            ),
+            entered.promise.then(async () => {
+              expect(await bridge.killSession(sessionId)).toBe(true);
+            }),
+          ]);
+        } else {
+          const killing = bridge.killSession(sessionId);
+          await entered.promise;
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(await killing).toBe(true);
+        }
+        expect(handle.killed).toBe(true);
+        expect(guard).toThrow(SessionNotFoundError);
+      } finally {
+        vi.useRealTimers();
+        gate.resolve({ closed: true });
+        await bridge.shutdown();
+      }
+    },
+  );
 
   it('rejects deleted, force-killed, and shutting-down callers', async () => {
     let nextId = 1;
@@ -441,16 +752,16 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
         { allowIdleEviction: true },
       );
 
-      const pendingChange = bridge
-        .setSessionApprovalMode(caller.sessionId, ApprovalMode.YOLO, {
-          persist: false,
-        })
-        .catch(() => {});
-      await roundtripEntered.promise;
-      await activeChannel!.channel.kill();
-      await pendingChange;
+      await Promise.all([
+        expect(
+          bridge.setSessionApprovalMode(caller.sessionId, ApprovalMode.YOLO, {
+            persist: false,
+          }),
+        ).rejects.toThrow(/closed/i),
+        roundtripEntered.promise.then(() => activeChannel!.channel.kill()),
+      ]);
 
-      expect(() => callerGuard()).toThrow(MODE_CHANGED);
+      expect(callerGuard).toThrow(SessionNotFoundError);
     } finally {
       await bridge.shutdown();
     }
@@ -501,11 +812,14 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
       expect(bridge.sessionCount).toBe(0);
 
       planExecutionMode = ApprovalMode.YOLO;
-      await bridge.resumeSession({
+      const resumed = await bridge.resumeSession({
         sessionId: caller.sessionId,
         workspaceCwd: WS_A,
       });
       expect(() => callerGuard()).toThrow(MODE_CHANGED);
+      await bridge.detachClient(caller.sessionId, resumed.clientId);
+      expect(bridge.sessionCount).toBe(0);
+      expect(callerGuard).toThrow(MODE_CHANGED);
     } finally {
       await bridge.shutdown();
     }

@@ -19,6 +19,7 @@ export interface ApprovalModeReloadCounter {
 export interface ApprovalModeGuardedEntry {
   currentApprovalMode?: string;
   planExecutionMode?: string;
+  terminationPending?: boolean;
   approvalModeRoundtripInFlight?: boolean;
   approvalModePublishGeneration: number;
 }
@@ -35,7 +36,6 @@ export interface ApprovalModeGuardTrackerDeps<
 > {
   hasLiveEntry(sessionId: string): boolean;
   getLiveEntry(sessionId: string): TEntry | undefined;
-  getChannelReload(entry: TEntry): ApprovalModeReloadCounter | undefined;
   assertLiveEntry(sessionId: string, entry: TEntry): ApprovalModeReloadCounter;
   assertBridgeActive(): void;
 }
@@ -107,19 +107,7 @@ export function createApprovalModeGuardTracker<
       }
     },
 
-    recordPublishedMode(
-      sessionId: string,
-      mode: string,
-      planExecutionMode: string | undefined,
-    ): void {
-      const history = historyBySession.get(sessionId);
-      if (!history) return;
-      history.lastObservedMode = mode;
-      history.lastObservedPlanExecutionMode = planExecutionMode;
-      history.changeGeneration++;
-    },
-
-    recordSeededMode(
+    recordMode(
       sessionId: string,
       mode: string | undefined,
       planExecutionMode: string | undefined,
@@ -185,32 +173,26 @@ export function createApprovalModeGuardTracker<
 
       const assertCurrent = () => {
         deps.assertBridgeActive();
-        if (history.terminationGeneration !== terminationGeneration) {
+        const live = deps.getLiveEntry(sessionId);
+        if (
+          live?.terminationPending ||
+          history.terminationGeneration !== terminationGeneration
+        ) {
           throw new SessionNotFoundError(sessionId);
         }
+        const liveReload = live && deps.assertLiveEntry(sessionId, live);
         if (
           historyBySession.get(sessionId) !== history ||
           workspaceReload.inFlight > 0 ||
           workspaceReload.generation !== workspaceReloadGeneration ||
-          approvalModeReload.inFlight > 0 ||
-          approvalModeReload.generation !== reloadGeneration ||
-          entry.approvalModeRoundtripInFlight ||
-          entry.approvalModePublishGeneration !== generation ||
-          history.changeGeneration !== changeGeneration
+          history.changeGeneration !== changeGeneration ||
+          (liveReload && liveReload.inFlight > 0) ||
+          live?.approvalModeRoundtripInFlight ||
+          (live &&
+            (live.currentApprovalMode !== capturedMode ||
+              live.planExecutionMode !== capturedPlanExecutionMode))
         ) {
           throw new Error(APPROVAL_MODE_CHANGED_DELEGATION_ERROR);
-        }
-        const live = deps.getLiveEntry(sessionId);
-        if (live && live !== entry) {
-          const liveReload = deps.getChannelReload(live);
-          if (
-            live.approvalModeRoundtripInFlight ||
-            (liveReload !== undefined && liveReload.inFlight > 0) ||
-            live.currentApprovalMode !== capturedMode ||
-            live.planExecutionMode !== capturedPlanExecutionMode
-          ) {
-            throw new Error(APPROVAL_MODE_CHANGED_DELEGATION_ERROR);
-          }
         }
       };
       assertCurrent();

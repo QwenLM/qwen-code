@@ -288,6 +288,7 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
       expect(bridge.sessionCount).toBe(1);
     });
 
+    expect(agent.prompts).toHaveLength(1);
     turn1.release();
     await turn1Promise;
 
@@ -304,6 +305,7 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
       expect(agent.notifications).toHaveLength(1);
     });
     expect(agent.notifications[0]?.status).toBe('completed');
+    expect(agent.prompts).toHaveLength(2);
   });
 
   it('dispatches a queued sent follow-up when the caller was idle-evicted and then restored into a new SessionEntry with the same approval mode', async () => {
@@ -338,6 +340,7 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
     });
     expect(bridge.sessionCount).toBe(2);
 
+    expect(agent.prompts).toHaveLength(1);
     turn1.release();
     await turn1Promise;
 
@@ -354,6 +357,7 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
       expect(agent.notifications).toHaveLength(1);
     });
     expect(agent.notifications[0]?.status).toBe('completed');
+    expect(agent.prompts).toHaveLength(2);
     expect(agent.notifications[0]?.modelText ?? '').not.toContain(
       'No session with id',
     );
@@ -468,101 +472,122 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
     ).toBe(false);
   });
 
-  it('dispatches a queued cross-workspace sent follow-up after the caller evicts and reloads with the same mode', async () => {
-    const wsA = makeWorkspaceDir('qwen-sub-cross-a-');
-    const wsB = makeWorkspaceDir('qwen-sub-cross-b-');
-    const agentA = new RealBridgeSubSessionAgent(ApprovalMode.YOLO, 'aaaaaaaa');
-    const agentB = new RealBridgeSubSessionAgent(ApprovalMode.YOLO, 'bbbbbbbb');
-    const bridgeA = createAcpSessionBridge({
-      boundWorkspace: wsA,
-      sessionScope: 'thread',
-      maxDetachedRetainedSessions: 0,
-      sessionPromptSettledCloseGraceMs: 0,
-      channelFactory: async () => makeInMemoryAcpChannel(agentA),
-    });
-    const bridgeB = createAcpSessionBridge({
-      boundWorkspace: wsB,
-      sessionScope: 'thread',
-      maxDetachedRetainedSessions: 0,
-      sessionPromptSettledCloseGraceMs: 0,
-      channelFactory: async () => makeInMemoryAcpChannel(agentB),
-    });
-    bridges.push(bridgeA, bridgeB);
-    const coordinatorB = new SessionArchiveCoordinator();
-    const launcherB = createSubSessionLauncher({
-      boundWorkspace: wsB,
-      getBridge: () => bridgeB,
-      getArchiveCoordinator: () => coordinatorB,
-      isTrusted: () => true,
-    });
-    const launcherA = createSubSessionLauncher({
-      boundWorkspace: wsA,
-      getBridge: () => bridgeA,
-      isTrusted: () => true,
-      resolveWorkspace: (selector) => {
-        if (selector === wsB) {
+  it.each([false, true])(
+    'rechecks a queued cross-workspace follow-up after caller reload (change mode: %s)',
+    async (changeMode) => {
+      const wsA = makeWorkspaceDir('qwen-sub-cross-a-');
+      const wsB = makeWorkspaceDir('qwen-sub-cross-b-');
+      const agentA = new RealBridgeSubSessionAgent(
+        ApprovalMode.YOLO,
+        'aaaaaaaa',
+      );
+      const agentB = new RealBridgeSubSessionAgent(
+        ApprovalMode.YOLO,
+        'bbbbbbbb',
+      );
+      const bridgeA = createAcpSessionBridge({
+        boundWorkspace: wsA,
+        sessionScope: 'thread',
+        maxDetachedRetainedSessions: 0,
+        sessionPromptSettledCloseGraceMs: 0,
+        channelFactory: async () => makeInMemoryAcpChannel(agentA),
+      });
+      const bridgeB = createAcpSessionBridge({
+        boundWorkspace: wsB,
+        sessionScope: 'thread',
+        maxDetachedRetainedSessions: 0,
+        sessionPromptSettledCloseGraceMs: 0,
+        channelFactory: async () => makeInMemoryAcpChannel(agentB),
+      });
+      bridges.push(bridgeA, bridgeB);
+      const coordinatorB = new SessionArchiveCoordinator();
+      const launcherB = createSubSessionLauncher({
+        boundWorkspace: wsB,
+        getBridge: () => bridgeB,
+        getArchiveCoordinator: () => coordinatorB,
+        isTrusted: () => true,
+      });
+      const launcherA = createSubSessionLauncher({
+        boundWorkspace: wsA,
+        getBridge: () => bridgeA,
+        isTrusted: () => true,
+        resolveWorkspace: (selector) => {
+          if (selector === wsB) {
+            return {
+              kind: 'found',
+              launcher: launcherB,
+              workspaceId: 'ws-b',
+              workspaceCwd: wsB,
+              workspaceGeneration: 'gen-b',
+              assertCurrent: () => {},
+            };
+          }
           return {
-            kind: 'found',
-            launcher: launcherB,
-            workspaceId: 'ws-b',
-            workspaceCwd: wsB,
-            workspaceGeneration: 'gen-b',
-            assertCurrent: () => {},
+            kind: 'refused',
+            reason: 'not found',
+            code: 'workspace_not_found',
           };
-        }
-        return {
-          kind: 'refused',
-          reason: 'not found',
-          code: 'workspace_not_found',
-        };
-      },
-    });
+        },
+      });
 
-    const caller = await bridgeA.spawnOrAttach({ workspaceCwd: wsA });
-    const kid = await bridgeB.spawnOrAttach({ workspaceCwd: wsB });
+      const caller = await bridgeA.spawnOrAttach({ workspaceCwd: wsA });
+      const kid = await bridgeB.spawnOrAttach({ workspaceCwd: wsB });
 
-    const turn1 = agentB.blockNextPrompt(kid.sessionId);
-    const turn1Promise = bridgeB.sendPrompt(kid.sessionId, {
-      sessionId: kid.sessionId,
-      prompt: [{ type: 'text', text: 'remote first turn' }],
-    });
-    await turn1.started;
+      const turn1 = agentB.blockNextPrompt(kid.sessionId);
+      const turn1Promise = bridgeB.sendPrompt(kid.sessionId, {
+        sessionId: kid.sessionId,
+        prompt: [{ type: 'text', text: 'remote first turn' }],
+      });
+      await turn1.started;
 
-    const followUp = await launcherA.launch({
-      callerSessionId: caller.sessionId,
-      workspace: wsB,
-      workspaceGeneration: 'gen-b',
-      sessionId: kid.sessionId,
-      prompt: 'cross-workspace queued follow-up',
-      completion: 'sent',
-    });
-    expect(followUp.sessionId).toBe(kid.sessionId);
+      const followUp = await launcherA.launch({
+        callerSessionId: caller.sessionId,
+        workspace: wsB,
+        workspaceGeneration: 'gen-b',
+        sessionId: kid.sessionId,
+        prompt: 'cross-workspace queued follow-up',
+        completion: 'sent',
+      });
+      expect(followUp.sessionId).toBe(kid.sessionId);
 
-    await bridgeA.detachClient(caller.sessionId, caller.clientId);
-    await vi.waitFor(() => {
-      expect(bridgeA.sessionCount).toBe(0);
-    });
-    await bridgeA.resumeSession({
-      sessionId: caller.sessionId,
-      workspaceCwd: wsA,
-    });
-    expect(bridgeA.sessionCount).toBe(1);
-
-    turn1.release();
-    await turn1Promise;
-
-    await vi.waitFor(() => {
-      expect(
-        agentB.prompts.some(
-          (p) =>
-            p.sessionId === kid.sessionId &&
-            p.text === 'cross-workspace queued follow-up',
-        ),
-      ).toBe(true);
-    });
-    await vi.waitFor(() => {
-      expect(agentA.notifications).toHaveLength(1);
-    });
-    expect(agentA.notifications[0]?.status).toBe('completed');
-  });
+      await bridgeA.detachClient(caller.sessionId, caller.clientId);
+      await vi.waitFor(() => {
+        expect(bridgeA.sessionCount).toBe(0);
+      });
+      await bridgeA.resumeSession({
+        sessionId: caller.sessionId,
+        workspaceCwd: wsA,
+      });
+      expect(bridgeA.sessionCount).toBe(1);
+      if (changeMode)
+        await bridgeA.setSessionApprovalMode(
+          caller.sessionId,
+          ApprovalMode.DEFAULT,
+          { persist: false },
+        );
+      expect(agentB.prompts).toHaveLength(1);
+      turn1.release();
+      await turn1Promise;
+      await vi.waitFor(() => {
+        expect(agentA.notifications).toHaveLength(1);
+      });
+      expect(agentA.notifications[0]?.status).toBe(
+        changeMode ? 'failed' : 'completed',
+      );
+      if (changeMode)
+        expect(agentA.notifications[0]?.modelText).toContain(
+          'approval mode changed',
+        );
+      expect(agentB.prompts.slice(1)).toEqual(
+        changeMode
+          ? []
+          : [
+              {
+                sessionId: kid.sessionId,
+                text: 'cross-workspace queued follow-up',
+              },
+            ],
+      );
+    },
+  );
 });

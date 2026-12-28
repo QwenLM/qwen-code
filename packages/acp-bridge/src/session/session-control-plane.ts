@@ -886,6 +886,7 @@ interface SessionEntry {
   /** Set synchronously while agent-owned state and its writer lease close. */
   closing: boolean;
   deleteCloseUnconfirmed?: boolean;
+  terminationPending?: boolean;
   /** Tail of cwd changes that direct shell commands must not overtake. */
   cwdChangeQueue: Promise<void>;
   /** Odd during a physical cd; advances again on settlement. */
@@ -4323,7 +4324,6 @@ export function createSessionControlPlane(
   const approvalModeGuards = createApprovalModeGuardTracker<SessionEntry>({
     hasLiveEntry: (id) => byId.has(id),
     getLiveEntry: (id) => byId.get(id),
-    getChannelReload: (entry) => channelInfoForEntry(entry)?.approvalModeReload,
     assertLiveEntry: (id, entry) =>
       assertLivePromptEntry(id, entry).approvalModeReload,
     assertBridgeActive: () => {
@@ -5472,8 +5472,7 @@ export function createSessionControlPlane(
         touchActivity(sessEntry);
       }
       byId.delete(sid);
-      if (sessEntry.approvalModeRoundtripInFlight)
-        approvalModeGuards.recordAbortedRoundtrip(sid);
+      approvalModeGuards.recordTermination(sid);
       sessionReaper.start();
       void sessEntry.attachments.close().catch((error) => {
         writeStderrLine(
@@ -6687,8 +6686,8 @@ export function createSessionControlPlane(
         if (succeeded) {
           void reconcileAfterRoundtrip(entry, 'approvalMode');
         } else {
-          if (byId.get(entry.sessionId) !== entry)
-            approvalModeGuards.recordAbortedRoundtrip(entry.sessionId);
+          // A public timeout does not cancel the underlying ACP mode switch.
+          approvalModeGuards.recordAbortedRoundtrip(entry.sessionId);
           writeStderrLine(
             `[reconcile] session=${entry.sessionId} target=approvalMode action=skipped reason=roundtrip_failed`,
           );
@@ -7529,7 +7528,7 @@ export function createSessionControlPlane(
       payload.next === 'plan' ? payload.planExecutionMode : undefined;
     syncRestoreStateApprovalMode(entry, payload.next, entry.planExecutionMode);
     entry.approvalModePublishGeneration++;
-    approvalModeGuards.recordPublishedMode(
+    approvalModeGuards.recordMode(
       entry.sessionId,
       payload.next,
       entry.planExecutionMode,
@@ -8155,7 +8154,7 @@ export function createSessionControlPlane(
       KNOWN_APPROVAL_MODES.has(selected)
         ? selected
         : undefined;
-    approvalModeGuards.recordSeededMode(
+    approvalModeGuards.recordMode(
       entry.sessionId,
       observedMode,
       observedPlanExecutionMode,
@@ -10141,6 +10140,7 @@ export function createSessionControlPlane(
         const restoreEntry = byId.get(req.sessionId);
         if (restoreEntry?.events === restoreEvents) {
           byId.delete(req.sessionId);
+          approvalModeGuards.recordTermination(req.sessionId);
           sessionReaper.start();
           await restoreEntry.attachments.close().catch((error) => {
             writeStderrLine(
@@ -10246,7 +10246,8 @@ export function createSessionControlPlane(
     const forDeletion = closeOpts?.forDeletion === true;
     const entry = byId.get(sessionId);
     if (!entry) {
-      if (forDeletion) approvalModeGuards.recordTermination(sessionId);
+      if (forDeletion || retirement)
+        approvalModeGuards.recordTermination(sessionId);
       throw new SessionNotFoundError(sessionId);
     }
     if (entry.closing && !(forDeletion && entry.deleteCloseUnconfirmed)) {
@@ -10285,6 +10286,7 @@ export function createSessionControlPlane(
       originatorClientId = resolveTrustedClientId(entry, context.clientId);
     }
     if (retirement) retirementLedger?.begin(retirement);
+    entry.terminationPending = forDeletion || !!retirement;
     entry.closing = true;
     delete entry.deleteCloseUnconfirmed;
     // DAEMON-005: remember the deferred-close stamp before clearing it. If the
@@ -10389,6 +10391,7 @@ export function createSessionControlPlane(
       }
       if (retirementRefused || isDefinitiveAcpRequestError(error)) {
         if (retirementRefused) retirementLedger?.releaseNotStarted(retirement);
+        entry.terminationPending = false;
         entry.closing = false;
         // DAEMON-005: the child refused the close and the session remains live.
         // Restore the prompt-settled grace stamp so the grace window continues
@@ -10408,12 +10411,14 @@ export function createSessionControlPlane(
           `recover unknown close outcome for session ${JSON.stringify(sessionId)}`,
         );
       } else {
+        entry.terminationPending = false;
         entry.closing = false;
       }
       throw error;
     }
     if (requireIdle && agentSessionCloseResult !== 'closed') {
       if (retirement) retirementLedger?.releaseNotStarted(retirement);
+      entry.terminationPending = false;
       entry.closing = false;
       if (deferredCloseStamp !== null) {
         entry.promptSettledAt = deferredCloseStamp;
@@ -10448,7 +10453,8 @@ export function createSessionControlPlane(
       touchActivity(entry);
     }
     byId.delete(sessionId);
-    if (forDeletion) approvalModeGuards.recordTermination(sessionId);
+    if (forDeletion || retirement)
+      approvalModeGuards.recordTermination(sessionId);
     if (entry.approvalModeRoundtripInFlight)
       approvalModeGuards.recordAbortedRoundtrip(sessionId);
     sessionReaper.start();
@@ -14230,6 +14236,7 @@ export function createSessionControlPlane(
                     recorded.eventEpoch !== eventEpoch
                   )
                     throw error;
+                  entry.terminationPending = true;
                   if (retirementLedger.canRetryFenceSync(recorded))
                     return { ...recorded, awaitingFenceSync: true };
                   return recorded.state === 'retiring'
@@ -18579,6 +18586,7 @@ export function createSessionControlPlane(
         });
         return true;
       }
+      entry.terminationPending = true;
       entry.closing = true;
       // DAEMON-005: remember the deferred-close stamp before clearing it. If the
       // child refuses the kill, the session is still alive and may need the
@@ -18610,6 +18618,7 @@ export function createSessionControlPlane(
         // that is already proceeding. Leave the kill pending instead; the
         // deferred tombstone completes it on the next settle event.
         if (isDefinitiveAcpRequestError(error)) {
+          entry.terminationPending = false;
           entry.closing = false;
           // DAEMON-005: the child refused the kill and the session remains live.
           // Restore the prompt-settled grace stamp so the grace window continues
@@ -18631,6 +18640,7 @@ export function createSessionControlPlane(
           );
           return true;
         }
+        entry.terminationPending = false;
         entry.closing = false;
         throw error;
       }
