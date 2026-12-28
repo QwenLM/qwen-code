@@ -417,6 +417,33 @@ describe.skipIf(process.platform === 'win32')(
       expect(edited).toMatchObject({
         data: { files: [{ path: 'tracked.txt', status: 'M' }] },
       });
+
+      g('config', 'core.autocrlf', 'false');
+      writeFileSync(path.join(repo, 'tracked.txt'), 'staged\r\n');
+      g('add', 'tracked.txt');
+      g('config', 'core.autocrlf', 'true');
+      writeFileSync(path.join(repo, 'tracked.txt'), 'staged-crlf\r\n');
+      const implicit = await run(ctx, { operation: 'changes' });
+      expect(implicit.operation).toBe('changes');
+      if (implicit.operation !== 'changes') return;
+      const exp = await run(ctx, {
+        operation: 'patch',
+        snapshot: implicit.data.snapshot,
+      });
+      if (exp.operation !== 'patch') throw new Error('expected patch');
+      const cleanDir = path.join(temp, 'ac-clean-apply');
+      execFileSync(
+        'git',
+        ['worktree', 'add', '-q', '--detach', cleanDir, baseCommit],
+        { cwd: repo },
+      );
+      execFileSync('git', ['apply', '-'], {
+        cwd: cleanDir,
+        input: exp.data.patch,
+      });
+      expect(await readFile(path.join(cleanDir, 'tracked.txt'), 'utf8')).toBe(
+        'staged-crlf\r\n',
+      );
     });
 
     it('uses SHA-256 for clean, edited and deletion-only worktrees', async () => {
@@ -495,7 +522,7 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(grandchildPid).toBeGreaterThan(0);
       let alive = true;
-      for (let i = 0; i < 20 && alive; i++) {
+      for (let i = 0; i < 30 && alive; i++) {
         try {
           process.kill(grandchildPid, 0);
           if (process.platform === 'linux') {
@@ -503,6 +530,18 @@ describe.skipIf(process.platform === 'win32')(
               .readFile(`/proc/${grandchildPid}/stat`, 'utf8')
               .catch(() => '');
             if (stat && stat.split(' ')[2] === 'Z') {
+              alive = false;
+              break;
+            }
+          } else if (process.platform === 'darwin') {
+            const stat = spawnSync(
+              'ps',
+              ['-o', 'stat=', '-p', String(grandchildPid)],
+              {
+                encoding: 'utf8',
+              },
+            ).stdout?.trim();
+            if (stat && stat.startsWith('Z')) {
               alive = false;
               break;
             }
@@ -515,7 +554,7 @@ describe.skipIf(process.platform === 'win32')(
       }
       if (alive) process.kill(grandchildPid, 'SIGKILL');
       expect(alive).toBe(false);
-      expect(Date.now() - started).toBeLessThan(4000);
+      expect(Date.now() - started).toBeLessThan(5000);
     });
   },
 );

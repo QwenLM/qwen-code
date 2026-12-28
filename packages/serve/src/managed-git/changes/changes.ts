@@ -633,8 +633,9 @@ async function inspect(
       .toString('utf8')
       .trim()
       .toLowerCase();
+    let autocrlf = 'false';
     if (autocrlfRaw) {
-      const autocrlf =
+      autocrlf =
         autocrlfRaw === 'input'
           ? 'input'
           : ['true', '1', 'yes', 'on'].includes(autocrlfRaw)
@@ -651,7 +652,8 @@ async function inspect(
     // hash-object ignores the index. Git keeps existing CRLF under text=auto,
     // but must still apply other clean rules such as ident and encoding.
     const keepCrlf = new Set<string>();
-    if (autoText && regular.length) {
+    const implicitAuto = autocrlf === 'true' || autocrlf === 'input';
+    if ((autoText || implicitAuto) && regular.length) {
       for (const entry of names(
         await git(['ls-files', '--eol', '-z'], {
           cwd: workDir,
@@ -659,7 +661,10 @@ async function inspect(
           index: sourceIndex,
         }),
       )) {
-        if (/^i\/(crlf|mixed) +w\/\S* +attr\/text=auto\b/.test(entry))
+        if (
+          /^i\/(crlf|mixed) +w\/\S* +attr\/text=auto\b/.test(entry) ||
+          (implicitAuto && /^i\/(crlf|mixed) +w\/\S* +attr\/ +\t/.test(entry))
+        )
           keepCrlf.add(entry.slice(entry.indexOf('\t') + 1));
       }
     }
