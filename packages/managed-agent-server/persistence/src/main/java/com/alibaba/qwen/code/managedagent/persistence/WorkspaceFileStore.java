@@ -472,7 +472,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         }
         try {
             Map<String, Object> result;
-            boolean inspect = false;
+            LocalWorkspaceFiles.GitSupport support = null;
             if ("SSH_LOCAL".equals(before.kind())) {
                 verifySshGitWorktree(tenant, actor, locator, before);
                 result = ssh.git(before.binding(), before.sessionFileScope(), git);
@@ -480,9 +480,10 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
                 var root = guard.fileRoot(before.binding());
                 var broker = properties.getRuntimeBroker();
                 if ("capabilities".equals(git.get("operation"))) {
-                    var support = localFiles.gitSupport(broker.getNodeExecutable(), broker.getWorkerEntry());
-                    inspect = support == LocalWorkspaceFiles.GitSupport.READ_AND_INSPECT && before.sessionFileScope() != null;
-                    if (support == null) throw WorkspaceGitProtocol.unsupported();
+                    support = localFiles.gitSupport(broker.getNodeExecutable(), broker.getWorkerEntry());
+                    if (support == null) {
+                        throw WorkspaceGitProtocol.unsupported();
+                    }
                     result = Map.of("workspaceGit", 1);
                 } else {
                     var request = localProbe(root, before.binding(), before.sessionFileScope());
@@ -495,7 +496,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             } else {
                 throw WorkspaceGitProtocol.unsupported();
             }
-            var target = inspect ? inspectTarget(tenant, actor, locator) : null;
+            var target = support == LocalWorkspaceFiles.GitSupport.READ_AND_INSPECT && before.sessionFileScope() != null ? inspectTarget(tenant, actor, locator) : null;
             Scope after = target == null ? gitScope(tenant, actor, locator) : target.scope();
             if (!before.equals(after)) {
                 throw changed();
@@ -572,8 +573,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         }
     }
 
-    private Map<String, Object> localProbe(Map<String, String> root, ContextBinding binding,
-            Map<String, Object> sessionFileScope) {
+    private Map<String, Object> localProbe(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("protocolVersion", 1);
         request.put("operation", "probe");
