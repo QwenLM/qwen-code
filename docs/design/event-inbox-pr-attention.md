@@ -58,7 +58,7 @@ Extend existing queries to extract active review IDs, target commits, review sub
 
 Check freshness per reason: required components must be successful, untruncated and for the same head. Set `validUntil` to the earliest required observation time plus two current polling intervals. Expiry, out-of-order responses, failures, `unknown` or missing data must not auto-clear. Discard older responses, retain known blockers and label other uncertain reasons “Needs confirmation”. Recompute on client expiry without fetching. Known failures outrank uncertainty. If an older Daemon omits the entire field, retain legacy behavior rather than inventing zeros.
 
-**Exit criteria:** replay #21206 with proof of re-review for waiting and with only the historical facts for confirmation. Add a failing check to the same snapshot and require action. S1 only adds a parallel summary; it does not remove raw events on its own.
+**Exit criteria:** replay #21206 with proof of re-review for waiting and with only the historical facts for confirmation. Add a failing check to the same snapshot and require action. The daemon keeps the raw review decision but suppresses its Inbox alert and merge-ready signal while a complete, unexpired same-head summary confirms re-review. An unchanged fingerprint can renew that evidence on a scheduled detail-only poll; a failed comment read cannot. Expiry is checked when processing observations, not by a separate timer.
 
 ## S2: resurface only new problems
 

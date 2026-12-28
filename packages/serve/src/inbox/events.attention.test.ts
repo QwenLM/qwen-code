@@ -48,32 +48,47 @@ describe('InboxEvents PR attention', () => {
     expect(inbox.fingerprintOf(second.id)).not.toBe(firstFingerprint);
   });
 
-  it('does not create an attention row for a complete waiting-only snapshot', () => {
-    const inbox = new InboxEvents();
-    inbox.prs('a', 's', [
-      {
-        ...pr,
-        activity: {
-          headSha: snapshot.headSha,
-          checks: 'passing',
-          mergeStateStatus: 'clean',
-          observedAt,
-          commentsObservedAt: observedAt,
-          reviewDecision: 'changes_requested',
-          inboxAttention: {
-            ...snapshot,
-            reasons: [
-              {
-                kind: 'review',
-                key: 'review-1',
-                state: 'waiting',
-                evidence: 'rerequested',
-              },
-            ],
+  it.each([
+    ['valid', true, 'head-a', 0],
+    ['expired', true, 'head-a', 1],
+    ['partial', false, 'head-a', 1],
+    ['different head', true, 'head-b', 1],
+  ] as const)(
+    'checks %s waiting evidence before suppressing a row',
+    (mode, complete, head, count) => {
+      const inbox = new InboxEvents();
+      inbox.prs('a', 's', [
+        {
+          ...pr,
+          activity: {
+            headSha: snapshot.headSha,
+            checks: 'passing',
+            mergeStateStatus: 'clean',
+            observedAt,
+            commentsObservedAt: observedAt,
+            reviewDecision: 'changes_requested',
+            inboxAttention: {
+              ...snapshot,
+              complete,
+              headSha: head,
+              validUntil: new Date(
+                Date.now() + (mode === 'expired' ? -60000 : 60000),
+              ).toISOString(),
+              reasons: [
+                {
+                  kind: 'review',
+                  key: 'review-1',
+                  state: 'waiting',
+                  evidence: 'rerequested',
+                },
+              ],
+            },
           },
         },
-      },
-    ]);
-    expect(inbox.current(visible, inbox.highWater)).toEqual([]);
-  });
+      ]);
+      expect(
+        inbox.current(visible, inbox.highWater).map((row) => row.kind),
+      ).toEqual(count ? ['pr_attention'] : []);
+    },
+  );
 });

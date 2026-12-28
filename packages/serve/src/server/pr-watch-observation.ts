@@ -2302,6 +2302,7 @@ export async function observeWorkspacePrBindings(
             verifiedCiFailure?.headSha === observation.headSha
               ? `ci:${verifiedCiFailure.runId}:${verifiedCiFailure.runAttempt}`
               : undefined,
+            commentsSkipped === true,
           );
           if (summary) detection.state.inboxAttention = summary;
         }

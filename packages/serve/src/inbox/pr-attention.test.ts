@@ -67,6 +67,9 @@ it('distinguishes #21206 from a confirmed re-review after the new head', () => {
     { ...later, inboxAttention: waiting },
     later,
     interval,
+    undefined,
+    undefined,
+    true,
   );
   expect(skipped?.reasons[0]?.state).toBe('waiting');
   expect(
@@ -113,6 +116,79 @@ it('distinguishes #21206 from a confirmed re-review after the new head', () => {
     derivePrAttention(restored!, later, interval, { ...next, requestKey: 'r2' })
       ?.reasons[0]?.state,
   ).toBe('action');
+});
+
+it('keeps waiting across fingerprint skips and a full reread, not a new head or failed read', () => {
+  const request = { ...review, rerequestedAt: Date.parse(observedAt) + 1000 };
+  let previous: PrWatchState = {
+    ...current,
+    inboxAttention: derivePrAttention(undefined, current, interval, review),
+  };
+  for (const minute of [30, 35, 40, 55, 60, 65]) {
+    const at = new Date(Date.parse(observedAt) + minute * 60000).toISOString();
+    const skipped = minute % 30 !== 0;
+    const state = {
+      ...current,
+      observedAt: at,
+      detailObservedAt: at,
+      commentsObservedAt: skipped ? previous.commentsObservedAt : at,
+    };
+    const summary = derivePrAttention(
+      previous,
+      state,
+      interval,
+      skipped ? undefined : request,
+      undefined,
+      skipped,
+    );
+    expect(summary).toMatchObject({
+      complete: true,
+      reasons: [{ kind: 'review', state: 'waiting' }],
+    });
+    previous = { ...state, inboxAttention: summary };
+  }
+  expect(
+    derivePrAttention(previous, previous, interval, undefined, undefined, false)
+      ?.reasons[0]?.state,
+  ).toBe('unknown');
+  const at = new Date(
+    Date.parse(previous.observedAt!) + interval,
+  ).toISOString();
+  const changed = {
+    ...previous,
+    headSha: 'b'.repeat(40),
+    observedAt: at,
+    commentsObservedAt: at,
+    detailObservedAt: at,
+  };
+  expect(
+    derivePrAttention(previous, changed, interval, {
+      ...request,
+      headSha: changed.headSha,
+      rerequestedAt: Date.parse(previous.observedAt!) + 1,
+    })?.reasons[0]?.state,
+  ).not.toBe('waiting');
+});
+
+it('preserves verified CI identity only while the same failure persists', () => {
+  const failed: PrWatchState = {
+    ...current,
+    checks: 'failing',
+    failingChecks: ['build'],
+  };
+  failed.inboxAttention = derivePrAttention(
+    undefined,
+    failed,
+    interval,
+    review,
+    'ci:1:1',
+  );
+  const key = (s: PrWatchState) =>
+    derivePrAttention(failed, s, interval)?.reasons.find((r) => r.kind === 'ci')
+      ?.key;
+  expect(key(failed)).toBe('ci:1:1');
+  expect(key({ ...failed, failingChecks: ['lint'] })).not.toBe('ci:1:1');
+  expect(key({ ...failed, headSha: 'a'.repeat(40) })).not.toBe('ci:1:1');
 });
 
 it('preserves blockers on incomplete, truncated, expired or cross-head reads', () => {

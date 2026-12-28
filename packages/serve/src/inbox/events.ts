@@ -485,6 +485,7 @@ export class InboxEvents {
         const awaitingReview =
           a.inboxAttention?.complete &&
           a.inboxAttention.headSha === a.headSha &&
+          Date.parse(a.inboxAttention.validUntil) > Date.now() &&
           a.inboxAttention.reasons.some(
             (reason) => reason.kind === 'review' && reason.state === 'waiting',
           );
