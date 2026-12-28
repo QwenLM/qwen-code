@@ -877,6 +877,7 @@ import {
   useAppTranscriptSummary,
 } from './hooks/useAppTranscriptSummary';
 import { useSessionSources } from './hooks/useSessionSources';
+import { usePlanSubSession } from './hooks/use-plan-sub-session';
 import {
   SessionSourceNavigation,
   useSessionSourceNavigation,
@@ -19016,7 +19017,6 @@ export function App({
       // click chose to leave is dropped — a workspace connection still
       // inherits its cwd on the next prompt.
       const dropSessionContextOnClear =
-        nextContext === undefined &&
         connectionRef.current.sessionContext?.kind === 'live';
       let focusRequest: number | undefined;
       try {
@@ -19956,6 +19956,14 @@ export function App({
     [reportError, t],
   );
 
+  const followPlan = usePlanSubSession(
+    store,
+    mainView === 'chat'
+      ? (id) => handleOpenSessionFromOverview(id, connection.workspaceCwd)
+      : undefined,
+    t('approval.planSubSessionFailed'),
+    portalRoot,
+  );
   const submitMainPermission = useCallback(
     async (id: string, selectedOption: string): Promise<Admission> => {
       pendingPermissionFailureRef.current = null;
@@ -20004,6 +20012,15 @@ export function App({
         if (transition && (!approvesPlan || applied === false)) {
           releaseModeTransition(transition);
         }
+        if (
+          applied !== false &&
+          isPlan &&
+          selectedOption === 'execute_in_sub_session' &&
+          request.toolCallId &&
+          owner.isCurrent()
+        ) {
+          followPlan({ requestId: id, toolCallId: request.toolCallId, owner });
+        }
         return applied !== false ? 'accepted' : 'rejected';
       } catch (error) {
         if (transition) releaseModeTransition(transition);
@@ -20020,6 +20037,7 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       releaseModeTransition,
+      followPlan,
       connection.planExecutionMode,
       t,
     ],
@@ -20921,6 +20939,14 @@ export function App({
     notificationNavigationTarget,
     lockedWorkspaceCwd,
   ]);
+
+  useEffect(() => {
+    const handler = () => {
+      void createNewSession({ kind: 'inherit', leaveLive: true });
+    };
+    window.addEventListener('qwen:new-session', handler);
+    return () => window.removeEventListener('qwen:new-session', handler);
+  }, [createNewSession]);
 
   // Listen for toast requests from deeply nested components (markdown links
   // and artifact actions reporting a failed external open, for example).
