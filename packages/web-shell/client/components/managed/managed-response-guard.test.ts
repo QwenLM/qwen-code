@@ -385,6 +385,21 @@ describe('page-local managed responses', () => {
         }),
       ).toBe(true);
       expect(onSettlement).not.toHaveBeenCalled();
+      filterPendingResponses(
+        provider,
+        [
+          {
+            ...short,
+            responseFailureCode: 'action_response_decision_expired',
+          },
+        ],
+        currentResponseSequence(),
+      );
+      expect(onSettlement).toHaveBeenCalledExactlyOnceWith({
+        sessionId: action.sessionId,
+        operationId: 'op-short',
+        status: 'failed',
+      });
     } finally {
       now.mockRestore();
     }

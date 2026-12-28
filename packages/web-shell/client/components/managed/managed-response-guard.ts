@@ -262,7 +262,7 @@ export async function sendManagedResponse(
   recordExpiredDecisions(provider, [action]);
   if (expired.has(version)) return false;
   for (const [id, entry] of scope) {
-    if (!entry.busy && entry.expiresAt <= now) {
+    if (!entry.busy && entry.expiresAt <= now && entry.observers.size === 0) {
       discardAttempt(scope, id, entry);
     }
   }
