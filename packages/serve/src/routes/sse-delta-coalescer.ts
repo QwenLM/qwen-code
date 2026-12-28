@@ -220,7 +220,14 @@ export function canCoalesceDeltaEvents(
   if (prev.originatorClientId !== next.originatorClientId) return false;
 
   if ((prev.id === undefined) !== (next.id === undefined)) return false;
-  if (prev.id !== undefined && next.id !== undefined && next.id <= prev.id) {
+  // Require strictly contiguous IDs (`next.id === prev.id + 1`) so coalescing
+  // never folds across a real upstream gap and `_meta.firstEventId..id` stays
+  // an exact contiguous range of source events.
+  if (
+    prev.id !== undefined &&
+    next.id !== undefined &&
+    next.id !== prev.id + 1
+  ) {
     return false;
   }
 
@@ -269,18 +276,23 @@ function buildMergedMeta(
   baseMeta: Record<string, unknown> | undefined,
   latestMeta: Record<string, unknown> | undefined,
   latestServerTimestamp: number | undefined,
-): Record<string, unknown> | undefined {
+  firstEventId: number | undefined,
+  coalescedCount: number,
+): Record<string, unknown> {
   const sourceMeta = latestMeta ?? baseMeta;
-  if (sourceMeta === undefined && latestServerTimestamp === undefined) {
-    return undefined;
-  }
   const merged: Record<string, unknown> = { ...(sourceMeta ?? {}) };
   if (latestServerTimestamp !== undefined) {
     merged['serverTimestamp'] = latestServerTimestamp;
   } else {
     delete merged['serverTimestamp'];
   }
-  return Object.keys(merged).length > 0 ? merged : undefined;
+  if (firstEventId !== undefined) {
+    merged['firstEventId'] = firstEventId;
+  } else {
+    delete merged['firstEventId'];
+  }
+  merged['coalescedCount'] = coalescedCount;
+  return merged;
 }
 
 function buildMergedDeltaEvent(
@@ -289,6 +301,8 @@ function buildMergedDeltaEvent(
   maxId: number | undefined,
   latestServerTimestamp: number | undefined,
   mergedText: string,
+  firstEventId: number | undefined,
+  coalescedCount: number,
 ): BridgeEvent {
   const baseData = base.data as Record<string, unknown>;
   const baseUpdate = baseData['update'] as Record<string, unknown>;
@@ -297,6 +311,8 @@ function buildMergedDeltaEvent(
     base._meta,
     latest._meta,
     latestServerTimestamp,
+    firstEventId,
+    coalescedCount,
   );
 
   const merged: BridgeEvent = {
@@ -311,18 +327,13 @@ function buildMergedDeltaEvent(
         },
       },
     },
+    _meta: mergedMeta,
   };
 
   if (maxId !== undefined) {
     merged.id = maxId;
   } else {
     delete merged.id;
-  }
-
-  if (mergedMeta !== undefined) {
-    merged._meta = mergedMeta;
-  } else {
-    delete merged._meta;
   }
 
   return merged;
@@ -377,6 +388,8 @@ export function mergeCoalescedDeltaEvents(
     maxId,
     latestServerTimestamp,
     prevParsed.text + nextParsed.text,
+    prev.id,
+    2,
   );
 }
 
@@ -461,6 +474,8 @@ export function createSseDeltaCoalescer(
             current.maxId,
             current.latestServerTimestamp,
             current.texts.join(''),
+            current.base.id,
+            current.texts.length,
           );
     const meta: SseCoalescerEmitMeta =
       current.earliestServerTimestamp !== undefined

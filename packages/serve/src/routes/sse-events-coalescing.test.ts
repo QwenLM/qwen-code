@@ -918,4 +918,125 @@ describe('SSE routes adjacent delta coalescing integration & adversarial suite',
     busA.close();
     busB.close();
   });
+
+  it('reconciles coalesced replay range and count against replay_complete.replayedCount and splits non-contiguous gaps', async () => {
+    const bus = new EventBus(256, 16);
+    const { baseUrl } = await startRouteServer({
+      sessions: new Map([['sess-replay', bus]]),
+      sseCoalesceWindowMs: 25,
+    });
+
+    publishTextDelta(bus, 'sess-replay', 'p-1', '首'); // id 1
+    publishTextDelta(bus, 'sess-replay', 'p-1', '甲'); // id 2
+    publishTextDelta(bus, 'sess-replay', 'p-1', '乙'); // id 3
+    publishTextDelta(bus, 'sess-replay', 'p-1', '丙'); // id 4
+    publishTextDelta(bus, 'sess-replay', 'p-1', '丁'); // id 5
+
+    const res = await fetch(`${baseUrl}/session/sess-replay/events`, {
+      headers: {
+        Accept: 'text/event-stream',
+        'Last-Event-ID': '1',
+        'X-Qwen-Event-Epoch': bus.epoch,
+      },
+    });
+    expect(res.status).toBe(200);
+    bus.close();
+    const wireFrames = parseSseFramesFromText(await res.text());
+    const deltaFrames = wireFrames.filter(
+      (item) => extractSessionUpdate(item.data) === 'agent_message_chunk',
+    );
+    const replayComplete = wireFrames.find(
+      (item) => item.event === 'replay_complete',
+    );
+    expect(deltaFrames).toHaveLength(1);
+    expect(deltaFrames[0]!.id).toBe('5');
+    expect(extractText(deltaFrames[0]!.data)).toBe('甲乙丙丁');
+    const meta = deltaFrames[0]!.data['_meta'] as Record<string, unknown>;
+    expect(meta['firstEventId']).toBe(2);
+    expect(meta['coalescedCount']).toBe(4);
+    expect(replayComplete).toBeDefined();
+    const replayData = replayComplete!.data['data'] as {
+      replayedCount: number;
+      lastReplayedEventId: number;
+    };
+    expect(replayData.lastReplayedEventId).toBe(5);
+    expect(replayData.replayedCount).toBe(4);
+    const accountedSourceEvents = deltaFrames.reduce((sum, frame) => {
+      const frameMeta = frame.data['_meta'] as
+        | Record<string, unknown>
+        | undefined;
+      const count =
+        typeof frameMeta?.['coalescedCount'] === 'number'
+          ? frameMeta['coalescedCount']
+          : 1;
+      return sum + count;
+    }, 0);
+    expect(accountedSourceEvents).toBe(replayData.replayedCount);
+
+    // Non-contiguous source IDs (2, 4, 5) must NOT coalesce across the gap at 3.
+    const { baseUrl: gapBaseUrl } = await startRouteServer({
+      sseCoalesceWindowMs: 25,
+      customSubscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          for (const [id, text] of [
+            [2, '甲'],
+            [4, '丙'],
+            [5, '丁'],
+          ] as const) {
+            yield {
+              id,
+              v: 1,
+              type: 'session_update',
+              _meta: { serverTimestamp: 1 },
+              data: {
+                sessionId: 'sess-gap',
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text },
+                },
+              },
+            };
+          }
+          yield {
+            v: 1,
+            type: 'replay_complete',
+            _meta: { serverTimestamp: 1 },
+            data: { replayedCount: 3, lastReplayedEventId: 5 },
+          };
+        },
+      }),
+    });
+
+    const gapRes = await fetch(`${gapBaseUrl}/session/sess-gap/events`, {
+      headers: {
+        Accept: 'text/event-stream',
+        'Last-Event-ID': '1',
+      },
+    });
+    expect(gapRes.status).toBe(200);
+    const gapFrames = parseSseFramesFromText(await gapRes.text()).filter(
+      (item) => extractSessionUpdate(item.data) === 'agent_message_chunk',
+    );
+    expect(gapFrames).toHaveLength(2);
+    expect(gapFrames[0]!.id).toBe('2');
+    expect(extractText(gapFrames[0]!.data)).toBe('甲');
+    expect(
+      (gapFrames[0]!.data['_meta'] as Record<string, unknown>)['firstEventId'],
+    ).toBeUndefined();
+    expect(
+      (gapFrames[0]!.data['_meta'] as Record<string, unknown>)[
+        'coalescedCount'
+      ],
+    ).toBeUndefined();
+    expect(gapFrames[1]!.id).toBe('5');
+    expect(extractText(gapFrames[1]!.data)).toBe('丙丁');
+    expect(
+      (gapFrames[1]!.data['_meta'] as Record<string, unknown>)['firstEventId'],
+    ).toBe(4);
+    expect(
+      (gapFrames[1]!.data['_meta'] as Record<string, unknown>)[
+        'coalescedCount'
+      ],
+    ).toBe(2);
+  });
 });
