@@ -124,6 +124,8 @@ it('leaves unsupported and incomplete input on the jump path', () => {
     { inputPreview: undefined },
     { inputPreview: { ...action.inputPreview!, truncated: true } },
     { inputPreview: { text: '{}', truncated: false, byteLength: 2 } },
+    { inputPreview: { ...action.inputPreview!, byteLength: text.length + 1 } },
+    { responseFailureCode: 'action_response_delivery_failed' },
     { options: [{ id: 'allow', label: 'Allow' }] },
   ])
     expect(inboxTarget({ ...action, ...patch }, 'owner')).toBeUndefined();
@@ -452,4 +454,102 @@ it('only retries an identical unknown decision explicitly', async () => {
     ['a', 'allow', 'a:allow'],
   ]);
   expect(listSessions).toHaveBeenCalledTimes(3);
+});
+
+it('rejects a different locator and a receiptless completion for an admitted attempt', async () => {
+  const { provider, respond, confirmResponse } = setup();
+  respond.mockImplementationOnce(async (_, __, options) => {
+    options.onAccepted?.(op);
+    throw Error('offline');
+  });
+  await expect(
+    sendManagedResponse(provider, action, 'allow', {
+      clientId: 'client',
+      idempotencyKey: 'a:allow',
+      inboxTarget: 'locator-a',
+    }),
+  ).rejects.toThrow('offline');
+  expect(
+    await sendManagedResponse(provider, action, 'allow', {
+      clientId: 'client',
+      idempotencyKey: 'a:allow',
+      inboxTarget: 'locator-b',
+    }),
+  ).toBe(false);
+  expect(respond).toHaveBeenCalledTimes(1);
+  expect(confirmResponse).not.toHaveBeenCalled();
+  confirmResponse
+    .mockImplementationOnce(async (_, __, options) =>
+      options.onSettlement?.({
+        ...decided,
+        actionResolution: {
+          ...decided.actionResolution,
+          decisionReceiptId: ' ',
+        },
+      }),
+    )
+    .mockImplementationOnce(async (_, __, options) =>
+      options.onSettlement?.(decided),
+    );
+  const onSettlement = vi.fn();
+  await expect(
+    sendManagedResponse(provider, action, undefined, {
+      clientId: 'client',
+      idempotencyKey: '',
+      inboxTarget: 'locator-a',
+      onSettlement,
+    }),
+  ).rejects.toThrow('target mismatch');
+  expect(onSettlement).not.toHaveBeenCalled();
+  expect(
+    await sendManagedResponse(provider, action, undefined, {
+      clientId: 'client',
+      idempotencyKey: '',
+      inboxTarget: 'locator-a',
+      onSettlement,
+    }),
+  ).toBe(true);
+  expect(onSettlement).toHaveBeenCalledExactlyOnceWith(decided);
+  expect(confirmResponse).toHaveBeenCalledTimes(2);
+});
+
+it('refuses a changed question answer after reopening an unknown outcome with feedback', async () => {
+  const { open, listPending, respond } = setup();
+  const question = {
+    kind: 'question' as const,
+    sessionId: 'owner',
+    actionId: 'a',
+    functionCallId: 'ask',
+    inputRevision: 1,
+    policyRevision: 'hosted-user-question/1',
+    toolName: 'ask_user_question',
+    inboxResponseEligible: true,
+    expiresAt: action.expiresAt,
+    questions: [
+      {
+        id: 'q1',
+        prompt: 'Which color?',
+        multiple: false,
+        required: true,
+        allowText: true,
+        options: [
+          { id: 'q1o1', label: 'Red', description: 'Warm' },
+          { id: 'q1o2', label: 'Blue', description: 'Cool' },
+        ],
+      },
+    ],
+  };
+  listPending.mockResolvedValue([question]);
+  respond.mockRejectedValueOnce(Error('offline'));
+  await open();
+  await press('Red');
+  await press('Submit');
+  expect(respond).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(null));
+  await open();
+  expect(document.body.textContent).toContain('could not be confirmed');
+  await press('Blue');
+  await press('Submit');
+  expect(respond).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain('Failed to submit answer');
 });

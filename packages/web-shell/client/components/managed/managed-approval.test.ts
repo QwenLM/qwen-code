@@ -268,6 +268,35 @@ describe('Managed approval presentation', () => {
     expect(request).not.toHaveProperty('rawInput');
   });
 
+  it('pretty-prints an untruncated write preview when the transcript has no tool', () => {
+    const preview = JSON.stringify({
+      toolName: 'write_file',
+      input: { file_path: 'notes.md', content: 'line 1\nline 2' },
+    });
+    const request = toManagedPermissionRequest(
+      {
+        ...action,
+        inputPreview: {
+          text: preview,
+          truncated: false,
+          byteLength: preview.length,
+        },
+      },
+      [],
+    );
+    expect(request.rawInput).toEqual({
+      file_path: 'notes.md',
+      content: 'line 1\nline 2',
+    });
+    expect(request.content).toEqual([
+      {
+        type: 'text',
+        text: '{\n  "file_path": "notes.md",\n  "content": "line 1\\nline 2"\n}',
+      },
+    ]);
+    expect(request.contentIsInput).toBe(true);
+  });
+
   it('matches a row keyed by a Java itemId through its tool call ID', () => {
     const messages = managedEventsToMessages(
       [

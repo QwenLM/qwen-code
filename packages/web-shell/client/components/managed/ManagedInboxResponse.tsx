@@ -165,7 +165,12 @@ export function ManagedInboxResponse({
   return (
     <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap justify-between gap-2">
-        <Button ref={back} variant="outline" onClick={onBack}>
+        <Button
+          ref={back}
+          variant="outline"
+          className="capitalize"
+          onClick={onBack}
+        >
           {t('common.back')}
         </Button>
         <Button variant="secondary" onClick={onOpen}>
@@ -173,7 +178,7 @@ export function ManagedInboxResponse({
         </Button>
       </div>
       <p className="text-sm font-medium">
-        {item.workspaceLabel} · {item.sessionTitle} · {item.actionSessionId}
+        {item.workspaceLabel} · {item.sessionTitle}
       </p>
       {unavailable ||
       state === 'blocked' ||
