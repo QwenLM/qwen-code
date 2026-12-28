@@ -71,6 +71,21 @@ export class SessionTurnLedger {
     return null;
   }
 
+  truncateFrom(sessionId: string, promptId: string): void {
+    const entries = this.bySession.get(sessionId);
+    if (!entries || entries.length === 0) return;
+    const index = entries.findIndex((item) => item.promptId === promptId);
+    if (index < 0) {
+      this.bySession.delete(sessionId);
+      return;
+    }
+    if (index === 0) {
+      this.bySession.delete(sessionId);
+    } else {
+      entries.splice(index);
+    }
+  }
+
   clearSession(sessionId: string): void {
     this.bySession.delete(sessionId);
   }
