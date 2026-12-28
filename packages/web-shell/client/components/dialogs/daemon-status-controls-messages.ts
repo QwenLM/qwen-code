@@ -28,6 +28,18 @@ export const DAEMON_STATUS_CONTROLS_MESSAGES_EN: Record<string, MessageEntry> =
     'sidebar.daemonStatusLevelOnly': (v) =>
       `Daemon Status — ${v?.['status'] ?? ''}`,
   };
+export const DAEMON_STATUS_CONTROLS_MESSAGES_JA: Record<string, MessageEntry> =
+  {
+    'daemon.pauseRefresh': '更新を一時停止',
+    'daemon.resumeRefresh': '更新を再開',
+    'daemon.autoRefreshPaused': '自動更新を一時停止中',
+    'daemon.copyDiagnostics': '診断情報をコピー',
+    'daemon.diagnosticsCopied': 'コピーしました',
+    'sidebar.daemonStatusSummary': (v) =>
+      `デーモンの状態 — ${v?.['status'] ?? ''} (${`${v?.['count'] ?? 0} 問題`})`,
+    'sidebar.daemonStatusLevelOnly': (v) =>
+      `デーモンの状態 — ${v?.['status'] ?? ''}`,
+  };
 
 export const DAEMON_STATUS_CONTROLS_MESSAGES_ZH: Record<string, MessageEntry> =
   {

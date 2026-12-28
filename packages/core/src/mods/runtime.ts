@@ -1065,14 +1065,18 @@ export class ModRuntime {
     let cancelTimer: ReturnType<typeof setTimeout> | undefined;
     let aborted = false;
     const budget = new ModBudget(timeoutMs + 250);
-    const stop = () => {
-      this.fail(
-        new Error(
-          aborted ? 'Mod dispatch cancelled.' : 'Mod dispatch timed out.',
-        ),
-      );
-      void this.worker.terminate();
-    };
+    // A busy host can reach this timer before it reads an answer the worker
+    // already sent, so let the event loop deliver that answer first.
+    const stop = () =>
+      setImmediate(() => {
+        if (this.root !== root) return;
+        this.fail(
+          new Error(
+            aborted ? 'Mod dispatch cancelled.' : 'Mod dispatch timed out.',
+          ),
+        );
+        void this.worker.terminate();
+      });
     const root: NonNullable<ModRuntime['root']> = {
       id: ++this.sequence,
       revision: 0,

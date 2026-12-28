@@ -270,7 +270,7 @@ export function createSettingsSchema({
       requiresRestart: true,
       default: undefined as JudgmentSettings | undefined,
       description:
-        'Typed judgments via a managed Bailian or TypeSafe service.',
+        'User-only typed judgments via a managed Bailian or TypeSafe service.',
       showInDialog: false,
     },
 
@@ -417,7 +417,7 @@ export function createSettingsSchema({
       type: 'string',
       label: 'Language',
       category: 'General',
-      requiresRestart: true,
+      requiresRestart: false,
       default: undefined as string | undefined,
       description:
         'Preferred language for AI responses (e.g., "Chinese", "Japanese", "Spanish"). Leave empty for default (English).',
@@ -578,6 +578,60 @@ export function createSettingsSchema({
       showInDialog: false,
       description: 'User-only auto permission classifier selection.',
       properties: {
+        jevBudget: {
+          type: 'object',
+          label: 'JEV Context Budget',
+          category: 'General',
+          requiresRestart: true,
+          default: {},
+          showInDialog: false,
+          description:
+            'User-only JEV request budget. Positive integers; targetBytes must not exceed maxBytes. Invalid explicit limits make JEV unavailable.',
+          properties: {
+            maxBytes: {
+              type: 'number',
+              label: 'Maximum Request Bytes',
+              category: 'General',
+              requiresRestart: true,
+              default: 60000 as number,
+              minimum: 1,
+              showInDialog: false,
+              description: 'Maximum complete JEV request size in UTF-8 bytes.',
+            },
+            targetBytes: {
+              type: 'number',
+              label: 'Target Request Bytes',
+              category: 'General',
+              requiresRestart: true,
+              default: 60000 as number,
+              minimum: 1,
+              showInDialog: false,
+              description: 'Target request bytes, no greater than maxBytes.',
+            },
+            maxEstimatedTokens: {
+              type: 'number',
+              label: 'Maximum Estimated Tokens',
+              category: 'General',
+              requiresRestart: true,
+              default: 60000 as number,
+              minimum: 1,
+              showInDialog: false,
+              description:
+                'Maximum estimated tokens in the complete JEV request.',
+            },
+            evidenceWindow: {
+              type: 'number',
+              label: 'Recent Evidence Window',
+              category: 'General',
+              requiresRestart: true,
+              default: 8 as number,
+              minimum: 1,
+              showInDialog: false,
+              description:
+                'Recent flat-event retention seed, not a history count limit.',
+            },
+          },
+        },
         jevQuestionMode: {
           type: 'enum',
           label: 'Jev Questions',
@@ -2953,7 +3007,7 @@ export function createSettingsSchema({
       default: undefined as number | undefined,
       description:
         'Maximum number of characters for each skill description in the model-facing listing. ' +
-        'Longer descriptions are truncated with an ellipsis included in the limit. Defaults to 300 in all entry points.',
+        'This setting can lower the limits of 1500 for built-in skills and 300 for other skills. The ellipsis counts toward the limit.',
       showInDialog: false,
     },
 

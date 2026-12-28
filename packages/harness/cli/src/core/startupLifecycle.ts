@@ -5,15 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  getSystemContext,
-  prewarmShellProvider,
-  runLogger,
-  startupProfiler,
-  startupTaskId,
-  type Config,
-  type StartupSummaryReportParams,
-} from '@qwen-code/core';
+import { getSystemContext, prewarmShellProvider, runLogger, startupProfiler, startupTaskId, type Config } from '@qwen-code/core';
 import { registerCleanup } from '../utils/cleanup.js';
 
 const POST_CONFIG_STARTUP_TASK = startupTaskId<boolean>(
@@ -155,7 +147,6 @@ function startShellSnapshotPrewarm(config: Config): void {
 
 export async function flushStartupMetrics(
   config: Config,
-  summary?: Partial<StartupSummaryReportParams>,
 ): Promise<boolean> {
   return config.getStartupRuntime().runOnce(FLUSH_METRICS_STARTUP_TASK, () => {
     startupProfiler.flush();

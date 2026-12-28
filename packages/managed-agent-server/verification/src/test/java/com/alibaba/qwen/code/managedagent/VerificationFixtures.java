@@ -31,9 +31,33 @@ public final class VerificationFixtures {
             JdbcManagedWorkspaceRegistry workspaces,
             com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings properties,
             com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules harnessRules,
+            com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles) {
+        return managedAgentStore(jdbc, json, clock, publisher, workspaces, properties, harnessRules,
+                worktreeFiles, null, null);
+    }
+
+    public static ManagedAgentStore managedAgentStore(org.springframework.jdbc.core.JdbcTemplate jdbc,
+            com.fasterxml.jackson.databind.ObjectMapper json, java.time.Clock clock,
+            com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher publisher,
+            JdbcManagedWorkspaceRegistry workspaces,
+            com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings properties,
+            com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules harnessRules,
+            JdbcManagedAgentDefinitionStore definitions, JdbcWorkspaceLifecycleStore lifecycle) {
+        return managedAgentStore(jdbc, json, clock, publisher, workspaces, properties, harnessRules,
+                new com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles(),
+                definitions, lifecycle);
+    }
+
+    private static ManagedAgentStore managedAgentStore(org.springframework.jdbc.core.JdbcTemplate jdbc,
+            com.fasterxml.jackson.databind.ObjectMapper json, java.time.Clock clock,
+            com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher publisher,
+            JdbcManagedWorkspaceRegistry workspaces,
+            com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings properties,
+            com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules harnessRules,
+            com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles,
             JdbcManagedAgentDefinitionStore definitions, JdbcWorkspaceLifecycleStore lifecycle) {
         return new ManagedAgentStore(jdbc, json, clock, publisher, workspaces, properties, harnessRules,
-                new com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles(),
+                worktreeFiles,
                 new JdbcManagedSessionSkills(jdbc, json, new com.alibaba.qwen.code.managedagent.model.RequestDigests(), null),
                 null, lifecycle, definitions, null, null);
     }

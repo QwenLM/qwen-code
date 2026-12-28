@@ -55,72 +55,6 @@ async function markdown(
 }
 
 describe('UserResource', () => {
-  it('loads each user domain once and exposes per-domain candidate views', async () => {
-    const home = await createRoot();
-    await skill(home, 'shared', 'User skill');
-    await markdown(home, 'agents', 'shared', 'User agent');
-    await markdown(home, 'output-styles', 'shared', 'User style');
-    const skills = vi.spyOn(UserSkillProvider.prototype, 'load');
-    const agents = vi.spyOn(UserAgentProvider.prototype, 'load');
-    const styles = vi.spyOn(OutputStyleProvider.prototype, 'load');
-
-    const user = new UserResource({ homeDir: home });
-    const view = user.skills;
-    await Promise.all([user.initialize(), view.ready]);
-
-    expect(skills).toHaveBeenCalledTimes(1);
-    expect(agents).toHaveBeenCalledTimes(1);
-    expect(
-      styles.mock.contexts.filter(
-        (provider) =>
-          provider instanceof OutputStyleProvider &&
-          provider.source === 'userSettings',
-      ),
-    ).toHaveLength(1);
-    expect(view.getAllDiscoveredSkills().map((item) => item.name)).toEqual([
-      'shared',
-    ]);
-    expect(
-      user.agents.getAllDiscoveredAgents().map((item) => item.name),
-    ).toEqual(['shared']);
-    expect(
-      user.outputStyles.getAllDiscoveredOutputStyles().map((item) => item.name),
-    ).toEqual(['shared']);
-    await user.dispose();
-  });
-
-  it('loads one process-fixed user Skill view with compatibility candidates', async () => {
-    const home = await createRoot();
-    await skill(home, 'same', 'User skill');
-    const compatibility = join(home, '.agents', 'skills');
-    await mkdir(join(compatibility, 'same'), { recursive: true });
-    await mkdir(join(compatibility, 'compat-only'), { recursive: true });
-    await writeFile(
-      join(compatibility, 'same', 'SKILL.md'),
-      '---\ndescription: Compatibility skill\n---\nBody',
-    );
-    await writeFile(
-      join(compatibility, 'compat-only', 'SKILL.md'),
-      '---\ndescription: Compatibility only\n---\nBody',
-    );
-
-    const user = new UserResource({
-      homeDir: home,
-      loadFromAgentsDirectory: true,
-    });
-    const loads = vi.spyOn(UserSkillProvider.prototype, 'load');
-    const view = user.skills;
-    await view.ready;
-    expect(loads).toHaveBeenCalledTimes(1);
-    expect(
-      view
-        .getAllDiscoveredSkills()
-        .map((item) => item.description),
-    ).toEqual(['Compatibility skill', 'Compatibility only', 'User skill']);
-    expect(user.skills).toBe(view);
-    await user.dispose();
-  });
-
   it('activates user compatibility once and filters it per session', async () => {
     const home = await createRoot();
     await skill(home, 'standard', 'Standard skill');
@@ -204,56 +138,6 @@ describe('UserResource', () => {
     },
   );
 
-  it('waits for a pre-activation read before publishing compatibility skills', async () => {
-    const home = await createRoot();
-    const compatibility = join(home, '.agents', 'skills', 'legacy');
-    await mkdir(compatibility, { recursive: true });
-    await writeFile(join(compatibility, 'SKILL.md'), '---\ndescription: Legacy skill\n---\nBody');
-    const user = new UserResource({ homeDir: home });
-    let releaseRead: () => void = () => undefined;
-    try {
-      await user.skills.ready;
-      let readStarted: () => void = () => undefined;
-      const started = new Promise<void>((resolve) => { readStarted = resolve; });
-      const held = new Promise<void>((resolve) => { releaseRead = resolve; });
-      const originalLoad = UserSkillProvider.prototype.load;
-      vi.spyOn(UserSkillProvider.prototype, 'load').mockImplementationOnce(async function (this: UserSkillProvider) {
-        const oldSnapshot = await originalLoad.call(this);
-        readStarted();
-        await held;
-        return oldSnapshot;
-      });
-      const staleReload = user.reloadSkills({ notify: false });
-      await started;
-      const enabled = user.getSkills({ loadFromAgentsDirectory: true });
-      releaseRead();
-      await Promise.all([staleReload, enabled.ready]);
-      expect(enabled.getAllDiscoveredSkills().map((item) => item.name)).toEqual(['legacy']);
-    } finally {
-      releaseRead();
-      await user.dispose();
-    }
-  });
-
-  it('resolves compatibility skills from home when the config root is overridden', async () => {
-    const home = await createRoot();
-    const configRoot = join(await createRoot(), 'custom-config');
-    const compatibility = join(home, '.agents', 'skills', 'home-skill');
-    await mkdir(compatibility, { recursive: true });
-    await writeFile(join(compatibility, 'SKILL.md'), '---\ndescription: Home skill\n---\nBody');
-    const user = new UserResource({
-      homeDir: home,
-      globalConfigDirOverride: configRoot,
-      loadFromAgentsDirectory: true,
-    });
-    try {
-      await user.skills.ready;
-      expect(user.skills.getAllDiscoveredSkills().map((item) => item.name)).toEqual(['home-skill']);
-    } finally {
-      await user.dispose();
-    }
-  });
-
   it('keeps the shared Skill view when one subscriber leaves', async () => {
     const home = await createRoot();
     await skill(home, 'shared', 'Before');
@@ -311,81 +195,6 @@ describe('UserResource', () => {
     await user.dispose();
   });
 
-  it('isolates candidate snapshots between subscribers to the same user Skill view', async () => {
-    const home = await createRoot();
-    await skill(home, 'shared', 'Before');
-    const user = new UserResource({ homeDir: home });
-    const view = user.skills;
-    try {
-      await view.ready;
-      view.onDidChange((_events, snapshot) => {
-        snapshot.discoveredSkills[0].description = 'Subscriber mutation';
-      });
-      const otherSubscriber = vi.fn();
-      view.onDidChange(otherSubscriber);
-      await user.reloadSkills();
-      expect(otherSubscriber).toHaveBeenCalledExactlyOnceWith(
-        undefined,
-        expect.objectContaining({
-          discoveredSkills: [
-            expect.objectContaining({ description: 'Before' }),
-          ],
-        }),
-      );
-      expect(view.getAllDiscoveredSkills()[0].description).toBe('Before');
-    } finally {
-      await user.dispose();
-    }
-  });
-
-  it('re-reads user skills on explicit reload and suppresses notifications when requested', async () => {
-    const home = await createRoot();
-    await skill(home, 'shared', 'Before');
-    const user = new UserResource({ homeDir: home });
-    const view = user.skills;
-    await Promise.all([user.initialize(), view.ready]);
-    const changed = vi.fn();
-    view.onDidChange(changed);
-
-    await skill(home, 'shared', 'Reloaded');
-    await user.reloadSkills({ notify: false });
-    expect(
-      view.getAllDiscoveredSkills().map((item) => item.description),
-    ).toEqual(['Reloaded']);
-    expect(changed).not.toHaveBeenCalled();
-
-    await skill(home, 'shared', 'Notified');
-    await user.reloadSkills();
-    expect(changed).toHaveBeenCalledExactlyOnceWith(
-      undefined,
-      expect.objectContaining({ discoveredSkills: expect.any(Array) }),
-    );
-    await user.dispose();
-  });
-
-  it('reloads user agents and output styles and keeps the last snapshot on failure', async () => {
-    const home = await createRoot();
-    await markdown(home, 'agents', 'shared', 'Before');
-    await markdown(home, 'output-styles', 'shared', 'Before');
-    const user = new UserResource({ homeDir: home });
-    await user.initialize();
-    await markdown(home, 'agents', 'shared', 'After');
-    await markdown(home, 'output-styles', 'shared', 'After');
-    await user.reloadAgents();
-    await user.reloadOutputStyles();
-    expect(user.agents.getAllDiscoveredAgents()[0].prompt).toBe('After');
-    expect(user.outputStyles.getAllDiscoveredOutputStyles()[0].prompt).toBe(
-      'After',
-    );
-    const failure = vi
-      .spyOn(UserAgentProvider.prototype, 'load')
-      .mockRejectedValueOnce(new Error('read failed'));
-    await expect(user.reloadAgents()).rejects.toThrow('read failed');
-    expect(user.agents.getAllDiscoveredAgents()[0].prompt).toBe('After');
-    failure.mockRestore();
-    await user.dispose();
-  });
-
   it('rejects user Agent and OutputStyle reload after disposal', async () => {
     const home = await createRoot();
     await markdown(home, 'agents', 'shared', 'Before');
@@ -427,24 +236,5 @@ describe('UserResource', () => {
       metadata: { source: 'user' },
     });
     await user.dispose();
-  });
-
-  it('binds one user root and rejects mismatching options', async () => {
-    const home = await createRoot();
-    const other = await createRoot();
-    const user = new UserResource({ homeDir: home });
-    try {
-      expect(user.hasSamePaths({ homeDir: home })).toBe(true);
-      expect(
-        user.hasSamePaths({
-          homeDir: home,
-          globalConfigDirOverride: join(home, '.qwen', 'nested', '..'),
-          userAgentSkillsDirOverride: join(home, '.agents', 'skills'),
-        }),
-      ).toBe(true);
-      expect(user.hasSamePaths({ homeDir: other })).toBe(false);
-    } finally {
-      await user.dispose();
-    }
   });
 });

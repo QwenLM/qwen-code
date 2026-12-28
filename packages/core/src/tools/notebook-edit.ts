@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -61,6 +62,7 @@ import { checkTeamMemorySecrets } from '../memory/team-memory-secret-guard.js';
 import {
   buildWorkspaceArtifactCandidate,
   formatRecordArtifactReminder,
+  RECORD_AS_ARTIFACT_DESCRIPTION,
 } from './artifact/workspace-auto-record.js';
 import { backgroundFixHolding } from './autofix-pr-grants.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
@@ -76,10 +78,7 @@ export interface NotebookEditToolParams {
   cell_type?: EditableNotebookCellType;
   edit_mode?: NotebookEditMode;
 
-  /**
-   * When false, do not create a session artifact for this edit. An artifact
-   * the session already has for this path is still refreshed.
-   */
+  /** Override extension-based artifact creation. Existing entries still refresh. */
   record_as_artifact?: boolean;
 }
 
@@ -629,8 +628,9 @@ class NotebookEditInvocation extends BaseToolInvocation<
     }
 
     try {
+      let recordFileEdit: RecordFileEdit | undefined;
       try {
-        await this.config
+        recordFileEdit = await this.config
           .getFileHistoryService()
           .trackEdit(this.params.notebook_path);
       } catch {
@@ -653,16 +653,22 @@ class NotebookEditInvocation extends BaseToolInvocation<
         };
       }
 
+      const meta = {
+        bom: prepared.bom,
+        encoding: prepared.encoding,
+        lineEnding: prepared.lineEnding,
+      };
       await this.config.getFileSystemService().writeTextFile({
         path: this.params.notebook_path,
         content: prepared.updatedContent,
         toolWriteOrigin: 'notebook_edit',
-        _meta: {
-          bom: prepared.bom,
-          encoding: prepared.encoding,
-          lineEnding: prepared.lineEnding,
-        },
+        _meta: meta,
       });
+      await recordFileEdit?.(
+        prepared.originalContent,
+        prepared.updatedContent,
+        meta,
+      );
 
       if (!this.modifyMetadata?.modifiedByUser) {
         this.config
@@ -825,7 +831,7 @@ export class NotebookEditTool
             enum: ['replace', 'insert', 'delete'],
           },
           record_as_artifact: {
-            description: 'Refresh existing only.',
+            description: RECORD_AS_ARTIFACT_DESCRIPTION,
             type: 'boolean',
           },
         },

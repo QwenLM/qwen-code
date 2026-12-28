@@ -77,8 +77,10 @@ public final class JdbcRepositoryContract {
         verifyExecution(dataSource, prefix);
         verifyExecutionFences(dataSource, prefix);
         verifyExecutionForgeries(dataSource, prefix);
+        verifyFencedAbandonment(dataSource, prefix + "-fenced");
         verifyBackgroundProcesses(dataSource, prefix + "-holds");
         ExecutionTakeoverContract.verify(new JdbcToolExecutionRepository(dataSource), prefix + "-takeover-scan");
+        ExecutionTakeoverContract.verifyAdoption(new JdbcToolExecutionRepository(dataSource), prefix + "-adoption");
         verifyLeaseDeadlines(dataSource, prefix);
         RuntimeRecoveryContract.verify(new JdbcRuntimeBindingRepository(dataSource, protector(prefix)),
                 new JdbcRuntimeSessionRepository(dataSource), new JdbcToolExecutionRepository(dataSource),
@@ -1393,6 +1395,36 @@ public final class JdbcRepositoryContract {
                         .getMessage());
         assertTrue(repository.hasActiveByRuntimeSession(
                 prefix + "-other-session"));
+    }
+
+    private static void verifyFencedAbandonment(DataSource dataSource, String prefix) {
+        JdbcToolExecutionRepository executions = new JdbcToolExecutionRepository(dataSource);
+        ToolExecutionRecord prepared = executions.findOrCreate(
+                execution(prefix + "-execution", prefix + "-idempotency", prefix + "-digest"));
+        assertNull(executions.abandonFenced(prepared, "evidence", START));
+        ToolExecutionRecord claimed = executions.claimDispatch(
+                prepared.getExecutionCallId(), prefix + "-dispatcher", Duration.ofMinutes(30));
+        assertNull(executions.abandonFenced(claimed, "evidence", START));
+        ToolExecutionRecord unknown = executions.compareAndSet(claimed, claimed.withUnknown(),
+                prefix + "-dispatcher", claimed.getDispatchGeneration());
+        ToolExecutionRecord cancelled = executions.requestCancel(
+                unknown.getExecutionCallId(), unknown.getVersion());
+        assertNull(executions.abandonFenced(unknown, "evidence", START));
+        assertTrue(executions.hasActiveByRuntimeSession(prefix + "-runtime-session"));
+
+        assertNotNull(executions.abandonFenced(cancelled, "evidence", START));
+
+        ToolExecutionRecord abandoned = executions.findByExecutionCallId(prepared.getExecutionCallId());
+        assertEquals(ToolExecutionRecord.State.ABANDONED, abandoned.getState());
+        assertEquals("evidence", abandoned.getLossEvidenceId());
+        assertEquals(START, abandoned.getAbandonedAt());
+        assertEquals(cancelled.getVersion() + 1, abandoned.getVersion());
+        assertTrue(abandoned.isCancelRequested());
+        assertNull(abandoned.getResult());
+        assertFalse(executions.hasActiveByRuntimeSession(prefix + "-runtime-session"));
+        assertFalse(executions.hasActiveByBinding(prefix + "-binding", 1));
+        assertNull(executions.abandonFenced(abandoned, "other", START));
+        assertNull(executions.resolveUnknown(abandoned, result("success"), START));
     }
 
     private static ToolExecutionRecord execution(String executionCallId,

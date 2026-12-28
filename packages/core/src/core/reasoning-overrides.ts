@@ -6,6 +6,8 @@
 
 import type { Config } from '../config/config.js';
 import type { ContentGeneratorConfig } from './contentGenerator.js';
+import { AuthType } from '../utils/auth-type.js';
+import { isDashScopeProvider } from './openaiContentGenerator/provider/dashscope-detection.js';
 import { getRequestModel } from './request-model.js';
 import type {
   AvailableModel,
@@ -153,14 +155,6 @@ export function validateReasoningCapabilities(
   declaration: unknown,
 ): ResolvedReasoning | undefined {
   if (declaration === undefined) {
-    if (route.authType === 'qwen-subscription') {
-      return {
-        thinking: true,
-        efforts: ['low', 'medium', 'xhigh'],
-        defaultEffort: 'medium',
-        disableField: 'enable_thinking',
-      };
-    }
     return (
       getBuiltinDeepSeekReasoning(route) ??
       getBuiltinGeminiReasoning(route) ??
@@ -325,6 +319,22 @@ export function validateReasoningCapabilities(
   };
 }
 
+export function validateReasoningRow(row: ReasoningSnapshot[number]): void {
+  if (
+    row.reasoning === undefined ||
+    (row.authType === AuthType.QWEN_OAUTH && !row.reasoning?.profile)
+  )
+    return;
+  const resolved = validateReasoningCapabilities(
+    { model: row.id, authType: row.authType, baseUrl: row.baseUrl },
+    row.reasoning,
+  );
+  if (!resolved)
+    throw new Error(
+      `Model "${row.id}" (${row.authType}) capabilities.reasoning requires thinking: true, a valid disableField and non-empty efforts unless toggleOnly is set. Any defaultEffort must be listed.`,
+    );
+}
+
 export function captureReasoningSnapshot(
   models: readonly AvailableModel[],
 ): ReasoningSnapshot {
@@ -371,14 +381,18 @@ export function resolveReasoningDeclaration(
     const rows = generation.reasoningSnapshot.filter(
       (row) => row.authType === generation.authType && row.id === model,
     );
+    // A registry marker can outlive an endpoint override. Only rebind to an
+    // exact URL, even if there is only one model with this ID.
+    const marker =
+      model === generation.model ? generation.reasoningRouteBaseUrl : undefined;
     const row =
-      generation.reasoningRouteBaseUrl === null && model === generation.model
+      marker === null
         ? rows.find((row) => row.registryBaseUrl === undefined)
-        : typeof generation.reasoningRouteBaseUrl === 'string' &&
-            model === generation.model
-          ? rows.find(
-              (row) => row.registryBaseUrl === generation.reasoningRouteBaseUrl,
-            )
+        : typeof marker === 'string' &&
+            (generation.authType !== AuthType.USE_OPENAI ||
+              !generation.baseUrl ||
+              generation.baseUrl === marker)
+          ? rows.find((row) => row.registryBaseUrl === marker)
           : (rows.find((row) => row.registryBaseUrl === generation.baseUrl) ??
             rows.find(
               (row) =>
@@ -394,6 +408,125 @@ export function resolveReasoningDeclaration(
         generation.baseUrl,
       )?.capabilities?.reasoning
     : undefined;
+}
+
+/** Specialized providers and built-in model adapters own their own tier mapping. */
+export function hasGenericEffortMapping(
+  generation: ContentGeneratorConfig,
+  resolved: ResolvedReasoning | undefined,
+): boolean {
+  if (
+    generation.authType !== AuthType.USE_OPENAI ||
+    !resolved ||
+    resolved.profile ||
+    resolved.toggleOnly ||
+    isDashScopeProvider(generation) ||
+    isOpenRouterHostname(generation)
+  )
+    return false;
+  const model = getRequestModel(generation);
+  return (
+    !getGptReasoningCapabilities(model) &&
+    !getBuiltinDeepSeekReasoning({ ...generation, model }) &&
+    !getBuiltinKimiK3Reasoning({ ...generation, model })
+  );
+}
+
+// A flat tier can be replaced by an explicit ACP choice. Nested provider
+// input survives that cleanup, including a verbatim samplingParams object.
+export function hasNestedReasoningOverride(
+  generation: ContentGeneratorConfig,
+): boolean {
+  const nested = generation.extra_body?.['reasoning'] as
+    | { effort?: unknown; enabled?: unknown }
+    | undefined;
+  return (
+    generation.samplingParams?.['reasoning'] !== undefined ||
+    nested?.enabled === false ||
+    !isReasoningEffortPlaceholder(nested?.effort)
+  );
+}
+
+// Only interpret raw fields on generic Chat Completions routes. A provider
+// adapter can give the same keys different meanings.
+export function getGenericEffortOverride(
+  generation: ContentGeneratorConfig,
+  resolved: ResolvedReasoning | undefined,
+): ReasoningEffort | 'none' | 'custom' | undefined {
+  if (!generation.samplingParams && !generation.extra_body) return undefined;
+  const raw = { ...generation.samplingParams, ...generation.extra_body };
+  const flat = raw['reasoning_effort'];
+  const nested = raw['reasoning'] as
+    | { effort?: unknown; enabled?: unknown }
+    | undefined;
+  const effort = isReasoningEffortPlaceholder(flat) ? nested?.effort : flat;
+  const off =
+    nested?.enabled === false || nested?.effort === 'none' || flat === 'none';
+  if (!resolved || !hasGenericEffortMapping(generation, resolved))
+    return undefined;
+  // samplingParams.reasoning bypasses tier mapping even if it only contains metadata.
+  if (!off && isReasoningEffortPlaceholder(effort))
+    return generation.samplingParams?.['reasoning'] === undefined
+      ? undefined
+      : 'custom';
+  if (off && (generation.thinkingMandatory || resolved.canDisable === false))
+    return undefined;
+  if (
+    !isReasoningEffortPlaceholder(nested?.effort) &&
+    nested?.effort !== effort
+  )
+    return 'custom';
+  // An explicit configured tier can survive flattening alongside extra_body.
+  // A stale tier that the adapter drops does not compete with the raw value.
+  if (
+    generation.reasoning &&
+    generation.reasoning.effort &&
+    generation.samplingParams?.['reasoning'] === undefined &&
+    isReasoningEffortPlaceholder(flat)
+  ) {
+    const selected = resolveProfilelessEffort(
+      resolved,
+      generation.reasoning.effort,
+      getRequestModel(generation),
+    );
+    if (selected && (off || selected !== effort)) return 'custom';
+  }
+  if (off)
+    return isReasoningEffortPlaceholder(effort) || effort === 'none'
+      ? 'none'
+      : 'custom';
+  return REASONING_EFFORT_TIERS.find((tier) => tier === effort) ?? 'custom';
+}
+
+export function resolveProfilelessEffort(
+  capabilities: ResolvedReasoning,
+  requested: unknown,
+  model: unknown,
+): ReasoningEffort | undefined {
+  if (capabilities.toggleOnly || !Array.isArray(capabilities.efforts)) {
+    return undefined;
+  }
+  const direct = capabilities.efforts.find(
+    (candidate) => candidate === requested,
+  );
+  if (direct) return direct;
+  // qwen4-max's documented contract clamps legacy tiers onto the declared
+  // ladder (medium -> high, max -> xhigh) instead of dropping them to the
+  // server default. Other profile-less declarations (including other qwen4*
+  // routes) keep their shipped drop semantics (the legacy no-re-tier contract).
+  if (
+    typeof requested === 'string' &&
+    REASONING_EFFORT_TIERS.includes(requested as ReasoningEffort) &&
+    String(model ?? '')
+      .toLowerCase()
+      .startsWith('qwen4-max')
+  ) {
+    return clampReasoningEffort(
+      requested as ReasoningEffort,
+      capabilities.efforts,
+    );
+  }
+  return undefined;
 }
 
 export function hasOpenRouterReasoningEffortOverride(
@@ -472,6 +605,7 @@ export function getEffectiveReasoning(
   const model = getRequestModel(generation);
   const knownDeepSeek =
     (resolved.profile === 'deepseek-openai' ||
+      resolved.profile === 'deepseek-anthropic' ||
       (resolved.profile === undefined &&
         isDeepSeekEstablishedHost(generation.baseUrl, model))) &&
     getBuiltinDeepSeekReasoning({ ...generation, model });
@@ -481,6 +615,7 @@ export function getEffectiveReasoning(
       effort,
       model,
       generation.baseUrl,
+      generation.authType,
     ) as ReasoningEffort;
   return effort
     ? {

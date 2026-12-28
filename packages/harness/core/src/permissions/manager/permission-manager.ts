@@ -23,6 +23,7 @@ import {
 } from '../../tools/tool-checkers/rule-precedence.js';
 import {
   DONT_ASK_REJECT_MESSAGE,
+  isPreToolUseHookAsk,
   isUnskippable,
 } from '../../tools/tool-checkers/mode-layer.js';
 import type { SessionMcpManager } from '../../mcp/sessionMcpManager/sessionMcpManager.js';
@@ -174,6 +175,9 @@ export function createPermissionModes(
         if (isBypassImmune(ask)) {
           return stampPoint(ask, 'mode.bypass_immune.keep_ask');
         }
+        if (isPreToolUseHookAsk(ask)) {
+          return stampPoint(ask, 'mode.hook.keep_ask');
+        }
         return {
           kind: 'allow',
           extra: { ...ask.extra, decisionPoint: 'mode.yolo.allow' },
@@ -188,6 +192,9 @@ export function createPermissionModes(
         }
         const autoClassifier = ctx.autoClassifier;
         if (!autoClassifier || !ctx.toolCheckContext) {
+          if (isPreToolUseHookAsk(ask)) {
+            return stampPoint(ask, 'mode.hook.keep_ask');
+          }
           const decisionPoint = 'mode.auto_unavailable.deny';
           return {
             kind: 'deny',
@@ -207,7 +214,7 @@ export function createPermissionModes(
             },
           };
         }
-        return autoClassifier.classify(
+        const result = (await autoClassifier.classify(
           {
             toolName: ctx.toolName,
           },
@@ -216,7 +223,13 @@ export function createPermissionModes(
           ask,
           ctx.messages,
           ctx.autoSession,
-        ) as Promise<ToolPermissionResult>;
+        )) as ToolPermissionResult;
+        return result.kind === 'allow' && isPreToolUseHookAsk(ask)
+          ? stampPoint(
+              { ...ask, extra: { ...ask.extra, ...result.extra } },
+              'mode.hook.keep_ask',
+            )
+          : result;
       },
       isAvailable: () => ({ ok: true }),
     },

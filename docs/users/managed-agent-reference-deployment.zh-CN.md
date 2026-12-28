@@ -81,6 +81,8 @@ systemd 布局下，改为把这三个模型变量以纯 `KEY=value` 行写入 `
 
 在 Hosted Harness 进程上设置 `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB`，即可调整已校验消息正文的缓存预算。同一进程内的 Session 共享该预算，预算包含每条缓存记录的计费开销。Harness 在启动时读取该值，单位为 MiB，接受正整数。默认值为 `256`，值为空、无效或换算成字节后超出安全整数范围时也使用默认值。
 
+在同一进程上设置 `QWEN_HOSTED_HARNESS_RESOURCE_CACHE_ENTRIES`，即可调整每个驻留 Session 在内存中保留多少条最近使用的已校验资源，例如消息、工具输入和检查点。与消息正文的预算不同，这个上限对每个 Session 单独生效，因此调大时，内存占用会随驻留 Session 的数量成比例增加。调小可以节省内存，但工具调用较多的 Turn 和 Session 重新加载时会更多地读取存储。Harness 在启动时读取该值，接受正整数。默认值为 `256`，值为空或无效时也使用默认值。
+
 不使用 bootstrap 生成的文件时，选择一个 token 与 capability digest，让 Harness 和 Java 控制面使用相同值，并把 Harness 的 work poll 指向控制面：
 
 ```bash
@@ -206,7 +208,7 @@ Hosted Harness 通过它自己的环境访问同一个 Broker，既不经命令�
 
 ### 维护命令
 
-`bin/qwen-managed-agent-admin <command> [arguments]` 通过 Spring Boot 的 `PropertiesLauncher`，从 server jar 运行各个离线维护入口——`storage-registration`、`workspace-recovery`、`workspace-migration`、`maintenance-recovery`、`operator-recovery`、`resolved-configuration` 和 `workspace-identity-reattest`。不带参数运行可列出所有命令；某条命令不带参数运行会打印它的用法。与 server 启动脚本一样，当 `config/application.yml` 存在且未设置 `SPRING_CONFIG_ADDITIONAL_LOCATION` 时，它会使用该文件。大多数需要连接数据库的命令使用各自的凭据，而不是 `server.env` 中的 `SPRING_DATASOURCE_*`：Workspace 相关命令读取 `W1_JDBC_URL`、`W1_JDBC_USER` 和 `W1_JDBC_PASSWORD`。有一个例外：`operator-recovery` 会启动服务端的 Spring 配置并使用其数据源，因此从环境变量和 `config/application.yml` 读取 `SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD` 以及控制面的其他设置；运行它时需先载入 `server.env`。`resolved-configuration` 不连接数据库：它打印服务端配置在其运行环境中解析出的 Runtime 状态目录、认证模式和可信 actor 请求头，以及控制面及其健康端点的 URL；升级命令以同样的方式运行它来确定 Runtime 状态和这些 URL。每条命令都是一个离线流程，各有前提条件，写在相应的文档中；运行前请先满足这些条件。`workspace-identity-reattest` 用于整机重启改变数值设备号之后，升级未发生变化的 macOS 旧版存储登记：它需要原始与当前的 boot 身份，会围栏所有别名，并通过 Broker 停止证明退役原有 Runtime 绑定，运行前请先按包内 README 的 macOS 重启恢复流程操作。Hosted Shell 恢复流程以 `bin/qwen-managed-agent-admin operator-recovery` 为入口。
+`bin/qwen-managed-agent-admin <command> [arguments]` 通过 Spring Boot 的 `PropertiesLauncher`，从 server jar 运行各个离线维护入口——`storage-registration`、`workspace-recovery`、`workspace-migration`、`maintenance-recovery`、`operator-recovery`、`resolved-configuration` 和 `workspace-identity-reattest`。不带参数运行可列出所有命令；某条命令不带参数运行会打印它的用法。与 server 启动脚本一样，当 `config/application.yml` 存在且未设置 `SPRING_CONFIG_ADDITIONAL_LOCATION` 时，它会使用该文件。大多数需要连接数据库的命令使用各自的凭据，而不是 `server.env` 中的 `SPRING_DATASOURCE_*`：Workspace 相关命令读取 `W1_JDBC_URL`、`W1_JDBC_USER` 和 `W1_JDBC_PASSWORD`。有一个例外：`operator-recovery` 会启动服务端的 Spring 配置并使用其数据源，因此从环境变量和 `config/application.yml` 读取 `SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD` 以及控制面的其他设置；运行它时需先载入 `server.env`。`maintenance-recovery ssh-reconcile` 子命令同样会启动服务端的 Spring 配置以访问已配置的 SSH 节点，并使用相同的 `SPRING_DATASOURCE_*` 凭据；其 `inspect` 与 `reconcile` 子命令仍使用 `W1_JDBC_*` 凭据。`resolved-configuration` 不连接数据库：它打印服务端配置在其运行环境中解析出的 Runtime 状态目录、认证模式和可信 actor 请求头，以及控制面及其健康端点的 URL；升级命令以同样的方式运行它来确定 Runtime 状态和这些 URL。每条命令都是一个离线流程，各有前提条件，写在相应的文档中；运行前请先满足这些条件。`workspace-identity-reattest` 用于整机重启改变数值设备号之后，升级未发生变化的 macOS 旧版存储登记：它需要原始与当前的 boot 身份，会围栏所有别名，并通过 Broker 停止证明退役原有 Runtime 绑定，运行前请先按包内 README 的 macOS 重启恢复流程操作。Hosted Shell 恢复流程以 `bin/qwen-managed-agent-admin operator-recovery` 为入口。
 
 ### 升级
 

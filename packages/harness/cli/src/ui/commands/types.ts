@@ -110,7 +110,6 @@ export interface CommandContext {
     ) => Promise<boolean>;
     /** Toggles a special display mode. */
     toggleCorgiMode: () => void;
-    toggleDebugProfiler: () => void;
     toggleVimEnabled: () => Promise<boolean>;
     reloadCommands: () => void;
     openAgentConfigDialog: (
@@ -162,6 +161,7 @@ export interface CommandContext {
 
   /** 当前会话历史快照，包含宿主消息与标准模型载荷。 */
   messages?: readonly Message[];
+  getMessages?: () => readonly Message[];
 
   /** Functional updater to replace/modify conversation history. */
   setMessages?: (updater: (prev: Message[]) => Message[]) => void;
@@ -181,8 +181,10 @@ export interface CommandContext {
    */
   runManualCompress?: RunManualCompress;
 
-  /** Builds the current TUI system prompt when no completed turn has cached it. */
-  ensurePromptBuildResult?: () => Promise<PromptBuildResult | undefined>;
+  /** Builds the current TUI system prompt when no completed turn has cached it, or freshly when requested. */
+  ensurePromptBuildResult?: (options?: {
+    fresh?: boolean;
+  }) => Promise<PromptBuildResult | undefined>;
 
   /**
    * Queue hook additionalContext into the attachment pipeline.

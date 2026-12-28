@@ -148,7 +148,7 @@ class WorkspaceCsiSqlWorkerMySqlIT {
     private static void acceptance(DataSource source, Path directory, boolean hostedProducer, boolean coldRecovery,
             String recoveryCut, int isolation, boolean retirement) throws Exception {
         Path root = VerificationFixtures.repositoryRoot().toRealPath();
-        assertThat(Files.isRegularFile(root.resolve("packages/cli/dist/src/serve/managed-csi-file-worker.js")))
+        assertThat(Files.isRegularFile(root.resolve("packages/serve/dist/managed-csi-file-worker.js")))
                 .as("Run npm run build before this explicitly invoked integration gate").isTrue();
         Flyway.configure().dataSource(source).locations("classpath:db/managed-schema").load().migrate();
         var jdbc = new ManagedSchemaJdbcTemplate(source);

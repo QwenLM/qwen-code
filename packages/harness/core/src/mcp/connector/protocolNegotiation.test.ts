@@ -22,10 +22,27 @@ describe('protocolNegotiationOptions', () => {
     ).toBeUndefined();
   });
 
-  it('lets the SDK budget stdio probes from the connect timeout', () => {
-    expect(protocolNegotiationOptions(config({ command: 'npx' }))).toEqual({
+  it('limits automatic stdio discovery to five seconds', () => {
+    expect(
+      protocolNegotiationOptions(config({ command: 'npx' }), 30_000),
+    ).toEqual({ mode: 'auto', probe: { timeoutMs: 5_000 } });
+  });
+
+  it('reserves half of a short stdio handshake budget for fallback', () => {
+    expect(
+      protocolNegotiationOptions(config({ command: 'python' }), 2_001),
+    ).toEqual({
       mode: 'auto',
+      probe: { timeoutMs: 1_000 },
     });
+  });
+
+  it('keeps the Xcode bridge on the SDK probe budget', () => {
+    expect(
+      protocolNegotiationOptions(
+        config({ command: 'xcrun', args: ['mcpbridge'] }),
+      ),
+    ).toEqual({ mode: 'auto' });
   });
 
   it('keeps SSE and WebSocket servers on the legacy handshake by default', () => {

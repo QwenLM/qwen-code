@@ -32,11 +32,13 @@ import {
   buildPermissionDecisionAttributes,
   type PermissionCheckSource,
   type PermissionDecisionReportParams,
+  type PermissionStageReport,
 } from './permission-event.js';
 import type { AskMetrics } from './ask-handler/permission-ask-metrics.js';
 
 /** The call-site identity the decision itself does not carry. */
 export interface PermissionDecisionTelemetryIdentity {
+  sessionId?: string;
   taskId?: string;
   promptId?: string;
   toolCallId: string;
@@ -125,7 +127,9 @@ function classifierReportParams(
         }
       : {}),
     ...(classifier ? { auto_classifier_route: classifier.route } : {}),
-    ...(classifier?.route === 'jev_fallback_llm' && classifier.fallbackReason
+    ...((classifier?.route === 'jev_fallback_llm' ||
+      classifier?.route === 'jev_hybrid_llm') &&
+    classifier.fallbackReason
       ? { auto_classifier_fallback_reason: classifier.fallbackReason }
       : {}),
   };
@@ -139,18 +143,46 @@ export function permissionDecisionToReportParams(
   askMetrics?: AskMetrics,
 ): PermissionDecisionReportParams {
   let recheckIndex = 0;
-  const stages = decision.stages.map((entry) => ({
-    stage: stageName(entry.stage),
-    verdict: entry.verdict,
-    ...classifierReportParams(
+  const stages: PermissionStageReport[] = decision.stages.map((entry) => {
+    const check =
       entry.stage === 'toolCheck'
         ? decision.toolCheck
         : entry.stage === 'recheck'
           ? decision.history[recheckIndex++]
-          : undefined,
-    ),
-  }));
+          : undefined;
+    const observation = (check?.extra as ToolPermissionExtra | undefined)
+      ?.autoClassifier?.observation;
+    return {
+      stage: stageName(entry.stage),
+      verdict: entry.verdict,
+      ...classifierReportParams(check),
+      ...(observation?.stages.length
+        ? {
+            classifier_stages: observation.stages.map(
+              ({ stage, duration_ms, request_ids, outcome }, index) => ({
+                stage,
+                duration_ms,
+                request_ids: [...request_ids],
+                outcome,
+                ...(index === 0
+                  ? { selection_reason: observation.selection_reason }
+                  : {}),
+                ...(stage === 'jev' && observation.context
+                  ? {
+                      budget_status: observation.context.budget_status,
+                      omitted_events: observation.context.omitted_events,
+                    }
+                  : {}),
+              }),
+            ),
+          }
+        : {}),
+    };
+  });
   const decidedByAsk = decision.decidedBy === 'ask';
+  const latestCheck = decision.history.at(-1) ?? decision.toolCheck;
+  const latestOutcome = (latestCheck?.extra as ToolPermissionExtra | undefined)
+    ?.autoClassifier?.outcome;
   return {
     ...identityBaseParams(identity),
     permission_final_verdict: decision.kind,
@@ -160,7 +192,8 @@ export function permissionDecisionToReportParams(
     permission_stages_json: stages,
     // A rule change can bypass Auto on recheck. Do not attribute the earlier
     // classifier route to the latest check; it remains in the stage trace.
-    ...classifierReportParams(decision.history.at(-1) ?? decision.toolCheck),
+    ...classifierReportParams(latestCheck),
+    ...(latestOutcome ? { auto_classifier_outcome: latestOutcome } : {}),
     // Ask columns: recheck count comes from the decision's history; the rest are
     // presenter-side and arrive via the ask-metrics side channel. Both only when
     // the ask stage actually settled the call.
@@ -184,7 +217,10 @@ export function permissionDecisionToReportParams(
     // run stalling on permissions), or the turn ended before any channel could
     // record. Keep the funnel's last layer complete with the dedicated
     // no-handler point instead of blank ask columns.
-    ...(decidedByAsk && !askMetrics
+    ...(decidedByAsk &&
+    !askMetrics &&
+    decision.settlement !== 'aborted' &&
+    latestOutcome !== 'aborted'
       ? {
           ask_handler_kind: 'none_headless',
           ask_prompt_channel: 'none',
@@ -229,10 +265,11 @@ export function reportPermissionDecisionResult(
     decision.decidedBy === 'ask'
       ? config.permissionTelemetry.askMetrics.consume(identity.toolCallId)
       : undefined;
-  const attributes = buildPermissionDecisionAttributes(
+  emitPermissionDecision(
+    config,
+    identity.sessionId,
     permissionDecisionToReportParams(decision, identity, latencyMs, askMetrics),
   );
-  publishQueryFact(EVENT_NAMES.PERMISSION_DECISION, attributes, config);
 }
 
 /**
@@ -247,8 +284,19 @@ export function reportHookDenial(
   decisionPoint?: string,
 ): void {
   if (!config) return;
-  const attributes = buildPermissionDecisionAttributes(
+  emitPermissionDecision(
+    config,
+    identity.sessionId,
     hookDenialToReportParams(identity, latencyMs, decisionPoint),
   );
+}
+
+function emitPermissionDecision(
+  config: Config,
+  sessionId: string | undefined,
+  params: PermissionDecisionReportParams,
+): void {
+  const attributes = buildPermissionDecisionAttributes(params);
   publishQueryFact(EVENT_NAMES.PERMISSION_DECISION, attributes, config);
+
 }

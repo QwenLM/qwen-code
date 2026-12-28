@@ -1289,6 +1289,9 @@ describe('OpenTuiTranscriptView', () => {
       <OpenTuiTranscriptView items={items} />,
     );
     const bare = container.querySelector('[data-direction="row"]');
+    expect(bare?.querySelector('markdown')?.getAttribute('fg')).toBe(
+      C.markdownFg,
+    );
     expect(bare?.querySelector('markdown')?.getAttribute('content')).toContain(
       'ANSWER_BODY',
     );

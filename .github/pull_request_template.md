@@ -17,8 +17,8 @@ Don't hard-wrap paragraphs: GitHub renders single newlines as <br>, so wrapped t
 <!--
 How a reviewer can confirm this PR: reproduction steps, expected vs observed behavior, and evidence. CI runs on macOS, Windows, and Linux — Tested on is what you verified locally.
 
-User-visible / TUI: Before/After with tmux-real-user-testing skill, screenshots, or a short recording.
-Non–user-visible (refactor, types, docs): commands and output below; write N/A under Before/After.
+User-visible (Web Shell / TUI): follow the screenshot and hosting rules in Evidence (Before & After) below.
+Non–user-visible (refactor, types, docs): commands and output below; write N/A under Evidence (Before & After).
 -->
 
 ### How to verify
@@ -27,7 +27,7 @@ Non–user-visible (refactor, types, docs): commands and output below; write N/A
 
 ### Evidence (Before & After)
 
-<!-- User-visible / TUI changes: paste before-and-after screenshots, tmux logs, or video side by side. Non-UI changes (docs, refactor, types): N/A -->
+<!-- User-visible Web Shell / TUI changes: include real runtime screenshots by default (prefer Before/After comparisons when changing existing behavior). Only if screenshots cannot be captured in your environment, state why and provide real alternative output such as tmux-real-user-testing logs or a short recording. Do not commit PR evidence images to the PR branch (or push asset branches upstream); host them on an assets branch (e.g. assets/<topic>) in your public fork or upload them directly in the GitHub PR editor. Non-UI changes (docs, refactor, types): N/A -->
 
 ### Tested on
 

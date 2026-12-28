@@ -32,7 +32,11 @@ export function createClassifierInvoke(config: Config): ClassifierInvokeFn {
     abortSignal.throwIfAborted();
     return invokeClassifierJson(options, async (messages) => {
       const requestId = randomUUID();
-      onRequestMetadata?.({ model: resolution.model.key, requestId });
+      onRequestMetadata?.({
+        model: resolution.model.key,
+        requestId,
+        requestIdIsLocal: true,
+      });
       const response = await manager.inference({
         resolution,
         prompt: { messages },
@@ -41,8 +45,11 @@ export function createClassifierInvoke(config: Config): ClassifierInvokeFn {
       const message = await response.completed;
       onRequestMetadata?.({
         model: resolution.model.key,
+        reportedModel: message.model,
         requestId,
+        requestIdIsLocal: true,
         messageId: message.messageId,
+        usage: message.usage,
       });
       return message.blocks
         .filter((b) => b.type === 'text')

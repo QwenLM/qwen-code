@@ -1275,6 +1275,13 @@ describe('Standalone writer-blocked navigation', () => {
 });
 
 it('runtime-stop does not leak shell drain lock', async () => {
+  mockWorkspace.capabilities = {
+    ...mockWorkspace.capabilities,
+    features: [
+      ...(mockWorkspace.capabilities?.features ?? []),
+      'session_shell_command',
+    ],
+  } as typeof mockWorkspace.capabilities;
   const onToast = vi.fn();
   const { rerender } = renderApp({ onToast });
   await flush();
@@ -1784,6 +1791,7 @@ describe('App sidebar toggle shortcut (#5074 rail follow-ups)', () => {
   });
 
   it('keeps a restored environment panel docked at 1084px of chat body when the rail is present', async () => {
+    let bodyWidth = 1084;
     window.localStorage.setItem(
       'qwen-code-web-shell-environment-panel-open',
       JSON.stringify({ v: 1, ['/tmp/project\0session-1']: true }),
@@ -1803,7 +1811,7 @@ describe('App sidebar toggle shortcut (#5074 rail follow-ups)', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
       function () {
         if (this.dataset['testid'] !== 'context-body') return new DOMRect();
-        return new DOMRect(0, 0, 1084, 600);
+        return new DOMRect(0, 0, bodyWidth, 600);
       },
     );
     try {
@@ -1815,11 +1823,30 @@ describe('App sidebar toggle shortcut (#5074 rail follow-ups)', () => {
       // A 1440px window minus the 356px rail sidebar leaves 1084px of chat
       // body. The dock budget excludes the rail, so the restored panel docks
       // instead of being force-closed by the breakpoint crossing on load.
-      const panel = container.querySelector(
-        '[data-testid="environment-panel"]:not([hidden])',
-      );
-      expect(panel).not.toBeNull();
-      expect(panel?.getAttribute('data-floating')).toBe('false');
+      const visiblePanel = () =>
+        container.querySelector(
+          '[data-testid="environment-panel"]:not([hidden])',
+        );
+      const toggleSidebar = () =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="toggle-sidebar-collapse"]',
+          )!
+          .click();
+      expect(visiblePanel()?.getAttribute('data-floating')).toBe('false');
+
+      // The layout effect still sees the old width at the start of collapse.
+      act(toggleSidebar);
+      expect(visiblePanel()?.getAttribute('data-floating')).toBe('true');
+      bodyWidth = 1384;
+      const body = container.querySelector('[data-testid="context-body"]')!;
+      act(() => observers.get(body)!([], {} as ResizeObserver));
+      expect(visiblePanel()?.getAttribute('data-floating')).toBe('false');
+
+      // With reduced motion, expansion can apply the narrower width immediately.
+      bodyWidth = 956;
+      act(toggleSidebar);
+      expect(visiblePanel()).toBeNull();
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
     }
@@ -4055,6 +4082,13 @@ describe('overload pause guards in App', () => {
   };
 
   it('refuses !ls from an empty draft with one warning toast and no sendShellCommand', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
     armOverload();
     mockConnection.sessionId = null;
     const toasts: Array<[string, string]> = [];
@@ -4078,6 +4112,13 @@ describe('overload pause guards in App', () => {
   });
 
   it('refuses a paused shell command before a session-less busy draft can queue it', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
     armOverload();
     mockConnection.sessionId = null;
     testState.streamingState = 'waiting';

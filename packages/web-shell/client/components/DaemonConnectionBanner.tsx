@@ -3,18 +3,17 @@ import { getDaemonBaseUrl } from '../config/daemon';
 import {
   useDaemonAvailability,
   useDaemonAvailabilityController,
+  useDaemonAvailabilityReason,
 } from '../daemon/availability-context.js';
 import { createDaemonRestRequest } from '../daemon/rest-request.js';
 import { useI18n } from '../i18n';
-import { buildOAuthLoginUrlForHref } from '../utils/oauth-login-url.js';
+import {
+  buildOAuthLoginUrlForHref,
+  parsePublicOAuthProviders,
+  type PublicOAuthProvider,
+} from '../utils/oauth-login-url.js';
 import { Alert, AlertDescription } from './ui/alert';
 import { Button } from './ui/button';
-
-interface BannerOAuthProvider {
-  id: string;
-  type: 'github' | 'oidc';
-  label: string;
-}
 
 export function DaemonConnectionBanner({
   onStartOAuth = (loginUrl) => {
@@ -28,11 +27,12 @@ export function DaemonConnectionBanner({
   onReload?: () => void;
 } = {}) {
   const state = useDaemonAvailability();
+  const reason = useDaemonAvailabilityReason();
   const controller = useDaemonAvailabilityController();
   const { t } = useI18n();
   const baseUrl = getDaemonBaseUrl() || window.location.origin;
   const sameOrigin = baseUrl === window.location.origin;
-  const [oauthProviders, setOAuthProviders] = useState<BannerOAuthProvider[]>();
+  const [oauthProviders, setOAuthProviders] = useState<PublicOAuthProvider[]>();
 
   useEffect(() => {
     if (state !== 'auth-required' || !sameOrigin) {
@@ -58,16 +58,8 @@ export function DaemonConnectionBanner({
           enabled?: unknown;
           providers?: unknown;
         };
-        if (body?.enabled !== true || !Array.isArray(body.providers)) return;
-        const providers = body.providers.filter(
-          (provider): provider is BannerOAuthProvider =>
-            typeof provider === 'object' &&
-            provider !== null &&
-            typeof (provider as { id?: unknown }).id === 'string' &&
-            ((provider as { type?: unknown }).type === 'github' ||
-              (provider as { type?: unknown }).type === 'oidc') &&
-            typeof (provider as { label?: unknown }).label === 'string',
-        );
+        if (body?.enabled !== true) return;
+        const providers = parsePublicOAuthProviders(body.providers);
         if (providers.length === 0) return;
         if (!cancelled) setOAuthProviders(providers);
       } catch {
@@ -83,21 +75,21 @@ export function DaemonConnectionBanner({
   if (state === 'available') return null;
   const oauthSessionExpired =
     state === 'auth-required' && Boolean(oauthProviders?.length);
+  const messageKey = oauthSessionExpired
+    ? 'daemon.connection.oauthSessionExpired'
+    : state === 'auth-required'
+      ? 'daemon.connection.authRequired'
+      : reason === 'offline'
+        ? 'daemon.connection.offline'
+        : 'daemon.connection.paused';
   return (
     <Alert
       className="rounded-none border-x-0 border-t-0"
       data-testid="daemon-connection-banner"
+      data-reason={reason}
     >
       <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-        <span>
-          {t(
-            oauthSessionExpired
-              ? 'daemon.connection.oauthSessionExpired'
-              : state === 'auth-required'
-                ? 'daemon.connection.authRequired'
-                : 'daemon.connection.paused',
-          )}
-        </span>
+        <span>{t(messageKey)}</span>
         <div className="flex shrink-0 items-center gap-2">
           {oauthSessionExpired && oauthProviders && (
             <Button

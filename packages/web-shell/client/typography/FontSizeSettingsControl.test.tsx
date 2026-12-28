@@ -18,6 +18,7 @@ import { FontSizeSettingsControl } from './FontSizeSettingsControl';
 import {
   FONT_SCALE_MESSAGES_AR,
   FONT_SCALE_MESSAGES_EN,
+  FONT_SCALE_MESSAGES_JA,
   FONT_SCALE_MESSAGES_RU,
   FONT_SCALE_MESSAGES_ZH,
   FONT_SCALE_MESSAGES_ZH_TW,
@@ -195,6 +196,7 @@ describe('font-scale message catalogs & transcript stub contract', () => {
     ['zh-TW', FONT_SCALE_MESSAGES_ZH_TW],
     ['ru', FONT_SCALE_MESSAGES_RU],
     ['ar', FONT_SCALE_MESSAGES_AR],
+    ['ja', FONT_SCALE_MESSAGES_JA],
   ] as const;
 
   it('maintains exact per-locale key parity with non-empty values and clean zh-TW glyphs', () => {
@@ -227,6 +229,7 @@ describe('font-scale message catalogs & transcript stub contract', () => {
     expect(fontScaleTranscriptStub.FONT_SCALE_MESSAGES_ZH_TW).toEqual({});
     expect(fontScaleTranscriptStub.FONT_SCALE_MESSAGES_RU).toEqual({});
     expect(fontScaleTranscriptStub.FONT_SCALE_MESSAGES_AR).toEqual({});
+    expect(fontScaleTranscriptStub.FONT_SCALE_MESSAGES_JA).toEqual({});
 
     const viteLibConfig = readFileSync(
       resolve(import.meta.dirname, '../../vite.lib.config.ts'),

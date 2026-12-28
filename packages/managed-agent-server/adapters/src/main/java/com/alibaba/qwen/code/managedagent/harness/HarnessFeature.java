@@ -9,6 +9,7 @@ import java.util.Collection;
  */
 enum HarnessFeature {
     APPROVAL_SELECTION("approval-selection/1", null),
+    ASK_USER_QUESTION_CONTROL("ask-user-question-control/1", null),
     LIVE_APPROVAL_SELECTION("live-approval-selection/1", APPROVAL_SELECTION),
     AUTO_APPROVAL("auto-approval/1", APPROVAL_SELECTION),
     PERMISSION_RULES("permission-rules/1", APPROVAL_SELECTION),
@@ -18,6 +19,8 @@ enum HarnessFeature {
     PLAN_MODE("plan-mode/1", null),
     MODEL_SELECTION("model-selection/1", null),
     MODEL_CONFIGURATION("session-model-config/1", null),
+    REASONING_EFFORT("reasoning-effort/1", null),
+    HOST_MODEL_CATALOG("host-model-catalog/1", MODEL_SELECTION),
     PERSONAL_MEMORY("session-memory/1", null),
     USER_MESSAGE_QUEUE("user-message-queue/1", null),
     CONTEXT_COMPRESSION("context-compression/1", null),

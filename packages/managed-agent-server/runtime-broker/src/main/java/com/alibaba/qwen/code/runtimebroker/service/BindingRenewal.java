@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Sessio
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -35,6 +36,7 @@ final class BindingRenewal implements AutoCloseable {
     private final AtomicReference<RuntimeBindingRecord> current;
     private final AtomicBoolean valid = new AtomicBoolean(true);
     private final AtomicBoolean stopped = new AtomicBoolean();
+    private final CompletableFuture<Void> closeSignal = new CompletableFuture<>();
     // A drain claimed from a LOST binding stays LOST until its stop proof
     // commits, so that state is this claim's legitimate resting point —
     // not a rival's. The stop proof, not a DRAINING transition, is what
@@ -234,6 +236,10 @@ final class BindingRenewal implements AutoCloseable {
         }
     }
 
+    CompletableFuture<Void> whenClosed() {
+        return closeSignal;
+    }
+
     @Override
     public void close() {
         monitor.lock();
@@ -242,6 +248,7 @@ final class BindingRenewal implements AutoCloseable {
         } finally {
             monitor.unlock();
         }
+        closeSignal.complete(null);
     }
 
     private void closeLocked() {

@@ -211,4 +211,33 @@ describe('OffscreenFreeze', () => {
     expect(result.lastFrame().trimEnd()).toBe('line one\nline two');
     result.unmount();
   });
+
+  it('refreshes a frozen snapshot when a composite string layoutKey changes while offscreen', async () => {
+    const onRender = vi.fn();
+    const result = await renderWithProviders(
+      <OffscreenFreeze layoutKey="80:40:200:0:">
+        <RenderCounter label="wide" onRender={onRender} />
+      </OffscreenFreeze>,
+    );
+    await result.waitUntilReady();
+
+    viewportState.measuredVisible = false;
+    result.rerender(
+      <OffscreenFreeze layoutKey="80:40:200:0:">
+        <RenderCounter label="unchanged" onRender={onRender} />
+      </OffscreenFreeze>,
+    );
+    expect(onRender).toHaveBeenCalledTimes(1);
+
+    result.rerender(
+      <OffscreenFreeze layoutKey="80:::1:Ctrl+E">
+        <RenderCounter label="folded" onRender={onRender} />
+      </OffscreenFreeze>,
+    );
+    await result.waitUntilReady();
+
+    expect(onRender).toHaveBeenCalledTimes(2);
+    expect(result.lastFrame()).toContain('folded');
+    result.unmount();
+  });
 });

@@ -97,8 +97,42 @@ export interface PrAutomationReport {
   url?: string;
   author?: string;
   body?: string;
+  sandboxedVerification?: boolean;
 }
 
+/**
+ * Declarative rule for one automation verdict source. Any repository can
+ * configure its own bots without code changes by committing
+ * `.qwen/pr-automation-reports.json` containing `{ "rules": [...] }` (or a
+ * bare array); workspace rules merge with caller-supplied `rules` by `id`.
+ *
+ * Example (`source: "bot_comment"`):
+ * ```json
+ * {
+ *   "id": "my-review-bot",
+ *   "name": "My Review Bot",
+ *   "source": "bot_comment",
+ *   "authorLogins": ["my-bot", "github-actions"],
+ *   "markerPattern": "<!-- my-bot:report -->",
+ *   "verdictPattern": "Verdict:\\s*([a-z-]+)",
+ *   "headShaPattern": "Head:\\s*([0-9a-f]{7,40})",
+ *   "summaryPattern": "Summary:\\s*(.+)",
+ *   "statusMap": { "merge-ready": "passed", "needs-changes": "blocked" }
+ * }
+ * ```
+ *
+ * `markerPattern` selects the comment/check text; `verdictPattern`,
+ * `headShaPattern`, and `summaryPattern` must contain one capturing group;
+ * `statusMap` maps normalized verdict tokens to report statuses. Patterns
+ * must be anchored/ReDoS-safe and rules are validated fail-closed.
+ *
+ * `sandboxedVerification: true` declares that a `bot_comment` rule reports the
+ * same signal as the built-in trusted-comment verification parser, so a host
+ * showing the structured verdict can hide this rule's card instead of rendering
+ * the same verdict twice. The two selectors can pick different comments (the
+ * parser prefers a substantive verdict over a newer notice-class round), so
+ * matching on comment URL alone is not enough.
+ */
 export interface PrAutomationReportRule {
   id: string;
   name: string;
@@ -111,6 +145,7 @@ export interface PrAutomationReportRule {
   summaryPattern?: string;
   statusMap?: Record<string, PrAutomationReportVerdictStatus>;
   findingsPatterns?: Partial<Record<PrAutomationFindingSeverity, string>>;
+  sandboxedVerification?: boolean;
 }
 
 export type PrAutomationReportRuleValidationResult =
@@ -1389,6 +1424,22 @@ export function validatePrAutomationReportRule(
     if (Object.keys(patterns).length > 0) findingsPatterns = patterns;
   }
 
+  const rawSandboxedVerification = raw['sandboxedVerification'];
+  if (
+    rawSandboxedVerification !== undefined &&
+    rawSandboxedVerification !== null
+  ) {
+    if (typeof rawSandboxedVerification !== 'boolean') {
+      return { ok: false, error: 'sandboxedVerification must be a boolean.' };
+    }
+    if (rawSandboxedVerification && source !== 'bot_comment') {
+      return {
+        ok: false,
+        error: 'sandboxedVerification is only supported for bot_comment rules.',
+      };
+    }
+  }
+
   const rule: PrAutomationReportRule = {
     id: rawId,
     name,
@@ -1401,6 +1452,9 @@ export function validatePrAutomationReportRule(
     ...(summary.pattern ? { summaryPattern: summary.pattern } : {}),
     ...(statusMap ? { statusMap } : {}),
     ...(findingsPatterns ? { findingsPatterns } : {}),
+    ...(rawSandboxedVerification === true
+      ? { sandboxedVerification: true }
+      : {}),
   };
   return { ok: true, rule };
 }
@@ -1707,6 +1761,7 @@ interface ReportDraft {
   url?: string;
   author?: string;
   body?: string;
+  sandboxedVerification?: boolean;
 }
 
 function finalizeReport(
@@ -1735,6 +1790,7 @@ function finalizeReport(
     ...(draft.url ? { url: draft.url } : {}),
     ...(draft.author ? { author: draft.author } : {}),
     ...(draft.body ? { body: draft.body } : {}),
+    ...(draft.sandboxedVerification ? { sandboxedVerification: true } : {}),
   };
 }
 
@@ -1987,6 +2043,9 @@ export function extractPrAutomationReports(
           ...(url ? { url } : {}),
           ...(author ? { author } : {}),
           ...(body ? { body } : {}),
+          ...(rule.sandboxedVerification
+            ? { sandboxedVerification: true }
+            : {}),
         },
         currentHeadSha,
       ),

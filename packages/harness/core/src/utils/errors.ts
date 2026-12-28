@@ -7,7 +7,11 @@
 
 import { parseGoogleApiError, type ErrorInfo } from './googleErrors.js';
 import { runLogger } from './runLogger.js';
-import { SdkHttpError, UnauthorizedError as McpSdkUnauthorizedError  } from '@modelcontextprotocol/client';
+import {
+  OAuthError,
+  SdkHttpError,
+  UnauthorizedError as McpSdkUnauthorizedError,
+} from '@modelcontextprotocol/client';
 
 interface GaxiosError {
   response?: {
@@ -459,6 +463,11 @@ export function isAuthenticationError(error: unknown): boolean {
   // arbitrary short name while the prototype relationship remains intact.
   if (error instanceof McpSdkUnauthorizedError) {
     return true;
+  }
+
+  // The MCP token provider wraps a rejected refresh so the SDK propagates it.
+  if (error instanceof OAuthError) {
+    return error.code === 'login_required' && error.cause instanceof UnauthorizedError;
   }
 
   // v2 reports Streamable HTTP statuses on SdkHttpError.status; SseError

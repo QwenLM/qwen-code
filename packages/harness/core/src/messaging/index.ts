@@ -64,39 +64,7 @@ export {
   type SessionStatus,
 } from './session-registry.js';
 
-export {
-  HOLD_SETTLEMENT_BUDGET_MS,
-  INBOUND_SEVERITY,
-  MAX_HELD_MESSAGES,
-  applyInboundPolicy,
-  currentModeClass,
-  decideInboundPolicy,
-  describeEffectiveInboundPolicy,
-  listHeldMessages,
-  modeClassOf,
-  reevaluateHeldMessages,
-  reportInboundDrop,
-  resolveHeldMessage,
-  setCrossSessionInboundResolver,
-  setHeldMessageListener,
-  setInboundTelemetrySink,
-  setPeerReceiptSink,
-  setPermissionModeGetter,
-  setReviewSurfaceAvailable,
-  settleHeldMessagesOnShutdown,
-  withdrawHeldMessageClaim,
-  type CrossSessionInbound,
-  type CrossSessionInboundSource,
-  type HeldApprovalRequest,
-  type HeldPeerMessage,
-  type HoldCause,
-  type HoldOutcome,
-  type InboundOutcome,
-  type InboundOutcomeReport,
-  type InboundPolicyDecision,
-  type PeerMessageStatus,
-  type ResolvedCrossSessionInbound,
-} from './inbound-policy.js';
+export { HOLD_SETTLEMENT_BUDGET_MS, INBOUND_SEVERITY, MAX_HELD_MESSAGES, applyInboundPolicy, currentModeClass, decideInboundPolicy, describeEffectiveInboundPolicy, listHeldMessages, modeClassOf, reevaluateHeldMessages, resolveHeldMessage, setCrossSessionInboundResolver, setHeldMessageListener, setPeerReceiptSink, setPermissionModeGetter, setReviewSurfaceAvailable, settleHeldMessagesOnShutdown, withdrawHeldMessageClaim, type CrossSessionInbound, type CrossSessionInboundSource, type HeldApprovalRequest, type HeldPeerMessage, type HoldCause, type HoldOutcome, type InboundPolicyDecision, type PeerMessageStatus, type ResolvedCrossSessionInbound } from './inbound-policy.js';
 
 export {
   EMPTY_BODY_PLACEHOLDER,
@@ -138,18 +106,7 @@ export {
   type UdsMessagingHandle,
 } from './uds-server.js';
 
-export {
-  MAX_ASK_CANDIDATES,
-  MAX_MENTIONABLE_LABEL_LENGTH,
-  escapePeerLabel,
-  isMentionableLabel,
-  mentionableLabelFor,
-  parsePeerMentions,
-  resolvePeerMentions,
-  setPeerMentionTelemetrySink,
-  type PeerMentionResolution,
-  type PeerMentionTelemetry,
-} from './peer-mention.js';
+export { MAX_ASK_CANDIDATES, MAX_MENTIONABLE_LABEL_LENGTH, escapePeerLabel, isMentionableLabel, mentionableLabelFor, parsePeerMentions, resolvePeerMentions, type PeerMentionResolution } from './peer-mention.js';
 
 export {
   addressLabel,

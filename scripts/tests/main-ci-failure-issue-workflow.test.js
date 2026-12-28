@@ -102,6 +102,8 @@ describe('main CI failure issue workflow', () => {
       'SDK Python': 'sdk-python',
       'Qwen Code CI': 'ci',
       'Desktop Checks': 'desktop-packaging-check',
+      'Qwen Live Host CI': 'live-host',
+      'pnpm Worktree Smoke': 'pnpm-worktree-smoke',
       'tui-parity': 'tui-parity',
     };
     // workflow_run matches the list as a set, so its order is not pinned.
@@ -139,7 +141,7 @@ describe('main CI failure issue workflow', () => {
         "((github.event.workflow_run.head_branch == 'main' && " +
         "(github.event.workflow_run.event == 'push' || " +
         "(github.event.workflow_run.event == 'schedule' && " +
-        'contains(fromJSON(\'["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification"]\'), github.event.workflow.name)))) || ' +
+        'contains(fromJSON(\'["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification","Qwen Live Host CI","pnpm Worktree Smoke"]\'), github.event.workflow.name)))) || ' +
         "(github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow.name == 'SDK Java') || " +
         "(github.event.workflow.name == 'Managed Agent gate' && " +
         "github.event.workflow_run.conclusion == 'failure' && " +
@@ -199,6 +201,11 @@ describe('main CI failure issue workflow', () => {
     // lane: `e2e.yml` still declares `push: main`, and the row above is that
     // path. Both arms matter here; neither row may be dropped for the other.
     ['E2E Tests', 'schedule', 'main', 'failure', true],
+    ['Qwen Live Host CI', 'schedule', 'main', 'failure', true],
+    ['Qwen Live Host CI', 'workflow_dispatch', 'feature', 'failure', false],
+    ['pnpm Worktree Smoke', 'schedule', 'main', 'failure', true],
+    ['pnpm Worktree Smoke', 'push', 'main', 'failure', true],
+    ['pnpm Worktree Smoke', 'pull_request', 'feature', 'failure', false],
     ['tui-parity', 'schedule', 'main', 'skipped', false],
     ['tui-parity', 'schedule', 'main', 'timed_out', false],
     ['tui-parity', 'schedule', 'feature', 'failure', false],

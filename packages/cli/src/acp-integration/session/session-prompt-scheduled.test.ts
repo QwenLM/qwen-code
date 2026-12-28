@@ -34,7 +34,11 @@ import { resolveHomeLoopResolverRoots } from './Session.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
 
-import { CHANNEL_PROMPT_META_KEY } from '@qwen-code/channel-base';
+import {
+  CHANNEL_OUTPUT_MODE_META_KEY,
+  CHANNEL_PROMPT_META_KEY,
+  CHANNEL_TOOL_CALL_CAP_CODE,
+} from '@qwen-code/channel-base';
 
 describe('Session', () => {
   setupSessionTests();
@@ -547,51 +551,67 @@ describe('Session', () => {
         );
       });
 
-      it('keeps a channel-prompt-meta turn graceful when loop protection stops it', async () => {
-        // DaemonChannelBridge/AcpBridge channel tasks prompt with
-        // CHANNEL_PROMPT_META_KEY; the authenticated classification must
-        // resolve end_turn so the bridge emits promptComplete with the
-        // collected response text instead of the rejection failing the
-        // non-interactive task.
-        mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
-        mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
-        mockChat.sendMessageStream = vi.fn().mockResolvedValueOnce(
-          createStreamWithChunks([
-            {
-              type: core.StreamEventType.CHUNK,
-              value: {
-                functionCalls: [
-                  {
-                    id: 'channel-prompt-loop-1',
-                    name: 'read_file',
-                    args: { file_path: 'a.ts' },
-                  },
-                  {
-                    id: 'channel-prompt-loop-2',
-                    name: 'read_file',
-                    args: { file_path: 'b.ts' },
-                  },
-                ],
+      it.each(['stream', 'per_task'])(
+        'rejects a capped channel prompt in %s mode and preserves its streamed text',
+        async (mode) => {
+          mockConfig.getApprovalMode = vi
+            .fn()
+            .mockReturnValue(ApprovalMode.YOLO);
+          mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
+          mockChat.sendMessageStream = vi.fn().mockResolvedValueOnce(
+            createStreamWithChunks([
+              {
+                type: core.StreamEventType.CHUNK,
+                value: {
+                  candidates: [
+                    { content: { parts: [{ text: 'Partial draft' }] } },
+                  ],
+                  functionCalls: [
+                    {
+                      id: 'channel-prompt-loop-1',
+                      name: 'read_file',
+                      args: { file_path: 'a.ts' },
+                    },
+                    {
+                      id: 'channel-prompt-loop-2',
+                      name: 'read_file',
+                      args: { file_path: 'b.ts' },
+                    },
+                  ],
+                },
               },
-            },
-          ]),
-        );
+            ]),
+          );
 
-        await expect(
-          session.prompt({
+          await expect(
+            session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'channel task' }],
+              _meta: {
+                [CHANNEL_PROMPT_META_KEY]: true,
+                [CHANNEL_OUTPUT_MODE_META_KEY]: mode,
+              },
+            }),
+          ).rejects.toMatchObject({
+            message: expect.stringContaining('`model.maxToolCallsPerTurn` (1)'),
+            data: { code: CHANNEL_TOOL_CALL_CAP_CODE, toolCallLimit: 1 },
+          });
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
             sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'channel task' }],
-            _meta: { [CHANNEL_PROMPT_META_KEY]: true },
-          }),
-        ).resolves.toEqual({ stopReason: 'end_turn' });
+            update: expect.objectContaining({
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'Partial draft' },
+            }),
+          });
 
-        // The cap stopped the turn before its calls ran: no results went back.
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        expect(mockClient.extMethod).not.toHaveBeenCalledWith(
-          'qwen/control/channel-delivery',
-          expect.anything(),
-        );
-      });
+          // The cap stopped the turn before its calls ran: no results went back.
+          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+          expect(mockClient.extMethod).not.toHaveBeenCalledWith(
+            'qwen/control/channel-delivery',
+            expect.anything(),
+          );
+        },
+      );
 
       it('replaces the prompt candidate with a Stop-hook continuation final', async () => {
         agentTelemetry.getActiveInteractionSpan.mockReturnValue(
@@ -744,7 +764,7 @@ describe('Session', () => {
             prompt: [{ type: 'text', text: 'channel task' }],
             _meta: { [CHANNEL_PROMPT_META_KEY]: true },
           }),
-        ).resolves.toEqual({ stopReason: 'end_turn' });
+        ).rejects.toMatchObject({ data: { code: CHANNEL_TOOL_CALL_CAP_CODE } });
 
         expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
         // Neither the session nor the client runs the turn's memory tasks.
@@ -1046,6 +1066,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1136,6 +1157,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1267,6 +1289,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1322,6 +1345,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1383,6 +1407,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
