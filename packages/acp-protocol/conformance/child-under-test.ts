@@ -52,7 +52,7 @@ export interface ChildUnderTest {
   launch(sandbox: {
     home: string;
     cwd: string;
-    /** Every model request must go here. */
+    /** Every model request must go here. Set up two models, for a switch. */
     modelBaseUrl: string;
     /** An OpenAI Videos service; `env` makes Node.js trust its certificate. */
     videoBaseUrl: string;
