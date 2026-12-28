@@ -26,6 +26,11 @@ import {
   type ChannelToolDefinition,
   type ToolCallEvent,
 } from './ChannelAgentBridge.js';
+import {
+  CHANNEL_TOOL_CALL_CAP_CODE,
+  ChannelToolCallCapError,
+  channelToolCallCapMessage,
+} from './channel-tool-call-cap.js';
 import { readAvailableCommandAltNames } from './AcpBridge.js';
 import { formatBindError, sanitizeLogText } from './sanitize.js';
 import {
@@ -730,6 +735,12 @@ export class DaemonChannelBridge
     this.on('responseBoundary', clearChunks);
     this.on('sessionDied', onSessionDied);
     const turnBarrier = this.createTurnBarrier(sessionId);
+    // Blocking SDKs may not deliver a terminal SSE event.
+    const waitForTurnEvents = () =>
+      Promise.race([
+        turnBarrier,
+        new Promise<void>((resolve) => setTimeout(resolve, 0)),
+      ]);
     const uploadedAttachmentIds: string[] = [];
     let rollbackUploadedAttachments = false;
     const uploadAttachment = session.uploadAttachment?.bind(session);
@@ -879,6 +890,16 @@ export class DaemonChannelBridge
           controller.signal,
         );
       } catch (error) {
+        const message = channelToolCallCapMessage(error);
+        if (message !== undefined) {
+          await waitForTurnEvents();
+          controller.signal.throwIfAborted();
+          throw new ChannelToolCallCapError(
+            message,
+            taskOutput?.text || chunks.join('') || slashCommandOutput,
+            turnNotice,
+          );
+        }
         // Roll back only when the turn was never admitted; once admitted the
         // daemon may already have resolved the uploads.
         if (isDefinitePromptAdmissionRejection(error)) {
@@ -886,13 +907,7 @@ export class DaemonChannelBridge
         }
         throw error;
       }
-      // Prefer turn_complete for deterministic chunk collection (SSE path).
-      // Fall back to one event-loop tick for non-SSE prompt paths (blocking
-      // HTTP, non-202 responses) where turn_complete never arrives.
-      await Promise.race([
-        turnBarrier,
-        new Promise<void>((resolve) => setTimeout(resolve, 0)),
-      ]);
+      await waitForTurnEvents();
       if (
         options?.outputMode === 'per_task' &&
         result.stopReason === 'cancelled'
@@ -1218,10 +1233,15 @@ export class DaemonChannelBridge
         this.resolveTurnBarrier(session.sessionId);
         break;
       case 'turn_error':
-        this.emitProtocolError(
-          `Daemon turn error for session ${session.sessionId}`,
-          event.data,
-        );
+        if (
+          !isRecord(event.data) ||
+          event.data['code'] !== CHANNEL_TOOL_CALL_CAP_CODE
+        ) {
+          this.emitProtocolError(
+            `Daemon turn error for session ${session.sessionId}`,
+            event.data,
+          );
+        }
         this.resolveTurnBarrier(session.sessionId);
         break;
       default:

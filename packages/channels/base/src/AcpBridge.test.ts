@@ -35,6 +35,7 @@ import {
   type ChannelPromptImage,
   type ChannelToolDefinition,
 } from './ChannelAgentBridge.js';
+import { CHANNEL_TOOL_CALL_CAP_CODE } from './channel-tool-call-cap.js';
 
 const child = vi.hoisted(() => {
   class MockEmitter {
@@ -2124,6 +2125,30 @@ describe('AcpBridge', () => {
     };
 
     await expect(bridge.prompt('s-1', 'question')).resolves.toBe('Model text');
+  });
+
+  it('keeps streamed text when direct ACP rejects a per-task turn at the cap', async () => {
+    const bridge = new AcpBridge({
+      cliEntryPath: '/tmp/qwen',
+      cwd: '/tmp',
+    }) as unknown as TestableAcpBridge;
+    bridge.child = { killed: false, exitCode: null };
+    bridge.connection = {
+      extMethod: vi.fn(),
+      prompt: vi.fn(async () => {
+        bridge.emit('textChunk', 's-1', 'Partial draft');
+        throw new RequestError(-32603, 'Reached the tool-call cap', {
+          code: CHANNEL_TOOL_CALL_CAP_CODE,
+        });
+      }),
+    };
+    await expect(
+      bridge.prompt('s-1', 'question', { outputMode: 'per_task' }),
+    ).rejects.toMatchObject({
+      name: 'ChannelToolCallCapError',
+      message: 'Reached the tool-call cap',
+      partialText: 'Partial draft',
+    });
   });
 
   it('clears slash-command output at response boundaries', async () => {

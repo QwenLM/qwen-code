@@ -46,6 +46,10 @@ import {
   type ToolCallEvent,
 } from './ChannelAgentBridge.js';
 import {
+  ChannelToolCallCapError,
+  channelToolCallCapMessage,
+} from './channel-tool-call-cap.js';
+import {
   CHANNEL_LOOP_MCP_SERVER_NAME,
   CHANNEL_LOOP_MCP_TOOLS,
   CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
@@ -603,6 +607,16 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       return turnNotice && body
         ? `${turnNotice}\n\n${body}`
         : turnNotice || body;
+    } catch (error) {
+      const message = channelToolCallCapMessage(error);
+      if (message !== undefined) {
+        throw new ChannelToolCallCapError(
+          message,
+          chunks.join('') || slashCommandOutput,
+          turnNotice,
+        );
+      }
+      throw error;
     } finally {
       this.off('textChunk', onChunk);
       this.off('slashCommandOutput', onSlashCommandOutput);

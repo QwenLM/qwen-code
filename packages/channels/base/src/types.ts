@@ -443,6 +443,10 @@ export interface ChannelOutputSegmentContext {
   partial?: boolean;
 }
 
+export type ChannelResponseOutcome =
+  | { type: 'completed' }
+  | { type: 'failed'; error: Error };
+
 export type ChannelOutputSegmentEndReason =
   | 'response_boundary'
   | 'input_requested'
