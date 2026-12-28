@@ -421,6 +421,7 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
@@ -14372,12 +14373,7 @@ export class Session implements SessionContext {
 
   async callMcpAppTool(
     callId: string,
-    request: {
-      serverName: string;
-      resourceUri: string;
-      name: string;
-      arguments: Record<string, unknown>;
-    },
+    request: BridgeMcpAppToolCall,
   ): Promise<McpAppToolResult> {
     assertUniqueMcpAppCall(this.mcpAppCalls, callId);
     const controller = new AbortController();

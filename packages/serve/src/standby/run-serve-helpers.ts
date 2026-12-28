@@ -194,9 +194,8 @@ export function createServeStandbyRuntimeBridge(
       };
     },
     getChannelFactoryOptions(standbyPool) {
-      if (!standbyPool) return {};
       return {
-        standbyPool,
+        ...(standbyPool ? { standbyPool } : {}),
         consumeDirectBindRequest: (workspaceCwd: string) => {
           const pending = pendingDirectBinds.get(workspaceCwd);
           if (pending) {
