@@ -18,6 +18,7 @@ import {
   createSessionRetryNotifier,
   type RetryStatusNotifier,
 } from './retry-status-notifier.js';
+import { classifyRestrictedTurnFailure } from './turn-model-override.js';
 import { orderWorkflowTombstonesByRecency } from './same-host-replay-staging.js';
 import {
   createTranscriptHookLifecycleUpdate,
@@ -2417,6 +2418,7 @@ export class Session implements SessionContext {
    */
   private permissionQueue = new SessionPermissionQueue();
   private readonly retryStatusNotifier: RetryStatusNotifier;
+  private activeTurnModelOverrideFailFast = false;
   private readonly workflowKeywordSettingReader: WorkflowKeywordSettingReader;
   readonly hibernation: SessionHibernationController;
 
@@ -8247,6 +8249,14 @@ export class Session implements SessionContext {
     let roundStop: AgentLoopStopReason | undefined;
     let streamFailed = false;
     let responseOpened = false;
+    let producedOutput = false;
+    const failFastController = this.activeTurnModelOverrideFailFast
+      ? new AbortController()
+      : undefined;
+    let failFastRetryError: RequestError | undefined;
+    const roundSignal = failFastController
+      ? AbortSignal.any([responseInterrupt.signal, failFastController.signal])
+      : responseInterrupt.signal;
     // A response cut short for queued input is given up.
     const cutForInput = () =>
       responseInterrupt.signal.aborted && !signal.aborted;
@@ -8327,7 +8337,7 @@ export class Session implements SessionContext {
             ...round.options,
           },
         },
-        responseInterrupt.signal,
+        roundSignal,
         {
           onModelEvent: async (event) => {
             // A Goal turn's model started once its request went out, before
@@ -8374,6 +8384,7 @@ export class Session implements SessionContext {
             switch (event.type) {
               case LlmEventType.Content:
                 if (!event.value) break;
+                producedOutput = true;
                 // A background response is shown once it ended.
                 if (!responseCapture.backgroundResponse) {
                   void this.emitModelText(event.value, modelTextAttempt);
@@ -8386,14 +8397,17 @@ export class Session implements SessionContext {
                 break;
               case LlmEventType.Thought:
                 if (event.text) {
+                  producedOutput = true;
                   void this.emitModelText(event.text, modelTextAttempt, true);
                 }
                 break;
               case LlmEventType.ToolCallPreparation:
+                producedOutput = true;
                 await preparationTracker.prepare(event.value);
                 break;
               case LlmEventType.ToolCallRequest:
                 if (event.functionCall) {
+                  producedOutput = true;
                   this.#callResponses.set(event.functionCall, attempt);
                   preparationTracker.resolve([event.functionCall]);
                   functionCalls.push(event.functionCall);
@@ -8412,6 +8426,30 @@ export class Session implements SessionContext {
                 break;
               case LlmEventType.Retry:
               case LlmEventType.ModelFallback: {
+                if (
+                  event.type === LlmEventType.Retry &&
+                  failFastController &&
+                  !producedOutput &&
+                  !failFastRetryError &&
+                  event.retryInfo
+                ) {
+                  const retryInfo = event.retryInfo;
+                  const retryMessage =
+                    retryInfo.message ?? 'Model request failed';
+                  const failureCode = classifyRestrictedTurnFailure({
+                    status: retryInfo.statusCode,
+                    message: retryMessage,
+                  });
+                  if (failureCode !== undefined) {
+                    failFastRetryError = new RequestError(
+                      retryInfo.statusCode ?? -32603,
+                      retryMessage,
+                      { errorKind: failureCode },
+                    );
+                    failFastController.abort();
+                    break;
+                  }
+                }
                 const continuation =
                   event.type === LlmEventType.Retry &&
                   event.isContinuation === true;
@@ -8487,6 +8525,7 @@ export class Session implements SessionContext {
         },
       ));
       if (streamError) throw modelStreamError(streamError);
+      if (failFastRetryError) throw failFastRetryError;
     } catch (error) {
       streamFailed = true;
       if (!cutForInput()) {
@@ -8496,6 +8535,9 @@ export class Session implements SessionContext {
             markApiHistoryPrompt(message, responseCapture.turnId);
           }
           keepUnsent(message, signal.aborted || keepsWhole);
+        }
+        if (failFastRetryError) {
+          throw failFastRetryError;
         }
         return {
           ended: await this.#endFailedModelRound(
@@ -8840,11 +8882,13 @@ export class Session implements SessionContext {
     }
 
     if (errorStatus === 429) {
+      const errorKind = classifyRestrictedTurnFailure(error);
       throw new RequestError(
         429,
         this.config.getAuthType() === AuthType.QWEN_SUBSCRIPTION
           ? errorMessage
           : 'Rate limit exceeded. Try again later.',
+        errorKind ? { errorKind } : undefined,
       );
     }
 
@@ -8860,6 +8904,16 @@ export class Session implements SessionContext {
 
   isDisposed(): boolean {
     return this.disposed;
+  }
+
+  async runWithTurnModelOverrideFailFast<T>(run: () => Promise<T>): Promise<T> {
+    const previous = this.activeTurnModelOverrideFailFast;
+    this.activeTurnModelOverrideFailFast = true;
+    try {
+      return await run();
+    } finally {
+      this.activeTurnModelOverrideFailFast = previous;
+    }
   }
 
   private emitModelText(

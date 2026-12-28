@@ -101,6 +101,8 @@ import type {
 import type {
   BackgroundNotificationTurn,
   SessionRetryStatus,
+  TurnModelOverride,
+  TurnModelOverrideReasoningEffort,
   TurnResultCode,
   TurnResultErrorPayload,
   TurnSkillLeaseResult,
@@ -496,7 +498,12 @@ export interface BridgeStandaloneSpawnRequest {
   automaticMemory?: SessionAutomaticMemoryPolicy;
 }
 
-export type { BackgroundNotificationTurn, SessionRetryStatus };
+export type {
+  BackgroundNotificationTurn,
+  SessionRetryStatus,
+  TurnModelOverride,
+  TurnModelOverrideReasoningEffort,
+};
 
 export function parseBackgroundNotificationTurn(
   value: unknown,
@@ -705,6 +712,7 @@ export {
   DAEMON_EXPECTED_APPROVAL_MODE_META_KEY,
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
   DAEMON_MODEL_PROMPT_META_KEY,
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_PROMPT_SOURCE_META_KEY,
@@ -1650,6 +1658,13 @@ export interface BridgeClientRequestContext {
   modelPrompt?: string;
   /** Server-owned child reservation, never taken from prompt metadata. */
   turnSkillLease?: string;
+  /**
+   * Transient per-turn model and optional reasoning effort override injected by
+   * trusted daemon routes (for example, Inbox model-pool dispatch). Never
+   * populated from untrusted prompt `_meta`; restored after the turn finishes
+   * without mutating the session's manual model selection or defaults.
+   */
+  turnModelOverride?: TurnModelOverride;
   /** Original text explicitly declared by a supported submission producer. */
   submittedPrompt?: string;
   /** User-facing projection supplied by an authenticated channel worker. */

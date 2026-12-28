@@ -171,8 +171,14 @@ import {
   collectConfiguredProviderHealthTargetsFromSettings,
   registerDaemonModelHealthRoutes,
 } from './routes/daemon-model-health.js';
+import {
+  DEFAULT_INBOX_AGENT_SETTINGS,
+  inboxAgentSettingsSchema,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { DaemonInbox } from './inbox/collector.js';
+import { inboxRoutes } from './inbox/conversation-model.js';
 import type { InboxAgentAdapters } from './inbox/daemon-agent.js';
+import type { InboxKnowledgePreferenceList } from './inbox/model-pool-runtime.js';
 import { mountDaemonInboxAgent } from './server/daemon-inbox-agent.js';
 import {
   createInboxRuntimeExecutorDeps,
@@ -3321,8 +3327,10 @@ export function createServeApp(
       deps.managedChildProcesses?.policy.snapshot().mode === 'admit' ||
       deps.managedChildProcesses?.policy.snapshot().mode === 'enforce',
   });
+  const modelRouteHealthTracker =
+    deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker();
   registerDaemonModelHealthRoutes(app, {
-    tracker: deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker(),
+    tracker: modelRouteHealthTracker,
     mutate,
     trustedLoopbackMode,
     resolveConfiguredProviderHealthTargets:
@@ -3363,6 +3371,9 @@ export function createServeApp(
         };
       },
     };
+    let readConfirmedPreferences:
+      | ((workspaceId: string) => InboxKnowledgePreferenceList)
+      | undefined;
     const inboxAgentHandle = registerInboxAgentRoutes(app, {
       ...shared,
       events: inbox.current,
@@ -3375,6 +3386,22 @@ export function createServeApp(
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
         auditFilePath,
+        modelRouteHealthTracker,
+        listModelRoutes: () => inboxRoutes(shared.config()),
+        readInboxAgentSettings: () => {
+          try {
+            const { user } = loadDaemonSettings();
+            const parsed = inboxAgentSettingsSchema.safeParse(
+              user?.originalSettings?.serve?.inboxAgent ??
+                DEFAULT_INBOX_AGENT_SETTINGS,
+            );
+            return parsed.success ? parsed.data : undefined;
+          } catch {
+            return undefined;
+          }
+        },
+        readConfirmedPreferences: (workspaceId) =>
+          readConfirmedPreferences?.(workspaceId) ?? [],
         ...(deps.repairModelRouter
           ? { repairModelRouter: deps.repairModelRouter }
           : {}),
@@ -3409,6 +3436,10 @@ export function createServeApp(
         auditFilePath,
         executor: inboxAgentHandle.executor,
         adapters: deps.inboxAgentAdapters,
+        modelRouteHealthTracker,
+        onConfirmedPreferencesReady: (reader) => {
+          readConfirmedPreferences = reader;
+        },
         isClosing: () => runtimeStopsClosing,
         requestedSessionIdAdmission,
         userSettings: readRestrictedModelSettings,

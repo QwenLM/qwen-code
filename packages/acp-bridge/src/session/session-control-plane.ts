@@ -310,6 +310,7 @@ import {
   TURN_SKILL_LEASE_META_KEY,
   TURN_SKILL_LEASE_METHOD,
   DAEMON_MODEL_PROMPT_META_KEY,
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   IMAGE_ONLY_PROMPT_TEXT,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
@@ -12521,6 +12522,7 @@ export function createSessionControlPlane(
                   if (context?.turnSkillLease)
                     meta[TURN_SKILL_LEASE_META_KEY] = context.turnSkillLease;
                   delete meta[DAEMON_MODEL_PROMPT_META_KEY];
+                  delete meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY];
                   delete meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY];
                   delete meta[DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY];
                   delete meta[DAEMON_ATTACHMENT_REFERENCES_META_KEY];
@@ -12567,6 +12569,18 @@ export function createSessionControlPlane(
                   }
                   if (modelPrompt !== undefined) {
                     meta[DAEMON_MODEL_PROMPT_META_KEY] = modelPrompt;
+                  }
+                  if (!isPromotedMidTurn && context?.turnModelOverride) {
+                    meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY] = {
+                      modelServiceId: context.turnModelOverride.modelServiceId,
+                      ...(context.turnModelOverride.reasoningEffort !==
+                      undefined
+                        ? {
+                            reasoningEffort:
+                              context.turnModelOverride.reasoningEffort,
+                          }
+                        : {}),
+                    };
                   }
                   if (context?.expectedApprovalMode !== undefined) {
                     meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY] =

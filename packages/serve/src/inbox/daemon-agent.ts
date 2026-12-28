@@ -15,6 +15,7 @@ import {
 import { readUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import type { ModelRouteHealthTracker } from '../model-route-health.js';
 import { registerInboxAgentCaseRoutes } from '../routes/inbox-agent-cases.js';
 import { registerInboxAgentPreviewRoutes } from '../routes/inbox-agent-preview.js';
 import { registerInboxAgentSettingsRoutes } from '../routes/inbox-agent-settings.js';
@@ -101,6 +102,10 @@ interface DaemonAgentDeps
     | 'connect'
   >;
   adapters?: InboxAgentAdapters;
+  modelRouteHealthTracker?: Pick<ModelRouteHealthTracker, 'snapshot'>;
+  onConfirmedPreferencesReady?: (
+    readPreferences: NonNullable<InboxExecutionDeps['readPreferences']>,
+  ) => void;
   boot?: {
     settings: InboxAgentSettings;
     routes: readonly InboxModelRoute[];
@@ -335,6 +340,9 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     },
   });
   const unsubscribeUndo = executor.onUndo?.(learning.recordUndo);
+  if (learning.readPreferences) {
+    deps.onConfirmedPreferencesReady?.(learning.readPreferences);
+  }
   registerInboxAgentCaseRoutes(app, {
     ...gates,
     store,
@@ -385,6 +393,8 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       !closing() && adapters.targetCurrent?.(...args) === true,
     readPreferences: learning.readPreferences,
     readActiveExperience: learning.readActiveExperience,
+    listModelRoutes: models,
+    getModelRouteHealthSnapshot: () => deps.modelRouteHealthTracker?.snapshot(),
     onObservation: learning.recordObservation,
     onCaseOutcome: learning.recordOutcome,
   });

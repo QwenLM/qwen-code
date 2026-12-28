@@ -5,10 +5,13 @@
  */
 
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
+import type { TurnModelOverride } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { resolveInboxAgentLearningSettings } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import type { DaemonModelHealthResponse } from '../model-route-health.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { InboxAgentSettingsService } from './agent-settings.js';
 import type { InboxAgentWork, InboxRunnerOptions } from './agent-runner.js';
@@ -24,6 +27,7 @@ import {
   type InboxPrSnapshot,
 } from './case-result.js';
 import type { InboxCase, InboxCaseStore } from './case-store.js';
+import type { InboxModelRoute } from './conversation-model.js';
 import type {
   InboxCaseOutcomeCapture,
   InboxObservationInput,
@@ -33,9 +37,17 @@ import type {
   InboxArchiveAdmissionPhase,
 } from './executor.js';
 import type { InboxExperienceEntry } from './experience-store.js';
+import {
+  classifyInboxModelPoolFailure,
+  executeWithInboxModelPool,
+  mapRestrictedFailureCodeToPoolReason,
+  selectAuthorizedInboxModelPool,
+  type InboxModelRoutingAudit,
+} from './model-pool-runtime.js';
 import { renderPlaybookPrompt } from './plan.js';
 import { matchInboxPolicies } from './policy.js';
 import { isRestrictedNotDeliveredError } from './restricted-delivery.js';
+import { isRestrictedTurnSideEffectFreeFailureError } from './restricted-turn.js';
 import {
   READONLY_DIAGNOSIS_FALLBACK_SUMMARY,
   readVerifiedReadOnlyDiagnosisSummary,
@@ -98,7 +110,14 @@ type Operation = (
       playbookId: Playbook;
       prompt: string;
     }
-) & { key: string; head: string; prNumber: number; assertCurrent: () => void };
+) & {
+  key: string;
+  head: string;
+  prNumber: number;
+  assertCurrent: () => void;
+  modelOverride?: TurnModelOverride;
+  allowSideEffectFreeRetry?: boolean;
+};
 
 export interface InboxExecutionDeps
   extends Pick<InboxLifecycleDeps, 'registry' | 'collectPrWatches'> {
@@ -143,6 +162,9 @@ export interface InboxExecutionDeps
   readActiveExperience?: (
     workspaceId: string,
   ) => readonly InboxExperienceEntry[];
+  listModelRoutes?: () => readonly InboxModelRoute[];
+  getModelRouteHealthSnapshot?: () => DaemonModelHealthResponse | undefined;
+  allowModelPoolFallback?: boolean;
   onObservation?: (event: InboxObservationInput) => void;
   onCaseOutcome?: (event: InboxCaseOutcomeCapture) => void;
 }
@@ -392,9 +414,14 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       allowed,
     };
   }
-  function hold(c: InboxCase, reason: string, manual = false) {
+  function hold(
+    c: InboxCase,
+    reason: string,
+    manual = false,
+    modelRouting?: InboxModelRoutingAudit,
+  ) {
     if (store.get(c.id).case.revision === c.revision)
-      store.hold(c.id, c.revision, reason, manual);
+      store.hold(c.id, c.revision, reason, manual, modelRouting);
   }
   const decide: InboxRunnerOptions['decide'] = async (
     row,
@@ -664,7 +691,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       }
       return ctx;
     };
-    function reserve(sessionId: string) {
+    function reserve(sessionId: string, modelRouting?: InboxModelRoutingAudit) {
       const { settings } = guard();
       const intent = store.reserve(
         id,
@@ -672,6 +699,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         d!.id,
         sessionId,
         action === 'create_session' ? settings.session.useWorktree : undefined,
+        modelRouting,
       );
       check(intent.fresh);
       key = intent.key;
@@ -684,6 +712,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       async (archiveSession) => {
         try {
           const {
+            settings: execSettings,
             request,
             result,
             archive,
@@ -798,6 +827,29 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           };
           const head = result.evidence.head;
           const prNumber = request.pr.number;
+          const confirmedPreferences = deps.readPreferences
+            ? deps.readPreferences(workspaceId)
+            : undefined;
+          const poolSelection = selectAuthorizedInboxModelPool({
+            settings: execSettings,
+            taskCategory: 'maintenance',
+            workspaceId,
+            prSignals: result.evidence.signals,
+            confirmedPreferences,
+          });
+          if (poolSelection.mode === 'pause') {
+            hold(c, `model_pool_paused:${poolSelection.reason}`, false, {
+              outcome: 'paused',
+              ...(poolSelection.poolId ? { poolId: poolSelection.poolId } : {}),
+              pauseReason: poolSelection.reason,
+            });
+            return;
+          }
+          const getRoutes = () => deps.listModelRoutes?.() ?? [];
+          const getAuthorizedModelServiceIds = () =>
+            service.current().modelServiceIds;
+          const getHealthSnapshot = () => deps.getModelRouteHealthSnapshot?.();
+
           if (action === 'dispatch_playbook') {
             const selected = await resolveInboxSession(lifecycle, request, {
               action: 'select',
@@ -826,64 +878,276 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                 return;
               }
             }
-            reserve(target);
-            await admit({
-              action,
-              sessionId: target,
-              workspaceId,
-              caseId: id,
-              decisionId: d.id,
-              key: key!,
-              head,
-              prNumber,
+            const promptText = prompt(
               playbookId,
-              prompt: prompt(
-                playbookId,
-                prNumber,
+              prNumber,
+              head,
+              result.evidence.signals,
+            );
+            if (poolSelection.mode === 'pool') {
+              const execution = await executeWithInboxModelPool({
+                pool: poolSelection.pool,
+                taskCategory: 'maintenance',
+                allowFallback: deps.allowModelPoolFallback ?? true,
+                getRoutes,
+                getAuthorizedModelServiceIds,
+                getHealthSnapshot,
+                attempt: async (candidate) => {
+                  if (key === undefined) {
+                    reserve(target, candidate.routing);
+                  } else {
+                    store.recordModelRouting(id, key, candidate.routing);
+                  }
+                  const modelOverride: TurnModelOverride = {
+                    modelServiceId: candidate.modelServiceId,
+                    ...(candidate.reasoningEffort !== undefined
+                      ? { reasoningEffort: candidate.reasoningEffort }
+                      : {}),
+                  };
+                  try {
+                    await admit({
+                      action,
+                      sessionId: target,
+                      workspaceId,
+                      caseId: id,
+                      decisionId: d.id,
+                      key: key!,
+                      head,
+                      prNumber,
+                      playbookId,
+                      prompt: promptText,
+                      modelOverride,
+                      allowSideEffectFreeRetry: true,
+                      assertCurrent: (options?: { reserved?: boolean }) => {
+                        guard('before_close', options);
+                      },
+                    });
+                    return { ok: true, value: undefined };
+                  } catch (error) {
+                    if (isRestrictedTurnSideEffectFreeFailureError(error)) {
+                      return {
+                        ok: false,
+                        sideEffectFree: true,
+                        failureReason: mapRestrictedFailureCodeToPoolReason(
+                          error.failureCode,
+                        ),
+                        error,
+                      };
+                    }
+                    if (isRestrictedNotDeliveredError(error)) {
+                      const reason = classifyInboxModelPoolFailure(error);
+                      if (reason !== undefined) {
+                        return {
+                          ok: false,
+                          sideEffectFree: true,
+                          failureReason: reason,
+                          error,
+                        };
+                      }
+                    }
+                    return { ok: false, sideEffectFree: false, error };
+                  }
+                },
+              });
+              if (!execution.ok) {
+                if (execution.paused) {
+                  const pauseReason = `model_pool_paused:${execution.routing.pauseReason ?? 'no-available-candidate'}`;
+                  if (key !== undefined) {
+                    store.notDeliveredInternal(
+                      id,
+                      key,
+                      pauseReason,
+                      execution.routing,
+                    );
+                  } else {
+                    hold(c, pauseReason, false, execution.routing);
+                  }
+                  return;
+                }
+                throw execution.error ?? new Error(execution.detail);
+              }
+            } else {
+              reserve(target);
+              await admit({
+                action,
+                sessionId: target,
+                workspaceId,
+                caseId: id,
+                decisionId: d.id,
+                key: key!,
                 head,
-                result.evidence.signals,
-              ),
-              assertCurrent: (options?: { reserved?: boolean }) => {
-                guard('before_close', options);
-              },
-            });
+                prNumber,
+                playbookId,
+                prompt: promptText,
+                assertCurrent: (options?: { reserved?: boolean }) => {
+                  guard('before_close', options);
+                },
+              });
+            }
           } else {
             check(
               action === 'create_session' ||
                 (action === 'resume_session' && target),
             );
-            const outcome = await resolveInboxSession(
-              {
-                ...lifecycle,
-                creationStore: {
-                  reserve: async (intent) => {
-                    reserve(intent.sessionId);
-                    return 'fresh';
-                  },
-                  bind: async (intent, receiptId) =>
-                    receipt?.sessionId === intent.sessionId &&
-                    receipt.id === receiptId,
+            if (poolSelection.mode === 'pool') {
+              let reservedSessionId: string | undefined;
+              const execution = await executeWithInboxModelPool({
+                pool: poolSelection.pool,
+                taskCategory: 'maintenance',
+                allowFallback: deps.allowModelPoolFallback ?? true,
+                getRoutes,
+                getAuthorizedModelServiceIds,
+                getHealthSnapshot,
+                attempt: async (candidate) => {
+                  const modelOverride: TurnModelOverride = {
+                    modelServiceId: candidate.modelServiceId,
+                    ...(candidate.reasoningEffort !== undefined
+                      ? { reasoningEffort: candidate.reasoningEffort }
+                      : {}),
+                  };
+                  const routedRequest: InboxLifecycleRequest = {
+                    ...request,
+                    ...(candidate.reasoningEffort !== undefined
+                      ? { executionReasoningEffort: candidate.reasoningEffort }
+                      : {}),
+                  };
+                  try {
+                    const outcome = await resolveInboxSession(
+                      {
+                        ...lifecycle,
+                        createSessionId: () =>
+                          (reservedSessionId ??= randomUUID()),
+                        creationStore: {
+                          reserve: async (intent) => {
+                            if (key === undefined) {
+                              reserve(intent.sessionId, candidate.routing);
+                            } else {
+                              store.recordModelRouting(
+                                id,
+                                key,
+                                candidate.routing,
+                              );
+                            }
+                            return 'fresh';
+                          },
+                          bind: async (intent, receiptId) =>
+                            receipt?.sessionId === intent.sessionId &&
+                            receipt.id === receiptId,
+                        },
+                        admitRestricted: async (op) => {
+                          if (op.action === 'resume_session') {
+                            if (key === undefined) {
+                              reserve(op.sessionId, candidate.routing);
+                            } else {
+                              store.recordModelRouting(
+                                id,
+                                key,
+                                candidate.routing,
+                              );
+                            }
+                          }
+                          return admit({
+                            ...op,
+                            key: key!,
+                            head,
+                            prNumber,
+                            modelOverride,
+                            allowSideEffectFreeRetry: true,
+                            assertCurrent: (options?: {
+                              reserved?: boolean;
+                            }) => {
+                              op.assertCurrent();
+                              guard('before_close', options);
+                            },
+                          });
+                        },
+                      },
+                      routedRequest,
+                      action === 'create_session'
+                        ? { action }
+                        : { action, targetSessionId: target! },
+                    );
+                    check(
+                      outcome.kind === 'created' || outcome.kind === 'resumed',
+                    );
+                    return { ok: true, value: undefined };
+                  } catch (error) {
+                    if (isRestrictedTurnSideEffectFreeFailureError(error)) {
+                      return {
+                        ok: false,
+                        sideEffectFree: true,
+                        failureReason: mapRestrictedFailureCodeToPoolReason(
+                          error.failureCode,
+                        ),
+                        error,
+                      };
+                    }
+                    if (isRestrictedNotDeliveredError(error)) {
+                      const reason = classifyInboxModelPoolFailure(error);
+                      if (reason !== undefined) {
+                        return {
+                          ok: false,
+                          sideEffectFree: true,
+                          failureReason: reason,
+                          error,
+                        };
+                      }
+                    }
+                    return { ok: false, sideEffectFree: false, error };
+                  }
                 },
-                admitRestricted: async (op) => {
-                  if (op.action === 'resume_session') reserve(op.sessionId);
-                  return admit({
-                    ...op,
-                    key: key!,
-                    head,
-                    prNumber,
-                    assertCurrent: (options?: { reserved?: boolean }) => {
-                      op.assertCurrent();
-                      guard('before_close', options);
+              });
+              if (!execution.ok) {
+                if (execution.paused) {
+                  const pauseReason = `model_pool_paused:${execution.routing.pauseReason ?? 'no-available-candidate'}`;
+                  if (key !== undefined) {
+                    store.notDeliveredInternal(
+                      id,
+                      key,
+                      pauseReason,
+                      execution.routing,
+                    );
+                  } else {
+                    hold(c, pauseReason, false, execution.routing);
+                  }
+                  return;
+                }
+                throw execution.error ?? new Error(execution.detail);
+              }
+            } else {
+              const outcome = await resolveInboxSession(
+                {
+                  ...lifecycle,
+                  creationStore: {
+                    reserve: async (intent) => {
+                      reserve(intent.sessionId);
+                      return 'fresh';
                     },
-                  });
+                    bind: async (intent, receiptId) =>
+                      receipt?.sessionId === intent.sessionId &&
+                      receipt.id === receiptId,
+                  },
+                  admitRestricted: async (op) => {
+                    if (op.action === 'resume_session') reserve(op.sessionId);
+                    return admit({
+                      ...op,
+                      key: key!,
+                      head,
+                      prNumber,
+                      assertCurrent: (options?: { reserved?: boolean }) => {
+                        op.assertCurrent();
+                        guard('before_close', options);
+                      },
+                    });
+                  },
                 },
-              },
-              request,
-              action === 'create_session'
-                ? { action }
-                : { action, targetSessionId: target! },
-            );
-            check(outcome.kind === 'created' || outcome.kind === 'resumed');
+                request,
+                action === 'create_session'
+                  ? { action }
+                  : { action, targetSessionId: target! },
+              );
+              check(outcome.kind === 'created' || outcome.kind === 'resumed');
+            }
           }
           check(key && receipt);
           store.acknowledge(id, key, receipt);

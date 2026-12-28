@@ -17,6 +17,7 @@ import {
   collectProviderModelsForProtocol,
   getAuthTypeFromEnv,
 } from '../support/utils/modelConfigUtils.js';
+import type { TurnModelOverride } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import type { InboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import {
   readSettingsSnapshot,
@@ -727,6 +728,10 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     expectedCeiling: RestrictedTurnCeiling,
     text: string,
     assertCurrent: () => void,
+    turnOptions?: {
+      modelOverride?: TurnModelOverride;
+      allowSideEffectFreeRetry?: boolean;
+    },
   ) {
     check(turns && !sealed && !isClosing());
     check(input.ceiling === undefined || input.ceiling === expectedCeiling);
@@ -764,6 +769,7 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
             );
             assertCurrent();
           },
+          turnOptions,
         ),
       );
     } finally {
@@ -888,19 +894,34 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
       input: Omit<RestrictedTurnInput, 'ceiling'>,
       text: string,
       assertCurrent: () => void,
+      turnOptions?: {
+        modelOverride?: TurnModelOverride;
+        allowSideEffectFreeRetry?: boolean;
+      },
     ) {
-      return runTurnWithCeiling(input, 'deny-all-tools', text, assertCurrent);
+      return runTurnWithCeiling(
+        input,
+        'deny-all-tools',
+        text,
+        assertCurrent,
+        turnOptions,
+      );
     },
     runReadOnlyTurn(
       input: Omit<RestrictedTurnInput, 'ceiling'>,
       text: string,
       assertCurrent: () => void,
+      turnOptions?: {
+        modelOverride?: TurnModelOverride;
+        allowSideEffectFreeRetry?: boolean;
+      },
     ) {
       return runTurnWithCeiling(
         input,
         'read-only-workspace',
         text,
         assertCurrent,
+        turnOptions,
       );
     },
     reconcileAuthorization,

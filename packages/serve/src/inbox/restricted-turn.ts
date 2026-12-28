@@ -14,11 +14,16 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
-import type { RestrictedTurnParams } from '@qwen-code/acp-protocol/child/families/turn-control.js';
+import type {
+  RestrictedTurnFailureCode,
+  RestrictedTurnParams,
+  TurnModelOverride,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { RESTRICTED_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { z } from 'zod';
 import { isTurnResultRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
@@ -44,12 +49,34 @@ const intent = z.strictObject({
   action: z.enum(['dispatch_playbook', 'resume_session']),
   ceiling: ceilingSchema.optional(),
 });
+const failureCodeSchema = z.enum([
+  'config_invalid',
+  'quota',
+  'rate_limit',
+  'service_unavailable',
+  'context_incompatible',
+]);
 const reply = z.strictObject({
   sessionId: uuid,
   promptId: uuid,
   turnId: z.string().min(1).max(512).optional(),
   terminal: z.enum(['completed', 'cancelled', 'error']),
+  failureCode: failureCodeSchema.optional(),
+  sideEffectFree: z.boolean().optional(),
 });
+
+export class RestrictedTurnSideEffectFreeFailureError extends Error {
+  constructor(readonly failureCode: RestrictedTurnFailureCode) {
+    super(`Restricted turn failed before delivery (${failureCode})`);
+    this.name = 'RestrictedTurnSideEffectFreeFailureError';
+  }
+}
+
+export function isRestrictedTurnSideEffectFreeFailureError(
+  error: unknown,
+): error is RestrictedTurnSideEffectFreeFailureError {
+  return error instanceof RestrictedTurnSideEffectFreeFailureError;
+}
 const record = intent.extend({
   receiptId: uuid,
   storage: z.hash('sha256'),
@@ -173,6 +200,10 @@ export function createInboxRestrictedTurns(
       runtime: WorkspaceRuntime,
       connection: Pick<ClientSideConnection, 'extMethod'>,
       assertCurrent: () => void,
+      turnOptions?: {
+        modelOverride?: TurnModelOverride;
+        allowSideEffectFreeRetry?: boolean;
+      },
     ) {
       const parsed = intent.parse(input);
       const resolvedCeiling: RestrictedTurnCeiling =
@@ -226,6 +257,9 @@ export function createInboxRestrictedTurns(
           runtimeBaseDir,
           text,
           ceiling: resolvedCeiling,
+          ...(turnOptions?.modelOverride !== undefined
+            ? { modelOverride: turnOptions.modelOverride }
+            : {}),
         } satisfies RestrictedTurnParams),
       );
       guard();
@@ -235,6 +269,25 @@ export function createInboxRestrictedTurns(
           result.promptId === promptId &&
           (terminal !== 'completed' || turnId?.trim()),
       );
+      if (
+        terminal === 'error' &&
+        result.sideEffectFree === true &&
+        result.failureCode !== undefined &&
+        turnOptions?.allowSideEffectFreeRetry === true
+      ) {
+        sink.appendSync(sessionId, {
+          v: 1,
+          promptId,
+          turnId,
+          terminal,
+          at: Date.now(),
+        });
+        sync(ledger);
+        sync(dirname(ledger));
+        unlinkSync(path);
+        sync(dir);
+        throw new RestrictedTurnSideEffectFreeFailureError(result.failureCode);
+      }
       if (terminal === 'completed') {
         const reader = new SessionTranscriptReader(
           cwd,

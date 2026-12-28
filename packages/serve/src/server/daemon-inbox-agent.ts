@@ -45,6 +45,8 @@ export function mountDaemonInboxAgent(args: {
   auditFilePath: string;
   executor: AgentDeps['executor'];
   adapters?: InboxAgentAdapters;
+  modelRouteHealthTracker?: AgentDeps['modelRouteHealthTracker'];
+  onConfirmedPreferencesReady?: AgentDeps['onConfirmedPreferencesReady'];
   isClosing(): boolean;
   requestedSessionIdAdmission?: AgentDeps['requestedSessionIdAdmission'];
   userSettings?: AgentDeps['userSettings'];
@@ -59,6 +61,8 @@ export function mountDaemonInboxAgent(args: {
     auditFilePath,
     executor,
     adapters,
+    modelRouteHealthTracker,
+    onConfirmedPreferencesReady,
     isClosing,
     requestedSessionIdAdmission,
     userSettings,
@@ -100,6 +104,8 @@ export function mountDaemonInboxAgent(args: {
         auditFilePath,
         executor,
         adapters,
+        modelRouteHealthTracker,
+        onConfirmedPreferencesReady,
         requestedSessionIdAdmission,
         userSettings,
         boot,

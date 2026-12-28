@@ -1,0 +1,211 @@
+# Inbox M9: Model Pool Execution Wiring, Model+Effort Routing, and Same-Pool Fallback
+
+[English](inbox-m9-model-pool-execution.md) | [简体中文](inbox-m9-model-pool-execution.zh-CN.md)
+
+## Problem Statement
+
+M1–M5 introduced the `modelPools` settings contract, the deterministic same-pool
+resolver (`packages/serve/src/inbox/model-pool.ts`), confirmed maintenance
+preference recommendations, and quota/rate-limit health-key isolation rules.
+However, real Event Inbox maintenance execution still routes through a single
+`executionModelServiceId` or the legacy autofix repair router:
+
+1. Configured `settings.modelPools` and live `ModelRouteHealthTracker` states
+   are not mapped into real maintenance dispatches.
+2. Selected `reasoningEffort` tiers are not transmitted to reused developer
+   sessions or restricted maintenance turns.
+3. Reusing an active developer session via `unstable_setSessionModel` /
+   `setSessionConfigOption` mutates the session's in-memory model/effort and
+   appends a `session_model` transcript record, overwriting the developer's
+   manual selection.
+4. Runtime `quota`, `rate-limit`, and `service-unavailable` failures do not
+   trigger deterministic same-pool fallback or explicit pause-on-exhaustion
+   with structured audit attribution.
+
+## Goals
+
+- Wire `settings.modelPools`, live `ModelRouteHealthTracker` snapshots, and
+  confirmed maintenance preferences into both Inbox maintenance execution paths:
+  - Action executor dispatch (`executor.ts` + `runtime-adapter.ts`) on reused
+    developer sessions.
+  - Autonomous case execution (`case-execution.ts` + `session-lifecycle.ts` +
+    `restricted-runtime.ts` / `restricted-thread.ts` / `restricted-turn.ts`).
+- Apply per-turn `modelServiceId` + `reasoningEffort` overrides transiently so
+  reused developer sessions never lose their manual model, manual effort,
+  transcript `session_model` record, or user/workspace `settings.json` defaults.
+- Perform deterministic same-pool fallback on pre-delivery `quota`,
+  `rate-limit`, `service-unavailable`, and `context-incompatible` failures when
+  `allowFallback: true`, while stopping immediately on `config-invalid` and
+  pausing cleanly when exhausted or when `allowFallback: false`.
+- Never silently escalate across pools (for example, from a Flash maintenance
+  pool to a high-capability pool or `pr_creation` pool).
+- Record redacted, structured routing metadata (`poolId`, `modelServiceId`,
+  `reasoningEffort`, `fallbackReason`, `pauseReason`, `skipped`) in execution
+  audit entries and case intent records.
+- Preserve 100% backward compatibility when `settings.modelPools` is omitted or
+  has no matching pool for the task category.
+
+## Non-Goals
+
+- Changing `modelPools` settings schema or Web Shell pool editor UI.
+- Adding cross-pool fallback or automatic escalation from `flash` to `high`.
+- Retrying turns that have already produced model output or tool calls
+  (strict duplicate-dispatch prevention).
+- Modifying learning/optimizer/observation modules.
+
+## Proposed Design
+
+### 1. Trusted Per-Turn Model+Effort Override Channel
+
+To avoid mutating a reused developer session's manual model or reasoning effort
+(in memory, in transcript `session_model` records, or in `settings.json`), we
+introduce a trusted per-turn override channel:
+
+- **ACP protocol (`packages/acp-protocol`)**:
+  - Add `DAEMON_TURN_MODEL_OVERRIDE_META_KEY = 'qwen.daemon.turnModelOverride'`
+    carrying `{ modelServiceId: string; reasoningEffort?: ReasoningEffort }`.
+  - Extend `RestrictedTurnParams` with optional `modelOverride` and
+    `RestrictedTurnResult` with optional redacted `failureCode`
+    (`'config_invalid' | 'quota' | 'rate_limit' | 'service_unavailable' | 'context_incompatible'`)
+    and `sideEffectFree?: boolean`.
+- **ACP bridge & prompt admission (`packages/acp-bridge`, `packages/serve`)**:
+  - Strip any caller-supplied `DAEMON_TURN_MODEL_OVERRIDE_META_KEY` from
+    untrusted HTTP/ACP `_meta` payloads, re-injecting it only from trusted
+    daemon `SendPromptContext.turnModelOverride`.
+- **ACP child (`packages/cli/src/acp-integration`)**:
+  - Add `session/turn-model-override.ts` (`parseTurnModelOverride`,
+    `withSessionTurnModelOverride`).
+  - Only trusted parents (`privateParentState === 'trusted'` or
+    `runRestrictedTurn`) may supply a per-turn override.
+  - Before the turn starts: snapshot the session's active model route and
+    in-memory reasoning config; switch `config` in memory without calling
+    `recordDaemonSessionModel`, `settings.setValue`, or `notifyDaemon`; validate
+    and apply `reasoningEffort` (or reset to the target model's default
+    reasoning when omitted so a developer's high effort never leaks to a Flash
+    member).
+  - If the target model is invalid/unregistered/policy-blocked, throw
+    `RequestError.invalidParams({ errorKind: 'model_config_invalid' })`.
+  - If the target model does not support the requested `reasoningEffort`,
+    restore immediately and throw
+    `RequestError.invalidParams({ errorKind: 'model_context_incompatible' })`
+    rather than silently ignoring effort.
+  - Always restore the developer's exact prior model and reasoning state in
+    `finally`, leaving transcript `session_model` records and settings
+    untouched.
+
+### 2. Model Pool Runtime, Health Mapping, and Failure Classification
+
+Add `packages/serve/src/inbox/model-pool-runtime.ts`:
+
+- **Health mapping (`buildInboxModelPoolModelStates`)**:
+  - Maps `ModelRouteHealthTracker.snapshot()` entries by each authorized
+    route's `registryRouteKey` into `modelStates` keyed strictly by full
+    authorized `modelServiceId` (excluding `inbox-http:` routes, never bare
+    model names or model+effort pairs), per M5.
+  - Merges per-attempt runtime failures (`quota`, `rate-limit`,
+    `service-unavailable`, `config-invalid`, `context-incompatible`) and
+    per-service `incompatibleReasoningEfforts` so a service-level quota or rate
+    limit skips all effort pairs for that service while an effort-only
+    incompatibility can step to another compatible effort on the same service.
+- **Target pool selection (`selectAuthorizedInboxModelPool`)**:
+  - No `modelPools` or no pool matching `taskCategory` -> `{ mode: 'legacy' }`
+    (100% existing behavior; never falls into another purpose such as
+    `pr_creation`).
+  - Checks confirmed maintenance preferences (distinguishing none, matched tier,
+    and conflicting preferences). Conflicting preferences fail closed with
+    `pause(config-invalid)`.
+  - Confirmed `flash`/`low_cost` requires a unique `costTier: 'flash'`
+    maintenance pool; if missing, fails closed (`pause(config-invalid)`) and
+    never escalates to `high`.
+  - Without a preference for `maintenance`, prefers a unique `costTier: 'flash'`
+    pool (locking only that pool even if a `high` maintenance pool also
+    exists); falls back to a unique `costTier: 'high'` maintenance pool only if
+    no `flash` maintenance pool is configured. Ambiguous multiple pools in the
+    selected tier fail closed (`pause(config-invalid)`).
+  - Once selected, only `[selectedPool]` is ever passed to
+    `resolveInboxModelPoolCandidate`, structurally preventing cross-pool
+    escalation.
+- **Failure classification (`classifyInboxModelPoolFailure`)**:
+  - Aborts, queue-full, busy-session, and lifecycle closures return `undefined`
+    (never retried).
+  - Quota (`402`, `insufficient_quota`, `quota_exceeded`,
+    `Throttling.AllocationQuota`, billing/credit exhaustion, including 429
+    carrying quota signals) is classified as `'quota'` before checking generic
+    429 `'rate-limit'`.
+  - Invalid/unauthorized/unregistered model or auth failures (`401`, non-quota
+    `403`, `model_config_invalid`, `model_not_found`, `invalid_api_key`) are
+    classified as `'config-invalid'` and terminate immediately without fallback.
+  - Unsupported effort or context-limit errors map to `'context-incompatible'`.
+  - Generic `429` / throttling maps to `'rate-limit'`; `500`/`502`/`503`/`504`/
+    `529` / network unreachable maps to `'service-unavailable'`.
+- **Same-pool execution loop (`executeWithInboxModelPool`)**:
+  - Re-reads current authorized model IDs and health snapshot on every attempt
+    so revoked members are skipped immediately.
+  - Retries only when `sideEffectFree === true`, `pool.allowFallback === true`,
+    and `reason` is not `'config-invalid'`.
+  - Stops immediately without retry whenever output/tool execution has begun
+    (`sideEffectFree === false`) to prevent duplicate dispatch.
+
+### 3. Execution Wiring and Redacted Audit Attribution
+
+- **Executor & Runtime Adapter (`executor.ts`, `runtime-adapter.ts`)**:
+  - Wire `modelRouteHealthTracker`, `readInboxAgentSettings`,
+    `readConfirmedPreferences`, and `listModelRoutes` into
+    `createInboxRuntimeExecutorDeps`.
+  - During `dispatchPlaybookWithModelPool`, subscribe to the session's live
+    bridge event stream for the admitted `promptId`:
+    - First `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, or
+      `turn_complete` marks `delivered = true` and resolves immediately without
+      waiting for long tool execution.
+    - Rejection before any output/tool call (`delivered === false`) confirms
+      `sideEffectFree = true` and feeds the same-pool fallback loop.
+    - If `initialDeliveryWaitMs` elapses while still in flight with neither
+      output nor error, treat as in-flight/delivered (never duplicate-dispatch).
+  - Record redacted `modelRouting` (`outcome`, `poolId`, `modelServiceId`,
+    `reasoningEffort`, `fallbackReason`, `pauseReason`, `skipped`) on
+    `InboxAuditEntry` and `InboxExecutionResult`.
+- **Autonomous Case Execution (`case-execution.ts`, `case-store.ts`,
+  `session-lifecycle.ts`, `restricted-runtime.ts`, `restricted-thread.ts`,
+  `restricted-turn.ts`, `daemon-agent.ts`)**:
+  - When `settings.modelPools` has an authorized maintenance pool, resolve the
+    pool before reserving/admitting maintenance actions (`dispatch_playbook`,
+    `resume_session`, `create_session`).
+  - If pool selection or candidate resolution pauses (conflict, `config-invalid`,
+    `allowFallback: false`, or pool exhausted), transition the case to
+    `awaiting_user` via `store.hold` with a redacted `model_pool_paused:*`
+    reason and persist the redacted `modelRouting` record.
+  - Pass `modelOverride` through restricted turn execution; on a confirmed
+    `sideEffectFree` retriable turn error, fail over inside the same pool
+    before settling the case, and hold when exhausted or on `config-invalid`.
+  - Record redacted `modelRouting` on case intents in `case-store.ts`.
+
+## Constraints & Security
+
+- Zero secrets, API keys, endpoints, headers, or prompt contents in any
+  `modelRouting` audit field or case note.
+- External HTTP/ACP callers cannot forge `DAEMON_TURN_MODEL_OVERRIDE_META_KEY`;
+  stripped at both prompt admission and bridge, and accepted only from trusted
+  parents in `acpAgent`.
+- `inbox-http:` routes remain strictly excluded from model pool routing.
+- `validateToolCeiling` single-meta-key invariant remains preserved by carrying
+  restricted-turn `modelOverride` on `RestrictedTurnParams` / capture rather
+  than on `PromptRequest._meta`.
+
+## Verification Plan & Acceptance Criteria
+
+1. Unit tests in dedicated sibling files (`<1000` lines each):
+   - `packages/cli/src/acp-integration/session/turn-model-override.test.ts`
+   - `packages/serve/src/inbox/model-pool-execution.test.ts`
+   - `packages/serve/src/inbox/case-execution.model-pool.test.ts`
+   - `packages/acp-protocol/src/child/meta-keys.test.ts`
+2. Full `npm run build && npm run typecheck`, Prettier, Oxlint, ESLint, and
+   `node .github/scripts/check-test-file-size.mjs`.
+3. Local real-environment verification using an isolated temporary
+   `HOME`/`QWEN_HOME` and local loopback mock OpenAI provider returning HTTP
+   429 / `insufficient_quota` for member 1 and 200 for member 2:
+   - Verify automatic same-pool fallback from member 1 to member 2 with
+     selected `reasoningEffort` transmitted and recorded in audit entries.
+   - Verify the reused session's manual model and effort (and transcript
+     `session_model` record) remain untouched after dispatch.
+   - Verify pool exhaustion (both members returning 429/quota) pauses cleanly
+     without escalating to a configured `high` pool.

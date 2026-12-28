@@ -12,8 +12,10 @@ import {
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_USER_PROMPT_META_KEY,
   SUBMITTED_PROMPT_META_KEY,
+  type TurnModelOverride,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   parseChannelWorkflowOrigin,
@@ -214,6 +216,7 @@ export function classifyPromptRequest(
     delete forwardedMeta[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY];
     delete forwardedMeta[SUBMITTED_PROMPT_META_KEY];
     delete forwardedMeta[DAEMON_SUBMITTED_PROMPT_META_KEY];
+    delete forwardedMeta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY];
     delete forwardedMeta[DAEMON_USER_PROMPT_META_KEY];
     delete forwardedMeta[CHANNEL_PROMPT_META_KEY];
     delete forwardedMeta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
@@ -305,10 +308,12 @@ export interface SessionPromptAdmissionInput {
    */
   onPromptId?: (promptId: string) => void;
   turnSkillLease?: string;
+  turnModelOverride?: TurnModelOverride;
   extensionPromptHash?: string;
   extensionGeneration?: number;
   onPromptAdmitted?: (promptId: string) => void;
   onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
+  onTurnError?: (error: unknown) => void;
 }
 
 export type SessionPromptAdmission = {
@@ -327,6 +332,8 @@ export type SessionPromptAdmission = {
       eventEpoch: ReturnType<AcpSessionBridge['getSessionEventEpoch']>;
       /** Settles, never rejecting, once the turn has finished either way. */
       settled: Promise<void>;
+      /** Releases a remembered idempotency key after caller proves zero side effects. */
+      releaseIdempotencyKey?: () => void;
     }
 );
 
@@ -441,6 +448,9 @@ export function admitSessionPrompt(
           : {}),
         ...(input.turnSkillLease
           ? { turnSkillLease: input.turnSkillLease }
+          : {}),
+        ...(input.turnModelOverride
+          ? { turnModelOverride: input.turnModelOverride }
           : {}),
         ...(effectiveDeadlineMs !== undefined
           ? { deadlineMs: effectiveDeadlineMs }
@@ -605,6 +615,7 @@ export function admitSessionPrompt(
         // already consumed by the caller and only subsequent retries
         // can be protected.
         failTurn('failed');
+        input.onTurnError?.(err);
         if (daemonLog) {
           daemonLog.warn(
             `prompt turn failed: ${describePromptTurnFailure(err)}`,
@@ -637,5 +648,11 @@ export function admitSessionPrompt(
     lastEventId,
     eventEpoch,
     settled,
+    ...(idempotencyKey !== undefined
+      ? {
+          releaseIdempotencyKey: () =>
+            forgetPromptIdempotencyKey(receiptScope, idempotencyKey, promptId),
+        }
+      : {}),
   };
 }

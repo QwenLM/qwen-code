@@ -15,17 +15,24 @@ import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type {
   RestrictedToolCeiling,
+  RestrictedTurnFailureCode,
   RestrictedTurnResult,
+  TurnModelOverride,
 } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type { InvocationContextV1 } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { runReadOnlyWorkspacePrompt } from './restricted-readonly-tools.js';
+import {
+  classifyRestrictedTurnFailure,
+  parseTurnModelOverride,
+} from './turn-model-override.js';
 
 const KEY = 'qwen.toolCeiling';
 
 export interface RestrictedTurnCapture {
   promptId: string;
   ceiling?: RestrictedToolCeiling;
+  modelOverride?: TurnModelOverride;
   turnId?: string;
   generated?: boolean;
 }
@@ -48,7 +55,13 @@ export async function runRestrictedTurn(
   const { sessionId, promptId, text } = params;
   const hasCeilingKey = Object.hasOwn(params, 'ceiling');
   const rawCeiling = hasCeilingKey ? params['ceiling'] : 'deny-all-tools';
-  const expectedKeyCount = hasCeilingKey ? 6 : 5;
+  const hasModelOverrideKey = Object.hasOwn(params, 'modelOverride');
+  const parsedModelOverride =
+    hasModelOverrideKey && params['modelOverride'] !== undefined
+      ? parseTurnModelOverride(params['modelOverride'])
+      : undefined;
+  const expectedKeyCount =
+    5 + Number(hasCeilingKey) + Number(hasModelOverrideKey);
   if (
     typeof sessionId !== 'string' ||
     config?.getSessionId() !== sessionId ||
@@ -59,12 +72,23 @@ export async function runRestrictedTurn(
     !z.uuidv4().safeParse(promptId).success ||
     typeof text !== 'string' ||
     !isRestrictedToolCeiling(rawCeiling) ||
+    (hasModelOverrideKey &&
+      params['modelOverride'] !== undefined &&
+      parsedModelOverride === undefined) ||
     Object.keys(params).length !== expectedKeyCount
   ) {
     throw RequestError.invalidParams(undefined, 'Invalid restricted turn');
   }
-  const capture: RestrictedTurnCapture = { promptId, ceiling: rawCeiling };
+  const capture: RestrictedTurnCapture = {
+    promptId,
+    ceiling: rawCeiling,
+    ...(parsedModelOverride !== undefined
+      ? { modelOverride: parsedModelOverride }
+      : {}),
+  };
   let terminal: RestrictedTurnResult['terminal'] = 'error';
+  let failureCode: RestrictedTurnFailureCode | undefined;
+  let sideEffectFree: boolean | undefined;
   try {
     const result = await prompt(
       {
@@ -87,14 +111,24 @@ export async function runRestrictedTurn(
         terminal = 'completed';
       }
     }
-  } catch {
+  } catch (error) {
     // Keep a failed native turn distinguishable from a lost ACP response.
+    if (!capture.generated && !capture.turnId) {
+      sideEffectFree = true;
+      failureCode = classifyRestrictedTurnFailure(error);
+    }
   }
   return {
     sessionId,
     promptId,
     turnId: capture.turnId,
     terminal,
+    ...(terminal === 'error' && failureCode !== undefined
+      ? { failureCode }
+      : {}),
+    ...(terminal === 'error' && sideEffectFree === true
+      ? { sideEffectFree: true }
+      : {}),
   } satisfies RestrictedTurnResult;
 }
 

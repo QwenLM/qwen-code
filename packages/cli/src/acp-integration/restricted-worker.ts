@@ -14,6 +14,7 @@ import {
 } from '@agentclientprotocol/sdk';
 import { z } from 'zod';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
@@ -35,6 +36,7 @@ const opening = z.strictObject({
   sourceId: z.uuidv4(),
   restore: z.boolean(),
   model: z.string().trim().min(1),
+  reasoningEffort: z.enum(REASONING_EFFORT_TIERS).optional(),
   contextWindowSize: z.number().int().positive(),
   apiKey: z.string().trim().min(1),
   baseUrl: z.url().refine((value) => {
@@ -221,6 +223,9 @@ async function open(input: Opening, client: AgentSideConnection) {
       apiKey,
       baseUrl,
       contextWindowSize: input.contextWindowSize,
+      ...(input.reasoningEffort !== undefined
+        ? { reasoning: { effort: input.reasoningEffort } }
+        : {}),
     },
     experimentalZedIntegration: true,
     sessionWriterLeaseEnabled: true,
@@ -257,6 +262,9 @@ async function open(input: Opening, client: AgentSideConnection) {
       skipBuiltinTools: true,
     });
     await config.refreshAuth(AuthType.USE_OPENAI, true);
+    if (input.reasoningEffort !== undefined) {
+      config.setReasoningEffort?.(input.reasoningEffort);
+    }
     const auth = config.getContentGeneratorConfig();
     check(
       auth.baseUrl === baseUrl &&

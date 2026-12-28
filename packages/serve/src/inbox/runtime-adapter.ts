@@ -10,7 +10,10 @@ import { dirname, join } from 'node:path';
 import type {
   BridgeSessionSummary,
   SessionPrInfo,
+  TurnModelOverride,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
+import type { InboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   fetchRemoteWebUrl,
@@ -59,6 +62,7 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
+import type { ModelRouteHealthTracker } from '../model-route-health.js';
 import type { InboxPrEvidence, InboxSessionEvidence } from './cluster.js';
 import {
   resolveDefaultInboxModelId,
@@ -71,6 +75,13 @@ import type {
   InboxArchiveSessionResult,
   InboxExecutorDeps,
 } from './executor.js';
+import {
+  executeWithInboxModelPool,
+  selectAuthorizedInboxModelPool,
+  type InboxKnowledgePreferenceList,
+  type InboxModelPoolAttemptOutcome,
+  type InboxModelRoutingAudit,
+} from './model-pool-runtime.js';
 import type { PlanInboxOptions } from './plan.js';
 
 const MAX_PR_EVIDENCE = 24;
@@ -125,6 +136,14 @@ export interface InboxRuntimeExecutorFactoryDeps {
   ) => Promise<void>;
   repairModelRouter?: PrRepairModelRouter;
   getRepairModelRouter?: () => PrRepairModelRouter | undefined;
+  modelRouteHealthTracker?: Pick<ModelRouteHealthTracker, 'snapshot'>;
+  readInboxAgentSettings?: () => InboxAgentSettings | undefined;
+  readConfirmedPreferences?: (
+    workspaceId: string,
+  ) => InboxKnowledgePreferenceList;
+  listModelRoutes?: () => readonly InboxModelRoute[];
+  allowModelPoolFallback?: boolean;
+  initialDeliveryWaitMs?: number;
 }
 
 export function resolveInboxAuditFilePath(
@@ -254,6 +273,7 @@ function deriveSessionState(
 function isSessionSummaryIdle(
   row: BridgeSessionSummary,
   allowUnknownActiveWork = false,
+  allowFallbackTurnError = false,
 ): boolean {
   if (row.isArchived) return false;
   if (row.activeWorkState === 'unknown') {
@@ -265,7 +285,7 @@ function isSessionSummaryIdle(
     row.isWaitingForPermission ||
     row.isWaitingForUserQuestion ||
     (row.pendingInteractionCount ?? 0) > 0 ||
-    row.hasTurnError ||
+    (row.hasTurnError && !allowFallbackTurnError) ||
     row.hasActivePrompt ||
     (row.pendingPromptCount ?? 0) > 0 ||
     row.hasRunningBackgroundTasks ||
@@ -1101,8 +1121,422 @@ export function createInboxRuntimeExecutorDeps(
     }
   };
 
+  const DEFAULT_INITIAL_DELIVERY_WAIT_MS = 15_000;
+  const DELIVERY_DRAIN_WAIT_MS = 100;
+  const DELIVERY_UPDATES = new Set([
+    'agent_message_chunk',
+    'agent_thought_chunk',
+    'tool_call',
+    'tool_call_update',
+  ]);
+
+  function prSignalsForPlaybook(playbookId: string | undefined): string[] {
+    switch (playbookId) {
+      case 'investigate_pr_ci':
+        return ['failingCi'];
+      case 'resolve_pr_conflict':
+        return ['conflict'];
+      case 'address_pr_review':
+        return ['changesRequested', 'unresolvedThreads'];
+      case 'maintain_pr':
+      case 'diagnose_pr_readonly':
+        return [
+          'failingCi',
+          'conflict',
+          'changesRequested',
+          'unresolvedThreads',
+        ];
+      default:
+        return [];
+    }
+  }
+
+  function isDeliveryBridgeEvent(
+    event: BridgeEvent,
+    promptId: string,
+  ): boolean {
+    if (event.type === 'turn_complete') {
+      const data = event.data as Record<string, unknown> | undefined;
+      return data?.['promptId'] === undefined || data['promptId'] === promptId;
+    }
+    if (event.type !== 'session_update') return false;
+    const data = event.data as Record<string, unknown> | undefined;
+    const update = data?.['update'] as Record<string, unknown> | undefined;
+    const kind = update?.['sessionUpdate'];
+    if (typeof kind !== 'string' || !DELIVERY_UPDATES.has(kind)) return false;
+    if (kind === 'tool_call' || kind === 'tool_call_update') return true;
+    const meta = update?.['_meta'] as Record<string, unknown> | undefined;
+    if (meta && 'executionLifecycle' in meta) return false;
+    const content = update?.['content'] as Record<string, unknown> | undefined;
+    if (content === undefined) {
+      return meta === undefined;
+    }
+    if (content['type'] === 'text') {
+      return typeof content['text'] === 'string' && content['text'].length > 0;
+    }
+    return true;
+  }
+
+  function isPreLlmOverrideError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const obj = error as Record<string, unknown>;
+    const data = obj['data'];
+    const kind =
+      data && typeof data === 'object'
+        ? (data as Record<string, unknown>)['errorKind']
+        : obj['errorKind'];
+    return (
+      kind === 'model_config_invalid' || kind === 'model_context_incompatible'
+    );
+  }
+
+  function isTurnErrorBridgeEvent(
+    event: BridgeEvent,
+    promptId: string,
+  ): boolean {
+    if (event.type !== 'turn_error') return false;
+    const data = event.data as Record<string, unknown> | undefined;
+    return data?.['promptId'] === undefined || data['promptId'] === promptId;
+  }
+
+  async function dispatchPromptWithModelOverride(
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    promptText: string,
+    attemptIdempotencyKey: string,
+    turnModelOverride: TurnModelOverride,
+    allowFallbackTurnError: boolean,
+    signal?: AbortSignal,
+  ): Promise<InboxModelPoolAttemptOutcome<void>> {
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        sideEffectFree: false,
+        detail: 'Execution cancelled',
+      };
+    }
+    const prep = await prepareLiveSession(runtime, sessionId);
+    if (!prep.ok) {
+      return { ok: false, sideEffectFree: false, detail: prep.reason };
+    }
+    const allowUnknownActiveWork =
+      prep.restoredCold ||
+      consumeColdRestoredHandoff(runtime.workspaceId, sessionId);
+    if (prep.restoredCold) {
+      recordColdRestoredHandoff(runtime.workspaceId, sessionId);
+    }
+
+    let turnError: unknown;
+    let sawTurnErrorCallback = false;
+    let startEventId = 0;
+    let admission: ReturnType<typeof admitSessionPrompt>;
+    try {
+      const admitted = await archiveCoordinator.runSharedMany(
+        [sessionId],
+        async () => {
+          const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+            runtime.bridge,
+            sessionId,
+          );
+          prep.assertCurrent?.();
+          runtime.generationGuard?.assertOpen();
+          const lockedOwnerError = prep.checkLiveOwner();
+          if (lockedOwnerError) {
+            return { ok: false as const, reason: lockedOwnerError };
+          }
+          const liveRow = findLiveWorkspaceSession(runtime, sessionId);
+          if (
+            !liveRow ||
+            !isSessionSummaryIdle(
+              liveRow,
+              allowUnknownActiveWork,
+              allowFallbackTurnError,
+            )
+          ) {
+            return { ok: false as const, reason: 'Session is no longer idle' };
+          }
+          startEventId =
+            typeof runtime.bridge.getSessionLastEventId === 'function'
+              ? runtime.bridge.getSessionLastEventId(sessionId)
+              : 0;
+          const result = withPrimedTranscriptTailUuid(
+            runtime.bridge,
+            sessionId,
+            primedTailUuid,
+            () =>
+              admitSessionPrompt(
+                {
+                  archiveCoordinator,
+                  daemonLog,
+                  promptDeadlineMs,
+                },
+                {
+                  runtime,
+                  sessionId,
+                  prompt: [{ type: 'text', text: promptText }],
+                  request: {},
+                  classification: {
+                    channelPrompt: false,
+                    submittedPrompt: promptText,
+                    requestedChannelPrompt: false,
+                  },
+                  idempotencyKey: attemptIdempotencyKey,
+                  signal,
+                  turnModelOverride,
+                  onTurnError: (error) => {
+                    turnError = error;
+                    sawTurnErrorCallback = true;
+                  },
+                },
+              ),
+          );
+          return { ok: true as const, admission: result };
+        },
+      );
+      if (!admitted.ok) {
+        return {
+          ok: false,
+          sideEffectFree: false,
+          detail: admitted.reason,
+        };
+      }
+      admission = admitted.admission;
+    } catch (error) {
+      return {
+        ok: false,
+        sideEffectFree: true,
+        error,
+        detail: errorReason(error, 'Failed to dispatch playbook prompt'),
+      };
+    }
+
+    if (admission.deduplicated) {
+      return { ok: true, value: undefined };
+    }
+
+    const promptId = admission.promptId;
+    const waitMs =
+      deps.initialDeliveryWaitMs ?? DEFAULT_INITIAL_DELIVERY_WAIT_MS;
+    const canSubscribe = typeof runtime.bridge.subscribeEvents === 'function';
+    const watchAbort = new AbortController();
+    let delivered = false;
+    let sawTurnErrorEvent = false;
+    let lastSeenEventId = startEventId;
+    let resolveDeliverySignal: (() => void) | undefined;
+    let resolveDrainSignal: (() => void) | undefined;
+    let targetEndEventId: number | undefined;
+
+    const deliveryPromise = new Promise<'delivered'>((resolve) => {
+      resolveDeliverySignal = () => resolve('delivered');
+    });
+
+    const pump = (async () => {
+      if (!canSubscribe) return;
+      try {
+        for await (const event of runtime.bridge.subscribeEvents(sessionId, {
+          lastEventId: startEventId,
+          signal: watchAbort.signal,
+        })) {
+          if (typeof event.id === 'number' && event.id > lastSeenEventId) {
+            lastSeenEventId = event.id;
+          }
+          if (isDeliveryBridgeEvent(event, promptId)) {
+            delivered = true;
+            resolveDeliverySignal?.();
+            resolveDrainSignal?.();
+            break;
+          }
+          if (isTurnErrorBridgeEvent(event, promptId)) {
+            sawTurnErrorEvent = true;
+            resolveDrainSignal?.();
+          }
+          if (
+            targetEndEventId !== undefined &&
+            lastSeenEventId >= targetEndEventId
+          ) {
+            resolveDrainSignal?.();
+          }
+        }
+      } catch {
+        // Subscription aborted or session closed; handled by settle check below.
+      }
+    })();
+
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<'timeout'>((resolve) => {
+      waitTimer = setTimeout(() => resolve('timeout'), Math.max(0, waitMs));
+      waitTimer.unref?.();
+    });
+
+    const settledPromise = admission.settled.then(() => 'settled' as const);
+
+    try {
+      const winner = await Promise.race([
+        deliveryPromise,
+        settledPromise,
+        timeoutPromise,
+      ]);
+
+      if (winner === 'delivered' || winner === 'timeout') {
+        return { ok: true, value: undefined };
+      }
+
+      if (delivered) {
+        return { ok: true, value: undefined };
+      }
+      if (!sawTurnErrorCallback) {
+        return { ok: true, value: undefined };
+      }
+
+      const endEventId =
+        typeof runtime.bridge.getSessionLastEventId === 'function'
+          ? (() => {
+              try {
+                return runtime.bridge.getSessionLastEventId(sessionId);
+              } catch {
+                return startEventId;
+              }
+            })()
+          : startEventId;
+      targetEndEventId = endEventId;
+
+      if (
+        canSubscribe &&
+        endEventId > lastSeenEventId &&
+        !sawTurnErrorEvent &&
+        !delivered
+      ) {
+        await new Promise<void>((resolve) => {
+          resolveDrainSignal = resolve;
+          const drainTimer = setTimeout(resolve, DELIVERY_DRAIN_WAIT_MS);
+          drainTimer.unref?.();
+        });
+      }
+
+      if (delivered) {
+        return {
+          ok: false,
+          sideEffectFree: false,
+          error: turnError,
+          detail: errorReason(
+            turnError,
+            'Dispatch failed after delivery; refusing retry',
+          ),
+        };
+      }
+
+      const verifiedNoOutput =
+        isPreLlmOverrideError(turnError) ||
+        (canSubscribe &&
+          (endEventId <= startEventId ||
+            sawTurnErrorEvent ||
+            lastSeenEventId >= endEventId));
+      if (verifiedNoOutput) {
+        admission.releaseIdempotencyKey?.();
+      }
+      return {
+        ok: false,
+        sideEffectFree: verifiedNoOutput,
+        error: turnError,
+        detail: errorReason(turnError, 'Model dispatch failed'),
+      };
+    } finally {
+      if (waitTimer !== undefined) clearTimeout(waitTimer);
+      watchAbort.abort();
+      await pump;
+    }
+  }
+
   return {
     ...(auditFilePath !== undefined ? { auditFilePath } : {}),
+    ...(deps.readInboxAgentSettings
+      ? {
+          async dispatchPlaybookWithModelPool(input: {
+            runtime: WorkspaceRuntime;
+            workspaceId: string;
+            sessionId: string;
+            eventId: string;
+            playbookId?: string;
+            promptText: string;
+            idempotencyKey: string;
+            signal?: AbortSignal;
+          }): Promise<
+            | { mode: 'legacy' }
+            | { ok: true; modelRouting: InboxModelRoutingAudit }
+            | {
+                ok: false;
+                reason: string;
+                modelRouting?: InboxModelRoutingAudit;
+              }
+          > {
+            const settings = deps.readInboxAgentSettings?.();
+            if (!settings?.modelPools?.length) {
+              return { mode: 'legacy' };
+            }
+            const confirmedPreferences = deps.readConfirmedPreferences
+              ? deps.readConfirmedPreferences(input.workspaceId)
+              : undefined;
+            const selection = selectAuthorizedInboxModelPool({
+              settings,
+              taskCategory: 'maintenance',
+              workspaceId: input.workspaceId,
+              prSignals: prSignalsForPlaybook(input.playbookId),
+              confirmedPreferences,
+            });
+            if (selection.mode === 'legacy') {
+              return { mode: 'legacy' };
+            }
+            if (selection.mode === 'pause') {
+              return {
+                ok: false,
+                reason: selection.detail,
+                modelRouting: {
+                  outcome: 'paused',
+                  ...(selection.poolId ? { poolId: selection.poolId } : {}),
+                  pauseReason: selection.reason,
+                },
+              };
+            }
+            const getRoutes = () => deps.listModelRoutes?.() ?? [];
+            const execution = await executeWithInboxModelPool({
+              pool: selection.pool,
+              taskCategory: 'maintenance',
+              allowFallback: deps.allowModelPoolFallback ?? true,
+              getRoutes,
+              getHealthSnapshot: () => deps.modelRouteHealthTracker?.snapshot(),
+              attempt: (candidate) => {
+                const attemptKey =
+                  `${input.idempotencyKey}:pool:${candidate.attemptIndex}`.slice(
+                    0,
+                    200,
+                  );
+                return dispatchPromptWithModelOverride(
+                  input.runtime,
+                  input.sessionId,
+                  input.promptText,
+                  attemptKey,
+                  {
+                    modelServiceId: candidate.modelServiceId,
+                    ...(candidate.reasoningEffort !== undefined
+                      ? { reasoningEffort: candidate.reasoningEffort }
+                      : {}),
+                  },
+                  candidate.attemptIndex > 0,
+                  input.signal,
+                );
+              },
+            });
+            if (execution.ok) {
+              return { ok: true, modelRouting: execution.routing };
+            }
+            return {
+              ok: false,
+              reason: execution.detail,
+              modelRouting: execution.routing,
+            };
+          },
+        }
+      : {}),
     getTrustedRuntime(workspaceId: string): WorkspaceRuntime | undefined {
       return getStrictTrustedRuntime(workspaceRegistry, workspaceId);
     },

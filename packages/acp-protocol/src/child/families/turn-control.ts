@@ -147,6 +147,25 @@ export interface SessionContinueResult {
 
 export type RestrictedToolCeiling = 'deny-all-tools' | 'read-only-workspace';
 
+export type TurnModelOverrideReasoningEffort =
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export interface TurnModelOverride {
+  modelServiceId: string;
+  reasoningEffort?: TurnModelOverrideReasoningEffort;
+}
+
+export type RestrictedTurnFailureCode =
+  | 'config_invalid'
+  | 'quota'
+  | 'rate_limit'
+  | 'service_unavailable'
+  | 'context_incompatible';
+
 /** Refused with `-32602` when a field is missing, unknown or does not match. */
 export type RestrictedTurnParams = {
   sessionId: string;
@@ -159,6 +178,8 @@ export type RestrictedTurnParams = {
   text: string;
   /** `deny-all-tools` when it is absent. */
   ceiling?: RestrictedToolCeiling;
+  /** Per-turn transient model and optional reasoning effort override. */
+  modelOverride?: TurnModelOverride;
 };
 
 export interface RestrictedTurnResult {
@@ -168,6 +189,10 @@ export interface RestrictedTurnResult {
   turnId?: string;
   /** `completed` means that the turn is in the transcript. */
   terminal: 'completed' | 'cancelled' | 'error';
+  /** Redacted failure class when `terminal === 'error'`. */
+  failureCode?: RestrictedTurnFailureCode;
+  /** True only when the failed turn produced no output or tool calls. */
+  sideEffectFree?: boolean;
 }
 
 export type TurnSkillLeaseParams = {
