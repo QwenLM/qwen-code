@@ -411,13 +411,14 @@ async function worker(
       requireState(Buffer.byteLength(lines.join('\n')) + 1 <= 1024 * 1024);
       return hash(JSON.stringify(lines.sort()));
     };
+    const refsEvidenceDigest = digestRefs(allRefs);
     const before: Evidence | undefined = phase
       ? {
           head,
           symbolicRef: hash(await symbolicHead()),
           index: await scanListing(['ls-files', '-svz']),
           files: hash('[]'),
-          refs: digestRefs(allRefs),
+          refs: refsEvidenceDigest,
           config: hash(original),
         }
       : undefined;

@@ -162,6 +162,32 @@ it('rejects a branch that would overflow the post-write evidence', async () => {
   expect(git('branch', '--list', input.name)).toBe('');
   expect(await inspect()).toMatchObject({ head });
 });
+it('refuses direct remote writes when refs evidence exceeds 1 MiB', async () => {
+  const head = git('rev-parse', 'HEAD');
+  const tags = Array.from(
+    { length: 20000 },
+    (_, i) => `${head} refs/tags/v${String(i).padStart(5, '0')}\n`,
+  );
+  writeFileSync(join(root, '.git/packed-refs'), tags.join(''));
+  git('remote', 'add', 'origin', url);
+  const configBefore = readFileSync(join(root, '.git/config'));
+  expect(await inspect()).toMatchObject({ head });
+  const common = { name: 'origin', ...(await guard()) };
+  const inputs: Input[] = [
+    { operation: 'addRemote', url: url + '1', ...common },
+    { operation: 'setRemote', url: url + '2', ...common },
+    { operation: 'removeRemote', ...common },
+  ];
+  for (const input of inputs) {
+    await expect(
+      plan(ctx(), { phase: 'prepare', input }),
+    ).rejects.toMatchObject({
+      status: 409,
+    });
+    await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  }
+  expect(readFileSync(join(root, '.git/config'))).toEqual(configBefore);
+});
 it('creates without checkout, then switches and returns the new tip', async () => {
   const base = git('rev-parse', 'HEAD');
   expect((await inspect()).branches).toEqual([

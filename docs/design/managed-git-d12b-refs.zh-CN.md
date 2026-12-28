@@ -10,7 +10,7 @@
 
 `run` 读取本地分支、占用、分叉计数及脱敏的远端信息。每次变更绑定 `expectedHead` 与 `refsVersion`，涵盖标签等其他非分支引用、工作树和配置原始字节。非法请求返回 400，状态不可用或过期返回 409，并用 `createDebugLogger` 记录底层失败原因。请求必须是普通原型或 null 原型的对象，且只能包含预期的自有可枚举数据属性。读取字段前拒绝访问器属性。分支名限定为安全 refname 字符集，并前置到 `validate` 检查 Git refname 语法规则，无论预演阶段或版本是否过期均统一返回 400。
 
-`plan` 支持 `createBranch`、`addRemote`、`setRemote` 和 `removeRemote`。`prepare` 仅预测排序后引用摘要或配置摘要的变化，并要求 HEAD 处于附加分支。`actual` 在原版本已过期或 HEAD 已 detach 后仍独立观察 HEAD、符号分支（`symbolicRef` 哈希自 `symbolic-ref --quiet HEAD`，detached 时为 `HEAD`，同名标签不会干扰分支识别）、索引、空的选中文件集、引用和配置。`prepare` 和 `actual` 用于计算证据的引用列表上限为 1 MiB。若预测创建分支后列表会超过该上限，`prepare` 和直接执行的 `run` 都会在写入前拒绝 `createBranch`。流式读取索引和文件树。需要缓冲的 Git 命令输出上限为 64 MiB，配置文件上限仍为 1 MiB。证据比对不等于事务：若非合作进程恰在写入瞬间并发改动 HEAD、引用或工作树，已提交写入可能被报为 409 或随后出现漂移，调用方必须隔离并发写入，不能把 409 当作无副作用的证明。
+`plan` 支持 `createBranch`、`addRemote`、`setRemote` 和 `removeRemote`。`prepare` 仅预测排序后引用摘要或配置摘要的变化，并要求 HEAD 处于附加分支。`actual` 在原版本已过期或 HEAD 已 detach 后仍独立观察 HEAD、符号分支（`symbolicRef` 哈希自 `symbolic-ref --quiet HEAD`，detached 时为 `HEAD`，同名标签不会干扰分支识别）、索引、空的选中文件集、引用和配置。`prepare` 和 `actual` 用于计算证据的引用列表上限为 1 MiB。当引用证据列表超过该上限时，`prepare` 和直接执行的 `run` 都会在写入前拒绝所有支持预演的变更操作（`createBranch` 检查预测后的列表）；只读 `refs` 在 64 MiB 缓冲列表上限内仍正常可用。流式读取索引和文件树。需要缓冲的 Git 命令输出上限为 64 MiB，配置文件上限仍为 1 MiB。证据比对不等于事务：若非合作进程恰在写入瞬间并发改动 HEAD、引用或工作树，已提交写入可能被报为 409 或随后出现漂移，调用方必须隔离并发写入，不能把 409 当作无副作用的证明。
 
 `run` 的写操作（`createBranch`、`switchBranch` 和远端写入）也要求附加分支检出，detached HEAD 返回 409。本地切换不属于预演契约，拒绝已暂存或未暂存的跟踪文件改动、未合并项及非忽略未跟踪文件。无害的忽略文件（如 `node_modules` 或 `.env`）可以保留，而 `git switch --no-overwrite-ignore` 会拒绝覆盖目标树中的同名忽略文件。在 macOS 和 Windows 上，创建分支还会拒绝磁盘上大小写不一致的同名父目录或松散条目（例如已有 `Feature` 目录时拒绝 `feature/two`，避免实际产生 `refs/heads/Feature/two`），大小写一致的兄弟分支正常放行。
 
