@@ -167,7 +167,8 @@ final class RuntimeExecutionCancellation {
                         if (requested.getState()
                                         == ToolExecutionRecord.State
                                                 .CANCEL_REQUESTED
-                                && !dispatcher.isInvoking(executionId)) {
+                                && !dispatcher.isInvoking(executionId)
+                                && !executionState.awaitsResume(context, requested)) {
                             // Fence a lapsed claim nothing here is running. A
                             // claim the repository still holds live falls
                             // through to the physical cancel, as does an

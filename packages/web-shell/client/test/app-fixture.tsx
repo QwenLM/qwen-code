@@ -1098,6 +1098,9 @@ const {
     },
     testState: {
       transcriptListeners,
+      sessionAgentListRuns: vi.fn(() =>
+        Promise.resolve({ frames: [], authoritative: true }),
+      ),
       turnChoices:
         [] as import('@qwen-code/sdk/daemon').DaemonSessionTurnIndexEntry[],
       turnLocations: new Map<
@@ -1215,6 +1218,9 @@ const {
       capturedHostOwnsArtifactPreview: undefined as boolean | undefined,
       capturedAssistantFeedback: undefined as
         | WebShellAssistantFeedbackOptions
+        | undefined,
+      messageListIsMessageSettled: undefined as
+        | ((messageId: string) => boolean | undefined)
         | undefined,
       latestMessageListProps: null as {
         sessionViewportComponent?: unknown;
@@ -2322,6 +2328,8 @@ vi.mock('../components/TranscriptViewport', async () => {
       React.useImperativeHandle(ref, () => ({
         scrollToBottom: notificationScrollToBottom,
         scrollToMessage: messageListScrollToMessage,
+        isMessageSettled: (messageId: string) =>
+          testState.messageListIsMessageSettled?.(messageId),
       }));
       return React.createElement(
         'div',
@@ -4267,7 +4275,7 @@ vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
 const mentionApiSpy = vi.fn(() => Promise.resolve({ recordId: '', runs: [] }));
 vi.doMock('../components/workspace-agents/session-agents-api', () => ({
   createSessionAgentsHttpApi: () => ({
-    listRuns: () => Promise.resolve({ frames: [] }),
+    listRuns: () => testState.sessionAgentListRuns(),
     mention: mentionApiSpy,
     cancelRun: () => Promise.resolve({}),
     stopAll: () => Promise.resolve({}),
@@ -5002,6 +5010,7 @@ beforeEach(() => {
   testState.daemonStatusCards = undefined;
   testState.capturedHostOwnsArtifactPreview = undefined;
   testState.capturedAssistantFeedback = undefined;
+  testState.messageListIsMessageSettled = undefined;
   testState.latestBtwMessageProps = null;
   testState.latestAddWorkspaceDialogProps = null;
   testState.latestSessionOverviewProps = null;

@@ -245,6 +245,7 @@ import { registerPromptLinksRoutes } from './routes/prompt-links.js';
 import { registerWorkspaceAgentRoutes } from './routes/workspace-agents.js';
 import { registerSessionAgentSquadRoutes } from './routes/session-agent-squads.js';
 import {
+  canRunLocalCodex,
   registerSessionAgentRoutes,
   registerSessionAgentSendRoute,
 } from './routes/session-agents.js';
@@ -3412,6 +3413,16 @@ export function createServeApp(
       ? (req: express.Request, runtime: WorkspaceRuntime) =>
           canDiagnoseCodex(req, runtime, trustedLoopbackMode)
       : undefined;
+  const loopbackLocalCodexAllowed =
+    !sandboxed &&
+    !hostedHarness &&
+    !opts.experimentalPairedEngines &&
+    !opts.externalToolGuard &&
+    isLoopbackBind(opts.hostname);
+  const localCodex = loopbackLocalCodexAllowed
+    ? (req: express.Request, runtime: WorkspaceRuntime) =>
+        canRunLocalCodex(req, runtime, true, trustedLoopbackMode)
+    : undefined;
   if (codexDiagnostics) {
     registerCodexDiagnostics(app, {
       workspaceRegistry,
@@ -3422,6 +3433,7 @@ export function createServeApp(
   }
   registerCapabilitiesRoutes(app, {
     codexDiagnostics,
+    localCodex,
     hostedHarness,
     generatedUiRoutesMounted,
     executionSandboxEnabled: sandboxed,
@@ -4858,18 +4870,6 @@ export function createServeApp(
       mutate,
       isAgentCollaborationEnabledFor,
     });
-    // Session multi-agent: agents answering @-mentions in a chat session.
-    registerSessionAgentRoutes(app, {
-      workspaceRegistry,
-      mutate,
-      isAgentCollaborationEnabledFor,
-      agentChainLimitFor,
-      agentTokenBudgetFor,
-      daemonLoopbackBaseUrl,
-      standaloneSessionService: () => standaloneSessionService,
-      sseAdmissionCaps,
-      daemonLog,
-    });
     // Squads: a leader agent that coordinates member agents in a session.
     registerSessionAgentSquadRoutes(app, {
       workspaceRegistry,
@@ -4878,6 +4878,22 @@ export function createServeApp(
     });
     agentCollaborationRoutesMounted = true;
   }
+  const allowLocalCodex = loopbackLocalCodexAllowed;
+  if (agentCollaborationRoutesMounted || allowLocalCodex)
+    registerSessionAgentRoutes(app, {
+      workspaceRegistry,
+      mutate,
+      isAgentCollaborationEnabledFor: (cwd) =>
+        agentCollaborationRoutesMounted && isAgentCollaborationEnabledFor(cwd),
+      allowLocalCodex,
+      trustedLoopbackMode,
+      agentChainLimitFor,
+      agentTokenBudgetFor,
+      daemonLoopbackBaseUrl,
+      standaloneSessionService: () => standaloneSessionService,
+      sseAdmissionCaps,
+      daemonLog,
+    });
 
   // The same CRUD surface, workspace-qualified, so a multi-workspace Web Shell
   // manages every registered project's schedule against that project's own cron
@@ -5493,6 +5509,13 @@ export function createServeApp(
       );
     }
   });
+  serveAppLifecycle.addAppDrain(async () => {
+    await (
+      app.locals as {
+        stopSessionAgentOrchestrators?: () => void | Promise<void>;
+      }
+    ).stopSessionAgentOrchestrators?.();
+  });
   if (!deps.serveAppLifecycle)
     serveAppLifecycle.addAppDrain(async () => {
       if (appDrainComplete) return;
@@ -5521,14 +5544,12 @@ export function createServeApp(
         stopScheduledTaskKeepalive?: () => void;
         stopWorkspaceGitState?: () => void;
         stopExtensionGenerationReconciler?: () => void;
-        stopSessionAgentOrchestrators?: () => void;
         stopHostedMountHandbacks?: () => void;
       };
       stopAppResource(locals.stopMcpAppSandbox);
       stopAppResource(locals.stopPreviewBridge);
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
-      stopAppResource(locals.stopSessionAgentOrchestrators);
       if (!drainHostedHarness) stopAppResource(locals.stopHostedMountHandbacks);
       stopAppResource(stopSubscriptionAuth);
       stopAppResource(stopWeixinAuth);

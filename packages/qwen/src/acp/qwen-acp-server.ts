@@ -40,7 +40,13 @@ import {
   CoreEvent,
   coreEvents,
   getSessionTranscriptPath,
+  isAgentSessionsEnabled,
+  isInForkChild,
   isSafeSessionFileStem,
+  mergeModelConfig,
+  runSideQuestion,
+  sessionIdContext,
+  spawnForkSubtask,
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
@@ -65,6 +71,19 @@ import {
   createSessionDataHandlers,
   SessionRuntimeStatsTracker,
 } from './ext/session-data.js';
+import {
+  createSessionGoalController,
+  type HarnessGoalSnapshot,
+  type SessionGoalController,
+} from './ext/session-goal.js';
+import {
+  createSessionRewindController,
+  type SessionRewindController,
+} from './ext/session-rewind.js';
+import {
+  createSessionSideActionsController,
+  type SessionSideActionsController,
+} from './ext/session-side-actions.js';
 import { handleSessionSupportedCommands } from './ext/session-supported-commands.js';
 import {
   handleSessionTitle,
@@ -152,6 +171,9 @@ export class QwenAcpServer extends AcpServer {
   >();
   private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
   private readonly runtimeMcp: RuntimeMcpController;
+  private readonly sessionRewind: SessionRewindController;
+  private readonly sessionGoal: SessionGoalController;
+  private readonly sessionSideActions: SessionSideActionsController;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
   private readonly onSessionTitleChanged: (payload: {
     sessionId: string;
@@ -321,6 +343,229 @@ export class QwenAcpServer extends AcpServer {
           directories,
           { persist: dirOptions?.persist ?? true },
         ),
+    });
+    this.sessionRewind = createSessionRewindController({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      hasActivePrompt: (sessionId) =>
+        (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) > 0,
+      isTurnRunning: (sessionId) =>
+        this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
+      getLiveMessages: (sessionId) =>
+        this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
+      getRewindSnapshots: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getFileHistoryManager?.()
+          ?.getSnapshots() ?? [],
+      rewind: (sessionId, request) =>
+        this.manager.rewind(this.getCallContext(sessionId), sessionId, request),
+      onRewound: (sessionId, userMessageId) => {
+        const key = normalizeSessionId(sessionId);
+        this.turnLedger.truncateFrom(key, userMessageId);
+        this.sessionSideActions.clearBtwHistory(key);
+      },
+    });
+    this.sessionGoal = createSessionGoalController({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      isTurnRunning: (sessionId) =>
+        this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
+      isTrusted: (sessionId) => {
+        const config = this.manager.get?.(sessionId)?.requireConfig?.();
+        if (typeof config?.isTrustedFolder === 'function') {
+          return config.isTrustedFolder();
+        }
+        const dir =
+          config?.getSessionArtifactProjectRoot?.() ??
+          config?.getWorkingDir?.() ??
+          config?.getTargetDir?.() ??
+          getPrimaryDirectory();
+        return isWorkspaceTrusted(dir);
+      },
+      getGoal: (sessionId) =>
+        this.manager.getGoal(
+          this.getCallContext(sessionId),
+          sessionId,
+        ) as Promise<{ goal: HarnessGoalSnapshot | null }>,
+      setGoal: (sessionId, goal) =>
+        this.manager.setGoal(
+          this.getCallContext(sessionId),
+          sessionId,
+          goal,
+        ) as Promise<{ goal: HarnessGoalSnapshot | null }>,
+      resumeGoal: (sessionId) =>
+        this.manager.resumeGoal(
+          this.getCallContext(sessionId),
+          sessionId,
+        ) as Promise<{ goal: HarnessGoalSnapshot | null }>,
+      clearGoal: (sessionId) =>
+        this.manager.clearGoal(this.getCallContext(sessionId), sessionId),
+      setGoalMaxTurns: (sessionId, maxTurns) =>
+        this.manager.setGoalMaxTurns(
+          this.getCallContext(sessionId),
+          sessionId,
+          maxTurns,
+        ),
+    });
+    this.sessionSideActions = createSessionSideActionsController({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getModel: (sessionId) =>
+        this.manager.get?.(sessionId)?.requireConfig?.()?.getModel?.(),
+      getOutputLanguage: (sessionId) =>
+        this.manager.get?.(sessionId)?.requireConfig?.()?.getLanguage?.(),
+      sideQuestion: (sessionId, request) =>
+        this.manager.sideQuestion(
+          this.getCallContext(sessionId),
+          sessionId,
+          request,
+        ),
+      runBtwStream: async (sessionId, request) => {
+        const config = this.manager.get?.(sessionId)?.requireConfig?.();
+        if (!config || typeof config.getModelProviderManager !== 'function') {
+          const fallback = await this.manager.sideQuestion(
+            this.getCallContext(sessionId),
+            sessionId,
+            {
+              question: request.question,
+              ...(request.history.length > 0
+                ? { history: request.history }
+                : {}),
+            },
+          );
+          return {
+            textContent: fallback.response ?? '',
+            synthetic: fallback.synthetic === true,
+            model: config?.getModel?.(),
+          };
+        }
+        const cacheSafeQuerySnapshot =
+          config.getCacheSafeQuerySnapshot?.() ?? undefined;
+        let streamedAny = false;
+        let attempts = 0;
+        const result = await sessionIdContext.run(config.getSessionId(), () =>
+          runSideQuestion({
+            config,
+            question: request.question,
+            cacheSafeQuerySnapshot,
+            ...(!cacheSafeQuerySnapshot
+              ? {
+                  parentToolSchemas: config.getParentToolSchemas?.(),
+                  messages: config.getConversationMessages(),
+                }
+              : {}),
+            sessionId: config.getSessionId(),
+            history: request.history,
+            signal: request.signal,
+            onEvent: (event) => {
+              if (event.type === 'request_start') {
+                attempts += 1;
+                if (attempts > 1 && streamedAny) {
+                  streamedAny = false;
+                  request.onReset();
+                }
+                return;
+              }
+              if (event.type === 'result_text_reset') {
+                streamedAny = false;
+                request.onReset();
+                return;
+              }
+              if (event.type !== 'stream_event') return;
+              if (event.event.type !== 'content_block_delta') return;
+              if (event.event.delta.type === 'text_delta') {
+                const text = event.event.delta.text;
+                if (text) {
+                  streamedAny = true;
+                  request.onDelta(text);
+                }
+                return;
+              }
+              if (event.event.delta.type === 'thinking_delta') {
+                request.onThinking();
+              }
+            },
+          }),
+        );
+        return {
+          textContent: result.textContent,
+          synthetic: result.synthetic,
+          model: cacheSafeQuerySnapshot?.model ?? config.getModel(),
+          inputTokens: result.totalUsage.input_tokens,
+          outputTokens: result.totalUsage.output_tokens,
+        };
+      },
+      emitGenerationEvent: async (sessionId, requestId, event) => {
+        await this.connection.extNotification(
+          CHILD_NOTIFICATIONS.sessionGenerationEvent,
+          { v: 1, sessionId, requestId, event },
+        );
+      },
+      getConversationMessages: (sessionId) => {
+        const session = this.manager.get?.(sessionId);
+        const live = session?.peekQueryRunner?.()?.getMessages?.();
+        if (live && live.length > 0) return live;
+        return session?.requireConfig?.()?.getConversationMessages?.() ?? [];
+      },
+      runRecapInference: async (sessionId, request) => {
+        const config = this.manager.requireSession(sessionId).requireConfig();
+        const providerManager = config.getModelProviderManager();
+        const baseSelection = await providerManager.select({
+          purpose: 'summary',
+        });
+        const resolution = await providerManager.select({
+          purpose: 'summary',
+          overrideSelection: {
+            model: baseSelection.model,
+            config: mergeModelConfig(baseSelection.config, {
+              context: { maxOutputTokens: 300 },
+            }),
+          },
+        });
+        request.signal.throwIfAborted();
+        const response = await providerManager.inference({
+          resolution,
+          prompt: {
+            messages: [
+              { role: 'system', content: request.systemInstruction },
+              ...request.messages,
+              { role: 'user', content: request.userPrompt },
+            ],
+          },
+          control: { signal: request.signal },
+        });
+        const completed = await response.completed;
+        const text = completed.blocks
+          .filter(
+            (block): block is { type: 'text'; text: string } =>
+              block.type === 'text',
+          )
+          .map((block) => block.text)
+          .join('');
+        return { text };
+      },
+      getForkPreconditions: (sessionId) => {
+        const session = this.manager.requireSession(sessionId);
+        const config = session.requireConfig();
+        const fromConfig = config.getConversationMessages?.();
+        const messages =
+          fromConfig && fromConfig.length > 0
+            ? fromConfig
+            : (session.peekQueryRunner?.()?.getMessages?.() ?? []);
+        const renderedPrompt =
+          config.getSystemPrompt?.() ??
+          config.getCacheSafeQuerySnapshot?.()?.systemPrompt;
+        return {
+          model: config.getModel?.(),
+          agentSessionsEnabled: isAgentSessionsEnabled(),
+          hasRenderedSystemPrompt: Boolean(renderedPrompt?.length),
+          messages,
+          isInForkChild: isInForkChild(messages),
+        };
+      },
+      spawnFork: async (sessionId, directive) => {
+        const config = this.manager.requireSession(sessionId).requireConfig();
+        return spawnForkSubtask(config, directive);
+      },
     });
     this.extHandlers = new Map<string, ExtHandler>([
       [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
@@ -644,6 +889,9 @@ export class QwenAcpServer extends AcpServer {
         discovery: this.mcpDiscovery,
       }),
       ...this.runtimeMcp.handlers(),
+      ...this.sessionRewind.handlers(),
+      ...this.sessionGoal.handlers(),
+      ...this.sessionSideActions.handlers(),
       ...createWorkspaceRefreshHandlers({
         getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
         isLive: (sessionId) => this.manager.isLive(sessionId),
@@ -988,13 +1236,34 @@ export class QwenAcpServer extends AcpServer {
     event: MidTurnEvent & {
       commandUuid?: string;
       state?: string;
-      notice?: { kind: string; currentModel?: unknown; commands?: unknown };
+      notice?: {
+        kind: string;
+        currentModel?: unknown;
+        commands?: unknown;
+        goal?: unknown;
+        goalId?: unknown;
+        reason?: unknown;
+      };
     },
   ): void {
     const sessionKey = normalizeSessionId(sessionId);
     this.options.midTurn?.onThreadEvent(sessionId, event);
     this.options.updateMeta?.onThreadEvent(sessionId, event);
     this.sessionStats.onThreadEvent(sessionId, event);
+    if (this.sessionGoal.onThreadEvent(sessionId, event)) {
+      if (
+        this.options.parentCapability !== undefined &&
+        this.manager.isLive(sessionId)
+      ) {
+        void this.connection
+          .extNotification(CHILD_NOTIFICATIONS.goalChanged, {
+            v: 1,
+            sessionId,
+          })
+          .catch(() => {});
+      }
+      return;
+    }
     if (event.notice?.kind === 'commandsChanged') {
       // Active sessions already emit via AcpSessionHost.handleNotice; cover
       // freshly-opened pre-prompt sessions with the same ACP-filtered sender.
@@ -1281,6 +1550,9 @@ export class QwenAcpServer extends AcpServer {
     this.turnLedger.clearSession(key);
     this.sessionStats.clearSession(key);
     this.runtimeMcp.cleanupSession(key);
+    this.sessionRewind.cleanupSession(key);
+    this.sessionGoal.cleanupSession(key);
+    this.sessionSideActions.cleanupSession(key);
     this.options.updateMeta?.clearSession(key);
   }
 
@@ -1303,6 +1575,7 @@ export class QwenAcpServer extends AcpServer {
       CoreEvent.HookDiagnosticsChanged,
       this.onHookDiagnosticsChanged,
     );
+    this.sessionSideActions.dispose();
     this.options.updateMeta?.dispose();
   }
 

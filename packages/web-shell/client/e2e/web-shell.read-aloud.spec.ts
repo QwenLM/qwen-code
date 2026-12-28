@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { openSidebarSettings } from './utils/sidebar';
 import { join } from 'node:path';
 import { expect, test, type Page } from './utils/test';
 import {
@@ -249,7 +250,7 @@ test('fails closed when local-only is enabled without local voices, and lets Set
   expect(await page.evaluate(() => window.__readAloudCalls)).toEqual([]);
 
   // Open Settings -> UI -> Read aloud and toggle off Local / offline voices only.
-  await page.getByRole('button', { name: 'Settings' }).click();
+  await openSidebarSettings(page);
   const localOnlySwitch = page.getByRole('switch', {
     name: 'Local / offline voices only',
   });

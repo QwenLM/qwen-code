@@ -419,6 +419,13 @@ flowchart TD
 - 单次注入最多 5 篇文档（`MAX_RELEVANT_DOCS`）
 - 每篇文档 body 截断至 1200 字符（`MAX_DOC_BODY_CHARS`）
 - 超出截断时追加提示："NOTE: Relevant memory truncated for prompt budget."
+- 标题截断至 256 字符（`MAX_MEMORY_TITLE_CHARS`）、description 截断至 512 字符
+  （`MAX_MEMORY_DESCRIPTION_CHARS`），两者都先归一化控制字符与空白
+- Legacy 路径整段 Prompt 另有 12000 字符总预算
+  （`MAX_LEGACY_RECALL_PROMPT_CHARS`）：超预算时按排名从尾部丢弃文档，追加提示
+  "NOTE: N additional relevant memories omitted for prompt budget."，且
+  `selectedDocs` 只返回真正投递出去的前缀。调高 `MAX_RELEVANT_DOCS` 会同步抬高
+  最坏情况总长，一旦越过该预算，排名靠后的文档会被丢弃且不再计入已选记忆
 - 包含文档的新鲜度信息（基于文件 mtime）
 
 > **`MAX_RELEVANT_DOCS` 限制的是单次注入，不是单轮总量。** Fast 阶段投递 2 篇、

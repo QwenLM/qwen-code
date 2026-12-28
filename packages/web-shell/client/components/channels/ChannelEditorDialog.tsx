@@ -501,6 +501,13 @@ export function ChannelEditorDialog({
     setFullscreen(false);
   }, [descriptor, instance, open]);
 
+  useEffect(
+    () => () => {
+      dismissedRef.current = true;
+    },
+    [],
+  );
+
   useEffect(() => {
     setErrors({});
     setSubmitError(undefined);
@@ -726,7 +733,7 @@ export function ChannelEditorDialog({
     setReloading(true);
     try {
       await onReload();
-      onOpenChange(false);
+      if (!dismissedRef.current) onOpenChange(false);
     } catch (error) {
       setSubmitError(extractErrorDetail(error));
     } finally {

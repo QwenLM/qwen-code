@@ -46,12 +46,30 @@ export function getComposerTagDisplay(tag: WebShellComposerTag): string {
   return getComposerTagValue(tag) || getComposerTagLabel(tag) || tag.id;
 }
 
+export function hasStaleLocalFile(
+  annotations: readonly DaemonInputAnnotation[] | undefined,
+  grantId: string | undefined,
+): boolean {
+  return !!annotations?.some((annotation) => {
+    const metadata = annotation?.reference?.metadata as
+      | { localFile?: { source?: string; grantId?: string } }
+      | undefined;
+    return (
+      metadata?.localFile?.source === 'local-device' &&
+      (!grantId || metadata.localFile.grantId !== grantId)
+    );
+  });
+}
+
 export function isPreviewableFileComposerTag(
   tag: WebShellComposerTag,
 ): tag is WebShellComposerTag & { kind: 'file'; value: string } {
   if (tag.kind !== 'file' || !tag.value) return false;
-  const fileKind = (tag.metadata as { fileKind?: unknown } | undefined)
-    ?.fileKind;
+  const metadata = tag.metadata as
+    | { fileKind?: unknown; localFile?: unknown }
+    | undefined;
+  if (metadata?.localFile !== undefined) return false;
+  const fileKind = metadata?.fileKind;
   if (fileKind !== undefined) return fileKind === 'file';
   return !(tag.serialized ?? tag.value).trim().endsWith('/');
 }
@@ -354,22 +372,32 @@ export function validDraftReferences(
   draft: ComposerReferenceDraft,
   allowFiles = true,
   allowCustom = false,
+  allowBuiltinCodex = false,
 ) {
   return draft.inlineTags.filter(
     ({ start, end, tag }) =>
       start >= 0 &&
       end > start &&
       end <= draft.text.length &&
-      (tag.kind === 'file' ? allowFiles : allowCustom) &&
+      (tag.kind === 'file'
+        ? allowFiles
+        : allowCustom || (allowBuiltinCodex && tag.id === 'builtin:codex')) &&
       draft.text.slice(start, end) === getComposerTagSerialized(tag),
   );
 }
 
 export function hoistInlineDraftReferences(
   draft: ComposerReferenceDraft,
+  includeFiles = true,
+  includeCustom = false,
 ): ComposerReferenceDraft {
   if (draft.inlineTags.length === 0) return draft;
-  const inlineTags = validDraftReferences(draft);
+  const inlineTags = validDraftReferences(
+    draft,
+    includeFiles,
+    includeCustom,
+    true,
+  );
   let nextText = draft.text;
   for (const { start, end } of [...inlineTags].sort(
     (a, b) => b.start - a.start,
