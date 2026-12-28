@@ -48,6 +48,8 @@ import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
+import * as ConflictPreflight from './git-conflict-preflight.js';
+import * as Compact from './session-compact.js';
 import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
@@ -66,6 +68,11 @@ import {
   updateWorkspaceSessionPrBranch as updatePrBranch,
   type DaemonSessionPrArgs,
 } from './session-pr.js';
+import {
+  fetchWorkspaceGitHubPullRequestDiscussionSummary,
+  type DaemonGitHubPullRequestDiscussionOptions,
+  type DaemonGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion-summary.js';
 import {
   buildSessionArtifactsPath,
   type DaemonSessionArtifactListFilter,
@@ -123,6 +130,8 @@ import {
   applyCapabilitiesCacheUpdate,
   bindTransportMultiplexCapability,
   createCapabilitiesCacheState,
+  normalizeCapabilityFeatures,
+  normalizeDaemonCapabilities,
   normalizeWorkspaceCwd,
   parseAttachmentChunkCapability,
   resetCapabilitiesCache,
@@ -770,6 +779,8 @@ export function isStaleBranchPointError(
 
 export interface CreateSessionRequest {
   startupConfig?: SessionStartupConfig;
+  /** Persist `startupConfig.reasoningEffort` as that model's default preference (best-effort). */
+  persistReasoningPreference?: boolean;
   /**
    * Workspace path the daemon must have registered. When
    * omitted, the SDK sends no `cwd` field and the daemon route falls
@@ -826,7 +837,7 @@ export interface CreateSessionRequest {
    */
   worktree?: {
     slug?: string;
-    /** Optional branch, tag, or commit SHA; defaults to workspace HEAD. */
+    /** Optional branch, tag, or commit SHA. With both fields omitted, a clean, behind default checkout may use the newer origin default instead of HEAD. */
     baseRef?: string;
     /** Optional new branch name; defaults to a detached checkout. */
     branch?: string;
@@ -1492,16 +1503,16 @@ export class DaemonClient {
       `${this.baseUrl}/capabilities`,
       'GET /capabilities',
       { mode: 'rest', signal },
-    );
+    ).then((capabilities) => normalizeDaemonCapabilities(capabilities));
   }
 
-  /** @internal Native streaming and multipart requests bypass ACP translation. */
+  /** @internal Session portability requests use native REST and the transfer timeout. */
   workspaceSessionRequest<T>(
     selector: string,
     path: string,
     opts: {
       headers: Record<string, string>;
-      body?: FormData;
+      body?: FormData | string;
       signal?: AbortSignal;
     },
     consume: (response: Response) => Promise<T>,
@@ -1516,7 +1527,7 @@ export class DaemonClient {
             response,
             method === 'GET'
               ? 'GET /workspaces/:workspace/session/:id/bundle'
-              : 'POST /workspaces/:workspace/session-imports',
+              : `POST /workspaces/:workspace${path}`,
           );
         }
         return consume(response);
@@ -1602,7 +1613,7 @@ export class DaemonClient {
     const request = this.fetchConditionalJson<DaemonCapabilities>(
       `${this.baseUrl}/capabilities`,
       'GET /capabilities',
-    );
+    ).then((raw) => normalizeDaemonCapabilities(raw));
     if (generation === cache.capabilitiesGeneration) {
       cache.capabilitiesRequest = request;
     }
@@ -1701,8 +1712,8 @@ export class DaemonClient {
       // Scope-sensitive writes rely on a fresh check to reject older daemons
       // that silently ignore unsupported options (for example memory scope).
       const caps = await this.capabilities();
-      supported =
-        Array.isArray(caps.features) && caps.features.includes(capability);
+      const features = normalizeCapabilityFeatures(caps.features);
+      supported = features !== undefined && features.includes(capability);
     }
     if (!supported) {
       throw new DaemonCapabilityMissingError(
@@ -4014,6 +4025,9 @@ export class DaemonClient {
           ...(req.startupConfig !== undefined
             ? { startupConfig: req.startupConfig }
             : {}),
+          ...(req.persistReasoningPreference === true
+            ? { persistReasoningPreference: true }
+            : {}),
           ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
           ...(req.modelServiceId ? { modelServiceId: req.modelServiceId } : {}),
           // `!== undefined` (not truthy) so a buggy caller passing
@@ -4567,6 +4581,13 @@ export class DaemonClient {
     clientId?: string,
   ): Promise<DaemonRestoredSession> {
     return this.restoreSession('resume', sessionId, req, clientId);
+  }
+
+  compactSession(
+    id: string,
+    opts?: Compact.DaemonSessionCompactOptions,
+  ): Promise<Compact.DaemonSessionCompactResult> {
+    return this.jsonRequest(...Compact.buildSessionCompactRequest(id, opts));
   }
 
   /**
@@ -7920,7 +7941,8 @@ export class DaemonClient {
       configId === 'workflow_mode' &&
       ((value !== 'on' && value !== 'off') ||
         options?.persist !== undefined ||
-        options?.persistIfUnset !== undefined)
+        options?.persistIfUnset !== undefined ||
+        options?.persistModelPreference !== undefined)
     ) {
       throw new Error(
         'Workflow mode requires on/off and does not accept persist',
@@ -7938,6 +7960,9 @@ export class DaemonClient {
             ? { persist: options.persist }
             : {}),
           ...(options?.persistIfUnset === true ? { persistIfUnset: true } : {}),
+          ...(options?.persistModelPreference === true
+            ? { persistModelPreference: true }
+            : {}),
         },
         clientId: options?.clientId,
       },
@@ -8170,8 +8195,9 @@ export class DaemonClient {
 
     return this.capabilities().then((caps) => {
       signal?.throwIfAborted();
+      const advertised = normalizeCapabilityFeatures(caps.features);
       for (const feature of features) {
-        if (!Array.isArray(caps.features) || !caps.features.includes(feature)) {
+        if (!advertised || !advertised.includes(feature)) {
           throw new DaemonCapabilityMissingError(
             feature,
             `daemon does not advertise the ${feature} feature`,
@@ -10337,6 +10363,18 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     return files;
   }
 
+  getGitHubPullRequestDiscussionSummary(
+    number: number,
+    options?: DaemonGitHubPullRequestDiscussionOptions,
+  ): Promise<DaemonGitHubPullRequestDiscussionResult> {
+    return fetchWorkspaceGitHubPullRequestDiscussionSummary(
+      this.client,
+      this.workspaceSelector,
+      number,
+      options,
+    );
+  }
+
   async workspaceGitHubSetPullRequestFileViewed(
     number: number,
     request: DaemonWorkspacePrFileViewedRequest,
@@ -10926,6 +10964,22 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       'POST /workspaces/:workspace/session/:id/title/suggest',
       opts,
     );
+  }
+
+  compactSession(
+    id: string,
+    opts?: Compact.DaemonWorkspaceSessionCompactOptions,
+  ): Promise<Compact.DaemonSessionCompactResult> {
+    const req = Compact.buildWorkspaceSessionCompactRequest(id, opts);
+    return this.client.workspaceJsonRequest(this.workspaceSelector, ...req);
+  }
+
+  getGitConflictPreflight(
+    opts?: ConflictPreflight.DaemonGitConflictPreflightOptions,
+  ): Promise<ConflictPreflight.DaemonGitConflictPreflightResult> {
+    const req =
+      ConflictPreflight.buildWorkspaceGitConflictPreflightRequest(opts);
+    return this.client.workspaceJsonRequest(this.workspaceSelector, ...req);
   }
 
   refreshSessionPr(...args: [sessionId: string, prNumber: number]) {

@@ -52,6 +52,7 @@ import {
   readHostedFileHistory,
 } from '../hosted-file-history.js';
 import type { HostedHarnessInstance } from '../hosted-harness-instance.js';
+import { isHostedPublicPlanProfile } from '../hosted-plan-mode.js';
 import {
   HostedImageInputUnsupportedError,
   HostedModelApiError,
@@ -160,6 +161,7 @@ import {
   type HostedSession,
   type HostedSuspensionStats,
 } from './session-state.js';
+import type { HostedSessionSuspension } from './session-suspension.js';
 import {
   parkNeedsNoRuntimeSettlement,
   settleCancelledHarnessTurn,
@@ -1115,6 +1117,7 @@ export async function executeHostedTurn(
                     : undefined,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
+                  askUserQuestionEnabled: session.askUserQuestionEnabled,
                   deliverables: session.stores?.deliverables,
                   deliverableTracking: (() => {
                     session.deliverableTracking?.untrackedWorkspacePaths.clear();
@@ -1343,35 +1346,31 @@ export async function executeHostedTurn(
                     ? { maxRounds: session.extensionAgentMaxTurns }
                     : {}),
                   ...(resumeModel ? { resumeModel } : {}),
-                  ...(!session.hooks
-                    ? {
-                        prepareModel: async (
-                          prepared,
-                          round,
-                          pendingToolResults,
-                          context,
-                          captureUnsupported,
-                        ) => {
-                          if (captureUnsupported) return undefined;
-                          const snapshot = createHostedModelRequest(
-                            session.managed,
-                            promptId,
-                            prepared,
-                            round,
-                            pendingToolResults,
-                            context,
-                            session.streamOwner,
-                          );
-                          const ref = await publishHostedModelRequest(
-                            session.managed,
-                            snapshot,
-                            savedMessages,
-                          );
-                          deltas.bindMessageId(snapshot.messageId);
-                          return ref;
-                        },
-                      }
-                    : {}),
+                  prepareModel: async (
+                    prepared,
+                    round,
+                    pendingToolResults,
+                    context,
+                    captureUnsupported,
+                  ) => {
+                    if (captureUnsupported) return undefined;
+                    const snapshot = createHostedModelRequest(
+                      session.managed,
+                      promptId,
+                      prepared,
+                      round,
+                      pendingToolResults,
+                      context,
+                      session.streamOwner,
+                    );
+                    const ref = await publishHostedModelRequest(
+                      session.managed,
+                      snapshot,
+                      savedMessages,
+                    );
+                    deltas.bindMessageId(snapshot.messageId);
+                    return ref;
+                  },
                   ...(deltas ? { textDeltas: deltas } : {}),
                   completeFinalOutput: async (attempt, usage, parts, model) => {
                     const message = messageRecord('assistant', parts, model);
@@ -1568,6 +1567,7 @@ export function registerHostedPromptRoute({
   suspensionStats,
   cwd,
   releaseRecoveredRuntime,
+  evictSupersededResident,
 }: {
   app: Application;
   sessions: Map<string, HostedSession>;
@@ -1577,6 +1577,7 @@ export function registerHostedPromptRoute({
   suspensionStats: HostedSuspensionStats;
   cwd: string;
   releaseRecoveredRuntime: HostedRuntimeOwnership['releaseRecoveredRuntime'];
+  evictSupersededResident: HostedSessionSuspension['evictSupersededResident'];
 }): void {
   const admitPrompt = async (
     req: Request,
@@ -1625,15 +1626,8 @@ export function registerHostedPromptRoute({
         throw new Error('Approval selection is unavailable for this Session.');
       if (
         approvalSelection?.planMode &&
-        (![
-          'hosted-workspace-files/1',
-          'hosted-workspace-shell/1',
-          'hosted-workspace-shell/3',
-          'hosted-workspace-shell/4',
-        ].includes(session.toolProfile ?? '') ||
-          (session.childDepth ?? 0) !== 0 ||
-          session.mcp ||
-          session.hooks)
+        (!isHostedPublicPlanProfile(session.toolProfile) ||
+          (session.childDepth ?? 0) !== 0)
       )
         throw new Error('Public Plan mode is unavailable for this Session.');
     } catch {
@@ -1784,6 +1778,18 @@ export function registerHostedPromptRoute({
       return admitPrompt(req, res, reconciled, true);
     }
     if (session.active) return error(res, 409, 'hosted_turn_active');
+    // A stopped writer admits no prompt. The control plane loads a Session that
+    // is gone again, and that load gets a new writer.
+    if (
+      session.managed.authority.writesStopped &&
+      unsettledInputs(session).size === 0 &&
+      (await evictSupersededResident(
+        req.params['id'],
+        session,
+        'writes-stopped',
+      )) === 'evicted'
+    )
+      return error(res, 404, 'hosted_session_not_found');
     // A Hook recovery fence is not terminal: reconcile the pending records
     // once — a non-cancelling poll, so no fenced occurrence re-dispatches —
     // and settle the turn the fence parked before the admission gate reads

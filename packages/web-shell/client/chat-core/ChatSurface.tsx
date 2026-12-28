@@ -21,6 +21,8 @@ import {
   TranscriptViewport,
   type TranscriptViewportProps,
 } from '../components/TranscriptViewport.js';
+import { isExitPlanApprovalRequest } from '../utils/todos.js';
+import type { PlanApprovalConfig } from '../components/messages/PlanApprovalFooter.js';
 import { ToolApproval } from '../components/messages/ToolApproval.js';
 import type { SessionContentGenerator } from '../components/messages/AssistantMessage.js';
 import {
@@ -165,6 +167,9 @@ export interface ChatSurfaceProps {
   // that allow queueing or inspecting the composer alongside pending actions
   // pass false.
   readonly hideComposerWhenCardActive?: boolean;
+  // Pending actions without a renderable card (for example while an exact
+  // selection is unavailable) still reserve the composer slot.
+  readonly pendingActionsActive?: boolean;
   // Composer draft scope for a new chat (no session id yet): the workspace cwd
   // and/or an explicit scope key, so the draft persists before a session exists.
   readonly atWorkspaceCwd?: string;
@@ -249,6 +254,7 @@ export function ChatSurface({
   askUserOnDraftChange,
   askUserSubmitDisabled,
   hideComposerWhenCardActive = true,
+  pendingActionsActive = false,
   atWorkspaceCwd,
   composerScopeKey,
   composerSubmitBlocked,
@@ -347,7 +353,8 @@ export function ChatSurface({
   );
   const activeQuestion = controller.pendingQuestions[0];
   const cardActive = Boolean(activeApproval || activeQuestion);
-  const hideComposer = hideComposerWhenCardActive && cardActive;
+  const hideComposer =
+    hideComposerWhenCardActive && (cardActive || pendingActionsActive);
   const canQuoteIntoComposer =
     composerVisible &&
     composerEditorVisible &&
@@ -461,6 +468,40 @@ export function ChatSurface({
     decisionRef !== undefined ||
     decisionHeader !== undefined ||
     decisionFooter !== undefined;
+  const planApprovalConfig = useMemo<PlanApprovalConfig | undefined>(() => {
+    if (
+      !activeApproval ||
+      planExecutionMode === undefined ||
+      !isExitPlanApprovalRequest(activeApproval.request)
+    ) {
+      return undefined;
+    }
+    return {
+      planExecutionMode,
+      availableModes: composerProps?.availableModes ?? [],
+      currentModel: composerProps?.currentModel ?? '',
+      availableModels: composerProps?.availableModels ?? [],
+      unavailableModels: composerProps?.unavailableModels,
+      currentReasoning: composerProps?.reasoning,
+      compactOverlays: composerProps?.compactOverlays,
+      modelShortcutsKey: composerProps?.modelShortcutsKey,
+      modelRoutes: composerProps?.modelRoutes,
+      mountUnavailableModelTooltip: composerProps?.mountUnavailableModelTooltip,
+    };
+  }, [
+    activeApproval,
+    planExecutionMode,
+    composerProps?.availableModes,
+    composerProps?.currentModel,
+    composerProps?.availableModels,
+    composerProps?.unavailableModels,
+    composerProps?.reasoning,
+    composerProps?.compactOverlays,
+    composerProps?.modelShortcutsKey,
+    composerProps?.modelRoutes,
+    composerProps?.mountUnavailableModelTooltip,
+  ]);
+
   const decisionCards = (
     <>
       {activeApproval && (
@@ -480,14 +521,17 @@ export function ChatSurface({
             keyboardActive={approvalKeyboardActive}
             showBrowserNotifications={showBrowserNotifications}
             planExecutionMode={planExecutionMode}
+            planApprovalConfig={planApprovalConfig}
             planTodos={planTodos}
             generateContent={generateContent}
             extraDescriptionId={approvalExtraDescriptionId}
             workspaceCwd={atWorkspaceCwd}
-            onConfirm={async (id, optionId) => {
+            onConfirm={async (id, optionId, planSelection) => {
               const confirmSessionId = controller.sessionId;
               const token = committedTokenRef.current;
-              const result = await controller.respondApproval(id, optionId);
+              const result = planSelection
+                ? await controller.respondApproval(id, optionId, planSelection)
+                : await controller.respondApproval(id, optionId);
               if (result.admission !== 'accepted') {
                 // ToolApproval re-arms only through rejection; a non-accepted
                 // admission must surface as an error, not a silent success.
@@ -748,7 +792,9 @@ export function ChatSurface({
                 }
                 dialogOpen={
                   hideComposerWhenCardActive
-                    ? cardActive || Boolean(composerProps?.dialogOpen)
+                    ? cardActive ||
+                      pendingActionsActive ||
+                      Boolean(composerProps?.dialogOpen)
                     : Boolean(composerProps?.dialogOpen)
                 }
                 // The deferred commit keeps the draft, so the send button would
@@ -852,6 +898,7 @@ export function ChatSurface({
         !composerVisible ||
         !composerEditorVisible ||
         cardActive ||
+        pendingActionsActive ||
         composerSubmitBlocked ||
         submitInFlight ||
         admissionLocked ||
