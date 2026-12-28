@@ -379,7 +379,7 @@ export type ManagedExportPage = components['schemas']['WebShellExportPage'];
 export type ManagedExportItem = components['schemas']['WebShellItem'];
 
 export type ManagedSessionWorktree =
-  components['schemas']['WebShellSessionWorktree'];
+  components['schemas']['WebShellSessionWorktree'] & { gitInspect?: boolean };
 export type ManagedSessionWorktreeOptions =
   components['schemas']['WebShellSessionWorktreeOptions'];
 
@@ -869,6 +869,12 @@ export interface ManagedAgentProvider {
       itemId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<components['schemas']['WebShellToolDetails']>;
+    getBatch?(
+      sessionId: string,
+      itemIds: readonly string[],
+      options: ManagedAgentRequestOptions,
+    ): Promise<components['schemas']['WebShellToolDetailsBatchResponse']>;
+    readonly maxBatchItems?: number;
   };
   readonly tasks?: {
     list(
@@ -1011,6 +1017,8 @@ export interface ManagedAgentProvider {
       canSelectDirectory?: boolean;
       canImportLocalDirectory?: boolean;
       supportsApprovalModeSelection?: boolean;
+      githubPrCiPreview?: boolean;
+      githubPrListCache?: boolean;
       artifactLibrary?: boolean;
     }>;
     get(
@@ -1095,6 +1103,16 @@ export interface ManagedAgentProvider {
   };
   readonly workspaceGit?: WorkspaceGitReadClient;
   readonly githubPrs?: {
+    readonly preview?: {
+      list(
+        request: components['schemas']['WebShellPrPreviewRequest'],
+        signal: AbortSignal,
+      ): Promise<components['schemas']['WebShellPrPreview']>;
+      checks(
+        request: components['schemas']['WebShellPrPreviewChecksRequest'],
+        signal: AbortSignal,
+      ): Promise<components['schemas']['WebShellPrPreviewChecks']>;
+    };
     bindSessionPr(
       request: {
         sessionId: string;
@@ -1116,9 +1134,19 @@ export interface ManagedAgentProvider {
     ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
     listWorkspacePrs(
       workspaceId: string,
-      query?: DaemonGitHubPullRequestsQuery,
+      query?: DaemonGitHubPullRequestsQuery & {
+        cacheMode?: 'prefer' | 'revalidate';
+        ifEntryId?: string;
+      },
       cwdRelative?: string,
-    ): Promise<DaemonGitHubPullRequestList>;
+    ): Promise<
+      DaemonGitHubPullRequestList & {
+        cacheState?: 'live' | 'fresh' | 'stale';
+        entryId?: string;
+        remainingMs?: number;
+        retryAfterMs?: number;
+      }
+    >;
     listWorkspacePrFiles(
       workspaceId: string,
       prNumber: number,

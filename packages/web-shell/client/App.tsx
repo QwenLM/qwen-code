@@ -877,6 +877,7 @@ import {
   useAppTranscriptSummary,
 } from './hooks/useAppTranscriptSummary';
 import { useSessionSources } from './hooks/useSessionSources';
+import { usePlanSubSession } from './hooks/use-plan-sub-session';
 import {
   SessionSourceNavigation,
   useSessionSourceNavigation,
@@ -5391,7 +5392,7 @@ export function App({
   const btwAbortControllerRef = useRef<AbortController | null>(null);
   const chatPaneRef = useRef<HTMLDivElement | null>(null);
   const contextBodyRef = useRef<HTMLDivElement | null>(null);
-  const [contextBodyWidth, setContextBodyWidth] = useState<number | null>(null);
+  const [environmentPanelCanDock, setEnvironmentPanelCanDock] = useState(true);
   const currentSessionIdRef = useRef(connection.sessionId);
   const lastNotifiedSessionIdRef = useRef<string | undefined>(undefined);
   const lastNotifiedWorkspaceIdRef = useRef<string | undefined>(undefined);
@@ -12656,6 +12657,9 @@ export function App({
   );
   const splitReturnTargetRef = useRef<SplitReturnTarget>('sessions');
   const focusComposerAfterSplitCloseRef = useRef(false);
+  const flushDeferredSplitPruneRef = useRef<(discard?: boolean) => void>(
+    () => {},
+  );
   // Open the in-window split view showing 2+ sessions side by side. `splitSessionIds`
   // is the live pane set — SplitView mirrors add/remove back into it via
   // onPanesChange — so it must be preserved across entries, not blindly reset.
@@ -12715,6 +12719,7 @@ export function App({
             splitClassificationGenerationRef.current
           ) {
             setSplitViewSettled(true);
+            flushDeferredSplitPruneRef.current();
           }
           return;
         }
@@ -12725,8 +12730,10 @@ export function App({
           pushToast('info', t('session.splitAddFailed'));
         }
         if (result.kept.length === 0) {
+          flushDeferredSplitPruneRef.current();
           return;
         }
+        flushDeferredSplitPruneRef.current(true);
         setSplitSessionIds(result.kept);
         setMainView('split');
       });
@@ -13181,7 +13188,11 @@ export function App({
   );
   const resolvedPaneHeaderActions =
     renderPaneHeaderActions ?? defaultPaneHeaderActions;
-  useSplitViewPersistence({
+  // True while the split view is only *temporarily* folded away because the
+  // container is narrower than the large-screen breakpoint. Growing back past the
+  // breakpoint restores it, so a transient resize doesn't drop the user's panes.
+  const splitFoldedByShrinkRef = useRef(false);
+  const { handleSessionsDeletedCleanup } = useSplitViewPersistence({
     capabilitiesReady: Boolean(workspace.capabilities),
     externalSplitControlled,
     mainView,
@@ -13189,16 +13200,23 @@ export function App({
     splitReturnTargetRef,
     openSplitView,
     setSplitViewSettled,
+    pendingSplitOpenRef,
+    splitClassificationGenerationRef,
+    splitSessionIdsRef,
+    splitFoldedByShrinkRef,
+    mainViewRef,
+    onSplitSessionIdsChangeRef,
+    setPendingSplitPaneIds,
+    setSplitSessionIds,
+    handleSplitExit,
+    closeUsageTabs,
+    flushDeferredSplitPruneRef,
   });
   // If the viewport shrinks below the large-screen breakpoint, fold away the
   // split view. It is only folded, not discarded: growing back past the
   // breakpoint restores it, so a transient resize is lossless. When a shrink
   // folds the split, its panes unmount and take keyboard focus with them; flag
   // the composer to be refocused once the chat is shown again.
-  // True while the split view is only *temporarily* folded away because the
-  // container is narrower than the large-screen breakpoint. Growing back past the
-  // breakpoint restores it, so a transient resize doesn't drop the user's panes.
-  const splitFoldedByShrinkRef = useRef(false);
   // The manual title an armed `/clear` carries into the next created session
   // (consumed by the deferred creation in ensureSessionForPrompt). Session
   // binding outside the carry flow — sidebar navigation, workspace switches,
@@ -19016,7 +19034,6 @@ export function App({
       // click chose to leave is dropped — a workspace connection still
       // inherits its cwd on the next prompt.
       const dropSessionContextOnClear =
-        nextContext === undefined &&
         connectionRef.current.sessionContext?.kind === 'live';
       let focusRequest: number | undefined;
       try {
@@ -19956,8 +19973,20 @@ export function App({
     [reportError, t],
   );
 
+  const followPlan = usePlanSubSession(
+    store,
+    mainView === 'chat'
+      ? (id) => handleOpenSessionFromOverview(id, connection.workspaceCwd)
+      : undefined,
+    t('approval.planSubSessionFailed'),
+    portalRoot,
+  );
   const submitMainPermission = useCallback(
-    async (id: string, selectedOption: string): Promise<Admission> => {
+    async (
+      id: string,
+      selectedOption: string,
+      planSelection?: import('./chat-core/contract').PlanApprovalSelection,
+    ): Promise<Admission> => {
       pendingPermissionFailureRef.current = null;
       const request = pendingApprovalRef.current;
       const isPlan = request?.id === id && isExitPlanApprovalRequest(request);
@@ -19999,10 +20028,34 @@ export function App({
             ? await sessionActions.respondToPermission(id, {
                 outcome: { outcome: 'selected', optionId: selectedOption },
                 expectedPlanExecutionMode: connection.planExecutionMode,
+                ...(planSelection?.planExecutionMode &&
+                planSelection.planExecutionMode !== connection.planExecutionMode
+                  ? { planExecutionMode: planSelection.planExecutionMode }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionModel
+                  ? { subSessionModel: planSelection.subSessionModel }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionReasoningEffort !== undefined
+                  ? {
+                      subSessionReasoningEffort:
+                        planSelection.subSessionReasoningEffort,
+                    }
+                  : {}),
               })
             : await sessionActions.submitPermission(id, selectedOption);
         if (transition && (!approvesPlan || applied === false)) {
           releaseModeTransition(transition);
+        }
+        if (
+          applied !== false &&
+          isPlan &&
+          selectedOption === 'execute_in_sub_session' &&
+          request.toolCallId &&
+          owner.isCurrent()
+        ) {
+          followPlan({ requestId: id, toolCallId: request.toolCallId, owner });
         }
         return applied !== false ? 'accepted' : 'rejected';
       } catch (error) {
@@ -20020,6 +20073,7 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       releaseModeTransition,
+      followPlan,
       connection.planExecutionMode,
       t,
     ],
@@ -20921,6 +20975,14 @@ export function App({
     notificationNavigationTarget,
     lockedWorkspaceCwd,
   ]);
+
+  useEffect(() => {
+    const handler = () => {
+      void createNewSession({ kind: 'inherit', leaveLive: true });
+    };
+    window.addEventListener('qwen:new-session', handler);
+    return () => window.removeEventListener('qwen:new-session', handler);
+  }, [createNewSession]);
 
   // Listen for toast requests from deeply nested components (markdown links
   // and artifact actions reporting a failed external open, for example).
@@ -27635,13 +27697,12 @@ export function App({
   // docking at the same window widths hosts had before the rail (1440px
   // laptops included): the message area yields those 56px rather than the
   // panel losing its dock.
-  const environmentPanelCanDock =
-    contextBodyWidth === null ||
-    contextBodyWidth +
-      (navigationRailVisible && !sidebarCollapsedEffective
-        ? SIDEBAR_RAIL_WIDTH
-        : 0) >=
-      MIN_DOCKED_MESSAGE_AREA_WIDTH + DOCKED_ENVIRONMENT_PANEL_WIDTH;
+  const minDockWidth =
+    MIN_DOCKED_MESSAGE_AREA_WIDTH +
+    DOCKED_ENVIRONMENT_PANEL_WIDTH -
+    (navigationRailVisible && !sidebarCollapsedEffective
+      ? SIDEBAR_RAIL_WIDTH
+      : 0);
   const environmentPanelFits =
     chatWidthMode !== 'wide' && environmentPanelCanDock;
   const environmentPanelVisible =
@@ -27854,15 +27915,40 @@ export function App({
     },
     [closeArtifactPanel],
   );
+  const previousDock = useRef<{
+    minDockWidth: number;
+    canDock: boolean;
+  } | null>(null);
   useLayoutEffect(() => {
+    if (!environmentPanelOpen) {
+      previousDock.current = null;
+      return;
+    }
     const body = contextBodyRef.current;
     if (!body) return;
     const updateWidth = () => {
       const availableWidth = body.getBoundingClientRect().width;
       if (availableWidth <= 0) return;
-      setContextBodyWidth((current) =>
-        current === availableWidth ? current : availableWidth,
-      );
+      // Only a breakpoint crossing should re-render the shell during a resize.
+      const canDock = availableWidth >= minDockWidth;
+      const previous = previousDock.current;
+      if (
+        previous?.canDock === canDock &&
+        previous.minDockWidth === minDockWidth
+      )
+        return;
+      // Collapse can raise the threshold before the chat has grown. Expansion
+      // lowers it, so a narrower first measurement is already a real crossing.
+      if (
+        previous?.canDock &&
+        minDockWidth <= previous.minDockWidth &&
+        !canDock &&
+        !preserveEnvironmentPanelOnArtifactOpenRef.current
+      ) {
+        setEnvironmentPanelOpen(false);
+      }
+      previousDock.current = { minDockWidth, canDock };
+      setEnvironmentPanelCanDock(canDock);
     };
     const handleWindowResize = () => {
       preserveEnvironmentPanelOnArtifactOpenRef.current = false;
@@ -27876,19 +27962,7 @@ export function App({
       window.removeEventListener('resize', handleWindowResize);
       observer.disconnect();
     };
-  }, []);
-  const previousEnvironmentCanDockRef = useRef(environmentPanelCanDock);
-  useLayoutEffect(() => {
-    const crossedDockBreakpoint =
-      previousEnvironmentCanDockRef.current && !environmentPanelCanDock;
-    previousEnvironmentCanDockRef.current = environmentPanelCanDock;
-    if (
-      crossedDockBreakpoint &&
-      !preserveEnvironmentPanelOnArtifactOpenRef.current
-    ) {
-      setEnvironmentPanelOpen(false);
-    }
-  }, [environmentPanelCanDock]);
+  }, [minDockWidth, environmentPanelOpen]);
   const previousArtifactPanelOpenForEnvironmentRef = useRef(artifactPanelOpen);
   useLayoutEffect(() => {
     const artifactPanelJustOpened =
@@ -28869,6 +28943,7 @@ export function App({
             onClose={navigationRailVisible ? undefined : returnToChat}
             onOpenSession={handleOpenSessionFromOverview}
             onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onSessionsDeleted={handleSessionsDeletedCleanup}
             onOpenDaemonStatus={handleOpenDaemonStatus}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
@@ -28895,6 +28970,7 @@ export function App({
             // panel hides the action when the prop is absent.
             onOpenSplit={isLargeScreen ? openSplitView : undefined}
             onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onSessionsDeleted={handleSessionsDeletedCleanup}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
             manageLiveState={false}
@@ -29329,7 +29405,7 @@ export function App({
               <DeleteSessionDialog
                 workspaceCwd={lockedWorkspaceCwd}
                 onDeleted={(sessionIds, meta) => {
-                  closeUsageTabs(sessionIds);
+                  handleSessionsDeletedCleanup(sessionIds);
                   // Deleting the attached session must leave the deleted
                   // conversation: open a fresh draft in the same context,
                   // mirroring the Session Overview (#12619). The daemon's
@@ -29891,7 +29967,7 @@ export function App({
                   onSelectCurrentSession={selectCurrentSidebarSession}
                   onSessionRenameConfirmed={reconcileCatalogRename}
                   onSessionsDeleted={(sessionIds, meta) => {
-                    closeUsageTabs(sessionIds);
+                    handleSessionsDeletedCleanup(sessionIds);
                     // Deleting the attached session must leave the deleted
                     // conversation: open a fresh draft in the same context,
                     // mirroring the Session Overview (#12619). The daemon's

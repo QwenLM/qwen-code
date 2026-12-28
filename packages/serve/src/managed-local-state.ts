@@ -786,7 +786,7 @@ async function assertUntrackedInGitAncestor(
   }
 }
 
-async function validateGitAncestors(canonical: string): Promise<string[]> {
+function assertManagedLocalGitPathShape(canonical: string): void {
   if (canonical.split(/[\\/]+/u).some((segment) => segment === '.git')) {
     throw new Error(
       `Managed data directory "${canonical}" cannot be inside a .git metadata directory. Use --managed-data-dir outside the repository metadata.`,
@@ -797,6 +797,10 @@ async function validateGitAncestors(canonical: string): Promise<string[]> {
       `Managed data directory "${canonical}" cannot contain "${path.delimiter}" because GIT_CEILING_DIRECTORIES uses it as the path list separator. Use a different --managed-data-dir.`,
     );
   }
+}
+
+async function validateGitAncestors(canonical: string): Promise<string[]> {
+  assertManagedLocalGitPathShape(canonical);
   const gitAncestors = await findGitAncestors(canonical);
   if (await isReservedDataRoot(canonical)) {
     throw new Error(
@@ -831,9 +835,24 @@ function assertValidH2DataPath(canonical: string): void {
   }
 }
 
-export async function validateManagedLocalH2RestoreTarget(
+function assertManagedLocalH2EdgeWhitespace(canonical: string): void {
+  if (canonical.trim() !== canonical) {
+    throw new Error(
+      `Managed data directory "${canonical}" must not have leading or trailing whitespace.`,
+    );
+  }
+}
+
+export function assertManagedLocalH2PathShape(canonical: string): void {
+  assertManagedLocalGitPathShape(canonical);
+  assertManagedLocalH2EdgeWhitespace(canonical);
+  assertValidH2DataPath(canonical);
+}
+
+export async function validateManagedLocalH2RestorePath(
   canonical: string,
 ): Promise<void> {
+  assertManagedLocalH2EdgeWhitespace(canonical);
   // Stricter than startup: ambient Git roots have no launcher-written .gitignore here.
   if ((await validateGitAncestors(canonical)).length > 0) {
     throw new Error(
@@ -841,6 +860,12 @@ export async function validateManagedLocalH2RestoreTarget(
     );
   }
   assertValidH2DataPath(canonical);
+}
+
+export async function validateManagedLocalH2RestoreTarget(
+  canonical: string,
+): Promise<void> {
+  await validateManagedLocalH2RestorePath(canonical);
   await chmod(canonical, 0o700);
 }
 
