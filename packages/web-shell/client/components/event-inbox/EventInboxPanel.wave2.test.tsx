@@ -259,16 +259,27 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
       settings,
       modelServiceIds: ['flash(anthropic)', 'local'],
     };
+    const savedSettings = {
+      ...settings,
+      modelServiceId: 'flash(anthropic)',
+      executionModelServiceId: 'local',
+    };
     mockClient.getInboxAgentStatus.mockResolvedValue({ mode: 'off' });
     mockClient.getInboxAgentSettings.mockResolvedValue(view);
     mockClient.updateInboxAgentSettings.mockResolvedValue({
       ...view,
       revision: 2,
+      settings: savedSettings,
     });
     mockClient.listInboxCases.mockResolvedValue({ items: [] });
+    const onClose = vi.fn();
     render(
       <I18nProvider language="en">
-        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        <EventInboxPanel
+          includeOtherWorkspaces
+          onClose={onClose}
+          onOpenSession={vi.fn()}
+        />
       </I18nProvider>,
     );
     fireEvent.click(
@@ -276,6 +287,7 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
     );
     const decision = await screen.findByLabelText('Decision model');
     await waitFor(() => expect(decision.matches(':disabled')).toBe(false));
+    expect(screen.getByTestId('event-inbox-back')).toBeTruthy();
     expect(mockClient.listInboxCases).not.toHaveBeenCalled();
     fireEvent.change(decision, { target: { value: 'flash(anthropic)' } });
     fireEvent.change(screen.getByLabelText('New session model'), {
@@ -287,15 +299,21 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
     expect(mockClient.updateInboxAgentSettings).toHaveBeenCalledWith(
       {
         revision: 1,
-        settings: {
-          ...settings,
-          modelServiceId: 'flash(anthropic)',
-          executionModelServiceId: 'local',
-        },
+        settings: savedSettings,
       },
       expect.any(AbortSignal),
     );
+    expect(await screen.findByText('Settings saved')).toBeTruthy();
+    expect(screen.getByTestId('inbox-scheduler-settings-panel')).toBeTruthy();
+    expect(
+      (screen.getByLabelText('Decision model') as HTMLSelectElement).value,
+    ).toBe('flash(anthropic)');
     expect(mockClient.analyzeInbox).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('event-inbox-back'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('event-inbox-agent')).toBeNull(),
+    );
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('wires S7 local case wake with zero backend writes and S10 quiet first visit + delta dismiss', async () => {

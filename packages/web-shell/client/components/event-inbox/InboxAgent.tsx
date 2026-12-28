@@ -810,6 +810,7 @@ export function InboxAgent({
     setSource(undefined);
     onClose();
   }
+  const schedulerBack = start === 'settings' ? back : onExitInbox;
   const hasActionPlan = proposedActions.length > 0;
   return (
     <section
@@ -838,7 +839,7 @@ export function InboxAgent({
             >
               <ArrowLeftIcon size={16} />
             </Button>
-          ) : onExitInbox && !caseDetailOpen ? (
+          ) : schedulerBack && !caseDetailOpen ? (
             <Button
               variant="ghost"
               size="icon-sm"
@@ -846,7 +847,7 @@ export function InboxAgent({
               title={t('common.back')}
               data-testid="event-inbox-back"
               ref={backButton}
-              onClick={onExitInbox}
+              onClick={schedulerBack}
             >
               <ArrowLeftIcon size={16} />
             </Button>

@@ -747,7 +747,7 @@ export function InboxScheduler({
         );
         if (signal.aborted) return;
         setPendingDraftPolicy(undefined);
-        setTab('cases');
+        if (entry !== 'settings') setTab('cases');
         setNotice('saved');
         await load(signal, filter, item, false, saved);
       },
@@ -1295,54 +1295,56 @@ export function InboxScheduler({
               {t('common.loading')}
             </p>
           )}
-          {tab === 'settings' && view ? (
-            <div
-              ref={settingsPanel}
-              className="min-h-0 flex-1 space-y-2 overflow-y-auto"
-              data-testid="inbox-scheduler-settings-panel"
-            >
-              <InboxSchedulerSettings
-                view={view}
-                models={models}
-                busy={busy}
-                draftPolicy={pendingDraftPolicy}
-                refs={refs}
-                onSave={save}
-                onEdit={() => setPreview(undefined)}
-                onPreview={(settings, eventRefs) => {
-                  const key = refKey;
-                  const isCurrent = () => key === refKeyRef.current;
-                  void run(
-                    async (signal) => {
-                      const result = await client.previewInboxAgent(
-                        { settings, eventRefs },
-                        signal,
-                      );
-                      if (!signal.aborted && isCurrent())
-                        setPreview({ key, value: result });
-                    },
-                    {
-                      reloadOnConflict: false,
-                      conflictNotice: item ? 'staleEvents' : 'staleManual',
-                      isCurrent,
-                    },
-                  );
-                }}
-              />
-              {visiblePreview && (
-                <div role="status">
-                  {visiblePreview.matches.length
-                    ? visiblePreview.matches.map((match, i) => (
-                        <p key={i}>
-                          {match.eventId} ·{' '}
-                          {t(`eventInbox.schedulerSettings.${match.mode}`)} ·{' '}
-                          {match.policyIds.join(', ')}
-                        </p>
-                      ))
-                    : label('empty')}
-                </div>
-              )}
-            </div>
+          {tab === 'settings' ? (
+            view && (
+              <div
+                ref={settingsPanel}
+                className="min-h-0 flex-1 space-y-2 overflow-y-auto"
+                data-testid="inbox-scheduler-settings-panel"
+              >
+                <InboxSchedulerSettings
+                  view={view}
+                  models={models}
+                  busy={busy}
+                  draftPolicy={pendingDraftPolicy}
+                  refs={refs}
+                  onSave={save}
+                  onEdit={() => setPreview(undefined)}
+                  onPreview={(settings, eventRefs) => {
+                    const key = refKey;
+                    const isCurrent = () => key === refKeyRef.current;
+                    void run(
+                      async (signal) => {
+                        const result = await client.previewInboxAgent(
+                          { settings, eventRefs },
+                          signal,
+                        );
+                        if (!signal.aborted && isCurrent())
+                          setPreview({ key, value: result });
+                      },
+                      {
+                        reloadOnConflict: false,
+                        conflictNotice: item ? 'staleEvents' : 'staleManual',
+                        isCurrent,
+                      },
+                    );
+                  }}
+                />
+                {visiblePreview && (
+                  <div role="status">
+                    {visiblePreview.matches.length
+                      ? visiblePreview.matches.map((match, i) => (
+                          <p key={i}>
+                            {match.eventId} ·{' '}
+                            {t(`eventInbox.schedulerSettings.${match.mode}`)} ·{' '}
+                            {match.policyIds.join(', ')}
+                          </p>
+                        ))
+                      : label('empty')}
+                  </div>
+                )}
+              </div>
+            )
           ) : tab === 'learning' && view && learningAvailable ? (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <InboxLearningPanel

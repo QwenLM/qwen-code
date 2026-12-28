@@ -4,7 +4,7 @@
 
 ## Problem and design
 
-With automation off, the robot opens manual analysis, not persistent model settings. Add a labeled shortcut to the raw inbox header alongside the existing action. Open the existing settings editor without waiting for case or learning requests. Keep model choices at the top, save within reach, and event versions next to preview. Explain an empty decision list separately from a settings request failure.
+With automation off, the robot opens manual analysis, not persistent model settings. Add a labeled shortcut to the raw inbox header alongside the existing action. Open the existing settings editor without waiting for case or learning requests. Keep model choices at the top, save within reach, and event versions next to preview. Explain an empty decision list separately from a settings request failure. Saving from this shortcut keeps the editor open with confirmation; returning closes the overlay to the inbox.
 
 ## Constraints and verification
 
