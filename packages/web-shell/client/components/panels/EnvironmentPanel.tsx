@@ -77,6 +77,7 @@ interface EnvironmentPanelProps {
   tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
   agentTasks?: readonly EnvironmentAgentTask[];
   subSessions?: readonly DaemonSessionSubSessionTaskStatus[];
+  acknowledgedSubSessions?: ReadonlySet<DaemonSessionSubSessionTaskStatus>;
   subSessionWorkspaceCwd?: string;
   subSessionCatalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
   cancellingSubSessionIds?: ReadonlySet<string>;
@@ -224,6 +225,7 @@ export function EnvironmentPanel({
   subSessions = [],
   subSessionWorkspaceCwd,
   subSessionCatalogSummaries,
+  acknowledgedSubSessions,
   cancellingSubSessionIds,
   scheduledTasks,
   scheduledTaskBusyIds,
@@ -798,6 +800,7 @@ export function EnvironmentPanel({
               subSessions={subSessions}
               baseWorkspaceCwd={subSessionWorkspaceCwd ?? workspaceCwd}
               catalogSummaries={subSessionCatalogSummaries}
+              acknowledged={acknowledgedSubSessions}
               onOpenSubSession={onOpenSubSession}
               onCancelSubSession={onCancelSubSession}
               cancellingSubSessionIds={cancellingSubSessionIds}

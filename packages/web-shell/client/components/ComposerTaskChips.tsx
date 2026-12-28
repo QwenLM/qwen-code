@@ -65,6 +65,7 @@ import { formatRuntime } from '../utils/formatRuntime';
 import { PrQuickSignalBadge } from './monitor/PrQuickSignalBadge';
 import {
   buildSubSessionFleetEntries,
+  fleetStatusNotes,
   summarizeSubSessionFleet,
   type SubSessionFleetBucket,
   type SubSessionFleetEntry,
@@ -83,6 +84,7 @@ export interface ComposerSubSessionFleetProps {
   ) => Promise<void> | void;
   cancellingSubSessionIds?: ReadonlySet<string>;
   onOpenPanel?: () => void;
+  onAcknowledge?: (tasks: readonly DaemonSessionSubSessionTaskStatus[]) => void;
 }
 
 export interface ComposerTaskChipsHandle {
@@ -251,6 +253,8 @@ function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
 
 function FleetBucketIcon({ bucket }: { bucket: SubSessionFleetBucket }) {
   switch (bucket) {
+    case 'unknown':
+    case 'interrupted':
     case 'waiting':
       return (
         <span className={`${styles.rowIcon} ${styles.fleetRowIconWaiting}`}>
@@ -298,9 +302,28 @@ function FleetEntryStatus({
         <span className={styles.waitingTag}>{t('tasks.waitingForInput')}</span>
       );
     case 'running': {
+      if (entry.task.trackingStatus === 'lost-contact') {
+        return (
+          <span className={styles.waitingTag}>
+            {t('sessionsOverview.subSessions.tracking.lostContact')}
+          </span>
+        );
+      }
       const ms = Math.max(entry.task.runtimeMs, now - entry.task.startTime);
       return <span className={styles.elapsed}>{formatRuntime(ms)}</span>;
     }
+    case 'unknown':
+      return (
+        <span className={styles.waitingTag}>
+          {t('subSessionFleet.unknown')}
+        </span>
+      );
+    case 'interrupted':
+      return (
+        <span className={styles.waitingTag}>
+          {t('restartRecovery.interrupted')}
+        </span>
+      );
     case 'failed':
       return <span className={styles.failedTag}>{t('tasks.failed')}</span>;
     case 'completed':
@@ -360,6 +383,11 @@ export const ComposerTaskChips = forwardRef<
     () => summarizeSubSessionFleet(fleetEntries),
     [fleetEntries],
   );
+  const issues = fleetEntries.filter(
+    ({ bucket }) =>
+      bucket === 'failed' || bucket === 'interrupted' || bucket === 'unknown',
+  );
+  const acknowledge = subSessionFleet?.onAcknowledge;
   const fleetActive = Boolean(
     subSessionFleet && fleetSummary.shouldShowFleetChip,
   );
@@ -967,6 +995,8 @@ export const ComposerTaskChips = forwardRef<
         })}`
       : '';
 
+  const fleetNotes = fleetStatusNotes(fleetSummary, t);
+  const notesSuffix = fleetNotes ? ` · ${fleetNotes}` : '';
   const groupLabel = (group: ComposerTaskChipGroup) => {
     if (group.kind === 'session' && fleetActive) {
       const remoteWaiting = countRemoteWaiting(group);
@@ -991,6 +1021,8 @@ export const ComposerTaskChips = forwardRef<
           completed,
           total,
         });
+      } else if (failed === 0) {
+        label = t('environment.subSessions');
       } else {
         label = t('subSessionFleet.chip.failed', {
           failed,
@@ -998,7 +1030,7 @@ export const ComposerTaskChips = forwardRef<
           total,
         });
       }
-      return `${label}${remoteWaitingSuffix(remoteWaiting)}`;
+      return `${label}${notesSuffix}${remoteWaitingSuffix(remoteWaiting)}`;
     }
     const waiting = group.tasks.filter(isWaiting).length;
     if (waiting > 0) return t('tasks.pill.sessionWaiting', { count: waiting });
@@ -1049,7 +1081,7 @@ export const ComposerTaskChips = forwardRef<
           ? `${t('subSessionFleet.chip.title', {
               completed: fleetSummary.completed,
               total: fleetSummary.total,
-            })}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`
+            })}${notesSuffix}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`
           : groupLabel(openGroup)
       }
       // Keep Escape-handling ancestor queries working when the list portals out
@@ -1093,6 +1125,19 @@ export const ComposerTaskChips = forwardRef<
                     })}
                   </span>
                 )}
+                {fleetNotes && (
+                  <span className={styles.fleetCountWaiting}>{fleetNotes}</span>
+                )}
+                {acknowledge && issues.length > 1 && (
+                  <button
+                    type="button"
+                    className={styles.fleetPanelButton}
+                    onKeyDown={handleListKeyDown}
+                    onClick={() => acknowledge(issues.map(({ task }) => task))}
+                  >
+                    {t('subSessionFleet.ackAll')}
+                  </button>
+                )}
                 {remoteWaitingInOpenGroup > 0 && (
                   <span className={styles.fleetCountWaiting}>
                     {t('subSessionFleet.chip.remoteWaiting', {
@@ -1129,7 +1174,7 @@ export const ComposerTaskChips = forwardRef<
               waiting: fleetSummary.waiting,
               failed: fleetSummary.failed,
               total: fleetSummary.total,
-            })}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`}
+            })}${notesSuffix}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`}
             className={styles.fleetProgress}
           >
             {fleetSummary.completed > 0 && (
@@ -1199,6 +1244,17 @@ export const ComposerTaskChips = forwardRef<
                   <span className={styles.fleetPrBadge}>
                     <PrQuickSignalBadge signal={entry.prSignal} />
                   </span>
+                )}
+                {acknowledge && issues.includes(entry) && (
+                  <button
+                    type="button"
+                    className={styles.fleetPanelButton}
+                    aria-label={`${t('subSessionFleet.ack')} · ${entry.displayLabel}`}
+                    onKeyDown={handleListKeyDown}
+                    onClick={() => acknowledge([entry.task])}
+                  >
+                    {t('subSessionFleet.ack')}
+                  </button>
                 )}
                 {entry.canCancel && subSessionFleet?.onCancelSubSession && (
                   <button
@@ -1419,6 +1475,7 @@ export const ComposerTaskChips = forwardRef<
               data-waiting={waiting ? '' : undefined}
               data-background-idle={backgroundIdleSingle ? 'true' : undefined}
               data-failed={failedOnly ? '' : undefined}
+              data-warning={isFleetChip && fleetNotes ? '' : undefined}
               aria-expanded={
                 multiple
                   ? openGroup === group
@@ -1437,7 +1494,7 @@ export const ComposerTaskChips = forwardRef<
                       waiting: fleetSummary.waiting,
                       failed: fleetSummary.failed,
                       total: fleetSummary.total,
-                    })}${remoteWaitingSuffix(countRemoteWaiting(group))}`
+                    })}${notesSuffix}${remoteWaitingSuffix(countRemoteWaiting(group))}`
                   : single?.kind === 'remote-run'
                     ? `${sanitizeControlChars(single.label)} · ${t(REMOTE_STATUS_KEYS[single.status])}`
                     : single && (singleSummary || undefined)

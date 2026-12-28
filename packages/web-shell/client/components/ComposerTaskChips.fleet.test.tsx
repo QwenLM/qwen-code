@@ -133,6 +133,54 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     ).toBeNull();
   });
 
+  it('keeps the reconnecting row reachable after all other issues are acknowledged', () => {
+    const task = makeSubSession({ trackingStatus: 'lost-contact' });
+    renderChips({ tasks: [task], fleet: { subSessions: [task] } });
+    act(() =>
+      container.querySelector<HTMLButtonElement>('button[data-fleet]')!.click(),
+    );
+    expect(container.textContent).toContain('reconnecting to task stream');
+  });
+
+  it('acknowledges only terminal issues, not waiting, reconnecting or cancelled rows', () => {
+    const failed = makeSubSession({ id: 'f', status: 'failed' });
+    const interrupted = makeSubSession({ id: 'i', status: 'interrupted' });
+    const tasks = [
+      failed,
+      interrupted,
+      makeSubSession({ id: 'w', waitingForInput: true }),
+      makeSubSession({ id: 'u', trackingStatus: 'lost-contact' }),
+      makeSubSession({ id: 'lost', status: 'failed', lostContact: true }),
+      makeSubSession({ id: 'c', status: 'cancelled' }),
+    ];
+    const onAcknowledge = vi.fn();
+    renderChips({
+      tasks,
+      fleet: { subSessions: tasks, onAcknowledge },
+    });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[data-kind="session"]')!
+        .click(),
+    );
+    expect(container.textContent).toContain('Status unknown');
+    expect(container.textContent).toContain('Interrupted');
+    expect(onAcknowledge).not.toHaveBeenCalled();
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const single = buttons.filter((b) => b.textContent === 'Acknowledge');
+    expect(single).toHaveLength(3);
+    act(() => single[0]!.click());
+    expect(onAcknowledge).toHaveBeenCalledWith([failed]);
+    act(() =>
+      buttons.find((b) => b.textContent === 'Acknowledge all issues')!.click(),
+    );
+    expect(onAcknowledge).toHaveBeenLastCalledWith([
+      failed,
+      interrupted,
+      tasks[4],
+    ]);
+  });
+
   it('shows compact running, waiting, and failed fleet progress chips alongside other background tasks', () => {
     const runningTasks = Array.from({ length: 5 }, (_, index) =>
       makeSubSession({ id: `r-${index}`, status: 'running' }),

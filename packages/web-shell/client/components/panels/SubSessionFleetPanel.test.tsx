@@ -48,6 +48,30 @@ afterEach(() => {
 });
 
 describe('SubSessionFleetPanel', () => {
+  it('keeps acknowledged history collapsed and navigable without a failure alert', () => {
+    const task = makeTask('past', { status: 'interrupted' });
+    const onOpen = vi.fn();
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionFleetPanel
+            subSessions={[task]}
+            acknowledged={new Set([task])}
+            onOpenSubSession={onOpen}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const history = container.querySelector('details')!;
+    expect(history.open).toBe(false);
+    expect(history.textContent).toContain('Acknowledged issues · 1');
+    expect(container.textContent).not.toContain('Failed');
+    act(() => history.querySelector('summary')!.click());
+    expect(history.open).toBe(true);
+    expect(history.textContent).toContain('Interrupted');
+    act(() => history.querySelector('button')!.click());
+    expect(onOpen).toHaveBeenCalledWith(task);
+  });
   it('renders aggregate progress bar, status filters, branch/PR signals, and inline stop controls', () => {
     const onOpen = vi.fn();
     const onCancel = vi.fn();

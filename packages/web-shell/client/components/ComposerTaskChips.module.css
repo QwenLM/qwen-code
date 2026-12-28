@@ -85,6 +85,7 @@
   background: var(--warning-bg, var(--background));
 }
 
+.chip[data-warning] .state,
 .chip[data-waiting] .state,
 .waitingTag {
   color: var(--warning-color, var(--foreground));

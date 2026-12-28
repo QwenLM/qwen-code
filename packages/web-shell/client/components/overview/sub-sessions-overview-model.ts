@@ -348,6 +348,7 @@ function selectChosenTaskEntry(
 function aggregateTaskEntries(entries: readonly TaskEntry[]): AggregatedTask {
   const chosen = selectChosenTaskEntry(entries)!;
   const taskCount = entries.length;
+  const bucket = classifySubSessionBucket(chosen.task);
   if (chosen.task.lostContact) {
     return {
       state: {
@@ -361,7 +362,7 @@ function aggregateTaskEntries(entries: readonly TaskEntry[]): AggregatedTask {
   }
   return {
     state: {
-      kind: classifySubSessionBucket(chosen.task),
+      kind: bucket === 'interrupted' ? 'failed' : bucket,
       task: chosen.task,
       taskCount,
     },

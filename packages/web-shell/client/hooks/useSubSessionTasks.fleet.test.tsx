@@ -148,6 +148,37 @@ function makeProbe(
 }
 
 describe('useEnvironmentSubSessions fleet wiring', () => {
+  it('persists only acknowledged attempts and keeps full panel history', async () => {
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    const failed = { ...localTask, status: 'failed' as const, endTime: 200 };
+    const interrupted = { ...remoteTask, status: 'interrupted' as const };
+    const waiting = { ...localTask, id: 'wait', waitingForInput: true };
+    const tasks = [failed, interrupted, waiting];
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: tasks,
+    });
+    await act(async () => root!.render(<Probe />));
+    act(() => ref.current!.fleet.onAcknowledge!([failed]));
+    expect(ref.current!.fleet.subSessions).toEqual([interrupted, waiting]);
+    act(() => ref.current!.fleet.onAcknowledge!([interrupted]));
+    act(() => root!.render(null));
+    await act(async () => root!.render(<Probe />));
+    expect(ref.current!.currentTasks).toEqual([waiting]);
+    expect(ref.current!.props.subSessions).toEqual(tasks);
+    expect(ref.current!.props.acknowledgedSubSessions).toEqual(
+      new Set([failed, interrupted]),
+    );
+    const retry = { ...failed, endTime: 300 };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [retry, interrupted],
+    });
+    await act(async () => root!.render(<Probe refreshKey={1} />));
+    expect(ref.current!.fleet.subSessions).toEqual([retry]);
+  });
+
   it('withdraws recommendations but keeps panel rows after a failed refresh', async () => {
     const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
     const Probe = makeProbe(ref);

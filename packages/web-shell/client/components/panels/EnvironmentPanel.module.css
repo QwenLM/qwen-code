@@ -322,6 +322,12 @@ button.row:disabled {
   color: var(--success-color);
 }
 
+.taskStatus[data-status='unknown'],
+.taskStatus[data-status='interrupted'],
+.taskStatus[data-status='running'][data-tracking-status='lost-contact'] {
+  color: var(--warning-color);
+}
+
 .taskStatus[data-status='failed'] {
   color: var(--error-color);
 }

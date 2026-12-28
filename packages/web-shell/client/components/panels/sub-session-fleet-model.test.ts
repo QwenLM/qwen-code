@@ -50,6 +50,29 @@ describe('sub-session-fleet-model', () => {
     ).toBe('failed');
   });
 
+  it('keeps a lone new issue visible and gives input priority over tracking loss', () => {
+    const interrupted = buildSubSessionFleetEntries([
+      makeTask('i', { status: 'interrupted' }),
+    ]);
+    expect(summarizeSubSessionFleet(interrupted)).toMatchObject({
+      failed: 0,
+      interrupted: 1,
+      shouldShowFleetChip: true,
+    });
+    expect(
+      classifySubSessionBucket({
+        status: 'running',
+        waitingForInput: true,
+      }),
+    ).toBe('waiting');
+    expect(
+      classifySubSessionBucket({
+        status: 'failed',
+        lostContact: true,
+      }),
+    ).toBe('unknown');
+  });
+
   it('orders waiting -> failed -> running -> completed -> cancelled while preserving intra-bucket order', () => {
     const tasks = [
       makeTask('done-1', { status: 'completed', endTime: 2000 }),
@@ -122,6 +145,8 @@ describe('sub-session-fleet-model', () => {
       running: 2,
       waiting: 1,
       failed: 1,
+      interrupted: 0,
+      unknown: 0,
       cancelled: 1,
       inProgress: 3,
       attention: 2,

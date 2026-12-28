@@ -105,6 +105,10 @@ export const MONITOR_MESSAGES_EN: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `Sub-session fleet (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': 'Fleet panel',
+  'subSessionFleet.ack': 'Acknowledge',
+  'subSessionFleet.ackAll': 'Acknowledge all issues',
+  'subSessionFleet.history': 'Acknowledged issues',
+  'subSessionFleet.unknown': 'Status unknown',
   'subSessionFleet.chip.running': (v) =>
     num(v, 'running') === 1
       ? `1 sub-session (${num(v, 'completed')}/${num(v, 'total')})`
@@ -328,6 +332,10 @@ export const MONITOR_MESSAGES_ZH: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `子任务集群 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': '集群面板',
+  'subSessionFleet.ack': '知道了',
+  'subSessionFleet.ackAll': '全部已知',
+  'subSessionFleet.history': '历史异常（已确认）',
+  'subSessionFleet.unknown': '状态未知',
   'subSessionFleet.chip.running': (v) =>
     `${num(v, 'running')} 个子会话 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
@@ -428,6 +436,10 @@ export const MONITOR_MESSAGES_ZH_TW: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `子任務群集 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': '群集面板',
+  'subSessionFleet.ack': '知道了',
+  'subSessionFleet.ackAll': '全部已知',
+  'subSessionFleet.history': '歷史異常（已確認）',
+  'subSessionFleet.unknown': '狀態未知',
   'subSessionFleet.chip.running': (v) =>
     `${num(v, 'running')} 個子工作階段 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
@@ -528,6 +540,10 @@ export const MONITOR_MESSAGES_RU: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `Подсессии (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': 'Панель подсессий',
+  'subSessionFleet.ack': 'Понятно',
+  'subSessionFleet.ackAll': 'Подтвердить все',
+  'subSessionFleet.history': 'Подтверждённые проблемы',
+  'subSessionFleet.unknown': 'Статус неизвестен',
   'subSessionFleet.chip.running': (v) =>
     `Подсессии: ${num(v, 'running')} (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
@@ -628,6 +644,10 @@ export const MONITOR_MESSAGES_AR: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `الجلسات الفرعية (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': 'لوحة الأسطول',
+  'subSessionFleet.ack': 'حسنًا',
+  'subSessionFleet.ackAll': 'تأكيد الكل',
+  'subSessionFleet.history': 'المشكلات المؤكدة',
+  'subSessionFleet.unknown': 'الحالة غير معروفة',
   'subSessionFleet.chip.running': (v) =>
     `جلسات فرعية: ${num(v, 'running')} (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
