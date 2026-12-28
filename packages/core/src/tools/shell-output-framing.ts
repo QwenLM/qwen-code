@@ -11,8 +11,9 @@
  * snapshots already carry. A large block is cut from the middle, keeping its
  * head and tail, so these lines open it, ahead of every other line: a long
  * single-line output leaves the head one line, and that line has to be the
- * warning's headline, not a status sentence or a command echo (#17318,
- * #17325).
+ * warning's headline — with a status sentence behind its colon when a run
+ * was interrupted, never a status sentence or a command echo on its own
+ * (#17318, #17325).
  *
  * The posted-comment attribution parser takes the prefix from here to find
  * the block behind the command line the tool may print ahead of it, so the
@@ -41,11 +42,12 @@ export const SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIXES: readonly string[] = [
  * The model-facing content for a shell run that was aborted. Aborted shapes
  * reach the model too — the timed-out body ships as the error body and the
  * cancel path returns this string as the result — so the untrusted-output
- * framing leads the preserved output here as well (#17318). It leads the
- * status sentence too: truncation keeps a single head line for a long
- * single-line output, and with the status first that line was the status, so
- * the preview reached the model with the command's output and none of the
- * warning (#17325).
+ * framing leads the preserved output here as well (#17318). The status
+ * sentence shares the warning's first line: truncation keeps a single head
+ * line for a long single-line output, and that line has to carry both the
+ * warning and the reason the run stopped. With the status first it carried
+ * the reason alone; on its own line behind the framing, the warning alone
+ * (#17325).
  */
 export function abortedShellOutput(options: {
   output: string;
@@ -76,7 +78,8 @@ export function abortedShellOutput(options: {
     noOutput = ' There was no output before it was cancelled.';
   }
   if (!output.trim()) return status + noOutput;
-  return `${SHELL_OUTPUT_UNTRUSTED_FRAMING.join('\n')}\n${status} ${leadIn}\n${output}`;
+  const [headline, ...guidance] = SHELL_OUTPUT_UNTRUSTED_FRAMING;
+  return `${headline}: ${status}\n${guidance.join('\n')}\n${leadIn}\n${output}`;
 }
 
 /**

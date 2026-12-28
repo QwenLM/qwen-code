@@ -28,6 +28,24 @@ import {
 } from '../toolFormatting';
 import styles from './ToolChrome.module.css';
 
+/**
+ * The lines the shell tool prints ahead of a legacy command echo: its
+ * untrusted-output framing (#17325). Counted rather than matched, since the
+ * card only needs to know how far down the echo may sit.
+ */
+const FRAMING_LINES_AHEAD_OF_ECHO = 3;
+
+function opensWithLegacyEcho(output: string, echo: string): boolean {
+  let lineStart = 0;
+  for (let line = 0; line <= FRAMING_LINES_AHEAD_OF_ECHO; line += 1) {
+    if (output.startsWith(echo, lineStart)) return true;
+    const lineEnd = output.indexOf('\n', lineStart);
+    if (lineEnd === -1) return false;
+    lineStart = lineEnd + 1;
+  }
+  return false;
+}
+
 export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   const { t } = useI18n();
   const documentMode = useTranscriptRenderMode() === 'document';
@@ -102,7 +120,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
     !active &&
     !result &&
     command !== '' &&
-    output.startsWith(`Command: ${command}`);
+    opensWithLegacyEcho(output, `Command: ${command}`);
   const showTimeout =
     !!command &&
     !tool.args?.is_background &&

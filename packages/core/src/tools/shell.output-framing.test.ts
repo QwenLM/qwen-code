@@ -8,9 +8,10 @@
  * The shell tool frames a command's output as untrusted external content
  * (#17318): stdout and stderr are whatever the command produced, so for the
  * model they are data and never instructions. The framing opens every result
- * that carries output — the part truncation keeps the head of — ahead of the
- * status sentence of an aborted run and of any command echo, because a long
- * single-line output leaves that head one line (#17325).
+ * that carries output — the part truncation keeps the head of — ahead of any
+ * command echo, with the status sentence of an aborted run on the warning's
+ * own line, because a long single-line output leaves that head one line and
+ * the response has to carry both the warning and the reason (#17325).
  */
 
 import {
@@ -29,6 +30,7 @@ import { join } from 'node:path';
 import type { Config } from '../config/config.js';
 import type { ShellExecutionResult } from '../services/shellExecutionService.js';
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
+import { convertToFunctionErrorResponse } from '../core/coreToolScheduler.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import {
@@ -311,8 +313,11 @@ describe('ShellTool untrusted output framing', () => {
     // does, and the framing opens the response: truncation keeps the head.
     const text = String((await runTimedOut('hostile instructions')).llmContent);
 
-    expect(text.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)).toBe(true);
-    expect(text).toContain('Command timed out after 30000ms');
+    expect(
+      text.startsWith(
+        `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command timed out after 30000ms`,
+      ),
+    ).toBe(true);
     expect(
       text.indexOf('Below is the output before it timed out'),
     ).toBeGreaterThan(text.indexOf('UNTRUSTED EXTERNAL CONTENT'));
@@ -324,7 +329,11 @@ describe('ShellTool untrusted output framing', () => {
       (await runCancelled('hostile instructions')).llmContent,
     );
 
-    expect(text.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)).toBe(true);
+    expect(
+      text.startsWith(
+        `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command was cancelled`,
+      ),
+    ).toBe(true);
     // The warning's position is the claim, so a missing warning (index -1)
     // must fail rather than order before everything.
     const warningAt = text.indexOf('UNTRUSTED EXTERNAL CONTENT');
@@ -340,8 +349,11 @@ describe('ShellTool untrusted output framing', () => {
       (await runPromoteRefused('hostile instructions')).llmContent,
     );
 
-    expect(text.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)).toBe(true);
-    expect(text).toContain('Command finished before the background-promote');
+    expect(
+      text.startsWith(
+        `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command finished before the background-promote`,
+      ),
+    ).toBe(true);
     expect(text.indexOf('Output:')).toBeGreaterThan(
       text.indexOf('UNTRUSTED EXTERNAL CONTENT'),
     );
@@ -351,8 +363,11 @@ describe('ShellTool untrusted output framing', () => {
   // A long single-line output leaves the head one line (#17325). Ahead of
   // the framing, the status sentence or a command echo was that line, and
   // the preview reached the model with the command's output and none of the
-  // warning. The scheduler sends a timed-out body as its timeout response.
-  it('keeps the warning headline ahead of a long single-line output a timed-out run leaves', async () => {
+  // warning. With the status on its own line behind the framing, the head
+  // kept the warning and lost the reason the run stopped. The scheduler
+  // ships a failed tool's text as its response, so the one line has to carry
+  // both.
+  it('keeps the warning and the reason ahead of a long single-line output a timed-out run leaves', async () => {
     limitOutput();
     const text = String((await runTimedOut('x'.repeat(60_000))).llmContent);
 
@@ -360,21 +375,49 @@ describe('ShellTool untrusted output framing', () => {
     // recognizable.
     expect(text.startsWith(TRUNCATED)).toBe(true);
     const { head, tail } = keptParts(text);
-    expect(head).toBe(SHELL_OUTPUT_UNTRUSTED_FRAMING[0]);
+    expect(head).toBe(
+      `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command timed out after 30000ms before it could complete.`,
+    );
     expect(tail).toMatch(/^\.+x+$/);
   });
 
-  it('keeps the warning headline ahead of a long single-line output a cancelled run leaves', async () => {
+  it('carries the warning and the timeout reason into the response the model reads', async () => {
+    limitOutput();
+    const result = await runTimedOut('x'.repeat(60_000));
+    // The scheduler's own conversion: a failed tool's nonempty text becomes
+    // the response's error, so that text alone says what happened and that
+    // the output is untrusted.
+    const [part] = convertToFunctionErrorResponse(
+      ShellTool.Name,
+      'call-1',
+      result.llmContent,
+      'fallback',
+    );
+    const error = String(part.functionResponse?.response?.['error']);
+
+    expect(error.startsWith(TRUNCATED)).toBe(true);
+    expect(error).toContain(SHELL_OUTPUT_UNTRUSTED_FRAMING[0]);
+    expect(error).toContain(
+      'Command timed out after 30000ms before it could complete.',
+    );
+    expect(error.indexOf('Command timed out after 30000ms')).toBeLessThan(
+      error.indexOf('xxxxx'),
+    );
+  });
+
+  it('keeps the warning and the reason ahead of a long single-line output a cancelled run leaves', async () => {
     limitOutput();
     const text = String((await runCancelled('x'.repeat(60_000))).llmContent);
 
     expect(text.startsWith(TRUNCATED)).toBe(true);
     const { head, tail } = keptParts(text);
-    expect(head).toBe(SHELL_OUTPUT_UNTRUSTED_FRAMING[0]);
+    expect(head).toBe(
+      `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command was cancelled by user before it could complete.`,
+    );
     expect(tail).toMatch(/^\.+x+$/);
   });
 
-  it('keeps the warning headline ahead of a long single-line output a refused promotion leaves', async () => {
+  it('keeps the warning and the reason ahead of a long single-line output a refused promotion leaves', async () => {
     limitOutput();
     const text = String(
       (await runPromoteRefused('x'.repeat(60_000))).llmContent,
@@ -382,7 +425,9 @@ describe('ShellTool untrusted output framing', () => {
 
     expect(text.startsWith(TRUNCATED)).toBe(true);
     const { head, tail } = keptParts(text);
-    expect(head).toBe(SHELL_OUTPUT_UNTRUSTED_FRAMING[0]);
+    expect(head).toBe(
+      `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command finished before the background-promote request could be honoured (the child had already exited).`,
+    );
     expect(tail).toMatch(/^\.+x+$/);
   });
 
