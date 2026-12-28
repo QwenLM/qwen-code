@@ -1428,10 +1428,8 @@ describe('Session', () => {
           m: string,
           meta: { shellId: string; status: string },
         ) => void;
-      const lastTask = () =>
-        mockChatRecordingService.recordBackgroundTaskCompleted.mock.calls.at(
-          -1,
-        )?.[0].backgroundTask;
+      const recording = mockChatRecordingService.recordBackgroundTaskCompleted;
+      const lastTask = () => recording.mock.calls.at(-1)?.[0].backgroundTask;
       notify('done', 'done', { shellId: 'bg_open', status: 'completed' });
       expect(lastTask()?.displayOnly).toBeUndefined();
       const releaseGate = session.beginCloseIfAvailable('gate');
@@ -1444,6 +1442,10 @@ describe('Session', () => {
       notify('done', 'done', { shellId: 'bg_shutdown', status: 'completed' });
       expect(lastTask()?.displayOnly).toBe(true);
       releaseGate?.();
+      session.dispose();
+      expect(mockBackgroundShellRegistry.abortAll).toHaveBeenCalledWith(
+        'session_dispose',
+      );
     });
 
     it('holds conditional close for a running monitor but not a finished one', () => {

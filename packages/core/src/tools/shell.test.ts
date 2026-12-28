@@ -3257,7 +3257,6 @@ describe('ShellTool', () => {
       const hints = [waiting, 'Background tasks dialog'];
       expectText(llmContent, hints, ['end your turn']);
     });
-
     it('settles a background entry as completed when the process exits cleanly', async () => {
       const entry = await runBgToExit('true');
 
@@ -5919,7 +5918,6 @@ describe('ShellTool', () => {
         );
         expect(result.llmContent).toContain('task_stop({');
       });
-
       it('forwards description and toolUseId from setCallId when promoting a foreground shell to background', async () => {
         const invocation = build('npm test', {
           description: '  Run full unit test suite  ',

@@ -317,14 +317,11 @@ describe('channel transport', () => {
       await bridge.shutdown();
     }
   });
-
   it('keeps ordinary termination as the default and passes daemonShutdown only when requested', async () => {
     const kill = vi.fn(async () => {});
     const channel = { ...makeChannel().channel, kill };
-
     await terminateChannel(channel, 100, 'test teardown');
     await terminateChannel(channel, 100, 'test teardown', true);
-
     expect(kill.mock.calls).toEqual([[], [true]]);
   });
 });

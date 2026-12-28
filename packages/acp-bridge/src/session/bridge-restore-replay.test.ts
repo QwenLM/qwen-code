@@ -445,7 +445,6 @@ describe('createAcpSessionBridge — session restore replay', () => {
     });
     await bridge.shutdown();
   });
-
   it('buffers load replay events until the restored session is registered', async () => {
     let capturedConn: AgentSideConnection | undefined;
     const factory: ChannelFactory = async () => {
