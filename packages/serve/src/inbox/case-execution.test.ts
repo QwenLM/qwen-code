@@ -431,6 +431,7 @@ async function daemonFixture(create = false) {
       inbox: {
         current: () => events,
         prBinding: () => undefined,
+        lookup: () => undefined,
         subscribe: (fn) => {
           notify = fn;
           return () => {};

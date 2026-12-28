@@ -89,9 +89,7 @@ interface DaemonAgentDeps
   strictGate: RequestHandler;
   config(): InboxModelConfig;
   inbox: InboxRunnerOptions['inbox'] &
-    Pick<DaemonInbox, 'prBinding'> & {
-      eventByNumber?(eventNumber: number): InboxEvent | undefined;
-    };
+    Pick<DaemonInbox, 'prBinding' | 'lookup'>;
   auditFilePath: string;
   isClosing(): boolean;
   requestedSessionIdAdmission?: RequestedSessionIdAdmission;
@@ -344,16 +342,10 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(eventNumber))
       return res.status(400).json({ error: 'Invalid event number' });
     try {
-      const event = inbox.eventByNumber
-        ? inbox.eventByNumber(eventNumber)
-        : inbox
-            .current()
-            .find((e) => 'eventNumber' in e && e.eventNumber === eventNumber);
+      const event = inbox.lookup(eventNumber);
       const workspaceId = event?.workspaceId;
       if (
-        !event ||
-        !('eventNumber' in event) ||
-        event.eventNumber !== eventNumber ||
+        event?.eventNumber !== eventNumber ||
         !workspaceId ||
         !trusted(workspaceId) ||
         !readUserInboxAgentSettings().workspaceIds.includes(workspaceId)

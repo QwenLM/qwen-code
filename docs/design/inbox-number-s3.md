@@ -8,10 +8,10 @@ A case can receive newer versions while a decision is running. Its current refs 
 
 ## Design
 
-`GET /daemon/inbox/agent/events/123/trace` (display E123) uses the Agent strict and primary gates and no-store. `daemon-agent.ts` resolves a positive safe decimal through S1's visible `inbox.eventByNumber` when available, otherwise only numbered current events. Invalid input returns 400; absent or unauthorized workspaces return 404. Never use the number as authorization.
+`GET /daemon/inbox/agent/events/123/trace` (display E123) uses the Agent strict and primary gates and no-store. `daemon-agent.ts` resolves a positive safe decimal only through S1's `inbox.lookup(eventNumber)`. The collector checks publication and current trust; the Agent also checks workspace authorization. Never fall back to `current()`. Invalid input returns 400; absent or unauthorized workspaces return 404. Never use the number as authorization.
 
 `case-store.ts` stores a private proposal snapshot with exact refs. Join history and intent outcomes by decision ID, not by the current case state. For old rows only a single seen ref is unambiguous. Match executor audit including merged refs within the same workspace. Return session identifiers, not transcripts or private dispatch keys. `daemon-agent-learning.ts` exposes visible retained episodes internally; project only matching case/decision or execution undo records. No new public case or episode fields.
 
 ## Acceptance and integration
 
-Test authorization withdrawal, malformed numbers, version turnover, restart, legacy rows, merged executions and episode isolation. Missing or expired evidence is not reconstructed. The extra optional case data increases journal size; older strict readers cannot downgrade after new writes. Confirm the S1 lookup name and retention window when stacking; without it removed events are unavailable.
+Test authorization withdrawal, malformed numbers, version turnover, restart, legacy rows, merged executions and episode isolation. Missing or expired evidence is not reconstructed. The extra optional case data increases journal size; older strict readers cannot downgrade after new writes. [S1](inbox-number-s1.md) retains the last 1000 displaced events. After replacing a PR head and restarting the collector, the old number must still trace its decision while the current number must not. Evicted numbers return 404.

@@ -14,7 +14,11 @@ import {
   DEFAULT_INBOX_AGENT_LEARNING,
   DEFAULT_INBOX_AGENT_SETTINGS,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
+import { startInbox } from './collector.js';
 import { createInboxCaseStore } from './case-store.js';
 import { startDaemonInboxAgent } from './daemon-agent.js';
 import {
@@ -37,6 +41,41 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
     join(home, 'settings.json'),
     JSON.stringify({ serve: { inboxAgent: settings } }),
   );
+  const rt = {
+    workspaceId: 'a',
+    workspaceCwd: home,
+    trusted: true,
+    bridge: { listWorkspaceSessions: () => [] },
+    routeFileSystemFactory: { sshWorkspace: false },
+  };
+  const registry = {
+    primary: rt,
+    list: () => [rt],
+    getByWorkspaceId: () => rt,
+  } as unknown as WorkspaceRegistry;
+  const start = () => startInbox(registry, home, 0, async () => [], vi.fn());
+  const collector = start();
+  onTestFinished(() => collector.stop());
+  collector.subscribe(vi.fn());
+  function observe(headSha: string) {
+    collector.observePrs(rt as unknown as WorkspaceRuntime, 'source', [
+      {
+        url: 'https://github.com/org/repo/pull/7',
+        number: 7,
+        state: 'open',
+        activity: {
+          observedAt: new Date().toISOString(),
+          checks: 'failing',
+          headSha,
+        },
+      },
+    ]);
+    const [event] = collector.current();
+    expect(collector.durable()).toBe(true);
+    return event!;
+  }
+  const first = observe('a');
+  expect(first.eventNumber).toBe(1);
   const auditFilePath = join(home, 'audit');
   const store = createInboxCaseStore({
     file: `${auditFilePath}.cases`,
@@ -49,7 +88,7 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
     source: { repository: 'github.com/org/repo', pr: 7 },
     title: 'PR',
     summary: 'CI',
-    event: { id: 'ci', version: '1' },
+    event: { id: first.id, version: first.version },
   };
   const c = store.ingest(signal).case;
   const plan = store.propose(
@@ -72,7 +111,21 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
     sessionId: 'target',
     turnId: 'turn',
   });
-  store.ingest({ ...signal, event: { id: 'ci', version: '2' } });
+  const second = observe('b');
+  expect(second).toMatchObject({ id: first.id, eventNumber: 2 });
+  expect(second.version).not.toBe(first.version);
+  expect(collector.current()).toEqual([second]);
+  expect(collector.lookup(1)).toEqual(first);
+  store.ingest({
+    ...signal,
+    event: { id: second.id, version: second.version },
+  });
+  await collector.stop();
+  const inbox = start();
+  onTestFinished(() => inbox.stop());
+  expect(inbox.restored).toBe(true);
+  expect(inbox.current()).toEqual([second]);
+  expect(inbox.lookup(1)).toEqual(first);
   const episodes = createInboxEpisodeStore({
     file: resolveInboxEpisodesFilePath(auditFilePath),
     visible: () => true,
@@ -112,54 +165,18 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
     sessionId: 'archived',
     eventId: 'other',
     eventVersion: '1',
-    mergedEvents: [{ eventId: 'ci', eventVersion: '1' }],
+    mergedEvents: [{ eventId: first.id, eventVersion: first.version }],
     title: 'private',
     status: 'undone',
     executedAt: 1,
     canUndo: false,
-  };
-  const rt = {
-    workspaceId: 'a',
-    trusted: true,
-    routeFileSystemFactory: { sshWorkspace: false },
-  };
-  const current = {
-    id: 'ci',
-    version: '2',
-    workspaceId: 'a',
-    sessionId: 'source',
-    kind: 'pr_attention',
-    summary: 'private',
-    occurredAt: 1,
-    eventNumber: 3,
-  };
-  const inbox = {
-    current: () => [current],
-    subscribe: () => () => {},
-    prBinding: () => undefined,
-    eventByNumber: (eventNumber: number) =>
-      eventNumber <= 2
-        ? {
-            id: 'ci',
-            version: String(eventNumber),
-            eventNumber,
-            workspaceId: 'a',
-            sessionId: 'source',
-            kind: 'pr_attention' as const,
-            summary: 'private',
-            occurredAt: 1,
-          }
-        : undefined,
   };
   const app = express();
   const agent = startDaemonInboxAgent(app, {
     auditFilePath,
     adapters: {},
     inbox,
-    registry: {
-      list: () => [rt],
-      getByWorkspaceId: () => rt,
-    } as unknown as WorkspaceRegistry,
+    registry,
     executor: {
       listAudit: () => [
         audit,
@@ -220,9 +237,16 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
   rt.trusted = false;
   await get('1').expect(404);
   rt.trusted = true;
-  Reflect.deleteProperty(inbox, 'eventByNumber');
-  await get('3').expect(200);
-  await get('1').expect(404);
+  await get('1').expect(200);
   writeFileSync(join(home, 'settings.json'), '{}');
-  await get('3').expect(404);
+  expect(inbox.lookup(1)).toEqual(first);
+  await get('1').expect(404);
+  writeFileSync(
+    join(home, 'settings.json'),
+    JSON.stringify({ serve: { inboxAgent: settings } }),
+  );
+  await get('2').expect(200);
+  await inbox.stop();
+  expect(inbox.current()).toEqual([second]);
+  await get('2').expect(404);
 });
