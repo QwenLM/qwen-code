@@ -36,6 +36,7 @@ import {
   type WorkerGatewayNode,
   type WorkspaceIsolationClass,
 } from './worker-gateway-client';
+import { directoryProbeReason } from './PersonalWorkerDirectoryBrowser';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
 export function isUsableFocusTarget(
@@ -257,7 +258,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
       return;
     const requestNodeId = node.nodeId;
     const inputPathAtSubmit = cleanTargetPath;
-    const requestPath = activeProbe?.canonicalPath ?? inputPathAtSubmit;
+    const requestPath = activeProbe?.canonicalPath?.trim() ?? inputPathAtSubmit;
     setCreateBusy(true);
     setError(null);
     createAbortRef.current?.abort();
@@ -327,20 +328,13 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     }
   };
 
-  const probeAllowed =
-    activeProbe !== null &&
-    activeProbe.exists &&
-    activeProbe.isDirectory &&
-    activeProbe.allowed;
-  const probeBlocked = activeProbe !== null && !probeAllowed;
+  const probeBlockedReason = activeProbe
+    ? directoryProbeReason(activeProbe)
+    : undefined;
+  const probeAllowed = activeProbe !== null && probeBlockedReason === undefined;
+  const probeBlocked = probeBlockedReason !== undefined;
 
-  const probeReason =
-    activeProbe?.reason ||
-    (activeProbe && !activeProbe.exists
-      ? 'not_found'
-      : activeProbe && !activeProbe.isDirectory
-        ? 'not_a_directory'
-        : 'local_policy_denied');
+  const probeReason = probeBlockedReason ?? 'local_policy_denied';
 
   const handleOpenChange = (next: boolean) => {
     if (!next && createBusy) return;

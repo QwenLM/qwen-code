@@ -625,6 +625,9 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     );
     expect(submit?.disabled).toBe(true);
     expect(
+      document.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+    expect(
       provider.workspaceBinding!.personalWorker!.createWorkspace,
     ).not.toHaveBeenCalled();
   });
@@ -1569,11 +1572,15 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
         await flush();
       });
     };
+    const summary = () =>
+      document.querySelector('[data-testid="workspace-create-summary"]');
 
     expect(submitButton().disabled).toBe(false);
+    expect(summary()).not.toBeNull();
 
     await setInputValue('managed-personal-worker-path', '');
     expect(submitButton().disabled).toBe(true);
+    expect(summary()).toBeNull();
     await submitForm();
     expect(probeDirectory).not.toHaveBeenCalled();
 
@@ -1584,6 +1591,7 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
         ?.value,
     ).toBe('a'.repeat(1025));
     expect(submitButton().disabled).toBe(true);
+    expect(summary()).toBeNull();
     await submitForm();
     expect(probeDirectory).not.toHaveBeenCalled();
 
@@ -1594,6 +1602,7 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
       expect.any(Object),
     );
     expect(submitButton().disabled).toBe(true);
+    expect(summary()).toBeNull();
     await submitForm();
     expect(probeDirectory).not.toHaveBeenCalled();
 
@@ -1611,9 +1620,11 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     });
     await act(flush);
     expect(submitButton().disabled).toBe(false);
+    expect(summary()?.textContent).toContain('/Users/alice/git');
 
     await selectLocation('suspended-node');
     expect(submitButton().disabled).toBe(true);
+    expect(summary()).toBeNull();
     await submitForm();
     expect(probeDirectory).not.toHaveBeenCalled();
     expect(createPersonalWorkspace).not.toHaveBeenCalled();

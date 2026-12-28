@@ -1042,6 +1042,78 @@ describe('Personal Worker UX audit regressions', () => {
     expect(summary()?.textContent).toContain('/root/Work/project-a');
   });
 
+  it('blocks creation when a probed canonical path cannot be represented', async () => {
+    const node = makeWorkerNode({
+      displayName: 'orangepi6plus',
+      allowedRoots: ['/root/Work'],
+    });
+    const probeDirectory = vi
+      .fn()
+      .mockResolvedValueOnce({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: 'x'.repeat(1100),
+      })
+      .mockResolvedValueOnce({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: '   ',
+      });
+    const client = {
+      probeDirectory,
+      createWorkspace: vi.fn(),
+    } as unknown as WorkerGatewayClient;
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const input = portal.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'form button[type="submit"]',
+    )!;
+    const probe = async () => {
+      await act(async () => {
+        Array.from(portal.querySelectorAll('button'))
+          .find((b) => b.textContent?.trim() === 'Probe directory')!
+          .click();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    };
+
+    await probe();
+    expect(
+      portal.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+    expect(submit.disabled).toBe(true);
+    expect(portal.textContent).toContain('1024');
+
+    act(() => {
+      setInputValue(input, '/root/Work/other');
+    });
+    await probe();
+    expect(
+      portal.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+    expect(submit.disabled).toBe(true);
+  });
+
   it('localizes every worker directory rejection code in both languages', () => {
     const codes = [
       'outside_allowed_roots',

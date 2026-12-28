@@ -1019,6 +1019,16 @@ export function WorkspaceBindingCreator({
     Boolean(binding.personalWorker);
   const submittingRemoteWorkspace =
     workspaceCreating && activeExecutionTarget === 'remote-worker';
+  const remoteTargetCannotCreate =
+    personalWorkerBrowsing ||
+    Boolean(workerProbeError) ||
+    !selectedPersonalWorkerNode?.online ||
+    Boolean(selectedPersonalWorkerNode?.draining) ||
+    selectedPersonalWorkerNode?.status !== 'ACTIVE' ||
+    !personalWorkerPath.trim() ||
+    personalWorkerPath.length > 1024 ||
+    (workspaceName.trim().length > 0 &&
+      !validWorkspaceName(workspaceName.trim()));
 
   async function updatePending(value?: PendingCreation) {
     const abort = commandLifetime.current;
@@ -3195,8 +3205,9 @@ export function WorkspaceBindingCreator({
             </div>
             {showWorkspaceFields && (
               <>
-                {!pendingWorkspace &&
-                  !workerProbeError &&
+                {activeExecutionTarget === 'remote-worker' &&
+                  !remoteTargetCannotCreate &&
+                  !pendingWorkspace &&
                   selectedPersonalWorkerNode &&
                   personalWorkerPath.trim() && (
                     <p
@@ -3255,15 +3266,7 @@ export function WorkspaceBindingCreator({
                       Boolean(pending) ||
                       (!pendingWorkspace &&
                         (activeExecutionTarget === 'remote-worker'
-                          ? personalWorkerBrowsing ||
-                            Boolean(workerProbeError) ||
-                            !selectedPersonalWorkerNode?.online ||
-                            selectedPersonalWorkerNode.draining ||
-                            selectedPersonalWorkerNode.status !== 'ACTIVE' ||
-                            !personalWorkerPath.trim() ||
-                            personalWorkerPath.length > 1024 ||
-                            (workspaceName.trim().length > 0 &&
-                              !validWorkspaceName(workspaceName.trim()))
+                          ? remoteTargetCannotCreate
                           : !canCreateWorkspace ||
                             !validWorkspaceName(workspaceName.trim())))
                     }
