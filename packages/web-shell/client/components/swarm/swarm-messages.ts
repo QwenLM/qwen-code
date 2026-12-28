@@ -15,6 +15,8 @@ type MessageEntry =
  */
 export const SWARM_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'swarm.command.start': 'Start Swarm',
+  'swarm.command.disabled':
+    'Enable Swarm in Settings → Experimental. Use /swarm stop to stop a running Swarm.',
   'swarm.command.description': 'Give a team of agents a shared goal',
   'swarm.command.hint': '<goal> | board | status | stop',
   'swarm.command.empty': 'No Swarm yet. Start one with /swarm <goal>.',
@@ -143,6 +145,8 @@ export const SWARM_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
 
 export const SWARM_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'swarm.command.start': '启动 Swarm',
+  'swarm.command.disabled':
+    '请在设置的实验功能中启用 Swarm。运行中的 Swarm 可用 /swarm stop 停止。',
   'swarm.command.description': '为多个智能体设定共同目标',
   'swarm.command.hint': '<目标> | board | status | stop',
   'swarm.command.empty': '当前会话还没有 Swarm。输入 /swarm <目标> 启动。',
@@ -264,6 +268,8 @@ export const SWARM_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
 
 export const SWARM_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'swarm.command.start': '啟動 Swarm',
+  'swarm.command.disabled':
+    '請在設定的實驗功能中啟用 Swarm。執行中的 Swarm 可用 /swarm stop 停止。',
   'swarm.command.description': '為多個代理程式設定共同目標',
   'swarm.command.hint': '<目標> | board | status | stop',
   'swarm.command.empty': '目前工作階段還沒有 Swarm。輸入 /swarm <目標> 啟動。',
@@ -385,6 +391,8 @@ export const SWARM_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 
 export const SWARM_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'swarm.command.start': 'Swarm を開始',
+  'swarm.command.disabled':
+    '設定の実験的機能で Swarm を有効にしてください。実行中の Swarm は /swarm stop で停止できます。',
   'swarm.command.description': '複数のエージェントに共通の目標を設定',
   'swarm.command.hint': '<目標> | board | status | stop',
   'swarm.command.empty':
@@ -512,6 +520,8 @@ export const SWARM_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
 
 export const SWARM_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'swarm.command.start': 'Запустить Swarm',
+  'swarm.command.disabled':
+    'Включите Swarm в экспериментальных настройках. Чтобы остановить запущенный Swarm, введите /swarm stop.',
   'swarm.command.description': 'Задайте общую цель для группы агентов',
   'swarm.command.hint': '<цель> | board | status | stop',
   'swarm.command.empty':
@@ -639,6 +649,8 @@ export const SWARM_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
 
 export const SWARM_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'swarm.command.start': 'بدء Swarm',
+  'swarm.command.disabled':
+    'فعّل Swarm من الميزات التجريبية في الإعدادات. لإيقاف Swarm قيد التشغيل، استخدم /swarm stop.',
   'swarm.command.description': 'تحديد هدف مشترك لمجموعة من الوكلاء',
   'swarm.command.hint': '<الهدف> | board | status | stop',
   'swarm.command.empty':

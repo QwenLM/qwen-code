@@ -9322,8 +9322,7 @@ export function App({
       if (request.kind === 'team' || request.kind === 'swarm') {
         const id = swarmTabs.applyTeamOrSwarmTab(
           request,
-          connection.sessionId,
-          connection.workspaceCwd,
+          connection,
           setArtifactPanelTabs,
         );
         if (!id) return;
@@ -23064,19 +23063,18 @@ export function App({
     ],
   );
 
-  const { menuAvailable: swarmMenuAvailable, trySubmit: trySwarmCommand } =
-    useAppSwarmCommand({
-      eligible:
-        workspaceContextActive && !managedMode && Boolean(composerWorkspaceCwd),
-      shadowed: commandShadowed('swarm'),
-      settings: workspaceSettings,
-      settingsState: workspaceSettingsState,
-      t,
-      connectionRef,
-      ensureComposerSessionRef,
-      onOpenSwarm: handleTurnOutputOpen,
-      pushToast,
-    });
+  const swarm = useAppSwarmCommand({
+    eligible:
+      workspaceContextActive && !managedMode && Boolean(composerWorkspaceCwd),
+    shadowed: commandShadowed('swarm'),
+    settings: workspaceSettings,
+    settingsState: workspaceSettingsState,
+    t,
+    connectionRef,
+    ensureComposerSessionRef,
+    onOpenSwarm: handleTurnOutputOpen,
+    pushToast,
+  });
   const lastSubmitDeferredRef = useRef(false);
   const handleSubmit = useCallback(
     (
@@ -23562,7 +23560,7 @@ export function App({
             openWorkflows();
             return true;
           }
-          const swarmResult = trySwarmCommand(
+          const swarmResult = swarm.trySubmit(
             cmd,
             text,
             hasCommandAttachments,
@@ -24821,7 +24819,7 @@ export function App({
       sessionWorktree,
       gitHubPrsSupported,
       handleOpenPrs,
-      trySwarmCommand,
+      swarm,
       handleGoalSlashCommand,
       handleSubscriptionLogout,
       handleThemeChange,
@@ -26598,7 +26596,7 @@ export function App({
         getLocalCommands(t, {
           artifactsAvailable,
           sideTaskAvailable: sideTasksAvailable,
-          swarmAvailable: swarmMenuAvailable,
+          swarmAvailable: swarm.menuAvailable,
           subscriptionAvailable,
           sendAvailable: sendCommandAvailable,
           sendDaemonAvailable,
@@ -26656,7 +26654,7 @@ export function App({
     sendCommandAvailable,
     sendDaemonAvailable,
     sideTasksAvailable,
-    swarmMenuAvailable,
+    swarm.menuAvailable,
     t,
     useWorkspaceSkillSnapshot,
     workspaceContextActive,
@@ -28935,7 +28933,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
-          <SwarmProgressProvider sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null} connectionStatus={connection.status} swarmUpdate={connection.swarmUpdate} getSwarm={sessionActions.getSwarm}>
+          <SwarmProgressProvider enabled={swarm.enabled} sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null} connectionStatus={connection.status} swarmUpdate={connection.swarmUpdate} getSwarm={sessionActions.getSwarm}>
           <SessionSourceNavigation.Provider value={resolveSessionSource}>
           <ImageProxyContext.Provider value={imageProxyConfig}>
           <ModelChannelsEnabledContext.Provider value={showModelChannels}>

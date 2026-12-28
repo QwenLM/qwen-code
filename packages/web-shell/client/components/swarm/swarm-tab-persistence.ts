@@ -103,14 +103,21 @@ export function upsertSwarmPanelTab<T extends { id: string; title: string }>(
 
 export function applyTeamOrSwarmTab<T extends { id: string; title: string }>(
   request: Extract<TurnOutputOpenRequest, { kind: 'team' | 'swarm' }>,
-  sessionId: string | undefined,
-  workspaceCwd: string | undefined,
+  connection: { sessionId?: string; workspaceCwd?: string },
   setTabs: (updater: (tabs: T[]) => T[]) => void,
 ): string | undefined {
   const tab =
     request.kind === 'team'
-      ? teamTabs.createTeamPanelTab(request, sessionId, workspaceCwd)
-      : createSwarmPanelTab(request, sessionId, workspaceCwd);
+      ? teamTabs.createTeamPanelTab(
+          request,
+          connection.sessionId,
+          connection.workspaceCwd,
+        )
+      : createSwarmPanelTab(
+          request,
+          connection.sessionId,
+          connection.workspaceCwd,
+        );
   if (!tab) return undefined;
   setTabs((tabs) =>
     tab.kind === 'team'

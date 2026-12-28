@@ -11,7 +11,7 @@ import { useI18n } from '../../i18n';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import styles from '../messages/tools/ToolChrome.module.css';
-import { SwarmChatProgress } from './SwarmChatProgress';
+import { SwarmChatProgress, useSwarmEnabled } from './SwarmChatProgress';
 import type { SwarmPanelTab } from './swarm-types';
 import {
   buildSwarmTabId,
@@ -113,7 +113,8 @@ export function SwarmChatActions({
 }) {
   const { t } = useI18n();
   const mode = useTranscriptRenderMode();
-  if (mode !== 'interactive' || !onTurnOutputOpen) return null;
+  const enabled = useSwarmEnabled();
+  if (!enabled || mode !== 'interactive' || !onTurnOutputOpen) return null;
   return (
     <div
       className="mt-2 flex flex-wrap items-center justify-end gap-1.5"
@@ -163,7 +164,9 @@ export function SwarmOpenInlineButton({
 }) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
-  if (renderMode !== 'interactive' || !onTurnOutputOpen) return null;
+  const enabled = useSwarmEnabled();
+  if (!enabled || renderMode !== 'interactive' || !onTurnOutputOpen)
+    return null;
   const swarm = extractSwarmToolInfo(tool);
   if (!swarm) return null;
   return (
@@ -195,7 +198,9 @@ export function SwarmOpenActionRow({
 }) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
-  if (renderMode !== 'interactive' || !onTurnOutputOpen) return null;
+  const enabled = useSwarmEnabled();
+  if (!enabled || renderMode !== 'interactive' || !onTurnOutputOpen)
+    return null;
 
   // Deduplicate repeated tool calls for the same swarmId within one tool group
   // so the user sees a single clean Open Swarm button per swarm.

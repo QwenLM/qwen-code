@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import {
   useActions,
   useDaemonSessionOwnerGuard,
@@ -33,17 +33,22 @@ export function isSwarmExperimentalEnabled(
 }
 
 export function useAppSwarmCommand(
-  opts: Omit<SwarmCommandOptions, 'available'> & {
+  opts: Omit<SwarmCommandOptions, 'available' | 'enabled'> & {
     eligible: boolean;
     shadowed: boolean;
     settings: readonly { key: string; values: { effective?: unknown } }[];
     settingsState: { error?: unknown; status?: unknown };
   },
 ) {
-  const enabled =
-    opts.eligible &&
-    isSwarmExperimentalEnabled(opts.settings, opts.settingsState);
-  const run = useWebShellSwarmCommand({ ...opts, available: enabled });
+  const experimentalEnabled = isSwarmExperimentalEnabled(
+    opts.settings,
+    opts.settingsState,
+  );
+  const run = useWebShellSwarmCommand({
+    ...opts,
+    available: opts.eligible,
+    enabled: experimentalEnabled,
+  });
   const trySubmit = useCallback(
     (
       cmd: string,
@@ -58,7 +63,12 @@ export function useAppSwarmCommand(
     },
     [opts.shadowed, run],
   );
-  return { menuAvailable: enabled && !opts.shadowed, trySubmit };
+  const enabled = opts.eligible && experimentalEnabled;
+  const menuAvailable = enabled && !opts.shadowed;
+  return useMemo(
+    () => ({ enabled, menuAvailable, trySubmit }),
+    [enabled, menuAvailable, trySubmit],
+  );
 }
 
 export function parseWebShellSwarmCommand(
@@ -80,6 +90,7 @@ export function parseWebShellSwarmCommand(
 
 type SwarmCommandOptions = {
   available: boolean;
+  enabled: boolean;
   t: ReturnType<typeof getTranslator>;
   connectionRef: { current: { sessionId?: string; workspaceCwd?: string } };
   ensureComposerSessionRef: { current: () => Promise<string> };
@@ -89,6 +100,7 @@ type SwarmCommandOptions = {
 
 export function useWebShellSwarmCommand({
   available,
+  enabled,
   t,
   connectionRef,
   ensureComposerSessionRef,
@@ -117,6 +129,10 @@ export function useWebShellSwarmCommand({
               : 'session.workspaceActionUnavailable',
           ),
         );
+        return false;
+      }
+      if (!enabled && parsed.kind !== 'stop') {
+        pushToast('warning', t('swarm.command.disabled'));
         return false;
       }
       if (pending.current || (parsed.kind === 'start' && blocked)) {
@@ -209,6 +225,7 @@ export function useWebShellSwarmCommand({
     [
       actions,
       available,
+      enabled,
       connectionRef,
       ensureComposerSessionRef,
       onOpenSwarm,

@@ -12,6 +12,8 @@ import {
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { Message } from '../../adapters/types';
+import { useI18n } from '../../i18n';
+import { useSwarmEnabled } from './SwarmChatProgress';
 import { SwarmPanel } from './SwarmPanel';
 import type { SwarmPanelTabData } from './swarm-tab-persistence';
 import type { SwarmSnapshotQuery, SwarmSnapshotResponse } from './swarm-types';
@@ -55,6 +57,8 @@ export function SwarmPanelTabHost({
     label: string;
   }) => void;
 }) {
+  const enabled = useSwarmEnabled();
+  const { t } = useI18n();
   const connection = useConnection();
   const actions = useActions();
   const workspace = useWorkspace();
@@ -145,6 +149,13 @@ export function SwarmPanelTabHost({
     ],
   );
 
+  if (!enabled) {
+    return (
+      <div role="status" className="p-4 text-sm text-muted-foreground">
+        {t('swarm.command.disabled')}
+      </div>
+    );
+  }
   return (
     <SwarmPanel
       sessionId={tab.sessionId}

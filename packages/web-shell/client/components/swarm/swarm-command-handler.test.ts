@@ -63,6 +63,37 @@ describe('swarm-command-handler', () => {
     });
   });
 
+  it('allows only stop in an existing workspace session after disabling Swarm', async () => {
+    const t = getTranslator('en');
+    const pushToast = vi.fn();
+    actions.stopSwarm.mockResolvedValue({ stopped: true });
+    const { result } = renderHook(() =>
+      useWebShellSwarmCommand({
+        available: true,
+        enabled: false,
+        t,
+        pushToast,
+        onOpenSwarm: vi.fn(),
+        connectionRef: { current: { sessionId: 'sess-1' } },
+        ensureComposerSessionRef: { current: vi.fn() },
+      }),
+    );
+    await act(async () => {
+      expect(result.current('/swarm audit', false, false)).toBe(false);
+      expect(result.current('/swarm board', false, false)).toBe(false);
+      expect(result.current('/swarm stop', false, true)).toBe(true);
+    });
+    expect(pushToast).toHaveBeenCalledWith(
+      'warning',
+      t('swarm.command.disabled'),
+    );
+    expect(actions.activateSwarm).not.toHaveBeenCalled();
+    expect(actions.getSwarm).not.toHaveBeenCalled();
+    expect(actions.stopSwarm).toHaveBeenCalledOnce();
+    expect(pushToast).toHaveBeenCalledWith('info', t('swarm.command.stopped'));
+    vi.clearAllMocks();
+  });
+
   it('starts from a new chat, targets the board, and localizes stop feedback', async () => {
     actions.getSwarm.mockResolvedValue(LIVE_SNAPSHOT);
     actions.activateSwarm.mockResolvedValue(LIVE_SNAPSHOT);
@@ -87,6 +118,7 @@ describe('swarm-command-handler', () => {
     const { result } = renderHook(() =>
       useWebShellSwarmCommand({
         available: true,
+        enabled: true,
         t: getTranslator('zh-CN'),
         onOpenSwarm,
         pushToast,
