@@ -10,6 +10,14 @@ import type { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const parentPid = vi.hoisted(() => vi.fn(() => process.ppid));
+vi.mock('node:process', () => ({
+  default: new Proxy(process, {
+    get: (target, name) =>
+      name === 'ppid' ? parentPid() : Reflect.get(target, name),
+  }),
+}));
+
 const SIZE = 1_000_000;
 
 describe('flushStdout', () => {
@@ -80,6 +88,7 @@ describe('flushStdout with queued output', () => {
   beforeEach(() => {
     vi.resetModules();
     vi.useFakeTimers();
+    parentPid.mockReset().mockImplementation(() => process.ppid);
     write.mockReset().mockReturnValue(false);
     vi.spyOn(process, 'stdout', 'get').mockReturnValue({
       destroyed: false,
@@ -92,6 +101,7 @@ describe('flushStdout with queued output', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     vi.useRealTimers();
   });
 
@@ -143,4 +153,67 @@ describe('flushStdout with queued output', () => {
       expect(write).toHaveBeenCalledTimes(timing === 'before' ? 0 : 1);
     },
   );
+
+  it.each(['before', 'during'] as const)(
+    'starts the five-second limit for a stop %s the wait',
+    async (timing) => {
+      const { flushStdout, notifyRunStopped } = await import(
+        './flush-stdout.js'
+      );
+      const finished = vi.fn();
+      if (timing === 'before') notifyRunStopped();
+      void flushStdout().then(finished);
+      if (timing === 'during') {
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(finished).not.toHaveBeenCalled();
+        notifyRunStopped();
+      }
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(finished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(finished).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['before', 'during'] as const)(
+    'ends the stdout wait when the Seatbelt launcher is gone %s the wait',
+    async (timing) => {
+      const launcherPid = 1234;
+      vi.stubEnv('SANDBOX', 'sandbox-exec');
+      vi.stubEnv('QWEN_CODE_SEATBELT_PARENT_PID', String(launcherPid));
+      parentPid.mockReturnValue(timing === 'before' ? 1 : launcherPid);
+      const { flushStdout } = await import('./flush-stdout.js');
+      const finished = vi.fn();
+      void flushStdout().then(finished);
+      if (timing === 'during') {
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(finished).not.toHaveBeenCalled();
+        parentPid.mockReturnValue(1);
+      }
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(finished).toHaveBeenCalledOnce();
+      expect(write).toHaveBeenCalledTimes(timing === 'before' ? 0 : 1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(process.env['QWEN_CODE_SEATBELT_PARENT_PID']).toBeUndefined();
+    },
+  );
+
+  it('finishes a natural Seatbelt exit when the queue drains', async () => {
+    vi.stubEnv('SANDBOX', 'sandbox-exec');
+    vi.stubEnv('QWEN_CODE_SEATBELT_PARENT_PID', '1234');
+    parentPid.mockReturnValue(1234);
+    const { flushStdout } = await import('./flush-stdout.js');
+    const finished = vi.fn();
+    const flushing = flushStdout().then(finished);
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(finished).not.toHaveBeenCalled();
+    write.mock.calls[0]![1]();
+    await flushing;
+    expect(finished).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

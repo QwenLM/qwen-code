@@ -36,6 +36,7 @@ import { parseSandboxMountSpec } from './support/utils/sandboxMounts.js';
 import {
   CUSTOM_SANDBOX_IMAGE_ENV_VAR,
   HOST_UPDATE_RELAUNCH_ENV_VAR,
+  SEATBELT_PARENT_PID_ENV_VAR,
   SKIP_UPDATE_CHECK_ENV_VAR,
 } from './support/utils/process-env-vars.js';
 import {
@@ -399,6 +400,9 @@ export async function start_sandbox(
           : []),
         `SANDBOX=sandbox-exec`,
         `NODE_OPTIONS="${nodeOptions}"`,
+        `${SEATBELT_PARENT_PID_ENV_VAR}=${process.pid}`,
+        // Keep the outer CLI as the sandboxed CLI's direct parent.
+        'exec',
         ...finalArgv.map((arg) => quote([arg])),
       ].join(' '),
     );

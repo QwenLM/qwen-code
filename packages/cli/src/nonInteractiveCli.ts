@@ -124,6 +124,7 @@ import {
   handleMaxTurnsExceededError,
   handleBudgetExceededError,
 } from './utils/errors.js';
+import { notifyRunStopped } from './utils/flush-stdout.js';
 import { RunBudgetEnforcer } from './utils/runBudget.js';
 import {
   settleChatRecording,
@@ -655,6 +656,7 @@ export async function runNonInteractive(
       adapter = new JsonOutputAdapter(config);
     }
     const ownsAdapter = options.adapter === undefined;
+    const isOneShot = options.recoverableCancellation !== true;
     const modSession =
       options.modSession ?? ModSession.create(config, settings, adapter);
     const ownsModSession = options.modSession === undefined;
@@ -1006,9 +1008,11 @@ export async function runNonInteractive(
       },
       abortController,
     );
+    let exitingAfterError = false;
     const stampBudgetAbort = () => {
       const exceeded = budgetEnforcer.getExceeded();
       if (!exceeded) return;
+      if (isOneShot && exitingAfterError) notifyRunStopped();
       endActiveInteraction('error', {
         errorMessage: exceeded.message,
         errorType: 'run_budget_exceeded',
@@ -1183,6 +1187,7 @@ export async function runNonInteractive(
     // Setup signal handlers for graceful shutdown
     const shutdownHandler = () => {
       debugLogger.debug('[runNonInteractive] Shutdown signal received');
+      if (isOneShot) notifyRunStopped();
       abortController.abort();
     };
 
@@ -3642,6 +3647,7 @@ export async function runNonInteractive(
           throw abortError;
         }
       }
+      exitingAfterError = true;
       await cancelWorkflowRuns();
       await handleError(
         error,

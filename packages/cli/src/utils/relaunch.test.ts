@@ -971,7 +971,7 @@ describe.skipIf(!process.channel)('exitWhenSupervisorExits', () => {
     }
   });
 
-  it('leaves a child on a terminal to its process group', () => {
+  it('notifies stdout on disconnect with terminal stdin without exiting the child', () => {
     process.env['QWEN_CODE_RELAUNCH_SUPERVISED'] = '1';
     vi.mocked(isatty).mockReturnValueOnce(true);
 
@@ -979,9 +979,29 @@ describe.skipIf(!process.channel)('exitWhenSupervisorExits', () => {
 
     expect(isatty).toHaveBeenCalledWith(0);
     expect(process.env['QWEN_CODE_RELAUNCH_SUPERVISED']).toBeUndefined();
-    expect(listeners).toEqual([]);
-    expect(unrefSpy).not.toHaveBeenCalled();
+    expect(listeners).toHaveLength(1);
+    expect(unrefSpy).toHaveBeenCalledOnce();
+    expect(notifySupervisorDisconnected).not.toHaveBeenCalled();
+    listeners[0]!();
+    expect(notifySupervisorDisconnected).toHaveBeenCalledOnce();
+    expect(runExitCleanup).not.toHaveBeenCalled();
     expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('notifies stdout when the terminal supervisor is already disconnected', () => {
+    process.env['QWEN_CODE_RELAUNCH_SUPERVISED'] = '1';
+    vi.mocked(isatty).mockReturnValueOnce(true);
+    const connected = process.connected;
+    process.connected = false;
+    try {
+      exitWhenSupervisorExits();
+
+      expect(listeners).toEqual([]);
+      expect(notifySupervisorDisconnected).toHaveBeenCalledOnce();
+      expect(exitSpy).not.toHaveBeenCalled();
+    } finally {
+      process.connected = connected;
+    }
   });
 
   it('cleans up the npm terminal child immediately when its IPC parent disappears', async () => {

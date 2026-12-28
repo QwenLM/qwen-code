@@ -95,6 +95,13 @@ export function exitWhenSupervisorExits(graceMs = ORPHAN_GRACE_MS): void {
   // only Node is killed. Other terminal relaunches keep their existing policy.
   const onTerminal = isatty(0);
   if (onTerminal && supervision !== 'terminal') {
+    // Stdin may be a terminal even when stdout is piped.
+    if (process.connected && process.channel) {
+      process.once('disconnect', notifySupervisorDisconnected);
+      process.channel.unref();
+    } else {
+      notifySupervisorDisconnected();
+    }
     return;
   }
   // 129, as for SIGHUP: the side that started this process hung up.

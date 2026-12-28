@@ -85,6 +85,12 @@ describe('start_sandbox stdin forwarding', () => {
       );
 
       expect(spawnMock).toHaveBeenCalledOnce();
+      const [command, args] = spawnMock.mock.calls[0]!;
+      expect(command).toBe('sandbox-exec');
+      expect(args.slice(-3, -1)).toEqual(['sh', '-c']);
+      expect(args.at(-1)).toContain(
+        `QWEN_CODE_SEATBELT_PARENT_PID=${process.pid} exec `,
+      );
       expect(spawnMock.mock.calls[0]?.[2]?.stdio).toEqual([
         'pipe',
         'inherit',
