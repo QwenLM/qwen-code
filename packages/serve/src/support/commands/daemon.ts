@@ -681,7 +681,16 @@ function auditLogPathFor({
     path.normalize(logPath) !== logPath
   )
     return undefined;
-  return auditLogPath === path.join(path.dirname(logPath), 'audit.log')
+  const logDirectory = path.dirname(logPath);
+  const expected = path.join(logDirectory, 'audit.log');
+  const runName = path.basename(logDirectory);
+  const parent = path.dirname(logDirectory);
+  const expectedFallback =
+    path.basename(parent) === 'runs' && runName.startsWith('run-')
+      ? path.join(path.dirname(parent), 'audits', runName, 'audit.log')
+      : undefined;
+  return auditLogPath === expected ||
+    (expectedFallback !== undefined && auditLogPath === expectedFallback)
     ? auditLogPath
     : undefined;
 }
@@ -1499,10 +1508,16 @@ export async function followFile(
   let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   let inode: number | undefined;
   let stopped = false;
+  let hardlinkWarned = false;
   const failFollow = (message: string): void => {
     writeStderrLine(`qwen daemon: ${message}`);
     process.exitCode = 1;
     stopped = true;
+  };
+  const warnHardlink = (): void => {
+    if (hardlinkWarned) return;
+    hardlinkWarned = true;
+    writeStderrLine('qwen daemon: refusing to read a hard-linked audit file.');
   };
   const openCurrent = async (): Promise<void> => {
     if (options.rejectSymlink) {
@@ -1522,9 +1537,11 @@ export async function followFile(
           return;
         }
         if (options.rejectHardlink && opened.stat.nlink !== 1) {
+          warnHardlink();
           await opened.handle.close();
           return;
         }
+        hardlinkWarned = false;
         handle = opened.handle;
         inode = opened.stat.ino;
       } catch {
@@ -1546,7 +1563,11 @@ export async function followFile(
   const drain = async (from: number): Promise<number> => {
     if (!handle) return from;
     const stat = await handle.stat();
-    if (options.rejectHardlink && stat.nlink > 1) return from;
+    if (options.rejectHardlink && stat.nlink > 1) {
+      warnHardlink();
+      return from;
+    }
+    if (options.rejectHardlink) hardlinkWarned = false;
     if (stat.size <= from) return stat.size;
     const buffer = Buffer.alloc(stat.size - from);
     await handle.read(buffer, 0, buffer.length, from);

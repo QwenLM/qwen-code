@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
@@ -88,7 +88,8 @@ function AuditOverview({ records, active }: AuditSnapshot) {
   return (
     <details className="my-2 text-xs">
       <summary className="cursor-pointer">
-        {t('daemon.audit.sources')} ({sources.size})
+        {t('daemon.audit.sources')} ({sources.size}) ·{' '}
+        {t('daemon.audit.allRecords')}
         {active &&
           ` · ${t('daemon.audit.online')}: ${remoteIps.size} · SSE: ${sse} · WS: ${active.length - sse}`}
       </summary>
@@ -176,6 +177,7 @@ function DaemonAuditPanelSection({
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
   if (!isLocalAuditTarget(baseUrl)) return null;
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
   return (
@@ -184,6 +186,7 @@ function DaemonAuditPanelSection({
         type="button"
         className={styles.collapsibleHeader}
         aria-expanded={expanded}
+        aria-controls={expanded ? panelId : undefined}
         onClick={() => setExpanded(!expanded)}
       >
         <span className={styles.collapsibleTitle}>
@@ -193,6 +196,7 @@ function DaemonAuditPanelSection({
       </button>
       {expanded && (
         <AuditRecords
+          id={panelId}
           baseUrl={baseUrl}
           token={token}
           client={client}
@@ -203,53 +207,94 @@ function DaemonAuditPanelSection({
   );
 }
 
+type AuditStatus = 'loading' | 'ready' | 'failed' | 'forbidden' | 'disabled';
+
 function AuditRecords({
+  id,
   baseUrl,
   token,
   client,
   request: injectedRequest,
 }: {
+  id: string;
   baseUrl: string;
   token?: string;
   client?: ReturnType<typeof useWorkspace>['client'];
   request?: AuditRequest;
 }) {
   const { t, language } = useI18n();
-  const [snapshot, setSnapshot] = useState<
-    AuditSnapshot | 'failed' | 'forbidden'
-  >();
+  const [data, setData] = useState<AuditSnapshot>();
+  const [status, setStatus] = useState<AuditStatus>('loading');
+  const [refreshing, setRefreshing] = useState(false);
+  const [fetchedAt, setFetchedAt] = useState<string>();
   const [refresh, setRefresh] = useState(0);
   const [ip, setIp] = useState('');
   const [remote, setRemote] = useState(false);
   const [rejected, setRejected] = useState(false);
   const [page, setPage] = useState(0);
+  const lastTarget = useRef<
+    | {
+        baseUrl: string;
+        token?: string;
+        client?: unknown;
+      }
+    | undefined
+  >(undefined);
 
   useEffect(() => {
+    const targetChanged =
+      !lastTarget.current ||
+      lastTarget.current.baseUrl !== baseUrl ||
+      lastTarget.current.token !== token ||
+      lastTarget.current.client !== client;
+    lastTarget.current = { baseUrl, token, client };
+    if (targetChanged) {
+      setData(undefined);
+      setFetchedAt(undefined);
+      setStatus('loading');
+      setPage(0);
+    }
+    setRefreshing(true);
     const controller = new AbortController();
     const { signal } = controller;
-    setSnapshot(undefined);
-    setPage(0);
     const request =
       injectedRequest ?? createDaemonRestRequest(baseUrl, token, client);
-    void request('/daemon/audit', { signal, cache: 'no-store' })
-      .then(async (response) => {
+    void (async () => {
+      try {
+        const response = await request('/daemon/audit', {
+          signal,
+          cache: 'no-store',
+        });
         if (signal.aborted) return;
         if (!response.ok) {
-          setSnapshot(response.status === 403 ? 'forbidden' : 'failed');
+          setStatus(
+            response.status === 403
+              ? 'forbidden'
+              : response.status === 404 || response.status === 503
+                ? 'disabled'
+                : 'failed',
+          );
           return;
         }
-        const data: AuditSnapshot = await response.json();
-        if (!signal.aborted)
-          setSnapshot(Array.isArray(data.records) ? data : 'failed');
-      })
-      .catch(() => {
-        if (!signal.aborted) setSnapshot('failed');
-      });
+        const payload: AuditSnapshot = await response.json();
+        if (signal.aborted) return;
+        if (!Array.isArray(payload.records)) {
+          setStatus('failed');
+          return;
+        }
+        setData(payload);
+        setStatus('ready');
+        setFetchedAt(new Date().toISOString());
+      } catch {
+        if (!signal.aborted) setStatus('failed');
+      } finally {
+        if (!signal.aborted) setRefreshing(false);
+      }
+    })();
     return () => controller.abort();
   }, [baseUrl, token, client, injectedRequest, refresh]);
 
   const query = ip.trim().toLowerCase();
-  const data = typeof snapshot === 'object' ? snapshot : undefined;
   const rows =
     data?.records.filter(
       (row) =>
@@ -258,14 +303,30 @@ function AuditRecords({
         (!rejected || row.auth === 'rejected'),
     ) ?? [];
   const pages = Math.ceil(rows.length / PAGE_SIZE);
+  const statusMessage =
+    status === 'forbidden'
+      ? 'daemon.audit.forbidden'
+      : status === 'disabled'
+        ? 'daemon.audit.disabled'
+        : status === 'failed'
+          ? 'daemon.audit.failed'
+          : status === 'loading'
+            ? 'common.loading'
+            : undefined;
   return (
-    <div className={styles.collapsibleBody}>
+    <div id={id} className={styles.collapsibleBody}>
       <DaemonAuditAlerts alerts={data?.alerts} />
       <p className="text-xs text-muted-foreground">
         {t('daemon.audit.hint')}{' '}
         {data &&
           data.droppedRecords > 0 &&
-          `${t('daemon.audit.dropped')}: ${data.droppedRecords}`}
+          `${t('daemon.audit.dropped')}: ${data.droppedRecords}`}{' '}
+        {fetchedAt && (
+          <span>
+            · {t('daemon.audit.snapshotAt')}{' '}
+            {new Date(fetchedAt).toLocaleString(language)}
+          </span>
+        )}
       </p>
       {data && <AuditOverview {...data} />}
       <div className="my-2 flex flex-wrap items-center gap-3 text-xs">
@@ -304,58 +365,56 @@ function AuditRecords({
           type="button"
           size="sm"
           variant="outline"
-          disabled={!snapshot}
+          disabled={refreshing || (!data && status === 'loading')}
           onClick={() => setRefresh(refresh + 1)}
         >
           {t('common.refresh')}
         </Button>
       </div>
-      {!data || !rows.length ? (
+      {statusMessage && (
         <div role="status" className="text-xs">
-          {t(
-            snapshot === 'forbidden'
-              ? 'daemon.audit.forbidden'
-              : snapshot === 'failed'
-                ? 'daemon.audit.failed'
-                : data
-                  ? 'common.noResults'
-                  : 'common.loading',
-          )}
+          {t(statusMessage)}
         </div>
-      ) : (
-        <ol className="divide-y divide-border text-xs">
-          {rows
-            .slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
-            .map((row, i) => (
-              <li
-                key={i}
-                className="flex flex-wrap items-baseline gap-x-3 py-1.5"
-              >
-                <time dateTime={row.timestamp}>
-                  {new Date(row.timestamp).toLocaleString(language)}
-                </time>
-                <bdi dir="ltr" className="font-mono break-all">
-                  {row.sourceIp ?? '—'}
-                </bdi>
-                <bdi dir="ltr" className="flex-1 font-mono break-all">
-                  {row.method} {row.route}
-                </bdi>
-                <bdi
-                  dir="ltr"
-                  className={
-                    row.auth === 'rejected'
-                      ? 'text-destructive'
-                      : 'text-muted-foreground'
-                  }
-                >
-                  {row.transport} · {row.status ?? '—'} · {row.outcome} ·{' '}
-                  {row.auth ?? '—'} · {row.durationMs} ms
-                </bdi>
-              </li>
-            ))}
-        </ol>
       )}
-      {pages > 1 && (
+      {data &&
+        (rows.length ? (
+          <ol className="divide-y divide-border text-xs">
+            {rows
+              .slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+              .map((row, i) => (
+                <li
+                  key={i}
+                  className="flex flex-wrap items-baseline gap-x-3 py-1.5"
+                >
+                  <time dateTime={row.timestamp}>
+                    {new Date(row.timestamp).toLocaleString(language)}
+                  </time>
+                  <bdi dir="ltr" className="font-mono break-all">
+                    {row.sourceIp ?? '—'}
+                  </bdi>
+                  <bdi dir="ltr" className="flex-1 font-mono break-all">
+                    {row.method} {row.route}
+                  </bdi>
+                  <bdi
+                    dir="ltr"
+                    className={
+                      row.auth === 'rejected'
+                        ? 'text-destructive'
+                        : 'text-muted-foreground'
+                    }
+                  >
+                    {row.transport} · {row.status ?? '—'} · {row.outcome} ·{' '}
+                    {row.auth ?? '—'} · {row.durationMs} ms
+                  </bdi>
+                </li>
+              ))}
+          </ol>
+        ) : (
+          <div role="status" className="text-xs">
+            {t('common.noResults')}
+          </div>
+        ))}
+      {data && pages > 1 && (
         <div className="flex items-center justify-end gap-2 text-xs">
           <Button
             type="button"

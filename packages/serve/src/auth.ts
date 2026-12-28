@@ -12,7 +12,10 @@ import {
 } from './local-control/credentials.js';
 import { listenerIdentityOf } from './local-control/listener-identity.js';
 import { ACCESS_LOG_REJECT_LOCAL } from './server/access-log.js';
-import { markAccessAuditAuth } from './server/access-audit.js';
+import {
+  markAccessAuditAuth,
+  markAccessAuditClose,
+} from './server/access-audit.js';
 import {
   isCookieCsrfRequestAllowed,
   setRequestOAuthSession,
@@ -617,7 +620,7 @@ export function bearerAuth(
         credentials.recordAuthRejection?.(listener);
       }
     };
-    markAccessAuditAuth(res, 'rejected');
+    markAccessAuditAuth(res, isHealthProbe ? 'none' : 'rejected');
     const header = req.headers.authorization;
     if (!header) {
       const browserSession = credentials.verifyBrowserSession?.(
@@ -629,6 +632,7 @@ export function bearerAuth(
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
+      markAccessAuditAuth(res, 'oauth-cookie');
       if (
         !isCookieCsrfRequestAllowed(
           req,
@@ -641,7 +645,6 @@ export function bearerAuth(
         return;
       }
       setRequestOAuthSession(req, browserSession);
-      markAccessAuditAuth(res, 'oauth-cookie');
       const unregisterSessionConnection =
         credentials.registerBrowserSessionConnection?.(
           browserSession.id,
@@ -650,6 +653,7 @@ export function bearerAuth(
             queueMicrotask(() => {
               if (res.writableEnded || res.destroyed) return;
               const socket = res.socket ?? req.socket;
+              markAccessAuditClose(res, 'session_revoked');
               try {
                 res.end();
               } catch {

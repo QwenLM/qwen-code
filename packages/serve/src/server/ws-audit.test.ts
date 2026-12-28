@@ -6,12 +6,13 @@
 
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import express from 'express';
 import WebSocket, { WebSocketServer } from 'ws';
 import { expect, it, vi, onTestFinished } from 'vitest';
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import { mountAcpHttp, type MountAcpHttpOptions } from '../acp-http/index.js';
+import { CredentialStore } from '../local-control/credentials.js';
 import { forwardManagedAcpUpgrade } from '../managed-local-web.js';
 import { WorkspaceRememberTaskLane } from '../workspace-remember.js';
 import { createRequestedSessionIdAdmission } from '../session-id-admission.js';
@@ -29,6 +30,7 @@ async function listen(server: Server) {
 
 async function mount(
   managedTerminalUpgrade?: MountAcpHttpOptions['managedTerminalUpgrade'],
+  extra: Partial<MountAcpHttpOptions> = {},
 ) {
   const records: AccessAuditRecord[] = [];
   const app = express();
@@ -48,6 +50,7 @@ async function mount(
     token: 'secret',
     managedTerminalUpgrade,
     accessAudit: { write: (record) => records.push(record) },
+    ...extra,
   });
   const server = createServer(app);
   handle?.attachServer(server);
@@ -117,4 +120,155 @@ it('waits for the managed upstream decision before recording an open', async () 
     },
   ]);
   expect(JSON.stringify(records)).not.toContain('secret');
+});
+
+it('logs only the sanitized unknown upgrade path', async () => {
+  const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  const { url } = await mount();
+  const denied = new WebSocket(`${url}/junk?secret=private`);
+  denied.on('error', () => {});
+  await new Promise<void>((resolve) => denied.once('close', () => resolve()));
+  const logged = write.mock.calls.map(([chunk]) => String(chunk)).join('');
+  expect(logged).toContain('unknown-path /junk');
+  expect(logged).not.toContain('private');
+  write.mockRestore();
+});
+
+it('marks desktop-relay WebSocket authentication', async () => {
+  const credentials = new CredentialStore('secret');
+  const relay = credentials.createDesktopRelayCredential({
+    acpPath: '/acp',
+    sessionId: 'session-1',
+  });
+  expect(relay).toBeDefined();
+  const { records, url } = await mount(undefined, { credentials });
+  const client = new WebSocket(`${url}/acp`, {
+    headers: { authorization: `Bearer ${relay}` },
+  });
+  await once(client, 'open');
+  client.close();
+  await vi.waitFor(() => expect(records).toHaveLength(2));
+  expect(records).toMatchObject([
+    { outcome: 'opened', status: 101, auth: 'desktop-relay' },
+    { outcome: 'closed', auth: 'desktop-relay' },
+  ]);
+});
+
+it('records cookie auth and the server WebSocket close code on revocation', async () => {
+  let revoke: (() => void) | undefined;
+  const credentials = new CredentialStore('secret', {
+    allowBearer: true,
+    trustedBrowserOrigin: 'http://localhost:4170',
+    verifyCookieHeader: (cookie) =>
+      cookie?.includes('qwen_session=ok')
+        ? {
+            id: 'session-1',
+            providerId: 'provider-1',
+            providerType: 'oidc',
+            subject: 'user-1',
+            displayName: 'User',
+            createdAt: 1,
+            lastSeenAt: 1,
+            expiresAt: Number.MAX_SAFE_INTEGER,
+            idleExpiresAt: Number.MAX_SAFE_INTEGER,
+          }
+        : undefined,
+    registerSessionConnection: (_id, onRevoke) => {
+      revoke = onRevoke;
+      return () => {
+        revoke = undefined;
+      };
+    },
+  });
+  const { records, url } = await mount(undefined, { credentials });
+  const client = new WebSocket(`${url}/acp`, {
+    headers: {
+      cookie: 'qwen_session=ok',
+      origin: 'http://localhost:4170',
+    },
+  });
+  await once(client, 'open');
+  await vi.waitFor(() => expect(revoke).toBeDefined());
+  revoke?.();
+  await once(client, 'close');
+  await vi.waitFor(() => expect(records).toHaveLength(2));
+  expect(records).toMatchObject([
+    { outcome: 'opened', status: 101, auth: 'oauth-cookie' },
+    { outcome: 'closed', auth: 'oauth-cookie', closeReason: 'ws_4401' },
+  ]);
+});
+
+it('records an upstream 5xx WebSocket upgrade as error', async () => {
+  const upstream = createServer();
+  upstream.on('upgrade', (_req, socket) => {
+    socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+  });
+  const java = new URL(`http://${await listen(upstream)}`);
+  const { records, url } = await mount({
+    matches: (path) => path === '/managed/acp',
+    forward: (...args) => forwardManagedAcpUpgrade(java, ...args),
+  });
+  const client = new WebSocket(`${url}/managed/acp`, 'qwen-bearer.secret');
+  client.on('error', () => {});
+  await new Promise<void>((resolve) => client.once('close', () => resolve()));
+  await vi.waitFor(() => expect(records).toHaveLength(1));
+  expect(records[0]).toMatchObject({ outcome: 'error', status: 503 });
+});
+
+async function pendingManagedUpgrade() {
+  const upstream = createServer();
+  let upstreamSocket: import('node:stream').Duplex | undefined;
+  upstream.on('upgrade', (_req, socket) => {
+    upstreamSocket = socket;
+    socket.allowHalfOpen = false;
+    socket.on('error', () => {});
+    socket.resume();
+  });
+  const java = new URL(`http://${await listen(upstream)}`);
+  const { records, url } = await mount({
+    matches: (path) => path === '/managed/acp',
+    forward: (...args) => forwardManagedAcpUpgrade(java, ...args),
+  });
+  const target = new URL(url);
+  const client = connect(Number(target.port), target.hostname);
+  await once(client, 'connect');
+  client.write(
+    [
+      'GET /managed/acp HTTP/1.1',
+      `Host: ${target.host}`,
+      'Connection: Upgrade',
+      'Upgrade: websocket',
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+      'Sec-WebSocket-Version: 13',
+      'Sec-WebSocket-Protocol: qwen-bearer.secret',
+      '',
+      '',
+    ].join('\r\n'),
+  );
+  await vi.waitFor(() => expect(upstreamSocket).toBeDefined());
+  return {
+    records,
+    client,
+    upstream: () => upstreamSocket,
+  };
+}
+
+it('records a half-closed pending managed upgrade once as closed', async () => {
+  const { records, client, upstream } = await pendingManagedUpgrade();
+  client.end();
+  await vi.waitFor(() => expect(records).toHaveLength(1));
+  expect(records[0]).toMatchObject({
+    outcome: 'closed',
+    closeReason: 'client_half_close',
+  });
+  await vi.waitFor(() => expect(upstream()?.destroyed).toBe(true));
+});
+
+it('records a reset pending managed upgrade as closed, not error', async () => {
+  const { records, client, upstream } = await pendingManagedUpgrade();
+  client.resetAndDestroy();
+  await vi.waitFor(() => expect(records).toHaveLength(1));
+  expect(records[0]).toMatchObject({ outcome: 'closed' });
+  expect(records[0].outcome).not.toBe('error');
+  await vi.waitFor(() => expect(upstream()?.destroyed).toBe(true));
 });

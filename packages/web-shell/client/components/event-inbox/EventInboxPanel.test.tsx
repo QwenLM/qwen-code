@@ -424,17 +424,39 @@ describe('EventInboxPanel', () => {
     );
     const { rerender } = render(view());
     expect(fetch).not.toHaveBeenCalled();
-    baseUrl = 'http://localhost:4170';
+    baseUrl = window.location.origin;
     rerender(view());
     expect(await screen.findByText('192.0.2.42')).toBeTruthy();
     expect(screen.queryByTestId('event-inbox-card')).toBeNull();
     expect(JSON.stringify(window.localStorage)).not.toContain('192.0.2.42');
-    for (const status of [403, 503]) {
-      fetch.mockResolvedValueOnce(new Response(null, { status }));
+    for (const [status, body] of [
+      [
+        403,
+        {
+          alerts: [
+            {
+              kind: 'auth_failures',
+              sourceIp: '198.51.100.99',
+              timestamp: '2026-12-15T00:00:00Z',
+            },
+          ],
+        },
+      ],
+      [503, null],
+    ] as const) {
+      fetch.mockResolvedValueOnce(
+        body ? Response.json(body, { status }) : new Response(null, { status }),
+      );
       await act(async () => {
         fireEvent.click(screen.getByTestId('event-inbox-refresh'));
       });
+      await waitFor(() =>
+        expect(
+          screen.getByText('Could not check local daemon alerts.'),
+        ).toBeTruthy(),
+      );
       expect(screen.queryByText('192.0.2.42')).toBeNull();
+      expect(screen.queryByText('198.51.100.99')).toBeNull();
     }
     expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
       Array(3).fill(`${baseUrl}/daemon/audit?alerts=1`),

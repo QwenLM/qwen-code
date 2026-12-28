@@ -13747,6 +13747,15 @@ describe('runQwenServe runtime startup failures', () => {
       const res = await parked;
       expect(res.status).toBe(503);
       expect(res.retryAfter).toBeUndefined();
+      const auditPath = readDaemonDiscoveries().entries.find(
+        (entry) => entry.record.port === Number(new URL(handle.url).port),
+      )?.record.auditLogPath;
+      expect(auditPath).toBeDefined();
+      await vi.waitFor(() =>
+        expect(fs.readFileSync(auditPath!, 'utf8')).toContain(
+          '"route":"/acp","status":503,"outcome":"error"',
+        ),
+      );
     } finally {
       await handle.close();
     }
@@ -13892,6 +13901,17 @@ describe('runQwenServe runtime startup failures', () => {
       // is idempotent while one is in flight).
       expect(createBridge).toHaveBeenCalledTimes(1);
       await expect(handle.runtimeReady).resolves.toBeUndefined();
+      const auditPath = readDaemonDiscoveries().entries.find(
+        (entry) => entry.record.port === Number(new URL(handle.url).port),
+      )?.record.auditLogPath;
+      expect(auditPath).toBeDefined();
+      await vi.waitFor(() => {
+        const content = fs.readFileSync(auditPath!, 'utf8');
+        expect(content).not.toContain('"route":"pre-transport"');
+        expect(
+          content.match(/"route":"\/acp"[^}]*"outcome":"opened"/g),
+        ).toHaveLength(2);
+      });
     } finally {
       await handle.close();
     }

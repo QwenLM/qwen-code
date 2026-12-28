@@ -130,6 +130,34 @@ describe('createAccessAuditSink', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'rejects a non-regular audit path before opening it',
+    async () => {
+      const { execFileSync } = await import('node:child_process');
+      execFileSync('mkfifo', [audit]);
+      const warnings: string[] = [];
+      const sink = createAccessAuditSink(daemon, {
+        stderr: (message) => warnings.push(message),
+      });
+      sink.write(record);
+      await sink.close();
+      expect(sink.getStatus().droppedRecords).toBe(1);
+      expect(warnings.join('\n')).toContain('regular, unlinked audit file');
+    },
+  );
+
+  it('places fallback run audit files outside the retention-managed runs directory', async () => {
+    const daemonDir = join(directory, 'daemon');
+    const logPath = join(daemonDir, 'runs', 'run-abc', 'daemon.log');
+    const sink = createAccessAuditSink(logPath);
+    sink.write(record);
+    await sink.close();
+    const expected = join(daemonDir, 'audits', 'run-abc', 'audit.log');
+    expect(sink.getPath()).toBe(expected);
+    expect(sink.getPath()).not.toContain(`${join(daemonDir, 'runs')}`);
+    expect(await readFile(expected, 'utf8')).toBe(line);
+  });
+
   it('rotates before crossing 10 MiB, replacing the single backup', async () => {
     const limit = 10 * 1024 * 1024;
     await writeFile(audit, '', { mode: 0o644 });

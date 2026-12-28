@@ -160,6 +160,16 @@ function forwardManagedWebSocketUpgrade(
     path: upstreamPath,
     headers,
   });
+  let clientGone = false;
+  let upgradedSocket: Duplex | undefined;
+  const markClientGone = (reason?: string): void => {
+    if (clientGone) return;
+    clientGone = true;
+    if (reason) audit?.close(reason);
+    else audit?.close();
+    upstream.destroy();
+    upgradedSocket?.destroy();
+  };
   // Track the upstream socket as soon as it is assigned — before the 101
   // arrives — so shutdown destroys an in-flight upgrade's control-plane leg
   // too, not just the browser end.
@@ -170,6 +180,11 @@ function forwardManagedWebSocketUpgrade(
   upstream.on('upgrade', (upstreamRes, upstreamSocket, upstreamHead) => {
     tracked.add(upstreamSocket);
     upstreamSocket.once('close', () => tracked.delete(upstreamSocket));
+    if (clientGone || socket.destroyed) {
+      upstreamSocket.destroy();
+      return;
+    }
+    upgradedSocket = upstreamSocket;
     const lines = [
       'HTTP/1.1 101 Switching Protocols',
       'Upgrade: websocket',
@@ -195,30 +210,42 @@ function forwardManagedWebSocketUpgrade(
     // forward; destroy the opposite leg explicitly in both directions so
     // neither side leaks.
     socket.once('close', () => upstreamSocket.destroy());
+    socket.once('end', () => upstreamSocket.destroy());
     upstreamSocket.once('close', () => socket.destroy());
   });
   upstream.on('response', (res) => {
+    if (clientGone) {
+      res.destroy();
+      return;
+    }
+    const status = res.statusCode ?? 502;
     if (audit) {
-      if (res.statusCode === 401 || res.statusCode === 403)
-        audit.auth = 'rejected';
-      audit.reject(res.statusCode ?? 502);
+      if (status === 401 || status === 403) audit.auth = 'rejected';
+      if (status >= 500) audit.error(status);
+      else audit.reject(status);
     }
     socket.write(
-      `HTTP/1.1 ${res.statusCode ?? 502} ${res.statusMessage ?? ''}\r\n` +
+      `HTTP/1.1 ${status} ${res.statusMessage ?? ''}\r\n` +
         'Connection: close\r\n\r\n',
     );
     res.destroy();
     socket.destroy();
   });
   upstream.on('error', () => {
+    if (clientGone) {
+      audit?.close('client_disconnect');
+      socket.destroy();
+      return;
+    }
     audit?.error();
     socket.destroy();
   });
-  socket.on('error', () => upstream.destroy());
+  socket.once('error', () => markClientGone('client_disconnect'));
+  socket.once('end', () => markClientGone('client_half_close'));
   // Shutdown destroys the tracked browser socket, which emits 'close' (not
   // 'error'); tear down the in-flight upstream request too, or it survives
   // close() and a late 101 is relayed to a client that no longer exists.
-  socket.once('close', () => upstream.destroy());
+  socket.once('close', () => markClientGone());
   upstream.end();
 }
 

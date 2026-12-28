@@ -632,7 +632,7 @@ export function registerSseMultiplexRoutes(
         if (evictionFramesQueued && !res.destroyed && !res.writableEnded) {
           try {
             const forceCloseTimer = setTimeout(() => {
-              forceCloseSseResponse(res);
+              forceCloseSseResponse(res, closeReason ?? 'writer_idle_timeout');
             }, WRITER_IDLE_FORCE_CLOSE_GRACE_MS);
             forceCloseTimer.unref();
             const cancelForceClose = () => clearTimeout(forceCloseTimer);
@@ -643,10 +643,10 @@ export function registerSseMultiplexRoutes(
               clearTimeout(forceCloseTimer);
             }
           } catch {
-            forceCloseSseResponse(res);
+            forceCloseSseResponse(res, closeReason ?? 'writer_idle_timeout');
           }
         } else {
-          forceCloseSseResponse(res);
+          forceCloseSseResponse(res, closeReason ?? 'writer_idle_timeout');
         }
       }, checkIntervalMs);
       idleTimer.unref();

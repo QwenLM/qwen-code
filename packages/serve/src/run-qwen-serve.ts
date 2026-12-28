@@ -12244,7 +12244,7 @@ async function runQwenServeImpl(
       if (acpWsTransportAttached) return;
       pendingAudits.set(
         socket,
-        pendingUpgradeAudit(accessAudit, req.socket?.remoteAddress),
+        pendingUpgradeAudit(accessAudit, req.socket?.remoteAddress, req.url),
       );
       socket.once('close', () => finishPendingAudit(socket));
       if (preTransportUpgradeGateClosed) {

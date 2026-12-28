@@ -24,6 +24,7 @@ describe('qwen daemon audit', () => {
   let dir: string;
   let file: string;
   let output: string;
+  let errorOutput: string;
   const exitCode = process.exitCode;
 
   function register(
@@ -51,11 +52,15 @@ describe('qwen daemon audit', () => {
     vi.stubEnv('QWEN_RUNTIME_DIR', dir);
     file = path.join(dir, 'audit.log');
     output = '';
+    errorOutput = '';
     vi.spyOn(process.stdout, 'write').mockImplementation((text) => {
       output += String(text);
       return true;
     });
-    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.spyOn(process.stderr, 'write').mockImplementation((text) => {
+      errorOutput += String(text);
+      return true;
+    });
   });
 
   afterEach(async () => {
@@ -78,6 +83,22 @@ describe('qwen daemon audit', () => {
     await fs.writeFile(file, '{"n":1}\n{"n":2}\n');
     await run('--port', '4171', '--lines', '1');
     expect(output).toBe('{"n":2}\n');
+  });
+
+  it('accepts a fallback run audit path under the stable audits directory', async () => {
+    const daemonDir = path.join(dir, 'daemon');
+    const logPath = path.join(daemonDir, 'runs', 'run-abc', 'daemon.log');
+    const fallbackAudit = path.join(
+      daemonDir,
+      'audits',
+      'run-abc',
+      'audit.log',
+    );
+    await fs.mkdir(path.dirname(fallbackAudit), { recursive: true });
+    await fs.writeFile(fallbackAudit, '{"fallback":true}\n');
+    register(4170, fallbackAudit, logPath);
+    await run();
+    expect(output).toBe('{"fallback":true}\n');
   });
 
   it.each(['missing', 'wrong name', 'wrong directory', 'missing log'])(
@@ -135,6 +156,15 @@ describe('qwen daemon audit', () => {
       await fs.writeFile(other, 'private\n');
       await fs.link(other, file);
       await vi.waitFor(() => expect(output).toBe('second\nthird\n'));
+      await vi.waitFor(() =>
+        expect(errorOutput).toContain(
+          'refusing to read a hard-linked audit file',
+        ),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(
+        errorOutput.match(/refusing to read a hard-linked audit file/g),
+      ).toHaveLength(1);
       await fs.unlink(file);
       await fs.writeFile(file, 'fourth\n');
       await vi.waitFor(() => expect(output).toBe('second\nthird\nfourth\n'));

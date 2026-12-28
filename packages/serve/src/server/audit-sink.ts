@@ -5,7 +5,7 @@
  */
 
 import { constants, lstat, mkdir, open, rename } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { AccessAuditRecord, AccessAuditSink } from './access-audit.js';
 import { AuditActivity } from './audit-activity.js';
 
@@ -63,6 +63,17 @@ async function append(path: string, line: string, bytes: number) {
   }
 }
 
+function auditPathForDaemonLog(daemonLogPath: string): string {
+  if (!daemonLogPath) return '';
+  const logDirectory = dirname(daemonLogPath);
+  const runName = basename(logDirectory);
+  const parent = dirname(logDirectory);
+  if (basename(parent) === 'runs' && runName.startsWith('run-')) {
+    return join(dirname(parent), 'audits', runName, 'audit.log');
+  }
+  return join(logDirectory, 'audit.log');
+}
+
 export function createAccessAuditSink(
   daemonLogPath: string,
   options: {
@@ -70,8 +81,8 @@ export function createAccessAuditSink(
     stderr?: (message: string) => void;
   } = {},
 ): AccessAuditSink {
-  const directory = dirname(daemonLogPath);
-  const auditPath = daemonLogPath ? join(directory, 'audit.log') : '';
+  const auditPath = auditPathForDaemonLog(daemonLogPath);
+  const directory = auditPath ? dirname(auditPath) : dirname(daemonLogPath);
   const maxPendingBytes = options.maxPendingBytes ?? MAX_PENDING_BYTES;
   let pending = Promise.resolve();
   let pendingBytes = 0;

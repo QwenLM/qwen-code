@@ -20,7 +20,7 @@ const statusReload = vi.fn(async () => undefined);
 const summaryFixture = makeDaemonStatusReport({ detail: 'summary' });
 const fullFixture = makeDaemonStatusReport({ detail: 'full' });
 
-let baseUrl = 'http://localhost:4170';
+let baseUrl = window.location.origin;
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
     baseUrl,
@@ -158,7 +158,7 @@ describe('DaemonStatusDialog managed-local ops wiring', () => {
   let fetchMock: ReturnType<typeof createFetchMock>;
 
   beforeEach(() => {
-    baseUrl = 'http://localhost:4170';
+    baseUrl = window.location.origin;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -231,6 +231,11 @@ describe('DaemonStatusDialog managed-local ops wiring', () => {
       fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
       await click(refresh);
       expect(container.textContent).toContain('Could not load the access log');
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      await click(refresh);
+      expect(container.textContent).toContain(
+        'Access log is unavailable; file logging may be disabled.',
+      );
       fetchMock.mockResolvedValueOnce(
         Response.json({ records: [], droppedRecords: 0 }),
       );
@@ -238,6 +243,69 @@ describe('DaemonStatusDialog managed-local ops wiring', () => {
       expect(container.textContent).toContain('No results');
     },
   );
+
+  it('labels the overview as all records and keeps rows visible while refreshing', async () => {
+    await renderDialog(false);
+    const records = [
+      {
+        timestamp: '2026-12-15T00:00:00Z',
+        sourceIp: '192.0.2.9',
+        method: 'GET',
+        route: '/route-local',
+        status: 200,
+        auth: 'accepted',
+        transport: 'http',
+        outcome: 'allowed',
+        durationMs: 1,
+        remote: false,
+      },
+      {
+        timestamp: '2026-12-15T00:00:01Z',
+        sourceIp: '198.51.100.1',
+        method: 'GET',
+        route: '/route-remote',
+        status: 200,
+        auth: 'accepted',
+        transport: 'http',
+        outcome: 'allowed',
+        durationMs: 1,
+        remote: true,
+      },
+    ];
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ records, droppedRecords: 0, active: [] }),
+    );
+    const toggle = auditToggle()!;
+    await click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.getAttribute('aria-controls')).toBeTruthy();
+    expect(
+      container.querySelector(`#${toggle.getAttribute('aria-controls')}`),
+    ).not.toBeNull();
+    const panel = toggle.closest('section')!;
+    expect(panel.textContent).toContain('By source IP (2) · all records');
+    expect(panel.textContent).toContain('Snapshot at');
+    const [remote] = panel.querySelectorAll<HTMLElement>('[role="checkbox"]');
+    await click(remote!);
+    expect(panel.textContent).toContain('By source IP (2) · all records');
+    let resolveRefresh!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+    const refresh = Array.from(panel.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Refresh',
+    )!;
+    await click(refresh);
+    expect(panel.textContent).toContain('/route-remote');
+    await act(async () => {
+      resolveRefresh(Response.json({ records, droppedRecords: 0, active: [] }));
+    });
+    await vi.waitFor(() =>
+      expect(panel.textContent).toContain('/route-remote'),
+    );
+  });
 
   it('summarizes requests without WS closes and includes active-only IPs and alerts', async () => {
     await renderDialog(false);
@@ -277,6 +345,9 @@ describe('DaemonStatusDialog managed-local ops wiring', () => {
     );
     await click(auditToggle()!);
     const panel = auditToggle()!.closest('section')!;
+    expect(
+      panel.querySelector('aside[role="status"]')?.getAttribute('aria-label'),
+    ).toBe('Local daemon alerts');
     expect(panel.textContent).toContain('5+ auth failures in 60 seconds');
     expect(panel.textContent).toContain(
       'Remote IPs online: 1 · SSE: 2 · WS: 1',
@@ -360,7 +431,7 @@ describe('DaemonStatusDialog managed-local ops wiring', () => {
     ).toHaveLength(1);
     baseUrl = 'http://127.0.0.1:4180';
     await renderDialog(false);
-    expect(auditToggle()!.getAttribute('aria-expanded')).toBe('false');
+    expect(auditToggle()).toBeUndefined();
     expect(container.textContent).not.toContain('/route-10');
     baseUrl = 'https://external.example';
     await renderDialog(false);

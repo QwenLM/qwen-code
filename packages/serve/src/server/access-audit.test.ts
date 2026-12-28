@@ -9,23 +9,31 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { bearerAuth } from '../auth.js';
+import { CredentialStore } from '../local-control/credentials.js';
+import { forceCloseSseResponse } from '../routes/sse-events.js';
 import { AuditActivity } from './audit-activity.js';
 import {
   createAccessAuditSink,
   installAccessAuditMiddleware,
+  markAccessAuditClose,
+  pendingUpgradeAudit,
   type AccessAuditRecord,
 } from './access-audit.js';
 
-function fixture(token?: string) {
-  const app = express();
-  const events: AccessAuditRecord[] = [];
-  const sink = {
+function auditSink(events: AccessAuditRecord[]) {
+  return {
     activity: new AuditActivity(),
     getPath: () => 'audit.log',
     write: (record: AccessAuditRecord) => events.push(record),
   };
+}
+
+function fixture(token?: string) {
+  const app = express();
+  const events: AccessAuditRecord[] = [];
+  const sink = auditSink(events);
   let time = 0;
   installAccessAuditMiddleware(app, sink, () => time);
   installAccessAuditMiddleware(app, sink);
@@ -39,7 +47,7 @@ function fixture(token?: string) {
     res.write('data: private\n\n');
     res.end();
   });
-  return { app, events };
+  return { app, events, sink };
 }
 
 describe('front-door access audit', () => {
@@ -110,22 +118,175 @@ describe('front-door access audit', () => {
         .auth('valid', { type: 'bearer' })
         .expect(200);
       expect(sink.recent()).toEqual([]);
-      await request(app).get('/health').expect(401);
+      for (let i = 0; i < 5; i++) {
+        await request(app).get('/health').expect(401);
+      }
       await sink.close();
-      expect(sink.recent()).toMatchObject([
-        { method: 'GET', route: '/health', status: 401, auth: 'rejected' },
-      ]);
+      expect(sink.recent()).toHaveLength(5);
+      expect(sink.recent()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            method: 'GET',
+            route: '/health',
+            status: 401,
+            auth: 'none',
+          }),
+        ]),
+      );
+      expect(sink.activity.alerts).toEqual([]);
       const lines = (await readFile(path.join(directory, 'audit.log'), 'utf8'))
         .trim()
         .split('\n');
-      expect(lines).toHaveLength(1);
+      expect(lines).toHaveLength(5);
       expect(JSON.parse(lines[0])).toMatchObject({
         route: '/health',
         status: 401,
+        auth: 'none',
       });
     } finally {
       await sink.close();
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('marks verified browser cookie requests and CSRF rejections without counting auth failures', async () => {
+    const app = express();
+    const events: AccessAuditRecord[] = [];
+    const sink = auditSink(events);
+    installAccessAuditMiddleware(app, sink);
+    const credentials = new CredentialStore('token', {
+      allowBearer: true,
+      trustedBrowserOrigin: 'http://localhost:4170',
+      verifyCookieHeader: (cookie) =>
+        cookie?.includes('qwen_session=ok')
+          ? {
+              id: 'session-1',
+              providerId: 'provider-1',
+              providerType: 'oidc',
+              subject: 'user-1',
+              displayName: 'User',
+              createdAt: 1,
+              lastSeenAt: 1,
+              expiresAt: Number.MAX_SAFE_INTEGER,
+              idleExpiresAt: Number.MAX_SAFE_INTEGER,
+            }
+          : undefined,
+      registerSessionConnection: () => () => {},
+    });
+    app.use(bearerAuth(credentials));
+    app.post('/session/:id', (_req, res) => res.send('ok'));
+    await request(app)
+      .post('/session/1')
+      .set({
+        Cookie: 'qwen_session=ok',
+        Origin: 'http://localhost:4170',
+      })
+      .expect(200);
+    for (let i = 0; i < 5; i++) {
+      await request(app)
+        .post('/session/1')
+        .set({
+          Cookie: 'qwen_session=ok',
+          Origin: 'https://evil.example',
+        })
+        .expect(403);
+    }
+    expect(events).toMatchObject([
+      { auth: 'oauth-cookie', status: 200, outcome: 'allowed' },
+      ...Array(5).fill({
+        auth: 'oauth-cookie',
+        status: 403,
+        outcome: 'rejected',
+      }),
+    ]);
+    expect(sink.activity.alerts).toEqual([]);
+  });
+
+  it('classifies parked upgrade routes without recording the raw path or query', () => {
+    const events: AccessAuditRecord[] = [];
+    const sink = auditSink(events);
+    pendingUpgradeAudit(sink, '::ffff:10.0.0.2', '/acp?token=private')(503);
+    pendingUpgradeAudit(sink, '10.0.0.3', '/managed/acp')();
+    pendingUpgradeAudit(
+      sink,
+      '10.0.0.4',
+      '/api/agent/web-shell/v1/sessions/private-id/terminal',
+    )(503);
+    pendingUpgradeAudit(sink, '10.0.0.5', '/junk?key=private')(503);
+    expect(events).toMatchObject([
+      {
+        route: '/acp',
+        sourceIp: '10.0.0.2',
+        status: 503,
+        outcome: 'error',
+        auth: 'none',
+      },
+      {
+        route: '/managed/acp',
+        sourceIp: '10.0.0.3',
+        outcome: 'closed',
+        auth: 'none',
+      },
+      {
+        route: '/api/agent/web-shell/v1/sessions/:session/terminal',
+        sourceIp: '10.0.0.4',
+      },
+      { route: 'upgrade', sourceIp: '10.0.0.5' },
+    ]);
+    expect(JSON.stringify(events)).not.toContain('private');
+  });
+
+  it('skips successful static asset requests and keeps rejected known routes templated', async () => {
+    const app = express();
+    const events: AccessAuditRecord[] = [];
+    installAccessAuditMiddleware(app, auditSink(events));
+    app.use(bearerAuth('valid'));
+    app.get('/session/:id', (_req, res) => res.send('ok'));
+    app.get('/assets/x.js', (_req, res) =>
+      res.type('text/javascript').send('js'),
+    );
+    await request(app).get('/session/private-id/events').expect(401);
+    expect(events).toMatchObject([
+      { route: '/session/:id/events', status: 401, auth: 'rejected' },
+    ]);
+    await request(app)
+      .get('/assets/x.js')
+      .auth('valid', { type: 'bearer' })
+      .expect(200);
+    expect(events).toHaveLength(1);
+    expect(JSON.stringify(events)).not.toContain('private-id');
+  });
+
+  it('records server-initiated close reasons for revocation and forced SSE teardown', async () => {
+    const app = express();
+    const events: AccessAuditRecord[] = [];
+    installAccessAuditMiddleware(app, auditSink(events));
+    app.get('/revoked', (_req, res) => {
+      markAccessAuditClose(res, 'session_revoked');
+      res.end('partial');
+    });
+    app.get('/evicted', (_req, res) => {
+      res.type('text/event-stream');
+      res.flushHeaders();
+      forceCloseSseResponse(res, 'event_bus_evicted');
+    });
+    await request(app).get('/revoked').expect(200);
+    expect(events).toMatchObject([
+      { status: 200, outcome: 'closed', closeReason: 'session_revoked' },
+    ]);
+    await request(app)
+      .get('/evicted')
+      .catch(() => undefined);
+    await vi.waitFor(() =>
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            transport: 'sse',
+            outcome: 'closed',
+            closeReason: 'event_bus_evicted',
+          }),
+        ]),
+      ),
+    );
   });
 });

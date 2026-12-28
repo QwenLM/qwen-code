@@ -6,7 +6,7 @@
 
 import { useEffect, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import { isLoopbackHostname } from '../config/daemon';
+import { isLoopbackHostname, isPageOriginDaemon } from '../config/daemon';
 import { createDaemonRestRequest } from '../daemon/rest-request.js';
 import { useI18n } from '../i18n';
 
@@ -19,8 +19,9 @@ export interface AuditAlert {
 export function isLocalAuditTarget(baseUrl: string) {
   if (typeof baseUrl !== 'string') return false;
   try {
-    return isLoopbackHostname(
-      new URL(baseUrl, window.location.origin).hostname,
+    return (
+      isPageOriginDaemon(baseUrl) &&
+      isLoopbackHostname(new URL(baseUrl, window.location.origin).hostname)
     );
   } catch {
     return false;
@@ -28,23 +29,40 @@ export function isLocalAuditTarget(baseUrl: string) {
 }
 
 export function InboxAuditAlerts() {
+  const { t } = useI18n();
   const { baseUrl, token, client } = useWorkspace();
   const [alerts, setAlerts] = useState<AuditAlert[]>();
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     setAlerts(undefined);
+    setFailed(false);
     const request = createDaemonRestRequest(baseUrl, token, client);
     void request('/daemon/audit?alerts=1', { signal, cache: 'no-store' })
       .then(async (response) => {
-        if (!response.ok || signal.aborted) return;
+        if (signal.aborted) return;
+        if (!response.ok) {
+          setFailed(true);
+          return;
+        }
         const data = await response.json();
-        if (!signal.aborted && Array.isArray(data.alerts))
-          setAlerts(data.alerts);
+        if (signal.aborted) return;
+        if (Array.isArray(data.alerts)) setAlerts(data.alerts);
+        else setFailed(true);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!signal.aborted) setFailed(true);
+      });
     return () => controller.abort();
   }, [baseUrl, token, client]);
+  if (failed) {
+    return (
+      <div role="status" className="text-xs text-muted-foreground">
+        {t('daemon.audit.alertsFailed')}
+      </div>
+    );
+  }
   return <DaemonAuditAlerts alerts={alerts} />;
 }
 
@@ -52,7 +70,11 @@ export function DaemonAuditAlerts({ alerts }: { alerts?: AuditAlert[] }) {
   const { t, language } = useI18n();
   if (!alerts?.length) return null;
   return (
-    <aside className="max-h-36 shrink-0 overflow-auto rounded-md bg-muted p-2 text-xs">
+    <aside
+      role="status"
+      aria-label={t('daemon.audit.alerts')}
+      className="max-h-36 shrink-0 overflow-auto rounded-md bg-muted p-2 text-xs"
+    >
       <strong>
         {t('daemon.audit.alerts')} ({alerts.length})
       </strong>

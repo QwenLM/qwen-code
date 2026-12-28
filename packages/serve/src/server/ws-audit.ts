@@ -14,7 +14,8 @@ export interface WsAudit {
   auth: AccessAuditRecord['auth'];
   opened(): void;
   reject(status?: number): void;
-  error(): void;
+  error(status?: number): void;
+  close(reason?: string): void;
 }
 
 export function startWsAudit(
@@ -29,6 +30,7 @@ export function startWsAudit(
   const sourceIp = req.socket.remoteAddress?.replace(/^::ffff:(?=\d+\.)/i, '');
   const traceId = extractInboundTraceId(req.headers);
   let state: 'pending' | 'opened' | 'done' = 'pending';
+  let closeReason: string | undefined;
   function record(outcome: AccessAuditRecord['outcome'], status?: number) {
     if (state === 'done' || (state === 'opened' && outcome !== 'closed'))
       return;
@@ -45,6 +47,7 @@ export function startWsAudit(
       auth: audit.auth,
       outcome,
       ...(status === undefined ? {} : { status }),
+      ...(closeReason === undefined ? {} : { closeReason }),
       durationMs: Math.round(performance.now() - startedAt),
     });
   }
@@ -52,11 +55,20 @@ export function startWsAudit(
     auth: 'none',
     opened: () => record('opened', 101),
     reject: (status) => record('rejected', status),
-    error: () => record('error'),
+    error: (status) => record('error', status),
+    close: (reason) => {
+      if (reason !== undefined) closeReason = reason;
+      record('closed');
+    },
   };
-  // ws may reject a malformed handshake without invoking handleUpgrade's callback.
-  req.socket.once('close', () =>
-    record(state === 'opened' ? 'closed' : 'rejected'),
-  );
+  req.socket.once('end', () => {
+    if (state === 'pending') {
+      setImmediate(() => audit.close('client_half_close'));
+    }
+  });
+  req.socket.once('error', () => audit.close('client_disconnect'));
+  req.socket.once('close', () => {
+    setImmediate(() => audit.close());
+  });
   return audit;
 }

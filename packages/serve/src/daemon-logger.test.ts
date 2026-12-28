@@ -28,6 +28,7 @@ import {
   initDaemonLogger,
   type DaemonLogger,
 } from './daemon-logger.js';
+import { createAccessAuditSink } from './server/audit-sink.js';
 
 // The access log's message text. The mirror policy keys on the emitter's
 // explicit opt-in, not on this string, so one case below logs the same text
@@ -2058,6 +2059,56 @@ describe('initDaemonLogger fallback retention', () => {
     expect(readFileSync(path.join(runsDir, 'recent-fallback'), 'utf8')).toBe(
       'run-33333333333333333333333333333333\n',
     );
+    await stable.close();
+  });
+
+  it('keeps fallback access audit files outside the retention-managed runs directory', async () => {
+    const stable = await createLogger({
+      boundWorkspace: '/w',
+      baseDir: tmp,
+      runId: '11111111111111111111111111111111',
+      stderr: () => {},
+      policy: { stableAcquireBudgetMs: 0 },
+    });
+    const first = await createLogger({
+      boundWorkspace: '/w',
+      baseDir: tmp,
+      runId: '22222222222222222222222222222222',
+      stderr: () => {},
+      policy: { stableAcquireBudgetMs: 0 },
+    });
+    const sink = createAccessAuditSink(first.getLogPath());
+    const auditPath = path.join(
+      tmp,
+      'daemon',
+      'audits',
+      'run-22222222222222222222222222222222',
+      'audit.log',
+    );
+    expect(sink.getPath()).toBe(auditPath);
+    sink.write({
+      kind: 'http_request',
+      timestamp: '2026-12-28T00:00:00Z',
+      requestId: 'retained',
+      transport: 'http',
+      method: 'GET',
+      route: '/',
+      status: 200,
+      durationMs: 1,
+      outcome: 'allowed',
+    });
+    await sink.close();
+    await first.close();
+    const second = await createLogger({
+      boundWorkspace: '/w',
+      baseDir: tmp,
+      runId: '33333333333333333333333333333333',
+      stderr: () => {},
+      policy: { stableAcquireBudgetMs: 0 },
+    });
+    await second.close();
+    expect(existsSync(auditPath)).toBe(true);
+    expect(readFileSync(auditPath, 'utf8')).toContain('"route":"/"');
     await stable.close();
   });
 

@@ -1735,7 +1735,7 @@ export function mountAcpHttp(
         !isPluralAcpShape &&
         !isPluralVoiceShape
       ) {
-        logReject('unknown-path');
+        logReject(`unknown-path ${logSafe(rawPath)}`);
         audit?.reject();
         socket.destroy();
         return;
@@ -2007,6 +2007,7 @@ export function mountAcpHttp(
       if (isCdpPath) {
         wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
           audit?.opened();
+          ws.once('close', (code) => audit?.close(`ws_${code}`));
           bindBrowserSessionWs(ws);
           if (disposed) {
             ws.close(1012, 'Server shutting down');
@@ -2061,6 +2062,7 @@ export function mountAcpHttp(
         }
         wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
           audit?.opened();
+          ws.once('close', (code) => audit?.close(`ws_${code}`));
           bindBrowserSessionWs(ws);
           if (disposed) {
             ws.close(1012, 'Server shutting down');
@@ -2185,6 +2187,7 @@ export function mountAcpHttp(
 
       wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
         audit?.opened();
+        ws.once('close', (code) => audit?.close(`ws_${code}`));
         bindBrowserSessionWs(ws);
         if (disposed) {
           ws.close(1012, 'Server shutting down');

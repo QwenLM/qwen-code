@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Application, Response } from 'express';
 import { getDaemonTelemetryInboundTraceId } from './telemetry-context.js';
+import { resolveDaemonTelemetryRoute } from './telemetry.js';
 
 export { createAccessAuditSink } from './audit-sink.js';
 
@@ -51,7 +52,23 @@ export interface AccessAuditSink {
   };
 }
 
-export function pendingUpgradeAudit(sink: AccessAuditSink, address?: string) {
+export function classifyUpgradeAuditRoute(rawUrl: string | undefined): string {
+  const pathname = (rawUrl ?? '').split('?', 1)[0] ?? '';
+  if (pathname === '/acp') return '/acp';
+  if (pathname === '/managed/acp') return '/managed/acp';
+  if (/^\/api\/agent\/web-shell\/v1\/sessions\/[^/]+\/terminal$/.test(pathname))
+    return '/api/agent/web-shell/v1/sessions/:session/terminal';
+  if (/^\/(?:workspaces?)\/[^/]+\/acp$/.test(pathname))
+    return '/workspaces/:workspace/acp';
+  if (pathname === '/cdp') return '/cdp';
+  return 'upgrade';
+}
+
+export function pendingUpgradeAudit(
+  sink: Pick<AccessAuditSink, 'write'>,
+  address?: string,
+  rawUrl?: string,
+) {
   const started = performance.now();
   return (status?: number) =>
     sink.write({
@@ -62,11 +79,17 @@ export function pendingUpgradeAudit(sink: AccessAuditSink, address?: string) {
       sourceIp: address?.replace(/^::ffff:(?=\d+\.)/i, ''),
       auth: 'none',
       method: 'GET',
-      route: 'pre-transport',
+      route: classifyUpgradeAuditRoute(rawUrl),
       status,
       outcome: status ? 'error' : 'closed',
       durationMs: Math.round(performance.now() - started),
     });
+}
+
+const closeOverrides = new WeakMap<Response, string>();
+
+export function markAccessAuditClose(response: Response, reason: string): void {
+  closeOverrides.set(response, reason);
 }
 
 const authentication = new WeakMap<Response, AccessAuditAuth>();
@@ -123,18 +146,31 @@ export function installAccessAuditMiddleware(
       res.off('close', finish);
       const status = res.headersSent ? res.statusCode : undefined;
       if (method === 'GET' && path === '/health' && status === 200) return;
+      if (
+        (method === 'GET' || method === 'HEAD') &&
+        (path.startsWith('/assets/') || path === '/favicon.ico') &&
+        status !== undefined &&
+        status < 400
+      )
+        return;
       const sse = isSse();
       const template: unknown = req.route?.path;
+      const telemetryRoute = resolveDaemonTelemetryRoute(req)?.route;
       const route =
         typeof template === 'string'
           ? template
-          : /^\/(?:health|capabilities|daemon\/status|session|acp|workspaces)?$/.test(
-                path,
-              )
-            ? path
-            : path.startsWith('/managed/')
-              ? '/managed/*'
-              : 'unmatched';
+          : telemetryRoute
+            ? telemetryRoute.replace(/^[A-Z]+ /, '')
+            : /^\/(?:health|capabilities|daemon\/status|session|acp|workspaces)?$/.test(
+                  path,
+                )
+              ? path
+              : path.startsWith('/managed/')
+                ? '/managed/*'
+                : 'unmatched';
+      const serverCloseReason = closeOverrides.get(res);
+      const interrupted =
+        !res.writableFinished || serverCloseReason !== undefined;
       sink.write({
         kind: 'http_request',
         timestamp: new Date().toISOString(),
@@ -147,14 +183,16 @@ export function installAccessAuditMiddleware(
         route,
         status,
         durationMs: Math.max(0, Math.round(now() - start)),
-        outcome: !res.writableFinished
+        outcome: interrupted
           ? 'closed'
           : res.statusCode >= 500
             ? 'error'
             : res.statusCode >= 400
               ? 'rejected'
               : 'allowed',
-        ...(!res.writableFinished && { closeReason: 'client_disconnect' }),
+        ...(interrupted && {
+          closeReason: serverCloseReason ?? 'client_disconnect',
+        }),
       });
     };
     res.once('finish', finish);
