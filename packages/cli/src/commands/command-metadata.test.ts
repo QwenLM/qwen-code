@@ -41,8 +41,7 @@ const expected = [
   {
     key: 'backup',
     command: 'backup',
-    describe:
-      'Back up and restore Qwen data in a directory (no OSS or Managed)',
+    describe: 'Back up and restore Qwen data or offline Managed H2',
     aliases: [],
   },
   {

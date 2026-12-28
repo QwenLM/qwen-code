@@ -20,7 +20,6 @@ import {
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
-import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { SessionChanges } from './git/changes/SessionChanges';
 import { CommitChanges } from './git/index/CommitChanges';
 import { BranchesRemotes } from './git/refs/BranchesRemotes';
@@ -194,8 +193,10 @@ function Repository({
     } catch (error) {
       if (
         !signal.aborted &&
-        error instanceof JavaManagedAgentHttpError &&
-        [401, 403, 404].includes(error.status)
+        typeof error === 'object' &&
+        error !== null &&
+        'status' in error &&
+        (error.status === 401 || error.status === 403 || error.status === 404)
       )
         setRevoked(true);
       throw error;
@@ -213,12 +214,12 @@ function Repository({
     (panel === 'refs' && !canRefs)
       ? 'diff'
       : panel;
+  const inspectAvailable = Boolean(inspect);
+  const diffTabRef = useRef<HTMLButtonElement>(null);
+  const lastDialogFocusRef = useRef<Element | null>(null);
+  const prevTabs = useRef({ inspectAvailable, canIndex, canRefs });
   useEffect(() => {
-    if (activePanel !== panel) {
-      setPanel(activePanel);
-      const result = statusResultRef.current;
-      if (result && isFocusUnclaimed(result.getRootNode())) result.focus();
-    }
+    if (activePanel !== panel) setPanel(activePanel);
   }, [panel, activePanel]);
   const [snapshot, setSnapshot] = useState<{
     read: ReadGit;
@@ -231,6 +232,44 @@ function Repository({
   const focusResultOnCommit = useRef(false);
   const retryButtonRef = useRef<HTMLButtonElement>(null);
   const statusResultRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const rootNode = statusResultRef.current?.getRootNode();
+    if (!rootNode) return;
+    const record = (event: Event) => {
+      if (event.target && (event.target as Node).nodeType === 1)
+        lastDialogFocusRef.current = event.target as Element;
+    };
+    rootNode.addEventListener('focusin', record, true);
+    return () => rootNode.removeEventListener('focusin', record, true);
+  }, [snapshot]);
+  useLayoutEffect(() => {
+    const dropped =
+      (prevTabs.current.inspectAvailable && !inspectAvailable) ||
+      (prevTabs.current.canIndex && !canIndex) ||
+      (prevTabs.current.canRefs && !canRefs);
+    prevTabs.current = { inspectAvailable, canIndex, canRefs };
+    if (!dropped) return;
+    const last = lastDialogFocusRef.current;
+    if (!last || last.isConnected) return;
+    queueMicrotask(() => {
+      const button = diffTabRef.current;
+      if (last.isConnected || !button?.isConnected) return;
+      const root = button.getRootNode();
+      const active =
+        root instanceof Document || root instanceof ShadowRoot
+          ? root.activeElement
+          : null;
+      const isCloseFallback =
+        active &&
+        (active as Element).getAttribute?.('data-slot') === 'dialog-close';
+      if (
+        isFocusUnclaimed(root) ||
+        active === button.closest('[role="dialog"]') ||
+        isCloseFallback
+      )
+        button.focus();
+    });
+  }, [inspectAvailable, canIndex, canRefs]);
   useEffect(() => {
     const controller = new AbortController();
     setStatusLoading(true);
@@ -254,8 +293,11 @@ function Repository({
           setSnapshot({
             read,
             notRepo:
-              error instanceof JavaManagedAgentHttpError &&
-              error.code === 'workspace_git_not_repository',
+              typeof error === 'object' &&
+              error !== null &&
+              (error as { status?: unknown }).status === 409 &&
+              (error as { code?: unknown }).code ===
+                'workspace_git_not_repository',
           });
         }
       });
@@ -336,6 +378,7 @@ function Repository({
             (name === 'refs' && !canRefs) ? null : (
               <Button
                 key={name}
+                ref={name === 'diff' ? diffTabRef : undefined}
                 variant={activePanel === name ? 'secondary' : 'ghost'}
                 aria-pressed={activePanel === name}
                 onClick={() => setPanel(name)}

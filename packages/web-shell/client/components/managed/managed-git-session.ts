@@ -9,6 +9,15 @@ import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
+import { normalizeGitCwd } from './managed-workspace-git';
+
+function sameRelativeCwd(a: string, b: string): boolean {
+  try {
+    return normalizeGitCwd(a) === normalizeGitCwd(b);
+  } catch {
+    return false;
+  }
+}
 
 export function useManagedGitCatalog(provider: ManagedAgentProvider) {
   // Sidebar reconciliation can replace a newer worktree revision with cached detail.
@@ -55,13 +64,13 @@ export function resolveManagedGitSession(
     tree.id !== detail.id ||
     tree.sessionId !== detail.sessionId ||
     tree.workspaceId !== detail.workspaceId ||
-    tree.cwdRelative !== detail.cwdRelative ||
+    !sameRelativeCwd(tree.cwdRelative, detail.cwdRelative) ||
     tree.baseCommit !== detail.baseCommit ||
     tree.revision !== detail.revision ||
     tree.state !== 'ready' ||
     detail.state !== 'ready' ||
     target.workspace?.workspaceId !== tree.workspaceId ||
-    target.workspace.cwdRelative !== tree.cwdRelative ||
+    !sameRelativeCwd(target.workspace.cwdRelative, tree.cwdRelative) ||
     (target.workspace.state && target.workspace.state !== 'ready')
   )
     return undefined;

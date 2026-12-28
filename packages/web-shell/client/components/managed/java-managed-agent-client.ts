@@ -1439,6 +1439,18 @@ export class JavaManagedAgentClient {
     );
   }
 
+  getToolDetailsBatch(
+    sessionId: string,
+    itemIds: readonly string[],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellToolDetailsBatchResponse']>(
+      '/tool-details/batch-get',
+      { sessionId, itemIds: [...itemIds] },
+      signal,
+    );
+  }
+
   getToolResult(sessionId: string, itemId: string, signal?: AbortSignal) {
     return this.post<ManagedToolResultResponse>(
       '/tool-results/get',

@@ -12,6 +12,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
+import { useManagedGitDialog } from './use-managed-git-dialog';
 
 vi.mock('../ChatEditor', () => ({ ChatEditor: () => null }));
 
@@ -189,3 +190,282 @@ it('keeps the Git target while typing and publishes only the final directory', a
     [{ workspaceId: 'ws-a', cwdRelative: 'src' }],
   ]);
 });
+
+it('publishes the active selection when onGitSelection becomes available', async () => {
+  const { provider, root, onGitSelection } = setup();
+  const view = (callback: typeof onGitSelection | undefined) => (
+    <I18nProvider language="en">
+      <WorkspaceBindingCreator
+        provider={provider}
+        clientId="client"
+        onCreated={vi.fn()}
+        onGitSelection={callback}
+      />
+    </I18nProvider>
+  );
+  await act(async () => root.render(view(undefined)));
+  await act(flush);
+  onGitSelection.mockClear();
+  await act(async () => root.render(view(onGitSelection)));
+  expect(onGitSelection).toHaveBeenLastCalledWith({
+    workspaceId: 'ws-a',
+    cwdRelative: '.',
+  });
+});
+
+it('suspends publication when an on-page retention get fails transiently until reload confirms', async () => {
+  sessionStorage.setItem(
+    'qwen-managed-workspace-selection:git-creator',
+    'ws-a',
+  );
+  const { render, container, onGitSelection, provider, get } = setup();
+  get
+    .mockReset()
+    .mockResolvedValueOnce(workspace)
+    .mockRejectedValueOnce(new Error('503 busy'))
+    .mockResolvedValue(workspace);
+  await render();
+  expect(onGitSelection).toHaveBeenLastCalledWith({
+    workspaceId: 'ws-a',
+    cwdRelative: '.',
+  });
+  const refresh = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Refresh',
+  )!;
+  onGitSelection.mockClear();
+  await act(async () => refresh.click());
+  await act(flush);
+  expect(onGitSelection).not.toHaveBeenCalled();
+  await act(async () => refresh.click());
+  await act(flush);
+  expect(onGitSelection).toHaveBeenLastCalledWith({
+    workspaceId: 'ws-a',
+    cwdRelative: '.',
+  });
+  expect(provider.workspaceBinding?.get).toBe(get);
+});
+
+it('resumes publication when an explicit request confirms the same workspace after retention failure', async () => {
+  sessionStorage.setItem(
+    'qwen-managed-workspace-selection:git-creator',
+    'ws-a',
+  );
+  const { render, container, onGitSelection, get } = setup();
+  get
+    .mockReset()
+    .mockResolvedValueOnce(workspace)
+    .mockRejectedValueOnce(new Error('503 busy'))
+    .mockResolvedValue(workspace);
+  await render();
+  onGitSelection.mockClear();
+  const refresh = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Refresh',
+  )!;
+  await act(async () => refresh.click());
+  await act(flush);
+  expect(onGitSelection).not.toHaveBeenCalled();
+  await render('ws-a');
+  await act(flush);
+  expect(onGitSelection).toHaveBeenLastCalledWith({
+    workspaceId: 'ws-a',
+    cwdRelative: '.',
+  });
+});
+
+it('keeps retention publication suspended when a subsequent list reload fails', async () => {
+  sessionStorage.setItem(
+    'qwen-managed-workspace-selection:git-creator',
+    'ws-a',
+  );
+  const { render, container, onGitSelection, get, provider } = setup();
+  get
+    .mockReset()
+    .mockResolvedValueOnce(workspace)
+    .mockRejectedValueOnce(new Error('503 busy'));
+  await render();
+  onGitSelection.mockClear();
+  vi.mocked(provider.workspaceBinding!.list).mockRejectedValueOnce(
+    new Error('list unavailable'),
+  );
+  const refresh = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Refresh',
+  )!;
+  await act(async () => refresh.click());
+  await act(flush);
+  await act(flush);
+  expect(onGitSelection).not.toHaveBeenCalled();
+});
+
+it('clears publication when an explicit request for a suspended target fails and removes it from items', async () => {
+  sessionStorage.setItem(
+    'qwen-managed-workspace-selection:git-creator',
+    'ws-a',
+  );
+  const { render, container, onGitSelection, get } = setup();
+  get
+    .mockReset()
+    .mockResolvedValueOnce(workspace)
+    .mockRejectedValueOnce(new Error('503 busy'))
+    .mockRejectedValue(new Error('explicit load failed'));
+  await render();
+  onGitSelection.mockClear();
+  const refresh = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Refresh',
+  )!;
+  await act(async () => refresh.click());
+  await act(flush);
+  await act(async () => render('ws-a'));
+  await act(flush);
+  expect(onGitSelection).toHaveBeenLastCalledWith(undefined);
+});
+
+it('clears retention suspension when the list reload explicit get fails before external get starts', async () => {
+  sessionStorage.setItem(
+    'qwen-managed-workspace-selection:git-creator',
+    'ws-a',
+  );
+  const { render, container, onGitSelection, get, provider } = setup();
+  const page = {
+    data: [workspace],
+    defaultWorkspace: workspace,
+    supported: true,
+  };
+  let phase: 'initial' | 'suspend' | 'explicit' = 'initial';
+  let listSignal: AbortSignal | undefined;
+  get
+    .mockReset()
+    .mockImplementation((_id: string, options?: { signal?: AbortSignal }) => {
+      if (phase === 'initial') return Promise.resolve(workspace);
+      if (phase === 'suspend') return Promise.reject(new Error('503 busy'));
+      return listSignal !== undefined && options?.signal === listSignal
+        ? Promise.reject(new Error('explicit 404'))
+        : new Promise(() => {});
+    });
+  vi.mocked(provider.workspaceBinding!.list).mockImplementation(
+    async (request: { signal?: AbortSignal }) => {
+      if (phase === 'explicit') listSignal = request?.signal;
+      return page;
+    },
+  );
+  await render();
+  onGitSelection.mockClear();
+  const refresh = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Refresh',
+  )!;
+  phase = 'suspend';
+  await act(async () => refresh.click());
+  await act(flush);
+  expect(onGitSelection).not.toHaveBeenCalled();
+  listSignal = undefined;
+  phase = 'explicit';
+  await render('ws-a');
+  await act(async () => refresh.click());
+  await act(flush);
+  expect(onGitSelection).toHaveBeenLastCalledWith(undefined);
+});
+
+it.each([
+  { pendingWorkspace: 'ws-a', visible: true },
+  { pendingWorkspace: 'ws-missing', visible: false },
+])(
+  'aligns Git discovery and status reads with the pending attempt banner ($pendingWorkspace)',
+  async ({ pendingWorkspace, visible }) => {
+    sessionStorage.setItem(
+      'qwen-managed-workspace-create:git-creator',
+      JSON.stringify({
+        agentId: 'agent',
+        workspaceId: pendingWorkspace,
+        cwdRelative: 'services/api',
+        input: [{ type: 'text', text: 'hi' }],
+        clientId: 'client',
+        idempotencyKey: 'idem-pending-1',
+      }),
+    );
+    onTestFinished(() => {
+      sessionStorage.removeItem('qwen-managed-workspace-create:git-creator');
+    });
+    const { root, provider } = setup();
+    const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+    const readWorkspaceGit = vi.fn().mockResolvedValue({
+      operation: 'status',
+      data: {
+        v: 2,
+        branch: 'main',
+        detached: false,
+        hasHead: true,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicted: 0,
+      },
+    });
+    provider.gitDiscovery = {
+      capabilities,
+      readWorkspaceGit,
+    };
+    let openGit:
+      | ((
+          target: { workspaceId: string; cwdRelative: string },
+          trigger: HTMLButtonElement | null,
+        ) => void)
+      | undefined;
+    let sidebarTarget: { workspaceId: string; cwdRelative: string } | undefined;
+    function Harness() {
+      const git = useManagedGitDialog({ provider, interactive: true });
+      openGit = git.openGit;
+      sidebarTarget = git.gitWorkspace;
+      return (
+        <>
+          <WorkspaceBindingCreator
+            provider={provider}
+            clientId="client"
+            onCreated={vi.fn()}
+            onGitSelection={git.onGitSelection}
+          />
+          {git.gitDialog}
+        </>
+      );
+    }
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <Harness />
+        </I18nProvider>,
+      ),
+    );
+    await act(flush);
+    if (!visible) {
+      expect(sidebarTarget).toBeUndefined();
+      expect(
+        capabilities.mock.calls.some(
+          ([scope]) => scope.workspaceId === 'ws-missing',
+        ),
+      ).toBe(false);
+      return;
+    }
+    expect(sidebarTarget).toEqual({
+      workspaceId: 'ws-a',
+      cwdRelative: 'services/api',
+    });
+    expect(
+      capabilities.mock.calls.every(
+        ([scope]) =>
+          scope.workspaceId === 'ws-a' && scope.cwdRelative === 'services/api',
+      ),
+    ).toBe(true);
+    const trigger = document.body.appendChild(document.createElement('button'));
+    await act(async () =>
+      openGit?.({ workspaceId: 'ws-a', cwdRelative: 'services/api' }, trigger),
+    );
+    trigger.remove();
+    await act(flush);
+    expect(readWorkspaceGit).toHaveBeenCalledWith(
+      {
+        workspaceId: 'ws-a',
+        cwdRelative: 'services/api',
+        operation: 'status',
+      },
+      expect.any(AbortSignal),
+    );
+  },
+);

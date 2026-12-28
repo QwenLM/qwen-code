@@ -23,6 +23,7 @@ import {
 import { resolveBrowserArtifactSave } from './managed-artifact-download';
 import { validateManagedComponentTimingsSnapshot } from './managed-component-timings-client';
 import { MAX_SAFE_TIMESTAMP_MS } from './managed-usage-timeline';
+import { MANAGED_TOOL_DETAILS_MAX_BATCH_ITEMS } from './managed-tool-details';
 import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-client';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
@@ -54,6 +55,7 @@ export interface JavaManagedAgentProviderOptions
   enableWorkspaceBinding?: boolean;
   /** Opt in only when the server and workers support Managed Git reads. */
   enableWorkspaceGit?: boolean;
+  /** Standalone read discovery; takes precedence over enableWorkspaceGit without exposing credentials. */
   discoverWorkspaceGit?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;
@@ -1432,6 +1434,9 @@ export function createJavaManagedAgentProvider(
     toolDetails: {
       get: (sessionId, itemId, request) =>
         client.getToolDetails(sessionId, itemId, request.signal),
+      getBatch: (sessionId, itemIds, request) =>
+        client.getToolDetailsBatch(sessionId, itemIds, request.signal),
+      maxBatchItems: MANAGED_TOOL_DETAILS_MAX_BATCH_ITEMS,
     },
     terminal: {
       ticket: (sessionId, terminalId, request) =>

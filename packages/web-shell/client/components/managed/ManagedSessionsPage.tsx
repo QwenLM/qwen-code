@@ -1250,13 +1250,7 @@ function ManagedSessionsContent({
     workspaceId,
     sessionId,
     interactive,
-    summary:
-      sessionEnded ||
-      detail.signals?.session?.final ||
-      detail.stoppedLeg ||
-      Object.values(detail.signals ?? {}).some((signal) => signal.authFailure)
-        ? undefined
-        : summary,
+    summary: filesTerminated ? undefined : summary,
     findSession: (id) => {
       const target =
         lifecycleSummaries.find((s) => s.sessionId === id) ??

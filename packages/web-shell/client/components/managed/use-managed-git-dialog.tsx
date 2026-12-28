@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { JavaManagedAgentHttpError } from './java-managed-agent-client';
+import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
 import type {
@@ -32,14 +32,16 @@ function sameGitScope(a: GitScope, b: GitScope): boolean {
   );
 }
 
-function isAccessLoss(error: unknown): boolean {
-  return (
-    error instanceof JavaManagedAgentHttpError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 408 &&
-    error.status !== 429
-  );
+function httpErrorInfo(error: unknown): { status?: unknown; code?: unknown } {
+  return typeof error === 'object' && error !== null ? error : {};
+}
+
+function normalizedGitCwd(value: string): string | undefined {
+  try {
+    return normalizeGitCwd(value);
+  } catch {
+    return undefined;
+  }
 }
 
 function sessionScope(
@@ -49,12 +51,18 @@ function sessionScope(
   const { sessionId, workspace, worktree } = session;
   const { workspaceId, cwdRelative, state } = workspace;
   if (state !== undefined && state !== 'ready') return;
-  if (!worktree) return { sessionId, workspaceId, cwdRelative };
+  const normalizedCwd = normalizedGitCwd(cwdRelative);
+  const worktreeCwd = worktree
+    ? normalizedGitCwd(worktree.cwdRelative)
+    : undefined;
+  if (normalizedCwd === undefined || (worktree && worktreeCwd === undefined))
+    return;
+  if (!worktree) return { sessionId, workspaceId, cwdRelative: normalizedCwd };
   if (
     worktree.state !== 'ready' ||
     worktree.sessionId !== sessionId ||
     worktree.workspaceId !== workspaceId ||
-    worktree.cwdRelative !== cwdRelative ||
+    worktreeCwd !== normalizedCwd ||
     !worktree.id ||
     !Number.isSafeInteger(worktree.revision) ||
     worktree.revision < 1
@@ -63,7 +71,7 @@ function sessionScope(
   return {
     sessionId,
     workspaceId,
-    cwdRelative,
+    cwdRelative: normalizedCwd,
     worktreeId: worktree.id,
     worktreeRevision: worktree.revision,
   };
@@ -88,6 +96,13 @@ export function useManagedGitDialog({
 }) {
   const [selection, setSelection] = useState<Workspace>();
   const discovery = provider.gitDiscovery;
+  const selectionInactive = sessionId !== undefined || !interactive;
+  const [wasSelectionInactive, setWasSelectionInactive] =
+    useState(selectionInactive);
+  if (selectionInactive !== wasSelectionInactive) {
+    setWasSelectionInactive(selectionInactive);
+    if (selectionInactive) setSelection(undefined);
+  }
   const selected: GitScope | undefined =
     sessionId !== undefined
       ? summary?.sessionId === sessionId
@@ -134,51 +149,66 @@ export function useManagedGitDialog({
   grantRef.current = grant;
   useEffect(() => {
     if (!key || !discovery) return;
+    const scopeKey = key;
+    const probeDiscovery = discovery;
     const abort = new AbortController();
     probeRef.current = abort;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
-    const run = () => {
+    function onError(error: unknown) {
       if (abort.signal.aborted) return;
-      void discovery
-        .capabilities(JSON.parse(key) as GitScope, abort.signal)
-        .then(
-          ({ gitInspect }) => {
-            if (abort.signal.aborted) return;
-            setGrant((current) =>
-              current !== undefined &&
-              current.key === key &&
-              current.discovery === discovery &&
-              current.gitInspect === gitInspect
-                ? current
-                : { key, discovery, gitInspect },
-            );
-          },
-          (error: unknown) => {
-            if (abort.signal.aborted) return;
-            if (
-              isAccessLoss(error) ||
-              error instanceof InvalidWorkspaceGitCapabilitiesError
-            ) {
-              setGrant((current) =>
-                current !== undefined &&
-                current.key === key &&
-                current.discovery === discovery
-                  ? undefined
-                  : current,
-              );
-            } else if (
-              (grantRef.current === undefined ||
-                grantRef.current.key !== key ||
-                grantRef.current.discovery !== discovery) &&
-              attempt < 2
-            ) {
-              timer = setTimeout(run, attempt === 0 ? 2000 : 5000);
-              attempt++;
-            }
-          },
+      if (
+        isNonRetryableClientError(error) ||
+        error instanceof InvalidWorkspaceGitCapabilitiesError
+      ) {
+        setGrant((current) =>
+          current !== undefined &&
+          current.key === key &&
+          current.discovery === discovery
+            ? undefined
+            : current,
         );
-    };
+      } else if (
+        (grantRef.current === undefined ||
+          grantRef.current.key !== key ||
+          grantRef.current.discovery !== discovery) &&
+        attempt < 2
+      ) {
+        timer = setTimeout(run, attempt === 0 ? 2000 : 5000);
+        attempt++;
+      }
+    }
+    function run() {
+      if (abort.signal.aborted) return;
+      void Promise.resolve()
+        .then(() => {
+          if (abort.signal.aborted) return;
+          return probeDiscovery.capabilities(
+            JSON.parse(scopeKey) as GitScope,
+            abort.signal,
+          );
+        })
+        .then((result) => {
+          if (abort.signal.aborted) return;
+          if (!result || typeof result.gitInspect !== 'boolean') {
+            onError(
+              new InvalidWorkspaceGitCapabilitiesError(
+                'Invalid workspace Git capabilities',
+              ),
+            );
+            return;
+          }
+          const { gitInspect } = result;
+          setGrant((current) =>
+            current !== undefined &&
+            current.key === scopeKey &&
+            current.discovery === probeDiscovery &&
+            current.gitInspect === gitInspect
+              ? current
+              : { key: scopeKey, discovery: probeDiscovery, gitInspect },
+          );
+        }, onError);
+    }
     const recheck = () => setRefresh((n) => n + 1);
     window.addEventListener('focus', recheck);
     run();
@@ -221,21 +251,18 @@ export function useManagedGitDialog({
               try {
                 return await discovery.inspectWorkspaceGit!(request, signal);
               } catch (error) {
-                if (
-                  !signal?.aborted &&
-                  error instanceof JavaManagedAgentHttpError &&
-                  (error.status === 401 ||
-                    error.status === 403 ||
-                    error.status === 404)
-                ) {
-                  probeRef.current?.abort();
-                  setGrant((current) =>
-                    current !== undefined &&
-                    current.key === key &&
-                    current.discovery === discovery
-                      ? { ...current, gitInspect: false }
-                      : current,
-                  );
+                if (!signal?.aborted) {
+                  const { status } = httpErrorInfo(error);
+                  if (status === 401 || status === 403 || status === 404) {
+                    probeRef.current?.abort();
+                    setGrant((current) =>
+                      current !== undefined &&
+                      current.key === key &&
+                      current.discovery === discovery
+                        ? { ...current, gitInspect: false }
+                        : current,
+                    );
+                  }
                 }
                 throw error;
               }
@@ -245,14 +272,11 @@ export function useManagedGitDialog({
         try {
           return await discovery.readWorkspaceGit(request, signal);
         } catch (error) {
+          const { status, code } = httpErrorInfo(error);
           if (
             !signal?.aborted &&
-            !(
-              error instanceof JavaManagedAgentHttpError &&
-              error.status === 409 &&
-              error.code === 'workspace_git_not_repository'
-            ) &&
-            isAccessLoss(error)
+            !(status === 409 && code === 'workspace_git_not_repository') &&
+            isNonRetryableClientError(error)
           ) {
             probeRef.current?.abort();
             setGrant((current) =>
@@ -317,7 +341,7 @@ export function useManagedGitDialog({
       ? tree.gitInspect !== false &&
         access?.scope.sessionId === tree.sessionId &&
         access.scope.workspaceId === tree.workspaceId &&
-        access.scope.cwdRelative === tree.cwdRelative &&
+        access.scope.cwdRelative === normalizedGitCwd(tree.cwdRelative) &&
         access.scope.worktreeId === tree.id &&
         access.scope.worktreeRevision === tree.revision
       : tree.gitInspect === true) &&
@@ -327,7 +351,8 @@ export function useManagedGitDialog({
     workspace &&
     (!workspace.state || workspace.state === 'ready') &&
     tree.workspaceId === workspace.workspaceId &&
-    tree.cwdRelative === workspace.cwdRelative
+    normalizedGitCwd(tree.cwdRelative) ===
+      normalizedGitCwd(workspace.cwdRelative)
       ? tree
       : undefined;
   const scope = sessionScope(session);
