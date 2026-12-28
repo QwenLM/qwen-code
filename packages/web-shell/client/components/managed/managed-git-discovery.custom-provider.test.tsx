@@ -4,6 +4,7 @@ import { act, StrictMode, useLayoutEffect, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { ManagedGitTarget } from './ManagedWorkspaceNavigation';
 import { makeManagedSessionSummary } from './managed-sessions-page.test-helpers';
@@ -48,7 +49,7 @@ function mount(element: ReactElement) {
 it.each(['pending', 'denied', 'transient'] as const)(
   'clears the workspace selection on Session switch before returning (%s Session probe)',
   async (mode) => {
-    const pending = Promise.withResolvers<{ gitInspect: boolean }>();
+    const pending = createDeferred<{ gitInspect: boolean }>();
     const provider = customProvider({
       capabilities: vi.fn().mockImplementation((scope: GitScope) => {
         if (scope.sessionId !== 's')
@@ -354,7 +355,7 @@ it('blocks credentials and foreign targets on openGit even with a hybrid provide
 });
 
 it('ignores a late read 403 after the dialog already aborted its signal', async () => {
-  const pending = Promise.withResolvers<never>();
+  const pending = createDeferred<never>();
   let readSignal: AbortSignal | undefined;
   const provider = customProvider({
     capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
@@ -486,8 +487,8 @@ it('normalizes an unnormalized summary cwd across session menu and inspect match
 });
 
 it('aborts an in-flight focus probe on inspect 403 so a late probe cannot revive inspect', async () => {
-  const lateCap = Promise.withResolvers<{ gitInspect: boolean }>();
-  const inspectResult = Promise.withResolvers<never>();
+  const lateCap = createDeferred<{ gitInspect: boolean }>();
+  const inspectResult = createDeferred<never>();
   const capabilities = vi
     .fn()
     .mockResolvedValueOnce({ gitInspect: true })

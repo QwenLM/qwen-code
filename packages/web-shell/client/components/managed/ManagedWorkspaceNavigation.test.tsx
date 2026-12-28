@@ -4,6 +4,7 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import type {
   ManagedAgentProvider,
@@ -110,7 +111,7 @@ describe('Managed workspace navigation', () => {
     'keeps the Git trigger mounted during a background list refresh (%s)',
     async (outcome) => {
       const onOpenGit = vi.fn();
-      const pending = Promise.withResolvers<{
+      const pending = createDeferred<{
         data: (typeof workspace)[];
         supported: boolean;
       }>();

@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
@@ -279,7 +280,7 @@ it('keeps an open dialog and its in-flight read across unchanged focus revalidat
       }),
   );
   const first = Promise.resolve({ gitInspect: false });
-  const pendingRecheck = Promise.withResolvers<{ gitInspect: boolean }>();
+  const pendingRecheck = createDeferred<{ gitInspect: boolean }>();
   const capabilities = vi
     .fn()
     .mockReturnValueOnce(first)
@@ -423,7 +424,7 @@ it('keeps the Git dialog open on transient 503 status errors', async () => {
     defaultCwdRelative: 'src',
     canCreateSession: true,
   };
-  const pendingStatus = Promise.withResolvers<{
+  const pendingStatus = createDeferred<{
     operation: 'status';
     data: {
       v: number;
@@ -570,7 +571,7 @@ it('does not steal focus on status retry recovery when focus moved away meanwhil
     defaultCwdRelative: 'src',
     canCreateSession: true,
   };
-  const pendingStatus = Promise.withResolvers<{
+  const pendingStatus = createDeferred<{
     operation: 'status';
     data: {
       v: number;
