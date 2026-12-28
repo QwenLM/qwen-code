@@ -143,6 +143,7 @@ import type {
   Part,
   PartListUnion,
 } from '@google/genai';
+import { hash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { ToolNames, canonicalToolName } from '../tools/tool-names.js';
@@ -231,8 +232,6 @@ import {
 import {
   applyAutoModeDecision,
   decorateAutoModeFallbackConfirmation,
-  evaluateAutoMode,
-  prepareAutoModeEvaluation,
   recordAutoModeAllow,
   confirmAutomaticReviewOnAllow,
   shouldRequireAutoModeReviewForAllow,
@@ -1550,6 +1549,10 @@ function withPostToolBatchStop(
 }
 
 interface CoreToolSchedulerOptions {
+  hasSessionAccess?: (
+    request: ToolCallRequestInfo,
+    target: string,
+  ) => Promise<boolean>;
   /**
    * Awaited after a batch's calls settle and before their hook context is
    * taken, so a turn cancelled while the host reports the results drops it.
@@ -4583,6 +4586,7 @@ export class CoreToolScheduler {
                   autoModeFallback = {
                     reason: outcome.reason,
                     message: outcome.message,
+                    detail: outcome.detail,
                   };
                   debugLogger.warn(
                     `Auto mode fallback to manual approval (${outcome.reason}): ` +
@@ -4665,6 +4669,7 @@ export class CoreToolScheduler {
                 confirmationDetails,
                 autoModeFallback.reason,
                 autoModeFallback.message,
+                autoModeFallback.detail,
               );
             }
 
@@ -6565,7 +6570,13 @@ export class CoreToolScheduler {
     return this.withToolApiTiming(request, () =>
       runInRequestGoalContext(request, () =>
         this.turnTiming.wrapAutoReview(request.callId, () =>
-          evaluateToolCallInAutoMode(this.config, invocation, flow, signal),
+          evaluateToolCallInAutoMode(
+            this.config,
+            invocation,
+            flow,
+            signal,
+            this.schedulerOptions.hasSessionAccess?.bind(undefined, request),
+          ),
         ),
       ),
     );
@@ -7546,6 +7557,7 @@ export class CoreToolScheduler {
         let postToolUseAdditionalContext: string | undefined;
         let postToolUseArtifacts: ToolArtifact[] | undefined;
         let reminderEnvelope: string | undefined;
+        let hasConditionalRules = false;
 
         // PostToolUse Hook
         if (hooksEnabled && messageBus) {
@@ -7691,12 +7703,14 @@ export class CoreToolScheduler {
           const reminderBlocks: string[] = [];
 
           for (const candidatePath of candidatePaths) {
-            // Inject conditional rules at most once per session per rule
-            // file. The registry tracks dedup internally.
+            // The registry deduplicates rule reminders within this context.
             const rulesCtx =
               await rulesRegistry?.matchAndConsume(candidatePath);
             if (cancelIfFinished()) return;
-            if (rulesCtx) reminderBlocks.push(rulesCtx);
+            if (rulesCtx) {
+              hasConditionalRules = true;
+              reminderBlocks.push(rulesCtx);
+            }
           }
 
           // Skill activation runs in a single batch over all candidate paths so
@@ -8013,6 +8027,9 @@ export class CoreToolScheduler {
             : undefined;
         const successResponse: CoreToolCallResponseInfo = {
           ...(project && { projectCodeModeResult: project }),
+          ...(hasConditionalRules && reminderEnvelope
+            ? { ruleReminderDigest: hash('sha256', reminderEnvelope) }
+            : {}),
           callId,
           responseParts: response,
           resultDisplay: this.compactResultDisplayForInteractiveHistory(
@@ -9465,7 +9482,6 @@ export class CoreToolScheduler {
         }
         const {
           finalPermission,
-          pmForcedAsk,
           pmExplicitAllow,
           pmCtx,
           requiresUserInteraction,
@@ -9499,34 +9515,8 @@ export class CoreToolScheduler {
           debugLogger.info(
             `Auto mode: pending L4 allow requires AUTO review for ${pendingTool.request.name}`,
           );
-          const { actionFingerprint, denialState, fallback, ...classifierCtx } =
-            prepareAutoModeEvaluation(
-              this.config,
-              pendingTool.request.name,
-              toolParams,
-            );
-          const decision = await this.withToolApiTiming(
-            pendingTool.request,
-            () =>
-              runInRequestGoalContext(pendingTool.request, () =>
-                this.turnTiming.wrapAutoReview(pendingTool.request.callId, () =>
-                  evaluateAutoMode({
-                    ctx: pmCtx,
-                    pmForcedAsk,
-                    forceReview:
-                      pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
-                      true,
-                    toolParams,
-                    ...classifierCtx,
-                    config: this.config,
-                    signal,
-                    skipClassifierReason: fallback.fallback
-                      ? fallback.reason
-                      : undefined,
-                  }),
-                ),
-              ),
-          );
+          const { actionFingerprint, denialState, decision } =
+            await this.evaluateCallInAutoMode(pendingTool, flowResult, signal);
           if (!isActive()) return;
           if (!this.toolCalls.includes(pendingTool)) continue;
           if (
@@ -9645,6 +9635,7 @@ export class CoreToolScheduler {
                 const autoModeFallback: AutoModeFallbackConfirmation = {
                   reason: outcome.reason,
                   message: outcome.message,
+                  detail: outcome.detail,
                 };
                 this.setStatusInternal(
                   pendingTool.request.callId,
@@ -9653,6 +9644,7 @@ export class CoreToolScheduler {
                     pendingTool.confirmationDetails,
                     autoModeFallback.reason,
                     autoModeFallback.message,
+                    autoModeFallback.detail,
                   ),
                 );
               }

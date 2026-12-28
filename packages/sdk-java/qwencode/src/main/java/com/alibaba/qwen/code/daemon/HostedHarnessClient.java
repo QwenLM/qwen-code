@@ -522,6 +522,10 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !capabilities.getFeatures().contains("session-model-config/1")) {
             throw new DaemonProtocolException("Hosted Session model configuration capability is required");
         }
+        if (Boolean.FALSE.equals(request.get("askUserQuestionEnabled"))
+                && !capabilities.getFeatures().contains("ask-user-question-control/1")) {
+            throw new DaemonProtocolException("Hosted ask_user_question control capability is required");
+        }
         if (Boolean.TRUE.equals(request.get("externalPackageChildren"))
                 && (!capabilities.getFeatures().contains("external-workspace-package-children/1")
                         || !capabilities.getFeatures().contains("public-child-agents/1")

@@ -4604,17 +4604,17 @@ exit 0
     }
   });
 
-  // skipIf(win32) like every shim-dependent sibling: an extensionless
-  // shebang script is not spawnable via CreateProcess and PATH joins with
-  // ';' there, so the real probe answers 'absent', the run refuses
-  // 'tmux is not installed' before either gate, and the call-log
-  // assertions pass VACUOUSLY — pinning nothing on the windows lane.
-  it.skipIf(process.platform === 'win32')(
-    'starts NO process before the marker gates refuse — pinned by call log',
-    async () => {
-      // Location-invariant assertions could not see a mutant that moved the
-      // --until compile below plan.start: the refusal looked identical while
-      // a real private server ran the user's command. The call log can.
+  // The tmux shim needs a POSIX shebang and PATH separator.
+  it.skipIf(process.platform === 'win32').each([
+    { args: { until: '[' }, reason: '--until is not a valid regex' },
+    { args: { ready: '[' }, reason: '--ready is not a valid regex' },
+    { args: { keys: [] }, reason: '--keys was given with no tokens' },
+    { args: { keys: [''] }, reason: '--keys must not contain an empty token' },
+  ])(
+    'rejects $args before starting a tmux session',
+    async ({ args, reason }) => {
+      // The same refusal after plan.start would already have run the
+      // user's command. Check the tmux call log as well as the reason.
       const dir = mkdtempSync(join(tmpdir(), 'capture-tui-order-'));
       try {
         const binDir = join(dir, 'fakebin');
@@ -4629,19 +4629,22 @@ exit 0
         const realPath = process.env['PATH'];
         process.env['PATH'] = `${binDir}:${realPath ?? ''}`;
         try {
-          await withStdio(() =>
+          const { stderr } = await withStdio(() =>
             runCaptureTui({
               command: 'printf hi',
               cwd: undefined,
               cols: 80,
               rows: 24,
               settleMs: 0,
-              until: '[',
+              until: undefined,
+              ready: undefined,
               keys: undefined,
+              ...args,
               out: join(dir, 'cap'),
               timeoutMs: 1000,
-            } as never),
+            }),
           );
+          expect(stderr).toContain(reason);
         } finally {
           probes.tmux = realTmuxProbe;
           if (realPath === undefined) delete process.env['PATH'];

@@ -36,6 +36,10 @@ import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { ManagedContextUsagePanel } from './ManagedContextUsagePanel';
 import { ManagedFilesTab } from './ManagedFilesTab';
 import { ManagedTerminalPanel } from './ManagedTerminalPanel';
+import {
+  TableComposerProvider,
+  type TableComposer,
+} from '../table-selection/TableSelectionAction';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
 import { ManagedUsageTab } from './ManagedUsageTab';
 import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
@@ -71,6 +75,7 @@ const MAX_OPEN_TABS = 20;
 
 export interface ManagedRightPanelHost {
   reader?: ManagedToolResultReader;
+  tableComposer?: TableComposer;
   provider: ManagedAgentProvider;
   /** Session capability flags for contribution gating; absent while loading. */
   capabilities?: ManagedAgentSessionSummary['capabilities'];
@@ -106,6 +111,7 @@ export interface ManagedRightPanelContribution {
 
 export interface ManagedRightPanelProps {
   reader?: ManagedToolResultReader;
+  tableComposer?: TableComposer;
   files?: ManagedPanelFiles;
   provider: ManagedAgentProvider;
   capabilities?: ManagedAgentSessionSummary['capabilities'];
@@ -153,6 +159,7 @@ function fallbackTerminalId(): string {
 
 export function ManagedRightPanel({
   reader,
+  tableComposer,
   files,
   provider,
   capabilities,
@@ -279,6 +286,7 @@ export function ManagedRightPanel({
   ]);
   const host: ManagedRightPanelHost = {
     reader,
+    tableComposer,
     provider,
     capabilities,
     running,
@@ -312,12 +320,17 @@ export function ManagedRightPanel({
                 panelHost: ManagedRightPanelHost,
               ) =>
                 panelHost.reader ? (
-                  <ManagedToolResultsTab
-                    reader={panelHost.reader}
-                    sessionId={panelHost.sessionId}
-                    clientId={panelHost.clientId}
-                    itemId={tab.itemId}
-                  />
+                  <TableComposerProvider
+                    value={panelHost.tableComposer}
+                    blocked={!panelHost.active}
+                  >
+                    <ManagedToolResultsTab
+                      reader={panelHost.reader}
+                      sessionId={panelHost.sessionId}
+                      clientId={panelHost.clientId}
+                      itemId={tab.itemId}
+                    />
+                  </TableComposerProvider>
                 ) : null,
             },
           ]

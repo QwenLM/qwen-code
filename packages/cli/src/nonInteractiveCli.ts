@@ -118,10 +118,12 @@ import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stage
 import { SessionReferenceScope } from './runtime/session-references.js';
 import {
   AlreadyReportedError,
+  CANCELLED_MESSAGE,
   handleError,
   handleToolError,
   handleCancellationError,
   handleMaxTurnsExceededError,
+  maxTurnsExceededMessage,
   handleBudgetExceededError,
 } from './utils/errors.js';
 import { RunBudgetEnforcer } from './utils/runBudget.js';
@@ -569,6 +571,7 @@ export interface RunNonInteractiveOptions {
   notificationDisplayText?: string;
   captureMonitorNotifications?: boolean;
   captureMonitorRegistrations?: boolean;
+  sessionTurn?: true;
   onResultEmitted?: () => void;
   /** Stop memory waiting at the session EOF deadline without cancelling a turn. */
   memoryWaitStopSignal?: AbortSignal;
@@ -1023,13 +1026,50 @@ export async function runNonInteractive(
      * Called at every abort-detection site in place of
      * `handleCancellationError` directly. If a budget tripped, surface the
      * structured budget error (exit 55); otherwise fall through to the
-     * SIGINT / user-cancel path (exit 130) so existing behavior is
-     * preserved. Both branches call into `process.exit(...)` so the
-     * `unreachable` throw is only present to keep the type-checker honest.
+     * cancellation path (exit 130, or 143 after SIGTERM). Both branches call
+     * into `process.exit(...)` so the `unreachable` throw is only present to
+     * keep the type-checker honest.
      */
     let abortExitCommitted = false;
     const markAbortExitCommitted = (): void => {
       abortExitCommitted = true;
+    };
+    let receivedSigterm = false;
+    const isOneShot = !options.sessionTurn;
+    const emitExitResult = async (
+      errorMessage: string,
+      terminalReason: string,
+      subtype?: string,
+    ): Promise<void> => {
+      // In text output the exit handler writes the message.
+      if (!isOneShot || resultEmitted || outputFormat === OutputFormat.TEXT) {
+        return;
+      }
+      resultEmitted = true;
+      try {
+        adapter.finalizeAssistantMessage();
+      } catch {
+        // No message was started.
+      }
+      flushQueuedNotificationsToSdk(localQueue);
+      finalizeOneShotMonitors();
+      const metrics = uiTelemetryService.getMetrics();
+      try {
+        adapter.emitResult({
+          isError: true,
+          subtype,
+          terminalReason,
+          durationMs: Date.now() - startTime,
+          apiDurationMs: totalApiDurationMs,
+          numTurns: turnCount,
+          errorMessage,
+          usage: computeUsageFromMetrics(metrics),
+        });
+        await modSession?.flushOutput();
+      } catch (error) {
+        // A reader that closed stdout must not change the exit code.
+        debugLogger.error('Failed to emit the result of an ended run', error);
+      }
     };
     const cancelWorkflowRuns = () =>
       cancelAndSettleWorkflowRuns(config.getWorkflowRunRegistry());
@@ -1039,6 +1079,11 @@ export async function runNonInteractive(
       );
       await cancelWorkflowRuns();
       await settleBeforeTerminalOutput();
+      await emitExitResult(
+        maxTurnsExceededMessage(config),
+        'max_turns',
+        'error_max_turns',
+      );
       return handleMaxTurnsExceededError(config);
     };
     const routeAbort = async (): Promise<never> => {
@@ -1068,6 +1113,7 @@ export async function runNonInteractive(
       ]);
       await settleBeforeTerminalOutput();
       if (exceeded) {
+        await emitExitResult(exceeded.message, 'budget_exceeded');
         await handleBudgetExceededError(
           config,
           exceeded,
@@ -1082,8 +1128,13 @@ export async function runNonInteractive(
         throw new Error(exceeded.message);
       }
       if (recoverable) throw reason;
-      await handleCancellationError(config, markAbortExitCommitted);
-      throw new Error('Operation cancelled.');
+      await emitExitResult(CANCELLED_MESSAGE, 'cancelled');
+      await handleCancellationError(
+        config,
+        markAbortExitCommitted,
+        isOneShot && receivedSigterm ? 143 : 130,
+      );
+      throw new Error(CANCELLED_MESSAGE);
     };
 
     interface LocalQueueItem {
@@ -1181,8 +1232,11 @@ export async function runNonInteractive(
     };
 
     // Setup signal handlers for graceful shutdown
-    const shutdownHandler = () => {
+    const shutdownHandler = (signal: NodeJS.Signals) => {
       debugLogger.debug('[runNonInteractive] Shutdown signal received');
+      if (!abortController.signal.aborted) {
+        receivedSigterm = signal === 'SIGTERM';
+      }
       abortController.abort();
     };
 
@@ -2059,6 +2113,7 @@ export async function runNonInteractive(
       let structuredOutputRejectedForTruncation = false;
       let structuredOutputTruncationRejections = 0;
       let truncationError: string | undefined;
+      const modelReplies = { finished: false, hasText: false };
       // Captures the first ~200 chars of model-emitted plain text across
       // turns. Used only to enrich the --json-schema "produced plain
       // text" error: the user/operator gets a hint of what the model
@@ -2330,6 +2385,7 @@ export async function runNonInteractive(
         let planModeSiblings = new Set<ToolCallRequestInfo>();
         let roundStartedAt = 0;
         let attemptPreviewLength = 0;
+        let turnAdmitted = false;
         // Mods with tool hooks wrap each call, so those calls run one at a
         // time, as they do today. Scheduled one by one, they also skip a
         // plan-mode entry's siblings here rather than in the scheduler.
@@ -2395,6 +2451,10 @@ export async function runNonInteractive(
           },
         };
         const ended = (result: AgentLoopResult): AgentLoopResult => {
+          // A continuation can hit the client's cap within an admitted turn.
+          if (result.reason === 'max_session_turns' && !turnAdmitted) {
+            turnCount--;
+          }
           if (result.reason !== 'hook_stopped') return result;
           // The turn ends here, so the results answer the calls in history.
           llmClient.addHistory({ role: 'user', parts: result.parts ?? [] });
@@ -2420,7 +2480,18 @@ export async function runNonInteractive(
               activeGoalTurn.controller.signal,
             ]),
           }),
-          first,
+          first:
+            isOneShot && config.getMaxSessionTurns() > 0
+              ? {
+                  ...first,
+                  options: {
+                    ...first.options,
+                    onSessionTurnAdmitted: () => {
+                      turnAdmitted = true;
+                    },
+                  },
+                }
+              : first,
           maxRounds: scope.maxRounds,
           duplicates: {
             handled: handledToolCallFingerprints,
@@ -2466,6 +2537,12 @@ export async function runNonInteractive(
               );
               adapter.processEvent(event);
               scope.onEvent?.(event);
+              if (event.type === LlmEventType.Finished) {
+                modelReplies.finished = true;
+              }
+              if (event.type === LlmEventType.Content && event.value.trim()) {
+                modelReplies.hasText = true;
+              }
               if (event.type === LlmEventType.UserPromptSubmitBlocked) {
                 process.stderr.write(
                   `${sanitizeTerminalText(event.value.reason)}\n`,
@@ -2717,10 +2794,11 @@ export async function runNonInteractive(
         // end of a turn, where the Mods' prompts start.
         const replyOnly = commandReplied;
         commandReplied = false;
-        if (!replyOnly) turnCount++;
         const goalTurn = activeGoalTurn;
-        if (!replyOnly)
+        if (!replyOnly) {
           await enforceSessionTurnLimit(goalTurn?.origin === 'runtime');
+          turnCount++;
+        }
 
         let sendType: SendMessageType;
         if (goalTurn && isFirstGoalSegment) {
@@ -3112,8 +3190,8 @@ export async function runNonInteractive(
             };
             const modPrompt = batch[0]?.modPrompt;
 
-            turnCount++;
             await enforceSessionTurnLimit(false);
+            turnCount++;
 
             const itemParts = deferredReminder
               ? (withReminder(
@@ -3517,6 +3595,13 @@ export async function runNonInteractive(
             return 1;
           }
 
+          if (
+            errorMessage === undefined &&
+            modelReplies.finished &&
+            !modelReplies.hasText
+          ) {
+            process.stderr.write('The model returned no text.\n');
+          }
           await emitResult({
             isError: errorMessage !== undefined,
             terminalReason:

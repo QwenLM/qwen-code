@@ -7,6 +7,7 @@ interface GoalEditDialogProps {
   objective: string;
   saving: boolean;
   error?: string | null;
+  goalFocusOwner?: string;
   onSave: (objective: string) => void;
   onClose: () => void;
 }
@@ -15,6 +16,7 @@ export function GoalEditDialog({
   objective,
   saving,
   error,
+  goalFocusOwner,
   onSave,
   onClose,
 }: GoalEditDialogProps) {
@@ -49,6 +51,7 @@ export function GoalEditDialog({
       title={t('goals.edit')}
       size="md"
       dismissible={!saving}
+      goalFocusOwner={goalFocusOwner}
       onClose={() => !saving && onClose()}
     >
       <div className={styles.formFields}>
