@@ -1,4 +1,5 @@
 import { expect, test } from './utils/test';
+import { openSidebarSettings } from './utils/sidebar';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -84,7 +85,7 @@ test('continuing to edit after Back out of a dirty Managed draft restores the Se
   await page.goto(
     '/?managed=0&managedProvider=java&managedWorkspace=1&language=en',
   );
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   const panel = page.getByTestId('inline-panel');
   await expect(panel).toHaveAttribute('aria-label', 'Settings');
   const nav = panel.getByRole('navigation', { name: 'Settings', exact: true });
