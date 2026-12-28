@@ -703,6 +703,16 @@ export const ZH: Messages = {
   'branchSelect.retry': '重试',
   'branchSelect.local': '本地',
   'gitDiff.title': '变更',
+  'managed.gitChanges.title': '会话变更',
+  'managed.gitChanges.download': '下载补丁',
+  'managed.gitChanges.preparing': '正在准备补丁…',
+  'managed.gitChanges.summary': (v) =>
+    `自 ${v?.base} 以来的净变更 · ${v?.count} 个文件`,
+  'managed.gitChanges.empty': '无净变更',
+  'managed.gitChanges.tooLarge': '结果超出大小限制，请减少变更后刷新。',
+  'managed.gitChanges.binary': '包含二进制变更，无法下载补丁。',
+  'managed.gitChanges.error': '无法获取会话变更，请刷新重试。',
+  'managed.gitChanges.exportError': '无法下载补丁，请刷新重试。',
   'gitDiff.summary': (v) =>
     `${v?.count ?? 0} 个文件 · +${v?.added ?? 0} −${v?.removed ?? 0}`,
   'gitDiff.loading': '加载变更中…',

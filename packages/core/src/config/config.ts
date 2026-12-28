@@ -995,12 +995,11 @@ export interface AgentsCollabSettings {
    * launches. For background launches the tighter of this cap and the global
    * `maxParallelAgents` binds; foreground launches are bounded by this cap
    * alone. Applies to top-level launches only — nested sub-agents, teammate
-   * fan-out, foreground interactive forks, external-executor subagents, and
-   * agents dispatched by a workflow script are not capped. Models not listed
-   * here fall back to the global limit for background launches and are
-   * uncapped for foreground launches — list a model here to bound its
-   * foreground fan-out. Useful when a model has a lower concurrency capacity
-   * than the rest.
+   * fan-out, external-executor subagents, and agents dispatched by a workflow
+   * script are not capped. Models not listed here fall back to the global
+   * limit for background launches and are uncapped for foreground launches —
+   * list a model here to bound its foreground fan-out. Useful when a model has
+   * a lower concurrency capacity than the rest.
    */
   maxParallelAgentsByModel?: Record<string, number>;
   /** Display mode for multi-agent sessions ('in-process' | 'tmux' | 'iterm2') */
@@ -2552,6 +2551,23 @@ export function deriveApprovalModeConfig(
   return { config: derived, cleanup: releaseAutoOverride };
 }
 
+/** Track delivery per agent, following registry replacements on /memory refresh. */
+export function createAgentRulesGetter(
+  base: Config,
+  matchRoot?: string,
+): Config['getConditionalRulesRegistry'] {
+  let source: ConditionalRulesRegistry | undefined;
+  let local: ConditionalRulesRegistry | undefined;
+  return () => {
+    const current = base.getConditionalRulesRegistry();
+    if (current !== source) {
+      source = current;
+      local = current && new ConditionalRulesRegistry(current, matchRoot);
+    }
+    return local;
+  };
+}
+
 /**
  * Derives the workspace and optional approval-mode state for one agent.
  */
@@ -2570,6 +2586,11 @@ export function deriveAgentConfig(
     getCwd: () => workingDirectory,
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
+    // A teammate started in the same subdirectory keeps the discovered Git root.
+    getConditionalRulesRegistry: createAgentRulesGetter(
+      base,
+      workingDirectory === base.getTargetDir() ? undefined : workingDirectory,
+    ),
     getPlanFilePath: options.getPlanFilePath,
     getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     // The in-process agent can dequeue another message as soon as a round ends.
@@ -2615,6 +2636,7 @@ export function deriveWorktreeConfig(
     getCwd: () => worktreePath,
     getWorkingDir: () => worktreePath,
     getProjectRoot: () => worktreePath,
+    getConditionalRulesRegistry: createAgentRulesGetter(base, worktreePath),
     ...(!options.inheritAgentToolSettlement && {
       requiresAgentToolSettlement: () => true,
     }),
