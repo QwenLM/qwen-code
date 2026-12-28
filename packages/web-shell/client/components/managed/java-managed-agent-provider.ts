@@ -55,6 +55,7 @@ export interface JavaManagedAgentProviderOptions
   enableWorkspaceBinding?: boolean;
   /** Opt in only when the server and workers support Managed Git reads. */
   enableWorkspaceGit?: boolean;
+  /** Standalone read discovery; takes precedence over enableWorkspaceGit without exposing credentials. */
   discoverWorkspaceGit?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;

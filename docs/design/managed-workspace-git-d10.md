@@ -12,4 +12,4 @@ Resolve the menu target from live summaries. Keep the last network list entry pe
 
 ## Acceptance and rollout
 
-Exercise missing capability, mismatched identity, changes, patch, stale response and cancellation with isolated components. Verify Escape restores the menu trigger and workspace Git still behaves as before. Deployment depends on G5 enablement and the server advertising G6 for eligible worktrees.
+Exercise missing capability, mismatched identity, changes, patch, stale response and cancellation with isolated components. Verify Escape restores the menu trigger and workspace Git still behaves as before. Embedded deployment depends on G5 enablement and the server advertising G6 for eligible worktrees; discovery deployment instead relies on D15 capabilities and server-side inspect support without enabling G5 credentials.

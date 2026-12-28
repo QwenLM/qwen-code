@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import type {
@@ -374,6 +375,63 @@ it('drops inspection without closing the read dialog when inspect returns 403', 
   expect(button('Session changes')).toBeUndefined();
   expect(button('Changes')).toBeTruthy();
 });
+
+it.each(['tab', 'panel control'] as const)(
+  'moves focus to Changes when inspect 403 unmounts the focused %s',
+  async (target) => {
+    await open(ready, true, undefined, 's1', true);
+    const denied = Promise.withResolvers<Response>();
+    fetch.mockImplementation((input) =>
+      String(input).includes('/workspaces/git/inspect')
+        ? denied.promise
+        : Promise.resolve(
+            Response.json({
+              operation: 'status',
+              data: {
+                v: 2,
+                branch: 'main',
+                detached: false,
+                hasHead: true,
+                staged: 0,
+                unstaged: 0,
+                untracked: 0,
+                conflicted: 0,
+              },
+            }),
+          ),
+    );
+    const inDialog = (text: string) =>
+      [
+        ...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+      ].find((b) => b.textContent === text)!;
+    const tab = inDialog('Session changes');
+    await act(async () => {
+      tab.focus();
+      tab.click();
+    });
+    await vi.waitFor(() =>
+      expect(
+        fetch.mock.calls.some(([url]) =>
+          String(url).includes('/workspaces/git/inspect'),
+        ),
+      ).toBe(true),
+    );
+    const focusTarget = target === 'panel control' ? inDialog('Refresh') : tab;
+    await act(async () => focusTarget.focus());
+    expect(getShadowAwareActiveElement(focusTarget)).toBe(focusTarget);
+    await act(async () => {
+      denied.resolve(
+        Response.json({ error: { code: 'forbidden' } }, { status: 403 }),
+      );
+      await denied.promise;
+      await new Promise((done) => setTimeout(done, 20));
+    });
+    const dialog = document.querySelector('[role=dialog]');
+    expect(dialog).not.toBeNull();
+    expect(button('Session changes')).toBeUndefined();
+    expect(getShadowAwareActiveElement(dialog)).toBe(inDialog('Changes'));
+  },
+);
 
 it.each([
   { ...changes.data, v: 2 },

@@ -572,12 +572,12 @@ export function WorkspaceBindingCreator({
       : undefined;
   const gitSelectionCallback = useRef(onGitSelection);
   gitSelectionCallback.current = onGitSelection;
+  const hasGitSelectionCallback = Boolean(onGitSelection);
   useEffect(() => {
     const publishTo = gitSelectionCallback.current;
-    if (!publishTo) return;
-    if (loading) return;
+    if (!publishTo || loading) return;
+    if (unconfirmedRetention && unconfirmedRetention === selected) return;
     if (!gitTargetId) {
-      if (unconfirmedRetention && unconfirmedRetention === selected) return;
       publishTo(undefined);
       return;
     }
@@ -588,7 +588,14 @@ export function WorkspaceBindingCreator({
     }
     const timer = setTimeout(publish, 300);
     return () => clearTimeout(timer);
-  }, [gitTargetId, cwdRelative, loading, unconfirmedRetention, selected]);
+  }, [
+    gitTargetId,
+    cwdRelative,
+    loading,
+    unconfirmedRetention,
+    selected,
+    hasGitSelectionCallback,
+  ]);
   useEffect(() => () => gitSelectionCallback.current?.(), []);
   const [busy, setBusy] = useState(true);
   // True only while a creation request is in flight. Neither `busy` (also set
@@ -961,6 +968,7 @@ export function WorkspaceBindingCreator({
         }
       : undefined,
     onBoundWorkspace: (workspace) => {
+      setUnconfirmedRetention(undefined);
       setItems((current) => [
         ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
         workspace,
@@ -994,7 +1002,6 @@ export function WorkspaceBindingCreator({
     const abort = new AbortController();
     lifetime.current = abort;
     setLoading(true);
-    setUnconfirmedRetention(undefined);
     setError(undefined);
     void (async () => {
       try {
@@ -1033,6 +1040,7 @@ export function WorkspaceBindingCreator({
             if (abort.signal.aborted) return;
             if (retained.workspaceId !== previous)
               throw new Error(t('managed.workspaceLoadFailed'));
+            setUnconfirmedRetention(undefined);
             if (!cwdEdited.current)
               setCwdRelative(retained.defaultCwdRelative ?? '.');
             setItems((current) => [
@@ -1074,6 +1082,7 @@ export function WorkspaceBindingCreator({
               failure instanceof JavaManagedAgentHttpError &&
               failure.status === 404
             ) {
+              setUnconfirmedRetention(undefined);
               setItems((current) =>
                 current.filter((item) => item.workspaceId !== previous),
               );
@@ -1091,6 +1100,7 @@ export function WorkspaceBindingCreator({
             }
           }
         } else {
+          setUnconfirmedRetention(undefined);
           setSelected(page.defaultWorkspace?.workspaceId ?? '');
           setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');
         }
@@ -1514,6 +1524,7 @@ export function WorkspaceBindingCreator({
   const selectWorkspace = useCallback(
     (workspaceId: string, target?: ManagedAgentWorkspace) => {
       selectedRef.current = workspaceId;
+      setUnconfirmedRetention(undefined);
       setSelected(workspaceId);
       setCwdRelative(
         (target ?? items.find((item) => item.workspaceId === workspaceId))
@@ -1557,6 +1568,7 @@ export function WorkspaceBindingCreator({
         if (target.workspaceId !== workspaceId || !target.canCreateSession)
           throw new Error(t('managed.workspacePermission'));
         handledWorkspaceRequest.current = workspaceId;
+        setUnconfirmedRetention(undefined);
         setItems((current) => [
           ...current.filter((item) => item.workspaceId !== workspaceId),
           target,

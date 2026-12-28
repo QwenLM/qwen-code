@@ -20,7 +20,6 @@ import {
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
-import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { SessionChanges } from './git/changes/SessionChanges';
 import type { ManagedSessionWorktree } from './managed-agent-provider';
 import type {
@@ -144,6 +143,10 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
       ? client.inspectWorkspaceGit?.bind(client)
       : undefined;
   const activePanel = panel === 'changes' && !inspect ? 'diff' : panel;
+  const inspectAvailable = Boolean(inspect);
+  const diffTabRef = useRef<HTMLButtonElement>(null);
+  const lastDialogFocusRef = useRef<Element | null>(null);
+  const prevInspectAvailableRef = useRef(inspectAvailable);
   useEffect(() => {
     if (panel === 'changes' && !inspect) setPanel('diff');
   }, [panel, inspect]);
@@ -157,6 +160,41 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
   const focusResultOnCommit = useRef(false);
   const retryButtonRef = useRef<HTMLButtonElement>(null);
   const statusResultRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const rootNode = statusResultRef.current?.getRootNode();
+    if (!rootNode) return;
+    const record = (event: Event) => {
+      if (event.target && (event.target as Node).nodeType === 1)
+        lastDialogFocusRef.current = event.target as Element;
+    };
+    rootNode.addEventListener('focusin', record, true);
+    return () => rootNode.removeEventListener('focusin', record, true);
+  }, [snapshot]);
+  useEffect(() => {
+    const dropped = prevInspectAvailableRef.current && !inspectAvailable;
+    prevInspectAvailableRef.current = inspectAvailable;
+    if (!dropped) return;
+    const last = lastDialogFocusRef.current;
+    if (!last || last.isConnected) return;
+    queueMicrotask(() => {
+      const button = diffTabRef.current;
+      if (last.isConnected || !button?.isConnected) return;
+      const root = button.getRootNode();
+      const active =
+        root instanceof Document || root instanceof ShadowRoot
+          ? root.activeElement
+          : null;
+      const isCloseFallback =
+        active &&
+        (active as Element).getAttribute?.('data-slot') === 'dialog-close';
+      if (
+        isFocusUnclaimed(root) ||
+        active === button.closest('[role="dialog"]') ||
+        isCloseFallback
+      )
+        button.focus();
+    });
+  }, [inspectAvailable]);
   useEffect(() => {
     const controller = new AbortController();
     setStatusLoading(true);
@@ -180,8 +218,11 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
           setSnapshot({
             read,
             notRepo:
-              error instanceof JavaManagedAgentHttpError &&
-              error.code === 'workspace_git_not_repository',
+              typeof error === 'object' &&
+              error !== null &&
+              (error as { status?: unknown }).status === 409 &&
+              (error as { code?: unknown }).code ===
+                'workspace_git_not_repository',
           });
         }
       });
@@ -251,6 +292,7 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
               name === 'changes' && !inspect ? null : (
                 <Button
                   key={name}
+                  ref={name === 'diff' ? diffTabRef : undefined}
                   variant={activePanel === name ? 'secondary' : 'ghost'}
                   aria-pressed={activePanel === name}
                   onClick={() => setPanel(name)}

@@ -20,7 +20,16 @@ import {
   makeManagedSessionTranscript,
 } from './managed-sessions-page.test-helpers';
 
-vi.mock('../MessageList', () => ({ MessageList: () => null }));
+const messageSpy = vi.hoisted(() => ({
+  messages: [] as Array<{ content?: unknown }>,
+}));
+
+vi.mock('../MessageList', () => ({
+  MessageList: (props: { messages?: Array<{ content?: unknown }> }) => {
+    messageSpy.messages = props.messages ?? [];
+    return null;
+  },
+}));
 vi.mock('../ChatEditor', () => ({ ChatEditor: () => null }));
 
 it('requires explicit server support before exposing Managed Git', () => {
@@ -688,6 +697,7 @@ it('does not steal focus on status retry recovery when focus moved away meanwhil
 
 it('keeps an open Git dialog across a transient session summary poll failure', async () => {
   stubMatchMedia(true);
+  vi.useFakeTimers();
   const container = document.body.appendChild(document.createElement('div'));
   const root = createRoot(container);
   const summary = makeManagedSessionSummary('s1', {
@@ -724,7 +734,7 @@ it('keeps an open Git dialog across a transient session summary poll failure', a
     queryCancelOperation: vi.fn(),
   };
   try {
-    await act(async () =>
+    await act(async () => {
       root.render(
         <I18nProvider language="en">
           <ManagedSessionsPage
@@ -733,17 +743,15 @@ it('keeps an open Git dialog across a transient session summary poll failure', a
             managedAgentProvider={provider}
           />
         </I18nProvider>,
-      ),
-    );
-    const trigger = await vi.waitFor(
-      () =>
-        container.querySelector<HTMLElement>(
-          '[aria-label="Session actions: Task s1"]',
-        ),
-      { timeout: 3000 },
-    );
+      );
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(0);
+    });
+    const trigger = container.querySelector<HTMLElement>(
+      '[aria-label="Session actions: Task s1"]',
+    )!;
+    expect(trigger).toBeTruthy();
     await act(async () => {
-      trigger!.dispatchEvent(
+      trigger.dispatchEvent(
         new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
       );
     });
@@ -752,13 +760,117 @@ it('keeps an open Git dialog across a transient session summary poll failure', a
     ].find((item) => item.textContent === 'Git')!;
     await act(async () => gitItem.click());
     expect(document.querySelector('[role=dialog]')).not.toBeNull();
-    await act(async () => new Promise((done) => setTimeout(done, 3400)));
-    expect(getSession.mock.calls.length).toBeGreaterThan(1);
+    const before = getSession.mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(getSession.mock.calls.length).toBeGreaterThan(before);
     expect(document.querySelector('[role=dialog]')).not.toBeNull();
     expect(readSignal?.aborted).toBe(false);
   } finally {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     container.remove();
     vi.unstubAllGlobals();
   }
-}, 15000);
+});
+
+it.each([404, 403])(
+  'keeps an open Git dialog when only the transcript leg fails with %i',
+  async (status) => {
+    stubMatchMedia(true);
+    messageSpy.messages = [];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const summary = makeManagedSessionSummary('s1', {
+      workspace: { workspaceId: 'ws', cwdRelative: '.' },
+    });
+    let openGap!: () => void;
+    const gap = new Promise<void>((resolve) => {
+      openGap = resolve;
+    });
+    const getTranscript = vi
+      .fn()
+      .mockResolvedValueOnce(makeManagedSessionTranscript('s1'))
+      .mockRejectedValue(
+        new JavaManagedAgentHttpError(
+          status,
+          'transcript_unavailable',
+          'history pruned',
+        ),
+      );
+    let readSignal: AbortSignal | undefined;
+    const provider: ManagedAgentProvider = {
+      storageKey: 'git-transcript-leg',
+      canCancel: false,
+      gitDiscovery: {
+        capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
+        readWorkspaceGit: vi.fn().mockImplementation(
+          (_req: unknown, signal: AbortSignal) =>
+            new Promise(() => {
+              readSignal = signal;
+            }),
+        ),
+      },
+      listSessions: vi.fn().mockResolvedValue({ sessions: [summary] }),
+      getSession: vi.fn().mockResolvedValue(summary),
+      getTranscript,
+      subscribeEvents: vi.fn().mockImplementation(async function* () {
+        await gap;
+        yield {
+          id: 2,
+          at: 2,
+          type: 'stream_gap' as const,
+          sessionId: 's1',
+          turnId: 'turn-1',
+          data: { text: '2' },
+        };
+        await new Promise(() => {});
+      }),
+      createSession: vi.fn(),
+      submitPrompt: vi.fn(),
+      cancel: vi.fn(),
+      queryCancelOperation: vi.fn(),
+    };
+    try {
+      await act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <ManagedSessionsPage
+              sessionId="s1"
+              onSelectSession={vi.fn()}
+              managedAgentProvider={provider}
+            />
+          </I18nProvider>,
+        ),
+      );
+      const trigger = await vi.waitFor(() =>
+        container.querySelector<HTMLElement>(
+          '[aria-label="Session actions: Task s1"]',
+        ),
+      );
+      await act(async () =>
+        trigger!.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+        ),
+      );
+      const gitItem = [
+        ...document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+      ].find((item) => item.textContent === 'Git')!;
+      await act(async () => gitItem.click());
+      expect(document.querySelector('[role=dialog]')).not.toBeNull();
+      await act(async () => openGap());
+      await act(async () =>
+        vi.waitFor(() =>
+          expect(
+            messageSpy.messages.some((m) => m.content === 'history pruned'),
+          ).toBe(true),
+        ),
+      );
+      expect(document.querySelector('[role=dialog]')).not.toBeNull();
+      expect(readSignal?.aborted).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  },
+);

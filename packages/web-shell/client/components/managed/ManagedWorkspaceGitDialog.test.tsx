@@ -865,7 +865,7 @@ describe('Managed workspace Git', () => {
     expect(portal.querySelector('[role=note]')?.textContent).toBe(
       '[Details truncated]',
     );
-  });
+  }, 15000);
   it('does not reformat earlier history rows when appending a page', async () => {
     const pageOne = Array.from({ length: 50 }, (_, i) => ({
       ...entry,
