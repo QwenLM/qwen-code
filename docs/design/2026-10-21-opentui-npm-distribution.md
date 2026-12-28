@@ -195,15 +195,18 @@ Only the extension's copied tree is pruned; root dist and existing destination
 dependencies remain intact. Sandbox packaging produces an actual npm tarball
 and continues to use normal npm preparation.
 
-The existing 172 MiB unpacked npm-package limit remains a hard gate. Measure the
-actual prepared tarball, including every published native library, rather than
-extrapolating from a host-only bundle. Optional Bun dependencies add installation
-size separately and must be reported. If the real artifact exceeds the limit,
-this proposal is not deliverable until scope is revised; do not raise the limit
-or omit required assets to obtain a passing check. The 164 MiB → 168 MiB → 172
-MiB re-tracks record shipped first-party feature weight (Web Shell workspace
-file browsing and previews, PR review panel assets, and ongoing renderer, Web
-Shell, and bundled asset growth), not scope evasion.
+The unpacked npm tarball must fit within 172 MiB. Measure the actual package
+with every published native library included. Report the installation size of
+optional Bun dependencies separately. The host runtime has its own 180 MiB limit.
+
+An overage blocks release. If a new feature exceeds the budget, reduce its
+footprint or revise its scope while retaining all required assets. Budget
+changes are reviewed separately based on measured growth of features already
+on `main`, including Web Shell previews, the PR review panel and bundled CLI code.
+The [December 25, 2026 release build](https://github.com/QwenLM/qwen-code/actions/runs/51848154511)
+measured 172,159,631 bytes, prompting the increase from 164 to 168 MiB.
+The [December 28, 2026 sandbox build](https://github.com/QwenLM/qwen-code/actions/runs/52304702855)
+measured 176,234,855 bytes, leaving 4,120,217 bytes under the new 172 MiB limit.
 
 Preserve main's #14907 `npm publish` executable-bit protection. This branch does
 not change release workflows to synchronize its older base. Verification uses

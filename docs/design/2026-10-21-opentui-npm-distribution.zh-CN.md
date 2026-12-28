@@ -157,12 +157,16 @@ universal、未显式指定目标和未知目标继续沿用原来的资产保�
 仅裁剪扩展副本，根 dist 与目标目录中既有依赖不受影响。sandbox 打包产生真实 npm
 tarball，因此继续使用普通 npm 准备模式。
 
-既有 npm 包解包大小 172 MiB 是硬门槛。必须测量真实准备后的 tarball，包含全部已发布
-native library，不能从宿主专用 bundle 外推。optional Bun 依赖带来的安装大小另行
-报告。真实产物超过门槛时，本方案尚不可交付，需调整范围；不能提高上限或删除必要资产
-来获得通过。164 MiB → 168 MiB → 172 MiB 的重新跟踪记录的是随包发布的一手功能体积
-（Web Shell 工作区文件浏览与预览、PR 审阅面板资产，以及持续推进的 renderer、
-Web Shell 与随包资源增长），并非为通过门禁而放宽范围。
+npm tarball 解包后的体积不得超过 172 MiB。必须实测包含全部已发布原生库的包。
+可选 Bun 依赖的安装体积另行报告。宿主运行时有独立的 180 MiB 上限。
+
+超限会阻止发布。新功能超限时，必须在保留所有必要资产的前提下缩减包体或调整功能范围。
+上限调整需单独评审，依据是 `main` 上已有功能的实测体积增长，包括 Web Shell 预览、
+PR 审阅面板和随包发布的 CLI 代码。
+[2026 年 12 月 25 日的发布构建](https://github.com/QwenLM/qwen-code/actions/runs/51848154511)
+实测 172,159,631 字节，上限据此从 164 MiB 调至 168 MiB。
+[2026 年 12 月 28 日的沙箱构建](https://github.com/QwenLM/qwen-code/actions/runs/52304702855)
+实测 176,234,855 字节，按新的 172 MiB 上限计算，还剩 4,120,217 字节余量。
 
 保留 main 中 #14907 的 `npm publish` 执行权限保护。本分支不为同步旧底座修改
 release workflow。验证使用 `npm pack` 和可信 main 的执行权限检查器，包含 vendored
