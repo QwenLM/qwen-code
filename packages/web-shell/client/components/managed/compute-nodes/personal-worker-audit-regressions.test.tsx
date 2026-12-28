@@ -34,6 +34,7 @@ import {
   jsonResponse,
   makePersonalWorkspace,
   makeWorkerNode,
+  setInputValue,
 } from './personal-worker-test-fixtures';
 import type {
   PersonalWorkspaceRecord,
@@ -902,5 +903,67 @@ describe('Personal Worker UX audit regressions', () => {
       timeout: 2000,
       interval: 25,
     });
+  });
+
+  it('groups allowed roots with path input and updates isolation hint and create summary', async () => {
+    const node = makeWorkerNode({
+      displayName: 'orangepi6plus',
+      allowedRoots: ['/root/Work'],
+    });
+    const client = {
+      createWorkspace: vi.fn(),
+    } as unknown as WorkerGatewayClient;
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="zh-CN">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const input = portal.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    expect(input.getAttribute('aria-describedby')).toBe(
+      'worker-workspace-path-hint',
+    );
+    expect(portal.textContent).toContain('允许的根目录');
+
+    const rootButton = Array.from(
+      portal.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent === '/root/Work')!;
+    expect(rootButton.getAttribute('aria-pressed')).toBe('true');
+    act(() => {
+      setInputValue(input, '/root/Work/project-a');
+    });
+    expect(rootButton.getAttribute('aria-pressed')).toBe('false');
+
+    const isolationHint = portal.querySelector(
+      '[data-testid="workspace-isolation-hint"]',
+    );
+    expect(isolationHint?.textContent).toContain('前台 Shell');
+    const summary = portal.querySelector(
+      '[data-testid="workspace-create-summary"]',
+    );
+    expect(summary?.textContent).toContain('/root/Work/project-a');
+    expect(summary?.textContent).toContain('会话隔离');
+
+    act(() => {
+      portal
+        .querySelector<HTMLButtonElement>('[data-isolation="workspace"]')!
+        .click();
+    });
+    expect(isolationHint?.textContent).toContain('仅支持文件');
+    expect(summary?.textContent).toContain('工作区隔离');
+    expect(summary?.textContent).toContain('orangepi6plus');
   });
 });

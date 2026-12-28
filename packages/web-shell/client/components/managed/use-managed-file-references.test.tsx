@@ -16,20 +16,33 @@ describe('Managed file reference snapshots', () => {
   let provider: ManagedAgentProvider;
   let revision: string;
   const text = '\uFEFF你好\r\nexact bytes';
-  function Probe({ cwd = '.', session = 'new' }) {
+  function Probe({
+    cwd = '.',
+    session = 'new',
+    filesSupported,
+  }: {
+    cwd?: string;
+    session?: string;
+    filesSupported?: boolean;
+  }) {
     current = useManagedFileReferences(
       provider,
       'client',
       {
         workspaceId: 'workspace',
         cwdRelative: cwd,
+        filesSupported,
       },
       session,
     );
     return null;
   }
-  async function render(cwd = '.', session = 'new') {
-    await act(async () => root.render(<Probe cwd={cwd} session={session} />));
+  async function render(cwd = '.', session = 'new', filesSupported?: boolean) {
+    await act(async () =>
+      root.render(
+        <Probe cwd={cwd} session={session} filesSupported={filesSupported} />,
+      ),
+    );
   }
   beforeEach(async () => {
     vi.stubGlobal('crypto', webcrypto);
@@ -101,6 +114,13 @@ describe('Managed file reference snapshots', () => {
     expect(current.error).toBeUndefined();
     await render('other');
     act(() => actions.onFileReferenceDiscarded!());
+    expect(current.error).toBeUndefined();
+  });
+
+  it('does not probe or expose actions when the workspace reports filesSupported false', async () => {
+    await render('.', 'new', false);
+    expect(provider.workspaceFiles!.query).not.toHaveBeenCalled();
+    expect(current.actions).toBeUndefined();
     expect(current.error).toBeUndefined();
   });
 

@@ -67,6 +67,7 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
             onPathChange={onPathChange}
             isolationClass="session"
             onIsolationClassChange={() => {}}
+            onProbeErrorChange={vi.fn()}
           />
         </I18nProvider>,
       );
@@ -81,7 +82,11 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
     const navButtons = [...container.querySelectorAll('nav button')].map((b) =>
       b.textContent?.trim(),
     );
-    expect(navButtons).toEqual(['/Users/alice/Work', 'sub', 'deep']);
+    expect(navButtons).toEqual(['Work', 'sub', 'deep']);
+    expect(container.querySelector('nav button')?.getAttribute('title')).toBe(
+      '/Users/alice/Work',
+    );
+    expect(container.textContent).not.toContain('Allowed roots');
 
     const upButton = [...container.querySelectorAll('button')].find(
       (b) => b.textContent?.trim() === 'Up',
@@ -120,6 +125,7 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
             onPathChange={() => {}}
             isolationClass="session"
             onIsolationClassChange={() => {}}
+            onProbeErrorChange={vi.fn()}
           />
         </I18nProvider>,
       );
@@ -129,7 +135,10 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
     const navButtons = [...container.querySelectorAll('nav button')].map((b) =>
       b.textContent?.trim(),
     );
-    expect(navButtons).toEqual(['C:\\Users\\Alice\\Work', 'sub']);
+    expect(navButtons).toEqual(['Work', 'sub']);
+    expect(container.querySelector('nav button')?.getAttribute('title')).toBe(
+      'C:\\Users\\Alice\\Work',
+    );
     expect(
       [...container.querySelectorAll('button')].some(
         (b) => b.textContent?.trim() === 'Up',
