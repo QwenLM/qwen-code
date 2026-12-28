@@ -13,6 +13,7 @@ import {
   createTmpDir,
 } from '../test-utils/file-system-test-helpers.js';
 import { GitWorktreeService, worktreeHasWork } from './gitWorktreeService.js';
+import { hasNonBuildEntries } from './worktree-status.js';
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trimEnd();
@@ -120,6 +121,8 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
     ['*.csv', 'src/coverage/report.csv', true],
     ['**/dist/**', 'pkg/dist/index.js', false],
     ['dist/**', 'dist/assets/app.js', false, 'dist/assets/'],
+    ['dist/assets', 'dist/assets/x.js', false, 'dist/assets/'],
+    ['dist/assets', 'dist/assets', true],
     ['**/dist/**', 'pkg/dist/assets/app.js', false, 'pkg/dist/assets/'],
     ['*.csv', 'docs/result.csv', true],
     ['dist/**/*', 'dist/bundle.js', false],
@@ -160,18 +163,21 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
     },
   );
 
-  it('waives nested build output beside a tracked manifest', async () => {
-    await fs.writeFile(path.join(repo, '.gitignore'), 'dist/assets/\n');
-    await fs.mkdir(path.join(repo, 'dist/assets'), { recursive: true });
-    await fs.writeFile(path.join(repo, 'dist/assets/manifest.json'), '{}');
-    git(repo, 'add', '-f', 'dist/assets/manifest.json');
-    git(repo, 'commit', '-qam', 'track build manifest');
-    const wt = await createWorktree();
-    await fs.writeFile(path.join(wt, 'dist/assets/chunk.js'), 'build');
-    expect(status(wt)).toBe('!! dist/assets/chunk.js\0');
-    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(false);
-    await expect(worktreeHasWork(wt)).resolves.toBe(false);
-  });
+  it.each(['dist/assets/', 'dist/assets'])(
+    'waives %s output beside a tracked manifest',
+    async (rule) => {
+      await fs.writeFile(path.join(repo, '.gitignore'), rule + '\n');
+      await fs.mkdir(path.join(repo, 'dist/assets'), { recursive: true });
+      await fs.writeFile(path.join(repo, 'dist/assets/manifest.json'), '{}');
+      git(repo, 'add', '-f', 'dist/assets/manifest.json');
+      git(repo, 'commit', '-qam', 'track build manifest');
+      const wt = await createWorktree();
+      await fs.writeFile(path.join(wt, 'dist/assets/chunk.js'), 'build');
+      expect(status(wt)).toBe('!! dist/assets/chunk.js\0');
+      await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(false);
+      await expect(worktreeHasWork(wt)).resolves.toBe(false);
+    },
+  );
 
   it('waives recursive JS output relative to a package ignore file', async () => {
     await fs.writeFile(path.join(repo, '.gitignore'), '*.csv\n');
@@ -252,6 +258,14 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
     await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(false);
     await fs.writeFile(path.join(wt, 'src/coverage/report.csv'), 'report');
     await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(true);
+  });
+
+  it('keeps work when check-ignore returns only part of a batch', async () => {
+    const wt = await createWorktree();
+    // The second path no longer matches, so Git exits 0 with just one record.
+    await expect(
+      hasNonBuildEntries(wt, ['pkg/dist/a.js', 'coverage/report.txt']),
+    ).resolves.toBe(true);
   });
 
   it('waives a collapsed ignored directory containing only a deep link', async () => {

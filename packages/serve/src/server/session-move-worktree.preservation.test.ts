@@ -74,6 +74,45 @@ describe('session-move-worktree preservation', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it.each([
+    ['dist/*.js', 'dist/bundle.js', 'migrated'],
+    ['dist/**', 'dist/assets/app.js', 'detached_cleaned_source'],
+    ['*.csv', 'dist/report.csv', 'worktree_conflict'],
+  ])('checks %s for %s during a move', async (rule, file, outcome) => {
+    const repo = path.join(root, 'repo');
+    const destination = path.join(root, 'destination');
+    initRepo(repo);
+    writeFileSync(path.join(repo, '.gitignore'), rule + '\n');
+    git(repo, ['add', '.gitignore']);
+    git(repo, ['commit', '-m', 'ignore output']);
+    const baseCommit = git(repo, ['rev-parse', 'HEAD']);
+    if (outcome === 'detached_cleaned_source') {
+      initRepo(destination);
+    } else {
+      git(repo, ['worktree', 'add', '-b', 'sibling', destination, 'main']);
+    }
+    const { srcWtPath, branch } = await linkWorktreeSession({
+      repo,
+      slug: 'build',
+      baseCommit,
+    });
+    const output = path.join(srcWtPath, file);
+    mkdirSync(path.dirname(output), { recursive: true });
+    writeFileSync(output, 'content');
+    const source = await seedSource(repo, srcWtPath, branch, baseCommit);
+    const target = new SessionService(destination, { runtimeBaseDir });
+
+    if (outcome === 'worktree_conflict') {
+      await expect(runMove(source, target)).rejects.toMatchObject({
+        reason: outcome,
+      });
+      expect(readFileSync(output, 'utf8')).toBe('content');
+    } else {
+      expect((await runMove(source, target)).worktreeOutcome).toBe(outcome);
+      expect(existsSync(srcWtPath)).toBe(false);
+    }
+  });
+
   it('refuses same-repo migration when the source worktree has an ignored file', async () => {
     const repoA = path.join(root, 'ignored-same');
     initRepo(repoA, 'ignored-same-seed');

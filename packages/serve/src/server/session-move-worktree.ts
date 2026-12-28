@@ -21,6 +21,10 @@ import {
   worktreeBranchForSlug,
   worktreeHasWork,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  hasNonBuildEntries,
+  isBuildCandidate,
+} from '@qwen-code/qwen-code-core/services/worktree-status.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import { findFirstMaintainableRecord } from '@qwen-code/qwen-code-core/services/session-move-helpers.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
@@ -1071,6 +1075,7 @@ async function hasUncarriedIgnoredEntriesUnderDeletedDirectories(
     '--',
     ...deletedDirs,
   ]);
+  const buildCandidates: string[] = [];
   for (const entry of raw.split('\0')) {
     if (!entry) continue;
     if (
@@ -1080,6 +1085,10 @@ async function hasUncarriedIgnoredEntriesUnderDeletedDirectories(
       continue;
     }
     if (await isSymlinkEntryAt(worktreePath, entry)) return true;
+    if (isBuildCandidate(entry)) {
+      buildCandidates.push(entry);
+      continue;
+    }
     if (isDisposableIgnoredEntry(entry, worktreeRoot)) continue;
     const segments = entry.split('/');
     let disposableAncestor = false;
@@ -1093,7 +1102,12 @@ async function hasUncarriedIgnoredEntriesUnderDeletedDirectories(
     if (disposableAncestor) continue;
     return true;
   }
-  return false;
+  return hasNonBuildEntries(
+    worktreePath,
+    buildCandidates,
+    'reaper',
+    workspaceGitEnvironment(),
+  );
 }
 
 async function isSymlinkEntryAt(
@@ -1135,6 +1149,7 @@ async function hasWorkspaceGitIgnoredEntries(
     },
   );
   if (stderr.trim().length > 0) return true;
+  const buildCandidates: string[] = [];
   const records = stdout.split('\0');
   for (let i = 0; i < records.length; i++) {
     const record = records[i]!;
@@ -1150,6 +1165,10 @@ async function hasWorkspaceGitIgnoredEntries(
       continue;
     }
     if (await isSymlinkEntryAt(worktreePath, entry)) return true;
+    if (isBuildCandidate(entry)) {
+      buildCandidates.push(entry);
+      continue;
+    }
     if (isDisposableIgnoredEntry(entry, worktreeRoot)) continue;
     if (
       await isCollapsedIgnoredDirOnlyDisposable(
@@ -1164,7 +1183,7 @@ async function hasWorkspaceGitIgnoredEntries(
     }
     return true;
   }
-  return false;
+  return hasNonBuildEntries(worktreePath, buildCandidates, 'reaper', env);
 }
 
 async function hasIntentToAddEntries(worktreePath: string): Promise<boolean> {

@@ -408,7 +408,7 @@ describe('branch worktree preparation journal', () => {
       'worktree-created',
     );
     const markerPath = path.join(created.worktree.path, '.qwen-session');
-    const stagedPath = `${markerPath}.deadbeef.tmp`;
+    const stagedPath = `${markerPath}.deadbeefcafe.tmp`;
     await fs.writeFile(stagedPath, targetSessionId, 'utf8');
     await fs.link(stagedPath, markerPath);
     await markJournalStale(journal);

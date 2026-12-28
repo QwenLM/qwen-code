@@ -89,6 +89,7 @@ export async function getDisposableBuildEntries(
   worktreePath: string,
   entries: string[],
   mode: WorktreeStatusMode = 'reaper',
+  env?: NodeJS.ProcessEnv,
 ): Promise<string[]> {
   if (!entries.length) return [];
   // A leading colon would otherwise introduce pathspec magic.
@@ -105,7 +106,8 @@ export async function getDisposableBuildEntries(
     ],
     {
       cwd: worktreePath,
-      env: mode === 'agent-completion' ? agentWorktreeGitEnv() : gitEnv(),
+      env:
+        env ?? (mode === 'agent-completion' ? agentWorktreeGitEnv() : gitEnv()),
       timeout: 30_000,
       maxBuffer: 64 * 1024 * 1024,
     },
@@ -122,11 +124,15 @@ export async function getDisposableBuildEntries(
     const pattern = fields[i * 4 + 2];
     if (fields[i * 4 + 3] !== entry || pattern.startsWith('!')) return false;
     const rule = pattern.startsWith('/') ? pattern : `/${pattern}`;
-    // A directory glob can cover nested output, but a file glob such
-    // as dist/*.js must never waive a directory named dist/app.js/.
+    // Git can report a bare directory rule (dist/assets) for either the
+    // directory or a child. A file glob like dist/*.js must not waive app.js/.
     const directoryRule = rule.replace(/(?:\/\*{1,2})+$/, '/');
+    const namesDirectory =
+      !/[*?[]/.test(rule) &&
+      entry.includes(`${rule}/`) &&
+      !entry.endsWith(rule);
     if (
-      directoryRule.endsWith('/') &&
+      (directoryRule.endsWith('/') || namesDirectory) &&
       disposableDirs.some(
         (dir) => entry.includes(`${dir}/`) && directoryRule.includes(`${dir}/`),
       )
@@ -167,11 +173,13 @@ export async function hasNonBuildEntries(
   worktreePath: string,
   candidates: string[],
   mode: WorktreeStatusMode = 'reaper',
+  env?: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   const outputs = await getDisposableBuildEntries(
     worktreePath,
     candidates,
     mode,
+    env,
   );
   if (outputs.length !== candidates.length) return true;
   if (mode !== 'agent-completion') {
