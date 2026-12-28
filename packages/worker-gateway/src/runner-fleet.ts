@@ -18,6 +18,19 @@ interface WorkerResources {
   availableMemoryBytes?: number;
   usedMemoryBytes?: number;
   diskBytes?: number;
+  storage?: {
+    mode: 'observe' | 'soft' | 'hard';
+    quota: 'unknown' | 'unsupported' | 'configured';
+    risk: 'none' | 'reserve' | 'budget' | 'quota' | 'cleanup' | 'unknown';
+    driver?: string;
+    filesystem?: string;
+    freeBytes?: number;
+    freeInodes?: number;
+    peakBytes?: number;
+    peakInodes?: number;
+    bytes?: number;
+    inodes?: number;
+  };
   slotUsage?: {
     busy: number;
     idle: number;
@@ -108,6 +121,58 @@ function parseReport(body: Record<string, unknown>) {
     availableMemoryBytes,
     diskBytes,
   };
+  if (r.storage !== undefined) {
+    const {
+      mode,
+      quota,
+      risk,
+      driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      peakBytes,
+      peakInodes,
+      bytes,
+      inodes,
+    } = r.storage ?? {};
+    if (
+      !['observe', 'soft', 'hard'].includes(mode) ||
+      !['unknown', 'unsupported', 'configured'].includes(quota) ||
+      (quota === 'configured' && mode !== 'hard') ||
+      !['none', 'reserve', 'budget', 'quota', 'cleanup', 'unknown'].includes(
+        risk,
+      ) ||
+      [driver, filesystem].some(
+        (name) =>
+          name !== undefined &&
+          (typeof name !== 'string' || !/^[\w.-]{1,32}$/.test(name)),
+      ) ||
+      [freeBytes, freeInodes, peakBytes, peakInodes].some(
+        (value) => value !== undefined && !integer(value, 0),
+      ) ||
+      (mode === 'observe'
+        ? bytes !== undefined || inodes !== undefined
+        : !integer(bytes) || (inodes !== undefined && !integer(inodes)))
+    )
+      throw new GatewayError(
+        400,
+        'invalid_runner_report',
+        'Invalid storage measurements.',
+      );
+    resources.storage = {
+      mode,
+      quota,
+      risk,
+      driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      peakBytes,
+      peakInodes,
+      bytes,
+      inodes,
+    };
+  }
   if (usage) {
     const { busy, idle, failed, unknown, draining } = usage;
     resources.slotUsage = { busy, idle, failed, unknown, draining };

@@ -408,7 +408,26 @@ reports stopped. Reports normally run every 10 seconds. Check the node's
 persisted enablement before starting: a previous grant may still be enabled.
 Only an affirmative report response starts or renews the manager. Capacity
 is advisory: CPU, memory and free space on the local `stateDir` filesystem,
-not remote Docker capacity. The manager still checks the Docker disk itself.
+not remote Docker capacity. Docker root free bytes and free inodes are separate.
+Fleet checks `minDiskBytes` and optional positive `minFreeInodes` there before
+provisioning and on reports. Missing required readings or insufficient space
+block starts and drain the pool until recovery. Cleanup continues while blocked.
+
+Optional local policy example: `"storage": {"mode":"soft","bytes":32212254720,"inodes":500000}`.
+Omit `storage` for observation only. Limits are positive integers per writable
+layer. `soft` is sampled, not isolation. `hard` requires overlay2/XFS and passes
+`--storage-opt size=<bytes>` at create, checking Docker's recorded value before
+start. Unknown or unsupported prerequisites block startup; create or readback
+failure never falls back. Configuration readback is not a write-to-exhaustion
+test. Inodes are always a soft budget. Neither policy covers logs or volumes.
+Both new options require `fleet.mjs`; standalone and SSH managers reject them.
+
+Layer peaks are maxima across live runners, not host totals. SizeRw and GNU
+`du --inodes` on UpperDir are sampled about every 10 seconds. Inaccessible
+layers or slow scans can leave measurements unknown and budgets undetected.
+Reaching a budget drains the pool, not just one slot. After a budget trip or
+hard quota create/readback failure, inspect the host and cleanup alerts before
+restarting fleet to clear the latch. A saved grant alone cannot clear it.
 
 Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
 also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`

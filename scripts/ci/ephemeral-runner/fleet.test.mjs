@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { runFleet } from './fleet.mjs';
 import { createManager } from './manager.mjs';
 import { managerFixture } from './manager-test-fixture.mjs';
+import './runner-storage.test.mjs';
 
 const config = {
   repo: 'owner/repo',

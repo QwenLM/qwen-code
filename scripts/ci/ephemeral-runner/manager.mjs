@@ -194,6 +194,20 @@ function validate(c) {
       (!Number.isFinite(c.stallAlertSeconds) || c.stallAlertSeconds < 1))
   )
     throw new Error('Invalid manager configuration');
+  const positive = (n) => Number.isSafeInteger(n) && n > 0;
+  if (
+    (c.minFreeInodes !== undefined &&
+      (!positive(c.minFreeInodes) || c.dockerHost)) ||
+    (c.storage !== undefined &&
+      (c.dockerHost ||
+        !['soft', 'hard'].includes(c.storage?.mode) ||
+        !positive(c.storage.bytes) ||
+        (c.storage.inodes !== undefined && !positive(c.storage.inodes)) ||
+        Object.keys(c.storage).some(
+          (key) => !['mode', 'bytes', 'inodes'].includes(key),
+        )))
+  )
+    throw new Error('Invalid local storage policy');
   if (c.proxy !== undefined) {
     if (
       typeof c.proxy !== 'object' ||
@@ -233,6 +247,8 @@ export function backoffDelay(failures, isRateLimited) {
 
 export function createManager(config, dependencies = {}) {
   validate(config);
+  if ((config.storage || config.minFreeInodes) && !dependencies.storage)
+    throw new Error('Storage policies require an updated fleet.mjs');
   const runnerName = (slot) =>
     `ecs-qwen-${config.poolId}-${String(slot).padStart(2, '0')}`;
   // The GitHub registration name must be unique per registration. Reusing the
@@ -379,6 +395,134 @@ export function createManager(config, dependencies = {}) {
   // the stop.
   const drainPollMs = 5000;
   const observations = new Map();
+  const storage = dependencies.storage ?? {};
+  const hard = config.storage?.mode === 'hard';
+  const layers = new Map();
+  const cleanupFailures = new Set();
+  const metric = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : undefined);
+  function trip(reason) {
+    if (!storage.blocked) {
+      storage.blocked = reason;
+      log(`STORAGE ALERT: ${reason}; draining, inspect before restart`);
+    }
+    if (!stopping) stop();
+  }
+
+  async function storageReport() {
+    let driver, filesystem, freeBytes, freeInodes;
+    const name = (value) =>
+      typeof value === 'string' && /^[\w.-]{1,32}$/.test(value)
+        ? value
+        : undefined;
+    try {
+      const [root, engine, status] = (
+        await run(
+          'docker',
+          [
+            'info',
+            '--format',
+            '{{json .DockerRootDir}}\n{{json .Driver}}\n{{json .DriverStatus}}',
+          ],
+          { timeout: 2000 },
+        )
+      )
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      driver = name(engine);
+      filesystem = name(
+        status?.find((pair) => pair[0] === 'Backing Filesystem')?.[1],
+      );
+      if (isAbsolute(root)) {
+        const disk = await diskStats(root);
+        freeBytes = metric(disk.bavail * disk.bsize);
+        if (disk.files > 0) freeInodes = metric(disk.ffree);
+      }
+    } catch {
+      // An unreadable Docker root is not the manager state filesystem.
+    }
+    const unsupported =
+      driver === 'overlay2' && ['extfs', 'ext4', 'ext3'].includes(filesystem);
+    const candidate = driver === 'overlay2' && filesystem === 'xfs';
+    const samples = [...layers.values()];
+    const peak = (key) =>
+      samples.length &&
+      samples.every((s) => s.until > performance.now() && s[key] !== undefined)
+        ? Math.max(...samples.map((s) => s[key]))
+        : undefined;
+    const peakBytes = peak('bytes');
+    const peakInodes = peak('inodes');
+    const reserve =
+      freeBytes === undefined ||
+      freeBytes < config.minDiskBytes ||
+      (config.minFreeInodes !== undefined &&
+        (freeInodes === undefined || freeInodes < config.minFreeInodes));
+    let risk = 'none';
+    if (cleanupFailures.size) risk = 'cleanup';
+    else if (storage.blocked) risk = storage.blocked;
+    else if (hard && !candidate) risk = 'quota';
+    else if (reserve) risk = 'reserve';
+    else if (
+      samples.length &&
+      (peakBytes === undefined || peakInodes === undefined)
+    )
+      risk = 'unknown';
+    return {
+      mode: 'observe',
+      ...config.storage,
+      driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      peakBytes,
+      peakInodes,
+      risk,
+      quota: unsupported
+        ? 'unsupported'
+        : hard && candidate && samples.length && storage.blocked !== 'quota'
+          ? 'configured'
+          : 'unknown',
+    };
+  }
+
+  async function observeLayer(slot, id, signal) {
+    const sample = { until: performance.now() + 15000 };
+    if (!layers.has(slot)) layers.set(slot, sample);
+    try {
+      const [size, upper] = (
+        await run(
+          'docker',
+          [
+            'inspect',
+            '--size',
+            '--format',
+            '{{json .SizeRw}}\n{{json .GraphDriver.Data.UpperDir}}',
+            id,
+          ],
+          { timeout: 3000, signal },
+        )
+      )
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      if (signal.aborted) return;
+      sample.bytes = metric(size);
+      if (sample.bytes >= config.storage?.bytes) trip('budget');
+      if (typeof upper !== 'string' || !isAbsolute(upper)) return;
+      const output = await run('du', ['--inodes', '-sx', '--', upper], {
+        timeout: 3000,
+        signal,
+        env: { PATH: process.env.PATH },
+      });
+      if (signal.aborted) return;
+      sample.inodes = metric(Number(output.match(/^(\d+)\s/)?.[1]));
+      if (sample.inodes >= config.storage?.inodes) trip('budget');
+    } catch {
+      // Never substitute shared filesystem counters for a missing layer sample.
+    } finally {
+      if (!signal.aborted) layers.set(slot, sample);
+    }
+  }
   function slotUsage() {
     const counts = {
       busy: 0,
@@ -743,6 +887,18 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function cleanup(slot, state) {
+    try {
+      await reconcileSlot(slot, state);
+      cleanupFailures.delete(slot);
+    } catch (error) {
+      if (!cleanupFailures.has(slot))
+        log(`CLEANUP ALERT slot ${slot}: reconciliation failed`);
+      cleanupFailures.add(slot);
+      throw error;
+    }
+  }
+
+  async function reconcileSlot(slot, state) {
     const containers = await listContainers(slot);
     const networks = await listNetworks(slot);
     let orphanLabels = null;
@@ -1060,16 +1216,28 @@ export function createManager(config, dependencies = {}) {
       await cleanup(slot, state);
     }
     if (stopping) return;
-    const dockerRoot = (
-      await run('docker', ['info', '--format', '{{.DockerRootDir}}'])
-    ).trim();
-    if (!isAbsolute(dockerRoot) || dockerRoot.includes('\n'))
-      throw new Error('Invalid Docker Root Dir');
-    const disk = await diskStats(dockerRoot);
-    if (disk.bavail * disk.bsize < config.minDiskBytes)
-      throw new Error(
-        `Insufficient disk capacity on Docker Root Dir ${dockerRoot}`,
-      );
+    if (dependencies.observeSlots || config.storage || config.minFreeInodes) {
+      const { risk } = await storageReport();
+      if (risk === 'quota') {
+        trip('quota');
+        throw new Error('Hard storage quota unavailable');
+      }
+      if (risk !== 'none' && risk !== 'unknown') {
+        stop();
+        throw new Error(`Storage admission refused: ${risk}`);
+      }
+    } else {
+      const dockerRoot = (
+        await run('docker', ['info', '--format', '{{.DockerRootDir}}'])
+      ).trim();
+      if (!isAbsolute(dockerRoot) || dockerRoot.includes('\n'))
+        throw new Error('Invalid Docker Root Dir');
+      const disk = await diskStats(dockerRoot);
+      if (disk.bavail * disk.bsize < config.minDiskBytes)
+        throw new Error(
+          `Insufficient disk capacity on Docker Root Dir ${dockerRoot}`,
+        );
+    }
     await assertStillOwner();
     state = {
       name: `ecs-qwen-${config.poolId}-${slot}-${randomUUID()}`,
@@ -1152,6 +1320,7 @@ export function createManager(config, dependencies = {}) {
           'docker',
           [
             'create',
+            ...(hard ? ['--storage-opt', `size=${config.storage.bytes}`] : []),
             '--init',
             '--network',
             networkId,
@@ -1181,7 +1350,10 @@ export function createManager(config, dependencies = {}) {
             config.image,
           ],
           { env },
-        )
+        ).catch((error) => {
+          if (hard) trip('quota');
+          throw error;
+        })
       ).trim();
       await assertStillOwner();
       if (!id) throw new Error('Docker returned no container ID');
@@ -1189,6 +1361,18 @@ export function createManager(config, dependencies = {}) {
         throw new Error('Invalid container ID from remote Docker');
       state.containerId = id;
       await save(slot, state);
+      if (hard) {
+        const applied = await run('docker', [
+          'inspect',
+          '--format',
+          '{{index .HostConfig.StorageOpt "size"}}',
+          id,
+        ]).catch(() => '');
+        if (applied.trim() !== String(config.storage.bytes)) {
+          trip('quota');
+          throw new Error('Hard storage quota not confirmed');
+        }
+      }
       await assertStillOwner();
       if (!stopping) {
         await run('docker', ['start', id]);
@@ -1285,6 +1469,7 @@ export function createManager(config, dependencies = {}) {
         let watching = remoteSsh ? null : watch();
         let nextStateCheck = 0;
         let nextObservation = 0;
+        let nextLayer = 0;
         try {
           while (Date.now() < stopAt) {
             await assertStillOwner();
@@ -1295,6 +1480,14 @@ export function createManager(config, dependencies = {}) {
             ) {
               nextObservation = Date.now() + 5000;
               void observeSlot(slot, id, controller.signal);
+            }
+            if (
+              (dependencies.observeSlots || config.storage) &&
+              !remoteSsh &&
+              Date.now() >= nextLayer
+            ) {
+              nextLayer = Date.now() + 10000;
+              void observeLayer(slot, id, controller.signal);
             }
             if (remoteSsh) {
               if (Date.now() >= nextStateCheck) {
@@ -1404,6 +1597,7 @@ export function createManager(config, dependencies = {}) {
           }
         } finally {
           observations.delete(slot);
+          layers.delete(slot);
           controller.abort();
         }
         if (
@@ -1702,7 +1896,7 @@ export function createManager(config, dependencies = {}) {
       Date.now() + drainMs + config.shutdownGraceSeconds * 1000,
     );
   }
-  return { start, stop, cycle, cleanup, slotUsage };
+  return { start, stop, cycle, cleanup, slotUsage, storageReport };
 }
 
 if (

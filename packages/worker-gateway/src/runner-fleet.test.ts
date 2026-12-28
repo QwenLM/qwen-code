@@ -145,6 +145,57 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
         .status,
     ).toBe(404);
     expect((await update(enable)).json).toEqual({ enabled: true });
+    const reportStorage = (storage: unknown) =>
+      a.report({ ...body, resources: { ...body.resources, storage } });
+    const observe = { mode: 'observe', quota: 'unknown', risk: 'unknown' };
+    const soft = {
+      mode: 'soft',
+      quota: 'unsupported',
+      risk: 'budget',
+      bytes: 10,
+    };
+    const hard = {
+      mode: 'hard',
+      quota: 'configured',
+      risk: 'none',
+      driver: 'overlay2',
+      filesystem: 'xfs',
+      freeBytes: 0,
+      freeInodes: 1,
+      peakBytes: 10,
+      peakInodes: 0,
+      bytes: 20,
+      inodes: 2,
+    };
+    for (const invalid of [
+      null,
+      {},
+      { ...observe, mode: 'auto' },
+      { ...observe, quota: 'verified' },
+      { ...observe, risk: 'other' },
+      { ...observe, bytes: 1 },
+      { ...observe, inodes: 1 },
+      { ...soft, quota: 'configured' },
+      { ...soft, bytes: 0 },
+      { ...hard, bytes: undefined },
+      { ...hard, inodes: -1 },
+      { ...hard, driver: 'a'.repeat(33) },
+      { ...hard, filesystem: '/data' },
+      { ...hard, freeBytes: -1 },
+      { ...hard, freeInodes: 0.5 },
+      { ...hard, peakBytes: Number.MAX_SAFE_INTEGER + 1 },
+      { ...hard, peakInodes: null },
+    ]) {
+      expect((await reportStorage(invalid)).status).toBe(400);
+    }
+    for (const storage of [observe, soft, hard]) {
+      expect(
+        (await reportStorage({ ...storage, upperDir: '/data' })).json,
+      ).toEqual({ enabled: true });
+      const current = await a.read();
+      expect(current.fleet?.revision).toBe(enable.revision);
+      expect(current).toHaveProperty('fleet.report.resources.storage', storage);
+    }
     expect((await a.report(body)).json).toEqual({ enabled: true });
     expect(
       (

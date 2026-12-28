@@ -151,6 +151,8 @@ export async function managerFixture(t) {
         return `${entry?.labels['qwen.instance'] ?? ''}\n`;
       return `${entry?.labels['qwen.slot'] ?? ''}\n`;
     }
+    if (args[0] === 'info' && args[2]?.includes('DriverStatus'))
+      return `${JSON.stringify(dir)}\n"overlay2"\n[]`;
     if (args[0] === 'info') return `${dir}\n`;
     if (args[0] === 'create') {
       const id = options.env?.DOCKER_HOST?.startsWith('ssh://')

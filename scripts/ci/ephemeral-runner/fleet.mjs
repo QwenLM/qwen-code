@@ -45,8 +45,16 @@ export async function runFleet(
   if (config.dockerHost !== undefined)
     throw new Error('Fleet requires local Docker');
   const quota = {};
-  const newManager = () => makeManager(config, { quota, observeSlots: true });
+  const storage = {};
+  const newManager = () =>
+    makeManager(config, { quota, storage, observeSlots: true });
+  let cleanupFailed = false;
   let manager = newManager();
+  if (
+    (config.storage !== undefined || config.minFreeInodes !== undefined) &&
+    !manager.storageReport
+  )
+    throw new Error('Storage policies require an updated manager.mjs');
   let previousCpu;
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   if (signal.aborted) return;
@@ -58,8 +66,10 @@ export async function runFleet(
   async function reconcile() {
     try {
       await manager.start({ cleanupOnly: true });
+      cleanupFailed = false;
       state = 'stopped';
     } catch (error) {
+      cleanupFailed = true;
       console.error('fleet: cleanup failed; remaining in drain', error.message);
       manager = newManager();
     }
@@ -78,6 +88,10 @@ export async function runFleet(
       if (signal.aborted) break;
       const started = performance.now();
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+      const disk = await manager.storageReport?.();
+      if (disk && cleanupFailed) disk.risk = 'cleanup';
+      const blocked = disk && !['none', 'unknown'].includes(disk.risk);
+      if (blocked) drain();
       const reported = state;
       let enabled = false;
       let status;
@@ -140,6 +154,7 @@ export async function runFleet(
                 diskBytes > 0 &&
                 diskBytes >= bavail * bsize && { diskBytes }),
               slotUsage,
+              storage: disk,
               freeDiskBytes: bavail * bsize,
               slots,
             },
@@ -164,7 +179,7 @@ export async function runFleet(
           console.error(`fleet: report failed (${reason}); disabling runners`);
         }
       }
-      if (!enabled || deadline.aborted) drain();
+      if (!enabled || deadline.aborted || blocked || storage.blocked) drain();
       else if (reported === 'stopped' && state === 'stopped') {
         state = 'running';
         completion = manager

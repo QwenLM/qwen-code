@@ -5,7 +5,10 @@
  */
 
 import { useI18n, type WebShellLanguage } from '../../../i18n';
-import { isWorkerGatewayClientError } from './worker-gateway-client';
+import {
+  type FleetStorage,
+  isWorkerGatewayClientError,
+} from './worker-gateway-client';
 
 export interface ComputeNodesMessages {
   title: string;
@@ -47,6 +50,12 @@ export interface ComputeNodesMessages {
     draining: number | string,
   ) => string;
   idleHint: string;
+  storageMode: Record<FleetStorage['mode'], string>;
+  storageQuota: Record<FleetStorage['quota'], string>;
+  storageRisk: Record<FleetStorage['risk'], string>;
+  dockerFree: (bytes: string, inodes: number | string) => string;
+  layerPeak: (bytes: string, inodes: number | string) => string;
+  softInodes: (inodes: number) => string;
   runnerCapacity: (
     cpu: number,
     ram: string,
@@ -228,6 +237,29 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   slotCounts: (busy, idle, failed, unknown, draining) =>
     `Busy: ${busy} · Idle: ${idle} · Failed: ${failed} · Unknown: ${unknown} · Draining (overlapping): ${draining}`,
   idleHint: 'Idle slots may not be schedulable. — means unknown.',
+  storageMode: {
+    observe: 'Observe only',
+    soft: 'Soft budget',
+    hard: 'Hard quota requested',
+  },
+  storageQuota: {
+    unknown: 'Quota unknown',
+    unsupported: 'Quota unsupported',
+    configured: 'Docker quota configured (enforcement untested)',
+  },
+  storageRisk: {
+    none: 'No storage risk reported',
+    reserve: 'Low host reserve',
+    budget: 'Budget exceeded',
+    quota: 'Quota error',
+    cleanup: 'Cleanup failed',
+    unknown: 'Storage risk unknown',
+  },
+  dockerFree: (bytes, inodes) =>
+    `Docker host free: ${bytes} · ${inodes} inodes`,
+  layerPeak: (bytes, inodes) =>
+    `Writable layer peak: ${bytes} · ${inodes} inodes`,
+  softInodes: (inodes) => `Soft budget: ${inodes} inodes`,
   enableRunner: 'Enable runner',
   drainRunner: 'Drain runner',
   enable: 'Enable',
@@ -430,6 +462,24 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   slotCounts: (busy, idle, failed, unknown, draining) =>
     `占用 ${busy} · 空闲 ${idle} · 异常 ${failed} · 未知 ${unknown} · 排空中（含前述槽位）：${draining}`,
   idleHint: '空闲不代表可调度。— 表示未知。',
+  storageMode: { observe: '仅观测', soft: '软预算', hard: '请求硬配额' },
+  storageQuota: {
+    unknown: '配额未知',
+    unsupported: '不支持配额',
+    configured: 'Docker 配额已配置（未实测强制执行）',
+  },
+  storageRisk: {
+    none: '未报告存储风险',
+    reserve: '主机预留不足',
+    budget: '超出预算',
+    quota: '配额异常',
+    cleanup: '清理失败',
+    unknown: '存储风险未知',
+  },
+  dockerFree: (bytes, inodes) =>
+    `Docker 主机可用：${bytes} · ${inodes} 个 inode`,
+  layerPeak: (bytes, inodes) => `可写层峰值：${bytes} · ${inodes} 个 inode`,
+  softInodes: (inodes) => `软预算：${inodes} 个 inode`,
   enableRunner: '启用 Runner',
   drainRunner: '排空 Runner',
   enable: '启用',
