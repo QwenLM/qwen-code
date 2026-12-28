@@ -114,6 +114,8 @@ export function useManagedGitDialog({
     gitInspect: boolean;
   }>();
   const probeRef = useRef<AbortController | undefined>(undefined);
+  const grantRef = useRef(grant);
+  grantRef.current = grant;
   useEffect(() => {
     if (!key || !discovery) return;
     const abort = new AbortController();
@@ -121,6 +123,7 @@ export function useManagedGitDialog({
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
     const run = () => {
+      if (abort.signal.aborted) return;
       void discovery
         .capabilities(JSON.parse(key) as GitScope, abort.signal)
         .then(
@@ -148,7 +151,12 @@ export function useManagedGitDialog({
                   ? undefined
                   : current,
               );
-            } else if (attempt < 2) {
+            } else if (
+              (grantRef.current === undefined ||
+                grantRef.current.key !== key ||
+                grantRef.current.discovery !== discovery) &&
+              attempt < 2
+            ) {
               timer = setTimeout(run, attempt === 0 ? 2000 : 5000);
               attempt++;
             }
@@ -195,15 +203,16 @@ export function useManagedGitDialog({
                   (error.status === 401 ||
                     error.status === 403 ||
                     error.status === 404)
-                )
+                ) {
                   probeRef.current?.abort();
-                setGrant((current) =>
-                  current !== undefined &&
-                  current.key === key &&
-                  current.discovery === discovery
-                    ? { ...current, gitInspect: false }
-                    : current,
-                );
+                  setGrant((current) =>
+                    current !== undefined &&
+                    current.key === key &&
+                    current.discovery === discovery
+                      ? { ...current, gitInspect: false }
+                      : current,
+                  );
+                }
                 throw error;
               }
             }

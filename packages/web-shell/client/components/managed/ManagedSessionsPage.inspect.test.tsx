@@ -326,6 +326,21 @@ it('requires an inspection method', async () => {
   await open(ready, false);
   expect(button('Session changes')).toBeUndefined();
 });
+it.each([503, 409])(
+  'keeps inspection entry on non-permission inspect failure (%s)',
+  async (status) => {
+    await open(unflagged, true, undefined, 's1', true);
+    expect(button('Session changes')).toBeTruthy();
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: { code: 'failure' } }, { status }),
+    );
+    await click('Session changes');
+    await act(async () => new Promise((done) => setTimeout(done, 30)));
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    expect(button('Session changes')).toBeTruthy();
+  },
+);
+
 it('drops inspection without closing the read dialog when inspect returns 403', async () => {
   await open(unflagged, true, undefined, 's1', true);
   expect(button('Session changes')).toBeTruthy();
