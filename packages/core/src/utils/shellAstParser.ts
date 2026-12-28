@@ -691,6 +691,8 @@ const ENDS_AT_LINE_FEED =
  * - Bash ends a simple command at a line feed that is neither quoted nor
  *   escaped. The grammar can read on, for example when the next line starts
  *   with a backslash (`\rm x`).
+ * - The grammar joins the words around empty backticks, and takes a word that
+ *   touches a heredoc operator into it (`find . -delete<<E`).
  */
 export function misreadsCommand(root: SyntaxNode, command: string): boolean {
   if (/[\r\v\f]/.test(command)) return true;
@@ -702,6 +704,9 @@ export function misreadsCommand(root: SyntaxNode, command: string): boolean {
       /(?:[^\s;&|()`]|\\[^\n])$/.test(
         command.slice(Math.max(0, startIndex - 2), startIndex),
       ),
+    ) ||
+    collectDescendants(root, new Set(['``', '<<', '<<-'])).some(
+      ({ type, text }) => type === '``' || text !== type,
     )
   ) {
     return true;
