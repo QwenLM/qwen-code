@@ -1750,7 +1750,18 @@
   white-space: nowrap;
 }
 
+.queuedPromptNotice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-start: 24px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--secondary-foreground);
+}
+
 .queuedPromptSpinner {
+  flex-shrink: 0;
   width: 10px;
   height: 10px;
   border: 1.5px solid currentColor;
