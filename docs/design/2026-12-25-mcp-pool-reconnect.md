@@ -9,7 +9,7 @@ Status: Implemented (2026-12-25). Part of #21139. Builds on [the session binding
 In `qwen serve` and `qwen --acp`, sessions reach their MCP servers through a workspace pool. When a connection is lost there, nothing connects again: the sessions lose the server's tools until someone presses Reconnect. A server that restarts in two seconds is enough. The interactive TUI does not use the pool; its health monitor reconnects by itself.
 
 - A session opened while a remote server is down never gets the server's tools.
-- A local server on the 2025 protocol that is killed still shows as connected. Every call to it fails.
+- A local server on the 2025 protocol that is killed still shows as connected. The next call to it fails; only that call makes the session connect again (#22100).
 - An event subscription stays "running" and receives nothing.
 
 ## Goals
@@ -99,7 +99,7 @@ The model learns about added and removed tools when the session's tool list is r
 - **A server can come back without its tools.** If its tool listing keeps failing while its prompts or resources can be listed, it is connected without tools until it is reconnected. Reconnect gives the same result at that moment.
 - **After a refusal nobody waits any more.** If a new session then connects, the earlier ones do not follow. Reconnect brings the server back in all of them.
 - **Tools disappear during the outage and come back.** MCP tools are normally found through tool search, so the model's tool list does not change. A call during the outage fails with "not found".
-- **A local server that was idle when it died is away for five seconds.** Before, on the 2025 protocol, it showed as connected and every call failed.
+- **A local server that was idle when it died is away for five seconds.** Calls fail during that time. Before, on the 2025 protocol, it showed as connected until a call failed, and the calls after that one worked.
 
 ## Verification
 
@@ -110,7 +110,7 @@ Measured with real `qwen --acp` processes, a scripted model and local MCP server
 | HTTP server away for 12 s                                    | not connected 40 s after its return, calls fail with "not found"     | connected 2.3 s after its return; both event subscriptions deliver the event they missed                                   |
 | Session opened during that outage                            | never gets the tools                                                 | has the tools, and the model is told                                                                                       |
 | HTTP server on the 2025 protocol away for 2 s, one session   | tools stay away                                                      | tools are back                                                                                                             |
-| stdio server on the 2025 protocol killed while idle          | shown as connected; 5 of 5 calls fail, one more process per call     | shown as disconnected; a call after 3 s fails, the next 4 work, one more process                                           |
+| stdio server on the 2025 protocol killed while idle          | shown as connected; the first call fails, the next 4 work            | shown as disconnected; back after 5 s without a call; a call after 3 s fails, the next 4 work                              |
 | stdio server that exits 1.5 s after every start, one session | not started again                                                    | three more starts, then none                                                                                               |
 | Address answers 401 or 403                                   | no attempt                                                           | one attempt, then none, also after the server is back; Reconnect brings it back (checked for 403)                          |
 | Reconnect during the outage                                  | fails, tools stay away                                               | fails, then the server is connected without help, and the model, told that the tools were gone, is told that they are back |
