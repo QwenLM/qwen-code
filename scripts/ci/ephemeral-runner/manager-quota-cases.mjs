@@ -419,6 +419,7 @@ test('rejects malformed, duplicate and incomplete scans without deleting', async
   const f = await managerFixture(t);
   let mode = 0;
   let deletes = 0;
+  let pages = 0;
   const state = {
     name: 'ecs-qwen-trial-01-stable',
     runnerName: 'slot1',
@@ -446,9 +447,10 @@ test('rejects malformed, duplicate and incomplete scans without deleting', async
               return 'HTTP/2 200 OK\n\n{"total_count":2,"runners":[{"id":1,"name":"slot1"}]}';
             if (mode === 3) {
               if (page === 1)
-                return 'HTTP/2 200 OK\nLink: <https://example.invalid?page=2>; rel="next"\n\n{"total_count":2,"runners":[{"id":1,"name":"slot1"}]}';
-              return 'HTTP/2 200 OK\n\n{"total_count":1,"runners":[{"id":2,"name":"slot2"}]}';
+                return 'HTTP/2 200 OK\nLink: <https://example.invalid?page=2>; rel="next"\n\n{"total_count":3,"runners":[{"id":1,"name":"slot1"}]}';
+              return 'HTTP/2 200 OK\n\n{"total_count":2,"runners":[{"id":2,"name":"slot2"}]}';
             }
+            pages++;
             return `HTTP/2 200 OK\nLink: <https://example.invalid?page=${page + 1}>; rel="next"\n\n{"total_count":1001,"runners":[{"id":${page},"name":"slot${page}"}]}`;
           }
         }
@@ -466,7 +468,34 @@ test('rejects malformed, duplicate and incomplete scans without deleting', async
     mode = index;
     await assert.rejects(manager.cleanup(1, state), pattern);
   }
+  assert.equal(pages, 1000);
   assert.equal(deletes, 0);
+});
+
+test('a 422 with a rate-limit marker backs off before retrying JIT', async (t) => {
+  const f = await managerFixture(t);
+  t.mock.method(Math, 'random', () => 0);
+  let elapsed = 0;
+  const attempts = [];
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (args.includes('POST')) {
+        attempts.push(elapsed);
+        if (attempts.length === 2) manager.stop();
+        throw Object.assign(new Error('rejected'), {
+          status: 422,
+          limitMessage: true,
+        });
+      }
+      return f.command(program, args, options);
+    },
+    async sleep(ms) {
+      elapsed += ms;
+      if (elapsed > 30000) manager.stop();
+    },
+  });
+  await manager.start();
+  assert.deepEqual(attempts, [0, 15000]);
 });
 
 test('implausible rate-limit headers fall back to bounded backoff', async (t) => {
