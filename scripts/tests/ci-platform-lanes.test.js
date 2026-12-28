@@ -751,6 +751,10 @@ const gateValue = (cond, event, results = {}) => {
     [/needs\.classify_pr\.outputs\.skip_ci/g, output('skip_ci', 'false')],
     [/needs\.classify_pr\.outputs\.ci_profile/g, output('ci_profile', 'full')],
     [
+      /needs\.classify_pr\.outputs\.comment_only/g,
+      output('comment_only', 'false'),
+    ],
+    [
       /needs\.classify_pr\.outputs\.web_shell_smoke/g,
       output('web_shell_smoke', 'true'),
     ],
@@ -787,6 +791,15 @@ it.each([
   ['github_ci_only', {}, false, 'skipped'],
   ['ci_meta_only', {}, false, 'skipped'],
   ['java_only', {}, false, 'skipped'],
+  ['full', { comment_only: 'true' }, false, 'skipped'],
+  ['full', { comment_only: 'unknown' }, true, 'success'],
+  [
+    'full',
+    { comment_only: 'true', lint_and_static: 'failure' },
+    false,
+    'success',
+  ],
+  ['full', { comment_only: 'true', classify_pr: 'failure' }, true, 'success'],
   ['docs_only', { lint_and_static: 'failure' }, false, 'success'],
   ['ci_meta_only', { lint_and_static: 'failure' }, false, 'success'],
   ['java_only', { lint_and_static: 'skipped' }, false, 'success'],
@@ -2258,6 +2271,7 @@ describe('GitHub helper tests', () => {
     for (const suite of [
       '.github/scripts/pr-safety-precheck.test.mjs',
       '.github/scripts/pr-safety-precheck.workflow.test.mjs',
+      '.github/scripts/ci/comment-only-diff.test.mjs',
     ]) {
       expect(ci.env.HELPER_TESTS).toContain(suite);
       expect(ci.env.HELPER_TESTS_DEP_FREE).toContain(suite);

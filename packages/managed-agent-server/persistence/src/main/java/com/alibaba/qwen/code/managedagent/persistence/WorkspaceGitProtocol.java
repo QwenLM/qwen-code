@@ -7,8 +7,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 final class WorkspaceGitProtocol {
+    private static final Pattern DRIVE_PREFIX = Pattern.compile("(?s)^[a-zA-Z]:.*");
+    private static final Set<String> EXCLUDED_SEGMENTS = Set.of("", ".", "..", ".git", ".qwen-child-workspaces");
+
     private WorkspaceGitProtocol() {
     }
 
@@ -44,12 +48,12 @@ final class WorkspaceGitProtocol {
 
     static boolean path(Object value) {
         if (!(value instanceof String file) || file.length() > 1024 || file.indexOf('\\') >= 0
-                || file.matches("(?s)^[a-zA-Z]:.*")
+                || DRIVE_PREFIX.matcher(file).matches()
                 || file.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE)) {
             return false;
         }
         for (String part : file.toLowerCase(Locale.ROOT).split("/", -1)) {
-            if (Set.of("", ".", "..", ".git", ".qwen-child-workspaces").contains(part) || part.startsWith(".qwen-managed-")) {
+            if (EXCLUDED_SEGMENTS.contains(part) || part.startsWith(".qwen-managed-")) {
                 return false;
             }
         }

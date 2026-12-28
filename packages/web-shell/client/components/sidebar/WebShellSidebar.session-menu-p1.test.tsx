@@ -557,9 +557,19 @@ describe('WebShellSidebar session menu P1', () => {
       member('stack-down', 'Stack child', 102, 'feat/stack-up'),
     ];
     active.data = active.sessions;
+    secondaryCatalogByCwd.set('/tmp/other', {
+      pinned: [
+        makeSession('stack-up', {
+          workspaceCwd: '/tmp/other',
+          displayName: 'Unrelated pin',
+          isPinned: true,
+        }),
+      ],
+    });
     renderSidebar();
     await act(async () => flushSidebar());
 
+    expect(findRow('Unrelated pin')).toBeDefined();
     const menu = await openDesktopMenu('Stack child');
     await act(async () => {
       click(
@@ -577,11 +587,73 @@ describe('WebShellSidebar session menu P1', () => {
     );
     expect(row).not.toBeNull();
     expect(row?.textContent).toContain('Stack 2/2');
-    expect(
-      row?.querySelectorAll(
-        'button[data-web-shell-session-details-stack-member]',
-      ),
-    ).toHaveLength(1);
+    const members = row!.querySelectorAll<HTMLButtonElement>(
+      'button[data-web-shell-session-details-stack-member]',
+    );
+    expect(members).toHaveLength(1);
+    expect(members[0]!.textContent).toContain('#101');
+    active.sessions = [
+      member('stack-up', 'Stack upstream', 103, 'main'),
+      active.sessions[1]!,
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await act(async () => flushSidebar());
+    const updated = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-details-dialog] button[data-web-shell-session-details-stack-member]',
+    );
+    expect(updated?.textContent).toContain('#103');
+    loadSession.mockClear();
+    await act(async () => {
+      click(updated!);
+      await flushSidebar();
+    });
+    expect(loadSession).toHaveBeenCalledWith('stack-up', '/tmp/project');
+  });
+
+  it('opens the secondary tree upstream when the primary has the same ID', async () => {
+    active.sessions = [makeSession('up', { displayName: 'Primary upstream' })];
+    active.data = active.sessions;
+    const workspaceCwd = '/tmp/other';
+    secondaryCatalogByCwd.set(workspaceCwd, {
+      active: [
+        makeSession('up', { workspaceCwd, displayName: 'Other upstream' }),
+        makeSession('down', {
+          workspaceCwd,
+          displayName: 'Other child',
+          dependsOnSessionIds: ['up'],
+        }),
+      ],
+    });
+    renderSidebar();
+    await act(async () => flushSidebar());
+    const menu = await openDesktopMenu('Other child');
+    await act(async () => {
+      click(
+        Array.from(
+          menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.trim() === 'Session details')!,
+      );
+      await flushSidebar();
+    });
+    const member = () =>
+      portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-details-dialog] button[data-web-shell-session-details-stack-member]',
+      );
+    expect(member()?.textContent).toContain('Other upstream');
+    const rows = secondaryCatalogByCwd.get(workspaceCwd)!.active!;
+    secondaryCatalogByCwd.set(workspaceCwd, {
+      active: [{ ...rows[0]!, displayName: 'Updated upstream' }, rows[1]!],
+    });
+    renderSidebar();
+    await act(async () => flushSidebar());
+    expect(member()?.textContent).toContain('Updated upstream');
+    loadSession.mockClear();
+    await act(async () => {
+      click(member()!);
+      await flushSidebar();
+    });
+    expect(loadSession).toHaveBeenCalledWith('up', workspaceCwd);
   });
 
   it('carries the stack chain for a pinned member in the desktop Session details dialog', async () => {
