@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const HOOK_LIFECYCLE_OUTCOMES = [
+const HOOK_LIFECYCLE_OUTCOMES = [
   'success',
   'blocked',
   'error',

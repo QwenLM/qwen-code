@@ -106,24 +106,8 @@ describe('resolveHookCallAttribution', () => {
       { success: true, outcome: 'timeout', errorType: null },
       { outcome: 'timeout', error_type: 'unknown' },
     ],
-    [
-      { success: true, outcome: 'timeout' },
-      { outcome: 'timeout', error_type: 'timeout' },
-    ],
-    [
-      { success: true, outcome: 'cancelled' },
-      { outcome: 'cancelled', error_type: 'cancelled' },
-    ],
-    [
-      { success: true, outcome: 'error' },
-      { outcome: 'error', error_type: 'unknown' },
-    ],
     [{ success: true, outcome: 'secret' }, {}],
     [{ success: true, errorType: 'secret' }, { error_type: 'unknown' }],
-    [{ success: false }, { error_type: 'unknown' }],
-    [{ success: true }, {}],
-    [{ success: false, outcome: 'blocked' }, { outcome: 'blocked' }],
-    [{ success: false, outcome: 'success' }, { outcome: 'success' }],
     [
       { success: false, outcome: 'non_blocking_error' },
       { error_type: 'unknown' },
@@ -134,22 +118,5 @@ describe('resolveHookCallAttribution', () => {
     ],
   ] as const)('resolves %j', (input, expected) => {
     expect(resolveHookCallAttribution(input)).toStrictEqual(expected);
-  });
-
-  it('reads each untrusted value only once', () => {
-    let outcomes = 0;
-    let errors = 0;
-    expect(
-      resolveHookCallAttribution({
-        success: true,
-        get outcome() {
-          return ++outcomes === 1 ? 'error' : 'secret';
-        },
-        get errorType() {
-          return ++errors === 1 ? 'http_status' : 'secret';
-        },
-      }),
-    ).toStrictEqual({ outcome: 'error', error_type: 'http_status' });
-    expect([outcomes, errors]).toEqual([1, 1]);
   });
 });

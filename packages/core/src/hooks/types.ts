@@ -12,8 +12,6 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { isCommandHookArgs } from '../utils/exec-hook-config.js';
 import { isHookIfRule } from './hook-if-rule.js';
 
-export type { HookErrorType } from './hook-errors.js';
-
 export {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
   isCommandHookArgs,
@@ -557,9 +555,15 @@ export function isBlockingHookOutput(
   data: Partial<HookOutput>,
 ): boolean {
   const output = createHookOutput(eventName, data);
-  return output instanceof PreToolUseHookOutput
-    ? output.isDenied()
-    : output.isBlockingDecision();
+  if (output instanceof PreToolUseHookOutput) {
+    return output.isDenied();
+  }
+  if (output instanceof PermissionRequestHookOutput) {
+    return output.getPermissionDecision()
+      ? output.isPermissionDenied()
+      : output.isBlockingDecision();
+  }
+  return output.isBlockingDecision();
 }
 
 /**
@@ -948,7 +952,11 @@ export class PermissionRequestHookOutput extends DefaultHookOutput {
    * Get the permission decision if provided by hook
    */
   getPermissionDecision(): PermissionRequestDecision | undefined {
-    if (this.hookSpecificOutput && 'decision' in this.hookSpecificOutput) {
+    if (
+      typeof this.hookSpecificOutput === 'object' &&
+      this.hookSpecificOutput !== null &&
+      'decision' in this.hookSpecificOutput
+    ) {
       const decision = this.hookSpecificOutput['decision'];
       if (
         typeof decision === 'object' &&

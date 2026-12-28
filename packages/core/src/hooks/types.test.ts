@@ -208,6 +208,39 @@ describe('isBlockingHookOutput', () => {
     ).toBe(false);
   });
 
+  it.each([
+    ['deny', true],
+    ['allow', false],
+  ] as const)(
+    'classifies a PermissionRequest %s decision',
+    (behavior, blocked) => {
+      expect(
+        isBlockingHookOutput('PermissionRequest', {
+          hookSpecificOutput: { decision: { behavior } },
+        }),
+      ).toBe(blocked);
+    },
+  );
+
+  it('lets a PermissionRequest allow decision win over decision: deny', () => {
+    expect(
+      isBlockingHookOutput('PermissionRequest', {
+        decision: 'deny',
+        hookSpecificOutput: {
+          decision: { behavior: 'allow' },
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it('ignores malformed PermissionRequest hookSpecificOutput', () => {
+    expect(
+      isBlockingHookOutput('PermissionRequest', {
+        hookSpecificOutput: 'invalid' as unknown as Record<string, unknown>,
+      }),
+    ).toBe(false);
+  });
+
   it('blocks on decision: block for other events', () => {
     expect(isBlockingHookOutput('Stop', { decision: 'block' })).toBe(true);
   });
