@@ -5,16 +5,23 @@
  */
 
 import { constants } from 'node:fs';
-import { open, opendir, stat } from 'node:fs/promises';
+import { lstat, open, opendir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { BackupService } from '@qwen-code/serve/backup/engine.js';
 
 const pending = /^\.pending-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 
-async function scan(root: string, restore: boolean) {
+const objectId = /^[0-9a-f]{32}$/;
+
+async function scan(
+  root: string,
+  restore: boolean,
+  seen?: ReadonlySet<string>,
+) {
   if (process.platform !== 'linux') return 'unsupported';
   const counts = { candidates: 0, incompleteMarkers: 0 };
+  let orphanCandidates = 0;
   try {
     if (!path.isAbsolute(root) || root === '/' || path.resolve(root) !== root)
       return 'unsafe';
@@ -35,8 +42,19 @@ async function scan(root: string, restore: boolean) {
         const current = await handle.stat();
         if (current.dev === home.dev && current.ino === home.ino)
           throw new Error();
+        let unreferenced = kind === 'blocks' && !!seen && !seen.has(parts[0]);
+        let hasBlock = false;
         for await (const entry of await opendir(dir)) {
           const { name } = entry;
+          if (unreferenced) {
+            if (!objectId.test(name) || !entry.isFile()) {
+              unreferenced = false;
+            } else {
+              const block = await lstat(path.join(dir, name));
+              unreferenced = block.isFile() && block.nlink === 1;
+              hasBlock = true;
+            }
+          }
           if (kind === 'parent') {
             if (!/^\.qwen-restore-[a-zA-Z0-9]{6}$/.test(name)) continue;
             counts.candidates++;
@@ -50,13 +68,14 @@ async function scan(root: string, restore: boolean) {
             (name === 'objects' || name === 'snapshots')
           ) {
             await visit(dir, [name], name);
-          } else if (kind === 'objects' && /^[0-9a-f]{32}$/.test(name)) {
+          } else if (kind === 'objects' && objectId.test(name)) {
             await visit(dir, [name], 'blocks');
           } else if (kind !== 'objects' && pending.test(name)) {
             if (!entry.isFile()) throw new Error();
             counts.candidates++;
           }
         }
+        if (unreferenced && hasBlock) orphanCandidates++;
       } finally {
         await handle.close();
       }
@@ -66,7 +85,14 @@ async function scan(root: string, restore: boolean) {
       root.slice(1).split('/'),
       restore ? 'parent' : 'repository',
     );
-    return counts;
+    return {
+      ...counts,
+      orphanCandidates: restore
+        ? undefined
+        : seen
+          ? orphanCandidates
+          : 'unknown',
+    };
   } catch {
     return 'incomplete';
   }
@@ -79,9 +105,12 @@ export async function diagnoseBackup(
 ) {
   let verified = 0;
   const failedSnapshotIds: string[] = [];
+  const seen =
+    repository && process.platform === 'linux' ? new Set<string>() : undefined;
   let listingComplete = false;
   try {
     for await (const id of service.snapshotIds(true)) {
+      seen?.add(id);
       try {
         for await (const file of service.restoreStream(id)) {
           for await (const chunk of file.chunks) chunk.fill(0);
@@ -98,7 +127,7 @@ export async function diagnoseBackup(
   const publication =
     repository === undefined
       ? 'unsupported-oss'
-      : await scan(repository, false);
+      : await scan(repository, false, listingComplete ? seen : undefined);
   const restore =
     restoreParent === undefined
       ? 'not-requested'
@@ -113,7 +142,7 @@ export async function diagnoseBackup(
   const ok =
     integrity === 'verified' &&
     (typeof publication === 'object'
-      ? !publication.candidates
+      ? !publication.candidates && publication.orphanCandidates === 0
       : publication === 'unsupported-oss') &&
     (typeof restore === 'object'
       ? !restore.candidates
@@ -128,6 +157,6 @@ export async function diagnoseBackup(
     publication,
     restore,
     scope:
-      'Visible snapshots only. Orphans and missing history not checked. Staging candidates may be active; do not assume safe deletion.',
+      'Visible snapshots only. Missing history not checked. Staging and orphan candidates may be active or interrupted; do not assume safe deletion.',
   };
 }

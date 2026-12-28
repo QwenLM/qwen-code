@@ -6,7 +6,8 @@
 
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
 import {
   repository,
   runBackup,
@@ -29,6 +30,77 @@ async function fixture() {
       runBackup(key, 'doctor', '--from', target, ...args),
   };
 }
+
+it.skipIf(process.platform !== 'linux')(
+  'counts only unpublished block-only directories, without touching blocks',
+  async () => {
+    const { repo, create, doctor } = await fixture();
+    const { snapshotId } = await create();
+    const dir = (id: string) => path.join(repo, 'objects', id.repeat(32));
+    const block = (id: string) => path.join(dir(id), '0'.repeat(32));
+    for (const id of 'abcdef') {
+      await fs.mkdir(dir(id));
+      if (id !== 'f') await fs.writeFile(block(id), 'published');
+    }
+    await fs.writeFile(path.join(dir('a'), '1'.repeat(32)), 'second');
+    await fs.writeFile(path.join(dir('b'), 'other'), 'unknown');
+    await fs.symlink(block('a'), path.join(dir('c'), '1'.repeat(32)));
+    await fs.link(block('d'), path.join(dir('d'), '1'.repeat(32)));
+    expect(await doctor()).toMatchObject({
+      ok: false,
+      integrity: 'verified',
+      publication: { candidates: 0, orphanCandidates: 2 },
+    });
+    expect(process.exitCode).toBe(1);
+    const broken = `${'e'.repeat(32)}.enc`;
+    await fs.writeFile(path.join(repo, 'snapshots', broken), 'broken');
+    expect(await doctor()).toMatchObject({
+      verified: 1,
+      failedSnapshotIds: ['e'.repeat(32)],
+      publication: { orphanCandidates: 1 },
+    });
+    const temp = path.join(
+      dir('a'),
+      '.pending-12345678-abcd-4567-8901-123456789abc',
+    );
+    await fs.writeFile(temp, 'active');
+    expect((await doctor()).publication).toMatchObject({
+      candidates: 1,
+      orphanCandidates: 0,
+    });
+    expect(await fs.readFile(temp, 'utf8')).toBe('active');
+    expect(await fs.readFile(block('a'), 'utf8')).toBe('published');
+    expect(await fs.readlink(path.join(dir('c'), '1'.repeat(32)))).toBe(
+      block('a'),
+    );
+    expect((await fs.readdir(path.join(repo, 'snapshots'))).sort()).toEqual(
+      [`${snapshotId}.enc`, broken].sort(),
+    );
+  },
+);
+
+it.skipIf(process.platform !== 'linux')(
+  'makes no orphan judgment when a subsequent page fails',
+  async () => {
+    const { repo, create, doctor } = await fixture();
+    const { snapshotId } = await create();
+    const key = `snapshots/${snapshotId}.enc`;
+    await fs.cp(
+      path.join(repo, 'objects', snapshotId),
+      path.join(repo, 'objects', 'a'.repeat(32)),
+      { recursive: true },
+    );
+    vi.spyOn(DirectoryBackupStorage.prototype, 'list')
+      .mockResolvedValueOnce({ keys: [key], nextCursor: key })
+      .mockRejectedValueOnce(new Error('incomplete'));
+    expect(await doctor()).toMatchObject({
+      ok: false,
+      verified: 1,
+      listingComplete: false,
+      publication: { orphanCandidates: 'unknown' },
+    });
+  },
+);
 
 it('does not certify an empty repository', async () => {
   const { doctor } = await fixture();
