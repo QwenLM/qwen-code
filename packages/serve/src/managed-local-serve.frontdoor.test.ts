@@ -1827,6 +1827,46 @@ describe('runManagedLocalServe front-door parity', () => {
     }
   });
 
+  it('forwards backupConfigFile to the in-process legacy daemon in managed dual mode', async () => {
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-backup-cfg-')),
+    );
+    try {
+      await mkdir(path.join(directory, 'logs'));
+      mocks.resolveRuntime.mockResolvedValue({
+        java: '/package/java',
+        serverJar: '/package/server.jar',
+        cliEntry: '/package/cli.js',
+      });
+      mocks.loadModels.mockReturnValue({ models: [] });
+      mocks.openState.mockResolvedValue({
+        state: sampleState(),
+        directory,
+        release: vi.fn(),
+      });
+      installServeSpawnMocks();
+      stubGatewayAwareFetch();
+      const close = vi.fn(async () => {});
+      mocks.startWeb.mockResolvedValue({
+        url: 'http://127.0.0.1:9001',
+        server: new EventEmitter(),
+        close,
+      });
+      const handle = await runManagedLocalServe(
+        { port: 0, dataDirectory: directory },
+        { backupConfigFile: '/private/schedule.json' },
+      );
+      expect(mocks.startWeb.mock.calls[0]?.[1]).toMatchObject({
+        backupConfigFile: '/private/schedule.json',
+        managedLocalWeb: { dataDirectory: directory },
+      });
+      await handle.close();
+      expect(close).toHaveBeenCalled();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('warns without disabling external HTTP management tokens silently', async () => {
     const directory = await realpath(
       await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-insecure-')),

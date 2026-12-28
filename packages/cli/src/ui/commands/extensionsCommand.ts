@@ -159,6 +159,7 @@ async function listTextAction(context: CommandContext, _args: string) {
   for (const ext of extensions) {
     const status = ext.isActive ? '✓' : '✗';
     const displayLabel = getExtensionDisplayName(ext, locale);
+    const nameSuffix = displayLabel !== ext.name ? ` (${ext.name})` : '';
     const description = getExtensionDescription(ext, locale);
 
     const caps: string[] = [];
@@ -190,7 +191,7 @@ async function listTextAction(context: CommandContext, _args: string) {
       );
     }
     const capsStr = caps.length > 0 ? ` [${caps.join(', ')}]` : '';
-    output += `- [${status}] **${displayLabel}**${capsStr}\n`;
+    output += `- [${status}] **${displayLabel}**${nameSuffix}${capsStr}\n`;
     if (description) {
       const maxLen = 80;
       const truncated =

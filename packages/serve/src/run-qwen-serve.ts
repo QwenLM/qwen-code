@@ -15,6 +15,7 @@ import {
   type ServeExecutionSandboxProbe,
 } from './execution-sandbox/guards.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
+import { createServeBackups } from './run-qwen-serve-backup.js';
 import { createDesktopProjectBridgeOptions } from './desktop-project-bridge-options.js';
 import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import { randomUUID } from 'node:crypto';
@@ -1916,6 +1917,7 @@ function channelServiceStartingConflictError(): Error {
 }
 
 export interface RunQwenServeDeps {
+  backupConfigFile?: string;
   /** The application launcher owns signals when it supervises other services. */
   installSignalHandlers?: boolean;
   managedLocalWeb?: ManagedLocalWebOptions;
@@ -2173,6 +2175,7 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
     DISABLED_LOAD_ADMISSION_SNAPSHOT:
       loadAdmissionModule.DISABLED_LOAD_ADMISSION_SNAPSHOT,
     createWorkspaceRegistry: workspaceRegistryModule.createWorkspaceRegistry,
+    resolveSessionAccess: workspaceRegistryModule.resolveSessionAccess,
     createWorkspaceSessionOwnerIndex:
       workspaceRegistryModule.createWorkspaceSessionOwnerIndex,
     createWorkspaceGenerationGuard:
@@ -3728,6 +3731,7 @@ async function runQwenServeImpl(
   const workspaceInputs = rawWorkspaces.map((workspace, index) => ({
     raw: workspace,
     cwd: validateAndCanonicalizeWorkspace(workspace),
+    openaiLoggingDir: undefined as string | undefined,
     displayName: undefined as string | undefined,
     removable: index > 0,
     startup: true,
@@ -3904,6 +3908,7 @@ async function runQwenServeImpl(
         workspaceInputs.push({
           raw: storedWorkspace,
           cwd,
+          openaiLoggingDir: undefined,
           displayName,
           removable: true,
           startup: false,
@@ -4000,6 +4005,12 @@ async function runQwenServeImpl(
     opts,
     bootSettings,
     workspaceInputs,
+  );
+  const backups = createServeBackups(
+    deps.backupConfigFile,
+    bindHostname,
+    opts.profile === 'hosted-harness',
+    Boolean(pinnedExecutionSandbox),
   );
   // Resolved here, outside the settings try/catch, so an invalid action
   // template refuses startup the way an invalid policy does: a typo that
@@ -4750,6 +4761,7 @@ async function runQwenServeImpl(
     markRuntimeFailed = reject;
   });
   void runtimeReady.catch(() => {});
+  if (backups) serveAppLifecycle.addAppDrain(backups.close);
   const disposeDaemonEventLoopMonitor = (): void => {
     const monitors = [
       ['event loop monitor', daemonEventLoopMonitor],
@@ -5459,6 +5471,8 @@ async function runQwenServeImpl(
       return { effectiveEnv, replace };
     };
     const retainHistory = await historyOwners.loadRetainHistory();
+    workspaceInputs[0]!.openaiLoggingDir =
+      runtimeBootSettings?.merged.model?.openAILoggingDir;
     const primarySessionRuntimeBaseDir = resolveSessionRuntimeBaseDir(
       boundWorkspace,
       runtimeBootSettings?.merged.advanced?.runtimeOutputDir,
@@ -6463,6 +6477,12 @@ async function runQwenServeImpl(
       import('./autofix-watch-wiring.js'),
       import('./server/session-restore.js'),
     ]);
+    const resolveSessionAccess = (source: string, directory: string) =>
+      runtime.resolveSessionAccess(
+        workspaceRegistryForPersistence.current,
+        source,
+        directory,
+      );
     // Lets a session's sub-session run in another registered workspace.
     const subSessionWorkspaces = createSubSessionWorkspaceIndex(
       () => workspaceRegistryForPersistence.current,
@@ -6654,6 +6674,7 @@ async function runQwenServeImpl(
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
+        resolveSessionAccess,
         onSessionReference: bindSessionReference(primaryRef),
         ...desktopProjectOptions(boundWorkspace, primaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
@@ -7209,6 +7230,8 @@ async function runQwenServeImpl(
           trustSettingsAvailable: secondarySettings !== undefined,
         });
       }
+      workspaceInput.openaiLoggingDir =
+        secondarySettings?.merged.model?.openAILoggingDir;
       const secondaryEnv = createRuntimeEnvMetadata(
         workspaceInput.cwd,
         secondarySettings,
@@ -7320,6 +7343,7 @@ async function runQwenServeImpl(
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
+        resolveSessionAccess,
         onSessionReference: bindSessionReference(secondaryRef),
         ...desktopProjectOptions(workspaceInput.cwd, secondaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
@@ -8124,6 +8148,7 @@ async function runQwenServeImpl(
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
+          resolveSessionAccess,
           onSessionReference: bindSessionReference(wsRef),
           ...desktopProjectOptions(cwd, generationGuard),
           onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),
@@ -9115,6 +9140,19 @@ async function runQwenServeImpl(
       buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings,
       daemonRuntimeBaseEnv,
     );
+    await backups?.initialize({
+      core,
+      globalSettings: buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings,
+      managedRoot: deps.managedLocalWeb?.dataDirectory,
+      conversationsRoot: liveConversationWorkspace.rootPath,
+      openaiLoggingDir: opts.openaiLoggingDir,
+      primarySessionRuntimeBaseDir,
+      runtimeEffectiveEnv,
+      boundWorkspace,
+      workspaceInputs,
+      runtimeReady,
+      warn: (message) => daemonLog.warn(message),
+    });
     const app = runtime.createServeApp(opts, () => actualPort, {
       readWatchEvidence: watchResult?.reconciler.evidence,
       ...getHostCapabilities(),
@@ -11322,6 +11360,7 @@ async function runQwenServeImpl(
           closePromise = new Promise<void>((res, rej) => {
             shuttingDown = true;
             hostDrainPending = true;
+            void backups?.close();
             liveDiscoveryShuttingDown = true;
             cancelLiveDiscoveryRetry();
             channelControlDraining = true;
