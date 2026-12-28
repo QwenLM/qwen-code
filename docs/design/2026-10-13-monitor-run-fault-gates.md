@@ -418,8 +418,10 @@ platform stop to `exited` (`cancel-during-capture` red).
 ## Open questions
 
 1. Whether slice 3's FG8c should also pin the #13986 held-Runtime backfill
-   across a _broker_ restart (not only a Harness restart) — decidable only
-   against the merged #13986 surface.
+   across a _broker_ restart (not only a Harness restart) — **resolved under
+   #15750** via `HostedMonitorRunFaultGatesIT.fg8cBrokerRestartBackfillRetiresUnprovenHoldOnMySql`
+   (`broker-restart-backfill`), documented in
+   `docs/design/2026-10-16-monitor-run-fault-gates-c.md`.
 2. Whether the FG8e continuity assertions should extend to any WebShell
    mirror routes a later slice adds — left to that slice, as FG7 recorded
    for its own re-scope.

@@ -82,7 +82,7 @@ export interface WorkspaceProvidersHost {
   };
 }
 
-function mapProviderAuthType(
+export function mapProviderAuthType(
   source: string,
   custom: CustomProviderInfoLike | undefined,
 ): string {
@@ -100,7 +100,10 @@ function mapProviderAuthType(
   }
 }
 
-function stripProviderPrefix(modelKey: string, providerId: string): string {
+export function stripProviderPrefix(
+  modelKey: string,
+  providerId: string,
+): string {
   const slashPrefix = `${providerId}/`;
   if (modelKey.startsWith(slashPrefix)) {
     return modelKey.slice(slashPrefix.length);
