@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
@@ -78,6 +78,190 @@ async function run(...args: string[]) {
     .parseAsync();
   return JSON.parse(output);
 }
+
+describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
+  const uri = 'oss://demo-bucket/test/daily';
+  const sts = {
+    accessKeyId: 'synthetic-id',
+    accessKeySecret: 'synthetic-secret',
+    securityToken: 'synthetic-token',
+  };
+  let file: string;
+  const flags = () => [
+    '--oss-region',
+    'cn-hangzhou',
+    '--oss-credentials-file',
+    file,
+  ];
+
+  beforeEach(async () => {
+    file = path.join(root, 'sts');
+    await fs.writeFile(file, JSON.stringify(sts), { mode: 0o600 });
+    vi.stubGlobal('fetch', vi.fn());
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  function mockOss() {
+    const objects = new Map<string, Buffer>();
+    const prefix = `test/daily/qwen-code/${repository}/`;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe(
+        'https://demo-bucket.oss-cn-hangzhou.aliyuncs.com',
+      );
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toMatch(
+        /^OSS4-HMAC-SHA256 Credential=synthetic-id\/\d{8}\/cn-hangzhou\/oss\/aliyun_v4_request,Signature=[a-f0-9]{64}$/,
+      );
+      expect(headers.get('x-oss-security-token')).toBe(sts.securityToken);
+      if (url.search === '?versioning')
+        return new Response('<VersioningConfiguration/>');
+      if (url.searchParams.has('list-type')) {
+        expect(url.searchParams.get('prefix')).toBe(`${prefix}snapshots/`);
+        const entries = [...objects.keys()]
+          .filter((name) => name.startsWith(`${prefix}snapshots/`))
+          .map((name) => `<Contents><Key>${name}</Key></Contents>`);
+        return new Response(
+          `<ListBucketResult><IsTruncated>false</IsTruncated>${entries.join('')}</ListBucketResult>`,
+        );
+      }
+      const name = url.pathname.slice(1);
+      expect(name.startsWith(prefix)).toBe(true);
+      if (init?.method === 'PUT') {
+        expect(headers.get('x-oss-forbid-overwrite')).toBe('true');
+        objects.set(name, Buffer.from(init.body as Uint8Array));
+        return new Response();
+      }
+      const data = objects.get(name);
+      return data
+        ? new Response(new Uint8Array(data))
+        : new Response('<Error><Code>NoSuchKey</Code></Error>', {
+            status: 404,
+          });
+    });
+  }
+
+  it('round-trips offline Managed H2 through OSS with separate private files', async () => {
+    mockOss();
+    const source = path.join(root, 'managed');
+    const state = await openManagedLocalState(source, {
+      cliVersion: '1.0.0',
+      runtimeFingerprint: 'fixture',
+    });
+    const db = 'database/managed.mv.db';
+    try {
+      await fs.writeFile(path.join(source, db), randomBytes(4096));
+      await state.markStartupReady();
+    } finally {
+      await state.release();
+    }
+    const create = () =>
+      run('create', '--to', uri, '--managed-data-dir', source, ...flags());
+    const savedFile = file;
+    file = path.join(source, 'sts');
+    await fs.rename(savedFile, file);
+    await expect(create()).rejects.toThrow('validate OSS');
+    await fs.rename(file, savedFile);
+    file = savedFile;
+    const savedKey = key;
+    key = path.join(source, 'key');
+    await fs.rename(savedKey, key);
+    await expect(create()).rejects.toThrow('read private 32-byte key');
+    await fs.rename(key, savedKey);
+    key = savedKey;
+    expect(fetch).not.toHaveBeenCalled();
+
+    await run('init', '--to', uri, ...flags());
+    await fs.writeFile(
+      path.join(home, 'settings.json'),
+      JSON.stringify({ context: { fileName: 'nested/CUSTOM_CTX.md' } }),
+    );
+    await expect(run('create', '--to', uri, ...flags())).rejects.toThrow(
+      'collect backup sources',
+    );
+    const { snapshotId, excluded } = await create();
+    expect(excluded).toEqual(['context', 'memories', 'sessions']);
+    const dest = path.join(root, 'restored');
+    const restore = ['restore', snapshotId, '--from', uri, ...flags()];
+    await expect(run(...restore, '--to', dest)).rejects.toThrow(
+      'verify snapshot',
+    );
+    expect(await run(...restore, '--managed-data-dir', dest)).toMatchObject({
+      snapshotId,
+      sources: ['managed'],
+      fileCount: 4,
+    });
+    for (const name of [db, 'state.json']) {
+      expect(await fs.readFile(path.join(dest, name))).toEqual(
+        await fs.readFile(path.join(source, name)),
+      );
+    }
+  });
+
+  it('round-trips encrypted snapshots through signed standard endpoints', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    const { snapshotId } = await run('create', '--to', uri, ...flags());
+    expect(await run('list', '--from', uri, ...flags())).toMatchObject([
+      { snapshotId },
+    ]);
+    const to = path.join(root, 'restored');
+    await run('restore', snapshotId, '--from', uri, '--to', to, ...flags());
+    expect(await fs.readFile(path.join(to, 'QWEN.md'), 'utf8')).toBe(
+      'original',
+    );
+    expect(await fs.readdir(to)).toEqual(['QWEN.md', 'memories']);
+  });
+
+  it('rejects mixed targets, unsafe locations and non-private STS files before transport', async () => {
+    for (const args of [
+      [target, ...flags()],
+      [uri, '--oss-region', 'cn-hangzhou'],
+      [uri, '--oss-credentials-file', file],
+      ['oss://demo-bucket/../daily', ...flags()],
+      ['oss://user@demo-bucket/test', ...flags()],
+      [uri, ...flags(), '--oss-endpoint', 'https://example.invalid'],
+    ]) {
+      await expect(run('init', '--to', ...args)).rejects.toThrow();
+    }
+    const init = () => run('init', '--to', uri, ...flags());
+    await fs.writeFile(file, JSON.stringify(sts).padEnd(65537));
+    await expect(init()).rejects.toThrow('validate OSS');
+    await fs.writeFile(file, JSON.stringify(sts));
+    await fs.chmod(file, 0o644);
+    await expect(init()).rejects.toThrow('validate OSS');
+    await fs.chmod(file, 0o600);
+    const linked = `${file}-link`;
+    await fs.symlink(file, linked);
+    file = linked;
+    await expect(init()).rejects.toThrow('validate OSS');
+    file = path.join(home, 'sts');
+    await fs.writeFile(file, JSON.stringify(sts), { mode: 0o600 });
+    await expect(init()).rejects.toThrow('validate OSS');
+    file = key;
+    await expect(init()).rejects.toThrow('validate OSS');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('never echoes JSON parse errors or transport details', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const list = () => run('list', '--from', uri, ...flags());
+    await fs.writeFile(file, sts.accessKeySecret);
+    await expect(list()).rejects.toThrow(
+      /^Backup failed to validate OSS [^()]+\.$/,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    await fs.writeFile(file, JSON.stringify(sts));
+    vi.mocked(fetch).mockRejectedValue(new Error(JSON.stringify(sts)));
+    await expect(list()).rejects.toThrow(
+      /^Backup failed to open repository with recovery key\.$/,
+    );
+    expect(fetch).toHaveBeenCalled();
+    expect(stderr).not.toHaveBeenCalled();
+    expect(output).toBe('');
+  });
+});
 
 it('restores the selected version without local state or credentials', async () => {
   await run('init', '--to', target);
