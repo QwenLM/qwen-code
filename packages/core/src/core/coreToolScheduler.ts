@@ -1583,6 +1583,7 @@ interface CoreToolSchedulerOptions {
   /** Retry counts from earlier schedulers, so a retry loop spans batches. */
   validationRetryCounts?: Map<string, number>;
   config: Config;
+  getConditionalRulesRegistry?: Config['getConditionalRulesRegistry'];
   outputUpdateHandler?: OutputUpdateHandler;
   onAllToolCallsComplete?: AllToolCallsCompleteHandler;
   onToolCallsUpdate?: ToolCallsUpdateHandler;
@@ -7674,7 +7675,10 @@ export class CoreToolScheduler {
           candidatePaths.length > 0 &&
           !this.config.getExecutionEnvironment?.()
         ) {
-          const rulesRegistry = this.config.getConditionalRulesRegistry();
+          const rulesRegistry = this.schedulerOptions
+            .getConditionalRulesRegistry
+            ? this.schedulerOptions.getConditionalRulesRegistry()
+            : this.config.getConditionalRulesRegistry();
           // Activation, unlike every other skill surface, is session-shared
           // state: a subagent whose tool policy withholds the Skill tool must
           // still feed it, or its file reads stop activating path-gated skills
