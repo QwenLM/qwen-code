@@ -263,6 +263,15 @@ export class AgentInteractive {
         },
       );
 
+      // Match the rejected user-cancel path below. Marking the round as
+      // failed would discard inputs still waiting in midRoundQueue.
+      if (
+        this.roundCancelledByUser &&
+        result.terminateMode === AgentTerminateMode.CANCELLED
+      ) {
+        return;
+      }
+
       // Surface non-normal termination as a visible info message and as
       // lastRoundError so Arena can distinguish limit stops from successes.
       if (

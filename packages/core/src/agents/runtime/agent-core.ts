@@ -1528,6 +1528,13 @@ export class AgentCore {
         // A pending request or stream read can reject on parent cancellation
         // before the round returns its normal cancelled result.
         if (abortController.signal.aborted) {
+          // Providers can reject with transport errors on abort. Record the
+          // race without copying provider messages or stacks to the log.
+          if (error !== abortController.signal.reason) {
+            this.runtimeContext
+              .getDebugLogger()
+              ?.debug('Subagent round rejected during cancellation');
+          }
           terminateMode = AgentTerminateMode.CANCELLED;
           break;
         }
