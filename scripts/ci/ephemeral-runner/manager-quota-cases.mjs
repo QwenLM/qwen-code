@@ -708,6 +708,8 @@ for (const status of [403, 422])
 
 test('implausible rate-limit headers fall back to bounded backoff', async (t) => {
   const f = await managerFixture(t);
+  clock(t);
+  t.mock.method(Math, 'random', () => 0);
   const quota = {};
   const manager = createManager(f.config, {
     quota,
@@ -729,8 +731,8 @@ test('implausible rate-limit headers fall back to bounded backoff', async (t) =>
   const started = Date.now();
   await assert.rejects(manager.cycle(1), (error) => error.status === 429);
   assert.equal(quota.left, 0);
-  assert.ok(quota.resetAt > started && quota.resetAt <= started + 30001);
-  assert.ok(quota.until > started && quota.until <= started + 31000);
+  assert.equal(quota.resetAt, started + 30000);
+  assert.equal(quota.until, started + 15000);
 });
 
 test('HTTP-date Retry-After becomes a bounded wait', async (t) => {
