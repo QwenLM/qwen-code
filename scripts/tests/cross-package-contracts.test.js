@@ -39,13 +39,13 @@ const definitions = [
     symbol: 'MAX_SUB_SESSION_PROMPT_CHARS',
     pattern:
       '^(export )?(const|let|var) MAX_SUB_SESSION_PROMPT_CHARS[[:space:]]*[:=]',
-    owner: 'packages/core/src/tools/sub-session-constants.ts',
+    owner: 'packages/acp-protocol/src/child/sub-session-limits.ts',
   },
   {
     symbol: 'MAX_SUB_SESSION_WORKSPACE_CHARS',
     pattern:
       '^(export )?(const|let|var) MAX_SUB_SESSION_WORKSPACE_CHARS[[:space:]]*[:=]',
-    owner: 'packages/core/src/tools/sub-session-constants.ts',
+    owner: 'packages/acp-protocol/src/child/sub-session-limits.ts',
   },
 ];
 
