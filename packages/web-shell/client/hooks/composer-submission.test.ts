@@ -375,18 +375,29 @@ it('keeps a question directly above a partial sample with or without a cache', (
     },
     'en',
   ).serialized!;
-  const check = (question: string, row: string) => {
-    const edited = `${question}\n${row}`;
+  const check = (question: string, row: string, separator = '\n') => {
+    const edited = question + separator + row;
     expect(withoutRestoredSnapshots(edited, [])).toBe(question);
     expect(withoutRestoredSnapshots(edited, [], [preview])).toBe(question);
   };
   const rows = preview.slice(preview.indexOf('100'));
-  expect(rows.indexOf('West')).toBeGreaterThan(0);
-  for (let i = 0; i <= rows.indexOf('West'); i++) {
-    check('Why did Q3 drop?', rows.slice(i));
+  const end = rows.lastIndexOf(']}],');
+  expect(end).toBeGreaterThan(0);
+  for (const question of [
+    'Why did Q3 drop?',
+    'What happened in Q3',
+    'Compare these two,',
+    'See the values [',
+  ]) {
+    for (let i = 0; i <= end; i++) {
+      check(question, rows.slice(i));
+      check(question, rows.slice(i), '\n\n');
+    }
   }
+  check('2026', ']}],\n"omitted":{"rows":50}}', '\n \n');
   check('What does {"rows":[2]} mean?', rows.replace('100,', '100,\n'));
   check('Explain:', rows.replace('100,', '100\n,'));
+  check('Compare these two,', 'st",\n100]}],"omitted":{"rows":0}}');
 });
 
 it('strips all surviving sample rows without a cached preview', () => {
@@ -423,7 +434,7 @@ it('recognizes a split key even when the preview lost its last field', () => {
   }
 });
 
-it('removes a standalone values tail but keeps quoted examples', () => {
+it('removes a standalone values tail but keeps inline examples', () => {
   const tail = '"values":["Bob",27]}]}';
   expect(withoutRestoredSnapshots('compare\n' + tail, [])).toBe('compare');
   for (const text of [

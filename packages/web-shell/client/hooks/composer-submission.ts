@@ -337,15 +337,21 @@ function fragmentStart(text: string, from: number, key: number): number {
       // same values array. A question can be on the very previous line.
       const firstRow = rows.split(/\]\s*}\s*,\s*\{\s*"row"/, 1)[0]!;
       let boundary = firstRow.lastIndexOf('\n');
-      while (boundary >= 0) {
-        const previous = firstRow.slice(0, boundary).trimEnd();
+      while (boundary > 0) {
+        const prior = firstRow.lastIndexOf('\n', boundary - 1);
+        const previous = firstRow.slice(prior + 1, boundary).trim();
+        if (!previous) break;
         const next = firstRow.slice(boundary + 1).trimStart();
         const continued =
-          /(?:,|\[|"values"\s*:)$/.test(previous) ||
+          (/(?:,|\[|"values"\s*:)$/.test(previous) &&
+            /^(?:["{[\d-]|true|false|null)/.test(next)) ||
           (/^(?:[,:]|$)/.test(next) &&
             /(?:"|\d|true|false|null)$/.test(previous));
         if (!continued) break;
-        boundary = previous.lastIndexOf('\n');
+        // A clipped first cell can retain only its closing quote.
+        const line = previous.replace(/^(?:[^"\\]|\\.)*"(?=\s*[:,]|$)/, '""');
+        if (hasBareProseWords(line)) break;
+        boundary = prior;
       }
       return start + boundary + 1;
     }

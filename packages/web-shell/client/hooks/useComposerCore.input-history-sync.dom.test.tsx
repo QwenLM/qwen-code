@@ -347,8 +347,14 @@ describe('useComposerCore cross-device input history sync', () => {
         ['cell suffix', cell, false],
         ['split key after remount', splitKey + '}', true],
         ['short values tail after remount', '"values":["Bob",27]}]}', true],
-        ['question above a partial cell', cell.slice(2), false, true],
-        ['question above a remounted partial cell', cell.slice(2), true, true],
+        ['trailing comma', cell.slice(2), false, 'Compare these two,'],
+        ['bracket after remount', cell.slice(2), true, 'See the values ['],
+        [
+          'blank line before closing delimiters',
+          '\n]}],\n"omitted":{"rows":50}}',
+          true,
+          'What happened in Q3',
+        ],
         [
           'fragment requiring the remembered preview',
           `note ${basis},"rows":[1 hm`,
@@ -368,7 +374,7 @@ describe('useComposerCore cross-device input history sync', () => {
         ],
       ] as const)(
         `keeps only the question on ${action} for %s`,
-        async (_, snapshot, remount, questionFirst = false) => {
+        async (_, snapshot, remount, precedingQuestion = '') => {
           const onSubmit = vi.fn();
           const recordInputHistory = vi.fn().mockResolvedValue(undefined);
           let revision = 0;
@@ -385,8 +391,9 @@ describe('useComposerCore cross-device input history sync', () => {
             client: makeFakeClient(),
           };
           await mount({ onSubmit });
-          const edited = questionFirst
-            ? `compare\n${snapshot}`
+          const question = precedingQuestion || 'compare';
+          const edited = precedingQuestion
+            ? `${question}\n${snapshot}`
             : `${snapshot}\n\ncompare`;
           act(() => {
             latest!.handle.setText(original);
@@ -410,11 +417,11 @@ describe('useComposerCore cross-device input history sync', () => {
           } else {
             act(() => latest!.handle.saveCurrentDraftToHistory());
             expect(recordInputHistory).toHaveBeenCalledExactlyOnceWith(
-              expect.objectContaining({ kind: 'prompt', entry: 'compare' }),
+              expect.objectContaining({ kind: 'prompt', entry: question }),
             );
           }
           await act(async () => latest!.searchState.openHistorySearch());
-          expect(latest!.searchState.searchMatches).toEqual(['compare']);
+          expect(latest!.searchState.searchMatches).toEqual([question]);
         },
       );
     }
