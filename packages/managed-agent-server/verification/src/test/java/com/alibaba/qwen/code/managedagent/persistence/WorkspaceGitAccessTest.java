@@ -210,7 +210,13 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
                 operation, 1, ignored -> {});
         Runnable held = () -> access.recheckHeld("tenant", "actor", session, "createBranch", checkout.target(), operation, 1, execution);
         held.run();
+        denied(session, "refs");
         stale(session, "createBranch", checkout.target());
+        assertThatThrownBy(() -> access.recheckHeld("tenant", "actor", session, "createBranch", checkout.target(), operation, 2, execution))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> access.recheckHeld("tenant", "actor", session, "createBranch", checkout.target(), operation, 1, "0".repeat(32)))
+                .isInstanceOf(ManagedAgentException.class);
+        held.run();
         assertThat(jdbc.update("UPDATE ma_session_worktree SET revision = revision + 1")).isOne();
         assertThatThrownBy(held::run).isInstanceOf(ManagedAgentException.class);
         fence.release(checkout.binding(), checkout.physicalId(), checkout.commonId(), checkout.worktreeId(), operation, 1, execution, () -> {});

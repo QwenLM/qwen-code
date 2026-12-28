@@ -58,7 +58,7 @@ public class WorkspaceGitInspector {
     private InspectTarget inspectTarget(String tenant, String actor, WorkspaceFileStore.Locator locator) {
         WorkspaceStorageKindGuard.requireFreshTransaction();
         return Objects.requireNonNull(store.readTransaction.execute(status -> {
-            var scope = store.resolveScope(tenant, actor, locator, false, true);
+            var scope = store.resolveScope(tenant, actor, locator, false, true, false);
             if (!"LOCAL".equals(scope.kind()) || scope.sessionFileScope() == null) {
                 throw WorkspaceGitProtocol.unsupported();
             }

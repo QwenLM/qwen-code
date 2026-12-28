@@ -71,7 +71,8 @@ public final class WorkspaceGitAccess {
         };
         try {
             return transaction.execute(status -> {
-                Scope scope = files.scope(tenant, actor, locator);
+                Scope scope = held == null ? files.scope(tenant, actor, locator)
+                        : files.resolveScope(tenant, actor, locator, true, false, true);
                 if (locator.sessionId() != null && !registry.isSessionOwner(tenant, actor, locator.sessionId())) {
                     throw new ManagedAgentException(404, "session_not_found", "Session not found.");
                 }
