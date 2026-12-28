@@ -22,7 +22,6 @@ export function hasPossibleTablePreview(text: string): boolean {
   // preview snapshot, while span detection needs the tighter predicate above.
   return (
     text.includes(TABLE_PREVIEW_PREFIX + '{') ||
-    text.includes('"rowBasis":') ||
-    text.includes('"omitted":{"rows":')
+    /"rowBasis"\s*:|"omitted"\s*:\s*\{\s*"rows"\s*:/.test(text)
   );
 }

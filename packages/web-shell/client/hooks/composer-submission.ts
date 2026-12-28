@@ -72,13 +72,6 @@ export function shiftAnnotations(
   }));
 }
 
-const PREVIEW_MARKERS = [
-  '"rowBasis":"',
-  '"columns":[',
-  '"rows":[',
-  '"omitted":{"rows":',
-];
-const STRONG_PREVIEW_MARKERS = ['"rowBasis":"', '"omitted":{"rows":'];
 const MAX_PREVIEW_SPAN = 24 * 1024;
 const MARKER_LOOKAHEAD = 4 * 1024;
 
@@ -102,6 +95,8 @@ function findPreviewEnd(
   let escaped = false;
   for (let i = from; i < limit; i += 1) {
     const ch = text[i]!;
+    // An inserted line break can split an escape pair in a sample.
+    if (ch === '\n' || ch === '\r' || ch === '\t') continue;
     if (inString) {
       if (escaped) {
         escaped = false;
@@ -144,7 +139,7 @@ function isPreviewRecord(record: Record<string, unknown>): boolean {
 
 function parsePreviewJson(json: string): PreviewParseResult {
   try {
-    const parsed: unknown = JSON.parse(json.replace(/[\r\n\t]/g, ' '));
+    const parsed: unknown = JSON.parse(json.replace(/[\r\n\t]/g, ''));
     const valid =
       !!parsed && typeof parsed === 'object' && !Array.isArray(parsed);
     return {
@@ -162,19 +157,16 @@ function parsePreviewFragment(fragment: string): PreviewParseResult {
   return parsePreviewJson(`{${body}`);
 }
 
-function collectMarkerPositions(
-  text: string,
-  markers: readonly string[] = PREVIEW_MARKERS,
-): number[] {
-  const positions: number[] = [];
-  for (const marker of markers) {
-    let index = text.indexOf(marker);
-    while (index >= 0) {
-      positions.push(index);
-      index = text.indexOf(marker, index + 1);
-    }
+function collectMarkerPositions(text: string) {
+  const markers: number[] = [];
+  const strongMarkers: number[] = [];
+  const pattern =
+    /("rowBasis"\s*:\s*"|"omitted"\s*:\s*\{\s*"rows"\s*:)|"(?:columns|rows)"\s*:\s*\[/g;
+  for (const match of text.matchAll(pattern)) {
+    markers.push(match.index);
+    if (match[1]) strongMarkers.push(match.index);
   }
-  return positions.sort((left, right) => left - right);
+  return { markers, strongMarkers };
 }
 
 function hasMarkerWithin(
@@ -200,7 +192,7 @@ function isLineLeading(text: string, index: number): boolean {
 function isJsonKeyAt(text: string, index: number): boolean {
   return (
     text[index] === '"' &&
-    /^"[^"\n\\]{1,64}"[ \t]*:/.test(text.slice(index, index + 72))
+    /^"[^"\n\\]{1,64}"\s*:/.test(text.slice(index, index + 72))
   );
 }
 
@@ -318,6 +310,28 @@ function hasPreviewBannerBetween(
   return false;
 }
 
+function fragmentStart(text: string, from: number, key: number): number {
+  if (text.startsWith('"omitted"', key)) {
+    // A prefix deletion can leave just the end of a cell and the rows array.
+    // Include that orphaned sample even when remounting lost the annotation.
+    const start = Math.max(from, key - MAX_PREVIEW_SPAN);
+    const before = text.slice(start, key);
+    const tail = /\]\s*}\s*\]\s*,\s*$/.exec(before);
+    if (tail) {
+      const rows = before.slice(0, tail.index);
+      const row = /(?:\{\s*)?"row"\s*:\s*\d+\s*,\s*"values"\s*:\s*\[/.exec(
+        rows,
+      );
+      if (row && !/\]\s*}\s*,\s*$/.test(rows.slice(0, row.index))) {
+        return start + row.index;
+      }
+      const boundary = rows.split(/\]\s*}/, 1)[0]!.lastIndexOf('\n\n');
+      return start + (boundary < 0 ? 0 : boundary + 2);
+    }
+  }
+  return previewLineStart(text, key);
+}
+
 function findNextPreviewSpan(
   text: string,
   from: number,
@@ -352,6 +366,7 @@ function findNextPreviewSpan(
         return { start: i, end: text.length };
       }
     }
+    if (text[i] !== '{' && !isJsonKeyAt(text, i)) continue;
     const limit = Math.min(text.length, i + MAX_PREVIEW_SPAN);
     const lookahead = Math.min(limit, i + MARKER_LOOKAHEAD);
     if (!hasMarkerWithin(markers, i, lookahead)) {
@@ -377,13 +392,12 @@ function findNextPreviewSpan(
           return { start: previewLineStart(text, i), end: blockEnd };
         }
       }
-    }
-    if (isJsonKeyAt(text, i)) {
+    } else {
       const end = findPreviewEnd(text, i, 1, limit);
       if (end >= 0) {
         const parsed = parsePreviewFragment(text.slice(i, end));
         if (parsed.preview) {
-          return { start: previewLineStart(text, i), end };
+          return { start: fragmentStart(text, from, i), end };
         }
         if (parsed.valid) continue;
       }
@@ -396,7 +410,7 @@ function findNextPreviewSpan(
           (hasEnoughPreviewFields(span) ||
             (isLineLeading(text, i) && !hasBareProseWords(span)))
         ) {
-          return { start: previewLineStart(text, i), end: blockEnd };
+          return { start: fragmentStart(text, from, i), end: blockEnd };
         }
       }
     }
@@ -451,10 +465,15 @@ function removeRanges(text: string, ranges: readonly PreviewSpan[]): string {
     .trim();
 }
 
-function stripPreviewSpans(text: string, removed: ReadonlySet<string>): string {
-  const markers = collectMarkerPositions(text);
-  const strongMarkers = collectMarkerPositions(text, STRONG_PREVIEW_MARKERS);
-  const ranges: PreviewSpan[] = [];
+function stripPreviewSpans(
+  text: string,
+  removed: ReadonlySet<string>,
+  knownPreviews: readonly string[],
+): string {
+  const { markers, strongMarkers } = collectMarkerPositions(text);
+  // A matching suffix can also be the closing line of a complete preview.
+  // Parse the original text and remove all overlapping ranges together.
+  const ranges = knownPreviewSuffixRanges(text, knownPreviews, removed);
   let from = 0;
   while (from < text.length) {
     const span = findNextPreviewSpan(text, from, markers, strongMarkers);
@@ -534,12 +553,12 @@ function overlapsRanges(
   return ranges.some((range) => start < range.end && end > range.start);
 }
 
-function stripKnownPreviewSuffixLines(
+function knownPreviewSuffixRanges(
   text: string,
   knownPreviews: readonly string[],
   removed: ReadonlySet<string>,
-): string {
-  if (!knownPreviews.length) return text;
+): PreviewSpan[] {
+  if (!knownPreviews.length) return [];
   const excluded = excludedRemovedRanges(text, removed);
   const ranges: PreviewSpan[] = [];
   let lineStart = 0;
@@ -549,11 +568,7 @@ function stripKnownPreviewSuffixLines(
     const trimmed = text.slice(lineStart, lineEnd).trim();
     if (
       trimmed.length >= KNOWN_PREVIEW_SEED &&
-      /^[{}[\]",\d-]/.test(trimmed) &&
-      knownPreviews.some(
-        (serialized) =>
-          serialized.length >= trimmed.length && serialized.endsWith(trimmed),
-      ) &&
+      knownPreviews.some((serialized) => serialized.endsWith(trimmed)) &&
       !overlapsRanges(excluded, lineStart, lineEnd)
     ) {
       ranges.push({ start: lineStart, end: lineEnd });
@@ -561,7 +576,7 @@ function stripKnownPreviewSuffixLines(
     if (lineBreak < 0) break;
     lineStart = lineBreak + 1;
   }
-  return removeRanges(text, ranges);
+  return ranges;
 }
 
 function stripKnownPreviewLines(
@@ -652,13 +667,8 @@ export function withoutRestoredSnapshots(
 
   // Edits invalidate individual ranges and can insert newlines in a sample.
   // A literal copy of an intact reference in the question stays user text.
-  const withoutSuffix = stripKnownPreviewSuffixLines(
-    remaining,
-    knownPreviews,
-    removed,
-  );
   return stripKnownPreviewLines(
-    stripPreviewSpans(withoutSuffix, removed),
+    stripPreviewSpans(remaining, removed, knownPreviews),
     knownPreviews,
     removed,
   );

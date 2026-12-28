@@ -67,6 +67,18 @@ it('keeps the question after a quote inside a sample value', () => {
   expect(withoutRestoredSnapshots(`${preview} ask`, [])).toBe('ask');
 });
 
+it('keeps the question when a newline splits a serialized token', () => {
+  const preview = previewTag('He said "hi}}"').serialized!;
+  for (const token of ['\\"', 'false']) {
+    const split = preview.indexOf(token) + 1;
+    expect(split).toBeGreaterThan(0);
+    const edited = preview.slice(0, split) + '\n' + preview.slice(split);
+    expect(withoutRestoredSnapshots(edited + '\n\nask', [], [preview])).toBe(
+      'ask',
+    );
+  }
+});
+
 it('keeps the question when a brace precedes a restored preview on the same line', () => {
   const preview = previewTag().serialized!;
   expect(
@@ -346,6 +358,19 @@ it('strips a surviving known-preview suffix after deleting its prefix', () => {
   expect(withoutRestoredSnapshots(`${edited}\n\ncompare`, [], [preview])).toBe(
     'compare',
   );
+});
+
+it('strips all surviving sample rows without a cached preview', () => {
+  const rows =
+    '{"row":2,"values":["first"]},\n{"row":3,"values":["second"]}],\n' +
+    '\n"omitted"\n: { "rows" : 0 }}';
+  expect(withoutRestoredSnapshots('before ' + rows + ' after', [])).toBe(
+    'before after',
+  );
+  const partial = rows.slice(rows.indexOf('first'));
+  expect(withoutRestoredSnapshots(partial + '\n\ncompare', [])).toBe('compare');
+  const split = rows.replace('first', 'fir\n\nst');
+  expect(withoutRestoredSnapshots(split + '\n\ncompare', [])).toBe('compare');
 });
 
 it('strips a space-edited banner-less preview without cached previews', () => {
