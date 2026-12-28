@@ -104,6 +104,8 @@ registrationRevision}` — the registered identity tuple, with no wrapper member
 
 `READY` is the Broker‑local predicate `state == "RUNNING"` plus `continuity: "confirms"` plus publication readiness. It gates claiming writes and advertising the Hosted tool profile, it never substitutes for independent attestation, and no other state reports it. `continuity: "denies"` blocks claiming writes in every state, including `RUNNING`, and never authorizes replacement.
 
+One later exception to the `GONE` row: with a [termination record](2026-12-27-managed-external-worker-termination.md), the provider confirms that nothing of the original Worker can write any more. The Broker then frees the storage and may start another Worker on it.
+
 ## 5. Guard, store, resolver ownership extension
 
 - `WorkspaceStorageGuard` admits kind `EXTERNAL` with the same physical‑path classes: tenant‑root containment check runs against the worker's mount root **as registered**, not via central `Files` calls against a local path. All file operations stay inside the worker where containment is enforceable.
@@ -154,7 +156,7 @@ Automatic close/recovery requires proof the ORIGINAL worker can no longer write:
   - `drained` — durable read‑only surface verified write‑locked by the worker's own per‑channel receipts; Broker can close storage and retire the binding.
   - `undrained(channel seq)` — close must remain deferred; replay‑only reads are OK.
   - `unknown` — never close, never replace; the sandbox TTL may reclaim CPU but storage fences stay.
-- A sandbox expiry/GONE is NOT a drain proof. A worker crash is NOT a drain proof. `release` continues to be a no‑op for this profile (phase‑1 rule — kill authority belongs to the storage's owner‑fenced stop path only).
+- A sandbox expiry/GONE is NOT a drain proof. A worker crash is NOT a drain proof. The provider's [termination record](2026-12-27-managed-external-worker-termination.md) frees the storage without a drain. `release` continues to be a no‑op for this profile (phase‑1 rule — kill authority belongs to the storage's owner‑fenced stop path only).
 
 The supervisor process writes task‑lifetime receipts inside the worker's private publication directory (path bounded, secrets never inside release payloads), so an adapter restart can re‑attest drain by re‑stating receipts, not by trusting a crash.
 

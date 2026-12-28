@@ -194,6 +194,30 @@ identity. `observe` is read-only and reports `RUNNING`, `STARTING` or `UNKNOWN`;
 identity on its own: the Broker attests the returned origin with the existing
 bearer/lease protocol and keeps every lease, epoch and execution decision.
 
+A shared Workspace on durable external storage can get another Worker after its
+container is gone for good. The provider confirms this by adding `termination`
+to `GONE`, with exactly these three members:
+
+```json
+{
+  "protocolVersion": 1,
+  "state": "GONE",
+  "termination": {
+    "provisionRequestId": "<from the provision request>",
+    "runtimeIncarnation": "<boot.runtimeIncarnation of that request>",
+    "terminationId": "<the provider's own ID, at most 128 characters>"
+  }
+}
+```
+
+Send it only after the platform has confirmed that the container and all its
+processes are gone, that the container cannot be resumed, and that nothing will
+start again under this identity. Keep giving the same answer as long as the
+Broker asks. A wrong record lets two Workers write to the same files. Calls
+without a result become `ABANDONED` and never run again, and the next acquire
+starts a new container. See the
+[design](../../../docs/design/2026-12-27-managed-external-worker-termination.md).
+
 Transient provider failures stay retryable against the same request and lease, so
 a temporary outage does not invalidate a healthy binding; endpoint or identity
 mismatch does. The provider ID, Workspace ID, Workspace generation, Workspace

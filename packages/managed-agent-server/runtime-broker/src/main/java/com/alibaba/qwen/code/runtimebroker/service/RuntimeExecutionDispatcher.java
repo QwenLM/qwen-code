@@ -561,6 +561,9 @@ final class RuntimeExecutionDispatcher {
                         if (answer.isDone()) {
                             return;
                         }
+                        if (error != null) {
+                            bindingRegistry.workerFailed(original.getBindingId());
+                        }
                         if (nonRetryableToolV3(error)) {
                             answer.completeExceptionally(unwrap(error));
                             return;

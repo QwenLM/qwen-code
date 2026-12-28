@@ -94,6 +94,8 @@ A 的验证包括 operator/tenant/闭合请求测试、精确回执重放与不�
 
 `READY` 是 Broker 本地判定：`state == "RUNNING"` 且 `continuity: "confirms"`，且 publication 就绪。它只用于允许写入和对外宣告 Hosted 工具档案，不能替代独立 attest，也不会由其他状态报出。`continuity: "denies"` 在任何状态下（包括 `RUNNING`）都禁止写入，也绝不构成替换授权。
 
+`GONE` 一行后来有一个例外：附带[终止记录](2026-12-27-managed-external-worker-termination.zh-CN.md)时，provider 确认原 Worker 不会再有任何写入。Broker 随后释放存储，并可以在上面启动新的 Worker。
+
 ## 5. guard/store/resolver 的归属扩展
 
 - `WorkspaceStorageGuard` 新增 `EXTERNAL` kind，containment 校验永远比照**注册过的 worker 侧挂载根**执行，从不走中心 `Files` 调用本地路径；所有文件操作都在 worker 内完成 containment。
@@ -144,7 +146,7 @@ worker 是闭合 boot 路径里的可信代码：这些校验用来拒绝缺失�
   - `drained` —— 通过 worker 自身 per‑channel receipts 做只读面行为校验；Broker 才能关闭 storage 并退役 binding；
   - `undrained(channel seq)` —— close 必须保持推迟，本次仅许可只读；
   - `unknown` —— 禁止关闭，也禁止替换；sandbox TTL 可以回收 CPU，但 storage 归属护栏保持不变。
-- sandbox 过期/GONE **不是** drain 证明；worker 崩溃**不是** drain 证明；本 profile 继续沿用阶段一规则，`release` 仍是无操作（真正的 kill 授权只属于 storage 的 owner‑fenced stop 路径）。
+- sandbox 过期/GONE **不是** drain 证明；worker 崩溃**不是** drain 证明；provider 的[终止记录](2026-12-27-managed-external-worker-termination.zh-CN.md)可以在没有 drain 的情况下释放存储；本 profile 继续沿用阶段一规则，`release` 仍是无操作（真正的 kill 授权只属于 storage 的 owner‑fenced stop 路径）。
 
 远程监督进程会把每个任务生命周期的 receipt 写到 worker 的私有 publication 目录中（所有敏感都不写入任何 release 载荷），因此 adapter 重启也能靠**重读 receipts**来重新断言 drain 状态，而不是靠信任崩溃事实。
 

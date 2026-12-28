@@ -1,0 +1,141 @@
+package com.alibaba.qwen.code.runtimebroker.service;
+
+import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.failed;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
+
+/**
+ * Learns that the Worker of a shared external Workspace is gone for good, and gives one answer about its generation.
+ * Only the provider can confirm it (docs/design/2026-12-27-managed-external-worker-termination.md).
+ */
+final class RuntimeTermination {
+    private static final Logger LOG = LoggerFactory.getLogger(RuntimeTermination.class);
+    private static final String LOST = "runtime_broker_runtime_lost";
+    static final Duration ASK_INTERVAL = Duration.ofSeconds(10);
+
+    private final Set<String> asked = ConcurrentHashMap.newKeySet();
+    private final RuntimeBindingRepository bindingRepository;
+    private final RuntimeBindingRegistry bindingRegistry;
+    private final RuntimeBindingProvisioning bindingProvisioning;
+    private final RuntimeProvisioner provisioner;
+    private final ScheduledExecutorService scheduler;
+
+    RuntimeTermination(RuntimeBindingRepository bindingRepository, RuntimeBindingRegistry bindingRegistry,
+            RuntimeBindingProvisioning bindingProvisioning, RuntimeProvisioner provisioner,
+            ScheduledExecutorService scheduler) {
+        this.bindingRepository = bindingRepository;
+        this.bindingRegistry = bindingRegistry;
+        this.bindingProvisioning = bindingProvisioning;
+        this.provisioner = provisioner;
+        this.scheduler = scheduler;
+    }
+
+    static boolean isTerminated(RuntimeBindingRecord binding) {
+        return binding.getState() == RuntimeBindingRecord.State.RELEASED && binding.isWorkerTerminated();
+    }
+
+    static boolean isLost(Throwable error) {
+        return unwrap(error) instanceof RuntimeBrokerException failure && LOST.equals(failure.getCode());
+    }
+
+    static RuntimeBrokerException lost() {
+        return unavailable(LOST, "The Worker of this Runtime generation was terminated");
+    }
+
+    static boolean isTerminated(RuntimeObservation observation) {
+        return observation != null && observation.getStopEvidence() != null
+                && RuntimeRecoveryEvidence.PROVIDER_TERMINATION.equals(observation.getStopEvidence().source());
+    }
+
+    static void requireNotTerminated(RuntimeObservation observation) {
+        if (isTerminated(observation)) {
+            throw lost();
+        }
+    }
+
+    /**
+     * A request about a Worker failed: asks its provider, at most once per interval, without delaying the caller.
+     * An answer other than a termination changes nothing.
+     */
+    void workerFailed(String bindingId) {
+        safeStage(() -> {
+            RuntimeBindingRecord binding = asked.contains(bindingId) ? null : bindingRepository.findById(bindingId);
+            if (binding == null || !binding.isActive()
+                    || !WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
+                    || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest()) || !asked.add(bindingId)) {
+                return CompletableFuture.completedFuture(null);
+            }
+            scheduler.schedule(() -> asked.remove(bindingId), ASK_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
+            return provisioner.isTerminated(binding)
+                    .thenCompose(terminated -> terminated ? record(binding) : CompletableFuture.completedFuture(null));
+        }).whenComplete((ignored, error) -> {
+            if (error != null) {
+                LOG.debug("Runtime binding {} could not be checked for a termination", bindingId, error);
+            }
+        });
+    }
+
+    /** A terminated generation refuses new work with one retryable code. */
+    <T> CompletionStage<T> orLost(CompletionStage<T> request, Supplier<CompletionStage<RuntimeBindingRecord>> original) {
+        return settle(request, original, () -> failed(lost()));
+    }
+
+    /** Nothing is left to stop or hand back on a terminated generation. */
+    CompletionStage<Boolean> orReleased(CompletionStage<Boolean> request, String harnessSessionId, String runtimeSessionId) {
+        return settle(request, () -> bindingOf(harnessSessionId, runtimeSessionId), () -> {
+            bindingRegistry.removeSession(runtimeSessionId);
+            return CompletableFuture.completedFuture(true);
+        });
+    }
+
+    CompletionStage<RuntimeBindingRecord> bindingOf(String harnessSessionId, String runtimeSessionId) {
+        return bindingRegistry.persistedSession(harnessSessionId, runtimeSessionId)
+                .thenApply(RuntimeSessionRecord::getBindingId).thenApply(bindingRepository::findById);
+    }
+
+    private <T> CompletionStage<T> settle(CompletionStage<T> request,
+            Supplier<CompletionStage<RuntimeBindingRecord>> original, Supplier<CompletionStage<T>> terminated) {
+        return request.exceptionallyCompose(error -> safeStage(original).handle((binding, missing) -> binding)
+                .thenCompose(binding -> {
+                    if (binding == null) {
+                        return failed(unwrap(error));
+                    }
+                    if (isTerminated(binding)) {
+                        return terminated.get();
+                    }
+                    if (!isLost(error)) {
+                        workerFailed(binding.getBindingId());
+                        return failed(unwrap(error));
+                    }
+                    return record(binding).handle((recorded, failure) -> recorded)
+                            .thenCompose(recorded -> recorded != null && isTerminated(recorded)
+                                    ? terminated.get() : failed(unwrap(error)));
+                }));
+    }
+
+    private CompletionStage<RuntimeBindingRecord> record(RuntimeBindingRecord binding) {
+        return bindingProvisioning.recoverBinding(binding.getBindingId(), binding.getGeneration(), false);
+    }
+}

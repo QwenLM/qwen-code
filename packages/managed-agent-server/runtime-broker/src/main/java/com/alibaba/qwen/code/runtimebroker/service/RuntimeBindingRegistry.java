@@ -24,6 +24,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
@@ -43,6 +44,7 @@ final class RuntimeBindingRegistry {
     private final String brokerOwnerId;
     private final Duration operationLeaseDuration;
     private final Clock clock;
+    private Consumer<String> workerFailure = ignored -> {};
 
     RuntimeBindingRegistry(RuntimeBindingRepository bindingRepository,
             RuntimeProvisioner provisioner, RuntimeSessionRepository sessionRepository,
@@ -55,6 +57,14 @@ final class RuntimeBindingRegistry {
         this.brokerOwnerId = brokerOwnerId;
         this.operationLeaseDuration = operationLeaseDuration;
         this.clock = clock;
+    }
+
+    void setWorkerFailure(Consumer<String> workerFailure) {
+        this.workerFailure = workerFailure;
+    }
+
+    void workerFailed(String bindingId) {
+        workerFailure.accept(bindingId);
     }
 
     RuntimeBindingRecord findLatestBindingByHarnessSession(
