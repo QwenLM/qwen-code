@@ -2350,7 +2350,7 @@ describe('daemon log redaction escape boundaries', () => {
         String.raw`cookie&colon; a=1; b=namedCookieSecret`,
         String.raw`cookie%253a a=1; b=doublePctCookieSecret`,
         String.raw`set-cookie&#x3a; sid=x; cf_clearance=htmlHexCookieSecret; Path=/`,
-        String.raw`authorization&#58; Bearer htmlAuthSecret status=401`,
+        String.raw`authorization&#58; htmlAuthSecret status=401`,
       ].join('\n'),
     );
     for (const secret of [
@@ -2382,5 +2382,45 @@ describe('daemon log redaction escape boundaries', () => {
       String.raw`password\x253d [REDACTED] status=200`,
     );
     expect(redacted).toContain('password%25253d [REDACTED] status=200');
+  });
+
+  it('redacts round-87 percent-entity and mixed percent-separator spellings', () => {
+    const redacted = redactDaemonLogText(
+      [
+        String.raw`password&#37;3d pctEntitySecret status=200`,
+        String.raw`password&percnt;3d namedPctEntitySecret status=200`,
+        String.raw`password&equals noSemiEntitySecret status=200`,
+        String.raw`password%25\u003d pctThenEscSecret status=200`,
+        String.raw`password%25&#61; pctThenEntitySecret status=200`,
+        String.raw`password&#x25;3d hexPctEntitySecret status=200`,
+        String.raw`password&#037;3d zeroPctEntitySecret status=200`,
+        String.raw`cookie&#37;3a a=1; b=htmlPctCookieSecret`,
+        String.raw`cookie&percnt;3a a=1; b=namedPctCookieSecret`,
+        String.raw`cookie&#x25;3a a=1; b=hexPctCookieSecret`,
+        String.raw`set-cookie%25&#58; sid=x; cf_clearance=mixedPctCookieSecret; Path=/`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'pctEntitySecret',
+      'namedPctEntitySecret',
+      'noSemiEntitySecret',
+      'pctThenEscSecret',
+      'pctThenEntitySecret',
+      'hexPctEntitySecret',
+      'zeroPctEntitySecret',
+      'htmlPctCookieSecret',
+      'namedPctCookieSecret',
+      'hexPctCookieSecret',
+      'mixedPctCookieSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain('password&#37;3d [REDACTED] status=200');
+    expect(redacted).toContain('password&percnt;3d [REDACTED] status=200');
+    expect(redacted).toContain('password&equals [REDACTED] status=200');
+    expect(redacted).toContain(
+      String.raw`password%25\u003d [REDACTED] status=200`,
+    );
+    expect(redacted).toContain('password%25&#61; [REDACTED] status=200');
   });
 });
