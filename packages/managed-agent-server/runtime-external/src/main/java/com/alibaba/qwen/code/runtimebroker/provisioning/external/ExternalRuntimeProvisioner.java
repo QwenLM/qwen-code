@@ -369,6 +369,16 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<Boolean> isTerminated(RuntimeBindingRecord binding) {
+        return supplyAsync(() -> {
+            validatedSavedBoot(binding);
+            RuntimeResourceHandle handle = binding.getResourceHandle();
+            return observe(binding.getRequest(), binding.getProvisionSeed(), handle,
+                    (String) handle.getValue().get("identity"), false).getStopEvidence() != null;
+        });
+    }
+
+    @Override
     public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
         Placement saved = placement(lease);
         if (saved == null || !saved.request().equals(request) || !lease.getEndpoint().equals(saved.endpoint())) {
@@ -379,6 +389,10 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
             if (observation.getOutcome() == RuntimeObservation.Outcome.UNKNOWN
                     || observation.getOutcome() == RuntimeObservation.Outcome.STARTING) {
                 throw unavailable();
+            }
+            if (observation.getStopEvidence() != null) {
+                forgetPlacement(saved);
+                throw terminated();
             }
             if (observation.getOutcome() != RuntimeObservation.Outcome.READY
                     || !lease.getEndpoint().equals(observation.getEndpoint())) {
@@ -956,9 +970,14 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 seed.getEpoch());
     }
 
-    private static RuntimeBrokerException conflict() {
+    static RuntimeBrokerException conflict() {
         return new RuntimeBrokerException(409, "runtime_broker_resource_conflict",
                 "External Runtime identity or lifecycle is not safe to adopt.", false);
+    }
+
+    static RuntimeBrokerException terminated() {
+        return new RuntimeBrokerException(503, "runtime_broker_runtime_lost",
+                "External Runtime was terminated.", true);
     }
 
     private static RuntimeBrokerException unavailable() {
