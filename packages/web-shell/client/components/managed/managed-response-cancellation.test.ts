@@ -127,6 +127,7 @@ it.each([
   'invalid peer row',
   'late fallback',
   'invalid revision',
+  'invalid revision first',
   'incomplete target',
 ])('does not remember a terminal row from %s', async (mode) => {
   const abort = new AbortController();
@@ -139,18 +140,11 @@ it.each([
       abort.abort();
       return Response.json(done);
     }
-    if (mode === 'invalid revision')
-      return Response.json({
-        results: [
-          {
-            ...a,
-            page: {
-              ...done,
-              data: [terminal, { ...terminal, inputRevision: 1.5 }],
-            },
-          },
-        ],
-      });
+    if (mode.startsWith('invalid revision')) {
+      const data = [terminal, { ...terminal, inputRevision: 1.5 }];
+      if (mode.endsWith('first')) data.reverse();
+      return Response.json({ results: [{ ...a, page: { ...done, data } }] });
+    }
     if (mode === 'late') abort.abort();
     if (mode === 'incomplete target' && calls > 1)
       throw Error('page unavailable');

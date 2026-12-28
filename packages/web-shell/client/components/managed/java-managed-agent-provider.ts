@@ -2224,7 +2224,7 @@ function collectPendingPage(
       ) ||
       !Number.isFinite(action.createdAt) ||
       !Number.isFinite(action.expiresAt) ||
-      !Number.isFinite(action.inputRevision) ||
+      !Number.isSafeInteger(action.inputRevision) ||
       !isNonBlankString(action.functionCallId) ||
       !isNonBlankString(action.policyRevision) ||
       !isNonBlankString(action.toolName) ||
