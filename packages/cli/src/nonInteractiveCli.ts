@@ -571,6 +571,7 @@ export interface RunNonInteractiveOptions {
   notificationDisplayText?: string;
   captureMonitorNotifications?: boolean;
   captureMonitorRegistrations?: boolean;
+  sessionTurn?: true;
   onResultEmitted?: () => void;
   /** Stop memory waiting at the session EOF deadline without cancelling a turn. */
   memoryWaitStopSignal?: AbortSignal;
@@ -1034,8 +1035,7 @@ export async function runNonInteractive(
       abortExitCommitted = true;
     };
     let receivedSigterm = false;
-    // A stream-json session keeps its own endings.
-    const isOneShot = config.getInputFormat?.() !== InputFormat.STREAM_JSON;
+    const isOneShot = !options.sessionTurn;
     const emitExitResult = async (
       errorMessage: string,
       terminalReason: string,
@@ -1079,8 +1079,6 @@ export async function runNonInteractive(
       );
       await cancelWorkflowRuns();
       await settleBeforeTerminalOutput();
-      // The turn over the limit was counted but did not run.
-      turnCount--;
       await emitExitResult(
         maxTurnsExceededMessage(config),
         'max_turns',
@@ -2379,6 +2377,7 @@ export async function runNonInteractive(
         let planModeSiblings = new Set<ToolCallRequestInfo>();
         let roundStartedAt = 0;
         let attemptPreviewLength = 0;
+        let turnAdmitted = false;
         // Mods with tool hooks wrap each call, so those calls run one at a
         // time, as they do today. Scheduled one by one, they also skip a
         // plan-mode entry's siblings here rather than in the scheduler.
@@ -2444,6 +2443,10 @@ export async function runNonInteractive(
           },
         };
         const ended = (result: AgentLoopResult): AgentLoopResult => {
+          // A continuation can hit the client's cap within an admitted turn.
+          if (result.reason === 'max_session_turns' && !turnAdmitted) {
+            turnCount--;
+          }
           if (result.reason !== 'hook_stopped') return result;
           // The turn ends here, so the results answer the calls in history.
           llmClient.addHistory({ role: 'user', parts: result.parts ?? [] });
@@ -2469,7 +2472,18 @@ export async function runNonInteractive(
               activeGoalTurn.controller.signal,
             ]),
           }),
-          first,
+          first:
+            isOneShot && config.getMaxSessionTurns() > 0
+              ? {
+                  ...first,
+                  options: {
+                    ...first.options,
+                    onSessionTurnAdmitted: () => {
+                      turnAdmitted = true;
+                    },
+                  },
+                }
+              : first,
           maxRounds: scope.maxRounds,
           duplicates: {
             handled: handledToolCallFingerprints,
@@ -2752,10 +2766,11 @@ export async function runNonInteractive(
         // end of a turn, where the Mods' prompts start.
         const replyOnly = commandReplied;
         commandReplied = false;
-        if (!replyOnly) turnCount++;
         const goalTurn = activeGoalTurn;
-        if (!replyOnly)
+        if (!replyOnly) {
           await enforceSessionTurnLimit(goalTurn?.origin === 'runtime');
+          turnCount++;
+        }
 
         let sendType: SendMessageType;
         if (goalTurn && isFirstGoalSegment) {
@@ -3146,8 +3161,8 @@ export async function runNonInteractive(
             };
             const modPrompt = batch[0]?.modPrompt;
 
-            turnCount++;
             await enforceSessionTurnLimit(false);
+            turnCount++;
 
             const itemParts = deferredReminder
               ? (withReminder(

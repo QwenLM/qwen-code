@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TestRig } from '../test-helper.js';
 import {
   fakeToolCall,
@@ -37,8 +37,27 @@ type Situation =
   | 'a subagent works'
   | 'the run waits for a task'
   | 'a hook message was answered'
+  | 'a Stop hook asks for another round'
+  | 'a notification needs a tool'
   | 'a subagent failed'
   | 'memory is saved after the answer';
+
+function readRun(exitCode: number | null, stdout: string, stderr: string) {
+  const frames: Frame[] = stdout.startsWith('[')
+    ? JSON.parse(stdout)
+    : stdout.startsWith('{')
+      ? stdout
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+      : [];
+  return {
+    exitCode,
+    stderr,
+    frames,
+    results: frames.filter(({ type }) => type === 'result'),
+  };
+}
 
 describe('The end of a one-shot run', () => {
   let rig: TestRig;
@@ -47,16 +66,21 @@ describe('The end of a one-shot run', () => {
 
   afterEach(async () => {
     child?.kill('SIGKILL');
+    child = undefined;
     await server?.close();
     server = undefined;
     await rig.cleanup();
+    vi.unstubAllEnvs();
   });
 
   /** Resolves once the run is in the situation, which then never ends by itself. */
   const start = async (
     situation: Situation | FakeOpenAIResponse,
     args: string[],
-    prompt = PROMPT,
+    {
+      prompt = PROMPT,
+      stdin = 'ignore',
+    }: { prompt?: string; stdin?: 'ignore' | 'pipe' | 'tty' } = {},
   ) => {
     rig = new TestRig();
     await rig.setup('one-shot-run-end', {
@@ -74,6 +98,23 @@ describe('The end of a one-shot run', () => {
                       {
                         type: 'command',
                         command: `node -e 'console.log(JSON.stringify({hookSpecificOutput:{hookEventName:"SessionStart",initialUserMessage:"HOOK-MESSAGE"}}))'`,
+                      },
+                    ],
+                  },
+                ],
+              },
+            }
+          : {}),
+        ...(situation === 'a Stop hook asks for another round'
+          ? {
+              hooks: {
+                Stop: [
+                  {
+                    hooks: [
+                      {
+                        type: 'command',
+                        command:
+                          'node -e \'console.log(JSON.stringify({decision:"block",reason:"Continue"}))\'',
                       },
                     ],
                   },
@@ -135,6 +176,16 @@ describe('The end of a one-shot run', () => {
           return answered ? { content: 'Started it.' } : agent(true);
         case 'a hook message was answered':
           return text.includes(PROMPT) ? forever() : { content: 'Hello.' };
+        case 'a Stop hook asks for another round':
+          return { content: 'The first answer.' };
+        case 'a notification needs a tool':
+          if (delegated) return { content: 'Done.' };
+          if (text.includes('<task-notification>')) {
+            return {
+              toolCalls: [fakeToolCall('list_directory', { path: '.' })],
+            };
+          }
+          return answered ? { content: 'Started it.' } : agent(true);
         case 'memory is saved after the answer':
           return { content: 'Noted.' };
         default:
@@ -142,62 +193,63 @@ describe('The end of a one-shot run', () => {
           return answered ? forever() : agent(false);
       }
     });
-    child = spawn(
-      'node',
-      [
-        rig.bundlePath,
-        '-p',
-        prompt,
-        '--approval-mode',
-        'yolo',
-        '--auth-type',
-        'openai',
-        '--model',
-        'fake-model',
-        '--openai-base-url',
-        server.baseUrl,
-        '--openai-api-key',
-        'fake-key',
-        ...args,
-      ],
-      {
-        cwd: dir,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
-          NO_PROXY: '127.0.0.1,localhost',
-          no_proxy: '127.0.0.1,localhost',
-          QWEN_CODE_MEMORY_LOCAL: '1',
-        },
-      },
-    );
+    vi.stubEnv('NO_PROXY', '127.0.0.1,localhost');
+    vi.stubEnv('no_proxy', '127.0.0.1,localhost');
+    vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '1');
+    if (stdin !== 'ignore') vi.stubEnv('QWEN_CODE_NO_RELAUNCH', 'true');
+    const cliArgs = [
+      '-p',
+      prompt,
+      '--auth-type',
+      'openai',
+      '--model',
+      'fake-model',
+      '--openai-base-url',
+      server.baseUrl,
+      '--openai-api-key',
+      'fake-key',
+      ...args,
+    ];
+    if (stdin === 'tty') {
+      const { ptyProcess, promise } = rig.runInteractive(...cliArgs);
+      // The PTY combines stdout and stderr. Keep the JSONL frames.
+      const ended = promise.then(({ exitCode, output }) => {
+        const lines = output.split(/\r?\n/);
+        return readRun(
+          exitCode,
+          lines.filter((line) => line.startsWith('{')).join('\n'),
+          lines.filter((line) => !line.startsWith('{')).join('\n'),
+        );
+      });
+      return {
+        inSituation,
+        ended,
+        interrupt: (signal: NodeJS.Signals) => ptyProcess.kill(signal),
+      };
+    }
+    const processChild = spawn('node', [rig.bundlePath, '--yolo', ...cliArgs], {
+      cwd: dir,
+      stdio: [stdin, 'pipe', 'pipe'],
+    });
+    child = processChild;
     let stdout = '';
     let stderr = '';
-    child.stdout!.on('data', (chunk) => (stdout += chunk));
-    child.stderr!.on('data', (chunk) => (stderr += chunk));
-    const ended = once(child, 'close').then(([exitCode]) => {
-      const frames: Frame[] = stdout.startsWith('[')
-        ? JSON.parse(stdout)
-        : stdout.startsWith('{')
-          ? stdout
-              .trim()
-              .split('\n')
-              .map((line) => JSON.parse(line))
-          : [];
-      return {
-        exitCode: exitCode as number,
-        stderr,
-        frames,
-        results: frames.filter(({ type }) => type === 'result'),
-      };
-    });
+    processChild.stdout!.on('data', (chunk) => (stdout += chunk));
+    processChild.stderr!.on('data', (chunk) => (stderr += chunk));
+    const ended = once(processChild, 'close').then(([exitCode]) =>
+      readRun(exitCode as number | null, stdout, stderr),
+    );
     if (situation === 'a tool runs') {
       void (async () => {
         while (!existsSync(join(dir, 'started'))) await delay(50);
         reached();
       })();
     }
-    return { inSituation, ended };
+    return {
+      inSituation,
+      ended,
+      interrupt: (signal: NodeJS.Signals) => processChild.kill(signal),
+    };
   };
 
   it.each([
@@ -215,14 +267,14 @@ describe('The end of a one-shot run', () => {
       const args = ['--output-format', format];
       if (format === 'stream-json') args.push('--include-partial-messages');
       const timed = ending === '--max-wall-time';
-      const { inSituation, ended } = await start(
+      const { inSituation, ended, interrupt } = await start(
         situation,
         timed ? [...args, ending, '5s'] : args,
       );
       if (!timed) {
         await Promise.race([inSituation, ended]);
         await delay(400);
-        child!.kill(ending);
+        interrupt(ending);
       }
 
       const { exitCode, frames, results } = await ended;
@@ -261,6 +313,94 @@ describe('The end of a one-shot run', () => {
     60_000,
   );
 
+  describe.skipIf(process.platform === 'win32')(
+    'stream-json input requested on a terminal or a pipe',
+    () => {
+      describe.each(['tty', 'pipe'] as const)('%s stdin', (stdin) => {
+        it.each([
+          ['turn limit', ['--max-session-turns', '0'], 53, 'max_turns'],
+          ['tool budget', ['--max-tool-calls', '0'], 55, 'budget_exceeded'],
+          ['wall time', ['--max-wall-time', '5s'], 55, 'budget_exceeded'],
+          ['SIGINT', [], 130, 'cancelled'],
+          ['SIGTERM', [], 143, 'cancelled'],
+        ] as const)(
+          'keeps the input mode chosen at startup for %s',
+          async (ending, flags, exitCode, terminalReason) => {
+            const run = await start(
+              ending === 'tool budget'
+                ? {
+                    toolCalls: [fakeToolCall('list_directory', { path: '.' })],
+                  }
+                : 'the model answers',
+              [
+                '--input-format',
+                'stream-json',
+                '--output-format',
+                'stream-json',
+                ...flags,
+              ],
+              { stdin },
+            );
+            if (ending === 'SIGINT' || ending === 'SIGTERM') {
+              const streaming = await Promise.race([
+                run.inSituation.then(() => true),
+                run.ended.then(() => false),
+              ]);
+              expect(streaming).toBe(true);
+              run.interrupt(ending);
+            }
+            const result = await run.ended;
+            expect(result.exitCode, result.stderr).toBe(
+              stdin === 'pipe' && ending === 'SIGTERM' ? 130 : exitCode,
+            );
+            if (stdin === 'tty') {
+              expect(result.frames.at(-1)).toMatchObject({
+                type: 'result',
+                subtype:
+                  ending === 'turn limit'
+                    ? 'error_max_turns'
+                    : 'error_during_execution',
+                is_error: true,
+                terminal_reason: terminalReason,
+              });
+              expect(result.results).toHaveLength(1);
+            } else {
+              expect(result.results).toHaveLength(0);
+            }
+          },
+          60_000,
+        );
+      });
+    },
+  );
+
+  it.each([
+    ['a hook message was answered', 1, 0, 1],
+    ['a Stop hook asks for another round', 1, 1, 1],
+    ['a notification needs a tool', 3, 3, 4],
+  ] as const)(
+    'reports admitted turns when %s',
+    async (situation, limit, numTurns, requests) => {
+      const { ended } = await start(situation, [
+        '--output-format',
+        'stream-json',
+        '--max-session-turns',
+        String(limit),
+      ]);
+      const { exitCode, frames } = await ended;
+      expect(exitCode).toBe(53);
+      expect(server!.requests).toHaveLength(requests);
+      expect(frames.at(-1)).toMatchObject({
+        type: 'result',
+        subtype: 'error_max_turns',
+        is_error: true,
+        terminal_reason: 'max_turns',
+        num_turns: numTurns,
+      });
+    },
+    60_000,
+  );
+
   it('keeps the answer when a signal ends the wait for memory work', async () => {
     const { inSituation, ended } = await start(
       'memory is saved after the answer',
@@ -282,7 +422,7 @@ describe('The end of a one-shot run', () => {
   }, 60_000);
 
   it('exits with 42 without a prompt', async () => {
-    const { ended } = await start({ content: 'Unused.' }, [], '');
+    const { ended } = await start({ content: 'Unused.' }, [], { prompt: '' });
     const { exitCode, stderr } = await ended;
     expect(exitCode).toBe(42);
     expect(stderr).toContain('Pass a prompt with qwen -p');
