@@ -71,7 +71,6 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.sessionSource]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceChange]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceReload]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.sessionContinue]: NOT_YET,
       [RESTRICTED_TURN_METHOD]: NOT_YET,
       [SKIP_RETRY_DELAY_EXT_METHOD]: NOT_YET,
       [TURN_SKILL_LEASE_METHOD]: NOT_YET,

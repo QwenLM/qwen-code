@@ -34,6 +34,7 @@ import {
   CHANNEL_LIVENESS_META_KEY,
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   INVOCATION_CONTEXT_META_KEY,
+  META_KEYS,
   PRIVATE_PARENT_CAPABILITY_META_KEY,
   REQUESTED_SESSION_ID_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
@@ -83,6 +84,12 @@ import {
 } from './ext/session-approval-mode.js';
 import { handleSessionClose } from './ext/session-close.js';
 import {
+  evaluateSessionContinue,
+  getSessionRecoveryStatus,
+  handleSessionContinue,
+  type SessionContinueHost,
+} from './ext/session-continue.js';
+import {
   buildSessionConfigOptions,
   buildSessionModelsData,
   createQwenAcpModelAdapter,
@@ -99,6 +106,7 @@ import {
   type HarnessGoalSnapshot,
   type SessionGoalController,
 } from './ext/session-goal.js';
+import { handleSessionHooksStatus } from './ext/session-hooks-status.js';
 import {
   createSessionRewindController,
   type SessionRewindController,
@@ -203,6 +211,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly sessionRewind: SessionRewindController;
   private readonly sessionGoal: SessionGoalController;
   private readonly sessionSideActions: SessionSideActionsController;
+  private readonly sessionContinueHost: SessionContinueHost;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
   private readonly onSessionTitleChanged: (payload: {
     sessionId: string;
@@ -652,6 +661,28 @@ export class QwenAcpServer extends AcpServer {
         return spawnForkSubtask(config, directive);
       },
     });
+    this.sessionContinueHost = {
+      isLive: (sessionId) => this.resolveLiveSessionId(sessionId) !== undefined,
+      hasActivePrompt: (sessionId) =>
+        (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) > 0,
+      isTurnRunning: (sessionId) =>
+        this.getLiveSession(sessionId)?.isTurnRunning?.() === true,
+      hasQueuedCommands: (sessionId) =>
+        (this.getLiveSession(sessionId)?.queuedCommandUuids?.().length ?? 0) >
+        0,
+      getConversationMessages: (sessionId) => {
+        const session = this.getLiveSession(sessionId);
+        const live = session?.peekQueryRunner?.()?.getMessages?.();
+        if (live && live.length > 0) return live;
+        try {
+          return session?.requireConfig?.()?.getConversationMessages?.() ?? [];
+        } catch {
+          return [];
+        }
+      },
+      getLatestTurnResult: (sessionId) =>
+        this.turnLedger.find(normalizeSessionId(sessionId)),
+    };
     this.extHandlers = new Map<string, ExtHandler>([
       [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
       [
@@ -752,6 +783,14 @@ export class QwenAcpServer extends AcpServer {
         },
       ],
       [
+        SERVE_CONTROL_EXT_METHODS.sessionContinue,
+        (request) =>
+          handleSessionContinue(
+            request,
+            this.sessionContinueHost,
+          ) as unknown as Record<string, unknown>,
+      ],
+      [
         SERVE_STATUS_EXT_METHODS.sessionContext,
         (request) =>
           handleSessionContext(request, {
@@ -764,7 +803,32 @@ export class QwenAcpServer extends AcpServer {
                 .requireConfig();
               return config.getWorkingDir?.() ?? config.getTargetDir();
             },
+            getRecoveryStatus: (sessionId) =>
+              getSessionRecoveryStatus(sessionId, this.sessionContinueHost),
           }),
+      ],
+      [
+        SERVE_STATUS_EXT_METHODS.sessionHooks,
+        (request) =>
+          handleSessionHooksStatus(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            getWorkspaceCwd: (sessionId) => {
+              const config = this.manager
+                .requireSession(sessionId)
+                .requireConfig();
+              return config.getWorkingDir?.() ?? config.getTargetDir();
+            },
+            getHookSystem: (sessionId) =>
+              this.manager
+                .requireSession(sessionId)
+                .requireConfig()
+                .getHookSystem?.(),
+            isAllHooksDisabled: (sessionId) =>
+              this.manager
+                .requireSession(sessionId)
+                .requireConfig()
+                .isAllHooksDisabled?.() ?? false,
+          }) as unknown as Record<string, unknown>,
       ],
       [
         SERVE_STATUS_EXT_METHODS.sessionContextUsage,
@@ -1258,12 +1322,30 @@ export class QwenAcpServer extends AcpServer {
 
   override async prompt(params: PromptRequest): Promise<PromptResponse> {
     const sessionId = normalizeSessionId(params.sessionId);
+    const isContinue = params._meta?.[META_KEYS.continueLastTurn] === true;
+    const liveContinueSessionId = isContinue
+      ? this.resolveLiveSessionId(params.sessionId)
+      : undefined;
+    if (liveContinueSessionId !== undefined) {
+      const decision = evaluateSessionContinue(
+        liveContinueSessionId,
+        params._meta?.[META_KEYS.confirmCancellation],
+        this.sessionContinueHost,
+      );
+      if (!decision.accepted) {
+        return { stopReason: 'end_turn' };
+      }
+    }
     const invocation = readInvocationContext(params._meta);
     const promptId = params.messageId ?? invocation.promptId;
-    const forwardedParams: PromptRequest =
+    const baseForwardedParams: PromptRequest =
       params.messageId === undefined && promptId !== undefined
         ? { ...params, messageId: promptId }
         : params;
+    const forwardedParams: PromptRequest =
+      isContinue && baseForwardedParams.prompt.length > 0
+        ? { ...baseForwardedParams, prompt: [] }
+        : baseForwardedParams;
 
     let resolveSettled!: () => void;
     const settled = new Promise<void>((resolve) => {
@@ -1398,13 +1480,27 @@ export class QwenAcpServer extends AcpServer {
     return requestedSessionId(params) ?? super.resolveNewSessionId(params);
   }
 
-  private getLiveSessionConfig(sessionId: string) {
+  private resolveLiveSessionId(sessionId: string): string | undefined {
+    if (this.manager.isLive(sessionId)) return sessionId;
     const normalizedId = normalizeSessionId(sessionId);
-    const session =
+    if (normalizedId !== sessionId && this.manager.isLive(normalizedId)) {
+      return normalizedId;
+    }
+    return undefined;
+  }
+
+  private getLiveSession(sessionId: string) {
+    const normalizedId = normalizeSessionId(sessionId);
+    return (
       this.manager.get?.(sessionId) ??
       (normalizedId !== sessionId
         ? this.manager.get?.(normalizedId)
-        : undefined);
+        : undefined)
+    );
+  }
+
+  private getLiveSessionConfig(sessionId: string) {
+    const session = this.getLiveSession(sessionId);
     if (!session) return undefined;
     try {
       return session.requireConfig?.();
@@ -1498,6 +1594,14 @@ export class QwenAcpServer extends AcpServer {
     params: PromptRequest,
     message: ThreadUserMessage,
   ): ThreadUserMessage {
+    if (params._meta?.[META_KEYS.continueLastTurn] === true) {
+      return {
+        ...message,
+        message: { role: 'user', content: [] },
+        isSynthetic: true,
+        isMeta: true,
+      };
+    }
     const [first] = params.prompt;
     // A command has to stay the first text of its message.
     if (first?.type === 'text' && first.text.trimStart().startsWith('/')) {
