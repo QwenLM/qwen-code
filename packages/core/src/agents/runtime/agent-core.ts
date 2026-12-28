@@ -2738,6 +2738,7 @@ export class AgentCore {
     };
     const scheduler = new CoreToolScheduler({
       config: this.runtimeContext,
+      getConditionalRulesRegistry: this.toolConfig?.getConditionalRulesRegistry,
       validationRetryCounts: this.validationRetryCounts,
       isFinished,
       ...(pendingToolWork && {
