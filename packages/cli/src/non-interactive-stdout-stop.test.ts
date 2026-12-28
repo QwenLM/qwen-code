@@ -201,7 +201,12 @@ describe('stdout after a stop during one-shot terminal reporting', () => {
         releaseRecording = resolve;
       });
       const recorder = mockConfig.getChatRecordingService()!;
-      vi.mocked(recorder.flush).mockReturnValueOnce(recording);
+      const recordingStarted = new Promise<void>((resolve) => {
+        vi.mocked(recorder.flush).mockImplementationOnce(() => {
+          resolve();
+          return recording;
+        });
+      });
 
       const abortController = new AbortController();
       const sessionTurn = timing === 'after a session turn returns';
@@ -215,14 +220,21 @@ describe('stdout after a stop during one-shot terminal reporting', () => {
           sessionTurn: sessionTurn ? true : undefined,
         },
       );
-      await vi.waitFor(() => expect(recorder.flush).toHaveBeenCalledOnce(), {
-        interval: 1,
-      });
       const expiresDuringRecording = timing === 'during recording';
-      if (expiresDuringRecording) await vi.advanceTimersByTimeAsync(1_000);
-      expect(abortController.signal.aborted).toBe(expiresDuringRecording);
-      releaseRecording();
-      await expect(run).resolves.toBe(0);
+      try {
+        await Promise.race([
+          recordingStarted,
+          run.then(() => {
+            throw new Error('Run finished before the recorder flush started');
+          }),
+        ]);
+        expect(recorder.flush).toHaveBeenCalledOnce();
+        if (expiresDuringRecording) await vi.advanceTimersByTimeAsync(1_000);
+        expect(abortController.signal.aborted).toBe(expiresDuringRecording);
+      } finally {
+        releaseRecording();
+        await expect(run).resolves.toBe(0);
+      }
 
       vi.spyOn(process, 'once').mockReturnValue(process);
       const output = holdStdout();
