@@ -36,16 +36,39 @@ describe('deriveSidebarStacks', () => {
       member('b', 102, 'feat/a'),
       member('c', 103, 'feat/b'),
     ];
-    const { stackSessions, stacksById } = deriveSidebarStacks(
+    const { stackSessions, stacksByIdentity } = deriveSidebarStacks(
       sessions,
       [sessions[1]!],
       (session) => session.sessionId,
     );
     expect(stackSessions).toHaveLength(3);
-    expect(stacksById.get('b')).toMatchObject({
+    expect(stacksByIdentity.get('b')).toMatchObject({
       stackPosition: 2,
       stackSize: 3,
       stackChain: ['a', 'b', 'c'],
     });
+  });
+
+  it('omits ambiguous IDs from cross-workspace details only', () => {
+    const a = member('a', 101, 'main');
+    const b = member('b', 102, 'feat/a');
+    const c = member('c', 103, 'feat/b');
+    const { stackSessions, stacksByIdentity } = deriveSidebarStacks(
+      [a, b],
+      [
+        { ...a, workspaceCwd: '/other' },
+        { ...c, workspaceCwd: '/other' },
+      ],
+      (session) => session.workspaceCwd + '/' + session.sessionId,
+    );
+    expect(stackSessions).toHaveLength(4);
+    expect([...stacksByIdentity.keys()]).toEqual([
+      '/tmp/project/b',
+      '/other/c',
+    ]);
+    expect(stacksByIdentity.get('/tmp/project/b')?.stackChain).toEqual([
+      'b',
+      'c',
+    ]);
   });
 });
