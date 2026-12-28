@@ -2374,6 +2374,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getEffectiveInputModalities'
     | 'isOmniEnabled'
     | 'getFileReadCache'
+    | 'getConditionalRulesRegistry'
     | 'getFileHistoryService'
     | 'getToolRegistry'
     | 'getPermissionManager'
@@ -14512,6 +14513,11 @@ export class Config {
     );
     await registerConfigTool(ToolNames.LIST_AGENTS, () =>
       import('../tools/list-agents.js').then((m) => m.ListAgentsTool),
+    );
+    await registerConfigTool(ToolNames.GET_CONTEXT_REMAINING, () =>
+      import('../tools/get-context-remaining.js').then(
+        (m) => m.GetContextRemainingTool,
+      ),
     );
     await registerConfigTool(ToolNames.TASK_STOP, () =>
       import('../tools/task-stop.js').then((m) => m.TaskStopTool),

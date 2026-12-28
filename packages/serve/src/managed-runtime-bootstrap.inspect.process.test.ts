@@ -221,6 +221,15 @@ describe.skipIf(process.platform === 'win32')(
       for (let i = 0; i < 20 && alive; i++) {
         try {
           process.kill(grandchildPid, 0);
+          if (process.platform === 'linux') {
+            const stat = await fs
+              .readFile(`/proc/${grandchildPid}/stat`, 'utf8')
+              .catch(() => '');
+            if (stat && stat.split(' ')[2] === 'Z') {
+              alive = false;
+              break;
+            }
+          }
         } catch {
           alive = false;
           break;

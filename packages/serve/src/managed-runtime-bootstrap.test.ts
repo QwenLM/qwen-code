@@ -182,7 +182,11 @@ setInterval(() => {}, 1000);
       execFileSync('git', args, { cwd: workspace, encoding: 'utf8' }).trim();
     git('init', '-q', '-b', 'main');
     await writeFile(path.join(workspace, 'tracked.txt'), 'base\n');
-    git('add', 'tracked.txt');
+    await writeFile(path.join(workspace, '.gitignore'), 'sub/\n');
+    await mkdir(path.join(workspace, 'sub'));
+    await writeFile(path.join(workspace, 'sub', 'a.txt'), 'base sub\n');
+    git('add', 'tracked.txt', '.gitignore');
+    git('add', '-f', 'sub/a.txt');
     git(
       '-c',
       'user.name=test',
@@ -386,6 +390,38 @@ setInterval(() => {}, 1000);
         operation: 'patch',
         data: { patch: expect.stringContaining('+modified') },
       },
+    });
+  });
+
+  it('binds ignored attributes in directories without current paths into the snapshot', async () => {
+    const probe = await sessionProbe();
+    const wt = path.join(workspace, probe.cwdRelative);
+    execFileSync('git', ['rm', '-q', 'sub/a.txt'], { cwd: wt });
+    const attrDir = path.join(wt, 'sub');
+    await mkdir(attrDir);
+    const attr = path.join(attrDir, '.gitattributes');
+    await writeFile(attr, '*.txt -diff\n');
+    const first = await executeSshBootstrap(probe);
+    expect(first).toMatchObject({
+      inspect: {
+        operation: 'changes',
+        data: { files: [{ path: 'sub/a.txt', status: 'binary' }] },
+      },
+    });
+    const snap = (first['inspect'] as { data: { snapshot: string } }).data
+      .snapshot;
+    await writeFile(attr, '\n');
+    const second = await executeSshBootstrap(probe);
+    expect(
+      (second['inspect'] as { data: { snapshot: string } }).data.snapshot,
+    ).not.toBe(snap);
+    expect(
+      await executeSshBootstrap({
+        ...probe,
+        inspect: { ...probe.inspect, operation: 'patch', snapshot: snap },
+      }),
+    ).toMatchObject({
+      inspect: { error: { code: 'workspace_git_conflict' } },
     });
   });
 

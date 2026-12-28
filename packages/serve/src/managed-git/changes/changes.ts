@@ -284,6 +284,8 @@ async function inspect(
           );
         chunks.push(chunk);
       });
+      child.stdout?.on('error', () => finish(new Error('git stdout error')));
+      child.stderr?.on('error', () => finish(new Error('git stderr error')));
       child.stderr?.resume();
       child.on('error', () =>
         finish(new Error(`git ${args[0]} failed to start`)),
@@ -537,12 +539,14 @@ async function inspect(
     }
 
     const attrDirs = new Set<string>(['']);
-    for (const path of paths) {
-      const parts = path.split('/');
+    const addParents = (rel: string) => {
+      const parts = rel.split('/');
       for (let i = 1; i < parts.length; i++)
         attrDirs.add(parts.slice(0, i).join('/'));
-      if (attrDirs.size > 50000) unavailable();
-    }
+    };
+    for (const rel of paths) addParents(rel);
+    for (const entry of tree) addParents(entry.slice(entry.indexOf('\t') + 1));
+    if (attrDirs.size > 50000) unavailable();
     for (const dirRel of attrDirs) {
       const rel = dirRel ? `${dirRel}/.gitattributes` : '.gitattributes';
       if (!visible(rel) || materialize.has(rel)) continue;
@@ -645,6 +649,16 @@ async function inspect(
         attrHash.update('\0');
       }
     }
+    const diffGitDir = join(temp, `diff-gitdir-${captureSeq}`);
+    await mkdir(join(diffGitDir, 'objects'), { recursive: true });
+    await mkdir(join(diffGitDir, 'refs'), { recursive: true });
+    if (infoAttrBytes) {
+      await mkdir(join(diffGitDir, 'info'), { recursive: true });
+      await writeFile(join(diffGitDir, 'info', 'attributes'), infoAttrBytes, {
+        flag: 'wx',
+      });
+    }
+    await writeFile(join(diffGitDir, 'HEAD'), 'ref: refs/heads/main\n');
     const snapshot = createHash('sha256')
       .update(
         JSON.stringify([
@@ -659,10 +673,18 @@ async function inspect(
         ]),
       )
       .digest('hex');
-    return { snapshot, head, netTree, diskFiles };
+    return {
+      snapshot,
+      head,
+      netTree,
+      diskFiles,
+      workDir,
+      diffGitDir,
+    };
   }
 
-  const { head, snapshot, netTree, diskFiles } = await capture();
+  const { head, snapshot, netTree, diskFiles, workDir, diffGitDir } =
+    await capture();
   signal.throwIfAborted();
   if (input.operation === 'patch' && snapshot !== input.snapshot)
     throw new StaleSnapshot();
@@ -749,8 +771,12 @@ async function inspect(
     return binary;
   }
 
+  const diffOpts = { cwd: workDir, gitDir: diffGitDir };
   const records = names(
-    await git([...diffArgs, '-M', '--name-status', '-z', baseTree, netTree]),
+    await git(
+      [...diffArgs, '-M', '--name-status', '-z', baseTree, netTree],
+      diffOpts,
+    ),
   );
   const rows: Array<{ path: string; oldPath?: string; status: string }> = [];
   for (let i = 0; i < records.length; ) {
@@ -777,14 +803,10 @@ async function inspect(
   const binaryIds = await binaryBlobs(candidateOids);
   const attributeBinary = new Set<string>();
   for (const record of names(
-    await git([
-      ...diffArgs,
-      '--numstat',
-      '--no-renames',
-      '-z',
-      baseTree,
-      netTree,
-    ]),
+    await git(
+      [...diffArgs, '--numstat', '--no-renames', '-z', baseTree, netTree],
+      diffOpts,
+    ),
   )) {
     const [added, deleted, ...rest] = record.split('\t');
     if (added === '-' && deleted === '-') attributeBinary.add(rest.join('\t'));
@@ -827,18 +849,20 @@ async function inspect(
       const info = await statIfPresent(join(root, path));
       if (info && diskFiles.has(fileId(info))) unavailable();
     }
-    const patch = await git([
-      ...diffArgs,
-      '--no-renames',
-      '-p',
-      baseTree,
-      netTree,
-    ]);
+    const patch = await git(
+      [...diffArgs, '--no-renames', '-p', baseTree, netTree],
+      diffOpts,
+    );
     if (!patch.length || !isUtf8(patch)) unavailable();
     const patchText = patch.toString();
     const checkIndex = join(temp, 'apply-check-index');
-    await git(['read-tree', baseTree], { index: checkIndex });
+    await git(['read-tree', baseTree], {
+      index: checkIndex,
+      gitDir: diffGitDir,
+    });
     await git(['apply', '--check', '--cached', '--whitespace=nowarn', '-'], {
+      cwd: workDir,
+      gitDir: diffGitDir,
       index: checkIndex,
       stdin: patchText,
     });

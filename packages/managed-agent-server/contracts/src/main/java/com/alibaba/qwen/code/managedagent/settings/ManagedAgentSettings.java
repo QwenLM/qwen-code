@@ -183,6 +183,7 @@ public interface ManagedAgentSettings {
         public default List<String> getSubagentApprovalModeAllowedActors() { return List.of(); }
         public default List<String> getSubagentApprovalModeAllowedSources() { return List.of(); }
         public default String getSubagentApprovalModeMax() { return "default"; }
+        public default String getPlatformPackagesFile() { return ""; }
         public String getArtifactDirectory();
         public List<String> getAllowedActors();
     }
@@ -305,6 +306,9 @@ public interface ManagedAgentSettings {
 
         public default int getLocalWarmPoolSize() {
             return 0;
+        }
+        public default boolean isPhysicalWorkerPoolEnabled() {
+            return false;
         }
         public boolean isTrustedLocalRebootRecovery();
         public boolean isOperatorRecoveryEnabled();

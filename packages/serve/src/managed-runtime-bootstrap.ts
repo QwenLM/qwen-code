@@ -1077,6 +1077,21 @@ export async function executeSshBootstrap(
           if (identity) await verifySshStorage(identity, marker);
           return { qwenVersion: await getServeHost().getVersion(), git };
         }
+        if (identity) {
+          const operation = object(request['github'])['operation'];
+          if (operation === 'listVerified') {
+            return {
+              qwenVersion: await getServeHost().getVersion(),
+              github: { protocolVersion: 1, kind: 'listUnavailable' },
+            };
+          }
+          if (operation === 'preview' || operation === 'previewChecks') {
+            return {
+              qwenVersion: await getServeHost().getVersion(),
+              github: { protocolVersion: 1, kind: 'previewUnavailable' },
+            };
+          }
+        }
         const { runManagedWorkspaceGitHub } = await import(
           './managed-workspace-github.js'
         );
@@ -1287,10 +1302,11 @@ export async function runManagedRuntimeBootstrap(
           workspaceGitHub: 1,
           workspaceGit: 1,
           workspaceGitInspect: 1,
+          workspaceGitHubCiPreview: 1,
           workspaceFileSave: 1,
           ...(typeof __QWEN_GITHUB_IDENTITY_WORKER__ !== 'undefined' &&
           __QWEN_GITHUB_IDENTITY_WORKER__
-            ? { workspaceGitHubListIdentity: 1 }
+            ? { workspaceGitHubListIdentity: 1, workspaceGitHubListCache: 1 }
             : {}),
         },
       })}\n`,

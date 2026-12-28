@@ -329,6 +329,8 @@ export type {
   WebShellSidebarCustomPageContext,
   WebShellSidebarFooterItem,
   WebShellSidebarFooterOptions,
+  WebShellSidebarFooterSlots,
+  WebShellSidebarSlotContent,
   WebShellSidebarLockedWorkspace,
   WebShellSidebarPrimaryNavOptions,
   WebShellSidebarPrimaryNavItem,
