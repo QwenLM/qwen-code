@@ -422,7 +422,7 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
-    void onlyARecoveryReadForAViewGivesUpEarlyOnASilentHolder() {
+    void onlyARecoveryReadForAViewShortensItsWaitForTheHolder() {
         var placements = placementStore();
         var requests = mock(HarnessRequestStore.class);
         var channelLeaf = leaf();
