@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
@@ -47,7 +48,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -534,6 +539,55 @@ class DeploymentEvidenceTest {
             InOrder order = inOrder(transport);
             order.verify(transport, times(1)).reclaimMcp(any(), any());
             order.verify(transport, times(1)).releaseMount(any(), any());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void restartRechecksEvidenceAfterMountClaim(boolean recovery) {
+        stubAttestation();
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        when(transport.reclaimMount(any(), any())).thenReturn(completedFuture(null));
+        when(transport.reclaimRecoveryMount(any(), any())).thenReturn(completedFuture(null));
+        var source = source();
+        RuntimeBindingRecord saved;
+        try (var first = service(new Provider("external-workspace"), managedScope, source)) {
+            saved = first.warm("harness").toCompletableFuture().join();
+            first.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+        }
+        var provider = new Provider("external-workspace");
+        var sessions = spy(new JdbcRuntimeSessionRepository(source));
+        var store = spy(sessions.mountOperations());
+        when(sessions.mountOperations()).thenReturn(store);
+        try (var broker = new RuntimeBrokerService(id -> completedFuture(managedScope), provider, transport,
+                new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
+                sessions, new JdbcToolExecutionRepository(source), "second", Duration.ofMinutes(1), Duration.ofMinutes(1),
+                clock, () -> UUID.randomUUID().toString())) {
+            var evidence = broker.requireDeploymentEvidence(TARGET);
+            evidence.replace(1, VALID);
+            doAnswer(call -> {
+                var operation = call.callRealMethod();
+                evidence.replace(2, null);
+                return operation;
+            }).doCallRealMethod().when(store).begin(any(), any(), anyLong(),
+                    eq(RuntimeMountOperation.Mode.ACQUIRE), any(), any());
+            denied(recovery ? broker.acquireRecovery("harness", "session", saved.getBindingId(), saved.getGeneration())
+                    : broker.acquire("harness", "session", "bootstrap"));
+            verify(transport, never()).reclaimRecoveryMount(any(), any());
+            verify(transport, never()).reclaimMount(any(), any());
+            evidence.replace(3, VALID);
+            var resumed = (recovery ? broker.acquireRecovery("harness", "session", saved.getBindingId(), saved.getGeneration())
+                    : broker.acquire("harness", "session", "bootstrap")).toCompletableFuture().join();
+            assertEquals(saved.getBindingId(), resumed.getBindingId());
+            assertEquals(saved.getGeneration(), resumed.getRuntimeGeneration());
+            if (recovery) {
+                verify(transport).reclaimRecoveryMount(any(), any());
+            } else {
+                verify(transport).reclaimMount(any(), any());
+            }
+            assertEquals(1, provider.reconciles);
+            assertEquals(0, provider.ensures);
+            assertEquals(0, provider.starts);
         }
     }
 
