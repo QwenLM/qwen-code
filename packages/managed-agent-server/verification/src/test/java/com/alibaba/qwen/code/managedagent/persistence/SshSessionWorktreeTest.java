@@ -325,7 +325,7 @@ class SshSessionWorktreeTest {
         assertThat(connections.lastRequest.get("sessionFileScope")).isEqualTo(scope.sessionFileScope());
 
         var previous = connections.lastRequest;
-        assertThatThrownBy(() -> fileStore.inspect(TENANT, ACTOR, Map.of("sessionId", SESSION_ID, "operation", "changes")))
+        assertThatThrownBy(() -> new WorkspaceGitInspector(fileStore).inspect(TENANT, ACTOR, Map.of("sessionId", SESSION_ID, "operation", "changes")))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
         assertThat(connections.lastRequest).isSameAs(previous);
