@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react';
 import type { DaemonClient, DaemonInboxEvent } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { writeClipboardText } from '../../utils/clipboard';
 import { Button } from '../ui/button';
 
 export function inboxNumber(query: string) {
@@ -15,9 +16,13 @@ export function inboxNumber(query: string) {
   return Number.isSafeInteger(number) ? number : undefined;
 }
 
+export function isInboxPath(pathname: string) {
+  return /\/event-inbox\/?$/.test(pathname);
+}
+
 export function linkedInboxQuery() {
   const url = new URL(window.location.href);
-  if (!/\/event-inbox\/?$/.test(url.pathname)) return '';
+  if (!isInboxPath(url.pathname)) return '';
   const values = url.searchParams.getAll('inboxEvent');
   return values.length === 1 && inboxNumber(values[0]) ? values[0] : '';
 }
@@ -27,7 +32,7 @@ function shareLink(label: string) {
   if (
     !/^https?:$/.test(url.protocol) ||
     url.searchParams.has('daemon') ||
-    !/\/event-inbox\/?$/.test(url.pathname)
+    !isInboxPath(url.pathname)
   )
     return;
   return `${url.origin}${url.pathname}?inboxEvent=${label}`;
@@ -36,12 +41,12 @@ function shareLink(label: string) {
 export function InboxNumber({ event }: { event: DaemonInboxEvent }) {
   const { t } = useI18n();
   const [feedback, setFeedback] = useState('');
-  const label = `E${event.eventNumber}`;
   if (!numbered(event)) return null;
+  const label = `E${event.eventNumber}`;
   const link = shareLink(label);
   async function copy(text: string) {
     try {
-      await navigator.clipboard.writeText(text);
+      await writeClipboardText(text);
       setFeedback(t('code.copied'));
     } catch {
       setFeedback(t('trajectory.inspector.copyFailed'));
@@ -64,6 +69,7 @@ export function InboxNumber({ event }: { event: DaemonInboxEvent }) {
           type="button"
           size="xs"
           variant="ghost"
+          aria-label={`${t('eventInbox.number.link')} ${label}`}
           onClick={() => void copy(link)}
         >
           {t('eventInbox.number.link')}
@@ -83,6 +89,9 @@ function numbered(
     typeof event.eventNumber === 'number' &&
     Number.isSafeInteger(event.eventNumber) &&
     event.eventNumber > 0 &&
+    typeof event.id === 'string' &&
+    typeof event.version === 'string' &&
+    typeof event.kind === 'string' &&
     typeof event.summary === 'string' &&
     typeof event.occurredAt === 'number' &&
     Number.isFinite(new Date(event.occurredAt).getTime()) &&
@@ -91,15 +100,50 @@ function numbered(
   );
 }
 
-async function load(client: DaemonClient, number?: number) {
-  if (number) {
-    const { event } = await client.getInboxEvent(number);
-    return numbered(event) && event.eventNumber === number ? [event] : [];
+type LoadResult = { events: DaemonInboxEvent[]; failed: boolean };
+
+function isUnsupportedLookup(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && 'status' in error) {
+    if (error.status === 404 || error.status === 403) return true;
   }
-  const response = await client.requestRest('/daemon/inbox');
-  if (!response.ok) return [];
-  const data: { events?: unknown[] } = await response.json();
-  return data.events?.filter(numbered) ?? [];
+  return error instanceof Error && error.message === 'Invalid inbox event';
+}
+
+async function load(
+  client: DaemonClient,
+  number: number | undefined,
+  signal: AbortSignal,
+): Promise<LoadResult> {
+  if (number) {
+    if (typeof client.getInboxEvent !== 'function') {
+      return { events: [], failed: false };
+    }
+    try {
+      const { event } = await client.getInboxEvent(number, signal);
+      return {
+        events: numbered(event) && event.eventNumber === number ? [event] : [],
+        failed: false,
+      };
+    } catch (error) {
+      return { events: [], failed: !isUnsupportedLookup(error) };
+    }
+  }
+  if (typeof client.requestRest !== 'function') {
+    return { events: [], failed: false };
+  }
+  try {
+    const response = await client.requestRest('/daemon/inbox', {
+      method: 'GET',
+      signal,
+    });
+    if (!response.ok) {
+      return { events: [], failed: !isUnsupportedLookup(response) };
+    }
+    const data: { events?: unknown[] } = await response.json();
+    return { events: data.events?.filter(numbered) ?? [], failed: false };
+  } catch {
+    return { events: [], failed: true };
+  }
 }
 
 export function InboxRecords({
@@ -110,18 +154,22 @@ export function InboxRecords({
   number?: number;
 }) {
   const { t } = useI18n();
+  const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
     client: DaemonClient;
+    number?: number;
     events: DaemonInboxEvent[];
+    failed: boolean;
   }>();
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     const timer = window.setTimeout(
       () => {
-        void load(client, number)
-          .catch(() => [])
-          .then((events) => {
-            if (active) setResult({ client, events });
+        void load(client, number, controller.signal)
+          .catch((): LoadResult => ({ events: [], failed: true }))
+          .then((loaded) => {
+            if (active) setResult({ client, number, ...loaded });
           });
       },
       number ? 250 : 0,
@@ -129,9 +177,29 @@ export function InboxRecords({
     return () => {
       active = false;
       window.clearTimeout(timer);
+      controller.abort();
     };
-  }, [client, number]);
-  const events = result?.client === client ? result.events : undefined;
+  }, [attempt, client, number]);
+  const current =
+    result?.client === client && result.number === number ? result : undefined;
+  const events = current?.events;
+  if (current?.failed)
+    return (
+      <div role="status" className="flex flex-wrap items-center gap-2 text-xs">
+        <span>{t('eventInbox.number.loadFailed')}</span>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => {
+            setResult(undefined);
+            setAttempt((value) => value + 1);
+          }}
+        >
+          {t('eventInbox.scheduler.retry')}
+        </Button>
+      </div>
+    );
   if (!events?.length)
     return (
       <p role="status" className="text-xs text-muted-foreground">

@@ -119,7 +119,12 @@ import type {
 } from './event-inbox-types';
 import { InboxAgent, useInboxAgent } from './InboxAgent';
 import { InboxAskDrawer } from './InboxAskDrawer';
-import { InboxRecords, inboxNumber, linkedInboxQuery } from './InboxNumber';
+import {
+  InboxRecords,
+  inboxNumber,
+  isInboxPath,
+  linkedInboxQuery,
+} from './InboxNumber';
 import type {
   InboxAnalysisRequestGate,
   InboxAskManualHandoff,
@@ -721,21 +726,42 @@ export function EventInboxPanel({
   );
   const [recordsOpen, setRecordsOpen] = useState(false);
   useEffect(() => {
-    function consumeLink() {
+    function syncLink() {
+      if (!isInboxPath(window.location.pathname)) return;
       const query = linkedInboxQuery();
-      if (!query) return;
-      const url = new URL(window.location.href);
-      url.searchParams.delete('inboxEvent');
-      window.history.replaceState(window.history.state, '', url);
       setSearchQuery(query);
+      if (!query) return;
+      setRecordsOpen(false);
       setAgentOpen(false);
       setAskOpen(false);
       setSelectedEventId(undefined);
+      setActionError(null);
     }
-    consumeLink();
-    window.addEventListener('popstate', consumeLink);
-    return () => window.removeEventListener('popstate', consumeLink);
+    syncLink();
+    window.addEventListener('popstate', syncLink);
+    return () => {
+      window.removeEventListener('popstate', syncLink);
+      if (isInboxPath(window.location.pathname)) return;
+      const url = new URL(window.location.href);
+      if (!url.searchParams.has('inboxEvent')) return;
+      url.searchParams.delete('inboxEvent');
+      window.history.replaceState(window.history.state, '', url);
+    };
   }, []);
+  useEffect(() => {
+    if (!isInboxPath(window.location.pathname)) return;
+    const url = new URL(window.location.href);
+    const value = eventNumber ? `E${eventNumber}` : '';
+    const params = url.searchParams.getAll('inboxEvent');
+    if (
+      value ? params.length === 1 && params[0] === value : params.length === 0
+    ) {
+      return;
+    }
+    if (value) url.searchParams.set('inboxEvent', value);
+    else url.searchParams.delete('inboxEvent');
+    window.history.replaceState(window.history.state, '', url);
+  }, [eventNumber]);
   const [selectedEventId, setSelectedEventId] = useState<string | undefined>(
     undefined,
   );
@@ -1601,7 +1627,7 @@ export function EventInboxPanel({
               >
                 {t('eventInbox.title')}
               </h2>
-              {tabCounts.inbox > 0 ? (
+              {!eventNumber && tabCounts.inbox > 0 ? (
                 <Badge variant={p0Count > 0 ? 'destructive' : 'secondary'}>
                   {tabCounts.inbox}
                 </Badge>
@@ -1609,7 +1635,7 @@ export function EventInboxPanel({
             </div>
 
             <div className={styles.inboxHeaderActions}>
-              {agent && (
+              {!eventNumber && agent && (
                 <>
                   <Button
                     type="button"
@@ -1676,7 +1702,7 @@ export function EventInboxPanel({
           </header>
 
           <div className={styles.controls}>
-            {agent && decisions.available && !showingAgent && (
+            {!eventNumber && agent && decisions.available && !showingAgent && (
               <InboxViews
                 active="events"
                 onEvents={() => setActiveTab('all')}
@@ -1689,22 +1715,24 @@ export function EventInboxPanel({
                 }}
               />
             )}
-            <div className={styles.tabRow} role="tablist">
-              {(['inbox', 'all', 'resolved'] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tab}
-                  className={`${styles.tabButton} ${activeTab === tab ? styles.tabButtonActive : ''}`}
-                  onClick={() => setActiveTab(tab)}
-                  data-testid={`event-inbox-tab-${tab}`}
-                >
-                  <span>{t(`eventInbox.tab.${tab}`)}</span>
-                  <span className={styles.tabCount}>{tabCounts[tab]}</span>
-                </button>
-              ))}
-            </div>
+            {!eventNumber && (
+              <div className={styles.tabRow} role="tablist">
+                {(['inbox', 'all', 'resolved'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === tab}
+                    className={`${styles.tabButton} ${activeTab === tab ? styles.tabButtonActive : ''}`}
+                    onClick={() => setActiveTab(tab)}
+                    data-testid={`event-inbox-tab-${tab}`}
+                  >
+                    <span>{t(`eventInbox.tab.${tab}`)}</span>
+                    <span className={styles.tabCount}>{tabCounts[tab]}</span>
+                  </button>
+                ))}
+              </div>
+            )}
 
             <details
               className={styles.filters}
@@ -1727,7 +1755,10 @@ export function EventInboxPanel({
                     value={searchQuery}
                     onChange={(event) => {
                       const value = event.target.value;
-                      if (inboxNumber(value)) selectEventById(undefined);
+                      if (inboxNumber(value)) {
+                        selectEventById(undefined);
+                        setActionError(null);
+                      }
                       setRecordsOpen(false);
                       setSearchQuery(value);
                     }}
@@ -1737,8 +1768,9 @@ export function EventInboxPanel({
                     data-testid="event-inbox-search"
                   />
                 </div>
-                {workspaceOptions.cwds.length > 1 ||
-                workspaceOptions.hasStandalone ? (
+                {!eventNumber &&
+                (workspaceOptions.cwds.length > 1 ||
+                  workspaceOptions.hasStandalone) ? (
                   <select
                     aria-label={t('eventInbox.workspaceAll')}
                     value={workspaceFilter}
@@ -1763,27 +1795,29 @@ export function EventInboxPanel({
                 ) : null}
               </div>
 
-              <div className={styles.filterRow} role="group">
-                {EVENT_INBOX_FILTERS.map((candidate) => (
-                  <button
-                    key={candidate}
-                    type="button"
-                    aria-pressed={filter === candidate}
-                    className={`${styles.filterChip} ${filter === candidate ? styles.filterChipActive : ''}`}
-                    onClick={() => setFilter(candidate)}
-                    data-testid={`event-inbox-filter-${candidate}`}
-                  >
-                    <span>{t(`eventInbox.filter.${candidate}`)}</span>
-                    <span>{filterCounts[candidate]}</span>
-                  </button>
-                ))}
-                <InboxBindingFilter value={binding} onChange={setBinding} />
-                {filtered && (
-                  <Button size="xs" variant="ghost" onClick={clearFilters}>
-                    {t('eventInbox.home.reset')}
-                  </Button>
-                )}
-              </div>
+              {!eventNumber && (
+                <div className={styles.filterRow} role="group">
+                  {EVENT_INBOX_FILTERS.map((candidate) => (
+                    <button
+                      key={candidate}
+                      type="button"
+                      aria-pressed={filter === candidate}
+                      className={`${styles.filterChip} ${filter === candidate ? styles.filterChipActive : ''}`}
+                      onClick={() => setFilter(candidate)}
+                      data-testid={`event-inbox-filter-${candidate}`}
+                    >
+                      <span>{t(`eventInbox.filter.${candidate}`)}</span>
+                      <span>{filterCounts[candidate]}</span>
+                    </button>
+                  ))}
+                  <InboxBindingFilter value={binding} onChange={setBinding} />
+                  {filtered && (
+                    <Button size="xs" variant="ghost" onClick={clearFilters}>
+                      {t('eventInbox.home.reset')}
+                    </Button>
+                  )}
+                </div>
+              )}
             </details>
             {!eventNumber && (
               <InboxLocalActions
@@ -1794,7 +1828,7 @@ export function EventInboxPanel({
             )}
           </div>
 
-          {actionError && !selectedItem ? (
+          {!eventNumber && actionError && !selectedItem ? (
             <div className={styles.inlineActionError} role="alert">
               {actionError}
             </div>
@@ -1825,7 +1859,7 @@ export function EventInboxPanel({
                 number={eventNumber}
               />
             )}
-            {snapshotFailure && (
+            {!eventNumber && snapshotFailure && (
               <div
                 className="flex flex-wrap items-center gap-2 rounded-md border p-2 text-xs"
                 role="status"
@@ -1867,7 +1901,9 @@ export function EventInboxPanel({
                 <Spinner />
               </div>
             ) : visibleItems.length === 0 ? (
-              recordsOpen || (snapshotFailure && !filtered) ? null : (
+              eventNumber ||
+              recordsOpen ||
+              (snapshotFailure && !filtered) ? null : (
                 <div
                   className={styles.emptyState}
                   data-testid="event-inbox-empty"
@@ -2134,14 +2170,14 @@ export function EventInboxPanel({
         {!showSideOverlay ? (
           <InboxUndoToast
             entry={undoToast}
-            enabled={!showingAgent}
+            enabled={!showingAgent && !eventNumber}
             onDismiss={dismissUndoToast}
           />
         ) : null}
       </div>
 
-      {batch.dialog}
-      {mergedCleanupArchive.dialog}
+      {!eventNumber && batch.dialog}
+      {!eventNumber && mergedCleanupArchive.dialog}
       {!isNarrow ? (
         <>
           <div
@@ -2166,7 +2202,17 @@ export function EventInboxPanel({
             className={styles.rightColumn}
             data-testid="event-inbox-right-column"
           >
-            {selectedItem ? (
+            {eventNumber ? (
+              <div
+                className={styles.placeholder}
+                data-testid="event-inbox-number-placeholder"
+              >
+                <InboxIcon size={32} aria-hidden="true" />
+                <h3 className={styles.placeholderTitle}>
+                  {t('eventInbox.number.readOnly')}
+                </h3>
+              </div>
+            ) : selectedItem ? (
               <EventInboxSidePane
                 {...prProps}
                 relations={relations}
@@ -2258,7 +2304,7 @@ export function EventInboxPanel({
             banner={
               <InboxUndoToast
                 entry={undoToast}
-                enabled={!showingAgent}
+                enabled={!showingAgent && !eventNumber}
                 onDismiss={dismissUndoToast}
               />
             }

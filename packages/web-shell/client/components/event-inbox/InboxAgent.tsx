@@ -1065,17 +1065,23 @@ export function InboxAgent({
                                     {outcome.detail}
                                   </p>
                                 )}
-                                {sourceEvent && canInspect(sourceEvent) && (
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="xs"
-                                    className="mt-1.5"
-                                    onClick={() => setSource(sourceEvent)}
-                                  >
-                                    {t('eventInbox.agent.inspectSource')}
-                                  </Button>
-                                )}
+                                {sourceEvent &&
+                                  (canInspect(sourceEvent) ||
+                                    sourceEvent.eventNumber !== undefined) && (
+                                    <div className="mt-1.5 space-y-1">
+                                      <InboxNumber event={sourceEvent} />
+                                      {canInspect(sourceEvent) && (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="xs"
+                                          onClick={() => setSource(sourceEvent)}
+                                        >
+                                          {t('eventInbox.agent.inspectSource')}
+                                        </Button>
+                                      )}
+                                    </div>
+                                  )}
                               </div>
                             </div>
                           </div>
@@ -1184,20 +1190,23 @@ export function InboxAgent({
                                 {action.reason}
                               </p>
                               {sourceEvent && (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  className="mt-2 h-auto w-full justify-start whitespace-normal py-1.5 text-start text-xs"
-                                  disabled={!canInspect(sourceEvent)}
-                                  onClick={() => setSource(sourceEvent)}
-                                >
-                                  <span className="min-w-0">
-                                    {sourceEvent.summary} ·{' '}
-                                    {new Date(
-                                      sourceEvent.occurredAt,
-                                    ).toLocaleString()}
-                                  </span>
-                                </Button>
+                                <div className="mt-2 space-y-1">
+                                  <InboxNumber event={sourceEvent} />
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="h-auto w-full justify-start whitespace-normal py-1.5 text-start text-xs"
+                                    disabled={!canInspect(sourceEvent)}
+                                    onClick={() => setSource(sourceEvent)}
+                                  >
+                                    <span className="min-w-0">
+                                      {sourceEvent.summary} ·{' '}
+                                      {new Date(
+                                        sourceEvent.occurredAt,
+                                      ).toLocaleString()}
+                                    </span>
+                                  </Button>
+                                </div>
                               )}
                             </div>
                           );
@@ -1273,17 +1282,23 @@ export function InboxAgent({
                             <p className="mt-1 text-xs text-muted-foreground">
                               {action.reason}
                             </p>
-                            {sourceEvent && canInspect(sourceEvent) && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                className="mt-1.5"
-                                onClick={() => setSource(sourceEvent)}
-                              >
-                                {t('eventInbox.agent.inspectSource')}
-                              </Button>
-                            )}
+                            {sourceEvent &&
+                              (canInspect(sourceEvent) ||
+                                sourceEvent.eventNumber !== undefined) && (
+                                <div className="mt-1.5 space-y-1">
+                                  <InboxNumber event={sourceEvent} />
+                                  {canInspect(sourceEvent) && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="xs"
+                                      onClick={() => setSource(sourceEvent)}
+                                    >
+                                      {t('eventInbox.agent.inspectSource')}
+                                    </Button>
+                                  )}
+                                </div>
+                              )}
                           </div>
                         );
                       })}
@@ -1447,7 +1462,7 @@ export function InboxAgent({
                               const event = events.get(id);
                               if (!event) return null;
                               return (
-                                <div key={id} className="mt-2">
+                                <div key={id} className="mt-2 space-y-1">
                                   <InboxNumber event={event} />
                                   <Button
                                     variant="outline"
@@ -1656,7 +1671,7 @@ export function SourcePreview({
       className="flex min-h-0 min-w-0 flex-1 flex-col border-s"
       data-vaul-no-drag
     >
-      <header className="flex items-center gap-2 border-b p-3">
+      <header className="flex items-start gap-2 border-b p-3">
         <Button
           size="icon-sm"
           variant="ghost"
@@ -1667,7 +1682,12 @@ export function SourcePreview({
         >
           <ArrowLeftIcon size={16} />
         </Button>
-        <strong className="truncate">{source.summary}</strong>
+        <div className="min-w-0 flex-1">
+          <strong className="block truncate">{source.summary}</strong>
+          <div className="mt-1">
+            <InboxNumber event={source} />
+          </div>
+        </div>
       </header>
       {blocks?.length ? (
         <WebShellTranscript

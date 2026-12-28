@@ -698,7 +698,7 @@ export function InboxAskDrawer({
                                   ? `${event.summary} · ${formattedTime}`
                                   : event.summary;
                                 return (
-                                  <div key={id}>
+                                  <div key={id} className="space-y-1">
                                     <InboxNumber event={event} />
                                     {canInspectInboxSource(
                                       event,
@@ -822,20 +822,25 @@ export function InboxAskDrawer({
                             </Badge>
                           </div>
                           <p className={styles.actionReason}>{action.reason}</p>
-                          {canInspect && actionEvent && (
-                            <div>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="xs"
-                                className={styles.wrapButton}
-                                data-testid={`inbox-ask-action-inspect-${action.actionId}`}
-                                onClick={() => setSource(actionEvent)}
-                              >
-                                {ask('inspectEvent')}
-                              </Button>
-                            </div>
-                          )}
+                          {actionEvent &&
+                            (canInspect ||
+                              actionEvent.eventNumber !== undefined) && (
+                              <div className="space-y-1">
+                                <InboxNumber event={actionEvent} />
+                                {canInspect && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    className={styles.wrapButton}
+                                    data-testid={`inbox-ask-action-inspect-${action.actionId}`}
+                                    onClick={() => setSource(actionEvent)}
+                                  >
+                                    {ask('inspectEvent')}
+                                  </Button>
+                                )}
+                              </div>
+                            )}
                         </div>
                       );
                     })}

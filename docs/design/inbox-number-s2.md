@@ -9,8 +9,8 @@ Local cards reuse session slots and have browser fingerprints, not daemon versio
 ## Design
 
 - In `EventInboxPanel` expose a collapsible read-only list from `GET /daemon/inbox` via `requestRest`. Fetch once on expansion or manual refresh, never per card. Show numbers directly on daemon records and analysis sources in `InboxAgent` and `InboxAskDrawer`. Never join local cards, resolved snapshots or actions by approximate identity.
-- `InboxNumber` accepts only positive safe integers. A full `E123` search (case insensitive) bypasses local filters and uses `getInboxEvent(123)` after a short debounce. Require the returned number to match. Isolate responses by client, scope and query. Current and historical results have copy controls but no mutations or session attachment.
-- Share `/event-inbox?inboxEvent=E123` under the current mount path, excluding other parameters and fragments. Do not generate links for daemon overrides. Deep links take precedence over automatic decisions. Keep `#123` as ordinary search. Localize controls and errors in `event-inbox-messages`.
+- `InboxNumber` accepts only positive safe integers. A full `E123` search (case insensitive) bypasses local filters and uses `getInboxEvent(123)` after a short debounce. Require the returned number to match. Isolate responses by client, scope and query. Current and historical results have copy controls but no mutations or session attachment. Copy uses the shared clipboard fallback for non-secure HTTP.
+- Share `/event-inbox?inboxEvent=E123` under the current mount path, excluding other parameters and fragments. Keep the active number in the page URL so reload and history restore it; leave exact search by removing only that parameter, and never carry it across daemon targets. Do not generate links for daemon overrides. Deep links take precedence over automatic decisions. Keep `#123` as ordinary search. Localize controls and errors in `event-inbox-messages`.
 
 ## Acceptance and risks
 

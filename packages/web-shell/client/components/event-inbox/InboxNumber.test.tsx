@@ -30,11 +30,7 @@ const event = {
 function records(client: object, number?: number) {
   return (
     <I18nProvider language="en">
-      <InboxRecords
-        key={number}
-        client={client as DaemonClient}
-        number={number}
-      />
+      <InboxRecords client={client as DaemonClient} number={number} />
     </I18nProvider>
   );
 }
@@ -64,6 +60,10 @@ it('reserves only complete safe event numbers, not PR or free text searches', ()
     '/event-inbox?inboxEvent=E123&inboxEvent=E1',
   );
   expect(linkedInboxQuery()).toBe('');
+  window.history.replaceState(null, '', '/other?inboxEvent=E123');
+  expect(linkedInboxQuery()).toBe('');
+  window.history.replaceState(null, '', '/event-inbox?inboxEvent=E123');
+  expect(linkedInboxQuery()).toBe('E123');
 });
 it('loads one snapshot, skips unnumbered and invalid rows and copies only a clean mounted URL', async () => {
   window.history.replaceState(
@@ -98,29 +98,130 @@ it('loads one snapshot, skips unnumbered and invalid rows and copies only a clea
     `${location.origin}/mount/event-inbox?inboxEvent=E123`,
   );
   expect(requestRest).toHaveBeenCalledTimes(1);
-  expect(requestRest).toHaveBeenCalledWith('/daemon/inbox');
+  expect(requestRest).toHaveBeenCalledWith(
+    '/daemon/inbox',
+    expect.objectContaining({ method: 'GET', signal: expect.any(AbortSignal) }),
+  );
   expect(getInboxEvent).not.toHaveBeenCalled();
   expect(screen.queryByText('Invalid')).toBeNull();
 });
-it('discards late responses, rejects mismatches and tolerates old daemon 404s', async () => {
-  let finish!: (value: unknown) => void;
+it('hides a loaded record immediately on query changes and discards late responses', async () => {
+  const next = Promise.withResolvers<unknown>();
   const client = {
     getInboxEvent: vi
       .fn()
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-      )
-      .mockResolvedValueOnce({ event }),
+      .mockResolvedValueOnce({ event })
+      .mockReturnValueOnce(next.promise),
   };
   const view = render(records(client, 123));
-  await waitFor(() => expect(client.getInboxEvent).toHaveBeenCalledWith(123));
+  expect(await screen.findByText('Old turn')).toBeTruthy();
   view.rerender(records(client, 124));
-  expect(await screen.findByText(/No matching record/)).toBeTruthy();
-  await act(async () => finish({ event }));
   expect(screen.queryByText('Old turn')).toBeNull();
-  client.getInboxEvent.mockRejectedValueOnce({ status: 404 });
-  view.rerender(records(client, 125));
+  await waitFor(() =>
+    expect(client.getInboxEvent).toHaveBeenLastCalledWith(
+      124,
+      expect.any(AbortSignal),
+    ),
+  );
+  await act(async () => next.resolve({ event }));
   expect(await screen.findByText(/No matching record/)).toBeTruthy();
+  expect(screen.queryByText('Old turn')).toBeNull();
+});
+it('ignores a late response from the previous number after switching', async () => {
+  const old = Promise.withResolvers<unknown>();
+  const client = {
+    getInboxEvent: vi
+      .fn()
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce({
+        event: { ...event, eventNumber: 124, summary: 'New turn' },
+      }),
+  };
+  const view = render(records(client, 123));
+  await waitFor(() =>
+    expect(client.getInboxEvent).toHaveBeenCalledWith(
+      123,
+      expect.any(AbortSignal),
+    ),
+  );
+  view.rerender(records(client, 124));
+  expect(await screen.findByText('New turn')).toBeTruthy();
+  await act(async () => old.resolve({ event }));
+  expect(screen.getByText('New turn')).toBeTruthy();
+  expect(screen.queryByText('Old turn')).toBeNull();
+});
+it('offers a retry after a transient lookup failure', async () => {
+  const client = {
+    getInboxEvent: vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ event }),
+  };
+  render(records(client, 123));
+  expect(await screen.findByText(/Couldn't load event records/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByText('Old turn')).toBeTruthy();
+  expect(client.getInboxEvent).toHaveBeenCalledTimes(2);
+});
+it('falls back to execCommand when the Clipboard API is unavailable', async () => {
+  window.history.replaceState(null, '', '/event-inbox');
+  vi.stubGlobal('navigator', {});
+  const execCommand = vi.fn(() => true);
+  const descriptor = Object.getOwnPropertyDescriptor(document, 'execCommand');
+  Object.defineProperty(document, 'execCommand', {
+    value: execCommand,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    render(
+      records({
+        requestRest: vi.fn().mockResolvedValue({
+          ok: true,
+          json: async () => ({ events: [event] }),
+        }),
+      }),
+    );
+    fireEvent.click(await screen.findByText('E123'));
+    expect(await screen.findByText('Copied!')).toBeTruthy();
+    expect(execCommand).toHaveBeenCalledWith('copy');
+  } finally {
+    if (descriptor) Object.defineProperty(document, 'execCommand', descriptor);
+    else Reflect.deleteProperty(document, 'execCommand');
+  }
+});
+it('tolerates old daemon 404s and missing lookup methods while omitting links for daemon overrides', async () => {
+  const client = {
+    getInboxEvent: vi.fn().mockRejectedValueOnce({ status: 404 }),
+  };
+  const view = render(records(client, 125));
+  expect(await screen.findByText(/No matching record/)).toBeTruthy();
+  view.rerender(records({}, 126));
+  expect(await screen.findByText(/No matching record/)).toBeTruthy();
+  client.getInboxEvent.mockRejectedValueOnce({
+    status: 403,
+    body: { code: 'inbox_connection_unsupported' },
+  });
+  view.rerender(records(client, 127));
+  expect(await screen.findByText(/No matching record/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  client.getInboxEvent.mockRejectedValueOnce(new Error('Invalid inbox event'));
+  view.rerender(records(client, 128));
+  expect(await screen.findByText(/No matching record/)).toBeTruthy();
+  cleanup();
+  window.history.replaceState(
+    null,
+    '',
+    '/event-inbox?daemon=https://remote.example',
+  );
+  render(
+    records({
+      requestRest: vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ events: [event] }),
+      }),
+    }),
+  );
+  expect(await screen.findByText('E123')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Copy link/ })).toBeNull();
 });

@@ -51,6 +51,14 @@ function numberMessages(index: number) {
       'لا يوجد سجل مطابق أو الترقيم غير متاح.',
       '該当する記録がないか、番号を利用できません。',
     ][index],
+    'eventInbox.number.loadFailed': [
+      "Couldn't load event records.",
+      '无法加载事件记录。',
+      '無法載入事件記錄。',
+      'Не удалось загрузить записи событий.',
+      'تعذّر تحميل سجلات الأحداث.',
+      'イベント記録を読み込めませんでした。',
+    ][index],
     'eventInbox.number.readOnly': [
       'Event record · Read only',
       '事件记录 · 只读',
