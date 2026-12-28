@@ -835,14 +835,24 @@ function assertValidH2DataPath(canonical: string): void {
   }
 }
 
+function assertManagedLocalH2EdgeWhitespace(canonical: string): void {
+  if (canonical.trim() !== canonical) {
+    throw new Error(
+      `Managed data directory "${canonical}" must not have leading or trailing whitespace.`,
+    );
+  }
+}
+
 export function assertManagedLocalH2PathShape(canonical: string): void {
   assertManagedLocalGitPathShape(canonical);
+  assertManagedLocalH2EdgeWhitespace(canonical);
   assertValidH2DataPath(canonical);
 }
 
 export async function validateManagedLocalH2RestorePath(
   canonical: string,
 ): Promise<void> {
+  assertManagedLocalH2EdgeWhitespace(canonical);
   // Stricter than startup: ambient Git roots have no launcher-written .gitignore here.
   if ((await validateGitAncestors(canonical)).length > 0) {
     throw new Error(

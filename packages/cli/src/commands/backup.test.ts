@@ -180,8 +180,38 @@ it('round trips only offline Managed H2 and separates restore modes', async () =
   }
   expect((await fs.readdir(root)).sort()).toEqual(before);
   await expect(
+    run(...restore, '--managed-data-dir', ` ${dest}`),
+  ).rejects.toThrow('leading or trailing whitespace');
+  await expect(
+    run('create', '--to', target, '--managed-data-dir', ` ${source}`),
+  ).rejects.toThrow('leading or trailing whitespace');
+  expect((await fs.readdir(root)).sort()).toEqual(before);
+  await expect(
     run('create', '--to', target, '--managed-data-dir', `${source}\t`),
   ).rejects.toThrow('trailing whitespace');
+  const beforeDuplicates = (await run('list', '--from', target)).length;
+  await expect(
+    run(
+      'create',
+      '--to',
+      target,
+      '--managed-data-dir',
+      source,
+      '--managed-data-dir',
+      `${source}-other`,
+    ),
+  ).rejects.toThrow('pass --managed-data-dir once.');
+  await expect(
+    run(
+      ...restore,
+      '--managed-data-dir',
+      dest,
+      '--managed-data-dir',
+      `${dest}-other`,
+    ),
+  ).rejects.toThrow('pass --managed-data-dir once.');
+  expect((await run('list', '--from', target)).length).toBe(beforeDuplicates);
+  expect((await fs.readdir(root)).sort()).toEqual(before);
   await expect(run(...restore)).rejects.toThrow('Specify --to');
   await expect(run(...restore, '--to', dest, ...into)).rejects.toThrow();
   await expect(run(...restore, '--to', dest)).rejects.toThrow(

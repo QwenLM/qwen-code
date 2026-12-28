@@ -364,6 +364,14 @@ describe.skipIf(process.platform === 'win32')(
       });
     });
 
+    it('rejects H2 startup in a directory whose name contains a semicolon', async () => {
+      await expect(
+        openManagedLocalState(path.join(temporary, 'h2;data'), {
+          cliVersion: '0.31.0',
+        }),
+      ).rejects.toThrow('cannot contain ";"');
+    });
+
     it('refuses ambiguous recovery from corrupt storage metadata without H2 files', async () => {
       const corruptDir = path.join(temporary, 'corrupt-meta-data');
       const created = await openManagedLocalState(corruptDir, {

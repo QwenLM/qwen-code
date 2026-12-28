@@ -256,24 +256,29 @@ async function run(options: Options) {
       action === 'create' || action === 'restore'
         ? options.managedDataDir
         : undefined;
+    if (Array.isArray(managed)) {
+      throw new Error('pass --managed-data-dir once.');
+    }
+    if (managed !== undefined) {
+      const resolved = path.resolve(managed);
+      if (managed.trim() !== managed || resolved.trim() !== resolved)
+        throw new Error(
+          '--managed-data-dir must not have leading or trailing whitespace because the Managed launcher trims it.',
+        );
+    }
     if (action === 'restore') {
       step = 'validate restore destination';
       await outsideRoots(managed ?? options.to!, excluded);
     }
     if (managed !== undefined) {
       step = 'validate absolute Managed data directory';
-      const resolved = path.resolve(managed);
-      if (managed.trim() !== managed || resolved.trim() !== resolved)
-        throw new Error(
-          '--managed-data-dir must not have leading or trailing whitespace because the Managed launcher trims it.',
-        );
       if (action === 'create') {
         await outsideRoots(managed, [target]);
         if (path.relative(await realpath(managed), managed))
           throw new Error(
             `Managed data directory must be a canonical path without symlinks: ${managed}`,
           );
-        assertManagedLocalH2PathShape(resolved);
+        assertManagedLocalH2PathShape(path.resolve(managed));
       }
       protectedRoots.push(managed);
       excluded.push(managed);
