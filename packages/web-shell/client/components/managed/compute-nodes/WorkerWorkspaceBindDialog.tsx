@@ -580,7 +580,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                             setCreatedWorkspace(null);
                             setIsolationClass(option);
                           }
-                          setError(null);
+                          if (!probeFailed) setError(null);
                         }}
                       >
                         {option === 'session'

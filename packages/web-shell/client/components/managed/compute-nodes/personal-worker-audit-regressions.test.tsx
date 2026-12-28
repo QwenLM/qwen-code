@@ -1243,6 +1243,14 @@ describe('Personal Worker UX audit regressions', () => {
     expect(submit.disabled).toBe(true);
 
     act(() => {
+      portal
+        .querySelector<HTMLButtonElement>('[data-isolation="workspace"]')!
+        .click();
+    });
+    expect(portal.textContent).toContain('gateway down');
+    expect(submit.disabled).toBe(true);
+
+    act(() => {
       setInputValue(input, '/root/Work/other');
     });
     expect(submit.disabled).toBe(false);

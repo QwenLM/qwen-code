@@ -331,7 +331,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
       case 'no_allowed_roots_configured':
         return 'This worker has no allowed roots configured.';
       case 'path_unsupported':
-        return 'This path type is not supported for workspaces.';
+        return 'This path type is not supported, or the directory path exceeds 1024 characters.';
       case 'local_policy_denied':
         return 'The worker’s local policy does not allow access to this directory.';
       case 'path_too_long':
@@ -540,7 +540,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
       case 'no_allowed_roots_configured':
         return '该 Worker 未配置允许的根目录。';
       case 'path_unsupported':
-        return '暂不支持用该路径类型创建工作区。';
+        return '暂不支持该路径类型，或目录路径超过 1024 个字符。';
       case 'local_policy_denied':
         return 'Worker 的本地策略不允许访问该目录。';
       case 'path_too_long':
