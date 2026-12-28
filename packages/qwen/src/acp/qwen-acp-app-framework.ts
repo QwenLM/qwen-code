@@ -52,6 +52,7 @@ export class QwenAcpAppFramework extends AcpAppFramework {
   override createAcpServer(params: AcpServerParams): AcpServer {
     const { connection, tracker } = wrapConnectionWithUpdateMeta(
       params.connection,
+      { daemonModeVocabulary: this.parentCapability !== undefined },
     );
     this.toolGuard?.connect(connection);
     return new QwenAcpServer(
@@ -61,6 +62,9 @@ export class QwenAcpAppFramework extends AcpAppFramework {
         toolGuardInstalled: this.toolGuard !== undefined,
         midTurn: this.midTurn,
         updateMeta: tracker,
+        flagSettings: this.input?.settings?.flag?.settings as
+          | Record<string, unknown>
+          | undefined,
       },
     );
   }
