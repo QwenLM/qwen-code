@@ -143,6 +143,7 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
       if (!signal.aborted) {
         setFailed(true);
         if (
+          change &&
           error &&
           typeof error === 'object' &&
           'status' in error &&

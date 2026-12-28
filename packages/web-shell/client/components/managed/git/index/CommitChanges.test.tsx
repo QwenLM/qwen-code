@@ -273,6 +273,20 @@ it('does not offer deterministic 409 retries and recovers through Refresh', asyn
   expect(button('Stage')).toBeDefined();
 });
 
+it('preserves an uncertain write retry when a manual Refresh fails with 409', async () => {
+  await render();
+  call.mockRejectedValueOnce(new Error('network'));
+  await click(button('Stage'));
+  expect(button('Retry request')).toBeDefined();
+  call.mockRejectedValueOnce(
+    Object.assign(new Error('read conflict'), { status: 409 }),
+  );
+  await click(button('Refresh'));
+  expect(button('Retry request')).toBeDefined();
+  await click(button('Retry request'));
+  expect(call.mock.calls[3]?.[0]).toEqual(call.mock.calls[1]?.[0]);
+});
+
 it('keeps an in-flight stage and draft when unrelated stage permission is removed', async () => {
   await render(session, ['preview', 'stage', 'commit']);
   const pending = Promise.withResolvers<Result>();

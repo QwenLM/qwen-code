@@ -10,7 +10,7 @@ Web Shell 现有对话框可读取仓库历史、检查会话变更，两项授�
 
 `use-managed-git-dialog` 将可选的 `gitOperations` 绑定到发现的目标。`ManagedWorkspaceGitDialog` 取授权与提供方方法的交集。会话要求匹配且就绪的工作树，绝不替换为工作区。保留读取和检查的独立撤权行为。切换目标时取消过时请求并丢弃草稿。
 
-`CommitChanges` 要求预览及至少一项操作授权。发送所选文件版本，或已确认暂存补丁的预览标识与单次身份。`BranchesRemotes` 要求 refs；逐项确认变更，仅当状态最新且干净时允许切换。结果不确定时在刷新前用原请求体及 `requestId` 重试；手动 Refresh 成功会建立新基线并有意废弃旧重试句柄。确定性 HTTP 400/409 失败只提供 Refresh，不重放注定失败的请求。状态刷新失败不得卸载活跃重试入口。收窄 `gitOperations` 移除未授权动作，但不重挂无关面板或中止在途写入。预览文本、分支名和上游分支转义控制及双向字符；提交身份与 worker 首尾字符规则一致，detached HEAD 不显示索引写入口。状态刷新在 preview/refs 读取成功后触发。
+`CommitChanges` 要求预览及至少一项操作授权。发送所选文件版本，或已确认暂存补丁的预览标识与单次身份。`BranchesRemotes` 要求 refs；逐项确认变更，仅当状态最新且干净时允许切换。结果不确定时在刷新前用原请求体及 `requestId` 重试；手动 Refresh 成功会建立新基线并有意废弃旧重试句柄。写请求的确定性 HTTP 400/409 失败只提供 Refresh；Refresh 读取失败则保留未知写入的重试句柄。状态失败保留页签与活跃写面板，即使 preview/refs 失败，面板 Refresh 也会重试状态。收窄 `gitOperations` 移除未授权动作，但不重挂无关面板或中止在途写入；已打开的确认框在授权撤销后保持打开并禁用 Confirm，关闭后焦点移到 Refresh。预览文本、分支名、上游、远端名称和 URL 转义控制及双向字符；提交身份与 worker 首尾字符规则一致，detached HEAD 不显示索引写入口。preview/refs 尝试也会触发状态刷新。
 
 ## 验收
 

@@ -238,6 +238,119 @@ describe('Managed workspace Git', () => {
     await render(workspace, ['preview', 'stage']);
     expect(button('Stage and commit')).toBeUndefined();
   });
+  it('retries failed status from panel Refresh without unmounting the active write panel', async () => {
+    let statusCalls = 0;
+    let previewCalls = 0;
+    let allowStatus = true;
+    fetch.mockImplementation(async (_, init) => {
+      const operation = JSON.parse(String(init?.body)).operation;
+      if (operation === 'status') {
+        statusCalls++;
+        if (!allowStatus) throw new Error('status down');
+        return response({ operation, data: status });
+      }
+      if (operation === 'diff') return response({ operation, data: diff });
+      if (operation === 'preview') {
+        previewCalls++;
+        if (previewCalls > 1) throw new Error('preview down');
+        return Response.json({
+          operation,
+          data: {
+            v: 1,
+            head: 'a'.repeat(40),
+            target: 't',
+            previewId: 'p',
+            files: [{ path: 'a', version: 'v', staged: false, unstaged: true }],
+            stagedPatch: '',
+          },
+        });
+      }
+      return Response.json({ operation, data: { v: 1, head: 'a'.repeat(40) } });
+    });
+    await render(workspace, ['preview', 'stage']);
+    await click('Stage and commit');
+    allowStatus = false;
+    await act(async () => {
+      Array.from(
+        portal.querySelectorAll<HTMLButtonElement>(
+          'section[aria-label="Commit changes"] button',
+        ),
+      )
+        .find((b) => b.textContent === 'Refresh')
+        ?.click();
+    });
+    await click('Stage and commit').catch(() => {});
+    await vi.waitFor(() => expect(statusCalls).toBeGreaterThanOrEqual(2));
+    expect(button('Stage and commit')).toBeDefined();
+    const before = statusCalls;
+    allowStatus = true;
+    await act(async () => {
+      const buttons = Array.from(
+        portal.querySelectorAll<HTMLButtonElement>(
+          'section[aria-label="Commit changes"] button',
+        ),
+      );
+      buttons.find((b) => b.textContent === 'Refresh')!.click();
+    });
+    await vi.waitFor(() => expect(statusCalls).toBeGreaterThan(before));
+  });
+
+  it('keeps an open confirmation modal with focus trapped until safe close on grant removal', async () => {
+    fetch.mockImplementation(async (_, init) => {
+      const operation = JSON.parse(String(init?.body)).operation;
+      if (operation === 'status') return response({ operation, data: status });
+      if (operation === 'diff') return response({ operation, data: diff });
+      return Response.json({
+        operation,
+        data: {
+          v: 1,
+          head: 'a'.repeat(40),
+          target: 't',
+          refsVersion: 'r',
+          branches: [
+            {
+              name: 'main',
+              oid: 'a'.repeat(40),
+              current: true,
+              occupied: false,
+            },
+          ],
+          remotes: [{ name: 'origin' }],
+        },
+      });
+    });
+    await render(workspace, ['refs', 'removeRemote']);
+    await click('Branches and remotes');
+    await click('Remove remote');
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedWorkspaceGitDialog
+              client={client}
+              locator={workspace}
+              gitOperations={['refs']}
+              onClose={onClose}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+      await Promise.resolve();
+    });
+    expect(portal.querySelector('[role=alertdialog]')).not.toBeNull();
+    expect(
+      portal.querySelector<HTMLButtonElement>(
+        '[role=alertdialog] button:last-child',
+      )?.disabled,
+    ).toBe(true);
+    expect(portal.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    await click('Cancel');
+    await vi.waitFor(() =>
+      expect(portal.querySelector('[role=alertdialog]')).toBeNull(),
+    );
+    expect(document.activeElement?.textContent).toBe('Refresh');
+  });
   it.each([
     ['rejected', 'stage'],
     ['malformed', 'stage'],
@@ -322,7 +435,7 @@ describe('Managed workspace Git', () => {
       if (failure !== 'rejected')
         await act(async () => write.reject(new Error()));
       expect(button('Retry request')).toBeDefined();
-      expect(button('History')).toBeUndefined();
+      expect(button('History')).toBeDefined();
       if (failure === 'unborn') {
         fetch.mockRejectedValueOnce(new Error());
         await click('Refresh');

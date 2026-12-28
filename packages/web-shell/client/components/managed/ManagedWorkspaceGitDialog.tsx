@@ -184,9 +184,8 @@ function Repository({
       throw new Error('Unavailable');
     try {
       if (request.operation === 'preview' || request.operation === 'refs') {
-        const result = await client.previewWorkspaceGit(request, signal);
-        if (!signal.aborted) setStatusRetry((n) => n + 1);
-        return result;
+        setStatusRetry((n) => n + 1);
+        return await client.previewWorkspaceGit(request, signal);
       }
       if (!client.mutateWorkspaceGit) throw new Error('Unavailable');
       return await client.mutateWorkspaceGit(request, signal);
@@ -365,7 +364,7 @@ function Repository({
           {!status.hasHead && <p>{t('gitLog.empty')}</p>}
         </>
       )}
-      {status?.hasHead && (
+      {(status?.hasHead || editing) && (
         <div className="flex flex-wrap gap-1">
           {(
             [

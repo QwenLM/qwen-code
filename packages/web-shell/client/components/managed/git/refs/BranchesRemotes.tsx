@@ -87,6 +87,9 @@ function Panel({
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [openKey, setOpenKey] = useState<string>();
+  const currentOperations = useRef(gitOperations);
+  currentOperations.current = gitOperations;
   const [branch, setBranch] = useState('');
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
@@ -148,7 +151,10 @@ function Panel({
             typeof b.name !== 'string' ||
             typeof b.oid !== 'string' ||
             typeof b.current !== 'boolean' ||
-            typeof b.occupied !== 'boolean',
+            typeof b.occupied !== 'boolean' ||
+            (b.upstream !== undefined && typeof b.upstream !== 'string') ||
+            (b.ahead !== undefined && typeof b.ahead !== 'number') ||
+            (b.behind !== undefined && typeof b.behind !== 'number'),
         ) ||
         reply.data.remotes.some(
           (r) =>
@@ -169,6 +175,7 @@ function Panel({
       if (!signal.aborted) {
         setFailed(true);
         if (
+          change &&
           error &&
           typeof error === 'object' &&
           'status' in error &&
@@ -197,35 +204,54 @@ function Panel({
   const writable = snapshot?.branches.some((b) => b.current);
   const existing = snapshot?.remotes.some((r) => r.name === name);
   function confirmChange(label: string, change: Change, disabled = false) {
-    if (!gitOperations.includes(change.operation)) return null;
+    const key = JSON.stringify(change);
+    const permitted = gitOperations.includes(change.operation);
+    if (!permitted && openKey !== key) return null;
     disabled ||=
-      change.operation === 'createBranch' || change.operation === 'switchBranch'
+      !permitted ||
+      (change.operation === 'createBranch' ||
+      change.operation === 'switchBranch'
         ? !validBranch(change.name)
-        : !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(change.name);
+        : !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(change.name));
     return (
-      <AlertDialog>
-        <AlertDialogTrigger asChild>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={disabled}
-            aria-label={
-              change.operation === 'switchBranch'
-                ? `Switch to ${change.name}`
-                : undefined
-            }
-          >
-            {label}
-          </Button>
-        </AlertDialogTrigger>
+      <AlertDialog
+        open={openKey === key}
+        onOpenChange={(next) => {
+          if (next) {
+            if (permitted) setOpenKey(key);
+          } else setOpenKey(undefined);
+        }}
+      >
+        {permitted && (
+          <AlertDialogTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={disabled}
+              aria-label={
+                change.operation === 'switchBranch'
+                  ? `Switch to ${change.name}`
+                  : undefined
+              }
+            >
+              {label}
+            </Button>
+          </AlertDialogTrigger>
+        )}
         <AlertDialogContent
           onCloseAutoFocus={(event) => {
+            if (!currentOperations.current.includes(change.operation)) {
+              event.preventDefault();
+              refresh.current?.focus();
+            }
             if (confirmed.current) {
               confirmed.current = false;
-              event.preventDefault();
-              const button = refresh.current;
-              if (button && isFocusUnclaimed(button.getRootNode()))
-                button.focus();
+              if (currentOperations.current.includes(change.operation)) {
+                event.preventDefault();
+                const button = refresh.current;
+                if (button && isFocusUnclaimed(button.getRootNode()))
+                  button.focus();
+              }
             }
           }}
         >
@@ -339,8 +365,10 @@ function Panel({
               className="flex flex-wrap items-center justify-between gap-2"
             >
               <div className="min-w-0 break-all">
-                <strong>{r.name}</strong>
-                <p className="text-muted-foreground">{r.url ?? 'URL hidden'}</p>
+                <strong>{sanitizeControlChars(r.name)}</strong>
+                <p className="text-muted-foreground">
+                  {r.url ? sanitizeControlChars(r.url) : 'URL hidden'}
+                </p>
               </div>
               {confirmChange('Remove remote', {
                 operation: 'removeRemote',
