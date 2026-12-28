@@ -8,7 +8,7 @@
 
 ## Broker 共用证据
 
-- `DeploymentEvidenceTest`：证明缺失或不匹配时零创建。两个截止时间均不含端点。撤销后即使收到迟到更新也拒绝复用，但仍允许释放。缓存的是快照，不是准入决定。
+- `DeploymentEvidenceTest`：证明缺失或不匹配时零创建。两个截止时间均不含端点。撤销后即使收到迟到更新也拒绝复用，但仍允许释放。拒绝读取还会清除缓存快照；只有严格更高的版本才能重新打开准入，即使时钟回退或重发当前版本。
 - `DeploymentDispatchEvidenceTest.handoffAfterAuthorization`：V2/V3/V4 使用合成绑定和模拟传输。撤销后仅凭已有授权不能交接。`RuntimeMaintenanceRecoveryTest` 验证撤销后按代际清理。两者都不是逐个 Provider 的进程测试。
 - `SpringDeploymentEvidenceTest.gatesFirstWarmAndReuseButNotDrain` 使用 `static`，不是 Local。
 

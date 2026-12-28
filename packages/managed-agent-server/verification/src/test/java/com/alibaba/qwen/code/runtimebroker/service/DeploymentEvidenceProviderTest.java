@@ -181,8 +181,7 @@ class DeploymentEvidenceProviderTest {
                 assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
                 assertEquals(1, launches.get());
                 assertEquals(pending.getResourceHandle(), ready.getResourceHandle());
-                assertEquals(pending.getProvisionSeed().getProvisionRequestId(),
-                        ready.getProvisionSeed().getProvisionRequestId());
+                assertEquals(pending.getProvisionSeed(), ready.getProvisionSeed());
             }
         } finally {
             server.stop(0);
@@ -288,8 +287,7 @@ class DeploymentEvidenceProviderTest {
             assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
             assertEquals(1, provisions.get());
             assertEquals(pending.getResourceHandle(), ready.getResourceHandle());
-            assertEquals(pending.getProvisionSeed().getProvisionRequestId(),
-                    ready.getProvisionSeed().getProvisionRequestId());
+            assertEquals(pending.getProvisionSeed(), ready.getProvisionSeed());
         }
     }
 

@@ -8,7 +8,7 @@ Test inventory at `9d8ed249d170` plus one synthetic scratch case. The [Provider 
 
 ## Shared Broker evidence
 
-- `DeploymentEvidenceTest`: missing or mismatched evidence means zero creations. Both deadlines exclude the boundary. Withdrawal blocks reuse even after a late update, but permits release. Cache the snapshot, not the admission decision.
+- `DeploymentEvidenceTest`: missing or mismatched evidence means zero creations. Both deadlines exclude the boundary. Withdrawal blocks reuse even after a late update, but permits release. A denied read also clears the cached snapshot; only a strictly higher version reopens admission, even if the clock moves backward or the installed version is re-delivered.
 - `DeploymentDispatchEvidenceTest.handoffAfterAuthorization`: V2/V3/V4 use a synthetic binding and mock transport. Authorization alone does not permit handoff after withdrawal. `RuntimeMaintenanceRecoveryTest` checks generation-specific cleanup after withdrawal. Neither is a per-Provider process test.
 - `SpringDeploymentEvidenceTest.gatesFirstWarmAndReuseButNotDrain` uses `static`, not Local.
 
