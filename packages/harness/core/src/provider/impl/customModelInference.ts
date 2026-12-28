@@ -34,6 +34,7 @@ import type {
   ModelMessage,
 } from '../event/modelCompleteEvent.js';
 import type { ModelStreamEvent } from '../event/modelStreamEvent.js';
+import { REPLACES_MESSAGE } from '../event/messageRestart.js';
 import {
   ModelInferenceError,
   type ModelInferenceErrorClassifier,
@@ -190,6 +191,11 @@ export function createRetryingCustomInference(
         try {
           for await (const event of current.events) {
             if (settled) return;
+            // Drop only unexposed metadata, never reset the attempt's payload
+            // timer, reasoning retry budget or cancellation signal.
+            if (event.type === 'message_start' && REPLACES_MESSAGE in event) {
+              pending.length = 0;
+            }
             const payload = classifyPayload(event);
             if (payload) {
               hadPayload = true;

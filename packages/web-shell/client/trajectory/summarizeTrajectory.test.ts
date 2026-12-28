@@ -5,7 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { summarizeTrajectory } from './summarizeTrajectory';
+import {
+  applyTrajectorySummarySupplement,
+  summarizeTrajectory,
+} from './summarizeTrajectory';
 import type { Trajectory, TrajectoryRow } from './types';
 
 const T = 1_700_000_000_000;
@@ -216,5 +219,48 @@ describe('summarizeTrajectory', () => {
       ]),
     );
     expect(summary.toolFailures).toBe(1);
+  });
+
+  it('combines truncated main request supplement with projected subagent requests', () => {
+    const base = summarizeTrajectory(
+      trajectory([
+        request('M1', 0, T, 200, 'ok'),
+        request('M2', 0, T + 300, 300, 'error'),
+        request('S1', 1, T + 400, 120, 'ok'),
+        request('S2', 1, T + 600, 150, 'error'),
+        request('S3', 1, T + 800, 180, 'ok'),
+      ]),
+    );
+    expect(base.requestCount).toBe(5);
+    expect(base.subagentRequestCount).toBe(3);
+    expect(base.subagentRequestFailures).toBe(1);
+
+    // Main-only supplement (4 total main requests > 2 retained main rows, even though 4 < 5 total).
+    const supplemented = applyTrajectorySummarySupplement(
+      base,
+      {
+        requestCount: 4,
+        requestFailures: 2,
+        mainRequestMs: 1400,
+      },
+      true,
+    );
+    expect(supplemented.requestCount).toBe(7);
+    expect(supplemented.requestFailures).toBe(3);
+    expect(supplemented.mainRequestMs).toBe(1400);
+
+    // When main rows are not truncated (supplement.requestCount === 2), keep base counts intact.
+    const unchanged = applyTrajectorySummarySupplement(
+      base,
+      {
+        requestCount: 2,
+        requestFailures: 1,
+        mainRequestMs: 500,
+      },
+      true,
+    );
+    expect(unchanged.requestCount).toBe(5);
+    expect(unchanged.requestFailures).toBe(2);
+    expect(unchanged.mainRequestMs).toBe(500);
   });
 });

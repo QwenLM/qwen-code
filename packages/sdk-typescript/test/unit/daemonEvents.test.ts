@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   asKnownDaemonEvent,
   createDaemonAuthState,
   createDaemonSessionViewState,
@@ -4015,6 +4016,26 @@ describe('PR 21 — auth device-flow events', () => {
       });
       expect(state.unrecognizedKnownEventCount).toBe(1);
       expect(state.recordingDegraded).toBe(false);
+    });
+    it('accepts a valid workspace_registration_changed event and rejects incomplete ones', () => {
+      const valid = {
+        v: 1,
+        id: 7,
+        type: WORKSPACE_REGISTRATION_CHANGED_EVENT,
+        promptId: 'prompt-1',
+        originatorClientId: 'client-1',
+        data: { sessionId: 's1' },
+      };
+      expect(asKnownDaemonEvent(valid)).toEqual(valid);
+      expect(
+        asKnownDaemonEvent({ ...valid, originatorClientId: '' }),
+      ).toBeUndefined();
+      expect(asKnownDaemonEvent({ ...valid, id: 0 })).toBeUndefined();
+      const state = reduceDaemonSessionEvent(
+        createDaemonSessionViewState(),
+        valid,
+      );
+      expect(state.unrecognizedKnownEventCount).toBe(0);
     });
   });
 });

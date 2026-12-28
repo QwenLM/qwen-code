@@ -34,8 +34,16 @@ export interface PhaseDetailSection {
   fields?: Array<[label: string, value: string]>;
 }
 
+export interface PhaseBarClasses {
+  phaseBar: string;
+  phaseSegment: string;
+  phaseLegend: string;
+  phaseLegendItem: string;
+  phaseDot: string;
+}
+
 export interface TurnPhaseSegment {
-  kind: 'dispatch' | 'environment' | 'model';
+  kind: 'dispatch' | 'claim' | 'queue' | 'environment' | 'harness' | 'model';
   durationMs: number;
   widthPct: number;
   failed?: boolean;
@@ -54,7 +62,8 @@ export interface TurnPhaseBreakdown {
 
 /**
  * Compact trailing note for `TurnHeaderRow`. Shown only when environment setup
- * or dispatch wait reaches 1 s, keeping normal fast turns completely unchanged.
+ * or dispatch/claim/queue wait reaches 1 s, keeping normal fast turns
+ * completely unchanged.
  */
 export function formatTurnPhaseNote(
   phaseTimings: TrajectoryTurnPhaseTimings | undefined,
@@ -72,13 +81,18 @@ export function formatTurnPhaseNote(
       }),
     );
   }
-  if (
-    phaseTimings.dispatchWaitMs !== undefined &&
-    phaseTimings.dispatchWaitMs >= TURN_PHASE_NOTE_THRESHOLD_MS
-  ) {
+  const waitMs =
+    phaseTimings.dispatchWaitMs !== undefined
+      ? phaseTimings.dispatchWaitMs
+      : phaseTimings.claimWaitMs !== undefined ||
+          phaseTimings.harnessQueueWaitMs !== undefined
+        ? (phaseTimings.claimWaitMs ?? 0) +
+          (phaseTimings.harnessQueueWaitMs ?? 0)
+        : undefined;
+  if (waitMs !== undefined && waitMs >= TURN_PHASE_NOTE_THRESHOLD_MS) {
     parts.push(
       t('trajectory.turnPhase.dispatch', {
-        duration: formatDuration(phaseTimings.dispatchWaitMs),
+        duration: formatDuration(waitMs),
       }),
     );
   }
@@ -94,65 +108,105 @@ export function buildTurnPhaseBreakdown(
 
   const wallMs =
     phase.wallMs !== undefined && phase.wallMs > 0 ? phase.wallMs : undefined;
-  let dispatchMs =
-    phase.dispatchWaitMs !== undefined && phase.dispatchWaitMs > 0
-      ? phase.dispatchWaitMs
-      : undefined;
-  let environmentMs =
-    phase.environmentProvisionMs !== undefined &&
-    phase.environmentProvisionMs > 0
-      ? phase.environmentProvisionMs
-      : undefined;
-  if (wallMs !== undefined && dispatchMs !== undefined && dispatchMs > wallMs) {
-    dispatchMs = undefined;
-  }
-  if (
-    wallMs !== undefined &&
-    environmentMs !== undefined &&
-    environmentMs > wallMs
-  ) {
-    environmentMs = undefined;
-  }
-  if (
-    dispatchMs !== undefined &&
-    environmentMs !== undefined &&
-    environmentMs > dispatchMs
-  ) {
-    // Environment provisioning cannot extend outside dispatch wait; omit the
-    // inconsistent interval instead of stacking it and exceeding wall time.
-    environmentMs = undefined;
-  }
-  const environment: Omit<TurnPhaseSegment, 'widthPct'> | undefined =
-    environmentMs !== undefined
-      ? {
-          kind: 'environment',
-          durationMs: environmentMs,
-          ...(phase.environmentStatus === 'failed' ? { failed: true } : {}),
-        }
-      : undefined;
   type PendingSegment = Omit<TurnPhaseSegment, 'widthPct' | 'nested'> & {
     nested?: PendingSegment[];
   };
   let raw: PendingSegment[] = [];
-  if (dispatchMs !== undefined) {
-    // Environment provisioning happens while the turn waits for its harness
-    // (accepted -> agent started), so it is a subset of that wait rather than
-    // an extra wall-clock span.
-    raw.push({
-      kind: 'dispatch',
-      durationMs: dispatchMs,
-      ...(environment ? { nested: [environment] } : {}),
-    });
-  } else if (environment) {
-    raw.push(environment);
-  }
-  const hasPhaseSubsegment = raw.length > 0;
-  if (
-    requestRecordsAvailable !== false &&
-    turn.requestMs > 0 &&
-    (hasPhaseSubsegment || wallMs !== undefined)
-  ) {
-    raw.push({ kind: 'model', durationMs: turn.requestMs });
+
+  const hasP1Schedule =
+    (phase.claimWaitMs !== undefined && phase.claimWaitMs > 0) ||
+    (phase.harnessQueueWaitMs !== undefined && phase.harnessQueueWaitMs > 0) ||
+    (phase.harnessExecutionMs !== undefined && phase.harnessExecutionMs > 0);
+
+  if (hasP1Schedule) {
+    if (phase.claimWaitMs !== undefined && phase.claimWaitMs > 0) {
+      raw.push({ kind: 'claim', durationMs: phase.claimWaitMs });
+    }
+    if (
+      phase.harnessQueueWaitMs !== undefined &&
+      phase.harnessQueueWaitMs > 0
+    ) {
+      raw.push({ kind: 'queue', durationMs: phase.harnessQueueWaitMs });
+    }
+    if (
+      phase.environmentProvisionMs !== undefined &&
+      phase.environmentProvisionMs > 0
+    ) {
+      raw.push({
+        kind: 'environment',
+        durationMs: phase.environmentProvisionMs,
+        ...(phase.environmentStatus === 'failed' ? { failed: true } : {}),
+      });
+    }
+    if (requestRecordsAvailable !== false && turn.requestMs > 0) {
+      raw.push({ kind: 'model', durationMs: turn.requestMs });
+    } else if (
+      phase.harnessExecutionMs !== undefined &&
+      phase.harnessExecutionMs > 0
+    ) {
+      raw.push({ kind: 'harness', durationMs: phase.harnessExecutionMs });
+    }
+  } else {
+    let dispatchMs =
+      phase.dispatchWaitMs !== undefined && phase.dispatchWaitMs > 0
+        ? phase.dispatchWaitMs
+        : undefined;
+    let environmentMs =
+      phase.environmentProvisionMs !== undefined &&
+      phase.environmentProvisionMs > 0
+        ? phase.environmentProvisionMs
+        : undefined;
+    if (
+      wallMs !== undefined &&
+      dispatchMs !== undefined &&
+      dispatchMs > wallMs
+    ) {
+      dispatchMs = undefined;
+    }
+    if (
+      wallMs !== undefined &&
+      environmentMs !== undefined &&
+      environmentMs > wallMs
+    ) {
+      environmentMs = undefined;
+    }
+    if (
+      dispatchMs !== undefined &&
+      environmentMs !== undefined &&
+      environmentMs > dispatchMs
+    ) {
+      // Environment provisioning cannot extend outside dispatch wait; omit the
+      // inconsistent interval instead of stacking it and exceeding wall time.
+      environmentMs = undefined;
+    }
+    const environment: PendingSegment | undefined =
+      environmentMs !== undefined
+        ? {
+            kind: 'environment',
+            durationMs: environmentMs,
+            ...(phase.environmentStatus === 'failed' ? { failed: true } : {}),
+          }
+        : undefined;
+    if (dispatchMs !== undefined) {
+      // Environment provisioning happens while the turn waits for its harness
+      // (accepted -> agent started), so it is a subset of that wait rather than
+      // an extra wall-clock span.
+      raw.push({
+        kind: 'dispatch',
+        durationMs: dispatchMs,
+        ...(environment ? { nested: [environment] } : {}),
+      });
+    } else if (environment) {
+      raw.push(environment);
+    }
+    const hasPhaseSubsegment = raw.length > 0;
+    if (
+      requestRecordsAvailable !== false &&
+      turn.requestMs > 0 &&
+      (hasPhaseSubsegment || wallMs !== undefined)
+    ) {
+      raw.push({ kind: 'model', durationMs: turn.requestMs });
+    }
   }
 
   if (raw.length === 0) return undefined;
@@ -202,8 +256,14 @@ function segmentLabel(
   switch (kind) {
     case 'dispatch':
       return t('trajectory.detail.dispatchWait');
+    case 'claim':
+      return t('trajectory.detail.claimWait');
+    case 'queue':
+      return t('trajectory.detail.harnessQueueWait');
     case 'environment':
       return t('trajectory.detail.environmentSetup');
+    case 'harness':
+      return t('trajectory.detail.harnessExecution');
     case 'model':
       return t('trajectory.detail.modelTime');
   }
@@ -213,13 +273,7 @@ export function turnPhaseFacts(
   turn: TrajectoryTurn,
   t: PhaseTranslate,
   requestRecordsAvailable: boolean | undefined,
-  classes: {
-    phaseBar: string;
-    phaseSegment: string;
-    phaseLegend: string;
-    phaseLegendItem: string;
-    phaseDot: string;
-  },
+  classes: PhaseBarClasses,
 ): PhaseDetailFact[] {
   const phase = turn.phaseTimings;
   if (!phase) return [];
@@ -236,6 +290,18 @@ export function turnPhaseFacts(
       value: formatDuration(phase.dispatchWaitMs),
     });
   }
+  if (phase.claimWaitMs !== undefined) {
+    facts.push({
+      label: t('trajectory.detail.claimWait'),
+      value: formatDuration(phase.claimWaitMs),
+    });
+  }
+  if (phase.harnessQueueWaitMs !== undefined) {
+    facts.push({
+      label: t('trajectory.detail.harnessQueueWait'),
+      value: formatDuration(phase.harnessQueueWaitMs),
+    });
+  }
   if (phase.environmentProvisionMs !== undefined) {
     const duration = formatDuration(phase.environmentProvisionMs);
     facts.push({
@@ -244,6 +310,18 @@ export function turnPhaseFacts(
         phase.environmentStatus === 'failed'
           ? `${duration} · ${t('trajectory.phase.failed')}`
           : duration,
+    });
+  }
+  if (phase.harnessExecutionMs !== undefined) {
+    facts.push({
+      label: t('trajectory.detail.harnessExecution'),
+      value: formatDuration(phase.harnessExecutionMs),
+    });
+  }
+  if (phase.dispatchAttempts !== undefined) {
+    facts.push({
+      label: t('trajectory.detail.dispatchAttempts'),
+      value: String(phase.dispatchAttempts),
     });
   }
   const breakdown = buildTurnPhaseBreakdown(turn, requestRecordsAvailable);

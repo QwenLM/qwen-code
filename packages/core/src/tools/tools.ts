@@ -649,6 +649,9 @@ export interface ToolResult {
    */
   persistedOutputFiles?: string[];
 
+  /** Reusable producer artifact to reference only if finalization cannot write. */
+  fallbackPersistedOutputFiles?: string[];
+
   /** Producer-owned reason and recovery handle, preserved as one unit. */
   recoveryText?: string;
 
@@ -727,9 +730,12 @@ export interface ToolResult {
    */
   modelOverride?: string;
 
+  /** A Skill load had no tool grants or hooks, or approved the recorded settings. */
+  skillRestoreEffects?: false | string;
+
   /**
-   * End the current Goal turn after recording this successful result. Only
-   * honored when the tool batch carries a Goal context; ignored otherwise.
+   * End the current turn after recording this successful result, for example
+   * at a Goal checkpoint or when another session takes over implementation.
    */
   terminateTurn?: boolean;
 
@@ -832,6 +838,8 @@ export interface AgentResultDisplay {
   taskDescription: string;
   taskPrompt: string;
   executionMode?: 'foreground' | 'background';
+  /** Which executor runs this subagent; `in-process` is an ordinary Qwen agent. */
+  executor?: 'acp' | 'codex' | 'in-process';
   /** Whether the registered subagent session is available for inspection. */
   subagentSessionReady?: boolean;
   status: 'running' | 'completed' | 'failed' | 'cancelled' | 'background';
@@ -845,6 +853,11 @@ export interface AgentResultDisplay {
   // If the subagent is awaiting approval for a tool call,
   // this contains the confirmation details for inline UI rendering.
   pendingConfirmation?: ToolCallConfirmationDetails;
+  pendingConfirmationCallId?: string;
+  /** UI key that distinguishes requests even when their call IDs match. */
+  pendingConfirmationKey?: string;
+  /** The nested agent that asks, if it is not this one. */
+  pendingConfirmationAgent?: string;
 
   toolCalls?: Array<{
     callId: string;
@@ -1077,6 +1090,7 @@ export interface TeamResultDisplay {
   teamName: string;
   action: 'created' | 'deleted';
   memberCount?: number;
+  createdAt?: number;
 }
 
 export interface TaskListResultDisplay {
@@ -1189,6 +1203,8 @@ export interface PlanResultDisplay {
   message: string;
   plan: string;
   rejected?: boolean;
+  childSessionId?: string;
+  planApprovalId?: string;
 }
 
 export interface ToolEditConfirmationDetails {
@@ -1219,8 +1235,14 @@ export interface ToolEditConfirmationDetails {
 }
 
 export interface ToolConfirmationPayload {
+  /** Result of an operation committed by the trusted confirmation host. */
+  hostResult?: unknown;
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
+  /** Execution approval mode explicitly chosen by the user on plan approval. */
+  requestedPlanExecutionMode?: string;
+  /** Single-use daemon approval for implementation in a fresh session. */
+  planApprovalId?: string;
   // used to override `modifiedProposedContent` for modifiable tools in the
   // inline modify flow
   newContent?: string;
@@ -1235,14 +1257,9 @@ export interface ToolConfirmationPayload {
   permissionRules?: string[];
   // used to pass user answers from ask_user_question tool
   answers?: Record<string, string>;
-  // Replacement tool args from the host's permission policy
-  // (Anthropic stream-json `can_use_tool` returns this as
-  // `updatedInput` when sanitising a tool call before allowing
-  // it). When present and the outcome is allow, the scheduler
-  // overrides the tool's args with this object before scheduling.
-  // Cross-process callers (teammates) rely on this because they
-  // can't reach into the leader's local WaitingToolCall to mutate
-  // args directly the way the leader's same-process path does.
+  // Tool args that the host approved in place of the original ones, from the
+  // stream-json `can_use_tool` answer. The scheduler validates them and checks
+  // their permission before it runs the call with them.
   updatedInput?: Record<string, unknown>;
 }
 
@@ -1312,10 +1329,12 @@ export interface AutoModeFallbackConfirmation {
     | 'consecutive_unavailable'
     | 'total_denial'
     | 'external_write'
+    | 'external_read'
     | 'external_directory'
     // A human-only safety floor, currently the `git commit --amend` guard.
     | 'safety_check';
   message: string;
+  detail?: string;
 }
 
 export type ToolCallConfirmationDetails = (
@@ -1338,6 +1357,7 @@ export type ToolCallConfirmationDetails = (
 export interface ToolPlanConfirmationDetails {
   type: 'plan';
   title: string;
+  canExecuteInSubSession?: boolean;
   /** @see ToolEditConfirmationDetails.hideAlwaysAllow */
   hideAlwaysAllow?: boolean;
   plan: string;

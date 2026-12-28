@@ -885,7 +885,12 @@ describe('WorkspaceSelector', () => {
     });
     // Cmd/Ctrl/Alt/Shift+arrow are text gestures: the list must not
     // intercept them, so they reach the focused input untouched.
-    for (const modifiers of [{ metaKey: true }, { shiftKey: true }]) {
+    for (const modifiers of [
+      { metaKey: true },
+      { ctrlKey: true },
+      { altKey: true },
+      { shiftKey: true },
+    ]) {
       const event = new KeyboardEvent('keydown', {
         key: 'ArrowDown',
         bubbles: true,
@@ -953,6 +958,44 @@ describe('WorkspaceSelector', () => {
     });
     expect(document.activeElement).toBe(filter);
     expect(hasSubContent()).toBe(true);
+  });
+
+  it('does not close the "New workspace" submenu when the pointer moves onto an item while the filter owns focus', async () => {
+    const element = renderSelector();
+    await openMenu(element);
+    const filter = document.querySelector<HTMLInputElement>(
+      '[data-web-shell-ws-filter] input',
+    )!;
+    act(() => {
+      filter.focus();
+    });
+    const hasSubContent = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some(
+        (entry) => entry.textContent?.includes('Start from scratch'),
+      );
+    const subTrigger = document.querySelector<HTMLElement>(
+      '[data-web-shell-ws-subtrigger]',
+    )!;
+    const move = new MouseEvent('pointermove', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 10,
+    });
+    Object.defineProperty(move, 'pointerType', { value: 'mouse' });
+    await act(async () => {
+      subTrigger.dispatchEvent(move);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    expect(hasSubContent()).toBe(true);
+    const subItem = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((entry) => entry.textContent?.includes('Start from scratch'))!;
+    await act(async () => {
+      subItem.dispatchEvent(move);
+    });
+    expect(hasSubContent()).toBe(true);
+    expect(document.activeElement).toBe(filter);
   });
 
   it('keeps filter focus for a portalled menu when the root is a shadow root', async () => {

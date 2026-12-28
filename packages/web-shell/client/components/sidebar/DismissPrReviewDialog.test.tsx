@@ -329,7 +329,7 @@ describe('SessionPrHeaderStatus workspace-derived readOnly and capability negati
     ).not.toBeNull();
     expect(
       portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
+        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
       ),
     ).not.toBeNull();
     expect(portalRoot.querySelector('[data-autofix-pr-state]')).not.toBeNull();
@@ -344,7 +344,7 @@ describe('SessionPrHeaderStatus workspace-derived readOnly and capability negati
     ).toBeNull();
     expect(
       portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
+        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
       ),
     ).toBeNull();
     expect(portalRoot.querySelector('[data-autofix-pr-state]')).toBeNull();
@@ -359,7 +359,7 @@ describe('SessionPrHeaderStatus workspace-derived readOnly and capability negati
     ).toBeNull();
     expect(
       portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
+        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
       ),
     ).toBeNull();
     expect(portalRoot.querySelector('[data-autofix-pr-state]')).toBeNull();
@@ -374,7 +374,7 @@ describe('SessionPrHeaderStatus workspace-derived readOnly and capability negati
     ).toBeNull();
     expect(
       portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
+        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
       ),
     ).toBeNull();
     expect(portalRoot.querySelector('[data-autofix-pr-state]')).not.toBeNull();
@@ -392,7 +392,7 @@ describe('SessionPrHeaderStatus workspace-derived readOnly and capability negati
     ).not.toBeNull();
     expect(
       refreshOnly.portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${refreshOnly.pr.url}"]`,
+        `[data-web-shell-session-pr-update-branch="${refreshOnly.pr.url}"]`,
       ),
     ).toBeNull();
 
@@ -407,7 +407,7 @@ describe('SessionPrHeaderStatus workspace-derived readOnly and capability negati
     ).toBeNull();
     expect(
       actionsOnly.portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${actionsOnly.pr.url}"]`,
+        `[data-web-shell-session-pr-update-branch="${actionsOnly.pr.url}"]`,
       ),
     ).not.toBeNull();
 
@@ -419,7 +419,7 @@ describe('SessionPrHeaderStatus workspace-derived readOnly and capability negati
     });
     expect(
       overridden.portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${overridden.pr.url}"]`,
+        `[data-web-shell-session-pr-update-branch="${overridden.pr.url}"]`,
       ),
     ).not.toBeNull();
   });

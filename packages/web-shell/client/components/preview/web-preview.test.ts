@@ -20,6 +20,8 @@ describe('web preview URLs', () => {
     'file:///tmp/index.html',
     '/relative',
     'localhost:3000',
+    'http://localhost:0',
+    'https://127.0.0.1:000/app',
     'https://user:password@preview.example',
     'https://shell.example/path',
     'http://shell.example/path',

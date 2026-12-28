@@ -29,26 +29,47 @@ import type {
 import {
   resolveReasoningForModel,
   getEffectiveReasoning,
+  getGenericEffortOverride,
+  hasGenericEffortMapping,
+  hasNestedReasoningOverride,
+  resolveProfilelessEffort,
   hasOpenRouterReasoningEffortOverride,
   type ReasoningProfile,
   type ResolvedReasoning,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
 import { getBuiltinKimiK3Reasoning } from '@qwen-code/qwen-code-core/core/kimi-reasoning.js';
-import {
-  getBuiltinDeepSeekReasoning,
-  getDeepSeekReasoningState,
-} from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
+import { getDeepSeekReasoningState } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import {
   isQwen4NativeEffortModel,
+  isQwenReasoningModel,
   isTieredEffortQwenPrefix,
+  qwenReasoningModelId,
 } from '@qwen-code/qwen-code-core/core/modalityDefaults.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { SubscriptionThinkingStrength } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { formatReasoningEffortBudget } from '../utils/reasoning-display.js';
-import type { SessionConfigOption } from '@agentclientprotocol/sdk';
+import {
+  RequestError,
+  type SessionConfigOption,
+} from '@agentclientprotocol/sdk';
+import {
+  REASONING_EFFORT_DEFAULT,
+  REASONING_EFFORT_NONE,
+  getDefaultReasoningConfig,
+  type ReasoningSelection,
+} from '@qwen-code/settings/config/reasoning-preferences.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { ACP_ROUTE_ID_PREFIX } from '../utils/acpModelUtils.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+
+export {
+  REASONING_EFFORT_DEFAULT,
+  REASONING_EFFORT_NONE,
+  getDefaultReasoningConfig,
+};
+export type { ReasoningSelection };
+export type { ReasoningSelectionPersistedKey } from '@qwen-code/acp-bridge/sessionStartupConfig';
 
 export type ModelReasoningConfiguration = (
   | {
@@ -122,19 +143,14 @@ const MODEL_CONFIGURATIONS: Readonly<
   },
 };
 
-export const REASONING_EFFORT_DEFAULT = 'default';
-export const REASONING_EFFORT_NONE = 'none';
-
-export type ReasoningSelection =
-  | ReasoningEffort
-  | typeof REASONING_EFFORT_NONE
-  | typeof REASONING_EFFORT_DEFAULT;
-
-export const PERSIST_REASONING_SELECTION_META_KEY =
-  'qwenCode/persistReasoningSelection';
-export const SEED_REASONING_DEFAULT_META_KEY = 'qwenCode/seedReasoningDefault';
-export const REASONING_SELECTION_PERSISTED_META_KEY =
-  'qwenCode/reasoningSelectionPersisted';
+export {
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  PERSIST_REASONING_SELECTION_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
+  SEED_REASONING_DEFAULT_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export const REASONING_EFFORT_NAMES: Record<ReasoningEffort, string> = {
   low: 'Low',
@@ -148,31 +164,11 @@ export type ModelReasoningConfigState = {
   enabled?: boolean;
   effort?: ReasoningEffort;
   thinkingMandatory?: boolean;
+  fallback?: 'provider' | 'custom';
+  fixed?: boolean;
   enableValue?: typeof REASONING_EFFORT_DEFAULT;
   canEnable?: false;
 };
-
-export function getDefaultReasoningConfig(
-  config: Config,
-  settings: LoadedSettings,
-): ContentGeneratorConfig['reasoning'] {
-  // Runtime snapshots already include the persisted selection, not its defaults.
-  const authType = config.getAuthType?.();
-  const model =
-    authType && !config.getActiveRuntimeModelSnapshot?.()
-      ? config.getResolvedModelConfig?.(
-          authType,
-          config.getModel(),
-          config.getCurrentModelRegistryBaseUrl?.() ?? undefined,
-        )
-      : undefined;
-  if (model) return model.generationConfig.reasoning;
-  return (
-    settings.merged.model?.generationConfig as
-      | Partial<ContentGeneratorConfig>
-      | undefined
-  )?.reasoning;
-}
 
 export function getGptReasoningOverrideState(
   generation: ContentGeneratorConfig,
@@ -209,7 +205,22 @@ export function getGptReasoningOverrideState(
     reasoning && !reasoning.toggleOnly
       ? reasoning.efforts
       : (capabilities?.efforts ?? REASONING_EFFORT_TIERS);
-  const raw = { ...generation.samplingParams, ...generation.extra_body };
+  const responsesWire = generation.authType === AuthType.USE_OPENAI_RESPONSES;
+  const responsesConfiguredEffort =
+    responsesWire &&
+    generation.reasoning &&
+    typeof generation.reasoning === 'object' &&
+    typeof generation.reasoning.effort === 'string'
+      ? generation.reasoning.effort
+      : undefined;
+  const raw = responsesWire
+    ? { ...generation.extra_body }
+    : { ...generation.samplingParams, ...generation.extra_body };
+  // Responses fills extra_body.reasoning only when the configured effort did
+  // not already produce `reasoning`; the flat reasoning_effort still forwards.
+  if (responsesConfiguredEffort !== undefined) {
+    delete raw['reasoning'];
+  }
   const flat = raw['reasoning_effort'];
   const nested = raw['reasoning'] as
     | { enabled?: boolean; effort?: unknown; max_tokens?: number }
@@ -411,11 +422,16 @@ export function getModelConfiguration(
           },
         }
       : modelId
-        ? (MODEL_CONFIGURATIONS[modelId] ??
-          (isTieredEffortQwenPrefix(modelId)
-            ? tieredQwenManifest(modelId)
-            : undefined))
+        ? qwenManifest(modelId)
         : undefined;
+}
+
+function qwenManifest(modelId: string) {
+  const id = qwenReasoningModelId(modelId);
+  return (
+    MODEL_CONFIGURATIONS[id] ??
+    (isTieredEffortQwenPrefix(id) ? tieredQwenManifest(id) : undefined)
+  );
 }
 
 /**
@@ -444,8 +460,7 @@ export function hasTieredManifestReasoning(
   modelId: string | undefined,
 ): boolean {
   if (!modelId) return false;
-  if (isTieredEffortQwenPrefix(modelId)) return true;
-  const entry = MODEL_CONFIGURATIONS[modelId]?.reasoning;
+  const entry = qwenManifest(modelId)?.reasoning;
   return !!entry && !entry.toggleOnly;
 }
 
@@ -507,14 +522,71 @@ export function getThinkingStrengthForConfig(
   )?.thinkingStrength;
 }
 
+export function getDeclaredEffortState(
+  generation: ContentGeneratorConfig,
+  resolved: ResolvedReasoning | undefined,
+  defaultDisabled = generation.reasoning === false,
+): ModelReasoningConfigState | undefined {
+  if (
+    !resolved ||
+    resolved.toggleOnly ||
+    !hasGenericEffortMapping(generation, resolved)
+  )
+    return undefined;
+  const raw = getGenericEffortOverride(generation, resolved);
+  const disabled =
+    generation.reasoning === false &&
+    resolved.canDisable !== false &&
+    !generation.thinkingMandatory;
+  if (raw !== undefined && (raw === 'none' || (disabled && defaultDisabled)))
+    return { enabled: false, canEnable: false, fixed: true };
+  if (raw !== undefined) {
+    const effort =
+      raw !== 'custom' && resolved.efforts.includes(raw) ? raw : undefined;
+    if (!disabled && effort && !hasNestedReasoningOverride(generation))
+      return { enabled: true, effort };
+    return {
+      fixed: true,
+      enabled: !disabled,
+      effort,
+      enableValue: REASONING_EFFORT_DEFAULT,
+      ...(effort ? {} : { fallback: 'custom' as const }),
+    };
+  }
+  if (disabled) return { enabled: false };
+  const selected = generation.reasoning && generation.reasoning.effort;
+  if (!selected || resolved.efforts.includes(selected)) return undefined;
+  const effort = resolveProfilelessEffort(
+    resolved,
+    selected,
+    getRequestModel(generation),
+  );
+  return effort ? { effort } : { fallback: 'provider' };
+}
+
 export function getReasoningEffortForDisplay(
   config: Config,
 ): ReasoningEffort | undefined {
   const generation = config.getContentGeneratorConfig?.();
-  if (generation?.authType !== AuthType.QWEN_SUBSCRIPTION)
-    return config.getReasoningEffort?.();
-  const reasoning = getReasoningForDisplay(config, generation);
-  return reasoning ? reasoning.effort : undefined;
+  if (generation?.authType === AuthType.QWEN_SUBSCRIPTION) {
+    const reasoning = getReasoningForDisplay(config, generation);
+    return reasoning ? reasoning.effort : undefined;
+  }
+  const effort = config.getReasoningEffort?.();
+  if (effort && generation) {
+    const resolved = resolveReasoningForModel(config, generation);
+    if (resolved?.profile === 'deepseek-anthropic') {
+      const reasoning = getEffectiveReasoning(
+        {
+          ...generation,
+          reasoning: { ...(generation.reasoning || {}), effort },
+        },
+        resolved,
+      );
+      return reasoning ? reasoning.effort : undefined;
+    }
+  }
+  return effort;
 }
 
 export function parseReasoningSelection(
@@ -524,6 +596,57 @@ export function parseReasoningSelection(
     return value;
   }
   return REASONING_EFFORT_TIERS.find((tier) => tier === value);
+}
+
+export function validateReasoningSelection(
+  value: unknown,
+  option: SelectConfigOption | undefined,
+  modelReasoning: ModelReasoningConfiguration | undefined,
+  generation: ContentGeneratorConfig,
+  resolved: ResolvedReasoning | undefined,
+) {
+  const selected = parseReasoningSelection(value);
+  const raw = getGenericEffortOverride(generation, resolved);
+  const fixed = raw !== undefined && hasNestedReasoningOverride(generation);
+  if (
+    fixed &&
+    selected &&
+    selected !== REASONING_EFFORT_NONE &&
+    selected !== REASONING_EFFORT_DEFAULT &&
+    selected !== raw
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Remove the reasoning override in extra_body or samplingParams before selecting an effort.',
+    );
+  }
+  const choices =
+    option?.options.flatMap((choice) =>
+      'value' in choice
+        ? [choice.value]
+        : choice.options.map((nested) => nested.value),
+    ) ?? [];
+  if (
+    !option ||
+    !selected ||
+    (!choices.includes(selected) &&
+      (selected !== REASONING_EFFORT_DEFAULT ||
+        (raw !== undefined && option.currentValue === REASONING_EFFORT_NONE)))
+  ) {
+    const allowedChoices = modelReasoning
+      ? choices
+      : [
+          REASONING_EFFORT_DEFAULT,
+          ...choices.filter((choice) => choice !== REASONING_EFFORT_DEFAULT),
+        ];
+    throw RequestError.invalidParams(
+      undefined,
+      option
+        ? `Unknown reasoning effort: ${String(value)}. Choose one of: ${allowedChoices.join(', ')}`
+        : 'Reasoning is not supported by the current model',
+    );
+  }
+  return { selected, raw, fixed };
 }
 
 export function isReasoningSelectionSupported(
@@ -537,11 +660,7 @@ export function isReasoningSelectionSupported(
     modelId,
     configuredReasoning,
   )?.reasoning;
-  if (!reasoning?.thinking) {
-    const normalized = modelId.toLowerCase();
-    if (normalized.startsWith('qwen') || normalized === 'coder-model')
-      return false;
-  }
+  if (!reasoning?.thinking && isQwenReasoningModel(modelId)) return false;
   if (selection === REASONING_EFFORT_DEFAULT) return true;
   if (selection === REASONING_EFFORT_NONE) {
     return reasoning?.canDisable !== false && !thinkingMandatory;
@@ -595,10 +714,96 @@ export function clearReasoningRequestOverrides(
   }
 }
 
+// A session choice belongs to the session. Never copy it into a route that
+// already supplies its own request fields, or discard it for the next route.
+export function restoreFixedReasoningSelection(
+  config: Config,
+  settings: LoadedSettings,
+  sessionSelection: ReasoningSelection | undefined,
+): boolean {
+  const generation = config.getContentGeneratorConfig?.();
+  if (!generation || !hasNestedReasoningOverride(generation)) return false;
+  const resolved = resolveReasoningForModel(config, generation);
+  if (getGenericEffortOverride(generation, resolved) === undefined)
+    return false;
+  // Auth already loaded explicit preferences. Leave them intact.
+  const selection = sessionSelection ?? settings.merged.model?.reasoningEffort;
+  const systemDisabled = isSystemReasoningPolicyDisabled(config, settings);
+  if (
+    !sessionSelection &&
+    selection !== REASONING_EFFORT_NONE &&
+    !systemDisabled
+  )
+    return true;
+  const defaultReasoning = getDefaultReasoningConfig(config, settings);
+  const systemEnabled = isSystemReasoningPolicyEnabled(config, settings);
+  const canDisable =
+    !generation.thinkingMandatory && resolved?.canDisable !== false;
+  if (systemDisabled && !canDisable) return true;
+  const effectiveDefaultReasoning =
+    defaultReasoning === false && systemEnabled ? {} : defaultReasoning;
+  const off =
+    canDisable &&
+    !systemEnabled &&
+    (selection === REASONING_EFFORT_NONE || systemDisabled);
+  applyReasoningSelection(
+    config,
+    off ? REASONING_EFFORT_NONE : REASONING_EFFORT_DEFAULT,
+    effectiveDefaultReasoning,
+  );
+  return true;
+}
+
+export function isSystemReasoningPolicyDisabled(
+  config: Config,
+  settings: LoadedSettings | undefined,
+): boolean {
+  const modelKey = config.getModelPreferenceKey?.({ includeInactive: true });
+  return (
+    modelKey !== undefined &&
+    settings?.system?.settings?.model?.preferences?.[modelKey]?.reasoning
+      ?.enabled === false
+  );
+}
+
+export function isSystemReasoningPolicyEnabled(
+  config: Config,
+  settings: LoadedSettings | undefined,
+): boolean {
+  const modelKey = config.getModelPreferenceKey?.({ includeInactive: true });
+  return (
+    modelKey !== undefined &&
+    settings?.system?.settings?.model?.preferences?.[modelKey]?.reasoning
+      ?.enabled === true
+  );
+}
+
+export function isReasoningOffBySavedPreference(
+  config: Config,
+  settings: LoadedSettings | undefined,
+  defaultReasoning: ContentGeneratorConfig['reasoning'],
+): boolean {
+  if (defaultReasoning === false) return false;
+  if (isSystemReasoningPolicyDisabled(config, settings)) return false;
+  const source = config.getContentGeneratorConfigSources?.()?.['reasoning'];
+  if (
+    source?.kind === 'programmatic' &&
+    source.detail === 'reasoning selection'
+  ) {
+    return true;
+  }
+  return (
+    source?.kind === 'settings' &&
+    (source.settingsPath === 'model.preferences' ||
+      source.settingsPath === 'model.reasoningEffort')
+  );
+}
+
 export function applyReasoningSelection(
   config: Config,
   selection: ReasoningSelection,
   defaultReasoning?: ContentGeneratorConfig['reasoning'],
+  options?: { toggleOnly?: boolean },
 ): void {
   const apply = (
     generation: Partial<ContentGeneratorConfig> | undefined,
@@ -609,6 +814,10 @@ export function applyReasoningSelection(
       return;
     }
     if (selection === REASONING_EFFORT_DEFAULT) {
+      if (options?.toggleOnly && defaultReasoning === false) {
+        generation.reasoning = {};
+        return;
+      }
       if (defaultReasoning !== undefined) {
         generation.reasoning = defaultReasoning
           ? { ...defaultReasoning }
@@ -635,23 +844,18 @@ export function applyReasoningSelection(
   const modelsConfig = config.getModelsConfig?.();
   const rebuildable = modelsConfig?.getGenerationConfig?.();
   if (rebuildable !== live) apply(rebuildable);
-  if (
-    live &&
-    getBuiltinDeepSeekReasoning({ ...live, model: getRequestModel(live) })
-  ) {
-    for (const sources of [
-      config.getContentGeneratorConfigSources?.(),
-      modelsConfig?.getGenerationConfigSources?.(),
-    ]) {
-      if (!sources) continue;
-      if (selection === REASONING_EFFORT_NONE) {
-        sources['reasoning'] = {
-          kind: 'programmatic',
-          detail: 'reasoning selection',
-        };
-      } else {
-        delete sources['reasoning'];
-      }
+  for (const sources of [
+    config.getContentGeneratorConfigSources?.(),
+    modelsConfig?.getGenerationConfigSources?.(),
+  ]) {
+    if (!sources) continue;
+    if (selection === REASONING_EFFORT_NONE) {
+      sources['reasoning'] = {
+        kind: 'programmatic',
+        detail: 'reasoning selection',
+      };
+    } else {
+      delete sources['reasoning'];
     }
   }
 }
@@ -687,12 +891,15 @@ export function buildModelReasoningConfigOption(
   const currentValue =
     !enabled && canDisable
       ? REASONING_EFFORT_NONE
-      : reasoning.toggleOnly
+      : reasoning.toggleOnly || state.fallback
         ? REASONING_EFFORT_DEFAULT
         : (reasoning.efforts.find((candidate) => candidate === effort) ??
           reasoning.defaultEffort ??
           REASONING_EFFORT_DEFAULT);
 
+  // Fixed input may be switched off and restored, but cannot be re-tiered.
+  const toggleOnly =
+    reasoning.toggleOnly || (state.fixed && (!enabled || !effort));
   return {
     id: 'reasoning_effort',
     name: 'Reasoning effort',
@@ -710,35 +917,44 @@ export function buildModelReasoningConfigOption(
             },
           ]
         : []),
-      ...(reasoning.toggleOnly
-        ? [
-            {
-              value: REASONING_EFFORT_DEFAULT,
-              name: 'Thinking on',
-              description: 'Use the model or provider thinking default',
-            },
-          ]
-        : [
-            ...(reasoning.defaultEffort
-              ? []
-              : [
-                  {
-                    value: REASONING_EFFORT_DEFAULT,
-                    name: 'Default',
-                    description: 'Use the model or provider default',
-                  },
-                ]),
-            ...reasoning.efforts.map((effort) => ({
-              value: effort,
-              name: REASONING_EFFORT_NAMES[effort],
-              description:
-                formatReasoningEffortBudget(effort, thinkingStrength) ??
-                'Apply this effort to the next request',
-            })),
-          ]),
+      ...(state.fixed && state.canEnable === false
+        ? []
+        : toggleOnly
+          ? [
+              {
+                value: REASONING_EFFORT_DEFAULT,
+                name:
+                  state.fallback === 'custom'
+                    ? 'Custom override'
+                    : 'Thinking on',
+                description: state.fixed
+                  ? 'Use the configured reasoning override'
+                  : 'Use the model or provider thinking default',
+              },
+            ]
+          : [
+              ...(state.fixed || (reasoning.defaultEffort && !state.fallback)
+                ? []
+                : [
+                    {
+                      value: REASONING_EFFORT_DEFAULT,
+                      name: 'Default',
+                      description: 'Use the model or provider default',
+                    },
+                  ]),
+              ...(state.fixed && effort ? [effort] : reasoning.efforts).map(
+                (effort) => ({
+                  value: effort,
+                  name: REASONING_EFFORT_NAMES[effort],
+                  description:
+                    formatReasoningEffortBudget(effort, thinkingStrength) ??
+                    'Apply this effort to the next request',
+                }),
+              ),
+            ]),
     ],
     _meta: {
-      'qwenCode/reasoning': reasoning.toggleOnly
+      [META_KEYS.reasoning]: toggleOnly
         ? {
             toggleOnly: true,
             ...(state.canEnable === false ? { canEnable: false } : {}),
@@ -747,7 +963,7 @@ export function buildModelReasoningConfigOption(
         : {
             ...(state.enableValue ? { enableValue: state.enableValue } : {}),
             ...(state.canEnable === false ? { canEnable: false } : {}),
-            ...(reasoning.defaultEffort
+            ...(reasoning.defaultEffort && !state.fallback && !state.fixed
               ? { defaultEffort: reasoning.defaultEffort }
               : {}),
             ...(canDisable ? {} : { thinkingMandatory: true }),
@@ -854,6 +1070,7 @@ export function buildModelReasoningRoutePreview(
     opaqueRoute &&
     generation.authType !== AuthType.QWEN_SUBSCRIPTION &&
     !routeReasoning?.profile &&
+    !hasGenericEffortMapping(generation, reasoning) &&
     !qwenManifest &&
     !getDeepSeekReasoningState(generation, routeReasoning)
   )
@@ -886,22 +1103,44 @@ export function buildModelReasoningRoutePreview(
       thinkingMandatory,
       routeReasoning,
     );
-  const deepSeekState = usesConfiguredState
-    ? getDeepSeekReasoningState(
-        {
+  const effectiveGeneration =
+    parsedSelection &&
+    parsedSelection !== REASONING_EFFORT_DEFAULT &&
+    parsedSelection !== REASONING_EFFORT_NONE &&
+    generation.reasoning !== false
+      ? {
           ...generation,
-          ...(parsedSelection &&
-          parsedSelection !== REASONING_EFFORT_DEFAULT &&
-          parsedSelection !== REASONING_EFFORT_NONE &&
-          generation.reasoning !== false
-            ? {
-                reasoning: { ...generation.reasoning, effort: parsedSelection },
-              }
-            : {}),
-        },
-        routeReasoning,
-      )
+          reasoning: { ...generation.reasoning, effort: parsedSelection },
+        }
+      : generation;
+  // On activation ACP clears replaceable flat fields for a supported selection.
+  if (
+    !usesConfiguredState &&
+    effectiveGeneration !== generation &&
+    !hasNestedReasoningOverride(generation) &&
+    getGenericEffortOverride(generation, reasoning) !== undefined
+  ) {
+    clearReasoningRequestOverrides(effectiveGeneration);
+  }
+  let deepSeekState = usesConfiguredState
+    ? getDeepSeekReasoningState(effectiveGeneration, routeReasoning)
     : undefined;
+  if (
+    !deepSeekState &&
+    usesConfiguredState &&
+    routeReasoning?.profile === 'deepseek-anthropic'
+  ) {
+    const effective = getEffectiveReasoning(
+      effectiveGeneration,
+      routeReasoning,
+    );
+    deepSeekState =
+      effective === false
+        ? { enabled: false }
+        : effective?.effort
+          ? { enabled: true, effort: effective.effort }
+          : undefined;
+  }
   return buildModelReasoningConfigPreview(
     model,
     {
@@ -914,6 +1153,13 @@ export function buildModelReasoningRoutePreview(
         routeReasoning,
       ),
       ...deepSeekState,
+      ...getDeclaredEffortState(
+        parsedSelection === REASONING_EFFORT_NONE
+          ? { ...generation, reasoning: false }
+          : effectiveGeneration,
+        reasoning,
+        generation.reasoning === false,
+      ),
     },
     routeReasoning,
     generation,
@@ -931,6 +1177,9 @@ export function getReasoningForDisplay(
   if (deepSeek) return deepSeek.enabled ? { effort: deepSeek.effort } : false;
   const override = getGptReasoningOverrideState(generation, resolved, config);
   if (override) return override.enabled ? { effort: override.effort } : false;
+  const declared = getDeclaredEffortState(generation, resolved);
+  if (declared)
+    return declared.enabled === false ? false : { effort: declared.effort };
   if (config.getReasoningEffortOverride?.()) return generation.reasoning;
   return getEffectiveReasoning(generation, resolved);
 }

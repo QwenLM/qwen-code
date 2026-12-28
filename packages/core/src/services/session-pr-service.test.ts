@@ -1552,10 +1552,6 @@ describe('updateSessionPrStates', () => {
       { ...base, unresolvedReviewThreads: 1.5 },
       { ...base, unresolvedReviewThreads: 10_001 },
       {
-        observedAt: base.observedAt,
-        unresolvedReviewThreadsTruncated: true as const,
-      },
-      {
         ...base,
         unresolvedReviewThreadsTruncated: false as unknown as true,
       },
@@ -1569,6 +1565,18 @@ describe('updateSessionPrStates', () => {
       ).toBe(0);
     }
     expect((await read())?.[0]?.activity).toEqual(currentActivity);
+
+    const truncatedOnly = {
+      observedAt: base.observedAt,
+      unresolvedReviewThreadsTruncated: true as const,
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: truncatedOnly },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(truncatedOnly);
 
     // On-disk poisoning of one entry's new activity fields strips only that entry's
     // activity while preserving the binding itself and sibling entries.

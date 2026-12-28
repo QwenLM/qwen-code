@@ -234,3 +234,31 @@
 
 - 为 Managed Session 在读取时计算 `recencyAt`，让长时间运行的 Turn 按最新输出排序（暂缓）。
 - 是否在 OpenAPI 契约中说明 `updatedAt` 的含义。那是契约文件改动，需要重新生成 Web Shell 类型。
+
+## 后续：重新获取 writer 不再拿租户锁（`#20962` 候选 2）
+
+**状态：已实现。MySQL 竞争测试覆盖了重新获取与 Session 退役的双向竞争，以及与外部工作区成员管理的竞争；W4 复测仍待进行。**[审计](https://github.com/QwenLM/qwen-code/issues/20962#issuecomment-7900115797)基于 `main` 的 `a4ec243455`。
+
+### 问题
+
+每次 `writers:acquire` 都会锁住租户的 placement 和 publication 两行 guard，直到提交。同一租户里大量 idle 释放的 Session 同时被唤醒时，都会排在这两行上。2026-12-18 的实验室复测中，W4 单租户 acquire p99 是同 K 多租户对照组的 5.9–10.6 倍，而 W4 的输入全部是 SEALED head。
+
+### 决定
+
+当获取写权不带生命周期授权、Session 已有 `MANAGED_SESSION` head、并且 Session 的存储不是 EXTERNAL 或 EPHEMERAL 时，跳过两把租户锁。其余获取保持原样，在 Session 根之前拿租户锁。
+
+- **为什么能在加锁前判断 head。**没有任何路径会删除 head 行；`head_kind` 只会从 `HARNESS` 变成 `MANAGED_SESSION`，而且只在 `acquire` 内部发生。
+- **为什么租户锁原来的理由已不成立。**事务运行在 READ COMMITTED，drain 检查不加间隙锁，也不需要在等锁之后才建立快照。没有 head 的获取继续拿 publication 锁，因为它仍是与进行中删除之间唯一的排序点。
+- **不拿租户锁时由什么排序。**生命周期操作、退役和删除在读写 writer 归属之前，都会先锁 Session 根或 head。迁移 fence 是 `ma_storage` 别名行上的一列，获取写权会对这一行加共享锁；存储维护会写获取写权加共享锁的 owner 行；外部工作区退役会对每个成员的 Session 行加共享锁。
+- **为什么外部存储继续拿租户锁。**外部工作区的执行成员管理（`JdbcWorkspaceExecutionStore.external`）先拿 placement，再给 `ma_storage_owner` 行加排他锁，然后给 Session 行加共享锁。不拿租户锁的获取写权会持有 Session 行、再给同一 owner 行加共享锁，两者在同一 Session 上会死锁。LOCAL 存储和无存储的 Session 没有发现这样的路径。
+
+### 风险
+
+- **审计遗漏了更深的加锁顺序倒置。**由下面的 MySQL 竞争测试和 W4 复测中的死锁计数兜底。
+- **排在退役后面的顺序。**排队的重新获取和排队的退役现在都在 Session 根上等待，而不是在租户锁上。无论谁先，提交的都是一个串行结果：已退役的 Session 拒绝 writer，或者存活的 writer 让退役被拒绝。
+- **加锁前读取存储类型之后存储类型发生变化**，最坏情况是一个由 InnoDB 检测出的死锁；排序靠的是行锁，而不是租户锁。
+
+### 验证与验收
+
+- **固定测试。**`WriterReacquisitionGuardsMySqlIT` 中的 `reacquisitionQueuedBehindARetirementIsRefused`、`retirementQueuedBehindAReacquisitionSeesTheWriter` 和 `externalStorageReacquisitionWaitsForMembershipInsteadOfDeadlocking`；最后一条在去掉存储类型排除条件后会在 owner 行上死锁。`ManagedSessionGuardConvoyIT.heldTenantGuardsDoNotWedgeUnrelatedSessions`：两把租户锁被持有时，重新获取能完成，首次获取仍返回 `tenant_guard_contended`。`writerAcquisitionOrdersPlacementBeforeTheDrainFence` 现在用首次获取来跑持有 placement 的那一步。
+- **W4 复测，待进行。**单租户和 K 租户冷唤醒，K = 20、50、100、200：acquire p99 比值低于 2 倍门槛，死锁和 `tenant_guard_contended` 都为 0，并记录每个 Session 的存储类型。

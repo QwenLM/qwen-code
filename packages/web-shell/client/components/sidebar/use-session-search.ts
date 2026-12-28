@@ -42,6 +42,7 @@ export interface SessionSearchOptions {
     trusted?: boolean;
     displayName?: string;
     ssh?: DaemonWorkspaceCapability['ssh'];
+    primary?: boolean;
   }[];
   initialSessions: readonly DaemonSessionSummary[];
   primaryWorkspaceCwd?: string;

@@ -192,6 +192,7 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
       kind: 'ok',
       unresolvedReviewThreads: 0,
       approvedBy: [],
+      changesRequestedBy: [],
     });
   });
 
@@ -226,6 +227,7 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
       kind: 'ok',
       unresolvedReviewThreads: 0,
       approvedBy: [],
+      changesRequestedBy: [],
     });
     expect(partial.get('https://github.com/o/r/pull/99')).toEqual({
       kind: 'failed',

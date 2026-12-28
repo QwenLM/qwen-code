@@ -37,11 +37,8 @@ export function readMode(): ModeChoice {
 }
 
 export function resolveMode(choice: ModeChoice) {
-  return choice === 'system'
-    ? window.matchMedia(SYSTEM_DARK).matches
-      ? 'dark'
-      : 'light'
-    : choice;
+  if (choice === 'light' || choice === 'dark') return choice;
+  return window.matchMedia?.(SYSTEM_DARK).matches === false ? 'light' : 'dark';
 }
 
 export function readAppearance(): Appearance {
@@ -76,6 +73,7 @@ export function readAppearance(): Appearance {
       light: resolvePreset('light', raw?.light),
       dark: resolvePreset('dark', raw?.dark),
       overrides,
+      ...(raw?.showMobileBrandName === false && { showMobileBrandName: false }),
     };
   } catch {
     return {};

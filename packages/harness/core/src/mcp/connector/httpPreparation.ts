@@ -12,7 +12,7 @@ import type {
   AuthProvider,
   OAuthClientProvider,
 } from '@modelcontextprotocol/client';
-import type { MCPServerConfig } from '../mcpServerConfig.js';
+import { getMcpProcessEnvironment, type MCPServerConfig } from '../mcpServerConfig.js';
 import { McpOAuthTokenProvider } from './oauth/token-provider.js';
 import { MCPOAuthTokenStorage } from '../oauth-token-storage.js';
 import { runLogger } from '../../utils/runLogger.js';
@@ -37,7 +37,7 @@ export async function prepareHttpConnection(
   ctx.signal?.throwIfAborted();
   const { serverName, config } = request;
   const pluginEnv = getPluginEnvironment(config.plugin);
-  const urlExpansionEnv = { ...process.env, ...pluginEnv };
+  const urlExpansionEnv = { ...getMcpProcessEnvironment(config), ...pluginEnv };
   const expandedUrl = config.url
     ? expandMcpEnvVars(config.url, urlExpansionEnv)
     : undefined;
@@ -66,6 +66,7 @@ export async function prepareHttpConnection(
     hasStaticAuthorization(dynamicHeaders);
 
   let authProvider: AuthProvider | OAuthClientProvider | undefined;
+  let tokenProvider: McpOAuthTokenProvider | undefined;
   if (!staticAuth) {
     // Connecting is where credentials stored the old way move to this
     // server's key; reads elsewhere only look. Static credentials never
@@ -76,7 +77,7 @@ export async function prepareHttpConnection(
     if (expandedConfig.oauth?.enabled) {
       // A dynamic provider lets the SDK transport refresh tokens per
       // request, so a token expiring mid-session does not fail the call.
-      const tokenProvider = new McpOAuthTokenProvider(
+      tokenProvider = new McpOAuthTokenProvider(
         serverName,
         expandedConfig.oauth,
         tokenStorage,
@@ -96,7 +97,7 @@ export async function prepareHttpConnection(
     } else {
       // Still use a dynamic provider so the SDK transport can handle
       // 401 → token refresh for servers with stored OAuth credentials.
-      const tokenProvider = new McpOAuthTokenProvider(
+      tokenProvider = new McpOAuthTokenProvider(
         serverName,
         {},
         tokenStorage,
@@ -123,7 +124,7 @@ export async function prepareHttpConnection(
         ctx.cliConfig.sanitizationConfig,
       ),
       authProvider,
-      fetch: createMcpTransportFetch(config),
+      fetch: createMcpTransportFetch(config, tokenProvider?.getAuthError),
     },
   };
 }

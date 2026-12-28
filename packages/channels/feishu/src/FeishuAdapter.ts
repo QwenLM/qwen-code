@@ -35,6 +35,7 @@ import type {
   Envelope,
   ChannelAgentBridge,
   ChannelOutputSegmentContext,
+  ChannelResponseOutcome,
   ChannelOutputSegmentEndReason,
   ChannelUserInputRequestContext,
   UserInputPresentationResult,
@@ -1857,6 +1858,7 @@ export class FeishuChannel extends ChannelBase {
     fullText: string,
     sessionId: string,
     segment?: ChannelOutputSegmentContext,
+    outcome?: ChannelResponseOutcome,
   ): Promise<void> {
     const sourceLabel =
       segment?.sourceLabel ?? this.getResponseSourceLabel(sessionId);
@@ -1881,14 +1883,14 @@ export class FeishuChannel extends ChannelBase {
 
     // Prepend greeting with sender name
     const atSender = this.msgToSenderName.get(inboundMsgId);
-    const completedLabel = this.statusLabelFor('completed');
-    const completedSuffix = `\n\n---\n*${completedLabel}*`;
+    const statusLabel = this.statusLabelFor(outcome?.type ?? 'completed');
+    const statusSuffix = `\n\n---\n*${statusLabel}*`;
     const atPrefix = atSender ? `${atSender}\n\n` : '';
     // Enforce card size limit to avoid wasted API round-trips; reserve room
-    // for the greeting prefix and the completed status block.
+    // for the greeting prefix and the terminal status block.
     const displayText =
       atPrefix +
-      this.truncateCardText(fullText, atPrefix.length + completedSuffix.length);
+      this.truncateCardText(fullText, atPrefix.length + statusSuffix.length);
 
     // Mark as finalizing to prevent concurrent updates/create from timers
     if (cardState) cardState.finalizing = true;
@@ -1940,7 +1942,7 @@ export class FeishuChannel extends ChannelBase {
         displayText,
         true,
         inboundMsgId,
-        completedLabel,
+        statusLabel,
       );
       if (
         await this.finalizeStoppedCardUpdate(inboundMsgId, cardState, chatId)
@@ -1958,7 +1960,7 @@ export class FeishuChannel extends ChannelBase {
           noTableText,
           true,
           inboundMsgId,
-          completedLabel,
+          statusLabel,
         );
         if (
           await this.finalizeStoppedCardUpdate(inboundMsgId, cardState, chatId)
@@ -1974,7 +1976,7 @@ export class FeishuChannel extends ChannelBase {
             truncated + '\n\n---\n*内容过长，已截断*',
             true,
             inboundMsgId,
-            completedLabel,
+            statusLabel,
           );
           if (
             await this.finalizeStoppedCardUpdate(
@@ -2017,7 +2019,7 @@ export class FeishuChannel extends ChannelBase {
         displayText,
         true,
         inboundMsgId,
-        completedLabel,
+        statusLabel,
       );
       if (
         await this.finalizeStoppedCardUpdate(inboundMsgId, cardState, chatId)

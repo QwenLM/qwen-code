@@ -8,15 +8,26 @@ export interface ConversationSearchMatch {
   snippet: string;
   matchStart: number;
   matchEnd: number;
+  /** Full visible-text length when the match hint is shorter than the selection. */
+  matchLength?: number;
 }
 
-export function createConversationSearchSnippet(
-  text: string,
+export function escapeConversationSearchQuery(query: string): string {
+  return query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function compileConversationSearchPattern(
   query: string,
-): ConversationSearchMatch | undefined {
+): RegExp | undefined {
   if (!query) return undefined;
-  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(escaped, 'iu').exec(text);
+  return new RegExp(escapeConversationSearchQuery(query), 'iu');
+}
+
+export function findConversationSearchMatch(
+  text: string,
+  pattern: RegExp,
+): ConversationSearchMatch | undefined {
+  const match = pattern.exec(text);
   if (!match) return undefined;
   const start = Math.max(0, match.index - 60);
   const prefix = start > 0 ? '…' : '';
@@ -26,4 +37,13 @@ export function createConversationSearchSnippet(
     matchStart: prefix.length + match.index - start,
     matchEnd: prefix.length + match.index - start + match[0].length,
   };
+}
+
+export function createConversationSearchSnippet(
+  text: string,
+  query: string,
+): ConversationSearchMatch | undefined {
+  const pattern = compileConversationSearchPattern(query);
+  if (!pattern) return undefined;
+  return findConversationSearchMatch(text, pattern);
 }

@@ -25,6 +25,13 @@ const lines = readline.createInterface({ input: process.stdin });
 lines.on('line', (line) => {
   const message = JSON.parse(line);
 
+  if (
+    message.method === 'server/discover' &&
+    process.env['MCP_TIMEOUT_FIXTURE_IGNORE_DISCOVER'] === '1'
+  ) {
+    return;
+  }
+
   if (message.method === 'initialize') {
     setTimeout(() => {
       send({

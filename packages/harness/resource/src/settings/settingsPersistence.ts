@@ -48,6 +48,10 @@ export interface SettingsWriteResult {
 
 export interface SettingsMutationOptions {
   newFileMode?: number;
+  /** Trusted root supplied by the owner of the settings scope. */
+  writeRoot?: string;
+  /** Other settings files that this scope must never target. */
+  protectedPaths?: readonly string[];
   onInfrastructureError?: (
     stage: 'lock-compromised' | 'unlock',
     path: string,
@@ -117,13 +121,37 @@ function randomLockWait(): number {
 }
 
 function acquireSettingsLock(
-  logicalPath: string,
+  target: ReturnType<typeof prepareWriteTarget>,
   options: SettingsMutationOptions,
 ): () => void {
   const deadline = performance.now() + LOCK_WAIT_TIMEOUT_MS;
+  // 创建、续期或移除锁之前，确认父目录仍是最初校验的目录。
+  const checkParent = () => {
+    if (!target.hasSameParent()) throw settingsTargetChanged();
+  };
+  const lockFs = {
+    ...fs,
+    mkdirSync: (...args: Parameters<typeof fs.mkdirSync>) => {
+      checkParent();
+      return fs.mkdirSync(...args);
+    },
+    rmdirSync: (...args: Parameters<typeof fs.rmdirSync>) => {
+      checkParent();
+      return fs.rmdirSync(...args);
+    },
+    utimesSync: (...args: Parameters<typeof fs.utimesSync>) => {
+      checkParent();
+      if (!lstatIfExists(String(args[0]))?.isDirectory()) {
+        throw settingsTargetChanged();
+      }
+      return fs.utimesSync(...args);
+    },
+  };
   while (true) {
+    target.revalidate(false);
     try {
-      return lockSync(logicalPath, {
+      return lockSync(target.target, {
+        fs: lockFs,
         realpath: false,
         retries: 0,
         stale: LOCK_STALE_MS,
@@ -131,7 +159,7 @@ function acquireSettingsLock(
         onCompromised: (error) => {
           reportInfrastructureFailure(
             'lock-compromised',
-            logicalPath,
+            target.target,
             error,
             options,
           );
@@ -146,56 +174,174 @@ function acquireSettingsLock(
   }
 }
 
-function lstatIfExists(filePath: string): fs.Stats | undefined {
-  try {
-    return fs.lstatSync(filePath);
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return undefined;
-    throw error;
-  }
+function lstatIfExists(filePath: string): fs.BigIntStats | undefined {
+  return fs.lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
 }
 
-function resolveWriteTarget(logicalPath: string): string {
-  let candidate = logicalPath;
-  const visited = new Set<string>();
-
-  for (let depth = 0; depth < 40; depth += 1) {
-    const normalized = path.normalize(path.resolve(candidate));
-    if (visited.has(normalized)) {
-      const error = new Error('Settings symlink cycle detected');
-      (error as NodeJS.ErrnoException).code = 'ELOOP';
-      throw error;
-    }
-    visited.add(normalized);
-
-    const metadata = lstatIfExists(normalized);
-    if (!metadata?.isSymbolicLink()) return normalized;
-    const target = fs.readlinkSync(normalized);
-    candidate = path.isAbsolute(target)
-      ? target
-      : path.resolve(path.dirname(normalized), target);
-  }
-
-  const error = new Error('Settings symlink chain is too deep');
-  (error as NodeJS.ErrnoException).code = 'ELOOP';
-  throw error;
-}
-
-function settingsLockPath(logicalPath: string): string {
-  const target = resolveWriteTarget(logicalPath);
+function resolveWriteTarget(logicalPath: string, links = 0): string {
   try {
-    return fs.realpathSync(target);
+    return fs.realpathSync.native(logicalPath);
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') throw error;
-    try {
-      return path.join(
-        fs.realpathSync(path.dirname(target)),
-        path.basename(target),
-      );
-    } catch (parentError) {
-      if (errorCode(parentError) !== 'ENOENT') throw parentError;
-      return target;
+    // 新文件也需要确定实际写入位置。先解析父目录，再沿悬空链接定位将创建的文件。
+    const parent = path.dirname(logicalPath);
+    if (parent === logicalPath) throw error;
+    const resolvedParent = resolveWriteTarget(parent, links);
+    const candidate = path.join(resolvedParent, path.basename(logicalPath));
+    if (!lstatIfExists(candidate)?.isSymbolicLink()) return candidate;
+    if (links >= 40) {
+      throw Object.assign(new Error('Settings symlink chain is too deep'), {
+        code: 'ELOOP',
+      });
     }
+    return resolveWriteTarget(
+      path.resolve(resolvedParent, fs.readlinkSync(candidate)),
+      links + 1,
+    );
+  }
+}
+
+function isWithinRoot(root: string, filePath: string): boolean {
+  const relative = path.relative(root, filePath);
+  return (
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+function sameFileIdentity(left?: fs.BigIntStats, right?: fs.BigIntStats): boolean {
+  if (!left || !right) return left === right;
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+function sameFileRevision(left?: fs.BigIntStats, right?: fs.BigIntStats): boolean {
+  // 原地编辑会保留文件身份，因此还需要比较时间戳和大小。
+  return (
+    sameFileIdentity(left, right) &&
+    left?.mtimeNs === right?.mtimeNs &&
+    left?.ctimeNs === right?.ctimeNs &&
+    left?.size === right?.size
+  );
+}
+
+function settingsTargetChanged() {
+  return Object.assign(new Error('Settings target changed during the write'), {
+    code: 'EAGAIN',
+  });
+}
+
+function inspectWriteTarget(
+  logicalPath: string,
+  options: SettingsMutationOptions,
+) {
+  const root =
+    options.writeRoot && resolveWriteTarget(path.resolve(options.writeRoot));
+  // 创建目录用的是逻辑配置路径解析出的父目录，锁和临时文件放在最终目标旁边。
+  // 因此，这两个父目录都需要校验。
+  const logicalParent = resolveWriteTarget(path.dirname(logicalPath));
+  const target = resolveWriteTarget(logicalPath);
+  const parent = path.dirname(target);
+  const file = lstatIfExists(target);
+  if (file && !file.isFile()) {
+    throw Object.assign(new Error('Settings target is not a regular file'), {
+      code: 'EINVAL',
+    });
+  }
+  if (
+    (root &&
+      (!isWithinRoot(root, logicalParent) || !isWithinRoot(root, parent))) ||
+    options.protectedPaths?.some((protectedPath) => {
+      const resolved = resolveWriteTarget(path.resolve(protectedPath));
+      // 比较文件身份也能识别指向受保护文件的硬链接。
+      return (
+        path.relative(resolved, target) === '' ||
+        (file && sameFileIdentity(file, lstatIfExists(resolved)))
+      );
+    })
+  ) {
+    throw Object.assign(new Error('Settings target is outside its write scope'), {
+      code: 'EACCES',
+    });
+  }
+  return {
+    root,
+    logicalParent,
+    target,
+    file,
+    directory: lstatIfExists(parent),
+  };
+}
+
+function assertSameTarget(
+  current: ReturnType<typeof inspectWriteTarget>,
+  expected: ReturnType<typeof inspectWriteTarget>,
+  checkFile: boolean,
+): void {
+  if (
+    current.root !== expected.root ||
+    current.logicalParent !== expected.logicalParent ||
+    current.target !== expected.target ||
+    (checkFile && !sameFileRevision(current.file, expected.file)) ||
+    (expected.directory &&
+      !sameFileIdentity(current.directory, expected.directory))
+  ) {
+    throw settingsTargetChanged();
+  }
+}
+
+function prepareWriteTarget(
+  logicalPath: string,
+  options: SettingsMutationOptions,
+  createDirectory = true,
+) {
+  let prepared = inspectWriteTarget(logicalPath, options);
+  // Create only the logical config directory, as before. A dangling file link
+  // whose destination has no parent remains an error.
+  if (createDirectory && !lstatIfExists(prepared.logicalParent)) {
+    fs.mkdirSync(prepared.logicalParent, { recursive: true });
+    const afterMkdir = inspectWriteTarget(logicalPath, options);
+    assertSameTarget(afterMkdir, prepared, false);
+    prepared = afterMkdir;
+  }
+  if (!prepared.directory?.isDirectory()) {
+    throw Object.assign(
+      new Error('Settings target directory is missing or invalid'),
+      { code: 'ENOENT' },
+    );
+  }
+  const parent = path.dirname(prepared.target);
+  const writeTarget = {
+    ...prepared,
+    hasSameParent: () => sameFileIdentity(lstatIfExists(parent), prepared.directory),
+    revalidate(checkFile = true) {
+      const latest = inspectWriteTarget(logicalPath, options);
+      assertSameTarget(latest, writeTarget, checkFile);
+      // 加锁阶段允许采用同一目标的较新版本。读取后，提交时必须与该版本一致。
+      if (!checkFile) writeTarget.file = latest.file;
+    },
+  };
+  return writeTarget;
+}
+
+function readWriteTarget(target: ReturnType<typeof prepareWriteTarget>): string {
+  if (!target.file) return '{}\n';
+  const flags =
+    process.platform === 'win32'
+      ? fs.constants.O_RDONLY
+      : fs.constants.O_RDONLY |
+        fs.constants.O_NONBLOCK |
+        (fs.constants.O_NOFOLLOW ?? 0);
+  const descriptor = fs.openSync(target.target, flags);
+  try {
+    // 读取前校验已打开的文件，确认它仍是先前检查过的目标。
+    const opened = fs.fstatSync(descriptor, { bigint: true });
+    if (!opened.isFile() || !sameFileRevision(opened, target.file)) {
+      throw settingsTargetChanged();
+    }
+    return fs.readFileSync(descriptor, 'utf8');
+  } finally {
+    fs.closeSync(descriptor);
   }
 }
 
@@ -237,11 +383,16 @@ function flushFile(descriptor: number): void {
   }
 }
 
-function renameTemporaryFile(temporaryPath: string, targetPath: string): void {
+function renameTemporaryFile(
+  temporaryPath: string,
+  target: ReturnType<typeof prepareWriteTarget>,
+): void {
   const attempts = process.platform === 'win32' ? WINDOWS_RENAME_ATTEMPTS : 1;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    // 每次重命名前都复核目标，Windows 等待重试后也一样。
+    target.revalidate();
     try {
-      fs.renameSync(temporaryPath, targetPath);
+      fs.renameSync(temporaryPath, target.target);
       return;
     } catch (error) {
       const retryable =
@@ -255,26 +406,23 @@ function renameTemporaryFile(temporaryPath: string, targetPath: string): void {
 }
 
 function writeFileAtomicSync(
-  logicalPath: string,
+  target: ReturnType<typeof prepareWriteTarget>,
   content: string,
-  options: SettingsMutationOptions = {},
+  newFileMode = 0o666,
 ): void {
-  const targetPath = resolveWriteTarget(logicalPath);
-  const targetMetadata = lstatIfExists(targetPath);
-  if (targetMetadata && !targetMetadata.isFile()) {
-    const error = new Error('Settings target is not a regular file');
-    (error as NodeJS.ErrnoException).code = 'EINVAL';
-    throw error;
-  }
-
-  const existingMode =
-    targetMetadata === undefined ? undefined : targetMetadata.mode & 0o7777;
-  const mode = existingMode ?? options.newFileMode ?? 0o666;
-  const { descriptor, temporaryPath } = createTemporaryFile(targetPath, mode);
+  target.revalidate();
+  const existingMode = target.file
+    ? Number(target.file.mode & 0o7777n)
+    : undefined;
+  const { descriptor, temporaryPath } = createTemporaryFile(
+    target.target,
+    existingMode ?? newFileMode,
+  );
   let descriptorOpen = true;
   let committed = false;
 
   try {
+    target.revalidate();
     fs.writeFileSync(descriptor, content, 'utf8');
     if (existingMode !== undefined && process.platform !== 'win32') {
       fs.fchmodSync(descriptor, existingMode);
@@ -282,7 +430,7 @@ function writeFileAtomicSync(
     flushFile(descriptor);
     fs.closeSync(descriptor);
     descriptorOpen = false;
-    renameTemporaryFile(temporaryPath, targetPath);
+    renameTemporaryFile(temporaryPath, target);
     committed = true;
   } finally {
     if (descriptorOpen) {
@@ -294,11 +442,43 @@ function writeFileAtomicSync(
     }
     if (!committed) {
       try {
-        fs.unlinkSync(temporaryPath);
+        // 父目录被替换后，同一个路径可能已经指向另一个文件。
+        if (target.hasSameParent()) {
+          fs.unlinkSync(temporaryPath);
+        }
       } catch {
         // Cleanup is best-effort and cannot replace the persistence error.
       }
     }
+  }
+}
+
+/** Atomically replace a scoped settings document with already serialized content. */
+export function writeScopedSettingsFile(
+  filePath: string,
+  content: string,
+  options: SettingsMutationOptions & { writeRoot: string },
+): void {
+  writeFileAtomicSync(
+    prepareWriteTarget(path.resolve(filePath), options, false),
+    content,
+    options.newFileMode,
+  );
+}
+
+/** 供调用方预检写入范围，实际写入时还会复核目标。 */
+export function canWriteScopedSettingsFile(
+  filePath: string,
+  options: SettingsMutationOptions & { writeRoot: string },
+): boolean {
+  try {
+    const { directory, target, logicalParent } = inspectWriteTarget(
+      path.resolve(filePath),
+      options,
+    );
+    return directory?.isDirectory() ?? path.dirname(target) === logicalParent;
+  } catch {
+    return false;
   }
 }
 
@@ -307,9 +487,10 @@ export function mutateSettingsFile(
   mutation: SettingsFileMutation,
   options: SettingsMutationOptions = {},
 ): SettingsWriteResult {
-  const normalizedPath = path.normalize(path.resolve(logicalPath));
-  fs.mkdirSync(path.dirname(normalizedPath), { recursive: true });
-  const lockPath = settingsLockPath(normalizedPath);
+  // 设置源按逻辑路径接收事件。指向同一实际路径的符号链接共用一把锁。
+  const normalizedPath = path.resolve(logicalPath);
+  const target = prepareWriteTarget(normalizedPath, options);
+  const lockPath = target.target;
   if (activeMutations.has(lockPath)) {
     const error = new Error('Reentrant settings mutation is not allowed');
     (error as NodeJS.ErrnoException).code = 'ELOCKED';
@@ -321,9 +502,10 @@ export function mutateSettingsFile(
   let sourceUpdated = false;
 
   try {
-    release = acquireSettingsLock(lockPath, options);
-    const exists = fs.existsSync(normalizedPath);
-    const rawJson = exists ? fs.readFileSync(normalizedPath, 'utf8') : '{}\n';
+    release = acquireSettingsLock(target, options);
+    target.revalidate(false);
+    const exists = target.file !== undefined;
+    const rawJson = readWriteTarget(target);
     let parsed: unknown;
     try {
       parsed = parse(stripBOM(rawJson));
@@ -345,6 +527,7 @@ export function mutateSettingsFile(
     const latest = parsed as Record<string | symbol, unknown>;
     const changed = mutation(latest);
     if (!changed) {
+      target.revalidate();
       publishSettingsFileWrite(
         normalizedPath,
         exists ? rawJson : undefined,
@@ -359,7 +542,7 @@ export function mutateSettingsFile(
     }
 
     const nextRawJson = stringify(latest, null, 2);
-    writeFileAtomicSync(normalizedPath, nextRawJson, options);
+    writeFileAtomicSync(target, nextRawJson, options.newFileMode);
     const writeId = randomUUID();
     publishSettingsFileWrite(normalizedPath, nextRawJson, true, writeId);
     sourceUpdated = true;

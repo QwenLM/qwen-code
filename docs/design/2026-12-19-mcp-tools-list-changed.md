@@ -41,7 +41,7 @@ qwen-code ignores the notification. Tools that a server adds stay invisible unti
 - Updating the tool copies of subagents that are already running.
 - `qwen serve`'s managed MCP runtime, which already marks its catalog stale on these notifications; `packages/harness`; and the probes of `qwen mcp list`.
 - Servers reached through the control channel: SDK MCP servers, and MCP servers hosted by a daemon client such as the browser extension. Their transport delivers only the replies to qwen-code's own requests, so a notification from them never arrives.
-- A server that offers no tools, prompts or resources at startup. As today, discovery treats an empty server as failed and closes the connection, so its notifications cannot arrive. See decision 8.
+- A server that offers no tools, prompts or resources at startup. As today, discovery treats an empty server as failed and closes the connection, so its notifications cannot arrive. See decision 8. An exception was added later: a server that offers [MCP Events](2026-12-20-mcp-events.md) stays connected when its listings succeed and are empty.
 
 ## Design
 
@@ -85,7 +85,7 @@ The design needs no debounce timer and no per-notification revision number.
 - The refresh calls the same function as startup discovery, `discoverToolsWithMetadata`. It therefore has the same conversion, pagination bounds, duplicate-name rule and retries for transient errors.
   - The standalone owner applies `includeTools`, `excludeTools` and `trust` during the listing, as `discover()` does.
   - The pool lists unfiltered, and each session view filters, as at spawn.
-- The refresh lists tools only, and it does not go through `discoverAndReturn`. So it has no prompt or resource reads, no "empty server" check, no status change and no last-error record. A server that removes every tool ends up with an empty set. It stays connected, but as at startup, the next reconnect or restart treats it as failed if it also offers no prompts or resources.
+- The refresh lists tools only, and it does not go through `discoverAndReturn`. So it has no prompt or resource reads, no "empty server" check, no status change and no last-error record. A server that removes every tool ends up with an empty set. It stays connected, but as at startup, the next reconnect or restart treats it as failed if it also offers no prompts, resources or events.
 - The refresh calls the listing in a re-list mode. It rethrows a failure instead of returning an empty list, and on 2026-07-28 connections it skips the SDK's cached listing (`cacheMode: 'refresh'`), as the SDK's own refresh does. The SDK already drops the cached list when the notification arrives; the re-list does not depend on that drop having finished.
 - Startup attaches MCP App display metadata that it takes from the resource listing. The refresh does not list resources, so it uses the resources from the last discovery on the same connection.
 - Qwen Code waits for each refresh up to the server's discovery timeout (`discoveryTimeoutFor`, 30 s for stdio, 5 s for remote servers, or the server's `discoveryTimeoutMs`). A timeout counts as a failed refresh. Qwen Code discards the late result, and the SDK may still be waiting for the response.

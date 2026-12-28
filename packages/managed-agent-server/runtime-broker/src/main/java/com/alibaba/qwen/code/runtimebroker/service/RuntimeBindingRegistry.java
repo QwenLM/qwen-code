@@ -24,6 +24,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
@@ -35,6 +36,7 @@ final class RuntimeBindingRegistry {
     private final ConcurrentMap<String, LiveBinding> liveBindings = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CompletableFuture<BindingContext>> bindingOperations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CompletableFuture<SessionContext>> sessions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Long> observationClaims = new ConcurrentHashMap<>();
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeProvisioner provisioner;
     private final RuntimeSessionRepository sessionRepository;
@@ -42,6 +44,7 @@ final class RuntimeBindingRegistry {
     private final String brokerOwnerId;
     private final Duration operationLeaseDuration;
     private final Clock clock;
+    private Consumer<String> workerFailure = ignored -> {};
 
     RuntimeBindingRegistry(RuntimeBindingRepository bindingRepository,
             RuntimeProvisioner provisioner, RuntimeSessionRepository sessionRepository,
@@ -54,6 +57,14 @@ final class RuntimeBindingRegistry {
         this.brokerOwnerId = brokerOwnerId;
         this.operationLeaseDuration = operationLeaseDuration;
         this.clock = clock;
+    }
+
+    void setWorkerFailure(Consumer<String> workerFailure) {
+        this.workerFailure = workerFailure;
+    }
+
+    void workerFailed(String bindingId) {
+        workerFailure.accept(bindingId);
     }
 
     RuntimeBindingRecord findLatestBindingByHarnessSession(
@@ -180,6 +191,14 @@ final class RuntimeBindingRegistry {
         sessions.remove(runtimeSessionId, context);
     }
 
+    void removeSession(String runtimeSessionId, RuntimeBindingRecord binding) {
+        CompletableFuture<SessionContext> current = sessions.get(runtimeSessionId);
+        if (current != null && current.isDone() && !current.isCompletedExceptionally()
+                && current.join().binding().sameIdentity(binding)) {
+            sessions.remove(runtimeSessionId, current);
+        }
+    }
+
     void removeSession(String runtimeSessionId) {
         sessions.remove(runtimeSessionId);
     }
@@ -295,8 +314,30 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    /** Marks a claim whose operation only observes the Worker, so close() may free it at any point. */
+    void trackObservationClaim(RuntimeBindingRecord claimed) {
+        observationClaims.put(claimed.getBindingId(), claimed.getOperationGeneration());
+    }
+
+    /** The operation may change the Worker from here on, so close() must leave its claim to lapse. */
+    void untrackObservationClaim(String bindingId) {
+        observationClaims.remove(bindingId);
+    }
+
+    void releaseObservationClaims() {
+        for (var claim : observationClaims.entrySet()) {
+            try {
+                bindingRepository.releaseOperation(claim.getKey(), brokerOwnerId, claim.getValue());
+            } catch (RuntimeException ignored) {
+                // An unreachable database must not hold up shutdown once per claim; the rest lapse.
+                return;
+            }
+        }
+    }
+
     void releaseOperationQuietly(String bindingId,
             long operationGeneration) {
+        observationClaims.remove(bindingId, operationGeneration);
         try {
             bindingRepository.releaseOperation(bindingId, brokerOwnerId,
                     operationGeneration);
@@ -352,10 +393,6 @@ final class RuntimeBindingRegistry {
         // belong to whoever holds this, so a concurrent caller joins it
         // instead of sweeping against it and reading its own attempts busy.
         private CompletableFuture<Boolean> releaseAttempt;
-        // The latest acquire's mount claim: only that acquirer may hand the
-        // mount back (#13800). Volatile for lock-free pre-checks; writers still
-        // hold guard so mutations serialize with releaseMountAfterSweep.
-        private volatile String mountClaim;
 
         SessionContext(RuntimeSession session, RuntimeBindingRecord binding,
                 RuntimeLease lease) {
@@ -406,19 +443,6 @@ final class RuntimeBindingRegistry {
             }
         }
 
-        String mountClaim() {
-            return mountClaim;
-        }
-
-        void mountClaim(String next) {
-            lock();
-            try {
-                mountClaim = next;
-            } finally {
-                unlock();
-            }
-        }
-
         boolean hasActiveControl() {
             return activeControls > 0;
         }
@@ -431,6 +455,17 @@ final class RuntimeBindingRegistry {
             lock();
             try {
                 release = next;
+            } finally {
+                unlock();
+            }
+        }
+
+        void clearRelease(CompletableFuture<Boolean> expected) {
+            lock();
+            try {
+                if (release == expected) {
+                    release = null;
+                }
             } finally {
                 unlock();
             }

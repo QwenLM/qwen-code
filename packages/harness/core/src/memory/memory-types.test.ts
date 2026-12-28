@@ -63,22 +63,29 @@ describe('memory-types skill', () => {
     includeIndexContent: false,
   };
 
-  it.each(['full', 'lean'] as const)(
-    'uses skill loading by default in %s without inlining the detailed body',
-    (variant) => {
-      const prompt = buildMemoryPromptBody(options, variant);
-      expect(prompt).toContain(MEMORY_TYPES_SUMMARY.join('\n'));
-      expect(prompt).toContain(
-        'When you need detailed memory type definitions, invoke the `memory-types` skill',
-      );
-      expect(prompt).toContain('Re-load it after compaction');
-      expect(prompt).not.toContain('Before creating or updating a memory');
-      expect(prompt).not.toContain('<types>');
-      expect(prompt).not.toContain('## How to save memories');
-      expect(prompt).not.toContain('## What NOT to save in memory');
-      expect(prompt).not.toContain('metadata:');
-    },
-  );
+  it('uses skill loading in full and inlines compact schema in lean', () => {
+    const full = buildMemoryPromptBody(options, 'full');
+    expect(full).toContain(MEMORY_TYPES_SUMMARY.join('\n'));
+    expect(full).toContain(
+      'When you need detailed memory type definitions, invoke the `memory-types` skill',
+    );
+    expect(full).toContain('Re-load it after compaction');
+    expect(full).not.toContain('Before creating or updating a memory');
+    expect(full).not.toContain('<types>');
+    expect(full).not.toContain('## How to save memories');
+    expect(full).not.toContain('## What NOT to save in memory');
+    expect(full).not.toContain('metadata:');
+
+    const lean = buildMemoryPromptBody(options, 'lean');
+    expect(lean).not.toContain('invoke the `memory-types` skill');
+    expect(lean).toContain(
+      'metadata:\n  type: user | feedback | project | reference',
+    );
+    expect(lean).toContain('`user`: who the user is');
+    expect(lean).not.toContain('<types>');
+    expect(lean).not.toContain('## How to save memories');
+    expect(lean).not.toContain('## What NOT to save in memory');
+  });
 
   it('keeps the complete type definitions in the skill body', async () => {
     const body = await getMemoryTypesBody();
@@ -90,7 +97,7 @@ describe('memory-types skill', () => {
     expect(body).not.toContain('<when_to_save>');
   });
 
-  it('reports skill for both bundles while preserving SDK-provided instructions', async () => {
+  it('reports skill for full and lean for lean while preserving SDK-provided instructions', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'memory-types-'));
     tempDirs.push(dir);
     const config = {
@@ -101,12 +108,16 @@ describe('memory-types skill', () => {
     // Prompt construction does not probe tools, permissions, or a separate gate.
     const ctx = { config } as AgentLoopContext;
     const native = createMemoryPromptInput(ctx, 'default', 'headless')!;
-    for (const bundle of ['full', 'lean'] as const) {
-      expect(native.versionForBundle?.(bundle)).toBe('skill');
-      expect(await native.computeForBundle(bundle)).toContain(
-        'invoke the `memory-types` skill',
-      );
-    }
+    expect(native.versionForBundle?.('full')).toBe('skill');
+    expect(await native.computeForBundle('full')).toContain(
+      'invoke the `memory-types` skill',
+    );
+    expect(native.versionForBundle?.('lean')).toBe('lean');
+    const leanBody = await native.computeForBundle('lean');
+    expect(leanBody).not.toContain('invoke the `memory-types` skill');
+    expect(leanBody).toContain(
+      'metadata:\n  type: user | feedback | project | reference',
+    );
 
     const generated = createMemoryPromptInput(ctx, 'default', 'sdk', {
       owner: 'sdk',
@@ -114,7 +125,7 @@ describe('memory-types skill', () => {
       promptsByBundle: { full: 'FULL SDK MEMORY', lean: 'LEAN SDK MEMORY' },
     })!;
     expect(generated.versionForBundle?.('full')).toBe('skill');
-    expect(generated.versionForBundle?.('lean')).toBe('skill');
+    expect(generated.versionForBundle?.('lean')).toBe('lean');
     expect(await generated.computeForBundle('full')).toBe('FULL SDK MEMORY');
     expect(await generated.computeForBundle('lean')).toBe('LEAN SDK MEMORY');
 
