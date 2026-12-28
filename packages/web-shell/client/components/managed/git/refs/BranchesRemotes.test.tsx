@@ -398,6 +398,40 @@ it('explains names that fall outside the managed server grammar instead of silen
   expect(removeButtons[0]?.disabled).toBe(true);
 });
 
+it('clears branch drafts when a failed refresh is followed by a new target binding', async () => {
+  call
+    .mockReset()
+    .mockResolvedValueOnce({
+      operation: 'refs',
+      data: { ...data, target: 't1', refsVersion: 'v1' },
+    })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({
+      operation: 'refs',
+      data: { ...data, target: 't2', refsVersion: 'v2' },
+    });
+  await render();
+  await fill('New branch', 'draft-branch');
+  await click('Refresh');
+  await vi.waitFor(() =>
+    expect(container.querySelector('fieldset')).toBeNull(),
+  );
+  await click('Refresh');
+  await vi.waitFor(() =>
+    expect(container.querySelector('[aria-label="New branch"]')).not.toBeNull(),
+  );
+  expect(
+    container.querySelector<HTMLInputElement>('[aria-label="New branch"]')
+      ?.value,
+  ).toBe('');
+});
+
+it('shows URL format help when typed URL is outside GitHub HTTPS grammar', async () => {
+  await render();
+  await fill('GitHub URL', 'http://example.test/not-https');
+  expect(container.textContent).toContain('Use a GitHub HTTPS URL');
+});
+
 function buttonIfPresent(text: string) {
   return Array.from(document.querySelectorAll('button')).find(
     (b) => b.textContent === text,

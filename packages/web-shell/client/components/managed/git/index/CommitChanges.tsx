@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { randomUUID } from '@/utils/random-uuid';
 import { escapeLiteralPath } from '../../managed-workspace-git';
 import { sanitizeControlChars } from '../../../messages/toolFormatting';
@@ -101,6 +101,7 @@ function Checkout({
   active = true,
 }: Props) {
   const { t } = useI18n();
+  const helpId = useId();
   const [retry, setRetry] =
     useState<Exclude<Request, { operation: 'preview' }>>();
   const [preview, setPreview] = useState<Preview>();
@@ -309,7 +310,7 @@ function Checkout({
                         value={name}
                         maxLength={128}
                         aria-invalid={!validCommitName(name)}
-                        aria-describedby="git-commit-name-help"
+                        aria-describedby={`${helpId}-name`}
                         onChange={(event) => {
                           setDraft({
                             name: event.target.value,
@@ -319,7 +320,7 @@ function Checkout({
                         }}
                       />
                       <p
-                        id="git-commit-name-help"
+                        id={`${helpId}-name`}
                         className="text-xs text-muted-foreground"
                       >
                         {t('managed.gitIndex.nameHelp')}
@@ -332,7 +333,7 @@ function Checkout({
                         value={email}
                         maxLength={254}
                         aria-invalid={!validCommitEmail(email)}
-                        aria-describedby="git-commit-email-help"
+                        aria-describedby={`${helpId}-email`}
                         onChange={(event) => {
                           setDraft({
                             name,
@@ -342,7 +343,7 @@ function Checkout({
                         }}
                       />
                       <p
-                        id="git-commit-email-help"
+                        id={`${helpId}-email`}
                         className="text-xs text-muted-foreground"
                       >
                         {t('managed.gitIndex.emailHelp')}
@@ -354,14 +355,14 @@ function Checkout({
                         value={message}
                         maxLength={8192}
                         aria-invalid={!validCommitMessage(message)}
-                        aria-describedby="git-commit-message-help"
+                        aria-describedby={`${helpId}-message`}
                         onChange={(event) => {
                           setMessage(event.target.value);
                           setConfirmed(false);
                         }}
                       />
                       <p
-                        id="git-commit-message-help"
+                        id={`${helpId}-message`}
                         className="text-xs text-muted-foreground"
                       >
                         {t('managed.gitIndex.messageConfirmHelp')}

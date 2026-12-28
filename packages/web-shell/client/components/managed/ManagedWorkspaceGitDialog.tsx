@@ -165,6 +165,53 @@ function Repository({
     index: false,
     refs: false,
   });
+  const [rechecking, setRechecking] = useState<'index' | 'refs' | null>(null);
+  const recheckAbort = useRef<AbortController | null>(null);
+  const indexTabRef = useRef<HTMLButtonElement>(null);
+  const refsTabRef = useRef<HTMLButtonElement>(null);
+  useEffect(
+    () => () => {
+      recheckAbort.current?.abort();
+    },
+    [],
+  );
+  async function recheckScope(scope: 'index' | 'refs') {
+    if (rechecking || !client.previewWorkspaceGit) return;
+    recheckAbort.current?.abort();
+    const controller = new AbortController();
+    recheckAbort.current = controller;
+    setRechecking(scope);
+    try {
+      const reply =
+        scope === 'index'
+          ? await client.previewWorkspaceGit(
+              { ...target, operation: 'preview' },
+              controller.signal,
+            )
+          : await client.previewWorkspaceGit(
+              { ...target, operation: 'refs' },
+              controller.signal,
+            );
+      const expectedOperation = scope === 'index' ? 'preview' : 'refs';
+      if (
+        controller.signal.aborted ||
+        reply.operation !== expectedOperation ||
+        reply.data?.v !== 1
+      )
+        return;
+      setRevokedScopes((prev) => ({ ...prev, [scope]: false }));
+      queueMicrotask(() => {
+        const tab =
+          scope === 'index' ? indexTabRef.current : refsTabRef.current;
+        if (tab && isFocusUnclaimed(tab.getRootNode())) tab.focus();
+      });
+    } catch {
+      // Keep the local revoked marker until a probe actually succeeds.
+    } finally {
+      if (!controller.signal.aborted)
+        setRechecking((current) => (current === scope ? null : current));
+    }
+  }
   const [activated, setActivated] = useState({ index: false, refs: false });
   const baseAllowed: string[] =
     Array.isArray(gitOperations) &&
@@ -382,25 +429,30 @@ function Repository({
       tabIndex={-1}
       className="min-h-0 space-y-3 overflow-y-auto [overflow-wrap:anywhere] tabular-nums"
     >
-      {(revokedScopes.index || revokedScopes.refs) && (
-        <div
-          role="alert"
-          className="rounded-lg border bg-muted/50 p-3 space-y-2"
-        >
-          <p>{t('managed.gitRevoked')}</p>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              setRevokedScopes({ index: false, refs: false });
-              setStatusRetry((n) => n + 1);
-              window.dispatchEvent(new Event('focus'));
-            }}
+      {(['index', 'refs'] as const)
+        .filter((scope) => revokedScopes[scope])
+        .map((scope) => (
+          <div
+            key={scope}
+            role="alert"
+            className="space-y-2 rounded-lg border bg-muted/50 p-3"
           >
-            {t('managed.gitRecheck')}
-          </Button>
-        </div>
-      )}
+            <p>
+              {t(scope === 'index' ? 'managed.gitIndex' : 'managed.gitRefs')} —{' '}
+              {t('managed.gitRevoked')}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={rechecking !== null}
+              onClick={() => void recheckScope(scope)}
+            >
+              {t(
+                rechecking === scope ? 'gitDiff.loading' : 'managed.gitRecheck',
+              )}
+            </Button>
+          </div>
+        ))}
       {!status ? (
         <div className="space-y-2">
           <p role="alert">{t('gitDiff.unavailable')}</p>
@@ -451,7 +503,15 @@ function Repository({
             (name === 'refs' && !canRefs) ? null : (
               <Button
                 key={name}
-                ref={name === 'diff' ? diffTabRef : undefined}
+                ref={
+                  name === 'diff'
+                    ? diffTabRef
+                    : name === 'index'
+                      ? indexTabRef
+                      : name === 'refs'
+                        ? refsTabRef
+                        : undefined
+                }
                 variant={activePanel === name ? 'secondary' : 'ghost'}
                 aria-pressed={activePanel === name}
                 onClick={() => {

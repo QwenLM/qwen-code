@@ -7790,7 +7790,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.gitCancel': '取消',
   'managed.gitConfirm': '確認',
   'managed.gitIndex.nameHelp':
-    '1–128 字元；首尾不含空格、點或引號/標點，且不含尖括號、控制或雙向字元。',
+    '1–128 字元；首尾不含空格、點、引號、逗號、冒號、分號或反斜線，且不含尖括號、控制或雙向字元。',
   'managed.gitIndex.emailHelp':
     '有效的電子郵件格式，最長 254 字元，不含顯示名稱或空白。',
   'managed.gitIndex.messageConfirmHelp':
@@ -7800,6 +7800,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.gitRevoked':
     '伺服器拒絕了部分寫入控制項權限。未獲允許的控制項已隱藏，草稿與重試狀態仍保留。',
   'managed.gitRecheck': '重新檢查權限',
+  'managed.gitRefs.urlHelp':
+    '使用類似 https://github.com/owner/repo 的 GitHub HTTPS 地址（不含憑證、查詢串或片段）。',
   'managed.historyFilter': '會話歷史篩選',
   'managed.history.unarchived': '會話',
   'managed.history.archived': '已歸檔',

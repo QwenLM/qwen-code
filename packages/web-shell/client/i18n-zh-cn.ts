@@ -746,7 +746,7 @@ export const ZH: Messages = {
   'managed.gitCancel': '取消',
   'managed.gitConfirm': '确认',
   'managed.gitIndex.nameHelp':
-    '1–128 个字符；首尾不含空格、点、引号或标点，且不含尖括号、控制或双向字符。',
+    '1–128 个字符；首尾不含空格、点、引号、逗号、冒号、分号或反斜杠，且不含尖括号、控制或双向字符。',
   'managed.gitIndex.emailHelp':
     '有效的邮箱地址，最长 254 个字符，不含显示名或空白。',
   'managed.gitIndex.messageConfirmHelp':
@@ -756,6 +756,8 @@ export const ZH: Messages = {
   'managed.gitRevoked':
     '服务器拒绝了部分写入控件权限。未获允许的控制项已隐藏，草稿与重试状态仍保留。',
   'managed.gitRecheck': '重新检查权限',
+  'managed.gitRefs.urlHelp':
+    '使用类似 https://github.com/owner/repo 的 GitHub HTTPS 地址（不含凭据、查询串或片段）。',
   'managed.gitChanges.download': '下载补丁',
   'managed.gitChanges.preparing': '正在准备补丁…',
   'managed.gitChanges.summary': (v) =>

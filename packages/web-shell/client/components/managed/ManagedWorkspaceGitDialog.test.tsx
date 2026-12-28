@@ -842,6 +842,97 @@ describe('Managed workspace Git', () => {
     );
   });
 
+  it('keeps scope hidden during Re-check and when probe still returns 403 without touching focus or status', async () => {
+    const focusListener = vi.fn();
+    window.addEventListener('focus', focusListener);
+    const held: Array<(r: Response) => void> = [];
+    let hold = false;
+    let initialPreview = true;
+    fetch.mockImplementation(async (_, init) => {
+      const operation = JSON.parse(String(init?.body)).operation;
+      if (operation === 'status') return response({ operation, data: status });
+      if (operation === 'diff') return response({ operation, data: diff });
+      if (operation === 'preview') {
+        if (initialPreview) {
+          initialPreview = false;
+          return Response.json({
+            operation,
+            data: {
+              v: 1,
+              head: 'a'.repeat(40),
+              target: 't',
+              previewId: 'p',
+              files: [
+                { path: 'a', version: 'v', staged: false, unstaged: true },
+              ],
+              stagedPatch: '',
+            },
+          });
+        }
+        if (hold) return new Promise<Response>((resolve) => held.push(resolve));
+        return Response.json({
+          operation,
+          data: {
+            v: 1,
+            head: 'b'.repeat(40),
+            target: 't',
+            previewId: 'p2',
+            files: [],
+          },
+        });
+      }
+      return Response.json({ error: { code: 'forbidden' } }, { status: 403 });
+    });
+    try {
+      await render(workspace, ['preview', 'stage']);
+      await click('Stage and commit');
+      await vi.waitFor(() =>
+        expect(
+          portal.querySelector('button[aria-label="Stage a"]'),
+        ).not.toBeNull(),
+      );
+      await act(async () =>
+        portal
+          .querySelector<HTMLButtonElement>('button[aria-label="Stage a"]')!
+          .click(),
+      );
+      await vi.waitFor(() =>
+        expect(button('Re-check permission')).toBeDefined(),
+      );
+      const recheckButton = button('Re-check permission')!;
+      const statusReadsBefore = fetch.mock.calls.filter(
+        ([, init]) => JSON.parse(String(init?.body)).operation === 'status',
+      ).length;
+      hold = true;
+      await click('Re-check permission');
+      expect(button('Stage and commit')).toBeUndefined();
+      expect(recheckButton.disabled).toBe(true);
+      await act(async () =>
+        held.shift()!(
+          Response.json({ error: { code: 'forbidden' } }, { status: 403 }),
+        ),
+      );
+      await vi.waitFor(() => expect(recheckButton.disabled).toBe(false));
+      expect(button('Stage and commit')).toBeUndefined();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(
+        portal
+          .querySelector('section[aria-label="Commit changes"]')
+          ?.closest('[hidden]'),
+      ).not.toBeNull();
+      expect(focusListener).not.toHaveBeenCalled();
+      const statusReadsAfter = fetch.mock.calls.filter(
+        ([, init]) => JSON.parse(String(init?.body)).operation === 'status',
+      ).length;
+      expect(statusReadsAfter).toBe(statusReadsBefore);
+      hold = false;
+      await click('Re-check permission');
+      await vi.waitFor(() => expect(button('Stage and commit')).toBeDefined());
+    } finally {
+      window.removeEventListener('focus', focusListener);
+    }
+  });
+
   it('renders unborn HEAD empty message exactly once', async () => {
     fetch.mockImplementation(async (_, init) => {
       const operation = JSON.parse(String(init?.body)).operation;

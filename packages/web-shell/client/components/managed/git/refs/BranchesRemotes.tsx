@@ -89,6 +89,12 @@ function isValidRemoteName(name: string) {
   return /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(name);
 }
 
+function isValidRemoteUrl(url: string) {
+  return /^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/.test(
+    url,
+  );
+}
+
 function Panel({
   locator,
   call,
@@ -109,6 +115,7 @@ function Panel({
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const pending = useRef<AbortController | null>(null);
+  const lastTarget = useRef<string | undefined>(undefined);
   const refresh = useRef<HTMLButtonElement>(null);
   const confirmed = useRef(false);
 
@@ -199,10 +206,11 @@ function Panel({
         throw new Error();
       if (signal.aborted) return;
       setRetry(undefined);
-      if (snapshot && snapshot.target !== reply.data.target) {
+      if (lastTarget.current !== reply.data.target) {
         setBranch('');
         setName('');
         setUrl('');
+        lastTarget.current = reply.data.target;
       }
       setSnapshot(reply.data);
     } catch (error) {
@@ -472,13 +480,16 @@ function Panel({
                   ? t('managed.gitRefs.updateRemote')
                   : t('managed.gitRefs.addRemote'),
                 { operation: existing ? 'setRemote' : 'addRemote', name, url },
-                !/^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/.test(
-                  url,
-                ),
+                !isValidRemoteUrl(url),
               )}
               {name && !isValidRemoteName(name) && (
                 <p className="w-full text-xs text-muted-foreground">
                   {t('managed.gitRefs.nameUnsupported')}
+                </p>
+              )}
+              {url && !isValidRemoteUrl(url) && (
+                <p className="w-full text-xs text-muted-foreground">
+                  {t('managed.gitRefs.urlHelp')}
                 </p>
               )}
             </>
