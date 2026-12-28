@@ -9,23 +9,23 @@
 
 export default {
   'Reads outside the workspace require manual approval in AUTO mode.':
-    'Im Automatikmodus muss das Lesen außerhalb des Arbeitsbereichs manuell genehmigt werden.',
+    'Im Auto-Modus muss das Lesen außerhalb des Arbeitsbereichs manuell genehmigt werden.',
   'Writes outside the workspace require manual approval in AUTO mode.':
-    'Im Automatikmodus muss das Schreiben außerhalb des Arbeitsbereichs manuell genehmigt werden.',
+    'Im Auto-Modus muss das Schreiben außerhalb des Arbeitsbereichs manuell genehmigt werden.',
   'Commands outside the workspace require manual approval in AUTO mode.':
-    'Im Automatikmodus müssen Befehle außerhalb des Arbeitsbereichs manuell genehmigt werden.',
+    'Im Auto-Modus müssen Befehle außerhalb des Arbeitsbereichs manuell genehmigt werden.',
   'Rewriting a commit requires manual approval in AUTO mode.':
-    'Im Automatikmodus muss das Umschreiben eines Commits manuell genehmigt werden.',
+    'Im Auto-Modus muss das Umschreiben eines Commits manuell genehmigt werden.',
   'Auto mode previously blocked this exact action. Review it manually.':
-    'Der Automatikmodus hat genau diese Aktion bereits blockiert. Bitte manuell prüfen.',
+    'Der Auto-Modus hat genau diese Aktion bereits blockiert. Bitte manuell prüfen.',
   'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
-    'Das Limit aufeinanderfolgender Ablehnungen für diese Aktion wurde im Automatikmodus erreicht{{detail}}. Bitte manuell prüfen.',
+    'Das Limit aufeinanderfolgender Ablehnungen für diese Aktion wurde im Auto-Modus erreicht{{detail}}. Bitte manuell prüfen.',
   'Auto mode reached its session denial limit{{detail}}. Review it manually.':
-    'Das Sitzungslimit für Ablehnungen wurde im Automatikmodus erreicht{{detail}}. Bitte manuell prüfen.',
+    'Das Sitzungslimit für Ablehnungen wurde im Auto-Modus erreicht{{detail}}. Bitte manuell prüfen.',
   'Auto mode could not classify consecutive actions. Review this action manually.':
-    'Der Automatikmodus konnte mehrere Aktionen in Folge nicht klassifizieren. Bitte prüfen Sie diese Aktion manuell.',
+    'Der Auto-Modus konnte mehrere Aktionen in Folge nicht klassifizieren. Bitte diese Aktion manuell prüfen.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
-    'Der Automatikmodus konnte diese Aktion nicht klassifizieren{{detail}}. Bitte manuell prüfen. Um ohne Klassifikator fortzufahren, empfehlen wir den Wechsel in den Standardmodus.',
+    'Der Auto-Modus konnte diese Aktion nicht klassifizieren{{detail}}. Bitte manuell prüfen. Um ohne Klassifikator fortzufahren, empfehlen wir den Wechsel in den Standardmodus.',
   'Media upload failed. No video generation request was sent.':
     'Medien-Upload fehlgeschlagen. Es wurde keine Anfrage zur Videogenerierung gesendet.',
   'Video submission timed out.':
@@ -168,7 +168,7 @@ export default {
   'stop-hook': 'Stopp-Hook',
   'away-recap': 'Abwesenheitszusammenfassung',
   'user-shell': 'Benutzerbefehl',
-  advisor: 'Berater',
+  advisor: 'Advisor',
   'arena-agent': 'Arena-Agent',
   'arena-session': 'Arena-Sitzung',
   goal: 'Ziel',
@@ -176,8 +176,8 @@ export default {
   'Focused input. Cursor: {{position}}':
     'Eingabe fokussiert. Cursor: {{position}}',
   'Unfocused input.': 'Eingabe nicht fokussiert.',
-  'Focused Prompt: {{value}}': 'Fokussierte Eingabeaufforderung: {{value}}',
-  'Prompt: {{value}}': 'Eingabeaufforderung: {{value}}',
+  'Focused Prompt: {{value}}': 'Fokussierter Prompt: {{value}}',
+  'Prompt: {{value}}': 'Prompt: {{value}}',
   'Focused Input: {{value}}': 'Fokussierte Eingabe: {{value}}',
   'Input: {{value}}': 'Eingabe: {{value}}',
   'Placeholder: {{value}}': 'Platzhalter: {{value}}',
@@ -192,18 +192,17 @@ export default {
   '{{role}}: {{value}}': '{{role}}: {{value}}',
   'Revision {{value}}': 'Überarbeitung {{value}}',
   Dialog: 'Dialog',
-  'Dialog closed. Focus: prompt.':
-    'Dialog geschlossen. Fokus: Eingabeaufforderung.',
+  'Dialog closed. Focus: prompt.': 'Dialog geschlossen. Fokus: Prompt.',
   'Dialog closed.': 'Dialog geschlossen.',
   'Waiting for confirmation': 'Warte auf Bestätigung',
   'Working. Escape to cancel.': 'Wird ausgeführt. Escape zum Abbrechen.',
   'History items {{start}}-{{end}} of {{total}}':
     'Verlaufseinträge {{start}}-{{end}} von {{total}}.',
-  'Worktree: {{value}}': 'Arbeitsbaum: {{value}}',
+  'Worktree: {{value}}': 'Worktree: {{value}}',
   'Workflow mode: on': 'Workflow-Modus: ein',
   'Workflow mode: on (unavailable)': 'Workflow-Modus: ein (nicht verfügbar)',
   'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.':
-    'Umschalt+Auf/Ab oder BildAuf/BildAb zum Lesen; Strg+Pos1/Ende für ersten/neuesten Eintrag.',
+    'Shift+↑/↓ oder BildAuf/BildAb zum Lesen des Verlaufs; Ctrl+Pos1/Ende für ersten/neuesten Eintrag.',
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     'Das wöchentliche Guthaben ist aufgebraucht.{{reset}} Bitte warten oder mit /upgrade mehr Guthaben erhalten.',
   "You've used up your weekly credits.{{reset}} Please try again after the reset.":
@@ -224,9 +223,9 @@ export default {
     'Modelle konnten nicht aufgelistet werden. Bitte Modell-IDs manuell eingeben.',
   'Recommended models · provider list unavailable, showing built-ins':
     'Empfohlene Modelle · Anbieterliste nicht verfügbar, integrierte Modelle werden angezeigt',
-  'Generated UI': 'Generated UI',
+  'Generated UI': 'Generierte UI',
   'Enable bundled Generated UI in supported local sessions. Restart the owning session to apply changes.':
-    'Aktiviert die integrierte Generated UI in unterstützten lokalen Sitzungen. Starten Sie die zugehörige Sitzung neu, um Änderungen anzuwenden.',
+    'Aktiviert die integrierte generierte UI in unterstützten lokalen Sitzungen. Starten Sie die zugehörige Sitzung neu, um Änderungen anzuwenden.',
   'Cannot disable an extension-provided MCP server here.':
     'Ein von einer Erweiterung bereitgestellter MCP-Server kann hier nicht deaktiviert werden.',
   'Cleared authentication for "{{name}}".':
@@ -246,12 +245,12 @@ export default {
   // Attachment hints
   '↑ to manage attachments': '↑ Anhänge verwalten',
   '← → select, Delete to remove, ↓ to exit':
-    '← → auswählen, Delete zum Löschen, ↓ beenden',
+    '← → auswählen, Entf zum Entfernen, ↓ zum Verlassen',
   'Attachments: ': 'Anhänge: ',
   'Basics:': 'Grundlagen:',
   'Add context': 'Kontext hinzufügen',
   'Use {{symbol}} to specify files for context (e.g., {{example}}) to target specific files or folders.':
-    'Verwenden Sie {{symbol}}, um Dateien als Kontext anzugeben (z.B. {{example}}), um bestimmte Dateien oder Ordner auszuwählen.',
+    'Mit {{symbol}} Dateien als Kontext angeben (z. B. {{example}}), um bestimmte Dateien oder Ordner auszuwählen.',
   '@': '@',
   '@src/myFile.ts': '@src/myFile.ts',
   'Shell mode': 'Shell-Modus',
@@ -259,22 +258,22 @@ export default {
   'Auto mode': 'Auto-Modus',
   'auto_mode.entry_notice':
     'Auto-Modus aktiviert.\n   Ein LLM-Klassifikator bewertet jeden Tool-Aufruf — sichere Aktionen werden automatisch genehmigt,\n   riskante werden blockiert. Beenden: Shift+Tab oder /approval-mode default.',
-  'plan mode': 'Planungsmodus',
+  'plan mode': 'Plan-Modus',
   'auto-accept edits': 'Änderungen automatisch akzeptieren',
   'Accepting edits': 'Änderungen werden akzeptiert',
   '(shift + tab to cycle)': '(Shift + Tab zum Wechseln)',
   '(tab to cycle)': '(Tab zum Wechseln)',
   'Execute shell commands via {{symbol}} (e.g., {{example1}}) or use natural language (e.g., {{example2}}).':
-    'Shell-Befehle über {{symbol}} ausführen (z.B. {{example1}}) oder natürliche Sprache verwenden (z.B. {{example2}}).',
+    'Shell-Befehle über {{symbol}} ausführen (z. B. {{example1}}) oder natürliche Sprache verwenden (z. B. {{example2}}).',
   '!': '!',
   '!npm run start': '!npm run start',
   'start server': 'Server starten',
   'Commands:': 'Befehle:',
   'shell command': 'Shell-Befehl',
   'Model Context Protocol command (from external servers)':
-    'Model Context Protocol Befehl (von externen Servern)',
+    'Model-Context-Protocol-Befehl (von externen Servern)',
   'Keyboard Shortcuts:': 'Tastenkürzel:',
-  'Jump through words in the input': 'Wörter in der Eingabe überspringen',
+  'Jump through words in the input': 'Wortweise durch die Eingabe springen',
   'Close dialogs, cancel requests, or quit application':
     'Dialoge schließen, Anfragen abbrechen oder Anwendung beenden',
   'New line': 'Neue Zeile',
@@ -283,13 +282,13 @@ export default {
   'Clear the screen': 'Bildschirm löschen',
   'Open input in external editor': 'Eingabe in externem Editor öffnen',
   'Send message': 'Nachricht senden',
-  'Initializing...': 'Initialisierung...',
+  'Initializing...': 'Wird initialisiert...',
   'Connecting to MCP servers... ({{connected}}/{{total}})':
-    'Verbindung zu MCP servers wird hergestellt... ({{connected}}/{{total}})',
+    'Verbindung zu MCP-Servern wird hergestellt... ({{connected}}/{{total}})',
   'Type your message or @path/to/file':
     'Nachricht eingeben oder @Pfad/zur/Datei',
   "Press 'i' for INSERT mode and 'Esc' for NORMAL mode.":
-    "Drücken Sie 'i' für den EINFÜGE-Modus und 'Esc' für den NORMAL-Modus.",
+    "'i' für den INSERT-Modus und 'Esc' für den NORMAL-Modus drücken.",
   'Cancel operation / Clear input (double press)':
     'Vorgang abbrechen / Eingabe löschen (doppelt drücken)',
   'Cycle approval modes': 'Genehmigungsmodi durchschalten',
@@ -308,7 +307,7 @@ export default {
   // System Information Fields
   // ============================================================================
   'Qwen Code': 'Qwen Code',
-  Runtime: 'Laufzeit',
+  Runtime: 'Runtime',
   OS: 'Betriebssystem',
   Auth: 'Authentifizierung',
   Model: 'Modell',
@@ -326,7 +325,7 @@ export default {
   'Analyzes the project and creates a tailored QWEN.md file.':
     'Analysiert das Projekt und erstellt eine maßgeschneiderte QWEN.md-Datei.',
   'List available Qwen Code tools. Usage: /tools [desc]':
-    'Verfügbare Qwen Code Werkzeuge auflisten. Verwendung: /tools [desc]',
+    'Verfügbare Tools in Qwen Code auflisten. Verwendung: /tools [desc]',
   'Open the skills panel (browse, search, toggle, pick).':
     'Skills-Panel öffnen (durchsuchen, suchen, ein/aus, auswählen).',
   'Move this session to a new working directory':
@@ -338,7 +337,7 @@ export default {
   'Skills configuration saved, but refresh failed: {{error}}. Restart to ensure the new state is applied.':
     'Skills-Konfiguration gespeichert, aber Aktualisierung fehlgeschlagen: {{error}}. Bitte neu starten, um den neuen Zustand zu übernehmen.',
   'Workspace is untrusted; workspace settings are ignored by the merged config. Run /trust first to persist skills changes here, or edit ~/.qwen/settings.json directly to manage skills at user scope.':
-    'Arbeitsbereich ist nicht vertrauenswürdig; Arbeitsbereichseinstellungen werden in der zusammengeführten Konfiguration ignoriert. Führe zuerst /trust aus oder bearbeite ~/.qwen/settings.json direkt, um Skills auf Benutzerebene zu verwalten.',
+    'Der Arbeitsbereich ist nicht vertrauenswürdig; Arbeitsbereichseinstellungen werden in der zusammengeführten Konfiguration ignoriert. Führen Sie zuerst /trust aus, um Änderungen an Skills hier zu speichern, oder bearbeiten Sie ~/.qwen/settings.json direkt, um Skills auf Benutzerebene zu verwalten.',
   'SkillManager not available.': 'SkillManager nicht verfügbar.',
   'Loading skills…': 'Skills werden geladen…',
   'Failed to load skills: {{error}}':
@@ -346,7 +345,7 @@ export default {
   'Failed to save skills configuration: {{error}}':
     'Speichern der Skill-Konfiguration fehlgeschlagen: {{error}}',
   'All available skills are disabled. Edit ~/.qwen/settings.json or .qwen/settings.json (skills.disabled) to re-enable.':
-    'Alle verfügbaren Skills sind deaktiviert. Bearbeite ~/.qwen/settings.json oder .qwen/settings.json (skills.disabled), um sie wieder zu aktivieren.',
+    'Alle verfügbaren Skills sind deaktiviert. Bearbeiten Sie ~/.qwen/settings.json oder .qwen/settings.json (skills.disabled), um sie wieder zu aktivieren.',
   'Press esc to close.': 'Esc drücken, um zu schließen.',
   '{{count}} skills · ': '{{count}} Skills · ',
   '{{matched}} / {{total}} skills · ': '{{matched}} / {{total}} Skills · ',
@@ -365,10 +364,10 @@ export default {
   '↑/↓ navigate · backspace edits search':
     '↑/↓ navigieren · Rücktaste bearbeitet Suche',
   Bundled: 'Mitgeliefert',
-  'Available Qwen Code CLI tools:': 'Verfügbare Qwen Code CLI-Werkzeuge:',
-  'No tools available': 'Keine Werkzeuge verfügbar',
+  'Available Qwen Code CLI tools:': 'Verfügbare Tools der Qwen Code CLI:',
+  'No tools available': 'Keine Tools verfügbar',
   'View or change the approval mode for tool usage':
-    'Genehmigungsmodus für Werkzeugnutzung anzeigen oder ändern',
+    'Genehmigungsmodus für Tool-Nutzung anzeigen oder ändern',
   'View or change the language setting':
     'Spracheinstellung anzeigen oder ändern',
   'List background tasks (text dump — interactive dialog opens via the footer pill)':
@@ -381,28 +380,28 @@ export default {
   'Generate a one-line session recap now':
     'Jetzt eine einzeilige Sitzungszusammenfassung erstellen',
   'Rename the current conversation. --auto lets the fast model pick a title.':
-    'Die aktuelle Unterhaltung umbenennen. Mit --auto lässt du das schnelle Modell einen Titel wählen.',
+    'Die aktuelle Unterhaltung umbenennen. Mit --auto wählt das schnelle Modell einen Titel.',
   'Rewind conversation to a previous turn':
     'Die Unterhaltung auf einen früheren Gesprächsschritt zurücksetzen',
   'Rewind Conversation': 'Unterhaltung zurückspulen',
-  'No user turns to rewind to.': 'Keine Benutzerrunden zum Zurückspulen.',
+  'No user turns to rewind to.': 'Keine Runden zum Zurückspulen vorhanden.',
   'Rewind to: ': 'Zurückspulen zu: ',
   'Restore code and conversation': 'Code und Unterhaltung wiederherstellen',
   'Restore conversation only': 'Nur Unterhaltung wiederherstellen',
   'Restore code only': 'Nur Code wiederherstellen',
   'Never mind': 'Egal',
   'Computing file changes...': 'Dateiänderungen werden berechnet...',
-  'Restoring...': 'Wiederherstellung läuft...',
+  'Restoring...': 'Wird wiederhergestellt...',
   'Restored {{count}} file(s).': '{{count}} Datei(en) wiederhergestellt.',
   'Failed to restore files: {{error}}':
     'Fehler beim Wiederherstellen der Dateien: {{error}}',
   'Rewind failed: {{error}}': 'Zurückspulen fehlgeschlagen: {{error}}',
   'Cannot rewind conversation: no active model client.':
-    'Konversation kann nicht zurückgespult werden: kein aktiver Modell-Client.',
+    'Unterhaltung kann nicht zurückgespult werden: kein aktiver Modell-Client.',
   'Code restored, but conversation could not be rewound (no active client).':
-    'Code wiederhergestellt, aber Konversation konnte nicht zurückgespult werden (kein aktiver Client).',
+    'Code wiederhergestellt, aber Unterhaltung konnte nicht zurückgespult werden (kein aktiver Client).',
   'Conversation rewound. Edit your prompt and press Enter to continue.':
-    'Konversation zurückgespult. Bearbeite deinen Prompt und drücke Enter, um fortzufahren.',
+    'Unterhaltung zurückgespult. Bearbeiten Sie Ihren Prompt und drücken Sie Enter, um fortzufahren.',
   'Rewinding does not affect files edited manually or via shell commands.':
     'Das Zurückspulen wirkt sich nicht auf Dateien aus, die manuell oder per Shell-Befehl geändert wurden.',
   'Cannot rewind to a turn that was compressed. Try a more recent turn.':
@@ -432,7 +431,7 @@ export default {
   'Cannot restore files: this turn was created before file checkpointing was enabled.':
     'Dateien können nicht wiederhergestellt werden: Dieser Turn wurde erstellt, bevor Datei-Checkpointing aktiviert war.',
   'No files needed to be restored.':
-    'Keine Dateien mussten wiederhergestellt werden.',
+    'Es mussten keine Dateien wiederhergestellt werden.',
   '↑↓ to navigate · Enter to select · Esc to go back':
     '↑↓ navigieren · Enter auswählen · Esc zurück',
   '↑↓ to navigate · Enter to select · Esc to cancel':
@@ -457,7 +456,7 @@ export default {
   'Fast context compression without AI. Strips old tool outputs and thinking parts.':
     'Schnelle Kontextkomprimierung ohne KI. Entfernt alte Tool-Ausgaben und Überlegungen.',
   'open full Qwen Code documentation in your browser':
-    'Vollständige Qwen Code Dokumentation im Browser öffnen',
+    'Vollständige Dokumentation von Qwen Code im Browser öffnen',
   'Configuration not available.': 'Konfiguration nicht verfügbar.',
   'Connect an LLM provider': 'LLM-Anbieter verbinden',
   'Copy to clipboard: reply, code (by lang), LaTeX, or Mermaid. N = Nth-latest message, index = block number':
@@ -481,11 +480,11 @@ export default {
   // Commands - Agents
   // ============================================================================
   'Manage subagents for specialized task delegation.':
-    'Unteragenten für spezialisierte Aufgabendelegation verwalten.',
+    'Subagenten für spezialisierte Aufgabendelegation verwalten.',
   'Manage existing subagents (view, edit, delete).':
-    'Bestehende Unteragenten verwalten (anzeigen, bearbeiten, löschen).',
+    'Bestehende Subagenten verwalten (anzeigen, bearbeiten, löschen).',
   'Create a new subagent with guided setup.':
-    'Neuen Unteragenten mit geführter Einrichtung erstellen.',
+    'Neuen Subagenten mit geführter Einrichtung erstellen.',
   'Create a reusable skill from a knowledge source (file, URL, conversation, or text).':
     'Einen wiederverwendbaren Skill aus einer Wissensquelle erstellen (Datei, URL, Unterhaltung oder Text).',
   'The current model or provider does not support native video input for /learn. Switch to a video-capable model on an OpenAI-compatible provider and try again.':
@@ -501,7 +500,7 @@ export default {
   Agents: 'Agenten',
   'Choose Action': 'Aktion wählen',
   'Edit {{name}}': '{{name}} bearbeiten',
-  'Edit Tools: {{name}}': 'Werkzeuge bearbeiten: {{name}}',
+  'Edit Tools: {{name}}': 'Tools bearbeiten: {{name}}',
   'Edit Color: {{name}}': 'Farbe bearbeiten: {{name}}',
   'Delete {{name}}': '{{name}} löschen',
   'Unknown Step': 'Unbekannter Schritt',
@@ -509,36 +508,36 @@ export default {
   Transcript: 'Transkript',
   'Read {{count}} file': '{{count}} Datei gelesen',
   'Read {{count}} files': '{{count}} Dateien gelesen',
-  'Reading {{count}} file': 'Lese {{count}} Datei',
-  'Reading {{count}} files': 'Lese {{count}} Dateien',
+  'Reading {{count}} file': '{{count}} Datei wird gelesen',
+  'Reading {{count}} files': '{{count}} Dateien werden gelesen',
   'Edited {{count}} file': '{{count}} Datei bearbeitet',
   'Edited {{count}} files': '{{count}} Dateien bearbeitet',
-  'Editing {{count}} file': 'Bearbeite {{count}} Datei',
-  'Editing {{count}} files': 'Bearbeite {{count}} Dateien',
+  'Editing {{count}} file': '{{count}} Datei wird bearbeitet',
+  'Editing {{count}} files': '{{count}} Dateien werden bearbeitet',
   'Wrote {{count}} file': '{{count}} Datei geschrieben',
   'Wrote {{count}} files': '{{count}} Dateien geschrieben',
-  'Writing {{count}} file': 'Schreibe {{count}} Datei',
-  'Writing {{count}} files': 'Schreibe {{count}} Dateien',
-  'Searched {{count}} pattern': '{{count}} Muster durchsucht',
-  'Searched {{count}} patterns': '{{count}} Muster durchsucht',
-  'Searching {{count}} pattern': 'Durchsuche {{count}} Muster',
-  'Searching {{count}} patterns': 'Durchsuche {{count}} Muster',
+  'Writing {{count}} file': '{{count}} Datei wird geschrieben',
+  'Writing {{count}} files': '{{count}} Dateien werden geschrieben',
+  'Searched {{count}} pattern': 'Nach {{count}} Muster gesucht',
+  'Searched {{count}} patterns': 'Nach {{count}} Mustern gesucht',
+  'Searching {{count}} pattern': 'Suche nach {{count}} Muster läuft',
+  'Searching {{count}} patterns': 'Suche nach {{count}} Mustern läuft',
   'Listed {{count}} directory': '{{count}} Verzeichnis aufgelistet',
   'Listed {{count}} directories': '{{count}} Verzeichnisse aufgelistet',
-  'Listing {{count}} directory': 'Liste {{count}} Verzeichnis auf',
-  'Listing {{count}} directories': 'Liste {{count}} Verzeichnisse auf',
+  'Listing {{count}} directory': '{{count}} Verzeichnis wird aufgelistet',
+  'Listing {{count}} directories': '{{count}} Verzeichnisse werden aufgelistet',
   'Ran {{count}} command': '{{count}} Befehl ausgeführt',
   'Ran {{count}} commands': '{{count}} Befehle ausgeführt',
-  'Running {{count}} command': 'Führe {{count}} Befehl aus',
-  'Running {{count}} commands': 'Führe {{count}} Befehle aus',
+  'Running {{count}} command': '{{count}} Befehl wird ausgeführt',
+  'Running {{count}} commands': '{{count}} Befehle werden ausgeführt',
   'Ran {{count}} agent': '{{count}} Agent ausgeführt',
   'Ran {{count}} agents': '{{count}} Agenten ausgeführt',
-  'Running {{count}} agent': 'Führe {{count}} Agent aus',
-  'Running {{count}} agents': 'Führe {{count}} Agenten aus',
-  'Used {{count}} tool': '{{count}} Werkzeug verwendet',
-  'Used {{count}} tools': '{{count}} Werkzeuge verwendet',
-  'Using {{count}} tool': 'Verwende {{count}} Werkzeug',
-  'Using {{count}} tools': 'Verwende {{count}} Werkzeuge',
+  'Running {{count}} agent': '{{count}} Agent wird ausgeführt',
+  'Running {{count}} agents': '{{count}} Agenten werden ausgeführt',
+  'Used {{count}} tool': '{{count}} Tool verwendet',
+  'Used {{count}} tools': '{{count}} Tools verwendet',
+  'Using {{count}} tool': '{{count}} Tool wird verwendet',
+  'Using {{count}} tools': '{{count}} Tools werden verwendet',
   'Enter to select, ↑↓ to navigate, Esc to close':
     'Enter zum Auswählen, ↑↓ zum Navigieren, Esc zum Schließen',
   'Esc to go back': 'Esc zum Zurückgehen',
@@ -547,9 +546,9 @@ export default {
     'Enter zum Auswählen, ↑↓ zum Navigieren, Esc zum Zurückgehen',
   'Enter to submit, Esc to go back': 'Enter zum Absenden, Esc zum Zurückgehen',
   'Invalid step: {{step}}': 'Ungültiger Schritt: {{step}}',
-  'No subagents found.': 'Keine Unteragenten gefunden.',
+  'No subagents found.': 'Keine Subagenten gefunden.',
   "Use '/agents create' to create your first subagent.":
-    "Verwenden Sie '/agents create', um Ihren ersten Unteragenten zu erstellen.",
+    "Verwenden Sie '/agents create', um Ihren ersten Subagenten zu erstellen.",
   '(built-in)': '(integriert)',
   '(overridden by project level agent)': '(überschrieben durch Projektagent)',
   'Project Level ({{path}})': 'Projektebene ({{path}})',
@@ -563,12 +562,12 @@ export default {
   Back: 'Zurück',
   'No agent selected': 'Kein Agent ausgewählt',
   'File Path: ': 'Dateipfad: ',
-  'Tools: ': 'Werkzeuge: ',
+  'Tools: ': 'Tools: ',
   'Color: ': 'Farbe: ',
   'Description:': 'Beschreibung:',
   'System Prompt:': 'System-Prompt:',
   'Open in editor': 'Im Editor öffnen',
-  'Edit tools': 'Werkzeuge bearbeiten',
+  'Edit tools': 'Tools bearbeiten',
   'Edit color': 'Farbe bearbeiten',
   '✗ Error:': '✗ Fehler:',
   'Are you sure you want to delete agent "{{name}}"?':
@@ -578,23 +577,23 @@ export default {
   // ============================================================================
   'Project Level (.qwen/agents/)': 'Projektebene (.qwen/agents/)',
   'User Level (~/.qwen/agents/)': 'Benutzerebene (~/.qwen/agents/)',
-  '✓ Subagent Created Successfully!': '✓ Unteragent erfolgreich erstellt!',
+  '✓ Subagent Created Successfully!': '✓ Subagent erfolgreich erstellt!',
   'Subagent "{{name}}" has been saved to {{level}} level.':
-    'Unteragent "{{name}}" wurde auf {{level}}-Ebene gespeichert.',
+    'Subagent "{{name}}" wurde auf {{level}}-Ebene gespeichert.',
   'Name: ': 'Name: ',
   'Location: ': 'Speicherort: ',
-  '✗ Error saving subagent:': '✗ Fehler beim Speichern des Unteragenten:',
+  '✗ Error saving subagent:': '✗ Fehler beim Speichern des Subagenten:',
   'Warnings:': 'Warnungen:',
   'Name "{{name}}" already exists at {{level}} level - will overwrite existing subagent':
-    'Name "{{name}}" existiert bereits auf {{level}}-Ebene - bestehender Unteragent wird überschrieben',
+    'Der Name "{{name}}" existiert bereits auf {{level}}-Ebene. Der bestehende Subagent wird überschrieben',
   'Name "{{name}}" exists at user level - project level will take precedence':
-    'Name "{{name}}" existiert auf Benutzerebene - Projektebene hat Vorrang',
+    'Der Name "{{name}}" existiert auf Benutzerebene. Die Projektebene hat Vorrang',
   'Name "{{name}}" exists at project level - existing subagent will take precedence':
-    'Name "{{name}}" existiert auf Projektebene - bestehender Unteragent hat Vorrang',
+    'Der Name "{{name}}" existiert auf Projektebene. Der bestehende Subagent hat Vorrang',
   'Description is over {{length}} characters':
-    'Beschreibung ist über {{length}} Zeichen',
+    'Beschreibung ist länger als {{length}} Zeichen',
   'System prompt is over {{length}} characters':
-    'System-Prompt ist über {{length}} Zeichen',
+    'System-Prompt ist länger als {{length}} Zeichen',
   // Agents - Creation Wizard Steps
   'Step {{n}}: Choose Location': 'Schritt {{n}}: Speicherort wählen',
   'Step {{n}}: Choose Generation Method':
@@ -603,31 +602,30 @@ export default {
     'Mit Qwen Code generieren (Empfohlen)',
   'Manual Creation': 'Manuelle Erstellung',
   'Describe what this subagent should do and when it should be used. (Be comprehensive for best results)':
-    'Beschreiben Sie, was dieser Unteragent tun soll und wann er verwendet werden soll. (Ausführliche Beschreibung für beste Ergebnisse)',
+    'Beschreiben Sie, was dieser Subagent tun soll und wann er verwendet werden soll. (Ausführliche Beschreibung für beste Ergebnisse)',
   'e.g., Expert code reviewer that reviews code based on best practices...':
-    'z.B. Experte für Code-Reviews, der Code nach Best Practices überprüft...',
+    'z. B. Fachagent für Code-Reviews, der Code anhand von Best Practices prüft...',
   'Generating subagent configuration...':
-    'Unteragent-Konfiguration wird generiert...',
+    'Subagent-Konfiguration wird generiert...',
   'Failed to generate subagent: {{error}}':
-    'Fehler beim Generieren des Unteragenten: {{error}}',
-  'Step {{n}}: Describe Your Subagent': 'Schritt {{n}}: Unteragent beschreiben',
-  'Step {{n}}: Enter Subagent Name': 'Schritt {{n}}: Unteragent-Name eingeben',
+    'Fehler beim Generieren des Subagenten: {{error}}',
+  'Step {{n}}: Describe Your Subagent': 'Schritt {{n}}: Subagent beschreiben',
+  'Step {{n}}: Enter Subagent Name': 'Schritt {{n}}: Subagent-Name eingeben',
   'Step {{n}}: Enter System Prompt': 'Schritt {{n}}: System-Prompt eingeben',
   'Step {{n}}: Enter Description': 'Schritt {{n}}: Beschreibung eingeben',
   // Agents - Tool Selection
-  'Step {{n}}: Select Tools': 'Schritt {{n}}: Werkzeuge auswählen',
-  'All Tools (Default)': 'Alle Werkzeuge (Standard)',
-  'All Tools': 'Alle Werkzeuge',
-  'Read-only Tools': 'Nur-Lese-Werkzeuge',
-  'Read & Edit Tools': 'Lese- und Bearbeitungswerkzeuge',
-  'Read & Edit & Execution Tools':
-    'Lese-, Bearbeitungs- und Ausführungswerkzeuge',
+  'Step {{n}}: Select Tools': 'Schritt {{n}}: Tools auswählen',
+  'All Tools (Default)': 'Alle Tools (Standard)',
+  'All Tools': 'Alle Tools',
+  'Read-only Tools': 'Nur-Lese-Tools',
+  'Read & Edit Tools': 'Lese- und Bearbeitungstools',
+  'Read & Edit & Execution Tools': 'Lese-, Bearbeitungs- und Ausführungstools',
   'All tools selected, including MCP tools':
-    'Alle Tools ausgewählt, einschließlich MCP tools',
-  'Selected tools:': 'Ausgewählte Werkzeuge:',
-  'Read-only tools:': 'Nur-Lese-Werkzeuge:',
-  'Edit tools:': 'Bearbeitungswerkzeuge:',
-  'Execution tools:': 'Ausführungswerkzeuge:',
+    'Alle Tools ausgewählt, einschließlich MCP-Tools',
+  'Selected tools:': 'Ausgewählte Tools:',
+  'Read-only tools:': 'Nur-Lese-Tools:',
+  'Edit tools:': 'Bearbeitungstools:',
+  'Execution tools:': 'Ausführungstools:',
   'Step {{n}}: Choose Background Color':
     'Schritt {{n}}: Hintergrundfarbe wählen',
   'Step {{n}}: Confirm and Save': 'Schritt {{n}}: Bestätigen und Speichern',
@@ -641,29 +639,29 @@ export default {
   'go back': 'Zurückgehen',
   '↑↓ to navigate, ': '↑↓ zum Navigieren, ',
   'Enter a clear, unique name for this subagent.':
-    'Geben Sie einen eindeutigen Namen für diesen Unteragenten ein.',
-  'e.g., Code Reviewer': 'z.B. Code-Reviewer',
+    'Geben Sie einen eindeutigen Namen für diesen Subagenten ein.',
+  'e.g., Code Reviewer': 'z. B. Code-Reviewer',
   'Name cannot be empty.': 'Name darf nicht leer sein.',
   "Write the system prompt that defines this subagent's behavior. Be comprehensive for best results.":
-    'Schreiben Sie den System-Prompt, der das Verhalten dieses Unteragenten definiert. Ausführlich für beste Ergebnisse.',
+    'Schreiben Sie den System-Prompt, der das Verhalten dieses Subagenten definiert. Ausführlich für beste Ergebnisse.',
   'e.g., You are an expert code reviewer...':
-    'z.B. Sie sind ein Experte für Code-Reviews...',
+    'z. B. Du bist auf Code-Reviews spezialisiert...',
   'System prompt cannot be empty.': 'System-Prompt darf nicht leer sein.',
   'Describe when and how this subagent should be used.':
-    'Beschreiben Sie, wann und wie dieser Unteragent verwendet werden soll.',
+    'Beschreiben Sie, wann und wie dieser Subagent verwendet werden soll.',
   'e.g., Reviews code for best practices and potential bugs.':
-    'z.B. Überprüft Code auf Best Practices und mögliche Fehler.',
+    'z. B. Überprüft Code auf Best Practices und mögliche Fehler.',
   'Description cannot be empty.': 'Beschreibung darf nicht leer sein.',
   'Failed to launch editor: {{error}}':
     'Fehler beim Starten des Editors: {{error}}',
   'Failed to save and edit subagent: {{error}}':
-    'Fehler beim Speichern und Bearbeiten des Unteragenten: {{error}}',
+    'Fehler beim Speichern und Bearbeiten des Subagenten: {{error}}',
 
   // ============================================================================
   // Commands - General (continued)
   // ============================================================================
   'View and edit Qwen Code settings':
-    'Qwen Code Einstellungen anzeigen und bearbeiten',
+    'Einstellungen von Qwen Code anzeigen und bearbeiten',
   Settings: 'Einstellungen',
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     'Um Änderungen zu sehen, muss Qwen Code neu gestartet werden. Drücken Sie r, um jetzt zu beenden und Änderungen anzuwenden.',
@@ -683,7 +681,7 @@ export default {
   'Attribution: commit': 'Attribution: Commit',
   'Terminal Bell Notification': 'Terminal-Signalton',
   'Enable Usage Statistics': 'Nutzungsstatistiken aktivieren',
-  Theme: 'Farbschema',
+  Theme: 'Design',
   'Preferred Editor': 'Bevorzugter Editor',
   'Auto-connect to IDE': 'Automatische Verbindung zur IDE',
   'Debug Keystroke Logging': 'Debug-Protokollierung von Tastatureingaben',
@@ -697,7 +695,7 @@ export default {
   'Show Tool Call Arguments': 'Tool-Aufrufargumente anzeigen',
   'Show Line Numbers in Code': 'Zeilennummern im Code anzeigen',
   'Show Citations': 'Quellenangaben anzeigen',
-  'Custom Witty Phrases': 'Benutzerdefinierte Witzige Sprüche',
+  'Custom Witty Phrases': 'Eigene witzige Sprüche',
   'Show Welcome Back Dialog': 'Willkommen-zurück-Dialog anzeigen',
   'Enable User Feedback': 'Benutzerfeedback aktivieren',
   'How is Qwen doing this session? (optional)':
@@ -724,16 +722,15 @@ export default {
   'Auto Accept': 'Automatisch akzeptieren',
   'Use Ripgrep': 'Ripgrep verwenden',
   'Use Builtin Ripgrep': 'Integriertes Ripgrep verwenden',
-  'Tool Output Truncation Threshold':
-    'Schwellenwert für Werkzeugausgabe-Kürzung',
-  'Tool Output Truncation Lines': 'Zeilen für Werkzeugausgabe-Kürzung',
+  'Tool Output Truncation Threshold': 'Schwellenwert für Tool-Ausgabe-Kürzung',
+  'Tool Output Truncation Lines': 'Zeilen für Tool-Ausgabe-Kürzung',
   'Folder Trust': 'Ordnervertrauen',
-  'Tool Schema Compliance': 'Tool Schema-Konformität',
+  'Tool Schema Compliance': 'Tool-Schema-Konformität',
   Unset: 'Nicht festgelegt',
   // Settings enum options
   'Auto (detect from system)': 'Automatisch (vom System erkennen)',
   'Auto (follow user input)': 'Automatisch (Benutzereingabe folgen)',
-  'Auto (detect terminal theme)': 'Automatisch (Terminal-Theme erkennen)',
+  'Auto (detect terminal theme)': 'Automatisch (Terminal-Design erkennen)',
   Auto: 'Automatisch',
   Text: 'Text',
   JSON: 'JSON',
@@ -745,7 +742,7 @@ export default {
   'Show model-specific usage statistics.':
     'Modellspezifische Nutzungsstatistiken anzeigen.',
   'Show tool-specific usage statistics.':
-    'Werkzeugspezifische Nutzungsstatistiken anzeigen.',
+    'Tool-spezifische Nutzungsstatistiken anzeigen.',
   'Show skill-specific usage statistics.':
     'Skill-spezifische Nutzungsstatistiken anzeigen.',
   'Show daily token usage statistics.':
@@ -756,10 +753,10 @@ export default {
     'Token-Nutzungsstatistiken als CSV oder JSON exportieren.',
   'No usage data.': 'Keine Nutzungsdaten.',
   '{{label}}: {{tokens}} tokens ({{requests}} requests)':
-    '{{label}}: {{tokens}} Tokens ({{requests}} Anfragen)',
+    '{{label}}: {{tokens}} Token ({{requests}} Anfragen)',
   'Daily token usage for {{value}}': 'Tägliche Token-Nutzung für {{value}}',
   'Monthly token usage for {{value}}': 'Monatliche Token-Nutzung für {{value}}',
-  'Total: {{tokens}} tokens': 'Gesamt: {{tokens}} Tokens',
+  'Total: {{tokens}} tokens': 'Gesamt: {{tokens}} Token',
   'Requests: {{requests}}': 'Anfragen: {{requests}}',
   'Breakdown:': 'Aufschlüsselung:',
   'Input: {{tokens}}': 'Eingabe: {{tokens}}',
@@ -846,30 +843,30 @@ export default {
   'Usage: /extensions install <source>':
     'Verwendung: /extensions install <Quelle>',
   'Installing extension from "{{source}}"...':
-    'Installiere Erweiterung von "{{source}}"...',
+    'Erweiterung wird aus "{{source}}" installiert...',
   'Extension "{{name}}" installed successfully.':
     'Erweiterung "{{name}}" erfolgreich installiert.',
   'Failed to install extension from "{{source}}": {{error}}':
-    'Fehler beim Installieren der Erweiterung von "{{source}}": {{error}}',
+    'Fehler beim Installieren der Erweiterung aus "{{source}}": {{error}}',
   'Do you want to continue? [Y/n]: ': 'Möchten Sie fortfahren? [Y/n]: ',
   'Do you want to continue?': 'Möchten Sie fortfahren?',
   'Installing extension "{{name}}".':
     'Erweiterung "{{name}}" wird installiert.',
   '**Extensions may introduce unexpected behavior. Ensure you have investigated the extension source and trust the author.**':
-    '**Erweiterungen können unerwartetes Verhalten verursachen. Stellen Sie sicher, dass Sie die Erweiterungsquelle untersucht haben und dem Autor vertrauen.**',
+    '**Erweiterungen können unerwartetes Verhalten verursachen. Stellen Sie sicher, dass Sie die Quelle der Erweiterung geprüft haben und ihrer Herkunft vertrauen.**',
   'This extension will run the following MCP servers:':
-    'Diese Erweiterung wird folgende MCP servers ausführen:',
+    'Diese Erweiterung wird folgende MCP-Server ausführen:',
   local: 'lokal',
   'This extension will add the following commands: {{commands}}.':
     'Diese Erweiterung wird folgende Befehle hinzufügen: {{commands}}.',
   'This extension will append info to your QWEN.md context using {{fileName}}':
-    'Diese Erweiterung wird Informationen zu Ihrem QWEN.md-Kontext mit {{fileName}} hinzufügen',
+    'Diese Erweiterung fügt Ihrem QWEN.md-Kontext mit {{fileName}} Informationen hinzu',
   'This extension will install the following skills:':
-    'Diese Erweiterung wird folgende Fähigkeiten installieren:',
+    'Diese Erweiterung wird folgende Skills installieren:',
   'This extension will install the following subagents:':
-    'Diese Erweiterung wird folgende Unteragenten installieren:',
+    'Diese Erweiterung wird folgende Subagenten installieren:',
   'This extension will install the following workflows (JavaScript scripts that can start subagents):':
-    'Diese Erweiterung wird folgende Workflows installieren (JavaScript-Skripte, die Unteragenten starten können):',
+    'Diese Erweiterung wird folgende Workflows installieren (JavaScript-Skripte, die Subagenten starten können):',
   'These workflow scripts changed since the installed version: {{names}}.':
     'Diese Workflow-Skripte wurden seit der installierten Version geändert: {{names}}.',
   'Installation cancelled for "{{name}}".':
@@ -977,7 +974,7 @@ export default {
   'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
     'Installieren Sie eine neue Version von "{{name}}" mit --scope workspace, um diesen Arbeitsbereich darauf umzustellen.',
   'Context files:': 'Kontextdateien:',
-  'MCP servers:': 'MCP servers:',
+  'MCP servers:': 'MCP-Server:',
   'Link extension failed to install.':
     'Verknüpfte Erweiterung konnte nicht installiert werden.',
   'Extension "{{name}}" linked successfully and enabled.':
@@ -1012,9 +1009,9 @@ export default {
   // Plugin Choice / Marketplace
   // ============================================================================
   'No plugins available in this marketplace.':
-    'In diesem Marktplatz sind keine Plugins verfügbar.',
+    'In diesem Marketplace sind keine Plugins verfügbar.',
   'Select a plugin to install from marketplace "{{name}}":':
-    'Wählen Sie ein Plugin zur Installation aus Marktplatz "{{name}}":',
+    'Wählen Sie ein Plugin zur Installation aus Marketplace "{{name}}":',
   'Plugin selection cancelled.': 'Plugin-Auswahl abgebrochen.',
   'Select a plugin from "{{name}}"': 'Plugin aus "{{name}}" auswählen',
   'Use ↑↓ or j/k to navigate, Enter to select, Escape to cancel':
@@ -1028,7 +1025,7 @@ export default {
   'enable IDE integration': 'IDE-Integration aktivieren',
   'disable IDE integration': 'IDE-Integration deaktivieren',
   'IDE integration is not supported in your current environment. To use this feature, run Qwen Code in one of these supported IDEs: VS Code or VS Code forks.':
-    'IDE-Integration wird in Ihrer aktuellen Umgebung nicht unterstützt. Um diese Funktion zu nutzen, führen Sie Qwen Code in einer dieser unterstützten IDEs aus: VS Code oder VS Code-Forks.',
+    'Die IDE-Integration wird in Ihrer aktuellen Umgebung nicht unterstützt. Um diese Funktion zu nutzen, führen Sie Qwen Code in einer dieser unterstützten IDEs aus: VS Code oder VS-Code-Forks.',
   'Set up GitHub Actions': 'GitHub Actions einrichten',
   'Configure terminal keybindings for multiline input (VS Code, Cursor, Windsurf, Trae)':
     'Terminal-Tastenbelegungen für mehrzeilige Eingabe konfigurieren (VS Code, Cursor, Windsurf, Trae)',
@@ -1037,7 +1034,7 @@ export default {
   'Failed to configure terminal: {{error}}':
     'Fehler beim Konfigurieren des Terminals: {{error}}',
   'Could not determine {{terminalName}} config path on Windows: APPDATA environment variable is not set.':
-    'Konnte {{terminalName}}-Konfigurationspfad unter Windows nicht ermitteln: APPDATA-Umgebungsvariable ist nicht gesetzt.',
+    'Der Konfigurationspfad von {{terminalName}} konnte unter Windows nicht ermittelt werden: Die Umgebungsvariable APPDATA ist nicht gesetzt.',
   '{{terminalName}} keybindings.json exists but is not a valid JSON array. Please fix the file manually or delete it to allow automatic configuration.':
     '{{terminalName}} keybindings.json existiert, ist aber kein gültiges JSON-Array. Bitte korrigieren Sie die Datei manuell oder löschen Sie sie, um automatische Konfiguration zu ermöglichen.',
   'File: {{file}}': 'Datei: {{file}}',
@@ -1052,18 +1049,18 @@ export default {
   'Please check and modify manually if needed: {{file}}':
     'Bitte prüfen und bei Bedarf manuell ändern: {{file}}',
   'Added Shift+Enter and Ctrl+Enter keybindings to {{terminalName}}.':
-    'Shift+Enter und Ctrl+Enter Tastenbelegungen zu {{terminalName}} hinzugefügt.',
+    'Tastenbelegungen für Shift+Enter und Ctrl+Enter zu {{terminalName}} hinzugefügt.',
   'Modified: {{file}}': 'Geändert: {{file}}',
   '{{terminalName}} keybindings already configured.':
     '{{terminalName}}-Tastenbelegungen bereits konfiguriert.',
   'Failed to configure {{terminalName}}.':
     'Fehler beim Konfigurieren von {{terminalName}}.',
   'Your terminal is already configured for an optimal experience with multiline input (Shift+Enter and Ctrl+Enter).':
-    'Ihr Terminal ist bereits für optimale Erfahrung mit mehrzeiliger Eingabe konfiguriert (Shift+Enter und Ctrl+Enter).',
+    'Ihr Terminal ist bereits optimal für mehrzeilige Eingaben konfiguriert (Shift+Enter und Ctrl+Enter).',
   // ============================================================================
   // Commands - Hooks
   // ============================================================================
-  'Manage Qwen Code hooks': 'Qwen Code-Hooks verwalten',
+  'Manage Qwen Code hooks': 'Hooks von Qwen Code verwalten',
   'List all configured hooks': 'Alle konfigurierten Hooks auflisten',
   'No hooks were loaded.': 'Es wurden keine Hooks geladen.',
   'skipped (invalid args)': 'übersprungen (ungültige Argumente)',
@@ -1077,7 +1074,7 @@ export default {
   'Press Escape, Ctrl+C, or Ctrl+D to cancel':
     'Escape, Ctrl+C oder Ctrl+D zum Abbrechen',
   'Press Space, Enter, or Escape to dismiss':
-    'Space, Enter oder Escape zum Schließen',
+    'Leertaste, Enter oder Escape zum Schließen',
   'No hook selected': 'Kein Hook ausgewählt',
   // Hooks - List Step
   'No hook events found.': 'Keine Hook-Ereignisse gefunden.',
@@ -1097,7 +1094,8 @@ export default {
     'Für dieses Ereignis sind keine Hooks konfiguriert.',
   'To add hooks, edit settings.json directly or ask Qwen.':
     'Um Hooks hinzuzufügen, bearbeiten Sie settings.json direkt oder fragen Sie Qwen.',
-  'Enter to select · Esc to go back': 'Enter zum Auswählen · Esc zum Zurück',
+  'Enter to select · Esc to go back':
+    'Enter zum Auswählen · Esc zum Zurückgehen',
   // Hooks - Config Detail Step
   'Hook details': 'Hook-Details',
   'Event:': 'Ereignis:',
@@ -1123,11 +1121,11 @@ export default {
   // Hooks - Disabled Step
   'Hook Configuration - Disabled': 'Hook-Konfiguration - Deaktiviert',
   'All hooks are currently disabled. You have {{count}} that are not running.':
-    'Alle Hooks sind derzeit deaktiviert. Sie haben {{count}} die nicht ausgeführt werden.',
+    'Alle Hooks sind derzeit deaktiviert. {{count}} werden nicht ausgeführt.',
   '{{count}} configured hook': '{{count}} konfigurierter Hook',
   '{{count}} configured hooks': '{{count}} konfigurierte Hooks',
   'When hooks are disabled:': 'Wenn Hooks deaktiviert sind:',
-  'No hook commands will execute': 'Keine Hook-Befehle werden ausgeführt',
+  'No hook commands will execute': 'Es werden keine Hook-Befehle ausgeführt',
   'StatusLine will not be displayed': 'StatusLine wird nicht angezeigt',
   'Tool operations will proceed without hook validation':
     'Tool-Operationen werden ohne Hook-Validierung fortgesetzt',
@@ -1149,7 +1147,7 @@ export default {
   'After tool execution': 'Nach der Tool-Ausführung',
   'After tool execution fails': 'Wenn die Tool-Ausführung fehlschlägt',
   'When notifications are sent': 'Wenn Benachrichtigungen gesendet werden',
-  'When the user submits a prompt': 'Wenn der Benutzer einen Prompt absendet',
+  'When the user submits a prompt': 'Wenn ein Prompt abgesendet wird',
   'When a slash command expands into a prompt':
     'Wenn ein Slash-Befehl zu einem Prompt erweitert wird',
   'When a new session is started': 'Wenn eine neue Sitzung gestartet wird',
@@ -1199,7 +1197,7 @@ export default {
   // Hooks - Exit Code Descriptions
   'stdout/stderr not shown': 'stdout/stderr nicht angezeigt',
   'show stderr to model and continue conversation':
-    'stderr dem Modell anzeigen und Konversation fortsetzen',
+    'stderr dem Modell anzeigen und Unterhaltung fortsetzen',
   'show stderr to user only': 'stderr nur dem Benutzer anzeigen',
   'stdout shown in transcript mode (ctrl+o)':
     'stdout im Transkriptmodus angezeigt (ctrl+o)',
@@ -1210,11 +1208,11 @@ export default {
     'Verarbeitung blockieren, ursprünglichen Prompt löschen und stderr nur dem Benutzer anzeigen',
   'block expanded prompt submission and show stderr to user only':
     'Einreichen des erweiterten Prompts blockieren und stderr nur dem Benutzer anzeigen',
-  'stdout shown to Qwen': 'stdout dem Qwen anzeigen',
+  'stdout shown to Qwen': 'stdout wird Qwen angezeigt',
   'show stderr to user only (blocking errors ignored)':
     'stderr nur dem Benutzer anzeigen (Blockierungsfehler ignoriert)',
   'command completes successfully': 'Befehl erfolgreich abgeschlossen',
-  'stdout shown to subagent': 'stdout dem Subagenten anzeigen',
+  'stdout shown to subagent': 'stdout wird dem Subagenten angezeigt',
   'show stderr to subagent and continue having it run':
     'stderr dem Subagenten anzeigen und ihn weiterlaufen lassen',
   'stdout appended as custom compact instructions':
@@ -1273,14 +1271,14 @@ export default {
   'the background agent could not be started.':
     'der Hintergrund-Agent konnte nicht gestartet werden.',
   'User launched a background fork via /fork: {{directive}}':
-    'Benutzer hat über /fork einen Hintergrund-Fork gestartet: {{directive}}',
+    'Hintergrund-Fork über /fork gestartet: {{directive}}',
   'Forked into a background agent. It inherits this conversation and runs without blocking — track it in the background tasks panel; it reports back when done.':
     'In einen Hintergrund-Agenten verzweigt. Er übernimmt diese Unterhaltung und läuft ohne zu blockieren — verfolgen Sie ihn im Hintergrundaufgaben-Panel; er meldet sich nach Abschluss zurück.',
   'Cannot branch while a response or tool call is in progress. Wait for it to finish or resolve the pending tool call.':
     'Während eine Antwort oder ein Tool-Aufruf läuft, kann keine Verzweigung erstellt werden. Warten Sie, bis der Vorgang abgeschlossen ist, oder bearbeiten Sie den ausstehenden Tool-Aufruf.',
   'No conversation to branch.': 'Keine Unterhaltung zum Verzweigen vorhanden.',
   'Restore a tool call. This will reset the conversation and file history to the state it was in when the tool call was suggested':
-    'Einen Tool-Aufruf wiederherstellen. Dadurch werden Konversations- und Dateiverlauf auf den Zustand zurückgesetzt, in dem der Tool-Aufruf vorgeschlagen wurde',
+    'Einen Tool-Aufruf wiederherstellen. Dadurch werden Unterhaltungs- und Dateiverlauf auf den Zustand zurückgesetzt, in dem der Tool-Aufruf vorgeschlagen wurde',
   'Could not detect terminal type. Supported terminals: VS Code, Cursor, Windsurf, and Trae.':
     'Terminal-Typ konnte nicht erkannt werden. Unterstützte Terminals: VS Code, Cursor, Windsurf und Trae.',
   'Terminal "{{terminal}}" is not supported yet.':
@@ -1310,7 +1308,7 @@ export default {
   'Please restart the application for the changes to take effect.':
     'Bitte starten Sie die Anwendung neu, damit die Änderungen wirksam werden.',
   'Failed to generate LLM output language rule file: {{error}}':
-    'Fehler beim Generieren der LLM-Ausgabesprach-Regeldatei: {{error}}',
+    'Fehler beim Generieren der Regeldatei für die LLM-Ausgabesprache: {{error}}',
   'Invalid command. Available subcommands:':
     'Ungültiger Befehl. Verfügbare Unterbefehle:',
   'Available subcommands:': 'Verfügbare Unterbefehle:',
@@ -1322,7 +1320,7 @@ export default {
   // ============================================================================
   // Commands - Approval Mode
   // ============================================================================
-  'Tool Approval Mode': 'Werkzeug-Genehmigungsmodus',
+  'Tool Approval Mode': 'Tool-Genehmigungsmodus',
   'Analyze only, do not modify files or execute commands':
     'Nur analysieren, keine Dateien ändern oder Befehle ausführen',
   'Require approval for file edits or shell commands':
@@ -1330,10 +1328,10 @@ export default {
   'Automatically approve file edits':
     'Dateibearbeitungen automatisch genehmigen',
   'Use classifier to automatically approve safe tool calls':
-    'Klassifikator verwenden, um sichere Werkzeugaufrufe automatisch zu genehmigen',
-  'Automatically approve all tools': 'Alle Werkzeuge automatisch genehmigen',
+    'Klassifikator verwenden, um sichere Tool-Aufrufe automatisch zu genehmigen',
+  'Automatically approve all tools': 'Alle Tools automatisch genehmigen',
   'Workspace approval mode exists and takes priority. User-level change will have no effect.':
-    'Arbeitsbereich-Genehmigungsmodus existiert und hat Vorrang. Benutzerebene-Änderung hat keine Wirkung.',
+    'Ein Genehmigungsmodus für den Arbeitsbereich existiert und hat Vorrang. Die Änderung auf Benutzerebene hat keine Wirkung.',
   'Apply To': 'Anwenden auf',
   'Workspace Settings': 'Arbeitsbereich-Einstellungen',
   'Open auto-memory folder': 'Auto-Speicher-Ordner öffnen',
@@ -1385,13 +1383,13 @@ export default {
   'Import MCP servers from Claude configs':
     'MCP-Server aus Claude-Konfigurationen importieren',
   'Could not retrieve tool registry.':
-    'Werkzeugregister konnte nicht abgerufen werden.',
+    'Tool-Register konnte nicht abgerufen werden.',
   "Successfully authenticated and refreshed tools for '{{name}}'.":
-    "Erfolgreich authentifiziert und Werkzeuge für '{{name}}' aktualisiert.",
+    "Erfolgreich authentifiziert und Tools für '{{name}}' aktualisiert.",
   "Re-discovering tools from '{{name}}'...":
-    "Werkzeuge von '{{name}}' werden neu erkannt...",
+    "Tools von '{{name}}' werden neu erkannt...",
   "Discovered {{count}} tool(s) from '{{name}}'.":
-    "{{count}} Werkzeug(e) von '{{name}}' entdeckt.",
+    "{{count}} Tool(s) von '{{name}}' erkannt.",
   'Authentication complete. Returning to server details...':
     'Authentifizierung abgeschlossen. Zurück zu den Serverdetails...',
   'Authentication successful.': 'Authentifizierung erfolgreich.',
@@ -1432,7 +1430,7 @@ export default {
   // Commands - Model
   // ============================================================================
   'Switch the model for this session (--fast for suggestion model, [model-id] to switch immediately).':
-    'Modell für diese Sitzung wechseln (--fast für Vorschlagsmodell)',
+    'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, [model-id] für sofortigen Wechsel).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, [model-id] to switch immediately).':
     'Modell für diese Sitzung wechseln (--fast für das Vorschlagsmodell, --voice für das Modell zur Sprachtranskription, [model-id] für sofortigen Wechsel).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
@@ -1542,7 +1540,7 @@ export default {
   'No models available for the current authentication type ({{authType}}).':
     'Keine Modelle für den aktuellen Authentifizierungstyp ({{authType}}) verfügbar.',
   // Needs translation
-  ' (not in model registry)': ' (not in model registry)',
+  ' (not in model registry)': ' (nicht in der Modell-Registry)',
 
   // ============================================================================
   // Commands - Clear
@@ -1550,7 +1548,7 @@ export default {
   'Starting a new session, resetting chat, and clearing terminal.':
     'Neue Sitzung wird gestartet, Chat wird zurückgesetzt und Terminal wird gelöscht.',
   'Starting a new session and clearing.':
-    'Neue Sitzung wird gestartet und gelöscht.',
+    'Neue Sitzung wird gestartet und die Anzeige geleert.',
 
   // ============================================================================
   // Commands - Compress
@@ -1617,11 +1615,11 @@ export default {
   No: 'Nein',
   'No (esc)': 'Nein (Esc)',
   // MCP Management Dialog (translations for MCP UI components)
-  'Manage MCP servers': 'MCP servers verwalten',
+  'Manage MCP servers': 'MCP-Server verwalten',
   'Server Detail': 'Serverdetails',
-  Tools: 'Werkzeuge',
-  'Tool Detail': 'Werkzeugdetails',
-  'Loading...': 'Lädt...',
+  Tools: 'Tool-Prüfung',
+  'Tool Detail': 'Tool-Details',
+  'Loading...': 'Wird geladen...',
   'Unknown step': 'Unbekannter Schritt',
   'Esc to back': 'Esc zurück',
   '↑↓ to navigate · Enter to select · Esc to close':
@@ -1660,7 +1658,7 @@ export default {
     'deaktiviert (nach wiederholten Fehlern automatisch stummgeschaltet)',
   'Server:': 'Server:',
   Reconnect: 'Neu verbinden',
-  'View tools': 'Werkzeuge anzeigen',
+  'View tools': 'Tools anzeigen',
   'View resources': 'Ressourcen anzeigen',
   'Status:': 'Status:',
   'Key:': 'Schlüssel:',
@@ -1669,12 +1667,12 @@ export default {
   'Working Directory:': 'Arbeitsverzeichnis:',
   'No server selected': 'Kein Server ausgewählt',
   'Error:': 'Fehler:',
-  tool: 'Werkzeug',
-  tools: 'Werkzeuge',
+  tool: 'Tool',
+  tools: 'Tools',
   resource: 'Ressource',
   resources: 'Ressourcen',
   connected: 'verbunden',
-  connecting: 'verbindet',
+  connecting: 'wird verbunden',
   disconnected: 'getrennt',
   'needs authentication': 'Authentifizierung erforderlich',
   error: 'Fehler',
@@ -1686,7 +1684,7 @@ export default {
   server: 'Server',
   servers: 'Server',
   'Add MCP servers to your settings to get started.':
-    'Fügen Sie MCP servers zu Ihren Einstellungen hinzu, um zu beginnen.',
+    'Fügen Sie MCP-Server zu Ihren Einstellungen hinzu, um zu beginnen.',
   'Run qwen --debug to see error logs':
     'Führen Sie qwen --debug aus, um Fehlerprotokolle anzuzeigen',
 
@@ -1696,18 +1694,18 @@ export default {
     'Authentifizierung läuft... Bitte schließen Sie die Anmeldung in Ihrem Browser ab.',
   // MCP Tool List
   'No tools available for this server.':
-    'Keine Werkzeuge für diesen Server verfügbar.',
+    'Keine Tools für diesen Server verfügbar.',
   destructive: 'destruktiv',
   'read-only': 'schreibgeschützt',
-  'open-world': 'offene Welt',
+  'open-world': 'Zugriff auf externe Systeme',
   idempotent: 'idempotent',
-  'Tools for {{serverName}}': 'Werkzeuge für {{serverName}}',
+  'Tools for {{serverName}}': 'Tools für {{serverName}}',
   '{{current}}/{{total}}': '{{current}}/{{total}}',
 
   // MCP Tool Detail
   required: 'erforderlich',
   Parameters: 'Parameter',
-  'No tool selected': 'Kein Werkzeug ausgewählt',
+  'No tool selected': 'Kein Tool ausgewählt',
   Server: 'Server',
   'No resources available for this server.':
     'Für diesen Server sind keine Ressourcen verfügbar.',
@@ -1723,17 +1721,17 @@ export default {
   'MCP resource server': 'MCP-Ressourcenserver',
 
   // Invalid tool related translations
-  '{{count}} invalid tools': '{{count}} ungültige Werkzeuge',
+  '{{count}} invalid tools': '{{count}} ungültige Tools',
   invalid: 'ungültig',
   'invalid: {{reason}}': 'ungültig: {{reason}}',
   'missing name': 'Name fehlt',
   'missing description': 'Beschreibung fehlt',
   '(unnamed)': '(unbenannt)',
   'Warning: This tool cannot be called by the LLM':
-    'Warnung: Dieses Werkzeug kann nicht vom LLM aufgerufen werden',
+    'Warnung: Dieses Tool kann nicht vom LLM aufgerufen werden',
   Reason: 'Grund',
   'Tools must have both name and description to be used by the LLM.':
-    'Werkzeuge müssen sowohl einen Namen als auch eine Beschreibung haben, um vom LLM verwendet zu werden.',
+    'Tools müssen sowohl einen Namen als auch eine Beschreibung haben, um vom LLM verwendet zu werden.',
   'Modify in progress:': 'Änderung in Bearbeitung:',
   'Save and close external editor to continue':
     'Speichern und externen Editor schließen, um fortzufahren',
@@ -1746,19 +1744,19 @@ export default {
   'Always allow in this project': 'In diesem Projekt immer erlauben',
   'Always allow {{action}} in this project':
     '{{action}} in diesem Projekt immer erlauben',
-  'Always allow for this user': 'Für diesen Benutzer immer erlauben',
+  'Always allow for this user': 'Für dieses Benutzerkonto immer erlauben',
   'Always allow {{action}} for this user':
-    '{{action}} für diesen Benutzer immer erlauben',
+    '{{action}} für dieses Benutzerkonto immer erlauben',
   'Yes, restore previous mode ({{mode}})':
     'Ja, vorherigen Modus wiederherstellen ({{mode}})',
   'Yes, and auto-accept edits': 'Ja, und Änderungen automatisch akzeptieren',
   'Yes, and manually approve edits': 'Ja, und Änderungen manuell genehmigen',
   'No, keep planning (esc)': 'Nein, weiter planen (Esc)',
   'URLs to fetch:': 'Abzurufende URLs:',
-  'MCP Server: {{server}}': 'MCP Server: {{server}}',
-  'Tool: {{tool}}': 'Werkzeug: {{tool}}',
+  'MCP Server: {{server}}': 'MCP-Server: {{server}}',
+  'Tool: {{tool}}': 'Tool: {{tool}}',
   'Allow execution of MCP tool "{{tool}}" from server "{{server}}"?':
-    'Ausführung von MCP tool "{{tool}}" von MCP server "{{server}}" erlauben?',
+    'Ausführung von MCP-Tool "{{tool}}" von MCP-Server "{{server}}" erlauben?',
   // ============================================================================
   // Dialogs - Shell Confirmation
   // ============================================================================
@@ -1792,11 +1790,11 @@ export default {
   'Qwen OAuth free tier was discontinued on 2026-04-15. Please select Coding Plan or API Key instead.':
     'Das kostenlose Qwen OAuth-Kontingent wurde am 2026-04-15 eingestellt. Bitte wählen Sie Coding Plan oder API Key.',
   'Qwen OAuth free tier was discontinued on 2026-04-15. Please select a model from another provider or run /auth to switch.':
-    'Das kostenlose Qwen OAuth-Angebot wurde am 2026-04-15 eingestellt. Bitte wählen Sie ein Modell eines anderen Anbieter oder führen Sie /auth aus, um zu wechseln.',
+    'Das kostenlose Qwen OAuth-Kontingent wurde am 2026-04-15 eingestellt. Bitte wählen Sie ein Modell eines anderen Anbieters oder führen Sie /auth aus, um zu wechseln.',
   '\n⚠ Qwen OAuth free tier was discontinued on 2026-04-15. Please select another option.\n':
     '\n⚠ Das kostenlose Qwen OAuth-Kontingent wurde am 2026-04-15 eingestellt. Bitte wählen Sie eine andere Option.\n',
   'Paid \u00B7 Up to 6,000 requests/5 hrs \u00B7 All Alibaba Cloud Coding Plan Models':
-    'Kostenpflichtig \u00B7 Bis zu 6.000 Anfragen/5 Std. \u00B7 Alle Alibaba Cloud Coding Plan Modelle',
+    'Kostenpflichtig · Bis zu 6.000 Anfragen/5 Std. · Alle Modelle des Alibaba Cloud Coding Plan',
   'For teams · Paid · Up to 6,000 requests/5 hrs · All Alibaba Cloud Coding Plan Models':
     'Für Teams · Kostenpflichtig · Bis zu 6.000 Anfragen/5 Std. · Alle Modelle des Alibaba Cloud Coding Plan',
   'For individual developers · Pay per model call · 5-hour/weekly quotas':
@@ -1888,7 +1886,7 @@ export default {
   'Missing API key for OpenAI-compatible auth. Set the {{envKeyHint}} environment variable.':
     'API Key für OpenAI-kompatible Authentifizierung fehlt. Setzen Sie die Umgebungsvariable {{envKeyHint}}.',
   'Anthropic provider missing required baseUrl in modelProviders[].baseUrl.':
-    'Anthropic-Anbieter fehlt erforderliche baseUrl in modelProviders[].baseUrl.',
+    'Beim Anthropic-Anbieter fehlt die erforderliche baseUrl in modelProviders[].baseUrl.',
   'ANTHROPIC_BASE_URL environment variable not found.':
     'Umgebungsvariable ANTHROPIC_BASE_URL wurde nicht gefunden.',
   'Invalid auth method selected.':
@@ -1950,7 +1948,7 @@ export default {
   // Dialogs - Permissions
   // ============================================================================
   'Manage folder trust settings': 'Ordnervertrauenseinstellungen verwalten',
-  'Manage permission rules': 'permission rules verwalten',
+  'Manage permission rules': 'Berechtigungsregeln verwalten',
   Allow: 'Erlauben',
   Ask: 'Fragen',
   Deny: 'Verweigern',
@@ -1974,19 +1972,19 @@ export default {
   'User settings': 'Benutzereinstellungen',
   'Saved in at ~/.qwen/settings.json': 'Gespeichert in ~/.qwen/settings.json',
   'Add a new rule…': 'Neue Regel hinzufügen…',
-  'Add {{type}} permission rule': '{{type}} permission rule hinzufügen',
+  'Add {{type}} permission rule': '{{type}}-Berechtigungsregel hinzufügen',
   'Permission rules are a tool name, optionally followed by a specifier in parentheses.':
-    'permission rules sind ein Toolname, optional gefolgt von einem Bezeichner in Klammern.',
-  'e.g.,': 'z.B.',
+    'Berechtigungsregeln bestehen aus einem Tool-Namen, optional gefolgt von einem Bezeichner in Klammern.',
+  'e.g.,': 'z. B.',
   or: 'oder',
-  'Enter permission rule…': 'permission rule eingeben…',
+  'Enter permission rule…': 'Berechtigungsregel eingeben…',
   'Enter to submit · Esc to cancel': 'Enter zum Absenden · Esc zum Abbrechen',
   'Where should this rule be saved?': 'Wo soll diese Regel gespeichert werden?',
   'Enter to confirm · Esc to cancel':
     'Enter zum Bestätigen · Esc zum Abbrechen',
   'Delete {{type}} rule?': '{{type}}-Regel löschen?',
   'Are you sure you want to delete this permission rule?':
-    'Sind Sie sicher, dass Sie diese permission rule löschen möchten?',
+    'Sind Sie sicher, dass Sie diese Berechtigungsregel löschen möchten?',
   'Permissions:': 'Berechtigungen:',
   '(←/→ or tab to cycle)': '(←/→ oder Tab zum Wechseln)',
   'Press ↑↓ to navigate · Enter to select · Type to search · Esc to cancel':
@@ -1996,9 +1994,9 @@ export default {
   'Add directory…': 'Verzeichnis hinzufügen…',
   'Add directory to workspace': 'Verzeichnis zum Arbeitsbereich hinzufügen',
   'Qwen Code can read files in the workspace, and make edits when auto-accept edits is on.':
-    'Qwen Code kann Dateien im Arbeitsbereich lesen und Bearbeitungen vornehmen, wenn die automatische Akzeptierung aktiviert ist.',
+    'Qwen Code kann Dateien im Arbeitsbereich lesen und bearbeiten, wenn das automatische Akzeptieren von Änderungen aktiviert ist.',
   'Qwen Code will be able to read files in this directory and make edits when auto-accept edits is on.':
-    'Qwen Code kann Dateien in diesem Verzeichnis lesen und Bearbeitungen vornehmen, wenn die automatische Akzeptierung aktiviert ist.',
+    'Qwen Code kann Dateien in diesem Verzeichnis lesen und bearbeiten, wenn das automatische Akzeptieren von Änderungen aktiviert ist.',
   'Enter the path to the directory:': 'Pfad zum Verzeichnis eingeben:',
   'Enter directory path…': 'Verzeichnispfad eingeben…',
   'Tab to complete · Enter to add · Esc to cancel':
@@ -2024,8 +2022,8 @@ export default {
   '(ctrl+g to view)': '(Ctrl+G zum Anzeigen)',
   '{{count}} {{name}} file': '{{count}} {{name}}-Datei',
   '{{count}} {{name}} files': '{{count}} {{name}}-Dateien',
-  '{{count}} MCP server': '{{count}} MCP server',
-  '{{count}} MCP servers': '{{count}} MCP servers',
+  '{{count}} MCP server': '{{count}} MCP-Server',
+  '{{count}} MCP servers': '{{count}} MCP-Server',
   '{{count}} Blocked': '{{count}} blockiert',
   '(ctrl+t to view)': '(Ctrl+T zum Anzeigen)',
   '(ctrl+t to toggle)': '(Ctrl+T zum Umschalten)',
@@ -2043,43 +2041,44 @@ export default {
   // ============================================================================
   // MCP Status
   // ============================================================================
-  'No MCP servers configured.': 'Keine MCP servers konfiguriert.',
+  'No MCP servers configured.': 'Keine MCP-Server konfiguriert.',
   '◌ MCP servers are starting up ({{count}} initializing)...':
-    '◌ MCP servers werden gestartet ({{count}} werden initialisiert)...',
+    '◌ MCP-Server werden gestartet ({{count}} werden initialisiert)...',
   'Note: First startup may take longer. Tool availability will update automatically.':
-    'Hinweis: Der erste Start kann länger dauern. Werkzeugverfügbarkeit wird automatisch aktualisiert.',
-  'Configured MCP servers:': 'Konfigurierte MCP servers:',
+    'Hinweis: Der erste Start kann länger dauern. Die Verfügbarkeit der Tools wird automatisch aktualisiert.',
+  'Configured MCP servers:': 'Konfigurierte MCP-Server:',
   Ready: 'Bereit',
   'Starting... (first startup may take longer)':
     'Wird gestartet... (erster Start kann länger dauern)',
   Disconnected: 'Getrennt',
-  '{{count}} tool': '{{count}} Werkzeug',
-  '{{count}} tools': '{{count}} Werkzeuge',
+  '{{count}} tool': '{{count}} Tool',
+  '{{count}} tools': '{{count}} Tools',
   '{{count}} prompt': '{{count}} Prompt',
   '{{count}} prompts': '{{count}} Prompts',
-  '(from {{extensionName}})': '(von {{extensionName}})',
+  '(from {{extensionName}})': '(aus {{extensionName}})',
   OAuth: 'OAuth',
   'OAuth expired': 'OAuth abgelaufen',
   'OAuth not authenticated': 'OAuth nicht authentifiziert',
   'tools and prompts will appear when ready':
-    'Werkzeuge und Prompts werden angezeigt, wenn bereit',
-  '{{count}} tools cached': '{{count}} Werkzeuge zwischengespeichert',
-  'Tools:': 'Werkzeuge:',
+    'Tools und Prompts werden angezeigt, sobald sie bereit sind',
+  '{{count}} tools cached': '{{count}} Tools zwischengespeichert',
+  'Tools:': 'Tools:',
   'Parameters:': 'Parameter:',
   Blocked: 'Blockiert',
   '★ Tips:': '★ Tipps:',
-  Use: 'Verwenden',
+  Use: 'Verwenden Sie',
   'to show server and tool descriptions':
-    'um Server- und Werkzeugbeschreibungen anzuzeigen',
-  'to show tool parameter schemas': 'um tool parameter schemas anzuzeigen',
+    'um Server- und Tool-Beschreibungen anzuzeigen',
+  'to show tool parameter schemas':
+    'um die Parameterschemas der Tools anzuzeigen',
   'to hide descriptions': 'um Beschreibungen auszublenden',
   'to authenticate with OAuth-enabled servers':
     'um sich bei OAuth-fähigen Servern zu authentifizieren',
   Press: 'Drücken Sie',
   'to toggle tool descriptions on/off':
-    'um Werkzeugbeschreibungen ein-/auszuschalten',
+    'um Tool-Beschreibungen ein-/auszuschalten',
   "Starting OAuth authentication for MCP server '{{name}}'...":
-    "OAuth-Authentifizierung für MCP server '{{name}}' wird gestartet...",
+    "OAuth-Authentifizierung für MCP-Server '{{name}}' wird gestartet...",
   // ============================================================================
   // Startup Tips
   // ============================================================================
@@ -2087,15 +2086,13 @@ export default {
   // ============================================================================
   // Exit Screen / Stats
   // ============================================================================
-  'Agent powering down. Goodbye!':
-    'Agent wird heruntergefahren. Auf Wiedersehen!',
-  'To continue this session, run':
-    'Um diese Sitzung fortzusetzen, führen Sie aus',
+  'Agent powering down. Goodbye!': 'Agent wird beendet. Auf Wiedersehen!',
+  'To continue this session, run': 'Zum Fortsetzen dieser Sitzung ausführen',
   'Interaction Summary': 'Interaktionszusammenfassung',
   'Session ID:': 'Sitzungs-ID:',
-  'Tool Calls:': 'Werkzeugaufrufe:',
+  'Tool Calls:': 'Tool-Aufrufe:',
   'Success Rate:': 'Erfolgsrate:',
-  'User Agreement:': 'Benutzerzustimmung:',
+  'User Agreement:': 'Zustimmung:',
   reviewed: 'überprüft',
   'Code Changes:': 'Codeänderungen:',
   Performance: 'Leistung',
@@ -2107,7 +2104,7 @@ export default {
   'Wall Time:': 'Gesamtzeit:',
   'Agent Active:': 'Agent aktiv:',
   'API Time:': 'API-Zeit:',
-  'Tool Time:': 'Werkzeugzeit:',
+  'Tool Time:': 'Tool-Zeit:',
   'Session Stats': 'Sitzungsstatistiken',
   'Model Usage': 'Modellnutzung',
   Reqs: 'Anfragen',
@@ -2116,11 +2113,11 @@ export default {
   'Output (incl. Reasoning)': 'Ausgabe (inkl. Reasoning)',
   'Savings Highlight:': 'Einsparungen:',
   'of input tokens were served from the cache, reducing costs.':
-    'der Eingabe-Token wurden aus dem Cache bedient, was die Kosten reduziert.',
+    'der Eingabe-Token kamen aus dem Cache und senken die Kosten.',
   'Tip: For a full token breakdown, run `/stats model`.':
     'Tipp: Für eine vollständige Token-Aufschlüsselung führen Sie `/stats model` aus.',
   'Model Stats For Nerds': 'Modellstatistiken für Nerds',
-  'Tool Stats For Nerds': 'Werkzeugstatistiken für Nerds',
+  'Tool Stats For Nerds': 'Tool-Statistiken für Nerds',
   Metric: 'Metrik',
   API: 'API',
   Requests: 'Anfragen',
@@ -2133,18 +2130,18 @@ export default {
   Output: 'Ausgabe',
   'No API calls have been made in this session.':
     'In dieser Sitzung wurden keine API-Aufrufe gemacht.',
-  'Tool Name': 'Werkzeugname',
+  'Tool Name': 'Tool-Name',
   Calls: 'Aufrufe',
   'Success Rate': 'Erfolgsrate',
   'Avg Duration': 'Durchschn. Dauer',
-  'User Decision Summary': 'Benutzerentscheidungs-Zusammenfassung',
-  'Total Reviewed Suggestions:': 'Insgesamt überprüfter Vorschläge:',
+  'User Decision Summary': 'Zusammenfassung der Entscheidungen',
+  'Total Reviewed Suggestions:': 'Geprüfte Vorschläge insgesamt:',
   ' » Accepted:': ' » Akzeptiert:',
   ' » Rejected:': ' » Abgelehnt:',
   ' » Modified:': ' » Geändert:',
   ' Overall Agreement Rate:': ' Gesamtzustimmungsrate:',
   'No tool calls have been made in this session.':
-    'In dieser Sitzung wurden keine Werkzeugaufrufe gemacht.',
+    'In dieser Sitzung wurden keine Tool-Aufrufe gemacht.',
   'Session start time is unavailable, cannot calculate stats.':
     'Sitzungsstartzeit nicht verfügbar, Statistiken können nicht berechnet werden.',
   Activity: 'Aktivität',
@@ -2181,7 +2178,7 @@ export default {
   'Large workflow: {{agents}} agents scheduled (warning threshold {{cap}}).':
     'Großer Workflow: {{agents}} Agenten eingeplant (Warnschwelle {{cap}}).',
   'Large workflow: ~{{tokens}} output tokens projected (warning threshold {{cap}}).':
-    'Großer Workflow: ~{{tokens}} Ausgabe-Tokens erwartet (Warnschwelle {{cap}}).',
+    'Großer Workflow: ~{{tokens}} Ausgabe-Token erwartet (Warnschwelle {{cap}}).',
   'rejected — edit config to re-approve':
     'abgelehnt — Konfiguration bearbeiten, um erneut zu genehmigen',
   'Background agent needs approval': 'Hintergrund-Agent wartet auf Genehmigung',
@@ -2197,11 +2194,11 @@ export default {
   'Pause is cooperative; in-flight work may finish before the workflow is paused. An agent call waiting on a tool approval keeps the run in this state and still counts against the active-time limit until the approval is answered.':
     'Das Pausieren ist kooperativ; laufende Arbeiten werden möglicherweise abgeschlossen, bevor der Workflow pausiert ist. Ein Agentenaufruf, der auf eine Tool-Genehmigung wartet, hält den Lauf in diesem Zustand und zählt weiter gegen das Aktive-Zeit-Limit, bis die Genehmigung beantwortet wird.',
   'Paused: no new agents will start; script code between agent calls keeps running. Press p to resume. /clear, /branch, and switching sessions cancel paused runs.':
-    'Pausiert: Es werden keine neuen Agenten gestartet; Skriptcode zwischen Agentenaufrufen läuft weiter. Drücke p, um fortzufahren. /clear, /branch und ein Sitzungswechsel beenden pausierte Läufe.',
+    'Pausiert: Es werden keine neuen Agenten gestartet; Skriptcode zwischen Agentenaufrufen läuft weiter. Drücken Sie p, um fortzufahren. /clear, /branch und ein Sitzungswechsel beenden pausierte Läufe.',
   'Pause/resume was rejected; the workflow state changed. Try again.':
-    'Pausieren/Fortsetzen wurde abgelehnt; der Workflow-Status hat sich geändert. Versuche es erneut.',
+    'Pausieren/Fortsetzen wurde abgelehnt; der Workflow-Status hat sich geändert. Bitte erneut versuchen.',
   'Tip: use `/workflows p <runId>` or Background tasks + p to cooperatively pause/resume; use `/workflows <runId>` for details.':
-    'Tipp: Verwende `/workflows p <runId>` oder Hintergrundaufgaben + p, um einen Lauf kooperativ zu pausieren/fortzusetzen; mit `/workflows <runId>` siehst du Details.',
+    'Tipp: Mit `/workflows p <runId>` oder Hintergrundaufgaben + p einen Lauf kooperativ pausieren/fortsetzen; `/workflows <runId>` zeigt Details.',
   Completed: 'Abgeschlossen',
   Failed: 'Fehlgeschlagen',
   Stopped: 'Gestoppt',
@@ -2242,7 +2239,7 @@ export default {
   // ============================================================================
   // Loading Phrases
   // ============================================================================
-  'Waiting for user confirmation...': 'Warten auf Benutzerbestätigung...',
+  'Waiting for user confirmation...': 'Warten auf Bestätigung...',
   // ============================================================================
   // Loading Phrases
   // ============================================================================
@@ -2261,7 +2258,7 @@ export default {
   'Markdown file already exists: {{filename}}':
     'Markdown-Datei existiert bereits: {{filename}}',
   'TOML Command Format Deprecation Notice':
-    'TOML-Befehlsformat Veraltet-Hinweis',
+    'Hinweis: TOML-Befehlsformat ist veraltet',
   'Found {{count}} command file(s) in TOML format:':
     '{{count}} Befehlsdatei(en) im TOML-Format gefunden:',
   'The TOML format for commands is being deprecated in favor of Markdown format.':
@@ -2274,7 +2271,7 @@ export default {
   'TOML: prompt = "..." / description = "..."':
     'TOML: prompt = "..." / description = "..."',
   'Markdown: YAML frontmatter + content': 'Markdown: YAML-Frontmatter + Inhalt',
-  'The migration tool will:': 'Das Migrationstool wird:',
+  'The migration tool will:': 'Das Migrationstool führt folgende Schritte aus:',
   'Convert TOML files to Markdown': 'TOML-Dateien in Markdown konvertieren',
   'Create backups of original files':
     'Sicherungen der Originaldateien erstellen',
@@ -2301,7 +2298,7 @@ export default {
   'Start a fresh idea with /clear or /new; the previous session stays available in history.':
     'Starten Sie eine neue Idee mit /clear oder /new; die vorherige Sitzung bleibt im Verlauf verfügbar.',
   'Use /bug to submit issues to the maintainers when something goes off.':
-    'Verwenden Sie /bug, um Probleme an die Betreuer zu melden, wenn etwas schiefgeht.',
+    'Verwenden Sie /bug, um dem Projektteam Probleme zu melden, wenn etwas schiefgeht.',
   'Switch auth type quickly with /auth.':
     'Wechseln Sie den Authentifizierungstyp schnell mit /auth.',
   'You can run any shell commands from Qwen Code using ! (e.g. !ls).':
@@ -2388,7 +2385,7 @@ export default {
   // ============================================================================
   'Context Usage': 'Kontextnutzung',
   '% used': '% verwendet',
-  '% context used': '% Kontext verwendet',
+  '% context used': '% des Kontexts verwendet',
   'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
     'Der Text in der Zwischenablage überschreitet das Limit von {{limit}} MiB. Versuchen Sie, weniger Text einzufügen.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
@@ -2617,20 +2614,20 @@ export default {
   'No provider usage yet. These are local estimates, including the conversation.':
     'Noch keine Nutzungsdaten vom Anbieter. Dies sind lokale Schätzungen einschließlich der Unterhaltung.',
   'Estimated pre-conversation overhead':
-    'Geschätzte Vorabkosten vor der Unterhaltung',
+    'Geschätzter Grundverbrauch vor der Unterhaltung',
   'Context window': 'Kontextfenster',
-  tokens: 'Tokens',
+  tokens: 'Token',
   Used: 'Verwendet',
   Free: 'Frei',
   'Autocompact buffer': 'Komprimierungspuffer',
   'Usage by category': 'Verwendung nach Kategorie',
   'System prompt': 'System-Prompt',
   'Built-in tools': 'Integrierte Tools',
-  'MCP tools': 'MCP tools',
+  'MCP tools': 'MCP-Tools',
   'Instruction files': 'Anweisungsdateien',
   'Auto memory': 'Auto-Speicher',
   'Memory files': 'Speicherdateien',
-  Skills: 'Fähigkeiten',
+  Skills: 'Skills',
   Messages: 'Nachrichten',
   'Startup context': 'Startkontext',
   Unattributed: 'Nicht zugeordnet',
@@ -2657,11 +2654,11 @@ export default {
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navigieren | ←/→: Tabs wechseln | Enter: Auswählen',
   '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
-    '↑/↓: Navigieren | ←/→: Tabs wechseln | Space: Umschalten | Enter: Bestätigen | Esc: Abbrechen',
+    '↑/↓: Navigieren | ←/→: Tabs wechseln | Leertaste: Umschalten | Enter: Bestätigen | Esc: Abbrechen',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
     '↑/↓: Navigieren | ←/→: Tabs wechseln | Enter: Auswählen | Esc: Abbrechen',
   '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
-    '↑/↓: Navigieren | Space: Umschalten | Enter: Bestätigen | Esc: Abbrechen',
+    '↑/↓: Navigieren | Leertaste: Umschalten | Enter: Bestätigen | Esc: Abbrechen',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navigieren | Enter: Auswählen | Esc: Abbrechen',
   'Authenticate using Qwen OAuth': 'Mit Qwen OAuth authentifizieren',
@@ -2779,12 +2776,12 @@ export default {
   'Exited plan mode. Previous approval mode restored.':
     'Plan-Modus verlassen. Vorheriger Genehmigungsmodus wiederhergestellt.',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
-    'Plan-Modus aktiviert. Der Agent analysiert und plant, ohne Werkzeuge auszuführen.',
+    'Plan-Modus aktiviert. Der Agent analysiert und plant, ohne Tools auszuführen.',
   'Already in plan mode. Use "/plan exit" to exit plan mode.':
     'Bereits im Plan-Modus. Verwenden Sie "/plan exit", um den Plan-Modus zu verlassen.',
   'Not in plan mode. Use "/plan" to enter plan mode first.':
     'Nicht im Plan-Modus. Verwenden Sie "/plan", um zuerst in den Plan-Modus zu gelangen.',
-  "Set up Qwen Code's status line UI": 'Qwen Codes Statusleisten-UI einrichten',
+  "Set up Qwen Code's status line UI": 'Statuszeile von Qwen Code einrichten',
 
   // === Core: added from PR #3328 ===
   'Open the memory manager.': 'Den Speicher-Manager öffnen.',
@@ -2807,7 +2804,7 @@ export default {
     'Eine dauerhafte Erinnerung im Speichersystem speichern.',
   'Open MCP management dialog': 'MCP-Verwaltungsdialog öffnen',
   'Manage extension settings': 'Erweiterungseinstellungen verwalten',
-  prompts: 'Eingabeaufforderungen',
+  prompts: 'Prompts',
   'Manage Extensions': 'Erweiterungen verwalten',
   'Extension Details': 'Erweiterungsdetails',
   'View Extension': 'Erweiterung anzeigen',
@@ -2828,10 +2825,10 @@ export default {
   'Reverse search history': 'Verlauf rückwärts durchsuchen',
   'Press ? again to close': 'Erneut ? drücken, um zu schließen',
   '? for shortcuts': '? für Tastenkürzel',
-  'Pasting…': 'Einfügen…',
+  'Pasting…': 'Wird eingefügt…',
   'Invalid approval mode "{{arg}}". Valid modes: {{modes}}':
-    'Ungültiger Freigabemodus "{{arg}}". Gültige Modi: {{modes}}',
-  'Approval mode set to "{{mode}}"': 'Freigabemodus auf "{{mode}}" gesetzt',
+    'Ungültiger Genehmigungsmodus "{{arg}}". Gültige Modi: {{modes}}',
+  'Approval mode set to "{{mode}}"': 'Genehmigungsmodus auf "{{mode}}" gesetzt',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Sind Sie sicher, dass Sie die Erweiterung "{{name}}" deinstallieren möchten?',
   'This action cannot be undone.':
@@ -2839,7 +2836,7 @@ export default {
   'Extension "{{name}}" updated successfully.':
     'Erweiterung "{{name}}" erfolgreich aktualisiert.',
   'Name:': 'Name:',
-  'MCP Servers:': 'MCP Servers:',
+  'MCP Servers:': 'MCP-Server:',
   'Settings:': 'Einstellungen:',
   'View Details': 'Details anzeigen',
   'Update failed:': 'Aktualisierung fehlgeschlagen:',
@@ -2870,9 +2867,9 @@ export default {
     'Das ausgewählte Advisor-Modell ist nicht verfügbar.',
   'Advisor configuration is unavailable.':
     'Die Advisor-Konfiguration ist nicht verfügbar.',
-  'Consulting advisor...': 'Berater wird konsultiert...',
+  'Consulting advisor...': 'Advisor wird konsultiert...',
   'Advisor review failed: {{error}}':
-    'Berater-Überprüfung fehlgeschlagen: {{error}}',
+    'Advisor-Prüfung fehlgeschlagen: {{error}}',
   'No conversation context available for /advisor':
     'Kein Gesprächskontext für /advisor verfügbar',
   'No conversation context available for /btw':
@@ -2896,7 +2893,7 @@ export default {
   'Arena session is still running. Wait for it to complete or use /arena stop first.':
     'Die Arena-Sitzung läuft noch. Warten Sie, bis sie abgeschlossen ist, oder verwenden Sie zuerst /arena stop.',
   'No successful agent results to select from. All agents failed or were cancelled.':
-    'Keine erfolgreichen Agent-Ergebnisse zur Auswahl. Alle Agents sind fehlgeschlagen oder wurden abgebrochen.',
+    'Keine erfolgreichen Agent-Ergebnisse zur Auswahl. Alle Agenten sind fehlgeschlagen oder wurden abgebrochen.',
   'Use /arena stop to end the session.':
     'Verwenden Sie /arena stop, um die Sitzung zu beenden.',
   'No idle agent found matching "{{name}}".':
@@ -2906,9 +2903,9 @@ export default {
   'Applied changes from {{label}} to workspace. Arena session complete.':
     'Änderungen von {{label}} auf den Arbeitsbereich angewendet. Arena-Sitzung abgeschlossen.',
   'Discard all Arena results and clean up worktrees?':
-    'Alle Arena-Ergebnisse verwerfen und Arbeitsbäume bereinigen?',
+    'Alle Arena-Ergebnisse verwerfen und Worktrees bereinigen?',
   'Arena results discarded. All worktrees cleaned up.':
-    'Arena-Ergebnisse verworfen. Alle Arbeitsbäume wurden bereinigt.',
+    'Arena-Ergebnisse verworfen. Alle Worktrees wurden bereinigt.',
   'Arena is not supported in non-interactive mode. Use interactive mode to start an Arena session.':
     'Arena wird im nicht-interaktiven Modus nicht unterstützt. Verwenden Sie den interaktiven Modus, um eine Arena-Sitzung zu starten.',
   'Arena is not supported in non-interactive mode. Use interactive mode to stop an Arena session.':
@@ -2926,7 +2923,7 @@ export default {
   'Arena requires at least 2 models. Use --models model1,model2 to specify.':
     'Arena benötigt mindestens 2 Modelle. Verwenden Sie --models model1,model2 zur Angabe.',
   'Arena started with {{count}} agents on task: "{{task}}"\nModels:\n{{modelList}}':
-    'Arena mit {{count}} Agents für Aufgabe "{{task}}" gestartet\nModelle:\n{{modelList}}',
+    'Arena mit {{count}} Agenten für Aufgabe "{{task}}" gestartet\nModelle:\n{{modelList}}',
   'Arena panes are running in tmux. Attach with: `{{command}}`':
     'Arena-Panels laufen in tmux. Verbinden mit: `{{command}}`',
   '[{{label}}] failed: {{error}}': '[{{label}}] fehlgeschlagen: {{error}}',
@@ -2961,7 +2958,7 @@ export default {
   'for commands': 'für Befehle',
   'for file paths': 'für Dateipfade',
   'to clear input': 'zum Leeren der Eingabe',
-  'to cycle approvals': 'zum Wechseln der Freigaben',
+  'to cycle approvals': 'zum Wechseln der Genehmigungsmodi',
   'to quit': 'zum Beenden',
   'for newline': 'für Zeilenumbruch',
   'to clear screen': 'zum Leeren des Bildschirms',
@@ -2998,38 +2995,38 @@ export default {
   'Lock release warning': 'Warnung zur Sperrfreigabe',
   'Metadata write warning': 'Warnung beim Schreiben der Metadaten',
   "Subsequent dreams may be skipped as locked until the next session's staleness sweep cleans the file.":
-    'Weitere Dream-Läufe können als gesperrt übersprungen werden, bis der nächste Stale-Sweep der Sitzung die Datei bereinigt.',
+    'Weitere Dream-Läufe können als gesperrt übersprungen werden, bis die nächste Sitzung die veraltete Sperrdatei bereinigt.',
   "The scheduler gate did not see this dream's timestamp; the next dream cycle may re-fire sooner than usual.":
-    'Das Scheduler-Gate hat den Zeitstempel dieses Dream-Laufs nicht gesehen; der nächste Dream-Zyklus kann früher als üblich erneut starten.',
+    'Der Scheduler hat den Zeitstempel dieses Dream-Laufs nicht erkannt; der nächste Dream-Zyklus kann früher als üblich starten.',
   // === History collapse/expand commands ===
   'Set history to collapse by default when resuming a session':
-    'Set history to collapse by default when resuming a session',
+    'Verlauf beim Fortsetzen einer Sitzung standardmäßig einklappen',
   'Set history to expand by default when resuming a session':
-    'Set history to expand by default when resuming a session',
+    'Verlauf beim Fortsetzen einer Sitzung standardmäßig ausklappen',
   'Expand the currently collapsed history transcript':
-    'Expand the currently collapsed history transcript',
+    'Den aktuell eingeklappten Verlauf ausklappen',
   'Control history display preferences and visibility':
-    'Control history display preferences and visibility',
+    'Anzeige und Sichtbarkeit des Verlaufs steuern',
   'History will be collapsed by default for future resumed sessions.':
-    'History will be collapsed by default for future resumed sessions.',
+    'Der Verlauf wird bei künftig fortgesetzten Sitzungen standardmäßig eingeklappt.',
   'History will be expanded by default for future resumed sessions.':
-    'History will be expanded by default for future resumed sessions.',
+    'Der Verlauf wird bei künftig fortgesetzten Sitzungen standardmäßig ausgeklappt.',
   'History is already expanded in this session.':
-    'History is already expanded in this session.',
+    'Der Verlauf ist in dieser Sitzung bereits ausgeklappt.',
   'Usage: /history collapse-on-resume|expand-on-resume|expand-now':
-    'Usage: /history collapse-on-resume|expand-on-resume|expand-now',
+    'Verwendung: /history collapse-on-resume|expand-on-resume|expand-now',
   'History collapsed: {{n}} messages hidden. Use /history expand-now to show.':
-    'Geschichte eingeklappt: {{n}} Nachrichten ausgeblendet. Verwenden Sie /history expand-now zum Anzeigen.',
+    'Verlauf eingeklappt: {{n}} Nachrichten ausgeblendet. Mit /history expand-now anzeigen.',
 
   // === Same-as-English optimization ===
   'Agents:': 'Agenten:',
   'Workflows:': 'Workflows:',
-  Prompt: 'Eingabe',
-  'Prompts:': 'Eingaben:',
+  Prompt: 'Prompt',
+  'Prompts:': 'Prompts:',
   'Resources:': 'Ressourcen:',
   'Ref:': 'Referenz:',
-  'Skills:': 'Fähigkeiten:',
-  remote: 'entfernt',
+  'Skills:': 'Skills:',
+  remote: 'remote',
   '中国 (China)': 'China',
   '中国 (China) - 阿里云百炼': 'China - 阿里云百炼',
 
@@ -3061,10 +3058,10 @@ export default {
   'Show usage statistics dashboard.': 'Nutzungsstatistik-Dashboard anzeigen.',
 
   // Stats Dashboard — keyboard hints (not translated)
-  'tab \xB7 esc': 'tab \xB7 esc',
+  'tab \xB7 esc': 'Tab · Esc',
   'tab \xB7 r dates \xB7 \u2190\u2192 month \xB7 esc':
-    'tab \xB7 r dates \xB7 \u2190\u2192 month \xB7 esc',
-  'tab \xB7 r dates \xB7 esc': 'tab \xB7 r dates \xB7 esc',
+    'Tab · r Zeitraum · ←→ Monat · Esc',
+  'tab \xB7 r dates \xB7 esc': 'Tab · r Zeitraum · Esc',
   Session: 'Sitzung',
 
   // Stats Dashboard — missing labels
@@ -3074,16 +3071,16 @@ export default {
   'Code Changes': 'Code-Änderungen',
   Tool: 'Tool',
   reqs: 'Anfr.',
-  in: 'ein',
-  out: 'aus',
-  'In/Out': 'Ein/Aus',
+  in: 'Eingabe',
+  out: 'Ausgabe',
+  'In/Out': 'Ein-/Ausgabe',
   // Update command
   'Exact-version updates require a standalone installation. Install version {{version}} manually using your installation method.':
     'Updates auf eine bestimmte Version erfordern eine Standalone-Installation. Installieren Sie Version {{version}} manuell mit Ihrer Installationsmethode.',
   'Check for Qwen Code updates and install if available':
-    'Auf Qwen Code-Updates prüfen und installieren, falls verfügbar',
+    'Auf Updates für Qwen Code prüfen und installieren, falls verfügbar',
   'Qwen Code update available! {{current}} → {{latest}}':
-    'Qwen Code-Update verfügbar! {{current}} → {{latest}}',
+    'Update für Qwen Code verfügbar! {{current}} → {{latest}}',
   'A new version of Qwen Code is available! {{current}} → {{latest}}':
     'Eine neue Version von Qwen Code ist verfügbar! {{current}} → {{latest}}',
   'Qwen Code {{version}} is up to date!': 'Qwen Code {{version}} ist aktuell!',
@@ -3092,7 +3089,7 @@ export default {
   'Update check skipped ({{reason}}) — run /update to retry.':
     'Update-Prüfung übersprungen ({{reason}}) — mit /update erneut versuchen.',
   'registry did not respond within {{seconds}}s':
-    'Registry hat nicht innerhalb von {{seconds}}s geantwortet',
+    'Registry hat nicht innerhalb von {{seconds}} s geantwortet',
   'registry unreachable': 'Registry nicht erreichbar',
   'registry error': 'Registry-Fehler',
   'Unable to check for updates: {{reason}}':
@@ -3150,34 +3147,34 @@ export default {
   // ============================================================================
   // reload-plugins command
   // ============================================================================
-  '{{count}} extension': '{{count}} extension',
-  '{{count}} extensions': '{{count}} extensions',
-  '{{count}} command': '{{count}} command',
-  '{{count}} commands': '{{count}} commands',
-  '{{count}} skill': '{{count}} skill',
-  '{{count}} skills': '{{count}} skills',
-  '{{count}} agent': '{{count}} agent',
-  '{{count}} agents': '{{count}} agents',
-  '{{count}} workflow': '{{count}} workflow',
-  '{{count}} workflows': '{{count}} workflows',
-  '{{count}} hook': '{{count}} hook',
-  '{{count}} hooks': '{{count}} hooks',
-  '{{count}} extension MCP server': '{{count}} extension MCP server',
-  '{{count}} extension MCP servers': '{{count}} extension MCP servers',
-  '{{count}} extension LSP server': '{{count}} extension LSP server',
-  '{{count}} extension LSP servers': '{{count}} extension LSP servers',
-  'Reload extension changes from disk': 'Reload extension changes from disk',
-  'Reloaded extensions: {{summary}}': 'Reloaded extensions: {{summary}}',
-  'Reload failed: {{message}}': 'Reload failed: {{message}}',
-  'Reload failed.': 'Reload failed.',
+  '{{count}} extension': '{{count}} Erweiterung',
+  '{{count}} extensions': '{{count}} Erweiterungen',
+  '{{count}} command': '{{count}} Befehl',
+  '{{count}} commands': '{{count}} Befehle',
+  '{{count}} skill': '{{count}} Skill',
+  '{{count}} skills': '{{count}} Skills',
+  '{{count}} agent': '{{count}} Agent',
+  '{{count}} agents': '{{count}} Agenten',
+  '{{count}} workflow': '{{count}} Workflow',
+  '{{count}} workflows': '{{count}} Workflows',
+  '{{count}} hook': '{{count}} Hook',
+  '{{count}} hooks': '{{count}} Hooks',
+  '{{count}} extension MCP server': '{{count}} MCP-Server aus Erweiterungen',
+  '{{count}} extension MCP servers': '{{count}} MCP-Server aus Erweiterungen',
+  '{{count}} extension LSP server': '{{count}} LSP-Server aus Erweiterungen',
+  '{{count}} extension LSP servers': '{{count}} LSP-Server aus Erweiterungen',
+  'Reload extension changes from disk': 'Änderungen an Erweiterungen neu laden',
+  'Reloaded extensions: {{summary}}': 'Erweiterungen neu geladen: {{summary}}',
+  'Reload failed: {{message}}': 'Neuladen fehlgeschlagen: {{message}}',
+  'Reload failed.': 'Neuladen fehlgeschlagen.',
   'Extensions changed on disk. Run /reload-plugins to apply updates.':
-    'Extensions changed on disk. Run /reload-plugins to apply updates.',
+    'Erweiterungen wurden auf dem Datenträger geändert. Führen Sie /reload-plugins aus, um die Änderungen anzuwenden.',
   'Failed to refresh extension content: {{message}}. Run /reload-plugins to apply updates.':
-    'Failed to refresh extension content: {{message}}. Run /reload-plugins to apply updates.',
+    'Inhalte der Erweiterungen konnten nicht aktualisiert werden: {{message}}. Führen Sie /reload-plugins aus, um die Änderungen anzuwenden.',
   'Failed to refresh extension content. Run /reload-plugins to apply updates.':
-    'Failed to refresh extension content. Run /reload-plugins to apply updates.',
+    'Inhalte der Erweiterungen konnten nicht aktualisiert werden. Führen Sie /reload-plugins aus, um die Änderungen anzuwenden.',
   'Extension reload did not complete. Run /reload-plugins to try again.':
-    'Extension reload did not complete. Run /reload-plugins to try again.',
+    'Das Neuladen der Erweiterungen wurde nicht abgeschlossen. Führen Sie /reload-plugins aus, um es erneut zu versuchen.',
   'Precondition check': 'Vorbedingung prüfen',
   'Precondition not met — this scheduled run was skipped.':
     'Vorbedingung nicht erfüllt. Diese geplante Ausführung wurde übersprungen.',
@@ -3229,7 +3226,7 @@ export default {
     'Übersprungene Umbenennungsfehler: {{count}}',
   'Skipped rename errors:': 'Übersprungene Umbenennungsfehler:',
   '{{verb}}: {{count}}': '{{verb}}: {{count}}',
-  'Would archive': 'Würde archivieren',
+  'Would archive': 'Würde archiviert',
   Archived: 'Archiviert',
   'Failed to read auto-skill curator status: {{message}}':
     'Status des Auto-Skill-Kurators konnte nicht gelesen werden: {{message}}',
@@ -3256,7 +3253,7 @@ export default {
     'Änderungen durch den Auto-Skill-Kurator sind im Sicherheitsmodus deaktiviert.',
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     'Änderungen durch den Auto-Skill-Kurator sind nur in vertrauenswürdigen Arbeitsbereichen verfügbar. Stufen Sie diesen Ordner mit `/trust` als vertrauenswürdig ein und versuchen Sie es erneut.',
-  'Kept model as {{model}}': 'Modell als {{model}} beibehalten',
+  'Kept model as {{model}}': 'Modell {{model}} beibehalten',
   'Review messages held from other Qwen Code sessions (accept | deny), and manage trusted controllers (controllers | revoke)':
     'Zurückgehaltene Nachrichten aus anderen Qwen Code Sitzungen prüfen (accept | deny) und vertrauenswürdige Controller verwalten (controllers | revoke)',
   'Create a git commit with an AI-drafted message':
@@ -3320,7 +3317,7 @@ export default {
   'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
     'Es ist kein aktives Hook-System zum Neuladen vorhanden. Änderungen an den Hook-Einstellungen werden nach einem Neustart dieser Sitzung wirksam.',
   'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
-    'Der Schalter für alle Hooks wurde gespeichert, aber sein Wert wird beim Initialisieren einer Sitzung gelesen; starte diese Sitzung neu, um ihn anzuwenden.',
+    'Der Schalter für alle Hooks wurde gespeichert, aber sein Wert wird beim Initialisieren einer Sitzung gelesen; starten Sie diese Sitzung neu, um ihn anzuwenden.',
   'Settings could not be read; the previous hooks are still active.':
     'Die Einstellungen konnten nicht gelesen werden; die vorherigen Hooks sind weiterhin aktiv.',
   'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
@@ -3328,7 +3325,7 @@ export default {
   'Settings written to {{scope}} could not be reloaded.':
     'Die in {{scope}} geschriebenen Einstellungen konnten nicht neu geladen werden.',
   'Workspace settings are not active here; use --scope user.':
-    'Workspace-Einstellungen sind hier nicht aktiv; verwende --scope user.',
+    'Arbeitsbereichseinstellungen sind hier nicht aktiv; verwenden Sie --scope user.',
   'No {{event}} hooks are configured in {{scope}} settings.':
     'In den {{scope}}-Einstellungen sind keine {{event}}-Hooks konfiguriert.',
   'The {{event}} definition no longer exists.':
@@ -3342,17 +3339,17 @@ export default {
   'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
     'Der Namenseintrag {{name}} in hooks.disabled wurde beibehalten: ein anderer Hook verwendet ihn noch.',
   'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
-    'Derselbe Hook ist weiterhin in den Systemeinstellungen definiert und läuft; diese Datei gehört dem Administrator.',
+    'Derselbe Hook ist weiterhin in den Systemeinstellungen definiert und läuft; diese Datei wird administrativ verwaltet.',
   'Remove: /hooks remove {{target}}': 'Entfernen: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
-    'Pro-Hook-Schalter speichern Einstellungen; sie garantieren keine sofortige Änderung in der laufenden Sitzung.',
+    'Schalter für einzelne Hooks speichern Einstellungen; sie garantieren keine sofortige Änderung in der laufenden Sitzung.',
   'A target is required.': 'Ein Ziel ist erforderlich.',
   'System hooks live in an administrator-owned settings file and cannot be removed here.':
-    'System-Hooks liegen in einer administrator-owned Einstellungsdatei und können hier nicht entfernt werden.',
+    'System-Hooks liegen in einer administrativ verwalteten Einstellungsdatei und können hier nicht entfernt werden.',
   'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
-    'Der vollständige Schlüssel passt zu mehreren Hook-Definitionen in diesem Bereich. Entferne über einen eindeutigen Hook-Namen oder bearbeite settings.json.',
+    'Der vollständige Schlüssel passt zu mehreren Hook-Definitionen in diesem Bereich. Entfernen Sie den Hook über einen eindeutigen Hook-Namen oder bearbeiten Sie settings.json.',
   'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
-    'Der vollständige Schlüssel passt zu unterschiedlichen Hook-Definitionen über Bereiche hinweg. Gib --scope user oder --scope workspace an oder entferne über einen eindeutigen Hook-Namen.',
+    'Der vollständige Schlüssel passt zu unterschiedlichen Hook-Definitionen in mehreren Bereichen. Geben Sie --scope user oder --scope workspace an oder entfernen Sie den Hook über einen eindeutigen Hook-Namen.',
   'Removed {{key}} from {{scope}} settings.':
     '{{key}} aus den {{scope}}-Einstellungen entfernt.',
   '"{{target}}" matches more than one hook: {{candidates}}':
@@ -3374,11 +3371,11 @@ export default {
   'disableAllHooks set to false in user settings.':
     'disableAllHooks in den Benutzereinstellungen auf false gesetzt.',
   'Another scope overrides disableAllHooks with false.':
-    'Ein anderer Geltungsbereich überschreibt disableAllHooks mit false.',
+    'Ein anderer Bereich überschreibt disableAllHooks mit false.',
   'disableAllHooks set to true in user settings.':
     'disableAllHooks in den Benutzereinstellungen auf true gesetzt.',
   'Another scope still sets disableAllHooks: true.':
-    'Ein anderer Geltungsbereich setzt weiterhin disableAllHooks: true.',
+    'Ein anderer Bereich setzt weiterhin disableAllHooks: true.',
   'A target is required, or use --all.':
     'Ein Ziel ist erforderlich, oder verwenden Sie --all.',
   'Still disabled by hooks.disabled in: {{scopes}}.':
@@ -3409,13 +3406,13 @@ export default {
   'Project hook settings are not available in this session.':
     'Projekt-Hook-Einstellungen sind in dieser Sitzung nicht verfügbar.',
   'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
-    'Dieser Hook ist durch "enabled": false in der Erweiterungsdefinition deaktiviert; bearbeite die Hook-Datei der Erweiterung, um ihn wieder zu aktivieren.',
+    'Dieser Hook ist durch "enabled": false in der Erweiterungsdefinition deaktiviert; bearbeiten Sie die Hook-Datei der Erweiterung, um ihn wieder zu aktivieren.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'Dieser Hook ist durch "enabled": false in seiner Definition deaktiviert; bearbeite settings.json, um ihn wieder zu aktivieren.',
+    'Dieser Hook ist durch "enabled": false in seiner Definition deaktiviert; bearbeiten Sie settings.json, um ihn wieder zu aktivieren.',
   'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
-    'Weiterhin deaktiviert durch "enabled": false in der Erweiterungsdefinition; bearbeite die Hook-Datei der Erweiterung, um ihn wieder zu aktivieren.',
+    'Weiterhin deaktiviert durch "enabled": false in der Erweiterungsdefinition; bearbeiten Sie die Hook-Datei der Erweiterung, um ihn wieder zu aktivieren.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'Weiterhin deaktiviert durch "enabled": false in seiner Definition; bearbeite settings.json, um ihn wieder zu aktivieren.',
+    'Weiterhin deaktiviert durch "enabled": false in seiner Definition; bearbeiten Sie settings.json, um ihn wieder zu aktivieren.',
   'Space or d to toggle · Enter to select · Esc to go back':
     'Leertaste oder d zum Umschalten · Enter zum Auswählen · Esc zum Zurückgehen',
   'Health:': 'Zustand:',
