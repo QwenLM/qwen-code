@@ -715,12 +715,11 @@ describe('headless agent loop', () => {
 
       expect(result.exitCode).toBe(scenario.exitCode ?? 0);
       const last = result.frames.filter(isResult).at(-1);
-      if (scenario.answer === undefined) expect(last).toBeUndefined();
-      else
-        expect(last).toMatchObject({
-          is_error: false,
-          result: scenario.answer,
-        });
+      expect(last).toMatchObject(
+        scenario.answer === undefined
+          ? { is_error: true, subtype: 'error_during_execution' }
+          : { is_error: false, result: scenario.answer },
+      );
       expect(result.subagentRounds).toBe(scenario.subagentRounds ?? 0);
       expect(result.subagentBatches).toBe(scenario.subagentBatches ?? 0);
       const recovery = scenario.subagentRecovery;
@@ -834,5 +833,7 @@ describe('headless agent loop', () => {
     // The whole batch is asked first, and the budget then stops the second
     // call before it runs.
     expect(result.approvals).toEqual(['call_one', 'call_two']);
+    // Only a one-shot run writes a result when it is stopped.
+    expect(result.frames.filter(isResult)).toEqual([]);
   }, 240_000);
 });
