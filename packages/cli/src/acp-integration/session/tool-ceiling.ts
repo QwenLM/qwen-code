@@ -13,13 +13,15 @@ import { z } from 'zod';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import type {
+  RestrictedToolCeiling,
+  RestrictedTurnResult,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type { InvocationContextV1 } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { runReadOnlyWorkspacePrompt } from './restricted-readonly-tools.js';
 
 const KEY = 'qwen.toolCeiling';
-
-export type RestrictedToolCeiling = 'deny-all-tools' | 'read-only-workspace';
 
 export interface RestrictedTurnCapture {
   promptId: string;
@@ -62,7 +64,7 @@ export async function runRestrictedTurn(
     throw RequestError.invalidParams(undefined, 'Invalid restricted turn');
   }
   const capture: RestrictedTurnCapture = { promptId, ceiling: rawCeiling };
-  let terminal: 'completed' | 'cancelled' | 'error' = 'error';
+  let terminal: RestrictedTurnResult['terminal'] = 'error';
   try {
     const result = await prompt(
       {
@@ -88,7 +90,12 @@ export async function runRestrictedTurn(
   } catch {
     // Keep a failed native turn distinguishable from a lost ACP response.
   }
-  return { sessionId, promptId, turnId: capture.turnId, terminal };
+  return {
+    sessionId,
+    promptId,
+    turnId: capture.turnId,
+    terminal,
+  } satisfies RestrictedTurnResult;
 }
 
 export function hasToolCeiling(meta: unknown): boolean {

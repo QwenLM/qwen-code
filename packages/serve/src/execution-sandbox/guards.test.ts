@@ -191,6 +191,9 @@ describe('serve execution-sandbox guards', () => {
       ['cdpTunnelOverWs', { cdpTunnelOverWs: true }, {}],
       ['enableSessionShell', { enableSessionShell: true }, {}],
       ['channels', { channelSelection: { mode: 'all' as const } }, {}],
+      ['standbyOnly', { standbyOnly: true }, {}],
+      ['standbyPoolSize', { standbyPoolSize: 1 }, {}],
+      ['standbyReplenish', { standbyReplenish: 'idle' as const }, {}],
       ['managedLocalWeb', {}, { managedLocalWeb: true }],
       ['SSH workspace', {}, { sshWorkspace: true }],
       ['localControl', {}, { localControl: true }],
@@ -621,7 +624,7 @@ describe('serve execution-sandbox guards', () => {
           nativeDirectoryPickerAvailable: true,
         },
         true,
-        true,
+        { executionSandboxEnabled: true },
       );
       for (const forbidden of [
         'session_shell_command',

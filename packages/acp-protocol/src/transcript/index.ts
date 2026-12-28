@@ -24,6 +24,7 @@ export {
 export {
   parseHarnessTranscriptJsonl,
   projectHarnessTranscript,
+  resolveActiveHarnessChain,
 } from './harness-projector.js';
 export type {
   ProjectHarnessTranscriptOptions,
