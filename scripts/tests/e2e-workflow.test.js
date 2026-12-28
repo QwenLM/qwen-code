@@ -391,7 +391,11 @@ describe('TUI product evidence', () => {
         );
       }
       if (selected.length === 0)
-        expect(outputs.reason).toBe('Outside the TUI build/test closure');
+        expect(outputs.reason).toBe(
+          filename.startsWith('.github/')
+            ? 'No TUI impact'
+            : 'Outside the TUI build/test closure',
+        );
       if (selected.length === 1)
         expect(outputs.reason).toContain(
           'maintainers should consider manual full',
