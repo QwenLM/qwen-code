@@ -2851,6 +2851,7 @@ function redactRedactedMarkerTails(line: string): string {
     }
     if (after < line.length && /\s/.test(line[after]!)) {
       let next = after;
+      let skippedClosingQuote = false;
       while (next < line.length) {
         while (next < line.length && /\s/.test(line[next]!)) {
           next += 1;
@@ -2861,6 +2862,7 @@ function redactRedactedMarkerTails(line: string): string {
           isRedactedMarkerDelimiter(line[next], line, next)
         ) {
           next += 1;
+          skippedClosingQuote = true;
           continue;
         }
         break;
@@ -2868,6 +2870,8 @@ function redactRedactedMarkerTails(line: string): string {
       if (
         next < line.length &&
         !isRedactedMarkerDelimiter(line[next], line, next) &&
+        // A closing quote keeps its punctuation boundary in the spaced form.
+        !(skippedClosingQuote && /[.:!?\x5b]/.test(line[next]!)) &&
         !/^[A-Za-z_][A-Za-z0-9_.-]*\s*[:=]/.test(line.slice(next))
       ) {
         out += line.slice(cursor, match.index) + prefix;

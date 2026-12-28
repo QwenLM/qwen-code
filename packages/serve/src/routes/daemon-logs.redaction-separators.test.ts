@@ -780,4 +780,19 @@ describe('daemon log redaction separator rounds', () => {
       'password: [REDACTED] "',
     );
   });
+
+  it('preserves round-95 spaced closing-quote punctuation boundaries', () => {
+    const cases = [
+      String.raw`password: [REDACTED] ": keepSpaceColonTail"`,
+      String.raw`password: [REDACTED] ". keepSpaceDotTail`,
+      String.raw`password: [REDACTED] "! keepSpaceBangTail`,
+      String.raw`password: [REDACTED] "? keepSpaceQuestionTail`,
+      String.raw`password: [REDACTED] "[keepSpaceBracketTail`,
+      String.raw`password: [REDACTED] " : keepSpaceSpacedColonTail`,
+      String.raw`password: [REDACTED] ' : keepSpaceSquoteColonTail`,
+    ];
+    for (const line of cases) {
+      expect(redactDaemonLogText(line)).toBe(line);
+    }
+  });
 });
