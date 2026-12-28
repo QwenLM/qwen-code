@@ -10,6 +10,7 @@ import { AnthropicContentConverter } from '../core/anthropicContentGenerator/con
 import { convertLlmToolsToOpenAI } from '../core/openaiContentGenerator/converter.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { MockTool } from '../test-utils/mock-tool.js';
+import { ReadFileTool } from '../tools/read-file.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import {
   buildExecDescription,
@@ -481,9 +482,10 @@ describe('CodeModeOnly exposure', () => {
   });
 
   it('describes persistence only for the main session', () => {
-    const registry = registryWith(['exec', 'read_file'], {
-      toolMode: 'repl',
-    });
+    const config = makeFakeConfig({ toolMode: 'repl' });
+    const registry = new ToolRegistry(config);
+    registry.registerTool(new MockTool({ name: 'exec' }));
+    registry.registerTool(new ReadFileTool(config));
     const description = registry.getFunctionDeclarations()[0]?.description;
     expect(description).toContain('session-persistent');
     expect(description).toContain('var result = await load()');
@@ -519,8 +521,22 @@ describe('CodeModeOnly exposure', () => {
     expect(description).not.toContain('file.rawText');
   });
 
+  it.each([undefined, 'startLine?: number', 'rawTextLength?: number'])(
+    'omits the paging example without a rawText field (%s)',
+    (signature) => {
+      const bindings = plan('read_file');
+      bindings.bindings[0].codeModeResultSignature = signature;
+      expect(buildExecDescription(bindings, true)).not.toContain(
+        'file.rawText',
+      );
+    },
+  );
+
   function readFileExample() {
-    const description = buildExecDescription(plan('read_file'), true);
+    const description = buildExecDescription(
+      planCodeModeBindings([new ReadFileTool(makeFakeConfig({}))], () => false),
+      true,
+    );
     const cell = description.match(
       /For example, in one cell use\s+(.*?)\s+In a later cell use /s,
     )?.[1];

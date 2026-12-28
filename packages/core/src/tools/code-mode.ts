@@ -288,7 +288,16 @@ export function buildExecDescription(
 
   const reuseExample =
     persistent &&
-    visibleBindings.some((binding) => binding.name === ToolNames.READ_FILE)
+    visibleBindings.some(
+      (binding) =>
+        binding.name === ToolNames.READ_FILE &&
+        binding.jsName === ToolNames.READ_FILE &&
+        !binding.mcpOutput &&
+        !binding.codeModeResultKind &&
+        /(?:^|;)\s*rawText\??:\s*string\s*(?:;|$)/.test(
+          binding.codeModeResultSignature ?? '',
+        ),
+    )
       ? `For files that fit in a few pages, you can reassemble complete lines. Each offset scans from the start of the file. For example, in one cell use {
   const pages = [];
   for (let offset = 0; offset !== undefined; ) {

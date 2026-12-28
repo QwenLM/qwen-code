@@ -1652,6 +1652,16 @@ export async function processSingleFileContent(
           3 * (options.codeModeTextBudget ?? 0),
         );
         const readTextFileFromHandle = fileSystemService.readTextFileFromHandle;
+        // A service may omit the line count (for example, an editor buffer).
+        // A bounded lookahead distinguishes an exactly full final page from a
+        // page with more lines without consulting a different copy on disk.
+        const pageLines = limit ?? config.getTruncateToolOutputLines();
+        const lookAhead =
+          options.codeModeTextBudget !== undefined &&
+          Number.isSafeInteger(pageLines) &&
+          pageLines > 0 &&
+          pageLines < Number.MAX_SAFE_INTEGER;
+        const readLimit = lookAhead ? pageLines + 1 : pageLines;
         let readResult: ReadTextFileResponse;
         if (descriptor) {
           const { content, ...metadata } = await readTextContentRangeFromHandle(
@@ -1659,7 +1669,7 @@ export async function processSingleFileContent(
             {
               fileSize: stats.size,
               offset,
-              limit: limit ?? config.getTruncateToolOutputLines(),
+              limit: readLimit,
               maxOutputBytes,
               maxScanBytes: stats.size,
               signal,
@@ -1670,7 +1680,7 @@ export async function processSingleFileContent(
           readResult = await readTextFileFromHandle!.call(fileSystemService, {
             fileHandle: options.textFileHandle,
             fileSize: stats.size,
-            limit: limit ?? config.getTruncateToolOutputLines(),
+            limit: readLimit,
             line: offset,
             maxOutputBytes,
             maxScanBytes: options.textFileMaxScanBytes ?? maxOutputBytes,
@@ -1679,7 +1689,7 @@ export async function processSingleFileContent(
         } else {
           readResult = await fileSystemService.readTextFile({
             path: contentPath,
-            limit: limit ?? config.getTruncateToolOutputLines(),
+            limit: readLimit,
             line: offset,
             maxOutputBytes,
             stats,
@@ -1688,6 +1698,8 @@ export async function processSingleFileContent(
         }
         const { content, _meta } = readResult;
         const rawLines = content.split('\n');
+        const hasMoreLines = lookAhead && rawLines.length > pageLines;
+        if (hasMoreLines) rawLines.length = pageLines;
         const selectedLines = rawLines.map((line) => line.trimEnd());
         const startLine = offset || 0;
         const selectedLineCount =
@@ -1720,14 +1732,14 @@ export async function processSingleFileContent(
         }
         const originalLineCount =
           reportedLines ??
-          (stats.size >= TEXT_RANGE_FAST_PATH_MAX_SIZE
-            ? startLine + selectedLineCount
+          (lookAhead || stats.size >= TEXT_RANGE_FAST_PATH_MAX_SIZE
+            ? startLine + selectedLineCount + (hasMoreLines ? 1 : 0)
             : await countFileLines(contentPath));
         const originalLineCountExact =
           _meta?.originalLineCountExact === false
             ? false
             : hasOriginalLineCount ||
-              stats.size < TEXT_RANGE_FAST_PATH_MAX_SIZE;
+              (!lookAhead && stats.size < TEXT_RANGE_FAST_PATH_MAX_SIZE);
         const configCharLimit = config.getTruncateToolOutputThreshold();
 
         // Apply character limit truncation
@@ -1807,7 +1819,11 @@ export async function processSingleFileContent(
 
         // Ignore a byte cutoff that falls on a later page.
         const consumedRange = linesIncluded === selectedLines.length;
-        if (_meta?.truncatedByBytes === true && consumedRange) {
+        if (
+          _meta?.truncatedByBytes === true &&
+          consumedRange &&
+          !hasMoreLines
+        ) {
           const marker = '... [truncated]';
           if (!llmContent.endsWith(marker)) {
             const prefix = Number.isFinite(configCharLimit)
@@ -1875,7 +1891,9 @@ export async function processSingleFileContent(
           ...(nextLineOffset > startLine &&
             (!consumedRange ||
               rewindLastLine ||
-              !originalLineCountExact ||
+              hasMoreLines ||
+              (!originalLineCountExact &&
+                (!lookAhead || hasOriginalLineCount)) ||
               nextLineOffset < originalLineCount) && { nextLineOffset }),
           stats,
         };

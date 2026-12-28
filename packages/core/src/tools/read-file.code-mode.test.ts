@@ -138,6 +138,57 @@ describe('Code Mode text pages', () => {
     );
   });
 
+  it.each([0, 1])(
+    'stops when a service byte cap cuts the first line at offset %i',
+    async (offset) => {
+      root = await createTmpDir({ 'data.txt': 'first\npartial' });
+      const config = makeFakeConfig({ targetDir: root, cwd: root });
+      const fs = config.getFileSystemService();
+      const read = fs.readTextFile.bind(fs);
+      vi.spyOn(fs, 'readTextFile').mockImplementation((request) =>
+        read({ ...request, maxOutputBytes: 3 }),
+      );
+      const result = await runWithCodeModeFields(() =>
+        processSingleFileContent(join(root, 'data.txt'), config, {
+          offset,
+          codeModeTextBudget: CODE_MODE_MAX_OUTPUT_CHARS - 512,
+        }),
+      );
+      expect(result.codeModeData).toEqual({
+        fields: { rawText: '', lastLineIncomplete: true },
+      });
+      expect(result.nextLineOffset).toBeUndefined();
+    },
+  );
+
+  it('only continues when a large editor buffer without line counts has another line', async () => {
+    root = await createTmpDir({ 'data.txt': 'x'.repeat(10 * 1024 * 1024) });
+    const config = makeFakeConfig({ targetDir: root, cwd: root });
+    const lines = ['unsaved', 'a', 'b'];
+    vi.spyOn(config.getFileSystemService(), 'readTextFile').mockImplementation(
+      async ({ line, limit }) => ({
+        content: lines.slice(line ?? 0, (line ?? 0) + (limit ?? 4)).join('\n'),
+      }),
+    );
+    const page = (offset: number, limit: number) =>
+      runWithCodeModeFields(() =>
+        processSingleFileContent(join(root, 'data.txt'), config, {
+          offset,
+          limit,
+          codeModeTextBudget: CODE_MODE_MAX_OUTPUT_CHARS - 512,
+        }),
+      );
+    expect(await page(1, 1)).toMatchObject({
+      codeModeData: { fields: { rawText: 'a' } },
+      nextLineOffset: 2,
+    });
+    for (const limit of [2, 4]) {
+      const last = await page(1, limit);
+      expect(last.codeModeData).toEqual({ fields: { rawText: 'a\nb' } });
+      expect(last.nextLineOffset).toBeUndefined();
+    }
+  });
+
   type PageCase = {
     name: string;
     source: string;
