@@ -25,6 +25,10 @@ import type {
 } from './qwenOAuth2.js';
 
 // Mock external dependencies
+vi.mock('proper-lockfile', () => ({
+  default: { lock: async () => async () => undefined },
+}));
+
 vi.mock('node:fs', () => ({
   promises: {
     stat: vi.fn(),
@@ -277,6 +281,47 @@ describe('SharedTokenManager', () => {
 
       expect(result).toEqual(validCredentials);
       expect(mockClient.refreshAccessToken).not.toHaveBeenCalled();
+    });
+
+    it.each(['unchanged', 'rotated'])(
+      'refreshes a new client with an %s credential file',
+      async (state) => {
+        const saved = createExpiredCredentials();
+        Object.assign(cacheOf(tokenManager), {
+          credentials: saved,
+          fileModTime: 1000,
+          lastCheck: Date.now(),
+        });
+        const rotated = state === 'rotated';
+        const expected = rotated ? 'rotated-token' : saved.refresh_token;
+        statAt(rotated ? 2000 : 1000);
+        const file = JSON.stringify({ ...saved, refresh_token: expected });
+        if (rotated) mockFs.readFile.mockResolvedValueOnce(file);
+        mockFs.readFile.mockResolvedValueOnce(file);
+        resolveFs('writeFile', 'mkdir');
+        const client = createMockQwenClient({ refresh_token: undefined });
+        vi.mocked(client.refreshAccessToken).mockImplementation(async () => {
+          expect(client.getCredentials().refresh_token).toBe(expected);
+          return createSuccessfulRefreshResponse({ refresh_token: undefined });
+        });
+        const result = await tokenManager.getValidCredentials(client);
+        expect(client.refreshAccessToken).toHaveBeenCalledOnce();
+        expect(result.refresh_token).toBe(expected);
+        expect(result.access_token).toBe('fresh_access_token');
+      },
+    );
+
+    it('does not give a new client a deleted refresh token', async () => {
+      Object.assign(cacheOf(tokenManager), {
+        credentials: createExpiredCredentials(),
+        fileModTime: 1000,
+        lastCheck: Date.now(),
+      });
+      mockFs.stat.mockRejectedValueOnce(enoent());
+      resolveFs('writeFile', 'mkdir');
+      const client = createMockQwenClient({ refresh_token: undefined });
+      await expectRejects(client, 'No refresh token available');
+      expect(client.refreshAccessToken).not.toHaveBeenCalled();
     });
 
     it('should refresh expired credentials', async () => {
@@ -851,6 +896,7 @@ describe('SharedTokenManager', () => {
           ),
       );
       statAt(12345);
+      mockFs.readFile.mockResolvedValueOnce(JSON.stringify(mockCredentials));
       resolveFs('writeFile', 'mkdir', 'rename', 'unlink');
 
       // Attempt to get valid credentials should fail and clear cache
@@ -858,6 +904,9 @@ describe('SharedTokenManager', () => {
 
       // Verify memory cache was cleared
       expect(tokenManager.getCurrentCredentials()).toBeNull();
+      expect(mockFs.unlink).toHaveBeenCalledWith(
+        expect.stringContaining('oauth_creds.json'),
+      );
       const refreshPromise =
         getPrivateProperty<Promise<QwenCredentials> | null>(
           tokenManager,

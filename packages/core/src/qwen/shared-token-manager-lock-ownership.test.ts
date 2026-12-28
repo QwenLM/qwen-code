@@ -11,10 +11,13 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SharedTokenManager } from './sharedTokenManager.js';
-import type {
-  IQwenOAuth2Client,
-  QwenCredentials,
-  TokenRefreshData,
+import {
+  cacheQwenCredentials,
+  clearQwenCredentials,
+  QwenOAuth2Client,
+  type IQwenOAuth2Client,
+  type QwenCredentials,
+  type TokenRefreshData,
 } from './qwenOAuth2.js';
 
 const singleton = SharedTokenManager as unknown as {
@@ -35,9 +38,92 @@ describe('SharedTokenManager lock ownership (real filesystem)', () => {
   afterEach(async () => {
     manager.cleanup();
     singleton.instance = null;
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     await fs.rm(home, { recursive: true, force: true });
   });
+
+  const account = (id: string): QwenCredentials => ({
+    access_token: id,
+    refresh_token: `${id}-refresh`,
+    token_type: 'Bearer',
+    expiry_date: Date.now() + 3_600_000,
+  });
+
+  it.each([200, 400, 401])(
+    'keeps a newer login when the previous refresh returns %i',
+    async (status) => {
+      const next = account('B');
+      await cacheQwenCredentials(account('A'));
+      const client = new QwenOAuth2Client();
+      vi.stubGlobal('fetch', async () => {
+        await cacheQwenCredentials(next);
+        return Response.json(
+          status === 200
+            ? { ...account('A-renewed'), expires_in: 3600 }
+            : { error: 'invalid_grant' },
+          { status },
+        );
+      });
+
+      const result = await manager.getValidCredentials(client, true);
+      expect(result).toEqual(next);
+      expect(client.getCredentials()).toEqual(next);
+      expect(manager.getCurrentCredentials()).toEqual(next);
+      const saved = await fs.readFile(
+        path.join(home, 'oauth_creds.json'),
+        'utf8',
+      );
+      expect(JSON.parse(saved)).toEqual(next);
+    },
+  );
+
+  it.each([400, 401])(
+    'clears the same login on refresh rejection %i',
+    async (status) => {
+      await cacheQwenCredentials(account('A'));
+      vi.stubGlobal('fetch', async () =>
+        Response.json({ error: 'invalid_grant' }, { status }),
+      );
+      const client = new QwenOAuth2Client();
+      await expect(manager.getValidCredentials(client, true)).rejects.toThrow(
+        'Refresh token expired or invalid',
+      );
+      expect(manager.getCurrentCredentials()).toBeNull();
+      await expect(
+        fs.stat(path.join(home, 'oauth_creds.json')),
+      ).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    },
+  );
+
+  it.each([200, 400, 401])(
+    'does not undo logout when the pending refresh returns %i',
+    async (status) => {
+      await cacheQwenCredentials(account('A'));
+      vi.stubGlobal('fetch', async () => {
+        await clearQwenCredentials();
+        return Response.json(
+          status === 200
+            ? { ...account('A-renewed'), expires_in: 3600 }
+            : { error: 'invalid_grant' },
+          { status },
+        );
+      });
+      const client = new QwenOAuth2Client();
+      await expect(manager.getValidCredentials(client, true)).rejects.toThrow(
+        'Credentials removed during refresh',
+      );
+      expect(manager.getCurrentCredentials()).toBeNull();
+      expect(client.getCredentials().access_token).toBeUndefined();
+      await expect(
+        fs.stat(path.join(home, 'oauth_creds.json')),
+      ).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    },
+  );
 
   it('removes the lock file it acquired when the process exits', async () => {
     let resolveRefresh!: (value: TokenRefreshData) => void;
