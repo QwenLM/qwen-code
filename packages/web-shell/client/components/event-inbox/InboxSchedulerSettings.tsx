@@ -964,7 +964,10 @@ function Editor({
           {label('previewScope')}
         </p>
       )}
-      <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 border-t bg-background py-2">
+      <div
+        data-testid="inbox-scheduler-settings-actions"
+        className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 border-t bg-background py-2"
+      >
         <Button
           type="button"
           size="sm"

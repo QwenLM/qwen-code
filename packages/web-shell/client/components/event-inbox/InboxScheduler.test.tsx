@@ -188,7 +188,9 @@ describe('InboxScheduler', () => {
 
   it('keeps a direct settings request failure out of the case list', async () => {
     const { client, getInboxAgentSettings, listInboxCases } = makeClient([]);
-    getInboxAgentSettings.mockRejectedValueOnce(new Error('offline'));
+    getInboxAgentSettings.mockRejectedValueOnce(
+      Object.assign(new Error('missing'), { status: 404 }),
+    );
     render(
       <I18nProvider language="en">
         <InboxScheduler
@@ -206,6 +208,71 @@ describe('InboxScheduler', () => {
     ).toBeTruthy();
     expect(screen.queryByTestId('event-inbox-scheduler-list')).toBeNull();
     expect(listInboxCases).not.toHaveBeenCalled();
+  });
+
+  it('keeps the saved notice when a post-save settings refresh fails', async () => {
+    const { client, updateInboxAgentSettings, listInboxCases } = makeClient([]);
+    listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          start="settings"
+          onOpen={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    const save = await screen.findByRole('button', {
+      name: 'Save settings',
+      exact: true,
+    });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() => expect(listInboxCases).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      const fieldset = screen
+        .getByTestId('inbox-scheduler-settings-panel')
+        .querySelector('fieldset');
+      expect((fieldset as HTMLFieldSetElement).disabled).toBe(false);
+    });
+    expect(screen.getByText('Settings saved')).toBeTruthy();
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+  });
+
+  it('restores focus after save and clears the saved notice without scrolling', async () => {
+    const { client, updateInboxAgentSettings } = makeClient([]);
+    updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          start="settings"
+          onOpen={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Save settings',
+        exact: true,
+      }),
+    );
+    await screen.findByText('Settings saved');
+    const panel = screen.getByTestId('inbox-scheduler-settings-panel');
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    panel.scrollTop = 120;
+    fireEvent.change(screen.getByLabelText('Decision model'), {
+      target: { value: 'model1' },
+    });
+    expect(screen.queryByText('Settings saved')).toBeNull();
+    expect(panel.scrollTop).toBe(120);
   });
 
   it('does not show another bucket page after the decision snapshot becomes unavailable', async () => {

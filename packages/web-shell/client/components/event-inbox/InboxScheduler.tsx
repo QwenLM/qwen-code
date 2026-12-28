@@ -512,8 +512,18 @@ export function InboxScheduler({
   );
 
   useEffect(() => {
-    if (settingsPanel.current) settingsPanel.current.scrollTop = 0;
-  }, [tab, notice]);
+    if (
+      entry === 'settings' &&
+      tab === 'settings' &&
+      notice === 'saved' &&
+      !busy &&
+      view &&
+      (document.activeElement === document.body ||
+        document.activeElement === null)
+    ) {
+      settingsPanel.current?.focus({ preventScroll: true });
+    }
+  }, [entry, tab, notice, busy, view]);
 
   useEffect(() => {
     onSelectedCaseChange?.(open && tab === 'cases' ? detail?.case : undefined);
@@ -747,7 +757,16 @@ export function InboxScheduler({
         );
         if (signal.aborted) return;
         setPendingDraftPolicy(undefined);
-        if (entry !== 'settings') setTab('cases');
+        if (entry === 'settings') {
+          setNotice('saved');
+          try {
+            await load(signal, filter, item, false, saved);
+          } catch {
+            if (!signal.aborted) setNotice('saved');
+          }
+          return;
+        }
+        setTab('cases');
         setNotice('saved');
         await load(signal, filter, item, false, saved);
       },
@@ -1299,8 +1318,25 @@ export function InboxScheduler({
             view && (
               <div
                 ref={settingsPanel}
-                className="min-h-0 flex-1 space-y-2 overflow-y-auto"
+                tabIndex={-1}
+                className="min-h-0 flex-1 space-y-2 overflow-y-auto focus:outline-none"
                 data-testid="inbox-scheduler-settings-panel"
+                onFocus={(event) => {
+                  if (!(event.target instanceof HTMLElement)) return;
+                  const viewport = event.currentTarget;
+                  const actions = viewport.querySelector<HTMLElement>(
+                    '[data-testid="inbox-scheduler-settings-actions"]',
+                  );
+                  if (!actions || actions.contains(event.target)) return;
+                  const rect = event.target.getBoundingClientRect();
+                  const actionsRect = actions.getBoundingClientRect();
+                  const viewportRect = viewport.getBoundingClientRect();
+                  if (rect.bottom > actionsRect.top - 4) {
+                    viewport.scrollTop += rect.bottom - actionsRect.top + 4;
+                  } else if (rect.top < viewportRect.top + 4) {
+                    viewport.scrollTop -= viewportRect.top - rect.top + 4;
+                  }
+                }}
               >
                 <InboxSchedulerSettings
                   view={view}
@@ -1309,7 +1345,12 @@ export function InboxScheduler({
                   draftPolicy={pendingDraftPolicy}
                   refs={refs}
                   onSave={save}
-                  onEdit={() => setPreview(undefined)}
+                  onEdit={() => {
+                    setPreview(undefined);
+                    setNotice((current) =>
+                      current === 'saved' ? '' : current,
+                    );
+                  }}
                   onPreview={(settings, eventRefs) => {
                     const key = refKey;
                     const isCurrent = () => key === refKeyRef.current;

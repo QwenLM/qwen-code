@@ -1,0 +1,324 @@
+import type { Page, TestInfo } from '@playwright/test';
+import { expect, test } from './utils/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+} from './utils/mockDaemon';
+
+const workspaceCwd = '/tmp/event-inbox-e2e/project';
+
+const baseSettings = {
+  mode: 'off' as const,
+  workspaceIds: ['project'],
+  instructions: '',
+  session: {
+    strategy: 'prefer_existing' as const,
+    allowCreate: false,
+    useWorktree: true,
+    archive: 'never' as const,
+    archiveDelayMinutes: 30,
+  },
+  limits: {
+    maxConcurrentTasks: 3,
+    maxTasksPerWorkspace: 2,
+    maxConcurrentDecisions: 2,
+    maxModelCallsPerHour: 60,
+    maxNewSessionsPerDay: 10,
+    maxAttemptsPerCase: 2,
+  },
+  knowledge: [],
+  policies: [],
+};
+
+function baseSessions() {
+  return [
+    {
+      sessionId: 'idle-session',
+      displayName: 'Baseline chat',
+      hasActivePrompt: false,
+      workspaceCwd,
+      clientCount: 1,
+      updatedAt: '2026-12-28T10:00:00.000Z',
+      branch: { name: 'main', baseBranch: 'main' },
+    },
+  ];
+}
+
+async function setupInbox(
+  page: Page,
+  testInfo: TestInfo,
+  {
+    width,
+    height,
+    failCasesAfterSave = false,
+  }: { width: number; height: number; failCasesAfterSave?: boolean },
+) {
+  await page.setViewportSize({ width, height });
+  await installMockDaemon(
+    page,
+    createWebShellDaemonScenario({
+      workspaceCwd,
+      sessionId: 'idle-session',
+      sessions: baseSessions(),
+      capabilities: {
+        features: [
+          'session_events',
+          'session_source_metadata',
+          'workspace_session_live_state',
+          'session_archive',
+          'workspace_session_metadata',
+        ],
+        workspaces: [
+          { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+        ],
+      },
+    }),
+    { baseURL: String(testInfo.project.use.baseURL) },
+  );
+
+  let revision = 1;
+  let patches = 0;
+  let saved = structuredClone(baseSettings);
+  const view = () => ({
+    revision,
+    settings: saved,
+    workspaceIds: ['project'],
+    modelServiceIds: ['model1', 'model2'],
+  });
+
+  await page.route('**/daemon/inbox/agent', (route) =>
+    route.fulfill({
+      json: {
+        models: [
+          { id: 'model1', label: 'Model 1' },
+          { id: 'model2', label: 'Model 2' },
+        ],
+        messages: [],
+      },
+    }),
+  );
+  await page.route('**/daemon/inbox/agent/**', (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const sub = url.pathname.replace(/^.*\/daemon\/inbox\/agent/, '');
+    const method = request.method();
+    if (sub === '/settings' && method === 'GET') {
+      return route.fulfill({ json: view() });
+    }
+    if (sub === '/settings' && method === 'PATCH') {
+      const payload = request.postDataJSON() as {
+        settings: typeof baseSettings;
+      };
+      saved = structuredClone(payload.settings);
+      revision += 1;
+      patches += 1;
+      return route.fulfill({ json: view() });
+    }
+    if (sub === '/status' && method === 'GET') {
+      return route.fulfill({
+        json: {
+          mode: saved.mode,
+          queued: 0,
+          running: 0,
+          callsLastHour: 0,
+          createdLastDay: 0,
+        },
+      });
+    }
+    if (sub === '/cases' && method === 'GET') {
+      if (failCasesAfterSave && patches > 0) {
+        return route.fulfill({ status: 503, json: {} });
+      }
+      return route.fulfill({ json: { items: [] } });
+    }
+    if (sub === '/learning/proposals' && method === 'GET') {
+      return route.fulfill({ json: { items: [] } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  return {
+    patchCount: () => patches,
+  };
+}
+
+async function openModelSettings(page: Page) {
+  await page.goto('/event-inbox');
+  await page.getByTestId('event-inbox-workbench').waitFor({
+    state: 'visible',
+  });
+  await page
+    .getByRole('button', { name: 'Model settings', exact: true })
+    .click();
+  await expect(
+    page.getByTestId('inbox-scheduler-settings-panel'),
+  ).toBeVisible();
+}
+
+for (const viewport of [
+  { width: 320, height: 700 },
+  { width: 390, height: 740 },
+]) {
+  test(`Model settings keyboard focus stays clear of the action bar at ${viewport.width}x${viewport.height} @smoke`, async ({
+    page,
+  }, testInfo) => {
+    await setupInbox(page, testInfo, viewport);
+    await openModelSettings(page);
+    const scroll = page.getByTestId('inbox-scheduler-settings-panel');
+    const actions = page.getByTestId('inbox-scheduler-settings-actions');
+    await expect(actions).toBeVisible();
+
+    await page.getByLabel('Mode', { exact: true }).focus();
+    const visited: string[] = [];
+    for (let step = 0; step < 100; step += 1) {
+      await page.keyboard.press('Tab');
+      const focus = await page.evaluate(() => {
+        const active = document.activeElement as HTMLElement | null;
+        if (!active) return null;
+        const actionsElement = document.querySelector(
+          '[data-testid="inbox-scheduler-settings-actions"]',
+        );
+        const panel = document.querySelector(
+          '[data-testid="inbox-scheduler-settings-panel"]',
+        );
+        if (!actionsElement || !panel) return null;
+        const rect = active.getBoundingClientRect();
+        const actionsRect = actionsElement.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        );
+        return {
+          label:
+            active.getAttribute('aria-label') ||
+            active.textContent?.trim() ||
+            active.tagName,
+          inActions: actionsElement.contains(active),
+          inPanel: panel.contains(active),
+          rect: {
+            top: rect.top,
+            bottom: rect.bottom,
+            left: rect.left,
+            right: rect.right,
+          },
+          actionsRect: {
+            top: actionsRect.top,
+            bottom: actionsRect.bottom,
+            left: actionsRect.left,
+            right: actionsRect.right,
+          },
+          intersectsActions: !(
+            rect.right <= actionsRect.left ||
+            rect.left >= actionsRect.right ||
+            rect.bottom <= actionsRect.top ||
+            rect.top >= actionsRect.bottom
+          ),
+          hitSelf: hit === active || active.contains(hit),
+          visible:
+            rect.width > 0 &&
+            rect.height > 0 &&
+            rect.top >= -1 &&
+            rect.bottom <= window.innerHeight + 1,
+        };
+      });
+      expect(focus).not.toBeNull();
+      if (!focus) break;
+      visited.push(focus.label);
+      if (focus.inActions) {
+        expect(focus.hitSelf).toBe(true);
+        expect(focus.visible).toBe(true);
+        break;
+      }
+      if (focus.inPanel) {
+        expect(focus.intersectsActions, JSON.stringify(focus)).toBe(false);
+        expect(focus.hitSelf, JSON.stringify(focus)).toBe(true);
+        expect(focus.visible, JSON.stringify(focus)).toBe(true);
+      }
+    }
+    expect(visited.join(' | ')).toContain('Add knowledge');
+    expect(visited.join(' | ')).toContain('Add policy');
+    expect(
+      await scroll.evaluate((element) => element.scrollTop),
+    ).toBeGreaterThan(0);
+  });
+}
+
+for (const viewport of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+]) {
+  test(`Model settings restores focus after save so Escape returns to inbox at ${viewport.width}x${viewport.height} @smoke`, async ({
+    page,
+  }, testInfo) => {
+    await setupInbox(page, testInfo, viewport);
+    await openModelSettings(page);
+    const save = page.getByRole('button', {
+      name: 'Save settings',
+      exact: true,
+    });
+    await save.focus();
+    const patched = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/daemon/inbox/agent/settings') &&
+        response.request().method() === 'PATCH' &&
+        response.status() === 200,
+    );
+    await page.keyboard.press('Enter');
+    await patched;
+    await expect(
+      page.getByText('Settings saved', { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId('inbox-scheduler-settings-panel'),
+    ).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document
+              .querySelector('[data-testid="event-inbox-agent"]')
+              ?.contains(document.activeElement) ?? false,
+        ),
+      )
+      .toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('event-inbox-agent')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/event-inbox$/);
+    await expect(page.getByTestId('event-inbox-workbench')).toBeVisible();
+  });
+}
+
+test('Model settings keeps its save confirmation when refresh fails and clears it on edit @smoke', async ({
+  page,
+}, testInfo) => {
+  const { patchCount } = await setupInbox(page, testInfo, {
+    width: 320,
+    height: 700,
+    failCasesAfterSave: true,
+  });
+  await openModelSettings(page);
+  await page
+    .getByRole('button', { name: 'Save settings', exact: true })
+    .click();
+  await expect(page.getByText('Settings saved', { exact: true })).toBeVisible();
+  await expect(
+    page.getByTestId('inbox-scheduler-settings-panel'),
+  ).toBeVisible();
+  await expect(page.getByText('Request failed', { exact: false })).toHaveCount(
+    0,
+  );
+  expect(patchCount()).toBe(1);
+  const scroll = page.getByTestId('inbox-scheduler-settings-panel');
+  await scroll.evaluate((element) => {
+    element.scrollTop = 40;
+  });
+  const scrollTop = await scroll.evaluate((element) => element.scrollTop);
+  expect(scrollTop).toBeGreaterThan(0);
+  await page
+    .getByLabel('Decision model', { exact: true })
+    .selectOption('model2');
+  await expect(page.getByText('Settings saved', { exact: true })).toHaveCount(
+    0,
+  );
+  expect(await scroll.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  expect(patchCount()).toBe(1);
+});
