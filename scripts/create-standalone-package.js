@@ -102,6 +102,8 @@ const DIST_REQUIRED_PATHS = [
   'mem0/main.js',
   'mem0/write-confirmation.js',
   'worker-gateway/cli.js',
+  'ephemeral-runner/fleet.mjs',
+  'ephemeral-runner/manager.mjs',
   'generated-ui/main.js',
   'generated-ui/app.html',
   'generated-ui/skills/generated-ui/SKILL.md',
@@ -122,6 +124,7 @@ const DIST_REQUIRED_PATHS = [
 const DIST_ALLOWED_ENTRIES = new Set([
   'mem0',
   'worker-gateway',
+  'ephemeral-runner',
   'generated-ui',
   'cli.js',
   'execution-worker.js',

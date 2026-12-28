@@ -813,6 +813,9 @@ describe('standalone release packaging', () => {
     expect(allowedBlock[1]).toContain("'worker-gateway'");
     expect(npmOnlyBlock[1]).not.toContain("'worker-gateway'");
     expect(requiredBlock[1]).toContain("'worker-gateway/cli.js'");
+    for (const file of ['fleet.mjs', 'manager.mjs']) {
+      expect(requiredBlock[1]).toContain(`'ephemeral-runner/${file}'`);
+    }
   });
 
   it('loads the standalone release packaging helper', () => {
@@ -2602,6 +2605,14 @@ describe('standalone release packaging', () => {
             path.join(extractDir, 'qwen-code', 'lib', 'mod-worker.js'),
           ),
         ).toBe('export {};\n');
+        for (const file of ['fleet.mjs', 'manager.mjs']) {
+          const asset = path.join(
+            extractDir,
+            'qwen-code/lib/ephemeral-runner',
+            file,
+          );
+          expect(readScript(asset)).toBe(`// ${file}\n`);
+        }
         const shim = readScript(
           path.join(extractDir, 'qwen-code', 'bin', 'qwen'),
         );
@@ -5722,6 +5733,13 @@ function ensureMinimalDist({
   mkdirSync(path.join(distPath, 'chunks'), { recursive: true });
   mkdirSync(path.join(distPath, 'mem0'), { recursive: true });
   mkdirSync(path.join(distPath, 'worker-gateway'), { recursive: true });
+  mkdirSync(path.join(distPath, 'ephemeral-runner'));
+  for (const file of ['fleet.mjs', 'manager.mjs']) {
+    writeFileSync(
+      path.join(distPath, 'ephemeral-runner', file),
+      `// ${file}\n`,
+    );
+  }
   for (const file of [
     'main.js',
     'app.html',

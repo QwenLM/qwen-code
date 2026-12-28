@@ -22,6 +22,11 @@ import {
 import { resolveWorkerLauncher } from '../worker/personal-worker-service.js';
 import { manageRunnerService } from '../worker/runner-service.js';
 
+const pairingRequired =
+  'Pair a dedicated runner with qwen worker connect --no-shell first.';
+const unreadableConfig =
+  'Cannot read the paired worker or runner manager configuration.';
+
 function runnerOptions(cmd: Argv) {
   return cmd
     .option('manager-config', {
@@ -72,21 +77,17 @@ async function prepare(options: Options) {
     throw new Error('Runner management requires the Linux Node.js CLI.');
   }
   const configPath = resolvePersonalWorkerConfigPath(options.config);
-  const managerPath = await realpath(options.managerConfig);
+  let managerPath: string;
   let worker: PersonalWorkerConfig | null;
   let config: Record<string, unknown>;
   try {
     worker = await loadPersonalWorkerConfig(configPath);
+    managerPath = await realpath(options.managerConfig);
     config = JSON.parse(await readFile(managerPath, 'utf8'));
   } catch {
-    throw new Error(
-      'Cannot read the paired worker or runner manager configuration.',
-    );
+    throw new Error(unreadableConfig);
   }
-  if (!worker || worker.allowShell)
-    throw new Error(
-      'Pair a dedicated runner with qwen worker connect --no-shell first.',
-    );
+  if (!worker || worker.allowShell) throw new Error(pairingRequired);
   normalizeServerUrl(worker.serverUrl);
   if (
     !config ||
@@ -122,14 +123,11 @@ async function prepare(options: Options) {
     pathToFileURL(path.join(runtime, 'fleet.mjs')).href
   );
   createManager(config);
-  const labels = config['labels'];
   if (
-    !Array.isArray(labels) ||
-    labels.length > 64 ||
     typeof config['repo'] !== 'string' ||
     config['repo'].split('/').some((part) => part.length > 100)
   )
-    throw new Error('Invalid runner repository or labels.');
+    throw new Error('Invalid runner repository.');
   const privatePaths = [
     configPath,
     managerPath,
@@ -179,7 +177,11 @@ export function runnerCommand(
           async (argv) => {
             const config = await realpath(
               resolvePersonalWorkerConfigPath(argv.config),
-            );
+            ).catch((error: NodeJS.ErrnoException) => {
+              throw new Error(
+                error.code === 'ENOENT' ? pairingRequired : unreadableConfig,
+              );
+            });
             const message = await withPersonalWorkerLock(
               config,
               'config',
@@ -192,7 +194,7 @@ export function runnerCommand(
                 return manageRunnerService(
                   'enable',
                   [
-                    ...resolveWorkerLauncher(),
+                    ...resolveWorkerLauncher('qwen worker runner enable'),
                     'worker',
                     'runner',
                     'start',

@@ -935,7 +935,11 @@ it('suppresses multi-tenant Service Status launcher when ManagedLocalOpsContext 
       .click(),
   );
   const dialog = document.querySelector('[role="dialog"]');
-  expect(dialog?.textContent).toContain('Gateway down');
+  const alerts = Array.from(
+    dialog!.querySelectorAll('[role="alert"]'),
+    (alert) => alert.textContent,
+  );
+  expect(alerts).toContain('Gateway down');
   const retry = Array.from(dialog!.querySelectorAll('button')).find(
     (button) => button.textContent === 'Refresh nodes',
   );

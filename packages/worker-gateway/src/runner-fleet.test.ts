@@ -186,6 +186,19 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await postJson(a.url() + '/revoke', {}, owner)).status).toBe(200);
     expect((await takeover()).status).toBe(409);
     expect((await a.report(body)).status).toBe(401);
+    const replacement = await enroll();
+    await replacement.report({
+      ...body,
+      runner: { ...body.runner, poolId: 'replacement' },
+    });
+    const revisionAfterRevoke = (await replacement.read()).fleet?.revision;
+    const result = await postJson(
+      replacement.url() + '/runner',
+      { enabled: true, revision: revisionAfterRevoke },
+      owner,
+    );
+    expect(result.status).toBe(200);
+    expect(result.json).toEqual({ enabled: true });
   } finally {
     await gateway.close();
     vi.useRealTimers();

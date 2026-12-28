@@ -90,7 +90,9 @@ async function state(file: string) {
   return fields;
 }
 
-async function stopService(file: string) {
+async function stopService(file: string, status: Record<string, string>) {
+  // Clear a previous failure before stopping so a new cleanup error still blocks removal.
+  if (status['ActiveState'] === 'failed') await systemctl('reset-failed', unit);
   await systemctl('disable', '--now', unit);
   const stopped = await state(file);
   if (
@@ -173,7 +175,7 @@ export async function manageRunnerService(
         return `${unit}: enabled and started`;
       } catch (error) {
         if ((await readOwned(file)) !== text) throw error;
-        if (started) await stopService(file);
+        if (started) await stopService(file, await state(file));
         if ((await readOwned(file)) === text) {
           await fs.unlink(file);
           await systemctl('daemon-reload');
@@ -194,13 +196,13 @@ export async function manageRunnerService(
         await systemctl('enable', unit);
       } catch (error) {
         if ((await readOwned(file)) === text) {
-          await stopService(file);
+          await stopService(file, await state(file));
         }
         throw error;
       }
       return `${unit}: resumed and enabled`;
     }
-    await stopService(file);
+    await stopService(file, status);
     if (action === 'drain') return `${unit}: drained, autostart disabled`;
     signal.throwIfAborted();
     if ((await readOwned(file)) !== text) throw new Error(`${file} changed`);

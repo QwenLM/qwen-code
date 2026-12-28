@@ -43,6 +43,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
   let file: string;
   let failures: string[];
   let overrides: string;
+  let failed: boolean;
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'runner-service-'));
     file = path.join(root, 'systemd', 'user', unit);
@@ -50,17 +51,23 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     vi.stubEnv('GH_TOKEN', 'secret-value');
     failures = [];
     overrides = '';
+    failed = false;
     let running = false;
     run
       .mockReset()
       .mockImplementation(async (command, user, action, ...rest) => {
         expect([command, user]).toEqual(['systemctl', '--user']);
         if (action !== 'daemon-reload') expect(rest.at(-1)).toBe(unit);
+        if (action === 'start') failed = failures.includes(action);
         if (failures.includes(action)) throw new Error(`${action} failed`);
+        if (action === 'reset-failed') failed = false;
         if (action === 'disable') running = false;
         if (action === 'start') running = true;
         if (action !== 'show') return '';
-        return `LoadState=loaded\nFragmentPath=${file}\nDropInPaths=${overrides}\nActiveState=${running ? 'active' : 'inactive'}\nUnitFileState=${running ? 'enabled' : 'disabled'}\nResult=${failures.includes('cleanup') ? 'exit-code' : 'success'}\n`;
+        const active = failed ? 'failed' : running ? 'active' : 'inactive';
+        const result =
+          failed || failures.includes('cleanup') ? 'exit-code' : 'success';
+        return `LoadState=loaded\nFragmentPath=${file}\nDropInPaths=${overrides}\nActiveState=${active}\nUnitFileState=${running ? 'enabled' : 'disabled'}\nResult=${result}\n`;
       });
   });
   afterEach(async () => {
@@ -122,7 +129,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     async (command) => {
       failures.push(command);
       await expect(manageRunnerService('enable', args)).rejects.toThrow(
-        /failed/,
+        `${command} failed`,
       );
       await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
       if (command !== 'daemon-reload')
@@ -135,6 +142,16 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
         );
     },
   );
+
+  it('allows drain and removal after an earlier run failed', async () => {
+    await manageRunnerService('enable', args);
+    failed = true;
+    expect(await manageRunnerService('drain')).toContain('drained');
+    await manageRunnerService('resume');
+    failed = true;
+    expect(await manageRunnerService('disable')).toContain('removed');
+    await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 
   it('keeps an addressable unit if rollback cannot stop the manager', async () => {
     failures.push('enable', 'disable');

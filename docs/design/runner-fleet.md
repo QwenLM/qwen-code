@@ -15,7 +15,9 @@ Personal Workers bind workspaces to nodes. CI needs replaceable capacity, not re
 
 ## Operational constraints
 
-Within one Gateway database the first enable permanently pairs one node with one repository/pool ID. Drain and revocation do not release this identity: a disconnected manager may still be cleaning up. Use a new ID and a new pairing for replacements. Never clone a device configuration. Reports expire after 30 seconds; enabling requires the current revision. Token rotation, changes to labels, repository, pool or slots invalidate approval. A manager reporting `running` is not proof of an idle GitHub runner.
+The first enable permanently binds a node to a repository and pool ID across all tenants in the Gateway database. Managers use the pool ID to identify GitHub registrations during cleanup. A disconnected manager can still be cleaning up after drain or revocation, so neither operation releases the binding. To replace a host or change repositories or pools, pair a new node and choose a fresh `poolId`. Never clone a device configuration.
+
+Reports expire after 30 seconds. Enabling requires the current revision. Token rotation and changes to labels, repository, pool or slots invalidate approval. A manager reporting `running` is not proof of an idle GitHub runner.
 
 Recovery checks all existing slots in the pool, including those above a reduced limit. Only provisioning uses the new limit. Hosts can report up to 100 labels.
 

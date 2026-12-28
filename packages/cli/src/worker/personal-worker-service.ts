@@ -291,7 +291,7 @@ export function resolveWorkerProgramArguments(options?: {
   const configArgs =
     configPath !== standardDefault ? ['--config', configPath] : [];
   return [
-    ...resolveWorkerLauncher(serviceEnv),
+    ...resolveWorkerLauncher('qwen worker service install', serviceEnv),
     'worker',
     'start',
     ...configArgs,
@@ -299,6 +299,7 @@ export function resolveWorkerProgramArguments(options?: {
 }
 
 export function resolveWorkerLauncher(
+  installCommand: string,
   serviceEnv: PersonalWorkerServiceEnv = {},
 ): string[] {
   const procEnv = serviceEnv.env ?? process.env;
@@ -319,7 +320,7 @@ export function resolveWorkerLauncher(
     }
     if (TS_ENTRY_RE.test(rawCliEntry) || TS_ENTRY_RE.test(resolvedCli)) {
       throw new Error(
-        `Refusing to install background service from TypeScript dev entry "${resolvedCli}". Build and run the compiled "qwen" CLI before running "qwen worker service install".`,
+        `Refusing to install background service from TypeScript dev entry "${resolvedCli}". Build and run the compiled "qwen" CLI before running "${installCommand}".`,
       );
     }
   }
@@ -340,7 +341,7 @@ export function resolveWorkerLauncher(
       DEV_LAUNCHER_RE.test(canonicalLauncher)
     ) {
       throw new Error(
-        `Refusing to install background service using dev launcher "${canonicalLauncher}". Build and run an installed "qwen" CLI before running "qwen worker service install".`,
+        `Refusing to install background service using dev launcher "${canonicalLauncher}". Build and run an installed "qwen" CLI before running "${installCommand}".`,
       );
     }
     if (
@@ -359,7 +360,7 @@ export function resolveWorkerLauncher(
   }
   if (!rawCliEntry || BUNFS_RE.test(rawCliEntry)) {
     throw new Error(
-      'Cannot determine a runnable Qwen Code CLI entry point for background service installation. Run "qwen worker service install" using an installed "qwen" CLI binary or set QWEN_CODE_CLI.',
+      `Cannot determine a runnable Qwen Code CLI entry point for background service installation. Run "${installCommand}" using an installed "qwen" CLI binary or set QWEN_CODE_CLI.`,
     );
   }
   const resolvedEntry = resolveCanonicalMaybe(rawCliEntry);

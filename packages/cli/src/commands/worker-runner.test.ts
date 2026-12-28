@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,9 +14,6 @@ import { workerCommand } from './worker.js';
 const service = vi.hoisted(() => vi.fn().mockResolvedValue('ok'));
 vi.mock('../worker/runner-service.js', () => ({
   manageRunnerService: service,
-}));
-vi.mock('../worker/personal-worker-service.js', () => ({
-  resolveWorkerLauncher: () => ['node', 'cli.js'],
 }));
 
 function parse(...args: string[]) {
@@ -30,6 +27,7 @@ function parse(...args: string[]) {
 }
 
 describe.runIf(process.platform === 'linux')('worker runner', () => {
+  const originalArgv = process.argv;
   let dir: string;
   let args: string[];
   let worker: string;
@@ -57,7 +55,10 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
   };
   beforeEach(async () => {
     service.mockClear();
-    dir = await mkdtemp(join(tmpdir(), 'runner unit '));
+    dir = await realpath(await mkdtemp(join(tmpdir(), 'runner unit ')));
+    vi.stubEnv('QWEN_CODE_CLI', undefined);
+    process.argv = [process.execPath, join(dir, 'cli.js')];
+    await writeFile(process.argv[1], '');
     worker = join(dir, 'worker.json');
     manager = join(dir, 'manager.json');
     args = ['--config', worker, '--manager-config', manager];
@@ -72,6 +73,8 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     );
   });
   afterEach(async () => {
+    process.argv = originalArgv;
+    vi.unstubAllEnvs();
     await rm(dir, { recursive: true, force: true });
   });
   it('installs with explicit paths and overrides, not the paired token', async () => {
@@ -88,8 +91,8 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     expect(service).toHaveBeenCalledWith(
       'enable',
       [
-        'node',
-        'cli.js',
+        process.execPath,
+        join(dir, 'cli.js'),
         'worker',
         'runner',
         'start',
@@ -103,6 +106,36 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       ],
       30,
     );
+  });
+  it('points to runner enable when launched from TypeScript', async () => {
+    process.argv[1] = join(dir, 'cli.ts');
+    await writeFile(process.argv[1], '');
+    await expect(parse('enable', ...args)).rejects.toThrow(
+      /TypeScript.*qwen worker runner enable/,
+    );
+    expect(service).not.toHaveBeenCalled();
+  });
+  it('explains how to pair even when the config directory is missing', async () => {
+    args[1] = join(dir, 'missing', 'worker.json');
+    await expect(parse('enable', ...args)).rejects.toThrow(
+      /qwen worker connect --no-shell/,
+    );
+    expect(service).not.toHaveBeenCalled();
+  });
+  it.each(['start', 'enable'])(
+    'reports a missing manager configuration for %s',
+    async (action) => {
+      await rm(manager);
+      await expect(parse(action, ...args)).rejects.toThrow(
+        /^Cannot read the paired worker or runner manager configuration\.$/,
+      );
+      expect(service).not.toHaveBeenCalled();
+    },
+  );
+  it('accepts the full label set supported by the manager and gateway', async () => {
+    const labels = Array.from({ length: 100 }, (_, i) => `label-${i}`);
+    await parse('enable', ...args, '--labels', labels.join(','));
+    expect(service).toHaveBeenCalledOnce();
   });
   it.each(['status', 'resume', 'drain', 'disable'])(
     'routes %s without requiring the paired file',
