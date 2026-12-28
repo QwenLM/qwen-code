@@ -25,6 +25,17 @@ export const HOSTED_PUBLIC_PLAN_TOOL: FunctionDeclaration = {
   },
 };
 
+export const HOSTED_PUBLIC_PLAN_PROFILES = new Set([
+  'hosted-workspace-files/1',
+  'hosted-workspace-shell/1',
+  'hosted-workspace-shell/3',
+  'hosted-workspace-shell/4',
+]);
+
+export function isHostedPublicPlanProfile(profile?: string): boolean {
+  return profile !== undefined && HOSTED_PUBLIC_PLAN_PROFILES.has(profile);
+}
+
 export const HOSTED_PUBLIC_PLAN_READS = new Set([
   'read_file',
   'glob',
@@ -33,6 +44,15 @@ export const HOSTED_PUBLIC_PLAN_READS = new Set([
 ]);
 export const HOSTED_PUBLIC_PLAN_REFUSAL =
   'Plan mode is read-only: only read_file, glob, static skill loading, a single ask_user_question call and a single exit_plan_mode call are allowed. Submit a plan with exit_plan_mode and wait for the user to approve it before making changes or running Shell commands.';
+
+const HOSTED_PUBLIC_PLAN_REFUSAL_NO_QUESTIONS =
+  'Plan mode is read-only: only read_file, glob, static skill loading and a single exit_plan_mode call are allowed. Submit a plan with exit_plan_mode and wait for the user to approve it before making changes or running Shell commands.';
+
+export function hostedPublicPlanRefusal(questionsAdmitted = true): string {
+  return questionsAdmitted
+    ? HOSTED_PUBLIC_PLAN_REFUSAL
+    : HOSTED_PUBLIC_PLAN_REFUSAL_NO_QUESTIONS;
+}
 
 export async function hostedPublicPlanActive(
   session: ManagedSession,

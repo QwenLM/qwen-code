@@ -344,7 +344,6 @@ export interface ManagedDeliverableStoreClient {
   }): Promise<ManagedDeliverableRecord>;
   recordSessionPrs?(request: {
     readonly prs: readonly ManagedCreatedSessionPrItem[];
-    readonly signal?: AbortSignal;
   }): Promise<void>;
 }
 
@@ -941,6 +940,10 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
 
   sendHeldCommits(): Promise<void> {
     return this.client.sendHeldCommits();
+  }
+
+  durableSequence(): number | undefined {
+    return this.client.grant?.committedSequence;
   }
 
   async appendTransaction(
@@ -3675,7 +3678,6 @@ class ManagedSessionStoreHttpClient {
 
   async recordSessionPrs(request: {
     readonly prs: readonly ManagedCreatedSessionPrItem[];
-    readonly signal?: AbortSignal;
   }): Promise<void> {
     await postSessionPrRecord(
       {
@@ -3683,8 +3685,8 @@ class ManagedSessionStoreHttpClient {
         writerId: this.writerId,
         ensureWriter: () => this.ensureWriter(),
         requireGrant: () => this.requireGrant(),
-        json: (path, method, body, deadline, budget, signal) =>
-          this.json(path, method, body, deadline, budget, signal),
+        json: (path, method, body, deadline, budget) =>
+          this.json(path, method, body, deadline, budget),
       },
       request,
     );

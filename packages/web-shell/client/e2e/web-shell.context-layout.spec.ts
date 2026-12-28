@@ -164,6 +164,7 @@ for (const theme of ['light', 'dark']) {
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     await expect(percentage).toBeVisible();
     await expect(percentage).toHaveCSS('color', secondaryColor);
+    await editor.fill('Draft');
     for (const width of [520, 521]) {
       await surface.evaluate((element, width) => {
         (element as HTMLElement).style.width = `${width}px`;
@@ -327,15 +328,18 @@ for (const theme of ['light', 'dark']) {
     await expect(tools.locator('summary')).toHaveText(
       'Built-in tools 10.0k (16.7%)',
     );
-    const plainCategoryLabel = await panel
-      .getByText('System prompt', { exact: true })
-      .boundingBox();
-    const expandableCategoryLabel = await tools
-      .getByText('Built-in tools', { exact: true })
-      .boundingBox();
-    expect(plainCategoryLabel).not.toBeNull();
-    expect(expandableCategoryLabel).not.toBeNull();
-    expect(expandableCategoryLabel!.x).toBe(plainCategoryLabel!.x);
+    const plainLabel = panel.getByText('System prompt', { exact: true });
+    const expandableLabel = tools.getByText('Built-in tools', { exact: true });
+    await expect(plainLabel).toBeVisible();
+    await expect(expandableLabel).toBeVisible();
+    // Measure both labels in the same frame while the panel slides in.
+    const positions = await plainLabel
+      .or(expandableLabel)
+      .evaluateAll((labels) =>
+        labels.map((label) => label.getBoundingClientRect().x),
+      );
+    expect(positions).toHaveLength(2);
+    expect(positions[0]).toBe(positions[1]);
     await expect(tools.locator('summary [class*="ratio"]')).toHaveCSS(
       'color',
       secondaryColor,

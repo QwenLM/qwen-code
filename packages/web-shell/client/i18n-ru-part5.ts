@@ -58,6 +58,31 @@ export const RU_PART5: Record<
   'goals.notYetEvaluated': 'ещё не оценено',
   'goals.openSessionHint': 'Открыть сессию этой цели',
   'goals.viewAll': 'Все цели',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': 'Все',
+        'goals.filterActive': 'В работе',
+        'goals.attention': 'Требуют внимания',
+        'goals.search': 'Поиск целей или сессий',
+        'goals.allWorkspaces': 'Все рабочие области',
+        'goals.sort': 'Сортировка целей',
+        'goals.newest': 'Сначала новые',
+        'goals.budgetSort': 'По доле расхода бюджета',
+        'goals.reset': 'Сбросить фильтры',
+        'goals.noMatches': 'Нет целей, соответствующих фильтрам.',
+        'goals.confirmClear':
+          'Снять цель? Автономное продолжение остановится, переписка сохранится.',
+        'goals.confirmRenew':
+          'Возобновление разрешит новый бюджет автономного выполнения.',
+        'goals.renew': 'Разрешить и продолжить',
+        'goals.details': 'Сведения о цели',
+        'goals.blockedHint':
+          'Откройте сессию и устраните препятствие перед продолжением.',
+        'goals.limitedHint': 'Перед повтором проверьте причину в сессии.',
+        'goals.error.goalChanged':
+          'Цель изменилась. Проверьте её и повторите попытку.',
+      }),
   'goals.budget.turns': 'Ходы',
   'goals.budget.tokens': 'Токены',
   'goals.budget.time': 'Активное время',
@@ -471,6 +496,7 @@ export const RU_PART5: Record<
   'stats.toolTime': 'Время инструментов',
   'stats.total': 'Всего',
   'stats.totalReviewed': 'Всего просмотренных предложений:',
+  'stats.unavailable': 'Расход для этой сессии недоступен.',
   'contextUsage.refresh': 'Обновить',
   'contextUsage.remaining': 'Осталось',
   'contextUsage.advanced': 'Дополнительно · расход по категориям',
