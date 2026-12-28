@@ -136,7 +136,9 @@ describe('daemon log route redaction matrix', () => {
     expect(body.entries[5]?.raw).toContain('-----BEGIN PRIVATE KEY-----');
     expect(body.entries[5]?.raw).toContain('-----END PRIVATE KEY-----');
     expect(body.entries[6]?.raw).toContain('post-pem benign record ok');
-    expect(body.entries[8]?.raw).toContain('recovered after unterminated pem');
+    expect(body.entries[8]?.raw).toBe(
+      '2026-12-18T00:00:09.000Z [INFO] [DAEMON] [REDACTED]',
+    );
 
     // Search anti-probe must return 0 for every edge secret shape
     for (const probe of [
@@ -533,7 +535,10 @@ describe('daemon log route redaction matrix', () => {
 
     expect(combined).not.toContain('FirstBodyLine');
     expect(combined).not.toContain('AfterEndSecret');
-    expect(combined).toContain('after-block benign ok');
+    expect(combined).not.toContain('after-block benign ok');
+    expect(combined).toContain(
+      '2026-12-19T00:00:21.000Z [INFO] [DAEMON] [REDACTED]',
+    );
     const probeRes = await fetch(
       `${url}/daemon/logs?search=${encodeURIComponent('AfterEndSecret')}`,
     );
@@ -757,6 +762,15 @@ describe('daemon log route redaction matrix', () => {
       String.raw`authorization: Negotiate\x{0b} routeBraceHexSchemeSecret status=401`,
       String.raw`{\"authorization\":\"Bearer abc\",\"x\":\"routeUnlistedJsonSiblingSecret\"}`,
       `note=${'dop_v1_' + '0123456789abcdef'.repeat(4)}`,
+      String.raw`cookie: a=1; =routeCookieEmptyNameSecret`,
+      String.raw`cookie: =routeCookieNoNameSecret`,
+      String.raw`rejected header 'cookie: routeQuotedCookieBareSecret' status=400`,
+      String.raw`word "cookie: routeQuotedCookieBareSecret2" status=200`,
+      String.raw`message="failed authorization: OAuth realm="Photos" oauth_signature=routeNestedOAuthMessageSecret for request 42"`,
+      `session_token:\u00a0Negotiate\u00a0routeNbspSchemeValueSecret`,
+      'password=[REDACTED]\u000brouteMarkerVtTailSecret',
+      String.raw`cookie\x{3a} a=1; b=routeCookieBraceHexSecret`,
+      String.raw`set-cookie\x{3a} sid=x; cf_clearance=routeSetCookieBraceHexSecret; Path=/`,
     ];
     await fs.writeFile(
       logPath,
@@ -836,6 +850,15 @@ describe('daemon log route redaction matrix', () => {
       'routeBearerEscESecret',
       'routeBraceHexSchemeSecret',
       'routeUnlistedJsonSiblingSecret',
+      'routeCookieEmptyNameSecret',
+      'routeCookieNoNameSecret',
+      'routeQuotedCookieBareSecret',
+      'routeQuotedCookieBareSecret2',
+      'routeNestedOAuthMessageSecret',
+      'routeNbspSchemeValueSecret',
+      'routeMarkerVtTailSecret',
+      'routeCookieBraceHexSecret',
+      'routeSetCookieBraceHexSecret',
       'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);

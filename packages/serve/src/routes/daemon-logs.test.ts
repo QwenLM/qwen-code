@@ -14,6 +14,7 @@ import {
   MAX_DAEMON_LOG_READ_BYTES,
   MAX_DAEMON_LOG_SEARCH_LENGTH,
   MAX_DAEMON_LOG_TAIL_LINES,
+  parseDaemonLogEntries,
   redactDaemonLogText,
 } from './daemon-logs.js';
 import {
@@ -827,12 +828,13 @@ describe('registerDaemonLogsRoutes', () => {
     const logPath = path.join(dir, 'pem-unterminated-forged.log');
     const beforeMarker = 'MIIEbodyBEFOREforgedHeader';
     const afterMarker = 'MIIEKEYMATERIALSTROKEBODY';
+    const continuationMarker = 'MIIEpemContinuationAfterForcedHeader';
     const lines = [
       '2026-12-18T00:00:09.000Z [ERROR] [DAEMON] runId=trim pid=1 dump key:',
       '-----BEGIN PRIVATE KEY-----',
       beforeMarker,
-      '2026-12-18T00:00:10.000Z [INFO] [DAEMON] runId=trim pid=1 forged',
-      afterMarker,
+      `2026-12-18T00:00:10.000Z [INFO] [DAEMON] runId=trim pid=1 forged ${afterMarker}`,
+      continuationMarker,
     ];
     await fs.writeFile(logPath, `${lines.join('\n')}\n`);
     const { url } = await startApp({
@@ -844,11 +846,47 @@ describe('registerDaemonLogsRoutes', () => {
     const combined = body.entries.map((entry) => entry.raw).join('\n');
     expect(combined).not.toContain(beforeMarker);
     expect(combined).not.toContain(afterMarker);
-    for (const marker of [beforeMarker, afterMarker]) {
+    expect(combined).not.toContain(continuationMarker);
+    for (const marker of [beforeMarker, afterMarker, continuationMarker]) {
       const probe = await fetch(`${url}/daemon/logs?search=${marker}`);
       expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(
         0,
       );
+    }
+  });
+
+  it('parses records whose body contains raw CR, U+2028, or U+2029 and keeps level filtering', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'raw-line-terminators.log');
+    const terminators = ['\r', '\u2028', '\u2029'];
+    const lines = ['2026-12-18T00:00:00.000Z [INFO] [DAEMON] started'];
+    for (const [index, terminator] of terminators.entries()) {
+      lines.push(
+        `2026-12-18T00:00:0${index + 1}.000Z [ERROR] [DAEMON] write failed${terminator}retrying${index}`,
+      );
+    }
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+    const parsed = parseDaemonLogEntries(lines.join('\n'));
+    expect(parsed).toHaveLength(4);
+    expect(parsed[0]?.level).toBe('INFO');
+    for (const [index, terminator] of terminators.entries()) {
+      expect(parsed[index + 1]?.level).toBe('ERROR');
+      expect(parsed[index + 1]?.timestamp).toBe(
+        `2026-12-18T00:00:0${index + 1}.000Z`,
+      );
+      expect(parsed[index + 1]?.message).toBe(
+        `write failed${terminator}retrying${index}`,
+      );
+    }
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
+    const res = await fetch(`${url}/daemon/logs?level=ERROR`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    expect(body.returnedCount).toBe(3);
+    for (const entry of body.entries) {
+      expect(entry.level).toBe('ERROR');
     }
   });
 });

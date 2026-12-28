@@ -2045,7 +2045,8 @@ describe('daemon log redaction escape boundaries', () => {
       ].join('\n'),
     );
     expect(unterminated).not.toContain('UnterminatedSecretBody');
-    expect(unterminated).toContain('recovered record');
+    expect(unterminated).not.toContain('recovered record');
+    expect(unterminated).toContain('[REDACTED]');
   });
 
   it('scans compact JSON arrays linearly', () => {
@@ -2069,6 +2070,35 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(output).not.toContain('aB');
     expect(output).toContain('note="authorization: [REDACTED]"');
+  });
+
+  it('scans repeated escaped separator tokens linearly', () => {
+    for (const token of [
+      String.raw`\x{3a}`,
+      String.raw`\072`,
+      String.raw`\u{3a}`,
+      String.raw`\u003a`,
+    ]) {
+      const output = expectLinearRedaction(
+        (count) => `authorization${token.repeat(count)}!`,
+        4000,
+        16000,
+      );
+      expect(output).toContain(`authorization${token}[REDACTED]`);
+    }
+  });
+
+  it('scans repeated quoted diagnostic tails after a nested auth quote linearly', () => {
+    const output = expectLinearRedaction(
+      (count) =>
+        'message="authorization: OAuth realm="x" ' +
+        'status="ok" '.repeat(count) +
+        '!!',
+      500,
+      2000,
+    );
+    expect(output).toContain('[REDACTED]');
+    expect(output).not.toContain('status=');
   });
 
   it('redacts round-82 review and verify entrance shapes', () => {
@@ -2193,5 +2223,66 @@ describe('daemon log redaction escape boundaries', () => {
     expect(
       redactDaemonLogText('note=AIzaSyA123456789012345678901234567890123'),
     ).toBe('note=[REDACTED]');
+  });
+
+  it('redacts round-84 cookie, nested-message, NBSP scheme, and marker-tail entrances', () => {
+    const redacted = redactDaemonLogText(
+      [
+        String.raw`cookie: a=1; =alphaBravo1`,
+        String.raw`cookie: =alphaBravo1`,
+        String.raw`rejected header 'cookie: 8f2b1c9d4e5a' status=400`,
+        String.raw`word "cookie: 8f2b1c9d4e5a" status=200`,
+        String.raw`word "Cookie: bareCookieBodyToken" status=200`,
+        String.raw`word "Cookie: =emptyQuotedCookieName" status=200`,
+        String.raw`word "Cookie: sid=1; bareTrailingCookieToken" status=200`,
+        String.raw`message="failed authorization: OAuth realm="Photos" oauth_signature=9f8c1b2d for request 42"`,
+        String.raw`message="failed authorization: OAuth realm="Photos" oauth_signature=truncatedNestedOAuthSecret status=200`,
+        `session_token:\u00a0Negotiate\u00a0Zq7Xk2LakeSecret`,
+        'password=[REDACTED]\u000bSECRETTAIL',
+        String.raw`cookie\x{3a} a=1; b=cookieBraceHexSecret`,
+        String.raw`set-cookie\x{3a} sid=x; cf_clearance=setCookieBraceHexSecret; Path=/`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'alphaBravo1',
+      '8f2b1c9d4e5a',
+      'bareCookieBodyToken',
+      'emptyQuotedCookieName',
+      'bareTrailingCookieToken',
+      '9f8c1b2d',
+      'truncatedNestedOAuthSecret',
+      'Zq7Xk2LakeSecret',
+      'SECRETTAIL',
+      'cookieBraceHexSecret',
+      'setCookieBraceHexSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain('cookie: [REDACTED]\n');
+    expect(redacted).toContain(
+      "rejected header 'cookie: [REDACTED]' status=400",
+    );
+    expect(redacted).toContain('word "cookie: [REDACTED]" status=200');
+    expect(redacted).toContain('word "Cookie: [REDACTED]" status=200');
+    expect(redacted).toContain('message="failed authorization: [REDACTED]"');
+    expect(redacted).toContain('session_token:\u00a0[REDACTED]');
+    expect(redacted).toContain('password=[REDACTED]\n');
+    expect(redacted).toContain(String.raw`cookie\x{3a} [REDACTED]`);
+    expect(redacted).toContain(String.raw`set-cookie\x{3a} [REDACTED]`);
+    for (const ch of [
+      '\u000b',
+      '\f',
+      '\u00a0',
+      '\u1680',
+      '\u2000',
+      '\u2028',
+      '\u2029',
+      '\u202f',
+      '\u205f',
+      '\u3000',
+    ]) {
+      const out = redactDaemonLogText(`password=[REDACTED]${ch}SECRETTAIL`);
+      expect(out).not.toContain('SECRETTAIL');
+    }
   });
 });
