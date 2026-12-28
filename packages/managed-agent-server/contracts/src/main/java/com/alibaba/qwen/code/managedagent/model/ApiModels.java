@@ -80,7 +80,15 @@ public final class ApiModels {
             @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree,
             @JsonProperty("model_config") JsonNode modelConfig,
             @JsonProperty("memory_store_id") @Size(min = 1, max = 128) String memoryStoreId,
-            @JsonProperty("tool_profile") @Size(max = 128) String toolProfile) {
+            @JsonProperty("tool_profile") @Size(max = 128) String toolProfile,
+            @JsonProperty("ask_user_question_enabled") Boolean askUserQuestionEnabled) {
+        public CreateSessionRequest(String agentId, String agentRevision, List<InputBlock> input,
+                Map<String, Object> metadata, Boolean stream, JsonNode workspace,
+                List<Map<String, Object>> skills, List<Pin> extensionPins, JsonNode worktree,
+                JsonNode modelConfig, String memoryStoreId, String toolProfile) {
+            this(agentId, agentRevision, input, metadata, stream, workspace, skills, extensionPins,
+                    worktree, modelConfig, memoryStoreId, toolProfile, null);
+        }
     }
 
     public record SessionEventRequest(@NotBlank String type,
@@ -480,20 +488,31 @@ public final class ApiModels {
             @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree, JsonNode modelConfig,
             @Size(min = 1, max = 128) String memoryStoreId,
             @Size(max = 128) String toolProfile,
-            String reasoningEffort) {
+            String reasoningEffort,
+            Boolean askUserQuestionEnabled) {
+        public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
+                List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
+                Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins,
+                JsonNode worktree, JsonNode modelConfig, String memoryStoreId, String toolProfile,
+                String reasoningEffort) {
+            this(requestId, idempotencyKey, agentId, title, input, metadata, workspace, approvalMode,
+                    planMode, modelId, skills, extensionPins, worktree, modelConfig, memoryStoreId, toolProfile,
+                    reasoningEffort, null);
+        }
         public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
                 List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
                 Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins,
                 JsonNode worktree, JsonNode modelConfig, String memoryStoreId, String toolProfile) {
             this(requestId, idempotencyKey, agentId, title, input, metadata, workspace, approvalMode,
-                    planMode, modelId, skills, extensionPins, worktree, modelConfig, memoryStoreId, toolProfile, null);
+                    planMode, modelId, skills, extensionPins, worktree, modelConfig, memoryStoreId, toolProfile, null,
+                    null);
         }
         public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
                 List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
                 Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins,
                 JsonNode worktree, JsonNode modelConfig) {
             this(requestId, idempotencyKey, agentId, title, input, metadata, workspace, approvalMode,
-                    planMode, modelId, skills, extensionPins, worktree, modelConfig, null, null, null);
+                    planMode, modelId, skills, extensionPins, worktree, modelConfig, null, null, null, null);
         }
         public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
                 List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,

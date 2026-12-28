@@ -964,8 +964,12 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": { "$ref": "#/components/responses/UnreadableResource" },
-          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
+          "404": {
+            "$ref": "#/components/responses/UnknownOrUnreadableResource"
+          },
+          "503": {
+            "$ref": "#/components/responses/ResourceTemporarilyUnavailable"
+          }
         },
         "description": "Authorized artifacts, newest first by creation sequence and then artifact ID. Opaque cursors are bound to tenant, Session and the first page watermark; pages do not repeat or skip retained artifacts present at that watermark. next_cursor names the last artifact and is null on the last page. 400 invalid_limit rejects limits outside 1..100; 400 invalid_cursor rejects malformed cursors or cursors from another tenant or Session. Discard an invalid cursor and restart from the first page."
       }
@@ -1080,8 +1084,12 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": { "$ref": "#/components/responses/UnreadableResource" },
-          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" },
+          "404": {
+            "$ref": "#/components/responses/UnknownOrUnreadableResource"
+          },
+          "503": {
+            "$ref": "#/components/responses/ResourceTemporarilyUnavailable"
+          },
           "410": {
             "description": "Reserved for future retention support; O3 does not expire retained representations.",
             "content": {
@@ -4368,11 +4376,15 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": { "$ref": "#/components/responses/UnreadableResource" },
+          "404": {
+            "$ref": "#/components/responses/UnknownOrUnreadableResource"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
+          "503": {
+            "$ref": "#/components/responses/ResourceTemporarilyUnavailable"
+          }
         },
         "requestBody": {
           "required": true,
@@ -4415,11 +4427,15 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": { "$ref": "#/components/responses/UnreadableResource" },
+          "404": {
+            "$ref": "#/components/responses/UnknownOrUnreadableResource"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
+          "503": {
+            "$ref": "#/components/responses/ResourceTemporarilyUnavailable"
+          }
         },
         "requestBody": {
           "required": true,
@@ -4462,11 +4478,15 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": { "$ref": "#/components/responses/UnreadableResource" },
+          "404": {
+            "$ref": "#/components/responses/UnknownOrUnreadableResource"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
+          "503": {
+            "$ref": "#/components/responses/ResourceTemporarilyUnavailable"
+          }
         },
         "requestBody": {
           "required": true,
@@ -4731,7 +4751,9 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
+          "503": {
+            "$ref": "#/components/responses/ResourceTemporarilyUnavailable"
+          }
         },
         "requestBody": {
           "required": true,
@@ -4789,8 +4811,12 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": { "$ref": "#/components/responses/UnreadableResource" },
-          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
+          "404": {
+            "$ref": "#/components/responses/UnknownOrUnreadableResource"
+          },
+          "503": {
+            "$ref": "#/components/responses/ResourceTemporarilyUnavailable"
+          }
         }
       }
     },
@@ -4831,8 +4857,12 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": { "$ref": "#/components/responses/UnreadableResource" },
-          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
+          "404": {
+            "$ref": "#/components/responses/UnknownOrUnreadableResource"
+          },
+          "503": {
+            "$ref": "#/components/responses/ResourceTemporarilyUnavailable"
+          }
         }
       }
     },
@@ -6067,11 +6097,15 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": { "$ref": "#/components/responses/UnreadableResource" },
+          "404": {
+            "$ref": "#/components/responses/UnknownOrUnreadableResource"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" },
+          "503": {
+            "$ref": "#/components/responses/ResourceTemporarilyUnavailable"
+          },
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
@@ -12851,6 +12885,36 @@
           }
         }
       },
+      "ResourceTemporarilyUnavailable": {
+        "description": "Resource temporarily unavailable.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "UnknownOrUnreadableResource": {
+        "description": "Unknown or unreadable resource.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "TrustedActorRequired": {
+        "description": "Trusted actor required.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
       "Forbidden": {
         "description": "The authenticated actor belongs to another tenant than X-Qwen-Tenant-Id or has an invalid ID (actor_scope_mismatch, which the tenant filter answers on every /v1/agents/ and WebShell route), or the resource is readable but the actor lacks this operation or the original Action responder permission. Artifact content reads may also return artifact_content_forbidden when the actor cannot read the original bytes.",
         "content": {
@@ -12931,28 +12995,8 @@
           }
         }
       },
-      "TemporarilyUnavailable": {
-        "description": "Resource temporarily unavailable.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ErrorEnvelope"
-            }
-          }
-        }
-      },
       "TrustedActorRequired": {
         "description": "Trusted actor required.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ErrorEnvelope"
-            }
-          }
-        }
-      },
-      "UnreadableResource": {
-        "description": "Unknown or unreadable resource.",
         "content": {
           "application/json": {
             "schema": {
@@ -13353,6 +13397,10 @@
               "hosted-workspace-shell/1"
             ],
             "description": "Optional explicit Hosted Workspace profile for the built-in qwen-code Agent on external registered storage. hosted-workspace-shell/1 requires the complete external extension execution configuration. Omission keeps the profile the deployment already selects. Only a profile this control plane has negotiated is admitted, and the chosen profile is pinned with the Session so later Turns cannot re-derive it; creation idempotency includes this field."
+          },
+          "ask_user_question_enabled": {
+            "type": "boolean",
+            "description": "Optional per-Session control for the structured ask_user_question tool. Pass false to disable structured user questions from the first Turn, across resumes, and for child Sessions spawned from this Session, while retaining command/file approvals and exit_plan_mode; requires Harness capability ask-user-question-control/1. Omission or true preserves the Session profile's default eligibility and cannot enable questions on an ineligible profile. Included in creation idempotency when present; omission preserves the existing digest."
           }
         }
       },
@@ -14625,6 +14673,10 @@
               "hosted-workspace-shell/1"
             ],
             "description": "Optional explicit Hosted Workspace profile for the built-in qwen-code Agent on external registered storage. hosted-workspace-shell/1 requires the complete external extension execution configuration. Omission keeps the profile the deployment already selects. Only a profile this control plane has negotiated is admitted, and the chosen profile is pinned with the Session so later Turns cannot re-derive it; creation idempotency includes this field."
+          },
+          "askUserQuestionEnabled": {
+            "type": "boolean",
+            "description": "Optional per-Session control for the structured ask_user_question tool. Pass false to disable structured user questions from the first Turn, across resumes, and for child Sessions spawned from this Session, while retaining command/file approvals and exit_plan_mode; requires Harness capability ask-user-question-control/1. Omission or true preserves the Session profile's default eligibility and cannot enable questions on an ineligible profile. Included in creation idempotency when present; omission preserves the existing digest."
           }
         }
       },

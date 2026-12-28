@@ -2413,6 +2413,8 @@ export interface components {
              * @enum {string}
              */
             toolProfile?: "hosted-workspace-external-files/1" | "hosted-workspace-external-shell/1" | "hosted-workspace-shell/1";
+            /** @description Optional per-Session control for the structured ask_user_question tool. Pass false to disable structured user questions from the first Turn, across resumes, and for child Sessions spawned from this Session, while retaining command/file approvals and exit_plan_mode; requires Harness capability ask-user-question-control/1. Omission or true preserves the Session profile's default eligibility and cannot enable questions on an ineligible profile. Included in creation idempotency when present; omission preserves the existing digest. */
+            askUserQuestionEnabled?: boolean;
         };
         WebShellSubmitRequest: {
             /** @description Trace correlation only. */
@@ -5991,6 +5993,33 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
+        /** @description Resource temporarily unavailable. */
+        ResourceTemporarilyUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Unknown or unreadable resource. */
+        UnknownOrUnreadableResource: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Trusted actor required. */
+        TrustedActorRequired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
         /** @description The authenticated actor belongs to another tenant than X-Qwen-Tenant-Id or has an invalid ID (actor_scope_mismatch, which the tenant filter answers on every /v1/agents/ and WebShell route), or the resource is readable but the actor lacks this operation or the original Action responder permission. Artifact content reads may also return artifact_content_forbidden when the actor cannot read the original bytes. */
         Forbidden: {
             headers: {
@@ -6047,33 +6076,6 @@ export interface components {
         };
         /** @description Task event cursor is strictly below the task's durable retention floor, which survives an empty retained set; equality is valid. The envelope's replay_floor_sequence and snapshot_through_sequence stay absent because task cursors are opaque. */
         TaskCursorExpired: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["ErrorEnvelope"];
-            };
-        };
-        /** @description Resource temporarily unavailable. */
-        TemporarilyUnavailable: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["ErrorEnvelope"];
-            };
-        };
-        /** @description Trusted actor required. */
-        TrustedActorRequired: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["ErrorEnvelope"];
-            };
-        };
-        /** @description Unknown or unreadable resource. */
-        UnreadableResource: {
             headers: {
                 [name: string]: unknown;
             };
@@ -7080,9 +7082,9 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["TrustedActorRequired"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["UnreadableResource"];
+            404: components["responses"]["UnknownOrUnreadableResource"];
             413: components["responses"]["PayloadTooLarge"];
-            503: components["responses"]["TemporarilyUnavailable"];
+            503: components["responses"]["ResourceTemporarilyUnavailable"];
         };
     };
     getWebShellArtifact: {
@@ -7111,9 +7113,9 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["TrustedActorRequired"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["UnreadableResource"];
+            404: components["responses"]["UnknownOrUnreadableResource"];
             413: components["responses"]["PayloadTooLarge"];
-            503: components["responses"]["TemporarilyUnavailable"];
+            503: components["responses"]["ResourceTemporarilyUnavailable"];
         };
     };
     queryWebShellArtifacts: {
@@ -7142,9 +7144,9 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["TrustedActorRequired"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["UnreadableResource"];
+            404: components["responses"]["UnknownOrUnreadableResource"];
             413: components["responses"]["PayloadTooLarge"];
-            503: components["responses"]["TemporarilyUnavailable"];
+            503: components["responses"]["ResourceTemporarilyUnavailable"];
         };
     };
     queryWebShellDeliverables: {
@@ -7301,7 +7303,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            503: components["responses"]["TemporarilyUnavailable"];
+            503: components["responses"]["ResourceTemporarilyUnavailable"];
         };
     };
     unarchiveWebShellSession: {
@@ -8086,10 +8088,10 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["TrustedActorRequired"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["UnreadableResource"];
+            404: components["responses"]["UnknownOrUnreadableResource"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
-            503: components["responses"]["TemporarilyUnavailable"];
+            503: components["responses"]["ResourceTemporarilyUnavailable"];
         };
     };
     webShellCompressContext: {

@@ -779,6 +779,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsAskUserQuestionControl() {
+        return feature(HarnessFeature.ASK_USER_QUESTION_CONTROL);
+    }
+
+    @Override
     public boolean supportsLiveApprovalSelection() {
         return feature(HarnessFeature.LIVE_APPROVAL_SELECTION);
     }
