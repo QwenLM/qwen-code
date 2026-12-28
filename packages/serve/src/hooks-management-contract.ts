@@ -26,7 +26,10 @@ import {
   HookType,
   type CommandHookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
-import type { ServeHookHealthStatus } from '@qwen-code/acp-bridge/status';
+import type {
+  ServeHookEntry,
+  ServeHookHealthStatus,
+} from '@qwen-code/acp-bridge/status';
 import {
   computeHookKey,
   type HookContractConfig,
@@ -154,6 +157,43 @@ function commandWords(command: string): string[] {
   }
   if (current) words.push(current);
   return words;
+}
+
+/**
+ * Extension settings aren't part of LoadedSettings. Only recover literal
+ * exec words for a read-only check when the public spelling round-trips
+ * through the child's key. Never expand variables from the daemon's env.
+ */
+export function literalExtensionCommand(
+  entry: ServeHookEntry,
+): HookContractConfig | undefined {
+  const { config, hookKey, eventName, matcher } = entry;
+  if (
+    entry.source !== 'extensions' ||
+    !hookKey ||
+    entry.ambiguous ||
+    config.type !== 'command' ||
+    !('commandText' in config) ||
+    typeof config.commandText !== 'string' ||
+    !config.commandText.includes('$$')
+  )
+    return undefined;
+  const [command, ...args] = commandWords(config.commandText);
+  if (
+    !command ||
+    command !== config.command ||
+    computeHookKey(eventName, matcher, { type: 'command', command, args }) !==
+      hookKey
+  )
+    return undefined;
+  const collapse = (word: string) => word.replace(/\$\$/g, '$');
+  return {
+    ...config,
+    command: collapse(command),
+    args: args.map(collapse),
+    commandForDisplay: command,
+    argsForDisplay: args,
+  };
 }
 
 const PLATFORM_SHELL_NO_ARG_SHORT_FLAGS = /^[+-][aefhmnuvxlp]+$/;
@@ -331,7 +371,7 @@ const SCRIPT_EXTENSIONS = /\.(?:sh|bash|zsh|js|mjs|cjs|py|rb|ps1)$/i;
 const INTERPRETER_RE =
   /^(?:bash|sh|zsh|dash|node|python3?|ruby|perl|pwsh|powershell)(?:\.exe)?$/;
 const SHELL_INTERPRETER_RE = /^(?:bash|sh|zsh|dash)(?:\.exe)?$/;
-const UNEXPANDED_VAR_RE = /\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*/;
+const UNEXPANDED_VAR_RE = /\$\{[^}]+\}|\$\w+/;
 
 function hasUnexpandedExecVariable(token: string, raw?: string): boolean {
   // Exclude the known workspace placeholder before checking for literal

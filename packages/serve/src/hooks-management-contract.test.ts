@@ -216,6 +216,20 @@ describe('checkHookHealth (read-only static)', () => {
     ).toEqual({ status: 'ok' });
   });
 
+  it('defers numeric environment references mixed with a literal dollar', () => {
+    expect(
+      checkHookHealth(
+        {
+          type: 'command',
+          command: '$1/$/x',
+          commandForDisplay: '$1/$$/x',
+          args: [],
+        },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
   it('accepts an existing exec-form executable', () => {
     const bin = path.join(dir, 'tool');
     fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n');

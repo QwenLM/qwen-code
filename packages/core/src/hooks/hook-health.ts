@@ -6,6 +6,7 @@
 
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
+import { envReferencePattern } from '../utils/envVarResolver.js';
 import { describeHookTimeout } from './hook-timeout.js';
 import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
@@ -211,6 +212,7 @@ function inspectInvocationMissingPaths(
   rest: string[],
   exec?: CommandHookConfig,
 ): HookHealthStatus | undefined {
+  const unwrapped = unwrapEnvCommand(head, rest);
   // An interpreter or env wrapper can consume leading arguments. Only use
   // display metadata when it identifies a unique matching argument.
   const canProbe = (token: string): boolean => {
@@ -220,6 +222,19 @@ function inspectInvocationMissingPaths(
     if (token === head)
       return isProbeableAbsolutePath(token, exec.commandForDisplay);
     const index = rest.indexOf(token);
+    const split = unwrapped?.split;
+    if (split && split.words.includes(token)) {
+      // The same path outside -S may have a different original spelling.
+      // Match the word inside the split argument before looking at the rest.
+      const raw = exec.argsForDisplay?.[split.index];
+      if (!raw || raw.replace(/\$\$/g, '$') !== rest[split.index]) return false;
+      const words = shellCommandSegments(raw)?.[0];
+      const word = split.words.indexOf(token);
+      return (
+        word === split.words.lastIndexOf(token) &&
+        isProbeableAbsolutePath(token, words?.[word])
+      );
+    }
     return (
       index >= 0 &&
       index === rest.lastIndexOf(token) &&
@@ -234,7 +249,6 @@ function inspectInvocationMissingPaths(
       message: `Executable not found: ${head}`,
     };
   }
-  const unwrapped = unwrapEnvCommand(head, rest);
   if (!unwrapped) {
     return undefined;
   }
@@ -329,7 +343,7 @@ export function hasLiteralHookDollars(token: string, raw?: string): boolean {
   return (
     typeof raw === 'string' &&
     raw.includes('$$') &&
-    !raw.replace(/\$\$/g, '').includes('$') &&
+    !raw.replace(/\$\$/g, '').match(envReferencePattern(false)) &&
     raw.replace(/\$\$/g, '$') === token
   );
 }
@@ -363,7 +377,13 @@ function commandBasename(token: string): string {
 function unwrapEnvCommand(
   executable: string,
   args: string[],
-): { executable: string; args: string[] } | undefined {
+):
+  | {
+      executable: string;
+      args: string[];
+      split?: { index: number; words: string[] };
+    }
+  | undefined {
   if (commandBasename(executable) !== 'env') {
     return { executable, args };
   }
@@ -390,6 +410,7 @@ function unwrapEnvCommand(
       return {
         executable: split.head,
         args: [...split.rest, ...args.slice(i + 2)],
+        split: { index: i + 1, words: splitSegments[0] },
       };
     }
     if (ENV_NO_ARG_FLAGS.has(arg)) {

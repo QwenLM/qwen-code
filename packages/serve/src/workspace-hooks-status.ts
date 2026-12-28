@@ -37,7 +37,10 @@ import {
   readDisabledEntries,
   type DisabledEntry,
 } from './workspace-hooks-management.js';
-import { checkHookHealth } from './hooks-management-contract.js';
+import {
+  checkHookHealth,
+  literalExtensionCommand,
+} from './hooks-management-contract.js';
 
 type Scope = NonNullable<ServeWorkspaceHooksStatus['allHooksDisabledScope']>;
 // Withheld text must not be diagnosed as a verified healthy command.
@@ -292,7 +295,16 @@ export function enrichWorkspaceHooksStatus(
 ): ServeWorkspaceHooksStatus {
   const envPath = readEnvPath(environment);
   const disabledScopes = readDisabledScopes(settings);
+  // Both system layers share the same registry source. A key that occurs
+  // in both layers cannot identify a unique config for the health probe.
+  const system = indexHookPositions(settings.system.settings.hooks ?? {});
+  for (const [key, position] of indexHookPositions(
+    settings.systemDefaults.settings.hooks ?? {},
+  )) {
+    system.set(key, system.has(key) ? null : position);
+  }
   const positions = {
+    system,
     user: indexHookPositions(settings.user.settings.hooks ?? {}),
     project: indexHookPositions(
       settings.isTrusted ? (settings.workspace.settings.hooks ?? {}) : {},
@@ -318,9 +330,13 @@ export function enrichWorkspaceHooksStatus(
     const exec = 'commandText' in entry.config;
     const { hookKey } = entry;
     const position =
-      hookKey && (entry.source === 'user' || entry.source === 'project')
+      hookKey &&
+      (entry.source === 'user' ||
+        entry.source === 'project' ||
+        entry.source === 'system')
         ? positions[entry.source].get(hookKey)
         : undefined;
+    const extensionCommand = literalExtensionCommand(entry);
     // A unique settings match can refine a narrow child `ok` verdict, but
     // never downgrade a child `broken` or guess from ambiguous redacted data.
     const staticHealth = (entry as Partial<UnverifiedHookEntry>)[
@@ -336,7 +352,7 @@ export function enrichWorkspaceHooksStatus(
                 commandForDisplay: position.config.commandForDisplay,
                 argsForDisplay: position.config.argsForDisplay,
               }
-            : entry.config,
+            : (extensionCommand ?? entry.config),
           status.workspaceCwd,
           envPath,
         );
@@ -344,7 +360,7 @@ export function enrichWorkspaceHooksStatus(
     if (
       health?.status !== 'broken' &&
       staticHealth?.status === 'broken' &&
-      (!entry.health || position)
+      (!entry.health || position || extensionCommand)
     ) {
       health = staticHealth;
     } else if (health?.status === 'ok' && staticHealth?.status === 'warning') {

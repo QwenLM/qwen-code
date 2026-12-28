@@ -106,6 +106,55 @@ describe('inspectHookHealth', () => {
     ).toEqual({ status: 'ok' });
   });
 
+  it.each(['-S', '--split-string'])(
+    'checks escaped paths inside env %s',
+    (flag) => {
+      const raw = join(tmpRoot(), '$$HOME', 'missing$', 'tool');
+      const resolved = raw.replace('$$', '$');
+      const check = (spec: string, display: string) =>
+        inspectHookHealth(
+          command({
+            command: 'env',
+            args: ['-i', flag, spec],
+            argsForDisplay: ['-i', flag, display],
+          }),
+        );
+      expect(check(`"${resolved}" --arg`, `"${raw}" --arg`).code).toBe(
+        'missing_executable',
+      );
+      expect(check(`node "${resolved}"`, `node "${raw}"`).code).toBe(
+        'missing_script',
+      );
+      expect(
+        check(`"${resolved}/$MISSING" --arg`, `"${raw}/$MISSING" --arg`),
+      ).toEqual({ status: 'ok' });
+      expect(check(`"${resolved}" --arg`, `"${raw}" --other`)).toEqual({
+        status: 'ok',
+      });
+    },
+  );
+
+  it.each(['', 'node '])(
+    'keeps env -S %s paths separate from identical trailing args',
+    (prefix) => {
+      const literal = join(tmpRoot(), '$$UNSET', 'missing');
+      const path = literal.replace('$$', '$');
+      const spec = (token: string) => `${prefix}"${token}" --flag`;
+      const check = (inside: string, outside: string) =>
+        inspectHookHealth(
+          command({
+            command: 'env',
+            args: ['-S', spec(path), path],
+            argsForDisplay: ['-S', spec(inside), outside],
+          }),
+        );
+      expect(check(path, literal)).toEqual({ status: 'ok' });
+      expect(check(literal, path).code).toBe(
+        prefix ? 'missing_script' : 'missing_executable',
+      );
+    },
+  );
+
   it('does not infer a literal dollar from another argument with the same resolved path', () => {
     const script = join(tmpRoot(), '$HOME', 'missing.js');
     const literal = join(tmpRoot(), '$$HOME', 'missing.js');
