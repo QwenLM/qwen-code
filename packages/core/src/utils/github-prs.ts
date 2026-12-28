@@ -5,7 +5,6 @@
  */
 
 import { execFile, type ExecFileException } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
   accessSync,
   constants as fsConstants,
@@ -16,6 +15,13 @@ import * as path from 'node:path';
 import { findGitRoot } from './gitUtils.js';
 import { gitEnv, gitRemoteEnv } from './git-branches.js';
 import { createDebugLogger } from './debugLogger.js';
+import {
+  commentNodes,
+  type GitHubPrAttentionReview,
+  hasControlChar,
+  HEAD_SHA_PATTERN,
+  parseAttentionReview,
+} from './github-prs-attention.js';
 import {
   extractCommentExcerpt,
   parseSandboxedVerificationFromComments,
@@ -1736,7 +1742,6 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || value === null || typeof value === 'string';
 }
 
-const HEAD_SHA_PATTERN = /^[a-f0-9]{40}$/i;
 const SAFE_OWNER_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ACTIONS_JOB_PATH_PATTERN =
   /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/([1-9]\d*)\/job\/([1-9]\d*)$/;
@@ -4106,15 +4111,7 @@ ${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
 export interface GitHubPullRequestCommentActivity {
-  attentionReview?: {
-    headSha: string;
-    requestKey?: string;
-    targetsCurrentHead?: boolean;
-    threadKey?: string;
-    rerequestedAt?: number;
-    noRequests?: true;
-    noThreads?: true;
-  };
+  attentionReview?: GitHubPrAttentionReview;
   /** GitHub's review decision for the PR; `null` when reported as no decision. */
   reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
@@ -4145,13 +4142,6 @@ export type FetchGitHubPullRequestCommentActivityResult =
   | ({ kind: 'ok' } & GitHubPullRequestCommentActivity)
   | { kind: 'cli_unavailable'; binary?: string }
   | { kind: 'failed'; message: string; binary?: string };
-
-function hasControlChar(value: string): boolean {
-  return Array.from(value).some((character) => {
-    const code = character.charCodeAt(0);
-    return code <= 31 || code === 127;
-  });
-}
 
 interface CommentCandidateEntry {
   comment: SessionPrCommentActivity;
@@ -4195,134 +4185,6 @@ function commentCandidate(
     },
     ...(rawBody !== undefined ? { rawBody } : {}),
   };
-}
-
-function commentNodes(value: unknown): unknown[] {
-  if (value === null || typeof value !== 'object') return [];
-  const nodes = (value as Record<string, unknown>)['nodes'];
-  return Array.isArray(nodes) ? nodes : [];
-}
-
-function completeNodes(value: unknown, limit: number): unknown[] | undefined {
-  const page = value as {
-    nodes?: unknown;
-    pageInfo?: { hasPreviousPage?: unknown };
-  } | null;
-  if (
-    page?.pageInfo?.hasPreviousPage !== false ||
-    !Array.isArray(page.nodes) ||
-    page.nodes.length > limit
-  )
-    return undefined;
-  return page.nodes;
-}
-
-function validNodeId(id: unknown): id is string {
-  return (
-    typeof id === 'string' &&
-    id.length <= 256 &&
-    id.trim().length > 0 &&
-    !hasControlChar(id)
-  );
-}
-
-function attentionKey(ids: string[]): string {
-  return createHash('sha256')
-    .update(JSON.stringify(ids.sort()))
-    .digest('hex')
-    .slice(0, 16);
-}
-
-function reviewRequests(record: Record<string, unknown>, headSha: string) {
-  const nodes = completeNodes(record['latestOpinionatedReviews'], 20);
-  if (!nodes) return undefined;
-  const active = new Set(
-    commentNodes(record['reviewRequests']).map(
-      (n) =>
-        (n as { requestedReviewer?: { login?: string } } | null)
-          ?.requestedReviewer?.login,
-    ),
-  );
-  const requests = new Map<string, number>();
-  for (const item of commentNodes(record['timelineItems'])) {
-    const event = item as {
-      createdAt?: string;
-      requestedReviewer?: { login?: string };
-    } | null;
-    const login = event?.requestedReviewer?.login;
-    if (login && active.has(login) && event?.createdAt)
-      requests.set(login, Date.parse(event.createdAt));
-  }
-  let rerequestedAt = Infinity;
-  const ids = new Set<string>();
-  let targetsCurrentHead = false;
-  for (const node of nodes) {
-    const review = node as {
-      id?: unknown;
-      state?: unknown;
-      submittedAt?: unknown;
-      author?: { login?: string };
-      commit?: { oid?: unknown };
-    } | null;
-    if (review?.state === 'APPROVED' || review?.state === 'DISMISSED') continue;
-    const oid = review?.commit?.oid;
-    if (
-      review?.state !== 'CHANGES_REQUESTED' ||
-      !validNodeId(review.id) ||
-      typeof review.submittedAt !== 'string' ||
-      !Number.isFinite(Date.parse(review.submittedAt)) ||
-      typeof oid !== 'string' ||
-      !HEAD_SHA_PATTERN.test(oid)
-    )
-      return undefined;
-    ids.add(review.id);
-    const requested = requests.get(review.author?.login ?? '');
-    rerequestedAt = Math.min(
-      rerequestedAt,
-      requested && requested > Date.parse(review.submittedAt) ? requested : NaN,
-    );
-    targetsCurrentHead ||= oid.toLowerCase() === headSha;
-  }
-  return ids.size
-    ? {
-        requestKey: attentionKey([...ids]),
-        targetsCurrentHead,
-        ...(Number.isFinite(rerequestedAt) ? { rerequestedAt } : {}),
-      }
-    : { noRequests: true as const };
-}
-
-function unresolvedThreadEvidence(value: unknown) {
-  const nodes = completeNodes(value, 100);
-  if (!nodes) return undefined;
-  const ids = new Set<string>();
-  for (const node of nodes) {
-    const thread = node as {
-      id?: unknown;
-      isResolved?: unknown;
-      latest?: unknown;
-      comments?: unknown;
-    } | null;
-    if (thread?.isResolved === true) continue;
-    if (thread?.isResolved !== false) return undefined;
-    const first = commentNodes(thread.comments)[0] as
-      | { pullRequestReview?: { state?: unknown } }
-      | undefined;
-    if (first?.pullRequestReview?.state === 'PENDING') continue;
-    const last = commentNodes(thread.latest)[0] as
-      | { id?: unknown; state?: unknown }
-      | undefined;
-    if (
-      !validNodeId(thread.id) ||
-      !validNodeId(last?.id) ||
-      last.state !== 'SUBMITTED'
-    )
-      return undefined;
-    ids.add(JSON.stringify([thread.id, last.id]));
-  }
-  return ids.size
-    ? { threadKey: attentionKey([...ids]) }
-    : { noThreads: true as const };
 }
 
 /** Parse one GraphQL pullRequest node into bounded comment/thread/approver metadata. */
@@ -4437,21 +4299,9 @@ function parseGhPrCommentActivityRecord(
     ? mapReviewDecision(record['reviewDecision'])
     : undefined;
 
-  const head = record['headRefOid'];
-  const headSha =
-    typeof head === 'string' && HEAD_SHA_PATTERN.test(head)
-      ? head.toLowerCase()
-      : undefined;
+  const attentionReview = parseAttentionReview(record);
   return {
-    ...(headSha
-      ? {
-          attentionReview: {
-            headSha,
-            ...reviewRequests(record, headSha),
-            ...unresolvedThreadEvidence(threadsContainer),
-          },
-        }
-      : {}),
+    ...(attentionReview ? { attentionReview } : {}),
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(latestComment ? { latestComment } : {}),
     ...(recentComments.length > 0 ? { recentComments } : {}),
