@@ -117,7 +117,18 @@ export function derivePrAttention(
     incomplete('review');
 
   if (current.unresolvedReviewThreads)
-    record('thread', 'action', 'unresolved', sample?.threadKey ?? 'thread');
+    record(
+      'thread',
+      'action',
+      'unresolved',
+      sample?.threadKey ??
+        (!review &&
+        previous?.headSha === headSha &&
+        previous.unresolvedReviewThreads === current.unresolvedReviewThreads
+          ? old('thread')?.key
+          : undefined) ??
+        'thread',
+    );
   else if (completeThreads) record('thread', 'cleared', 'threads_resolved');
   else if (old('thread') || previous?.unresolvedReviewThreads)
     incomplete('thread');

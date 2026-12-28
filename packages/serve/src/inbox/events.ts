@@ -482,16 +482,18 @@ export class InboxEvents {
         const fresh =
           a.commentsObservedAt &&
           Date.parse(a.commentsObservedAt) >= Date.parse(a.observedAt);
-        const attentionAction = a.inboxAttention?.complete
-          ? a.inboxAttention.reasons.some((reason) => reason.state === 'action')
-          : true;
+        const awaitingReview =
+          a.inboxAttention?.complete &&
+          a.inboxAttention.headSha === a.headSha &&
+          a.inboxAttention.reasons.some(
+            (reason) => reason.kind === 'review' && reason.state === 'waiting',
+          );
         if (
-          attentionAction &&
-          (a.checks === 'failing' ||
-            a.mergeable === 'conflicting' ||
-            a.reviewDecision === 'changes_requested' ||
-            threads > 0 ||
-            a.mergeStateStatus === 'behind')
+          a.checks === 'failing' ||
+          a.mergeable === 'conflicting' ||
+          (a.reviewDecision === 'changes_requested' && !awaitingReview) ||
+          threads > 0 ||
+          a.mergeStateStatus === 'behind'
         ) {
           this.clearResolvedPrAttention(id);
           this.put(
@@ -515,6 +517,7 @@ export class InboxEvents {
           );
         } else if (
           fresh &&
+          !awaitingReview &&
           !a.isDraft &&
           a.checks !== 'pending' &&
           a.reviewDecision !== 'review_required' &&

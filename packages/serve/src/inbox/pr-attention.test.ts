@@ -125,6 +125,7 @@ it('preserves blockers on incomplete, truncated, expired or cross-head reads', (
   });
   const previous = { ...state, inboxAttention };
   for (const summary of [
+    derivePrAttention(previous, state, interval),
     derivePrAttention(previous, current, interval),
     derivePrAttention(
       previous,

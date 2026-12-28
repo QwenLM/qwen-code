@@ -103,6 +103,11 @@ describe('InboxEvents', () => {
         ...pr,
         activity: {
           ...pr.activity!,
+          headSha: 'head-a',
+          checks: 'passing',
+          mergeStateStatus: 'clean',
+          observedAt: idle.createdAt,
+          commentsObservedAt: idle.createdAt,
           reviewDecision: 'changes_requested',
           inboxAttention: {
             headSha: 'head-a',
