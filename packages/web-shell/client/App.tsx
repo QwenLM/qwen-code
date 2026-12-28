@@ -12660,6 +12660,9 @@ export function App({
   );
   const splitReturnTargetRef = useRef<SplitReturnTarget>('sessions');
   const focusComposerAfterSplitCloseRef = useRef(false);
+  const flushDeferredSplitPruneRef = useRef<(discard?: boolean) => void>(
+    () => {},
+  );
   // Open the in-window split view showing 2+ sessions side by side. `splitSessionIds`
   // is the live pane set — SplitView mirrors add/remove back into it via
   // onPanesChange — so it must be preserved across entries, not blindly reset.
@@ -12719,6 +12722,7 @@ export function App({
             splitClassificationGenerationRef.current
           ) {
             setSplitViewSettled(true);
+            flushDeferredSplitPruneRef.current();
           }
           return;
         }
@@ -12729,8 +12733,10 @@ export function App({
           pushToast('info', t('session.splitAddFailed'));
         }
         if (result.kept.length === 0) {
+          flushDeferredSplitPruneRef.current();
           return;
         }
+        flushDeferredSplitPruneRef.current(true);
         setSplitSessionIds(result.kept);
         setMainView('split');
       });
@@ -13185,7 +13191,11 @@ export function App({
   );
   const resolvedPaneHeaderActions =
     renderPaneHeaderActions ?? defaultPaneHeaderActions;
-  useSplitViewPersistence({
+  // True while the split view is only *temporarily* folded away because the
+  // container is narrower than the large-screen breakpoint. Growing back past the
+  // breakpoint restores it, so a transient resize doesn't drop the user's panes.
+  const splitFoldedByShrinkRef = useRef(false);
+  const { handleSessionsDeletedCleanup } = useSplitViewPersistence({
     capabilitiesReady: Boolean(workspace.capabilities),
     externalSplitControlled,
     mainView,
@@ -13193,16 +13203,23 @@ export function App({
     splitReturnTargetRef,
     openSplitView,
     setSplitViewSettled,
+    pendingSplitOpenRef,
+    splitClassificationGenerationRef,
+    splitSessionIdsRef,
+    splitFoldedByShrinkRef,
+    mainViewRef,
+    onSplitSessionIdsChangeRef,
+    setPendingSplitPaneIds,
+    setSplitSessionIds,
+    handleSplitExit,
+    closeUsageTabs,
+    flushDeferredSplitPruneRef,
   });
   // If the viewport shrinks below the large-screen breakpoint, fold away the
   // split view. It is only folded, not discarded: growing back past the
   // breakpoint restores it, so a transient resize is lossless. When a shrink
   // folds the split, its panes unmount and take keyboard focus with them; flag
   // the composer to be refocused once the chat is shown again.
-  // True while the split view is only *temporarily* folded away because the
-  // container is narrower than the large-screen breakpoint. Growing back past the
-  // breakpoint restores it, so a transient resize doesn't drop the user's panes.
-  const splitFoldedByShrinkRef = useRef(false);
   // The manual title an armed `/clear` carries into the next created session
   // (consumed by the deferred creation in ensureSessionForPrompt). Session
   // binding outside the carry flow — sidebar navigation, workspace switches,
@@ -19969,7 +19986,11 @@ export function App({
     portalRoot,
   );
   const submitMainPermission = useCallback(
-    async (id: string, selectedOption: string): Promise<Admission> => {
+    async (
+      id: string,
+      selectedOption: string,
+      planSelection?: import('./chat-core/contract').PlanApprovalSelection,
+    ): Promise<Admission> => {
       pendingPermissionFailureRef.current = null;
       const request = pendingApprovalRef.current;
       const isPlan = request?.id === id && isExitPlanApprovalRequest(request);
@@ -20011,6 +20032,21 @@ export function App({
             ? await sessionActions.respondToPermission(id, {
                 outcome: { outcome: 'selected', optionId: selectedOption },
                 expectedPlanExecutionMode: connection.planExecutionMode,
+                ...(planSelection?.planExecutionMode &&
+                planSelection.planExecutionMode !== connection.planExecutionMode
+                  ? { planExecutionMode: planSelection.planExecutionMode }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionModel
+                  ? { subSessionModel: planSelection.subSessionModel }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionReasoningEffort !== undefined
+                  ? {
+                      subSessionReasoningEffort:
+                        planSelection.subSessionReasoningEffort,
+                    }
+                  : {}),
               })
             : await sessionActions.submitPermission(id, selectedOption);
         if (transition && (!approvesPlan || applied === false)) {
@@ -28911,6 +28947,7 @@ export function App({
             onClose={navigationRailVisible ? undefined : returnToChat}
             onOpenSession={handleOpenSessionFromOverview}
             onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onSessionsDeleted={handleSessionsDeletedCleanup}
             onOpenDaemonStatus={handleOpenDaemonStatus}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
@@ -28937,6 +28974,7 @@ export function App({
             // panel hides the action when the prop is absent.
             onOpenSplit={isLargeScreen ? openSplitView : undefined}
             onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onSessionsDeleted={handleSessionsDeletedCleanup}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
             manageLiveState={false}
@@ -29371,7 +29409,7 @@ export function App({
               <DeleteSessionDialog
                 workspaceCwd={lockedWorkspaceCwd}
                 onDeleted={(sessionIds, meta) => {
-                  closeUsageTabs(sessionIds);
+                  handleSessionsDeletedCleanup(sessionIds);
                   // Deleting the attached session must leave the deleted
                   // conversation: open a fresh draft in the same context,
                   // mirroring the Session Overview (#12619). The daemon's
@@ -29933,7 +29971,7 @@ export function App({
                   onSelectCurrentSession={selectCurrentSidebarSession}
                   onSessionRenameConfirmed={reconcileCatalogRename}
                   onSessionsDeleted={(sessionIds, meta) => {
-                    closeUsageTabs(sessionIds);
+                    handleSessionsDeletedCleanup(sessionIds);
                     // Deleting the attached session must leave the deleted
                     // conversation: open a fresh draft in the same context,
                     // mirroring the Session Overview (#12619). The daemon's

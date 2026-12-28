@@ -85,6 +85,7 @@ import {
   LocalControlService,
 } from './local-control/index.js';
 import { registerWorkspaceLocalControlRoutes } from './routes/workspace-local-control.js';
+import { registerDaemonAuditRoute } from './routes/daemon-audit.js';
 import {
   mountAuthGateAndHealth,
   mountPreAuthHealthRoute,
@@ -204,6 +205,7 @@ import {
 } from './routes/workspace-trust.js';
 import { registerPermissionRoutes } from './routes/permission.js';
 import { registerSessionRoutes } from './routes/session.js';
+import { registerTransferRoutes } from './session-portability/transfer-routes.js';
 import { registerPortableSessionRoutes } from './session-portability/routes.js';
 import type { SessionPortabilityPolicy } from './session-portability/bundle.js';
 import { registerSessionSupervisorRoutes } from './routes/session-supervisor.js';
@@ -275,6 +277,10 @@ import {
   registerWorkspaceRuntimeRoutes,
 } from './routes/workspace-runtime.js';
 import {
+  createServerStandbyWiring,
+  type ServeAppStandbyDeps,
+} from './standby/server-standby-wiring.js';
+import {
   createDaemonWorkspaceService,
   type DaemonWorkspaceService,
   type DaemonWorkspaceServiceDeps,
@@ -322,6 +328,7 @@ import {
   type RateLimiterInstance,
 } from './rate-limit.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
+import type { WsAudit } from './server/ws-audit.js';
 import { VirtualSubagentSessions } from './virtual-subagent-sessions.js';
 import {
   createTotalSessionAdmissionController,
@@ -355,6 +362,10 @@ import {
   type DaemonInFlightTracker,
 } from './server/in-flight-tracker.js';
 import { installAccessLogMiddleware } from './server/access-log.js';
+import {
+  installAccessAuditMiddleware,
+  type AccessAuditSink,
+} from './server/access-audit.js';
 import { setupDeviceFlowRegistry } from './server/device-flow-registry.js';
 import {
   installFinalErrorHandler,
@@ -659,7 +670,9 @@ function getRuntimeEffectiveEnv(
   return metadata.effectiveEnv ?? {};
 }
 
-export interface ServeAppDeps extends ServeHealthMonitorDeps {
+export interface ServeAppDeps
+  extends ServeHealthMonitorDeps,
+    ServeAppStandbyDeps {
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
   inboxAgentAdapters?: InboxAgentAdapters;
   managedLocalWeb?: ManagedLocalWebOptions;
@@ -767,6 +780,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
    * stderr-only behavior.
    */
   daemonLog?: DaemonLogger;
+  accessAudit?: AccessAuditSink;
   startup?: DaemonStartupSnapshot;
   /** Advertise only when the injected channel controller enforces this limit. */
   maxChannelControlWorkspaces?: number;
@@ -915,7 +929,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     | Promise<DaemonTrustPolicySnapshot>;
   createWorkspaceRuntime?: (
     cwd: string,
-    options: { provenance: WorkspaceRuntimeProvenance },
+    options: { provenance: WorkspaceRuntimeProvenance; trusted?: boolean },
   ) => Promise<WorkspaceRuntime>;
   managedScratchRoot?: ManagedScratchRoot;
   validateWorkspaceRuntimeForPublication?: (
@@ -1365,6 +1379,7 @@ export function createServeApp(
       opts,
       boundWorkspace,
       executionSandboxEnabled: sandboxed,
+      sessionTransferDisabled: !!deps.sessionPortabilityPolicy,
       persistSettingAvailable: deps.persistSetting !== undefined,
       modelPreferencesAvailable:
         deps.persistSettings !== undefined &&
@@ -2682,6 +2697,7 @@ export function createServeApp(
   // lines (and 404s) with the caller's trace.
   installAccessLogMiddleware(app, daemonLog);
   app.use(daemonInboundTraceIdCaptureMiddleware);
+  installAccessAuditMiddleware(app, deps.accessAudit);
 
   // The loopback Host allowlist stays ahead of the pre-auth health routes so
   // the DNS-rebinding defense covers them. On non-loopback binds only the
@@ -3002,6 +3018,10 @@ export function createServeApp(
     exposeHealthPreAuth,
     healthRoutes,
   });
+
+  if (deps.accessAudit && opts.profile !== 'hosted-harness') {
+    registerDaemonAuditRoute(app, deps.accessAudit, trustedLoopbackMode);
+  }
 
   if (deps.managedLocalWeb) {
     app.use(
@@ -3431,12 +3451,20 @@ export function createServeApp(
       daemonEnv,
     });
   }
+  const standby = createServerStandbyWiring({
+    enabled: opts.standbyOnly === true,
+    deps,
+    workspaceRegistry,
+    isClosing: () => runtimeStopsClosing,
+    daemonLog,
+  });
   registerCapabilitiesRoutes(app, {
     codexDiagnostics,
     localCodex,
     hostedHarness,
     generatedUiRoutesMounted,
     executionSandboxEnabled: sandboxed,
+    ...standby.capabilitiesRouteOptions,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,
@@ -3613,18 +3641,15 @@ export function createServeApp(
         )?.(runtime);
     },
   });
-  registerWorkspaceRuntimeRoutes(app, {
+  const runtimeRouteDeps = {
     workspaceRegistry,
     mutate,
     safeBody,
     sendBridgeError,
-  });
-  registerWorkspaceQualifiedRuntimeRoutes(app, {
-    workspaceRegistry,
-    mutate,
-    safeBody,
-    sendBridgeError,
-  });
+    ...standby.runtimeRouteOptions,
+  };
+  registerWorkspaceRuntimeRoutes(app, runtimeRouteDeps);
+  registerWorkspaceQualifiedRuntimeRoutes(app, runtimeRouteDeps);
   if (generatedUiRoutesMounted) {
     mountGeneratedUiRoutes(app, {
       workspaceRegistry,
@@ -3984,6 +4009,7 @@ export function createServeApp(
     boundWorkspace: primaryBoundWorkspace,
     workspace: primaryWorkspace,
     workspaceRegistry,
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     workspaceTrustHotReloadAvailable:
       deps.workspaceTrustHotReloadAvailable === true,
     ...(deps.getWorkspaceTrustPolicySnapshot
@@ -3998,6 +4024,7 @@ export function createServeApp(
   });
   registerWorkspaceQualifiedTrustRoutes(app, {
     workspaceRegistry,
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     workspaceTrustHotReloadAvailable:
       deps.workspaceTrustHotReloadAvailable === true,
     ...(deps.getWorkspaceTrustPolicySnapshot
@@ -4021,6 +4048,7 @@ export function createServeApp(
     historyRoot: historyScope?.runtimeBaseDir,
     maxRegisteredWorkspaces,
     workspaceRegistry,
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     mutate,
     safeBody,
     createWorkspaceRuntime: deps.createWorkspaceRuntime,
@@ -4043,6 +4071,7 @@ export function createServeApp(
   (
     app.locals as { workspaceManagementHandle?: WorkspaceManagementHandle }
   ).workspaceManagementHandle = workspaceManagementHandle;
+  standby.mountControl(app, workspaceManagementHandle, serveAppLifecycle);
   (
     app.locals as {
       workspaceRuntimeRemoval?: WorkspaceRuntimeRemovalController;
@@ -4418,16 +4447,16 @@ export function createServeApp(
     onWarn: (msg, detail) => daemonLog?.warn(msg, detail),
   });
   if (!sandboxed && !hostedHarness) {
-    registerPortableSessionRoutes(
-      app,
-      {
-        workspaceRegistry,
-        archiveCoordinator,
-        requestedSessionIdAdmission,
-        policy: deps.sessionPortabilityPolicy,
-      },
-      mutate({ strict: true }),
-    );
+    const portability = {
+      workspaceRegistry,
+      archiveCoordinator,
+      requestedSessionIdAdmission,
+      policy: deps.sessionPortabilityPolicy,
+    };
+    const strict = mutate({ strict: true });
+    registerPortableSessionRoutes(app, portability, strict);
+    // A redacted export is not a replacement for the original session.
+    if (!portability.policy) registerTransferRoutes(app, portability, strict);
   }
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
     resolveHistory:
@@ -4632,6 +4661,7 @@ export function createServeApp(
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
     parseAndValidateClientId: (req, res) =>
       parseAndValidateWorkspaceClientId(req, res, primaryBridge),
+    ...standby.lifecycleRouteOptions,
   });
   registerWorkspaceQualifiedLifecycleRoutes(app, {
     workspaceRegistry,
@@ -4639,6 +4669,7 @@ export function createServeApp(
     safeBody,
     sendBridgeError,
     invalidateServeFeaturesCache,
+    ...standby.lifecycleRouteOptions,
   });
   registerWorkspaceToolsRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
@@ -4683,6 +4714,7 @@ export function createServeApp(
         getWorkspaceTrustPolicySnapshot: deps.getWorkspaceTrustPolicySnapshot,
         workspaceRuntime: primaryRuntime,
         workspaceRegistry,
+        isStandbyBoundWorkspace: standby.isBoundWorkspace,
         mutate,
         safeBody,
         sendBridgeError,
@@ -4724,6 +4756,7 @@ export function createServeApp(
       registerWorkspaceQualifiedSkillsRoutes(router, {
         archiveInstalls,
         getWorkspaceTrustPolicySnapshot: deps.getWorkspaceTrustPolicySnapshot,
+        isStandbyBoundWorkspace: standby.isBoundWorkspace,
         getSkillsSnapshot: (workspaceCwd) =>
           trustedSkillsConfigStatus.snapshot(workspaceCwd),
         workspaceRegistry,
@@ -5043,6 +5076,7 @@ export function createServeApp(
       initialDelayMs = 0,
     ) => {
       if (runtimeStopsClosing) return;
+      if (standby.shouldSkipScheduledKeepalive(runtime)) return;
       const trusted = runtime.primary
         ? isPrimaryWorkspaceTrusted()
         : runtime.trusted;
@@ -5145,6 +5179,7 @@ export function createServeApp(
   // and BEFORE the final error handler so malformed `/acp` bodies still
   // route through the JSON error contract below.
   acpHandleRef.current = mountAcpHttp(app, primaryBridge, {
+    accessAudit: deps.accessAudit,
     enabled: acpHttpEnabledAtBoot,
     boundWorkspace: primaryBoundWorkspace,
     daemonEnv: daemonEnvAtBoot,
@@ -5173,6 +5208,7 @@ export function createServeApp(
     workspaceRememberLane,
     isLiveSessionActive: (sessionId) =>
       liveCoordinator.isActiveSession(sessionId),
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     ...(liveConversationWorkspaceForRoutes
       ? {
           liveSessionIsolation: {
@@ -5217,6 +5253,7 @@ export function createServeApp(
               socket: Duplex,
               head: Buffer,
               tracked: Set<Duplex>,
+              audit?: WsAudit,
             ) => {
               const rawPath = (req.url ?? '').split('?')[0] ?? '';
               if (isManagedTerminalUpgradePath(rawPath)) {
@@ -5226,6 +5263,7 @@ export function createServeApp(
                   socket,
                   head,
                   tracked,
+                  audit,
                 );
               } else if (isManagedAcpUpgradeRequest(req, false)) {
                 forwardManagedAcpUpgrade(
@@ -5234,8 +5272,11 @@ export function createServeApp(
                   socket,
                   head,
                   tracked,
+                  audit,
                 );
               } else {
+                if (audit) audit.auth = 'rejected';
+                audit?.reject();
                 socket.destroy();
               }
             },
@@ -5521,6 +5562,7 @@ export function createServeApp(
       if (appDrainComplete) return;
       const pendingDrains = [
         (app.locals['cleanupDaemonUpdate'] as () => Promise<void>)(),
+        standby.sealAndWait(),
         workspaceManagementHandle.sealAndWait(),
         (
           app.locals as {

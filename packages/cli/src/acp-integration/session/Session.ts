@@ -366,12 +366,14 @@ import {
   CHANNEL_TASK_OUTPUT_META_KEY,
   CHANNEL_TASK_RESULT_META_KEY,
   CHANNEL_TASK_RESULT_PARTIAL_META_KEY,
+  CHANNEL_TOOL_CALL_CAP_CODE,
   CHANNEL_TURN_NOTICE_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   MID_TURN_DRAIN_BATCH,
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
 } from '@qwen-code/channel-base';
+import { formatLoopDetectedMessage } from '../../utils/loop-detected-message.js';
 import { QWEN_CODE_SERVE_ENV } from '../../config/acp-channel-fallback.js';
 import { normalizeSessionIdForLookup } from '../../config/session-id.js';
 import type { PeerQueuedDelivery } from '../../peerMessaging/peer-messaging.js';
@@ -422,6 +424,7 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
@@ -1061,10 +1064,14 @@ function repetitiveToolCallsRequestError(
 
 function createLoopDetectedTurnError(
   loopState: Pick<DaemonToolLoopState, 'loopType' | 'loopDetail'>,
+  channelCap: boolean,
 ): RequestError {
   const detail = loopState.loopDetail;
-  return new RequestError(-32603, LOOP_DETECTED_TURN_ERROR_MESSAGE, {
-    code: 'LOOP_DETECTED',
+  const message = channelCap
+    ? formatLoopDetectedMessage({ loopType: loopState.loopType, ...detail })
+    : LOOP_DETECTED_TURN_ERROR_MESSAGE;
+  return new RequestError(-32603, message, {
+    code: channelCap ? CHANNEL_TOOL_CALL_CAP_CODE : 'LOOP_DETECTED',
     errorKind: 'loop_detected',
     ...(loopState.loopType ? { loopType: loopState.loopType } : {}),
     ...(detail?.loopReason ? { loopReason: detail.loopReason } : {}),
@@ -1078,22 +1085,25 @@ function createLoopDetectedTurnError(
 }
 
 // Cancellation takes precedence when it races a loop-detected stop.
-function cancelledOrThrowLoopDetected(
+function settleLoopDetectedPrompt(
   signal: AbortSignal,
-  loopState: DaemonToolLoopState,
-): 'cancelled' {
+  loopState: Pick<DaemonToolLoopState, 'loopType' | 'loopDetail'>,
+  rejectOnLoopDetected: boolean,
+  reportChannelCap: boolean,
+): 'cancelled' | 'end_turn' {
   if (signal.aborted) return 'cancelled';
-  throw createLoopDetectedTurnError(loopState);
+  const channelCap =
+    reportChannelCap && loopState.loopType === LoopType.TURN_TOOL_CALL_CAP;
+  if (rejectOnLoopDetected || channelCap) {
+    throw createLoopDetectedTurnError(loopState, channelCap);
+  }
+  return 'end_turn';
 }
 
 function isLoopDetectedTurnError(error: unknown): boolean {
   if (!(error instanceof RequestError)) return false;
-  const data = error.data;
-  return (
-    typeof data === 'object' &&
-    data !== null &&
-    (data as { code?: unknown }).code === 'LOOP_DETECTED'
-  );
+  const code = (error.data as { code?: unknown } | undefined)?.code;
+  return code === 'LOOP_DETECTED' || code === CHANNEL_TOOL_CALL_CAP_CODE;
 }
 
 function recordDaemonToolCalls(
@@ -5965,15 +5975,8 @@ export class Session implements SessionContext {
         responseCapture,
         invocationContext,
         modelPrompt,
-        // Channel turns are non-interactive deliveries: like cron,
-        // background-notification, and goal turns they keep the graceful
-        // end-turn handling so the collected response text is still
-        // delivered. Only the authenticated CHANNEL_PROMPT_META_KEY turns
-        // sent by the channel bridges qualify; the delivery meta alone
-        // schedules the delivery but keeps the foreground rejection. Goal
-        // turns bypass the bridge entirely, so a rejection there would
-        // settle the turn as failed and pause the goal without any
-        // turn_error ever being published.
+        // Channel bridges handle tool-cap failures while retaining streamed
+        // text. Other Channel loop stops and automatic Goal turns end cleanly.
         !channelPromptTurn && goalTurn === undefined,
         goalTurn,
         channelPromptTurn,
@@ -7243,6 +7246,8 @@ export class Session implements SessionContext {
               : isFreshUserTurn
                 ? SendMessageType.UserQuery
                 : SendMessageType.Retry;
+            const reportChannelCap =
+              channelTurn && goalTurn?.origin !== 'runtime';
             // Loop protection that ends a Goal turn on the shared loop pauses
             // the Goal, as the client does when its own guard stops a round.
             const pauseGoalForLoopStop = () => {
@@ -7776,12 +7781,12 @@ export class Session implements SessionContext {
                     pendingSend.signal,
                   );
                   return {
-                    stopReason: rejectOnLoopDetected
-                      ? cancelledOrThrowLoopDetected(
-                          pendingSend.signal,
-                          toolLoopState,
-                        )
-                      : getAbortAwareEndTurnStopReason(pendingSend.signal),
+                    stopReason: settleLoopDetectedPrompt(
+                      pendingSend.signal,
+                      toolLoopState,
+                      rejectOnLoopDetected,
+                      reportChannelCap,
+                    ),
                   };
                 }
                 if (nextMessage?.parts && systemReminders.length > 0) {
@@ -7997,13 +8002,12 @@ export class Session implements SessionContext {
                     // this covers a pause or release that failed there, so
                     // `#settleGoalTurn` still pauses with the loop reason.
                     pauseGoalForLoopStop();
-                    if (rejectOnLoopDetected) {
-                      throw createLoopDetectedTurnError({
-                        loopType: loopStop?.loopType,
-                        loopDetail: loopStop,
-                      });
-                    }
-                    return 'end_turn';
+                    return settleLoopDetectedPrompt(
+                      pendingSend.signal,
+                      { loopType: loopStop?.loopType, loopDetail: loopStop },
+                      rejectOnLoopDetected,
+                      reportChannelCap,
+                    );
                   },
                 });
                 if (roundResult.ended) return roundResult.ended;
@@ -8110,12 +8114,12 @@ export class Session implements SessionContext {
                       pendingSend.signal,
                     );
                     return {
-                      stopReason: rejectOnLoopDetected
-                        ? cancelledOrThrowLoopDetected(
-                            pendingSend.signal,
-                            toolLoopState,
-                          )
-                        : getAbortAwareEndTurnStopReason(pendingSend.signal),
+                      stopReason: settleLoopDetectedPrompt(
+                        pendingSend.signal,
+                        toolLoopState,
+                        rejectOnLoopDetected,
+                        reportChannelCap,
+                      ),
                     };
                   }
                 }
@@ -8141,6 +8145,7 @@ export class Session implements SessionContext {
               // A turn that left before handing its round the batch ends the
               // round's loop call.
               void roundLoop?.close();
+              this.config.getLlmClient().clearToolCallCap?.(promptId);
               logConversationFinishedEvent(
                 this.config,
                 new ConversationFinishedEvent(
@@ -8776,6 +8781,7 @@ export class Session implements SessionContext {
       // A turn that left before handing its round the batch ends the round's
       // loop call.
       void roundLoop?.close();
+      this.config.getLlmClient().clearToolCallCap?.(promptId);
       // The client started a cron turn's memory recall.
       if (turn.type === SendMessageType.Cron) {
         this.config.getLlmClient().finishManagedAutoMemoryRecall();
@@ -11141,7 +11147,7 @@ export class Session implements SessionContext {
     if (typeof this.config.onChatRecordingFailure === 'function') {
       this.unsubscribeChatRecordingFailure = this.config.onChatRecordingFailure(
         (event) =>
-          this.client.extNotification(CHILD_NOTIFICATIONS.recordingDegraded, {
+          notifyDaemon(this.client, CHILD_NOTIFICATIONS.recordingDegraded, {
             v: 1,
             sessionId: event.sessionId,
             reason: 'write_failed',
@@ -14376,12 +14382,7 @@ export class Session implements SessionContext {
 
   async callMcpAppTool(
     callId: string,
-    request: {
-      serverName: string;
-      resourceUri: string;
-      name: string;
-      arguments: Record<string, unknown>;
-    },
+    request: BridgeMcpAppToolCall,
   ): Promise<McpAppToolResult> {
     assertUniqueMcpAppCall(this.mcpAppCalls, callId);
     const controller = new AbortController();
@@ -16428,6 +16429,7 @@ export class Session implements SessionContext {
               let output: RequestPermissionResponse & {
                 answers?: Record<string, string>;
                 expectedPlanExecutionMode?: string;
+                planExecutionMode?: string;
               };
               let outcome: ToolConfirmationOutcome;
               let answers: Record<string, string> | undefined;
@@ -16449,6 +16451,7 @@ export class Session implements SessionContext {
                   )) as RequestPermissionResponse & {
                     answers?: Record<string, string>;
                     expectedPlanExecutionMode?: string;
+                    planExecutionMode?: string;
                   });
                 const permissionRequestCancellation =
                   cancelBeforeExecutionIfAborted(toolName);
@@ -16539,6 +16542,11 @@ export class Session implements SessionContext {
                   ? {
                       expectedPlanExecutionMode:
                         output.expectedPlanExecutionMode,
+                    }
+                  : {}),
+                ...(output.planExecutionMode !== undefined
+                  ? {
+                      requestedPlanExecutionMode: output.planExecutionMode,
                     }
                   : {}),
               };
