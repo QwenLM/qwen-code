@@ -2,7 +2,7 @@
 
 [English](2026-12-26-qwen-serve-ttft-prewarm.md) | [简体中文](2026-12-26-qwen-serve-ttft-prewarm.zh-CN.md)
 
-**Status**: Proposed (PR-1 in progress; Tracking Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491))  
+**Status**: Proposed (PR-1, PR-2 & PR-3 in progress; Tracking Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491))  
 **Date**: 2026-12-26
 
 ## Problem Statement
@@ -66,14 +66,14 @@ In containerized `qwen serve` deployments (2 vCPU / 4 GiB memory, loading multip
 ### PR-2: L1 Precompiled Extension Catalog & `POST /qwen/control/compiled-index/reload`
 
 - Add read-only `SharedCompiledExtensionCatalog` (`packages/core/src/extension/compiled-extension-catalog.ts`) parsing schema v1 `compiled-index.current.json` (handling relative symlinks, `realpath` root containment, `null` `staticToolSchemas`, and hydrating full MCP/hook configs from `casPath`).
-- Add verified primary-listener Bearer-authenticated `POST /qwen/control/compiled-index/reload` (ownership: **process-global**) that validates before atomic pointer swap, stores the active index path for parked standby bind payloads, fans out reload notification to live ACP children via `SERVE_CONTROL_EXT_METHODS` without restarting ACP, and returns `200 { accepted: true }`.
+- Add verified primary-listener Bearer-authenticated `POST /qwen/control/compiled-index/reload` (ownership: **process-global**) that validates before atomic pointer swap, stores the active index path for parked standby bind payloads, fans out reload notification to live ACP children via `SERVE_CONTROL_EXT_METHODS` without restarting ACP (rolling back notified children on failure), and returns `200 { accepted: true, rev }`.
 - Hydrate `ExtensionManager`, `SkillManager`, hooks, and static MCP metadata from the L1 catalog into `workspaceSessionCache` when extension pins match; set `features.compiledExtensionIndexV1 = true` in `--standby-only`.
 
 ### PR-3: Fast `POST /session` & Non-Worktree `workingDir`/`initialCwd`
 
-- Accept `workingDir` / `initialCwd` on `POST /session` strictly contained within `allowedRoots: [workspaceCwd]` (and blocked under `tools.executionSandbox`), eliminating a separate `POST /session/:id/cd` hop.
-- Eliminate the 3 `git` subprocess probes (including synchronous `execFileSync('git')` in `session-control-plane.ts`) on plain `POST /session`.
-- Defer all 6 `chokidar` watchers until after Turn 1 in fast-start/standby mode; skip redundant history/archive/curator/folder scans on fresh empty UUID sessions while keeping caller-supplied UUID duplicate admission intact; remove per-prompt synchronous settings reads and `${ENV}`-triggered redundant re-auth/reloads.
+- Accept `workingDir` / `initialCwd` on `POST /session` strictly contained within `allowedRoots: [workspaceCwd]` (validated before spawn with `statSync` + `realpathSync.native` + `isWithinRoot`, forced to `sessionScope = 'thread'` when differing from `workspaceCwd`, post-spawn `changeSessionCwd` fallback with orphan rollback for older ACP children, ACP child rejection mapping, and blocked under `tools.executionSandbox` and SSH workspaces), eliminating a separate `POST /session/:id/cd` hop.
+- Eliminate the 3 `git` subprocess probes (including synchronous `execFileSync('git')` in `session-control-plane.ts`) on plain `POST /session` via subprocess-free `readHeadCommitFast` (`packages/core/src/utils/git-head-fast.ts`) and `baseCommit: null` sentinel propagation, falling back to `git` only for reftable/exotic repositories.
+- Defer all 6 `chokidar` watchers (`SettingsWatcher`, `registerLspHotReload`, `startAcpHooksSettingsWatcher`, per-session `SkillManager` watchers, `HookSystem` `FileChangedWatcher`, and daemon `WorkspaceSkillsStatusProvider` watchers) plus auto-skill curator and stale agent worktree scans until after Turn 1 settles in fast-start/standby mode (arming via unref'd `setImmediate` and cancelling cleanly on early shutdown); skip `prefetchBridgeTranscriptTailUuid` / sync `readTranscriptTailUuid` and sync `initializeSessionRecencyAt` archive lock on fresh 0-turn sessions while keeping `requestedSessionIdAdmission` duplicate checks intact; allow `${ENV}` settings cache reuse when no workspace env is pending and `envGeneration` / env stamps are unchanged; deduplicate `setTools()` across initial `refreshAuth` and post-session tool registration; and stamp-cache per-prompt `disableWorkflowKeywordTrigger` reads.
 
 ### PR-4: Single-Hop `POST /workspaces/:workspace/bootstrap-and-prompt` (`202`) & `GET /session/:id/turns/:promptAttemptId`
 

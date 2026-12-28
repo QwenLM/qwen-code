@@ -23,6 +23,7 @@ import {
 import { resolveBrowserArtifactSave } from './managed-artifact-download';
 import { validateManagedComponentTimingsSnapshot } from './managed-component-timings-client';
 import { MAX_SAFE_TIMESTAMP_MS } from './managed-usage-timeline';
+import { MANAGED_TOOL_DETAILS_MAX_BATCH_ITEMS } from './managed-tool-details';
 import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-client';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
@@ -1184,6 +1185,10 @@ export function createJavaManagedAgentProvider(
               !modelId(item.modelId) ||
               typeof item.label !== 'string' ||
               !item.label.trim() ||
+              (item.contextWindowSize !== undefined &&
+                (typeof item.contextWindowSize !== 'number' ||
+                  !Number.isSafeInteger(item.contextWindowSize) ||
+                  item.contextWindowSize < 1)) ||
               (item.reasoningEfforts !== undefined &&
                 (!Array.isArray(item.reasoningEfforts) ||
                   item.reasoningEfforts.some(
@@ -1202,11 +1207,14 @@ export function createJavaManagedAgentProvider(
             ? { reasoningEffortSupported: result.reasoningEffortSupported }
             : {}),
           modelSelection: selection,
-          models: result.models.map(({ modelId, label, reasoningEfforts }) => ({
-            modelId,
-            label,
-            ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
-          })),
+          models: result.models.map(
+            ({ modelId, label, contextWindowSize, reasoningEfforts }) => ({
+              modelId,
+              label,
+              ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
+              ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+            }),
+          ),
         };
       },
       async submit(sessionId, request, command) {
@@ -1431,6 +1439,9 @@ export function createJavaManagedAgentProvider(
     toolDetails: {
       get: (sessionId, itemId, request) =>
         client.getToolDetails(sessionId, itemId, request.signal),
+      getBatch: (sessionId, itemIds, request) =>
+        client.getToolDetailsBatch(sessionId, itemIds, request.signal),
+      maxBatchItems: MANAGED_TOOL_DETAILS_MAX_BATCH_ITEMS,
     },
     terminal: {
       ticket: (sessionId, terminalId, request) =>

@@ -2,7 +2,7 @@
 
 [English](2026-12-26-qwen-serve-ttft-prewarm.md) | [简体中文](2026-12-26-qwen-serve-ttft-prewarm.zh-CN.md)
 
-**状态**：提案中（PR-1 实施中；总控 Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491)）  
+**状态**：提案中（PR-1、PR-2 与 PR-3 实施中；总控 Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491)）  
 **日期**：2026-12-26
 
 ## 问题背景
@@ -66,14 +66,14 @@
 ### PR-2：L1 预编译扩展索引与 `POST /qwen/control/compiled-index/reload`
 
 - 新增只读内存目录 `SharedCompiledExtensionCatalog`（`packages/core/src/extension/compiled-extension-catalog.ts`），解析 schema v1 `compiled-index.current.json`（安全跟随相对软链、强制 `realpath` 根目录边界校验、兼容 `staticToolSchemas: null`，并按需从 `casPath` 水合完整 MCP/Hook 定义）。
-- 新增主监听 Bearer 鉴权的 `POST /qwen/control/compiled-index/reload`（路由归属：**process-global**）：先校验再原子交换内存指针，保存最新索引路径供停泊 Standby 绑定帧下发，并通过 `SERVE_CONTROL_EXT_METHODS` 通知已活 ACP 子进程热切（不重启 ACP），成功返回 `200 { accepted: true }`。
+- 新增主监听 Bearer 鉴权的 `POST /qwen/control/compiled-index/reload`（路由归属：**process-global**）：先校验再原子交换内存指针，保存最新索引路径供停泊 Standby 绑定帧下发，并通过 `SERVE_CONTROL_EXT_METHODS` 通知已活 ACP 子进程热切（不重启 ACP，失败时回滚已通知子进程），成功返回 `200 { accepted: true, rev }`。
 - 当扩展 pin 匹配时，从 L1 目录直接水合 `ExtensionManager`、`SkillManager`、Hook 与静态 MCP 元数据并写入 `workspaceSessionCache`；在 `--standby-only` 下置 `features.compiledExtensionIndexV1 = true`。
 
 ### PR-3：精简 `POST /session` 与非 Worktree `workingDir`/`initialCwd`
 
-- `POST /session` 原生接受严格受限于 `allowedRoots: [workspaceCwd]` 的 `workingDir` / `initialCwd`（并在 `tools.executionSandbox` 下拦截），消灭独立的 `POST /session/:id/cd` 跳。
-- 消灭普通 `POST /session` 路径上的 3 次 `git` 子进程探测（包括 `session-control-plane.ts` 中同步 `execFileSync('git')`）。
-- 在快速启动/Standby 模式下将全部 6 处 `chokidar` 文件监听延迟至首轮结束后建立；对全新空 UUID 会话跳过不必要的历史/归档/curator/目录扫描（保留调用方指定 UUID 冲突检查）；移除每轮同步配置盘读与 `${ENV}` 触发的冗余重鉴权/重载。
+- `POST /session` 原生接受严格受限于 `allowedRoots: [workspaceCwd]` 的 `workingDir` / `initialCwd`（spawn 前通过 `statSync` + `realpathSync.native` + `isWithinRoot` 校验，与 `workspaceCwd` 不同时强制 `sessionScope = 'thread'`，兼容旧 ACP 子进程的 spawn 后 `changeSessionCwd` 回退与孤儿会话回滚，映射 ACP 子进程拒绝错误码，并在 `tools.executionSandbox` 与 SSH 工作区下显式拒绝），消灭独立的 `POST /session/:id/cd` 跳。
+- 通过无子进程的 `readHeadCommitFast`（`packages/core/src/utils/git-head-fast.ts`）与 `baseCommit: null` 哨兵透传，消灭普通 `POST /session` 路径上的 3 次 `git` 子进程探测（包括 `session-control-plane.ts` 中同步 `execFileSync('git')`），仅对 reftable 等特殊仓库回退至 `git`。
+- 在快速启动/Standby 模式下将全部 6 处 `chokidar` 文件监听（`SettingsWatcher`、`registerLspHotReload`、`startAcpHooksSettingsWatcher`、会话级 `SkillManager` 监听、`HookSystem` `FileChangedWatcher` 与 daemon 侧 `WorkspaceSkillsStatusProvider` 监听）以及 auto-skill curator 与陈旧 agent worktree 清理延迟至首轮结束后通过 `setImmediate(...).unref()` 建立（提前关闭时干净取消）；对全新 0 轮会话跳过 `prefetchBridgeTranscriptTailUuid` / 同步 `readTranscriptTailUuid` 与同步 `initializeSessionRecencyAt` 归档锁，同时完整保留 `requestedSessionIdAdmission` UUID 冲突检查；在无待生效工作区 env 且 `envGeneration` / env 文件戳未变时允许复用含 `${ENV}` 的配置缓存；去重初始 `refreshAuth` 与会话注册阶段的 `setTools()` 调用；并通过文件戳缓存消除每轮同步 `disableWorkflowKeywordTrigger` 盘读。
 
 ### PR-4：单跳 `POST /workspaces/:workspace/bootstrap-and-prompt`（`202`）与 `GET /session/:id/turns/:promptAttemptId`
 

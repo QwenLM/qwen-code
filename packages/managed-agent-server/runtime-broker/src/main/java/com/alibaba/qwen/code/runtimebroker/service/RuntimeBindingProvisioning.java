@@ -164,6 +164,17 @@ final class RuntimeBindingProvisioning {
                             } catch (RuntimeException invalidationFailure) {
                                 cause.addSuppressed(invalidationFailure);
                             }
+                            if (RuntimeTermination.isLost(cause)) {
+                                // The binding is no longer live here, so this reconciles it and starts its successor.
+                                safeStage(() -> ensureBinding(request)).whenComplete((next, failure) -> {
+                                    if (failure == null) {
+                                        confirmed.complete(next);
+                                    } else {
+                                        confirmed.completeExceptionally(unwrap(failure));
+                                    }
+                                });
+                                return;
+                            }
                             confirmed.completeExceptionally(cause);
                         }
                     }, provisionTracing.tracer().inCurrentContext());
@@ -956,32 +967,6 @@ final class RuntimeBindingProvisioning {
 
     private record DurableProvision(RuntimeLease lease,
             RuntimeResourceHandle handle) {
-    }
-
-    private record ReconcileStep(Kind kind, RuntimeObservation observation,
-            RuntimeBrokerException error) {
-        private enum Kind {
-            RETRY,
-            LOST,
-            BLOCKED,
-            READY
-        }
-
-        static ReconcileStep retry() {
-            return new ReconcileStep(Kind.RETRY, null, null);
-        }
-
-        static ReconcileStep lost(RuntimeObservation observation) {
-            return new ReconcileStep(Kind.LOST, observation, null);
-        }
-
-        static ReconcileStep blocked(RuntimeBrokerException error) {
-            return new ReconcileStep(Kind.BLOCKED, null, error);
-        }
-
-        static ReconcileStep ready(RuntimeObservation observation) {
-            return new ReconcileStep(Kind.READY, observation, null);
-        }
     }
 
     private void failBinding(RuntimeBindingRecord claimed) {

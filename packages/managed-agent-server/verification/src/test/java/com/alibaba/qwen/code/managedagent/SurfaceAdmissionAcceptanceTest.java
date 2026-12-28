@@ -2093,6 +2093,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_SET, DEFAULT_USER_INSTRUCTIONS_SET ->
                     "{\"text\":\"probe\"}";
             case WORKSPACE_INSTRUCTIONS_SYNC -> "{\"instructionFiles\":[]}";
+            case MODEL_CATALOG_PUT -> "{\"models\":[]}";
             case STORE_MEMORY_QUERY -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\",\"writerGeneration\":1,\"operation\":\"binding\"}";
             case SESSION_WORKTREE -> "{\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"worktreeId\":\"worktree-probe\",\"idempotencyKey\":\"cleanup-probe\"}";
             case STORE_SNAPSHOT_PUBLISH -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\","
@@ -2222,8 +2223,11 @@ public class SurfaceAdmissionAcceptanceTest {
                             + "\"policyRevision\":\"policy\","
                             + "\"optionId\":\"allow\"}}";
             }
-            case TOOL_RESULT_GET -> "{\"sessionId\":\"" + session
-                    + "\",\"itemId\":\"" + artifactItemId + "\"}";
+            case TOOL_RESULT_GET -> entry == SurfaceRegistry.WEBSHELL_TOOL_DETAILS_BATCH_GET
+                    ? "{\"sessionId\":\"" + session
+                            + "\",\"itemIds\":[\"" + artifactItemId + "\"]}"
+                    : "{\"sessionId\":\"" + session
+                            + "\",\"itemId\":\"" + artifactItemId + "\"}";
             case ARTIFACT_GET -> "{\"sessionId\":\"" + session
                     + "\",\"artifactId\":\"" + artifactId + "\"}";
             case ARTIFACT_LIST -> "{\"sessionId\":\"" + session + "\"}";

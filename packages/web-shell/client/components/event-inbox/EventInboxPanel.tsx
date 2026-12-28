@@ -65,6 +65,7 @@ import {
 } from './inbox-keyboard-guards';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { workspaceLabelForCwd } from '../../utils/workspace';
+import { InboxAuditAlerts, isLocalAuditTarget } from '../DaemonAuditAlerts';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { SessionProgress } from '../SessionProgress';
 import { isAbsolutePath } from '../sidebar/WorkspaceSection';
@@ -204,7 +205,7 @@ export function EventInboxPanel({
   const decisions = useInboxDecisionSnapshot(workspace.client, scope);
   const refreshDecisions = decisions.refresh;
   const revalidateDecisions = decisions.revalidate;
-  const [agentOpen, setAgentOpen] = useState<Bucket | false>();
+  const [agentOpen, setAgentOpen] = useState<Bucket | 'settings' | false>();
   const [autoOpened, setAutoOpened] = useState(false);
   const [askOpen, setAskOpen] = useState(false);
   const [manualTrigger, setManualTrigger] = useState(0);
@@ -1609,6 +1610,22 @@ export function EventInboxPanel({
                   >
                     <BotIcon size={16} aria-hidden="true" />
                   </Button>
+                  {decisions.reason !== 'unsupported' && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        setAutoOpened(false);
+                        setManualTrigger(0);
+                        setManualHandoff(undefined);
+                        void agent.refresh();
+                        setAgentOpen('settings');
+                      }}
+                    >
+                      {t('eventInbox.scheduler.modelSettings')}
+                    </Button>
+                  )}
                 </>
               )}
               {(activeTab !== 'resolved' || batch.selecting) && batch.menu}
@@ -1642,6 +1659,12 @@ export function EventInboxPanel({
               </Button>
             </div>
           </header>
+
+          {isLocalAuditTarget(workspace.baseUrl) && (
+            <InboxAuditAlerts
+              key={`${workspace.baseUrl}:${recoveryRevision}`}
+            />
+          )}
 
           <div className={styles.controls}>
             {agent && decisions.available && !showingAgent && (

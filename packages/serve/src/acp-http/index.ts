@@ -11,7 +11,7 @@ import type { Duplex } from 'node:stream';
 import type { Application, Request, Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
-import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
@@ -33,6 +33,11 @@ import {
 } from '../sse-occupancy.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
+import {
+  classifyUpgradeAuditRoute,
+  type AccessAuditSink,
+} from '../server/access-audit.js';
+import { startWsAudit, type WsAudit } from '../server/ws-audit.js';
 import type { DeviceFlowRegistry } from '../auth/device-flow.js';
 import type { AuthenticatedBrowserSession } from '../remote-oauth/types.js';
 import {
@@ -431,6 +436,7 @@ function isSameLoopbackOrigin(
 const MAX_INFLIGHT_MCP_DISPATCH = 8;
 
 export interface MountAcpHttpOptions {
+  accessAudit?: Pick<AccessAuditSink, 'write' | 'getPath'>;
   boundWorkspace: string;
   /** Process-level fallback for embedded mounts and parent-process runtimes. */
   daemonEnv?: Readonly<NodeJS.ProcessEnv>;
@@ -544,6 +550,7 @@ export interface MountAcpHttpOptions {
       socket: Duplex,
       head: Buffer,
       tracked: Set<Duplex>,
+      audit?: WsAudit,
     ) => void;
   };
   workspaceVoiceConnection?: (
@@ -1712,6 +1719,11 @@ export function mountAcpHttp(
         ? pluralWorkspaceRawSelector(rawPath, PLURAL_VOICE_WS_SUFFIX)
         : null;
       const isPluralVoiceShape = pluralVoiceRawSelector !== null;
+      const audit = startWsAudit(
+        opts.accessAudit,
+        req,
+        classifyUpgradeAuditRoute(req.url),
+      );
       if (
         rawPath !== path &&
         !isCdpPath &&
@@ -1721,6 +1733,7 @@ export function mountAcpHttp(
         !isPluralVoiceShape
       ) {
         logReject(`unknown-path ${logSafe(rawPath)}`);
+        audit?.reject();
         socket.destroy();
         return;
       }
@@ -1751,6 +1764,7 @@ export function mountAcpHttp(
         ) {
           upgradeCredentials.recordAuthRejection?.(upgradeListenerIdentity);
           logReject(`host-not-allowed ${host || '(missing)'}`);
+          audit?.reject(403);
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
           return;
@@ -1782,6 +1796,7 @@ export function mountAcpHttp(
         if (!allowed.has(host)) {
           upgradeCredentials.recordAuthRejection?.(upgradeListenerIdentity);
           logReject(`host-not-allowed ${host || '(missing)'}`);
+          audit?.reject(403);
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
           return;
@@ -1836,6 +1851,7 @@ export function mountAcpHttp(
           if (!allowed) {
             upgradeCredentials.recordAuthRejection?.(upgradeListenerIdentity);
             logReject(`origin-not-allowed ${origin}`);
+            audit?.reject(403);
             socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
             socket.destroy();
             return;
@@ -1843,6 +1859,7 @@ export function mountAcpHttp(
         } catch {
           upgradeCredentials.recordAuthRejection?.(upgradeListenerIdentity);
           logReject('invalid-origin');
+          audit?.reject(403);
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
           return;
@@ -1855,6 +1872,7 @@ export function mountAcpHttp(
           (!fromLoopback && !authenticatedRemoteBind)
         ) {
           logReject('managed-terminal-primary-loopback-required');
+          audit?.reject(403);
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
           return;
@@ -1864,6 +1882,7 @@ export function mountAcpHttp(
           socket,
           head,
           managedTerminalSockets,
+          audit,
         );
         return;
       }
@@ -1911,15 +1930,27 @@ export function mountAcpHttp(
         if (!authenticated) {
           upgradeCredentials.recordAuthRejection?.(upgradeListenerIdentity);
           logReject('auth-mismatch');
+          if (audit) audit.auth = 'rejected';
+          audit?.reject(401);
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
           return;
         }
+        if (audit)
+          audit.auth = desktopRelayClaim
+            ? 'desktop-relay'
+            : browserSession
+              ? 'oauth-cookie'
+              : 'bearer';
       } else if (!fromLoopback) {
         logReject('non-loopback-without-token');
+        if (audit) audit.auth = 'rejected';
+        audit?.reject(403);
         socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
         socket.destroy();
         return;
+      } else if (audit) {
+        audit.auth = 'open-loopback';
       }
 
       let browserSessionWs: WebSocket | undefined;
@@ -1972,6 +2003,8 @@ export function mountAcpHttp(
       // ── /cdp branch: hand the upgraded socket to the CDP-tunnel glue ──
       if (isCdpPath) {
         wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+          audit?.opened();
+          ws.once('close', (code) => audit?.close(`ws_${code}`));
           bindBrowserSessionWs(ws);
           if (disposed) {
             ws.close(1012, 'Server shutting down');
@@ -1988,6 +2021,7 @@ export function mountAcpHttp(
           selector = decodeURIComponent(pluralVoiceRawSelector!);
         } catch {
           logReject('workspace-selector-decode-error');
+          audit?.reject(400);
           socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
           socket.destroy();
           return;
@@ -2004,23 +2038,28 @@ export function mountAcpHttp(
           : undefined;
         if (!runtime) {
           logReject(`workspace-mismatch ${logSafe(selector)}`);
+          audit?.reject(400);
           socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
           socket.destroy();
           return;
         }
         if (isInternalWorkspaceRuntime(runtime)) {
           logReject(`workspace-mismatch ${logSafe(selector)}`);
+          audit?.reject(400);
           socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
           socket.destroy();
           return;
         }
         if (!runtime.trusted) {
           logReject(`untrusted-workspace ${runtime.workspaceId}`);
+          audit?.reject(403);
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
           return;
         }
         wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+          audit?.opened();
+          ws.once('close', (code) => audit?.close(`ws_${code}`));
           bindBrowserSessionWs(ws);
           if (disposed) {
             ws.close(1012, 'Server shutting down');
@@ -2045,6 +2084,7 @@ export function mountAcpHttp(
           selector = decodeURIComponent(pluralRawSelector!);
         } catch {
           logReject('workspace-selector-decode-error');
+          audit?.reject(400);
           socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
           socket.destroy();
           return;
@@ -2052,6 +2092,7 @@ export function mountAcpHttp(
         const wsRegistry = opts.workspaceRegistry;
         if (!wsRegistry) {
           logReject(`workspace-mismatch ${logSafe(selector)}`);
+          audit?.reject(400);
           socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
           socket.destroy();
           return;
@@ -2063,12 +2104,14 @@ export function mountAcpHttp(
             : undefined);
         if (!rt) {
           logReject(`workspace-mismatch ${logSafe(selector)}`);
+          audit?.reject(400);
           socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
           socket.destroy();
           return;
         }
         if (isInternalWorkspaceRuntime(rt)) {
           logReject(`workspace-mismatch ${logSafe(selector)}`);
+          audit?.reject(400);
           socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
           socket.destroy();
           return;
@@ -2080,6 +2123,7 @@ export function mountAcpHttp(
           entry.current?.runtime !== rt
         ) {
           logReject(`workspace-unavailable ${rt.workspaceId}`);
+          audit?.reject(503);
           socket.write(
             'HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\n\r\n',
           );
@@ -2088,6 +2132,7 @@ export function mountAcpHttp(
         }
         if (!rt.primary && !rt.trusted) {
           logReject(`untrusted-workspace ${rt.workspaceId}`);
+          audit?.reject(403);
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
           return;
@@ -2097,6 +2142,7 @@ export function mountAcpHttp(
           : getOrCreateSecondaryMount(rt);
         if (!resolvedMount) {
           logReject(`workspace-acp-no-mount ${rt.workspaceId}`);
+          audit?.reject(400);
           socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
           socket.destroy();
           return;
@@ -2106,6 +2152,7 @@ export function mountAcpHttp(
 
       if (extraRoute?.bypassPrimaryDrain !== true && activeMount.draining) {
         logReject(`workspace-draining ${activeMount.routeLabel}`);
+        audit?.reject(503);
         socket.write(
           'HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\n\r\n',
         );
@@ -2126,6 +2173,7 @@ export function mountAcpHttp(
           logReject(
             `sse-connection-limit scope=${refusal.scope} active=${refusal.active} limit=${refusal.limit}`,
           );
+          audit?.reject(503);
           socket.write(
             'HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\n\r\n',
           );
@@ -2135,6 +2183,8 @@ export function mountAcpHttp(
       }
 
       wss!.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+        audit?.opened();
+        ws.once('close', (code) => audit?.close(`ws_${code}`));
         bindBrowserSessionWs(ws);
         if (disposed) {
           ws.close(1012, 'Server shutting down');
