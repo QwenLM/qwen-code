@@ -1125,7 +1125,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     expect(
       dialog.querySelector('[data-testid="directory-probe-result"]')
         ?.textContent,
-    ).toContain('outside_allowed_roots');
+    ).toContain('outside the worker’s allowed roots');
 
     // Probe valid path & create workspace with workspace isolation
     await act(async () => {
