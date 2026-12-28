@@ -18,6 +18,8 @@ import {
   createManager,
 } from './manager.mjs';
 
+import './manager-quota-cases.mjs';
+
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
   const previousToken = process.env.GH_TOKEN;
   process.env.GH_TOKEN = 'host-only-pat';
@@ -380,9 +382,9 @@ test('rejects same-name runner with a different ID without deleting it', async (
     JSON.stringify(state),
   );
   const command = (program, args, options) => {
-    if (program === 'gh' && args.includes('--paginate'))
+    if (program === 'gh' && args.some((arg) => arg.includes('?per_page=')))
       return Promise.resolve(
-        JSON.stringify([{ name: state.runnerName, id: 43 }]),
+        JSON.stringify({ runners: [{ name: state.runnerName, id: 43 }] }),
       );
     return f.command(program, args, options);
   };
@@ -413,10 +415,20 @@ test('reconciles a legacy identity on a later page before registering its replac
   );
   let deleted = false;
   const command = (program, args, options) => {
-    if (program === 'gh' && args.includes('--paginate') && !deleted) {
-      assert.ok(!args.includes('--slurp'));
-      assert.equal(args[args.indexOf('--jq') + 1], '.runners | @json');
-      return Promise.resolve('[]\n' + JSON.stringify([{ name, id: 42 }]));
+    if (
+      program === 'gh' &&
+      args.some((arg) => arg.includes('?per_page=')) &&
+      !deleted
+    ) {
+      assert.ok(args.includes('--include'));
+      if (args.at(-1).endsWith('&page=1'))
+        return Promise.resolve(
+          'HTTP/2 200 OK\nLink: <https://example.invalid>; rel="next"\n\n{"runners":[{"id":1,"name":"foreign"}]}',
+        );
+      assert.ok(args.at(-1).endsWith('&page=2'));
+      return Promise.resolve(
+        JSON.stringify({ runners: [{ name, id: 42 }], total_count: 2 }),
+      );
     }
     if (
       program === 'gh' &&
@@ -704,7 +716,9 @@ test('a 429-rejected sweep deletion promises the retry and the next cycle comple
     'the rejected registration survives cycle 1',
   );
   assert.equal(creates(), 0, 'no replacement while the rejection stands');
-
+  await assert.rejects(manager.cycle(1), /budget paused/);
+  const resumed = Date.now() + 30001;
+  t.mock.method(Date, 'now', () => resumed);
   await manager.cycle(1);
   // Cycle 2 also deletes the runner it just created for the job, so count only
   // the registration under test.
@@ -948,6 +962,9 @@ test('HTTP 429 rejection does not leave uncertain state and the next cycle can r
   };
   const manager = createManager(f.config, { command });
   await assert.rejects(manager.cycle(1), (error) => error.status === 429);
+  await assert.rejects(manager.cycle(1), /budget paused/);
+  const resumed = Date.now() + 30001;
+  t.mock.method(Date, 'now', () => resumed);
   await assert.rejects(readFile(join(f.config.stateDir, 'slot-1.json')), {
     code: 'ENOENT',
   });
@@ -2497,7 +2514,7 @@ test('a rate-limited runner deletion backs off on the 15-300 s ladder', async (t
     }),
   );
   f.setRunner({ id: 7, name: persisted });
-  f.setFailDelete(true, 403);
+  f.setFailDelete(true, 429);
   const deletions = [];
   const command = (program, args, options) => {
     if (program === 'gh' && args.includes('DELETE')) deletions.push(clock.now);
@@ -2521,14 +2538,17 @@ test('a rate-limited runner deletion backs off on the 15-300 s ladder', async (t
   );
 });
 
-test('a rate-limited JIT failure keeps its status when cleanup fails too', async (t) => {
+test('a permission-only JIT 403 neither probes the list nor freezes other slots', async (t) => {
   const f = await fixture(t);
   f.setJitStatus(403);
-  // The cleanup that follows the rejected JIT fails for a different reason, so
-  // its status must not replace the rate-limit signal of the original error.
   f.setListStatus(500);
-  const manager = createManager(f.config, { command: f.command });
-  await assert.rejects(manager.cycle(1), (error) => error.status === 403);
+  const manager = createManager({ ...f.config, slots: 2 }, f);
+  for (const slot of [1, 2])
+    await assert.rejects(
+      manager.cycle(slot),
+      (error) => error.status === 403 && !error.retryAt,
+    );
+  assert.equal(f.calls.filter((c) => c.program === 'gh').length, 2);
 });
 
 test('the shipped example config pins the documented stall threshold', async () => {

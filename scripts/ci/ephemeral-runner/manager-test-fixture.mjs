@@ -109,7 +109,9 @@ export async function managerFixture(t) {
         return '';
       }
       if (listFailure) throw listFailure();
-      return JSON.stringify(runner ? [runner, ...extraRunners] : extraRunners);
+      return JSON.stringify({
+        runners: runner ? [runner, ...extraRunners] : extraRunners,
+      });
     }
     if (args[0] === 'inspect') {
       if (args.includes('{{json .State}}'))

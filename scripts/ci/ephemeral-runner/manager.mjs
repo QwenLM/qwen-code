@@ -22,6 +22,31 @@ const MAX_SLOTS = 64;
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
+function githubResponse(output) {
+  const head = /^HTTP\/[\d.]+ (\d{3})[^\n]*\n((?:[^\r\n]+\r?\n)*)\r?\n/.exec(
+    output,
+  );
+  if (!head) return { body: output };
+  const headers = new Map(
+    head[2].split(/\r?\n/).map((line) => {
+      const colon = line.indexOf(':');
+      return [line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim()];
+    }),
+  );
+  const number = (key) => {
+    const value = headers.get(key);
+    if (/^\d{1,12}$/.test(value)) return Number(value);
+  };
+  return {
+    status: Number(head[1]),
+    remaining: number('x-ratelimit-remaining'),
+    reset: number('x-ratelimit-reset'),
+    retry: number('retry-after'),
+    next: /rel="next"/.test(headers.get('link')),
+    body: output.slice(head[0].length),
+  };
+}
+
 export function command(
   program,
   args,
@@ -60,13 +85,26 @@ export function command(
           binary ? Buffer.concat(output) : Buffer.concat(output).toString(),
         );
       else {
-        const status = Number(stderr.match(/HTTP (\d{3})/)?.[1] || 0);
+        const response =
+          program === 'gh'
+            ? githubResponse(Buffer.concat(output).toString())
+            : null;
+        const status =
+          response?.status || Number(stderr.match(/HTTP (\d{3})/)?.[1] || 0);
         const error = new Error(
           `${program} failed (exit ${code}${status ? `, HTTP ${status}` : ''})`,
         );
         error.status = status;
         error.exitCode = code;
-        error.stderr = stderr.slice(0, 8192);
+        if (response) {
+          error.remaining = response.remaining;
+          error.reset = response.reset;
+          error.retry = response.retry;
+          error.limitMessage =
+            /(?:api|secondary) rate limit exceeded|exceeded a secondary rate limit/i.test(
+              `${response.body}\n${stderr}`,
+            );
+        } else error.stderr = stderr.slice(0, 8192);
         reject(error);
       }
     });
@@ -355,11 +393,87 @@ export function createManager(config, dependencies = {}) {
     }
   }
 
+  const quota = dependencies.quota ?? {};
+  const reserve = 2 * config.slots;
+  let listing;
+
+  function expireWindow(now) {
+    if (quota.resetAt <= now) {
+      quota.left = undefined;
+      quota.resetAt = undefined;
+    }
+  }
+
+  function observe(response) {
+    const { status, remaining, reset, retry, limitMessage } = response;
+    const now = Date.now();
+    const limited =
+      status === 429 ||
+      (status === 403 &&
+        (remaining === 0 || retry !== undefined || limitMessage));
+    const exhausted = remaining === 0;
+    const resetAt = reset * 1000 > now ? reset * 1000 : 0;
+    if (limited || exhausted) {
+      const deadline = Math.max(
+        exhausted ? resetAt : 0,
+        retry ? now + retry * 1000 : 0,
+      );
+      quota.failures = (quota.failures ?? 0) + 1;
+      quota.until = Math.max(
+        quota.until ?? 0,
+        deadline || now + backoffDelay(quota.failures, true),
+      );
+      response.retryAt = quota.until;
+    } else if (status >= 200 && status < 300) quota.failures = 0;
+    expireWindow(now);
+    if (
+      remaining !== undefined &&
+      (resetAt || (remaining > 0 && remaining <= reserve))
+    ) {
+      // Concurrent responses can arrive out of order. Never refund spent calls.
+      quota.left = Math.min(quota.left ?? Infinity, remaining);
+      quota.resetAt = resetAt || quota.resetAt || now + 30000;
+    }
+    if (limited || remaining <= reserve)
+      log(
+        `GitHub budget HTTP ${status}: remaining=${remaining ?? 'unknown'} reset=${reset ?? 'unknown'} retry-after=${retry ?? 'unknown'}`,
+      );
+  }
+
+  async function api(args, input, optional = false) {
+    const now = Date.now();
+    expireWindow(now);
+    const retryAt = Math.max(
+      quota.until ?? 0,
+      quota.left <= (optional ? reserve : 0) ? quota.resetAt : 0,
+    );
+    if (retryAt > now)
+      throw Object.assign(new Error('GitHub budget paused'), { retryAt });
+    if (quota.left !== undefined) quota.left--;
+    const mutation = args.includes('-X');
+    if (mutation) listing = undefined;
+    try {
+      const output = await run(
+        'gh',
+        ['api', '--include', ...args, ...(input ? ['--input', '-'] : [])],
+        {
+          env: process.env,
+          input: input && JSON.stringify(input),
+        },
+      );
+      const response = githubResponse(output);
+      observe(response);
+      return response;
+    } catch (error) {
+      observe(error);
+      throw error;
+    } finally {
+      if (mutation) listing = undefined;
+    }
+  }
+
   async function gh(args, input) {
-    return run('gh', ['api', ...args, ...(input ? ['--input', '-'] : [])], {
-      env: process.env,
-      input: input && JSON.stringify(input),
-    });
+    return (await api(args, input, !args.includes('DELETE'))).body;
   }
 
   async function save(slot, state) {
@@ -527,28 +641,43 @@ export function createManager(config, dependencies = {}) {
     };
   }
 
-  async function listRunners() {
-    const output = await gh([
-      '--paginate',
-      '--jq',
-      '.runners | @json',
-      `/repos/${config.repo}/actions/runners?per_page=100`,
-    ]);
-    const pages = output.trim().split('\n').map(parseJson);
-    if (
-      !pages.every(
-        (runners) =>
-          Array.isArray(runners) &&
-          runners.every(
-            (runner) =>
-              typeof runner?.name === 'string' &&
-              Number.isSafeInteger(runner.id) &&
-              runner.id > 0,
-          ),
-      )
-    )
-      throw new Error('Invalid GitHub runner list');
-    return pages.flat();
+  async function scanRunners() {
+    const all = [];
+    const ids = new Set();
+    for (let page = 1; ; page++) {
+      const { body, next } = await api([
+        `/repos/${config.repo}/actions/runners?per_page=100&page=${page}`,
+      ]);
+      const { runners, total_count: total } = parseJson(body) ?? {};
+      if (!Array.isArray(runners) || (next && !runners.length))
+        throw new Error('Invalid GitHub runner list');
+      for (const runner of runners) {
+        if (
+          typeof runner?.name !== 'string' ||
+          !Number.isSafeInteger(runner.id) ||
+          runner.id < 1 ||
+          ids.has(runner.id)
+        )
+          throw new Error('Invalid GitHub runner list');
+        ids.add(runner.id);
+        all.push(runner);
+      }
+      if (!next) {
+        if (total !== undefined && total !== all.length)
+          throw new Error('Incomplete GitHub runner list');
+        return all;
+      }
+    }
+  }
+
+  function listRunners() {
+    if (!listing) {
+      const pending = scanRunners().finally(() => {
+        if (listing === pending) listing = undefined;
+      });
+      listing = pending;
+    }
+    return listing;
   }
 
   async function pruneLogs() {
@@ -934,27 +1063,22 @@ export function createManager(config, dependencies = {}) {
       );
     } catch (error) {
       await assertStillOwner();
-      // A rejected JIT request ends the cycle, but cleanup can fail as well —
-      // during a rate-limit storm that is the expected second failure. The
-      // escaped error is what the retry loop reads its backoff ladder from, so
-      // a cleanup failure must not downgrade a rate-limited request to the
-      // ordinary ladder.
-      const rateLimited = error.status === 403 || error.status === 429;
-      try {
-        if (error.status >= 400 && error.status < 500 && error.status !== 408) {
-          // The request was definitively rejected, so it created no runner, but a
-          // registration left by an earlier failed cleanup still owns this display
-          // name and would reject every retry. Reconcile it instead of dropping
-          // the only state that can still delete it.
-          await cleanup(slot, { ...state, uncertain: false });
-        } else {
-          await cleanup(slot, state);
-        }
-      } catch (cleanupError) {
-        if (!rateLimited) throw cleanupError;
-        log(
-          `slot ${slot}: cleanup after a rate-limited JIT failure also failed (${cleanupError.message}); keeping the rate-limit backoff`,
-        );
+      // No registration was created. A list request during cooldown would
+      // strand the preflight intent as an ambiguous lost JIT response.
+      if (
+        error.status === 403 ||
+        error.status === 429 ||
+        (!error.status && error.retryAt)
+      ) {
+        await rm(slotPath(slot), { force: true });
+      } else if (
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408
+      ) {
+        await cleanup(slot, { ...state, uncertain: false });
+      } else {
+        await cleanup(slot, state);
       }
       throw error;
     }
@@ -1222,11 +1346,7 @@ export function createManager(config, dependencies = {}) {
                     }; keeping the container and draining`,
                   );
                 }
-                // Do not hammer the API at the poll cadence when GitHub is
-                // already rate-limiting this credential; reuse the same
-                // backoff ladder as the rest of the manager.
-                if (refusal.status === 403 || refusal.status === 429)
-                  nextDrainCheck = Date.now() + backoffDelay(1, true);
+                if (refusal.retryAt) nextDrainCheck = refusal.retryAt;
               }
             }
             if (remoteSsh && Date.now() < stopAt) {
@@ -1493,9 +1613,11 @@ export function createManager(config, dependencies = {}) {
               // sizes the backoff, so a slot whose error text keeps changing
               // still escalates instead of restarting from the base delay.
               consecutiveFailures += 1;
-              const isRateLimited =
-                error.status === 403 || error.status === 429;
-              const delay = backoffDelay(consecutiveFailures, isRateLimited);
+              const retryAt = error.retryAt ?? error.cause?.retryAt;
+              const delay =
+                retryAt > Date.now()
+                  ? retryAt - Date.now()
+                  : backoffDelay(consecutiveFailures, error.status === 429);
               if (!stallAlerted && Date.now() - stalledSince >= stallAlertMs) {
                 stallAlerted = true;
                 log(

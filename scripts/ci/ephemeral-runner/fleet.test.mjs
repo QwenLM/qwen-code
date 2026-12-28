@@ -260,6 +260,82 @@ test('shutdown fails if the final cleanup retry cannot clear the slot', async ()
   assert.deepEqual(f.events, ['start', 'stop']);
 });
 
+test(
+  'lost reports interrupt quota wait; a fresh grant cannot bypass the same pool deadline',
+  { timeout: 5000 },
+  async (t) => {
+    const f = await managerFixture(t);
+    const shutdown = new AbortController();
+    let now = 1000000;
+    t.mock.method(Date, 'now', () => now);
+    const times = [];
+    const states = [];
+    const paused = Promise.withResolvers();
+    const stopped = Promise.withResolvers();
+    const resumed = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    let generation = 0;
+    await runFleet(f.config, worker, shutdown.signal, {
+      makeManager(config, dependencies) {
+        const index = ++generation;
+        const manager = createManager(config, {
+          ...dependencies,
+          async command(program, args, options) {
+            if (args.includes('POST')) {
+              times.push(now);
+              if (times.length === 1)
+                throw Object.assign(new Error('quota'), {
+                  status: 429,
+                  retry: 515,
+                });
+            }
+            if (args[0] === 'start') started.resolve();
+            if (args[0] === 'wait')
+              return new Promise((resolve) =>
+                options.signal.addEventListener('abort', () => resolve('0')),
+              );
+            return f.command(program, args, options);
+          },
+          async sleep(ms) {
+            if (index === 1) {
+              paused.resolve();
+              await stopped.promise;
+            } else {
+              resumed.resolve();
+              now += ms;
+              await new Promise((resolve) => setImmediate(resolve));
+            }
+          },
+        });
+        return {
+          start: manager.start,
+          stop() {
+            manager.stop();
+            stopped.resolve();
+          },
+        };
+      },
+      async request(url, options) {
+        states.push(JSON.parse(options.body).runner.state);
+        if (states.length === 2) throw new Error('offline');
+        return Response.json({ enabled: true });
+      },
+      async wait() {
+        if (states.length === 1) await paused.promise;
+        else if (generation === 2 && states.at(-1) === 'stopped') {
+          await resumed.promise;
+          await started.promise;
+          shutdown.abort();
+        } else await new Promise((resolve) => setImmediate(resolve));
+      },
+    });
+    assert.deepEqual(times, [1000000, 1515000]);
+    assert.deepEqual(states.slice(0, 3), ['stopped', 'running', 'draining']);
+    assert.equal(states.at(-1), 'stopped');
+    assert.deepEqual(f.runnerList(), []);
+  },
+);
+
 test('fleet refuses remote Docker before recovery', async () => {
   await assert.rejects(
     runFleet(

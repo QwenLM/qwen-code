@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { managerFixture } from './manager-test-fixture.mjs';
+import { command, createManager } from './manager.mjs';
+
+function clock(t) {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  return (ms) => t.mock.timers.tick(ms);
+}
+
+test('Core exhaustion pauses the pool for 515s then replenishes without restart', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const messages = [];
+  t.mock.method(console, 'log', (message) => messages.push(message));
+  await writeFile(
+    join(f.config.stateDir, 'gh'),
+    `#!/bin/sh
+printf 'HTTP/2.0 403 Forbidden\\r\\nx-Ratelimit-Remaining: 0\\r\\nX-RateLimit-Reset: 1515\\r\\nRetry-After: 4\\r\\nCookie: secret-cookie\\r\\n\\r\\nsecret-body'
+echo 'secret-stderr (HTTP 403)' >&2
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  const times = [];
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (program === 'gh') {
+        times.push(Date.now());
+        if (times.length === 1)
+          return command('gh', args, { env: { PATH: f.config.stateDir } });
+      }
+      if (args[0] === 'start') manager.stop();
+      return f.command(program, args, options);
+    },
+    async sleep(ms) {
+      advance(ms);
+      if (Date.now() > 1_520_000) manager.stop();
+    },
+  });
+  await manager.start();
+  assert.deepEqual(times, [1_000_000, 1_515_000, 1_515_000, 1_515_000]);
+  assert.equal(f.calls.filter((c) => c.args[0] === 'start').length, 1);
+  assert.match(messages.join(' '), /remaining=0.*reset=1515/);
+  assert.doesNotMatch(messages.join(' '), /secret-/);
+});
+
+test('Retry-After applies across slots without waiting on an unexhausted reset', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const times = [];
+  const manager = createManager(
+    { ...f.config, slots: 2 },
+    {
+      async command(program, args, options) {
+        if (program === 'gh') {
+          times.push(Date.now());
+          if (times.length === 1)
+            throw Object.assign(new Error('denied'), {
+              status: 403,
+              remaining: 90,
+              reset: 2000,
+              retry: 75,
+            });
+        }
+        return f.command(program, args, options);
+      },
+    },
+  );
+  await assert.rejects(manager.cycle(1), /denied/);
+  advance(74999);
+  await assert.rejects(manager.cycle(2), /budget paused/);
+  assert.deepEqual(times, [1000000]);
+  advance(1);
+  await manager.cycle(2);
+  assert.equal(times[1], 1075000);
+});
+
+function response(remaining, reset, body) {
+  return `HTTP/2 200 OK\nX-RateLimit-Remaining: ${remaining}\nX-RateLimit-Reset: ${reset}\n\n${body}`;
+}
+
+test('exhaustion retains the slot for cleanup before recovery', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const requests = [];
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      const result = await f.command(program, args, options);
+      if (program !== 'gh') return result;
+      requests.push(
+        args.includes('POST')
+          ? 'POST'
+          : args.includes('DELETE')
+            ? 'DELETE'
+            : 'GET',
+      );
+      if (requests.length === 1 || requests.length === 2)
+        return response(requests.length === 1 ? 2 : 0, 1600, result);
+      return result;
+    },
+  });
+  await assert.rejects(manager.cycle(1), /deletion was rejected/);
+  assert.deepEqual(f.networkIds(), []);
+  assert.equal(
+    JSON.parse(await readFile(join(f.config.stateDir, 'slot-1.json'))).runnerId,
+    1,
+  );
+  await assert.rejects(manager.start({ cleanupOnly: true }), /budget paused/);
+  assert.deepEqual(requests, ['POST', 'GET']);
+  advance(600000);
+  await manager.cycle(1);
+  assert.deepEqual(requests, [
+    'POST',
+    'GET',
+    'GET',
+    'DELETE',
+    'POST',
+    'GET',
+    'DELETE',
+  ]);
+  assert.deepEqual(f.runnerList(), []);
+});
+
+for (const rollover of [false, true])
+  test(`reserve admits cleanup; reset during DELETE: ${rollover}`, async (t) => {
+    const f = await managerFixture(t);
+    const advance = clock(t);
+    const manager = createManager(f.config, {
+      async command(program, args, options) {
+        const result = await f.command(program, args, options);
+        if (args.includes('POST'))
+          return response(2, Date.now() / 1000 + 100, result);
+        if (rollover && args.includes('DELETE')) {
+          advance(100000);
+          return response(500, Date.now() / 1000 + 3600, result);
+        }
+        return result;
+      },
+    });
+    await manager.cycle(1);
+    assert.deepEqual(f.runnerList(), []);
+    if (!rollover) {
+      await assert.rejects(manager.cycle(1), /budget paused/);
+      assert.equal(f.calls.filter((c) => c.program === 'gh').length, 3);
+      advance(100000);
+    }
+    await manager.cycle(1);
+  });
+
+test('parallel cleanups share only in-flight pages and discard a failed scan', async (t) => {
+  const f = await managerFixture(t);
+  let scans = 0;
+  let deletes = 0;
+  const manager = createManager(
+    { ...f.config, slots: 2 },
+    {
+      async command(program, args, options) {
+        if (args.includes('DELETE')) deletes++;
+        else if (program === 'gh') {
+          if (args.at(-1).endsWith('&page=2')) throw new Error('page failed');
+          if (++scans === 1) {
+            await new Promise((resolve) => setImmediate(resolve));
+            return 'HTTP/2 200 OK\nLink: <ignored>; rel="next"\n\n{"runners":[{"id":1,"name":"slot1"}]}';
+          }
+        }
+        return f.command(program, args, options);
+      },
+    },
+  );
+  const clean = (slot) =>
+    manager.cleanup(slot, {
+      name: `slot${slot}`,
+      runnerName: `slot${slot}`,
+      runnerId: slot,
+    });
+  const both = await Promise.allSettled([clean(1), clean(2)]);
+  for (const result of both) assert.match(result.reason.message, /page failed/);
+  assert.equal(scans, 1);
+  assert.equal(deletes, 0);
+  f.setRunner({ name: 'slot1', id: 1 });
+  await clean(1);
+  f.setRunner({ name: 'slot1', id: 99 });
+  await assert.rejects(clean(1), /identity mismatch/);
+  assert.equal(scans, 3);
+  assert.equal(deletes, 1);
+});

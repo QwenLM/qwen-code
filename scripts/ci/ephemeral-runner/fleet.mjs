@@ -44,7 +44,9 @@ export async function runFleet(
   const { repo, poolId, labels, slots, stateDir } = config;
   if (config.dockerHost !== undefined)
     throw new Error('Fleet requires local Docker');
-  let manager = makeManager(config);
+  const quota = {};
+  const newManager = () => makeManager(config, { quota });
+  let manager = newManager();
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   if (signal.aborted) return;
   let state = 'draining';
@@ -58,7 +60,7 @@ export async function runFleet(
       state = 'stopped';
     } catch (error) {
       console.error('fleet: cleanup failed; remaining in drain', error.message);
-      manager = makeManager(config);
+      manager = newManager();
     }
     completion = undefined;
   }
@@ -128,7 +130,7 @@ export async function runFleet(
           .finally(() => {
             clearTimeout(lease);
             state = 'draining';
-            manager = makeManager(config);
+            manager = newManager();
             return reconcile();
           });
       }

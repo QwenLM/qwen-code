@@ -293,9 +293,14 @@ output exceeding the capture limits is discarded.
 disk quotas or a dedicated data volume as appropriate for the host.
 
 Failed cycles retry with jittered exponential backoff: 10 s doubling to a
-60 s cap, or 30 s doubling to a 300 s cap while GitHub answers HTTP 403/429,
-so a rate-limited pool stops sustaining its own rate limit. The backoff
-sleep stays interruptible and a shutdown cuts it short.
+60 s cap for ordinary failures (including permission-only 403). For 429 or
+confirmed rate limiting the pool honors Retry-After and exhausted Core reset
+times even beyond 300 s, falling back to 30 s doubling to a 300 s cap with
+jitter. Shutdown interrupts the wait. The pool reserves two requests per slot
+for reconciliation before requesting JIT or checking health. This estimate
+cannot account for other clients or guarantee enough pages for cleanup.
+At exhaustion keep the state directory intact: reconciliation retries after
+reset, including when Fleet remains draining. No extra quota probes are sent.
 
 `stallAlertSeconds` (default 1800, thirty minutes) sets how long a slot may
 repeat the same failure before the manager logs `STALL ALERT` instead of the
@@ -322,8 +327,8 @@ assigned work. That gate is what covers the gap between the last idle probe and
 `docker rm -f` — a job assigned there would otherwise be killed by the removal.
 A refused retirement keeps the container draining and restarts the idle window:
 422 (GitHub still reports the runner busy) means a job may have just been
-assigned, 403/429 (rate limiting) is an unknown answer and backs off on the same
-ladder as the rest of the manager, and any other failure fails closed.
+assigned, 403/429 is an unknown answer subject to the same pool budget,
+and any other failure fails closed.
 The drain window is added to `shutdownGraceSeconds`, which remains the final
 forced-cleanup bound; keep the sum below the unit's `TimeoutStopSec` (the
 supplied unit allows 55 minutes). A job that outlives the window is stopped and
