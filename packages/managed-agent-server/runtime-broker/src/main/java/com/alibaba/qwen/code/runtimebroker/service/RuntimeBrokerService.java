@@ -663,15 +663,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
      */
     public CompletionStage<RuntimeSessionRecord> acquire(String harnessSessionId, String runtimeSessionId,
             String turnKind, RuntimeLifecycleAuthority authority, String mountClaimId) {
-        requireOpen(closed);
-        String harnessId = BrokerValues.requirePathSafe(
-                BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"),
-                "harnessSessionId");
-        String runtimeId = BrokerValues.requirePathSafe(
-                BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId"),
-                "runtimeSessionId");
-        return termination.orLost(acquireAdmitted(harnessId, runtimeId, turnKind, authority, mountClaimId),
-                () -> termination.bindingOf(harnessId, runtimeId));
+        RuntimeBrokerSupport.requireAcquireIds(closed, harnessSessionId, runtimeSessionId);
+        return termination.orLost(acquireAdmitted(harnessSessionId, runtimeSessionId, turnKind, authority, mountClaimId),
+                () -> termination.bindingOf(harnessSessionId, runtimeSessionId));
     }
 
     private CompletionStage<RuntimeSessionRecord> acquireAdmitted(String harnessId, String runtimeId,
