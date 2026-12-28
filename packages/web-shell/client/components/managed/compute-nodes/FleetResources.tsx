@@ -9,6 +9,7 @@ import { useComputeNodesMessages } from './compute-nodes-messages';
 import {
   formatCountdownMmSs,
   formatCapacityBytes,
+  isSafeJobText,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 
@@ -28,19 +29,27 @@ export function FleetActivity({
   );
   const active = (ms?: number): ms is number =>
     typeof ms === 'number' && Number.isSafeInteger(ms) && ms > age;
-  const runners =
-    Array.isArray(busyRunners) && busyRunners.length === slotUsage?.busy
-      ? busyRunners.filter(
-          (item) =>
-            Number.isSafeInteger(item?.slot) &&
-            item.slot > 0 &&
-            item.slot <= slots &&
-            Number.isSafeInteger(item.runnerId) &&
-            item.runnerId > 0 &&
-            active(item.validMs) &&
-            item.validMs <= 12000,
-        )
-      : [];
+  const validRunners =
+    Number.isSafeInteger(slots) &&
+    slots > 0 &&
+    slots <= 64 &&
+    Array.isArray(busyRunners) &&
+    busyRunners.length === slotUsage?.busy &&
+    busyRunners.length <= slots &&
+    busyRunners.every(
+      (item) =>
+        Number.isSafeInteger(item?.slot) &&
+        item.slot > 0 &&
+        item.slot <= slots &&
+        Number.isSafeInteger(item.runnerId) &&
+        item.runnerId > 0 &&
+        active(item.validMs) &&
+        item.validMs <= 12000,
+    ) &&
+    new Set(busyRunners.map((item) => item.slot)).size === busyRunners.length &&
+    new Set(busyRunners.map((item) => item.runnerId)).size ===
+      busyRunners.length;
+  const runners = validRunners ? busyRunners : [];
   const { remaining, windowMs, cooldownMs } = budget ?? {};
   const left =
     active(windowMs) &&
@@ -82,9 +91,7 @@ export function FleetActivity({
           job.validMs <= 30000 &&
           positive(job.runId) &&
           positive(job.id) &&
-          typeof job.name === 'string' &&
-          job.name.trim() &&
-          job.name.length <= 160 &&
+          isSafeJobText(job.name) &&
           /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo);
         return (
           <div key={slot}>
@@ -92,12 +99,7 @@ export function FleetActivity({
             {valid && job ? (
               <p>
                 <bdi>{job.name}</bdi> · {positive(job.pr) && `PR #${job.pr} · `}
-                <bdi>
-                  {typeof job.branch === 'string' && job.branch
-                    ? job.branch
-                    : '—'}
-                </bdi>{' '}
-                ·{' '}
+                <bdi>{isSafeJobText(job.branch) ? job.branch : '—'}</bdi> ·{' '}
                 {copy.jobElapsed(
                   job.elapsedMs !== undefined &&
                     Number.isSafeInteger(job.elapsedMs) &&

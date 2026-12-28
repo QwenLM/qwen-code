@@ -595,7 +595,13 @@ export function createManager(config, dependencies = {}) {
         true,
         signal,
       );
-      if (response.status !== 200 || response.next) return;
+      if (response.status !== 200 || response.next) {
+        if ([401, 403, 404].includes(response.status))
+          throw Object.assign(new Error('GitHub job metadata unavailable'), {
+            status: response.status,
+          });
+        return;
+      }
       const data = parseJson(response.body);
       const rows = data[key];
       if (

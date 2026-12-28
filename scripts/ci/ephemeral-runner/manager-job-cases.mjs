@@ -33,6 +33,7 @@ async function busy(
     runs = [run],
     jobs = [job],
     failure,
+    responseStatus = 200,
     quota = {},
     pending,
     partial = false,
@@ -69,6 +70,8 @@ async function busy(
           const body = args.includes(runsPath)
             ? { total_count: runs.length, workflow_runs: runs }
             : { total_count: jobs.length + Number(partial), jobs };
+          if (responseStatus !== 200)
+            return `HTTP/2 ${responseStatus} Error\nX-RateLimit-Remaining: 80\nX-RateLimit-Reset: 1767230000\n\n{"message":"denied"}`;
           return `HTTP/2 200 OK\nX-RateLimit-Remaining: 80\nX-RateLimit-Reset: 1767230000\n\n${JSON.stringify(body)}`;
         }
         return f.command(program, args, options);
@@ -163,7 +166,7 @@ for (const [label, options, count] of [
     assert.equal(calls.length, count);
   });
 
-for (const status of [403, 429])
+for (const status of [401, 403, 404, 429])
   test(`degrades on ${status} without repeating calls`, async (t) => {
     const quota = {};
     const { read, calls } = await busy(t, {
@@ -183,6 +186,20 @@ for (const status of [403, 429])
     else assert.equal(quota.until, undefined);
     quota.until = undefined;
   });
+
+test('backs off an HTTP denial response as well as a thrown command error', async (t) => {
+  const quota = {};
+  const { read, calls } = await busy(t, { quota, responseStatus: 403 });
+  read();
+  await flush();
+  assert.equal(read(), undefined);
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(31000);
+  assert.equal(read(), undefined);
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.ok(quota.nextJobScan > Date.now());
+});
 
 test('does not query github.com from an enterprise host', async (t) => {
   const { read, calls } = await busy(t);
