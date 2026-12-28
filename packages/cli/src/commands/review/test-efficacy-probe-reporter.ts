@@ -14,12 +14,12 @@ import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-function makeRunner(VitestTestRunner, getFn, chai, AssertionError) {
+function makeRunner(VitestTestRunner, getFn, chai, AssertionError, AsyncLocalStorage) {
   // Snapshots and custom matchers can throw ordinary Errors. Keep the actual
   // objects so catching a mismatch and throwing an unrelated error won't count.
-  const mismatches = new WeakSet();
+  const attempt = new AsyncLocalStorage();
   function record(error) {
-    if (error && typeof error === 'object') mismatches.add(error);
+    if (error && typeof error === 'object') attempt.getStore()?.add(error);
     throw error;
   }
   function watch(target, key) {
@@ -54,8 +54,9 @@ function makeRunner(VitestTestRunner, getFn, chai, AssertionError) {
     // after runTask and appends teardown errors later, even on a retry.
     async runTask(test) {
       const first = test.result.errors?.length ?? 0;
+      const mismatches = new WeakSet();
       try {
-        await getFn(test)();
+        await attempt.run(mismatches, getFn(test));
       } catch (error) {
         test.meta.qwenBodyAssertion = (Array.isArray(error) ? error : [error]).some(e =>
           mismatches.has(e) || e instanceof chai.AssertionError ||
@@ -93,7 +94,8 @@ export default class {
       'import { getFn } from ' + JSON.stringify(pathToFileURL(runner)) + ';\n' +
       'import { chai } from ' + JSON.stringify(new URL('./index.js', pathToFileURL(vitest))) + ';\n' +
       'import { AssertionError } from "node:assert";\n' +
-      'export default (' + makeRunner + ')(VitestTestRunner, getFn, chai, AssertionError);';
+      'import { AsyncLocalStorage } from "node:async_hooks";\n' +
+      'export default (' + makeRunner + ')(VitestTestRunner, getFn, chai, AssertionError, AsyncLocalStorage);';
     const url = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
     for (const {config} of ctx.projects) {
       if (config.runner) {

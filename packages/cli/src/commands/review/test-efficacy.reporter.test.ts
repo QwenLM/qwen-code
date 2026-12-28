@@ -66,6 +66,12 @@ const cases = [
     verdict: 'inconclusive',
   },
   {
+    name: 'same error on retry outside the matcher',
+    file: 'retry-matcher.test.js',
+    body: "import { it, expect } from 'vitest'; const fault = new Error('again'); expect.extend({ toBeTwo(){ throw fault } }); let i=0; it('retry',{retry:1},()=>{ if (i++) throw fault; expect(1).toBeTwo() });",
+    verdict: 'inconclusive',
+  },
+  {
     name: 'soft assertion',
     file: 'soft.test.js',
     body: "import { it, expect } from 'vitest'; it('soft',()=>expect.soft(1).toBe(2));",
