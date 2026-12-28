@@ -746,6 +746,16 @@ describe('daemon log route redaction matrix', () => {
       String.raw`https://example.com/object?X-Amz-Signature=routeAwsQuerySigSecret`,
       String.raw`AccountKey=routeAccountKeySecret=`,
       String.raw`payload={"secretValue":"routeSecretValueSecret"}`,
+      String.raw`authorization\x3a Negotiate routeHdrHexUnknownSecret status=401`,
+      String.raw`authorization\u{003a} Negotiate routeHdrBraceUnknownSecret status=401`,
+      String.raw`authorization\072 Negotiate routeHdrOctalUnknownSecret status=401`,
+      String.raw`cookie\x3a a=1; b=routeCookieHexSecret`,
+      String.raw`set-cookie\x3a sid=x; cf_clearance=routeSetCookieHexSecret; Path=/`,
+      String.raw`authorization: Negotiate\e routeEscESecret status=401`,
+      String.raw`note=Bearer\e routeBearerEscESecret tail=1`,
+      String.raw`authorization: Negotiate\x{0b} routeBraceHexSchemeSecret status=401`,
+      String.raw`{\"authorization\":\"Bearer abc\",\"x\":\"routeUnlistedJsonSiblingSecret\"}`,
+      `note=${'dop_v1_' + '0123456789abcdef'.repeat(4)}`,
     ];
     await fs.writeFile(
       logPath,
@@ -815,6 +825,16 @@ describe('daemon log route redaction matrix', () => {
       'routeAwsQuerySigSecret',
       'routeAccountKeySecret',
       'routeSecretValueSecret',
+      'routeHdrHexUnknownSecret',
+      'routeHdrBraceUnknownSecret',
+      'routeHdrOctalUnknownSecret',
+      'routeCookieHexSecret',
+      'routeSetCookieHexSecret',
+      'routeEscESecret',
+      'routeBearerEscESecret',
+      'routeBraceHexSchemeSecret',
+      'routeUnlistedJsonSiblingSecret',
+      'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);
       const probe = await fetch(

@@ -62,7 +62,7 @@ function hasControlChar(value: string): boolean {
 }
 
 const AUTH_WS_TOKEN_SRC =
-  '(?:[\\s\\x00-\\x1f\\x7f-\\x9f]|\\\\+u\\{[0-9a-fA-F]{1,6}\\}|\\\\+x[0-9a-fA-F]{2}|\\\\+[0-7]{1,3}|\\\\+[tnrfvb]|\\\\+u[0-9a-fA-F]{4})';
+  '(?:[\\s\\x00-\\x1f\\x7f-\\x9f]|\\\\+u\\{[0-9a-fA-F]{1,6}\\}|\\\\+x\\{[0-9a-fA-F]{1,6}\\}|\\\\+x[0-9a-fA-F]{2}|\\\\+[0-7]{1,3}|\\\\+[tnrfvbea]|\\\\+u[0-9a-fA-F]{4})';
 const AUTH_SCHEME_SEP_SRC = `(?:${AUTH_WS_TOKEN_SRC})+`;
 const AUTH_WS_OR_EMPTY_SRC = `(?:${AUTH_WS_TOKEN_SRC})*`;
 
@@ -78,9 +78,9 @@ const BEARER_UNQUOTED_TOKEN_RE = /[A-Za-z0-9._~+/=:-]+/y;
 // allows '@', so both userinfo fields stay linear and an embedded '@' in the
 // password closes at the last '@' before the host path/whitespace, not the first.
 const URL_USERINFO_RE =
-  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}(?:\\*:|\\+u003a)(?:\\*\/|\\+u002f)(?:\\*\/|\\+u002f))((?:\\.|[^:/\\\s])*)(?::((?:\\.|[^/\\\s])*))?@/gi;
+  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}(?:\\*:|\\+u003a|\\+x3a|\\+0?72|\\+u\{0{0,4}3a\})(?:\\*\/|\\+u002f)(?:\\*\/|\\+u002f))((?:\\.|[^:/\\\s])*)(?::((?:\\.|[^/\\\s])*))?@/gi;
 const AUTH_HEADER_QUOTED_PREFIX_RE = new RegExp(
-  `["']?(?:proxy-)?authorization["']?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad])${AUTH_WS_OR_EMPTY_SRC}(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?`,
+  `["']?(?:proxy-)?authorization["']?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,4}3[ad]\\})${AUTH_WS_OR_EMPTY_SRC}(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?`,
   'gi',
 );
 
@@ -168,7 +168,7 @@ function redactAuthorizationHeaderQuotedValue(line: string): string {
 // `proxy-authorization`): the literal `authorization` starts the match (fast
 // literal scan), and `_`/`-` before it is accepted as a prefixed-name
 // boundary; any prefix text stays outside the replaced span.
-const AUTH_HEADER_PREFIX_SRC = `(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))((?:proxy-)?authorization["']?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad])${AUTH_WS_OR_EMPTY_SRC})`;
+const AUTH_HEADER_PREFIX_SRC = `(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))((?:proxy-)?authorization["']?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,4}3[ad]\\})${AUTH_WS_OR_EMPTY_SRC})`;
 const DIGEST_AUTH_RE = new RegExp(
   `${AUTH_HEADER_PREFIX_SRC}Digest${AUTH_SCHEME_SEP_SRC}[^\\r\\n]*`,
   'gi',
@@ -190,7 +190,7 @@ const AUTH_HEADER_UNKNOWN_SCHEME_RE = new RegExp(
 // fail-closed by the Cookie pre-pass before this pattern runs.
 const COOKIE_PAIR = `(?:\\[REDACTED\\][A-Za-z0-9_][A-Za-z0-9_.-]*|[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=(?:[^\\s,;"']|,(?=[^\\s]))*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
 const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
-  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a)${AUTH_WS_OR_EMPTY_SRC})(?!\\[REDACTED\\](?![A-Za-z0-9_]))${COOKIE_PAIR}(?:[ \\t]*;+[ \\t]*${COOKIE_PAIR})*`,
+  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a|\\\\+x3a|\\\\+0?72|\\\\+u\\{0{0,4}3a\\})${AUTH_WS_OR_EMPTY_SRC})(?!\\[REDACTED\\](?![A-Za-z0-9_]))${COOKIE_PAIR}(?:[ \\t]*;+[ \\t]*${COOKIE_PAIR})*`,
   'gi',
 );
 const SENSITIVE_KEY_ALT =
@@ -210,18 +210,18 @@ const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
 // `password=\"v\"`). The escaped scanner reads this shape: this pattern marks
 // where a sensitive bare key ends right before an escaped quote token.
 const BARE_KEY_BEFORE_ESCAPED_VALUE_RE = new RegExp(
-  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?\\s*(?:\\\\*[:=]|\\\\+u003[ad])\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27])`,
+  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?\\s*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,4}3[ad]\\})\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27])`,
   'gi',
 );
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*(?:\\\\*[:=]|\\\\+u003[ad])\\s*)${ESCAPED_QUOTED_VALUE}`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,4}3[ad]\\})\\s*)${ESCAPED_QUOTED_VALUE}`,
   'gi',
 );
 // Quoted keys (`"token":674829135`) reach the unquoted pass when their value is
 // not a string; the lookahead keeps an escaped-quoted value from being split
 // into its leading backslash.
 const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*(?:\\\\*[:=]|\\\\+u003[ad])\\s*)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])(?=\\S)`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,4}3[ad]\\})\\s*)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])(?=\\S)`,
   'gi',
 );
 // JSON-escaped pairs (`{\"password\":\"v\"}`, deeper `\\\"…\\\"`, `\u0022…`)
@@ -231,7 +231,8 @@ const ESCAPED_KEY_SUFFIX_RE = new RegExp(
   `(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)$`,
   'i',
 );
-const ESCAPED_COLON_RE = /\s*(?:\\*[:=]|\\+u003[ad])\s*/iy;
+const ESCAPED_COLON_RE =
+  /\s*(?:\\*[:=]|\\+u003[ad]|\\+x3[ad]|\\+0?7[25]|\\+u\{0{0,4}3[ad]\})\s*/iy;
 const SK_TOKEN_RE = /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b/g;
 const GITHUB_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
@@ -1011,7 +1012,8 @@ function findUnquotedCookieHeaderEnd(
   let commaWhitespace = false;
   const fieldAfter = /[ \t]+([A-Za-z_][A-Za-z0-9_.-]*)=/y;
   const spacedPairAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=/y;
-  const nextCookieHeader = /(?:set-)?cookie\s*(?:\\*:|\\+u003a)/iy;
+  const nextCookieHeader =
+    /(?:set-)?cookie\s*(?:\\*:|\\+u003a|\\+x3a|\\+0?72|\\+u\{0{0,4}3a\})/iy;
   let tokenIndex = firstEscapedTokenAtOrAfter(escapedTokens, start);
   let i = start;
   while (i < line.length) {
@@ -1296,7 +1298,7 @@ function findLastCookieContinuationSemicolon(
 // `;`-separated pairs so later note/status fields and the message survive;
 // any unknown boundary conservatively redacts through end of line.
 const COOKIE_HEADER_PREFIX_RE = new RegExp(
-  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a)${AUTH_WS_OR_EMPTY_SRC})`,
+  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a|\\\\+x3a|\\\\+0?72|\\\\+u\\{0{0,4}3a\\})${AUTH_WS_OR_EMPTY_SRC})`,
   'gi',
 );
 
@@ -1338,9 +1340,10 @@ function redactEscapedCookieHeaders(line: string): string {
         end,
         headerEnd,
       );
-      secondHeaderInSpan = /(?:set-)?cookie\s*(?:\\*:|\\+u003a)/i.test(
-        line.slice(end, headerEnd),
-      );
+      secondHeaderInSpan =
+        /(?:set-)?cookie\s*(?:\\*:|\\+u003a|\\+x3a|\\+0?72|\\+u\{0{0,4}3a\})/i.test(
+          line.slice(end, headerEnd),
+        );
     } else {
       hasBackslash ??= line.includes('\\');
       escapedTokens ??= hasBackslash ? collectEscapedQuoteTokens(line) : [];
@@ -1416,7 +1419,7 @@ function gluedChunkEnd(line: string, start: number): number {
 }
 
 const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE = new RegExp(
-  `(?:proxy-)?authorization(\\\\*["']|\\\\+u002[27])?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad])${AUTH_WS_OR_EMPTY_SRC}(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?`,
+  `(?:proxy-)?authorization(\\\\*["']|\\\\+u002[27])?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,4}3[ad]\\})${AUTH_WS_OR_EMPTY_SRC}(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?`,
   'i',
 );
 
@@ -2437,7 +2440,7 @@ function isSafeTailBoundary(
 }
 
 const SENSITIVE_SCHEME_VALUE_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*(?:\\\\*[:=]|\\\\+u003[ad])\\s*)(?!(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))([A-Za-z][A-Za-z0-9!#$%&'*+.^_\`|~-]*)([ \\t]+)(?=\\S)`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,4}3[ad]\\})\\s*)(?!(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))([A-Za-z][A-Za-z0-9!#$%&'*+.^_\`|~-]*)([ \\t]+)(?=\\S)`,
   'gi',
 );
 const CLI_FLAG_BOUNDARY_SRC =
@@ -2452,11 +2455,11 @@ const CLI_SENSITIVE_QUOTED_FLAG_RE = new RegExp(
   'gi',
 );
 const MIXED_QUOTED_SENSITIVE_PREFIX_RE = new RegExp(
-  `(?:["']?${SENSITIVE_KEY_ALT_FLEX}(?:["']|\\\\+["'])?\\s*(?:\\\\*[:=]|\\\\+u003[ad])\\s*|${CLI_FLAG_BOUNDARY_SRC}--(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)${CLI_FLAG_SEP_SRC})`,
+  `(?:["']?${SENSITIVE_KEY_ALT_FLEX}(?:["']|\\\\+["'])?\\s*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,4}3[ad]\\})\\s*|${CLI_FLAG_BOUNDARY_SRC}--(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)${CLI_FLAG_SEP_SRC})`,
   'gi',
 );
 const REDACTED_MARKER_PREFIX_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*(?:\\\\*[:=]|\\\\+u003[ad])\\s*\\[REDACTED\\])`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,4}3[ad]\\})\\s*\\[REDACTED\\])`,
   'gi',
 );
 const AUTH_SCHEME_NAME_RE =

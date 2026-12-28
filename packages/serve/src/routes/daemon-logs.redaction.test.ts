@@ -2147,4 +2147,48 @@ describe('daemon log redaction escape boundaries', () => {
       expect(out).not.toContain('SECRET');
     }
   });
+
+  it('redacts round-83 separator spellings, unlisted JSON siblings, and scanner-only shapes', () => {
+    const entered = redactDaemonLogText(
+      [
+        String.raw`authorization\x3a Negotiate hdrHexUnknownSecret status=401`,
+        String.raw`authorization\u{003a} Negotiate hdrBraceUnknownSecret status=401`,
+        String.raw`authorization\072 Negotiate hdrOctalUnknownSecret status=401`,
+        String.raw`cookie\x3a a=1; b=cookieHexSecret`,
+        String.raw`set-cookie\x3a sid=x; cf_clearance=setCookieHexSecret; Path=/`,
+        String.raw`authorization: Negotiate\e escESchemeSecret status=401`,
+        String.raw`note=Bearer\e bearerEscESecret tail=1`,
+        String.raw`authorization: Negotiate\x{0b} braceHexSchemeSecret status=401`,
+        String.raw`authorization: Negotiate\a escASchemeSecret status=401`,
+        String.raw`{\"authorization\":\"Bearer abc\",\"x\":\"unlistedJsonSiblingSecret\"}`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'hdrHexUnknownSecret',
+      'hdrBraceUnknownSecret',
+      'hdrOctalUnknownSecret',
+      'cookieHexSecret',
+      'setCookieHexSecret',
+      'escESchemeSecret',
+      'bearerEscESecret',
+      'braceHexSchemeSecret',
+      'escASchemeSecret',
+      'unlistedJsonSiblingSecret',
+    ]) {
+      expect(entered).not.toContain(secret);
+    }
+    expect(entered).toContain(String.raw`authorization\x3a [REDACTED]`);
+    expect(entered).toContain(String.raw`cookie\x3a [REDACTED]`);
+    expect(entered).toContain(
+      String.raw`{\"authorization\":\"[REDACTED]\",\"x\":\"[REDACTED]\"}`,
+    );
+
+    const scannerOnlyDop = `dop_v1_${'0123456789abcdef'.repeat(4)}`;
+    expect(redactDaemonLogText(`note=${scannerOnlyDop}`)).toBe('[REDACTED]');
+    const scannerOnlyGocspx = 'GOCSPX' + '-abcdefghijklmnopqrstuvwx';
+    expect(redactDaemonLogText(`note=${scannerOnlyGocspx}`)).toBe('[REDACTED]');
+    expect(
+      redactDaemonLogText('note=AIzaSyA123456789012345678901234567890123'),
+    ).toBe('note=[REDACTED]');
+  });
 });
