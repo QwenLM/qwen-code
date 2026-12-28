@@ -226,7 +226,21 @@ describe.skipIf(process.platform === 'win32')(
       const child = Object.assign(new EventEmitter(), {
         stdout: new PassThrough(),
         stderr: new PassThrough(),
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: vi.fn<(signal: NodeJS.Signals) => boolean>(),
       });
+      const finish = (
+        code: number | null,
+        signal: NodeJS.Signals | null = null,
+      ) => {
+        child.exitCode = code;
+        child.signalCode = signal;
+        child.stdout.end();
+        child.stderr.end();
+        child.emit('close', code, signal);
+      };
+      child.kill.mockReturnValue(true);
       spawnMock
         .mockImplementationOnce(() => {
           queueMicrotask(() => {
@@ -236,7 +250,34 @@ describe.skipIf(process.platform === 'win32')(
           return imageCheck;
         })
         .mockReturnValueOnce(child);
-      return child;
+      return Object.assign(child, { finish });
+    }
+
+    function holdHostWrite(stream: 'stdout' | 'stderr', payload: Buffer) {
+      let pending: ((error?: Error) => void) | undefined;
+      const received: Buffer[] = [];
+      const output = new Writable({
+        write(chunk: Buffer, _encoding, callback) {
+          if (!payload.equals(chunk)) {
+            callback();
+            return;
+          }
+          received.push(chunk);
+          pending = callback;
+        },
+      });
+      vi.spyOn(process, stream, 'get').mockReturnValue(
+        output as unknown as (typeof process)[typeof stream],
+      );
+      return {
+        received,
+        pending: () => pending !== undefined,
+        finish(error?: Error) {
+          const callback = pending;
+          pending = undefined;
+          callback?.(error);
+        },
+      };
     }
 
     it.each([
@@ -244,25 +285,20 @@ describe.skipIf(process.platform === 'win32')(
       ['stderr', 'drains'],
       ['stdout', 'closes early'],
       ['stderr', 'closes early'],
+      ['stdout', 'closes with the other reader'],
+      ['stdout', 'closes after Docker exits'],
+      ['stderr', 'closes after Docker exits'],
     ] as const)(
       'handles %s when the host reader %s',
       async (stream, reader) => {
         const payload = Buffer.from('result\n');
-        let finishWrite: ((error?: Error) => void) | undefined;
-        const received: Buffer[] = [];
-        const hostOutput = new Writable({
-          write(chunk: Buffer, _encoding, callback) {
-            if (!payload.equals(chunk)) {
-              callback();
-              return;
-            }
-            received.push(chunk);
-            finishWrite = callback;
-          },
+        const output = holdHostWrite(stream, payload);
+        const otherStream = stream === 'stdout' ? 'stderr' : 'stdout';
+        const otherPayload = Buffer.from('other result\n');
+        const otherOutput = holdHostWrite(otherStream, otherPayload);
+        const brokenPipe = Object.assign(new Error('reader closed'), {
+          code: 'EPIPE',
         });
-        vi.spyOn(process, stream, 'get').mockReturnValue(
-          hostOutput as unknown as (typeof process)[typeof stream],
-        );
         const child = mockContainerLaunch();
 
         await withFakeStdin(undefined, async () => {
@@ -271,7 +307,12 @@ describe.skipIf(process.platform === 'win32')(
             { command: 'docker', image: 'example.com/qwen-code:latest' },
             [],
             undefined,
-            [process.execPath, '/path/to/cli.js', '-p', 'test'],
+            [
+              process.execPath,
+              '/path/to/cli.js',
+              '--input-format',
+              'stream-json',
+            ],
             undefined,
             { forwardOutput: true },
           );
@@ -282,27 +323,54 @@ describe.skipIf(process.platform === 'win32')(
             'pipe',
             'pipe',
           ]);
-          child[stream].write(payload);
-          await vi.waitFor(() => expect(finishWrite).toBeDefined());
-          if (reader === 'drains') {
-            child.stdout.end();
-            child.stderr.end();
-            child.emit('close', 7, null);
-            await new Promise<void>((resolve) => setImmediate(resolve));
-            expect(finished).not.toHaveBeenCalled();
-            finishWrite?.();
-          } else {
-            finishWrite?.(
-              Object.assign(new Error('reader closed'), { code: 'EPIPE' }),
-            );
-            await vi.waitFor(() => expect(child[stream].destroyed).toBe(true));
-            child.stdout.end();
-            child.stderr.end();
-            child.emit('close', 7, null);
-          }
+          try {
+            child[stream].write(payload);
+            child[otherStream].write(otherPayload);
+            await vi.waitFor(() => {
+              expect(output.pending()).toBe(true);
+              expect(otherOutput.pending()).toBe(true);
+            });
 
-          await expect(run).resolves.toBe(7);
-          expect(Buffer.concat(received)).toEqual(payload);
+            if (
+              reader === 'closes early' ||
+              reader === 'closes with the other reader'
+            ) {
+              output.finish(brokenPipe);
+              if (reader === 'closes with the other reader') {
+                otherOutput.finish(brokenPipe);
+              }
+              await vi.waitFor(() => {
+                expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+                expect(child[otherStream].destroyed).toBe(true);
+              });
+              expect(finished).not.toHaveBeenCalled();
+              child.finish(null, 'SIGKILL');
+              await expect(run).resolves.toBe(1);
+              // The opposite host write can fail after its relay was canceled.
+              otherOutput.finish(brokenPipe);
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              expect(child.kill).toHaveBeenCalledTimes(1);
+            } else {
+              child.finish(7);
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              expect(finished).not.toHaveBeenCalled();
+              output.finish(reader === 'drains' ? undefined : brokenPipe);
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              expect(finished).not.toHaveBeenCalled();
+              otherOutput.finish();
+              await expect(run).resolves.toBe(7);
+              expect(child.kill).not.toHaveBeenCalled();
+            }
+            expect(Buffer.concat(output.received)).toEqual(payload);
+            expect(Buffer.concat(otherOutput.received)).toEqual(otherPayload);
+          } finally {
+            output.finish();
+            otherOutput.finish();
+            if (child.exitCode === null && child.signalCode === null) {
+              child.finish(1);
+            }
+            await run;
+          }
         });
       },
     );
@@ -333,7 +401,7 @@ describe.skipIf(process.platform === 'win32')(
           );
           await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2));
           expect(spawnMock.mock.calls[1]?.[2]?.stdio).toBe('inherit');
-          child.emit('close', 0, null);
+          child.finish(0);
           await expect(run).resolves.toBe(0);
         });
       },

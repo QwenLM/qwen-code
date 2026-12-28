@@ -305,31 +305,42 @@ function attachSandboxStdinForwarder(child: ChildProcess): () => void {
   };
 }
 
-async function relaySandboxOutput(source: Readable, output: Writable) {
+async function relaySandboxOutput(
+  source: Readable,
+  output: Writable,
+  signal: AbortSignal,
+  onReaderClosed: () => void,
+) {
   const relay = new Writable({
     write(chunk: Buffer, _encoding, callback) {
+      output.once('error', onOutputError);
       output.write(chunk, (error) => {
-        // Writable reports errors to the callback before emitting 'error'.
-        if (error) setImmediate(callback, error);
-        else callback();
+        const finish = () => {
+          output.off('error', onOutputError);
+          callback(error);
+        };
+        // This write can outlast the relay. Keep listening through its error
+        // event, which Node emits after it calls the write callback.
+        if (error) setImmediate(finish);
+        else finish();
       });
     },
   });
   const onOutputError = (error: Error) => {
     relay.destroy(error);
   };
-  output.on('error', onOutputError);
   try {
-    await pipeline(source, relay);
+    await pipeline(source, relay, { signal });
   } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      (error as NodeJS.ErrnoException).code !== 'EPIPE'
-    ) {
-      throw error;
+    const code =
+      error instanceof Error
+        ? (error as NodeJS.ErrnoException).code
+        : undefined;
+    if (code === 'EPIPE') {
+      onReaderClosed();
+      return;
     }
-  } finally {
-    output.off('error', onOutputError);
+    if (code !== 'ABORT_ERR' || !signal.aborted) throw error;
   }
 }
 
@@ -1133,13 +1144,37 @@ export async function start_sandbox(
   const detachStdinForwarder = forwardStdin
     ? attachSandboxStdinForwarder(sandboxProcess)
     : undefined;
+  const outputAbort = new AbortController();
+  const stopDockerAttachment = () => {
+    if (
+      outputAbort.signal.aborted ||
+      sandboxProcess.exitCode !== null ||
+      sandboxProcess.signalCode !== null
+    ) {
+      return;
+    }
+    outputAbort.abort();
+    // Docker forwards ordinary stop signals to the container. End the local
+    // client itself so an idle attach releases its connection immediately.
+    sandboxProcess.kill('SIGKILL');
+  };
   const stdoutRelayed =
     forwardOutput && sandboxProcess.stdout
-      ? relaySandboxOutput(sandboxProcess.stdout, process.stdout)
+      ? relaySandboxOutput(
+          sandboxProcess.stdout,
+          process.stdout,
+          outputAbort.signal,
+          stopDockerAttachment,
+        )
       : undefined;
   const stderrRelayed =
     forwardOutput && sandboxProcess.stderr
-      ? relaySandboxOutput(sandboxProcess.stderr, process.stderr)
+      ? relaySandboxOutput(
+          sandboxProcess.stderr,
+          process.stderr,
+          outputAbort.signal,
+          stopDockerAttachment,
+        )
       : undefined;
 
   const closed = new Promise<number>((resolve, reject) => {
