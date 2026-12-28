@@ -16,7 +16,7 @@ import {
 } from '../telemetry/types.js';
 
 /**
- * Counts a turn's tool calls against an explicit `model.maxToolCallsPerTurn`.
+ * Counts a turn's tool calls against `model.maxToolCallsPerTurn`.
  * The turn stops on the first call past the cap; without a cap it never stops.
  */
 export class TurnToolCallCap {

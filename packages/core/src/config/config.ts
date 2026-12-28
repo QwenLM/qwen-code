@@ -513,6 +513,7 @@ export {
   normalizeMaxSubagentDepth,
 } from './subagent-limits.js';
 import {
+  DEFAULT_MAX_TOOL_CALLS_PER_TURN,
   DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
   DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
   DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
@@ -1569,7 +1570,7 @@ export interface ConfigParameters {
   preventSystemSleep?: boolean;
   skipNextSpeakerCheck?: boolean;
   shellExecutionConfig?: ShellExecutionConfig;
-  /** Per-turn tool-call cap; unset or <= 0 means no cap. */
+  /** Per-turn tool-call cap; unset means 1000, <= 0 means no cap. */
   maxToolCallsPerTurn?: number;
   truncateToolOutputThreshold?: number;
   truncateToolOutputLines?: number;
@@ -1881,7 +1882,7 @@ export function validateMaxSessionTurns(value: number | undefined): number {
 }
 
 function validateMaxToolCallsPerTurn(value: number | undefined): number {
-  if (value == null) return 0;
+  if (value == null) return DEFAULT_MAX_TOOL_CALLS_PER_TURN;
   if (!Number.isInteger(value)) {
     throw new FatalConfigError(
       `Invalid maxToolCallsPerTurn: must be an integer, got ${String(value)}`,
@@ -13196,9 +13197,8 @@ export class Config {
   }
 
   /**
-   * Effective per-turn tool-call cap. No cap (unset or a value <= 0) is
-   * returned as Infinity so callers can compare unconditionally (mirrors
-   * getTruncateToolOutputThreshold).
+   * Effective per-turn tool-call cap; <= 0 is returned as Infinity so callers
+   * can compare unconditionally (mirrors getTruncateToolOutputThreshold).
    */
   getMaxToolCallsPerTurn(): number {
     if (this.maxToolCallsPerTurn <= 0) {
