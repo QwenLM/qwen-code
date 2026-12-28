@@ -9,7 +9,7 @@ import java.util.Set;
 
 record WorkspaceGitInspect(String sessionId, String operation, String snapshot) {
     static WorkspaceGitInspect parse(Map<String, Object> query) {
-        if (!(query.get("sessionId") instanceof String session)) {
+        if (!(query.get("sessionId") instanceof String session) || !session.matches("[A-Za-z0-9._:-]{1,128}")) {
             throw WorkspaceGitProtocol.invalid();
         }
         if ("changes".equals(query.get("operation")) && query.size() == 2) {
@@ -72,7 +72,7 @@ record WorkspaceGitInspect(String sessionId, String operation, String snapshot) 
                 throw unavailable();
             }
             if (row.containsKey("oldPath")) {
-                if (row.size() != 3 || !("R".equals(status) || "binary".equals(status)) || !path(row.get("oldPath"), paths)) {
+                if (row.size() != 3 || !("R".equals(status) || "binary".equals(status)) || !validPath(row.get("oldPath"))) {
                     throw unavailable();
                 }
             } else if (row.size() != 2 || "R".equals(status)) {
@@ -82,8 +82,12 @@ record WorkspaceGitInspect(String sessionId, String operation, String snapshot) 
     }
 
     private static boolean path(Object value, Set<String> paths) {
+        return validPath(value) && paths.add((String) value);
+    }
+
+    private static boolean validPath(Object value) {
         return value instanceof String file && WorkspaceGitProtocol.path(file)
-                && !file.matches("(?s).*(?:[\\p{Cf}\\p{Zl}\\p{Zp}:]|[. ](?:/|$)).*") && paths.add(file);
+                && !file.matches("(?s).*(?:[\\p{Cf}\\p{Zl}\\p{Zp}:]|[. ](?:/|$)).*");
     }
 
     private static boolean hexDigest(Object value) {

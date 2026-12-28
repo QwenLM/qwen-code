@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -124,7 +125,7 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
             if ("patch".equals(probe.get("operation"))) {
                 if (!snapshot.equals(probe.get("snapshot"))) {
                     return Map.of("qwenVersion", "test", "inspect", Map.of("protocolVersion", 1,
-                            "error", Map.of("code", "workspace_git_stale")));
+                            "error", Map.of("code", "workspace_git_conflict")));
                 }
                 return Map.of("qwenVersion", "test", "inspect", Map.of("protocolVersion", 1, "operation", "patch",
                         "data", Map.of("v", 1, "patch", "diff --git a/a b/a\n")));
@@ -139,7 +140,7 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
         jdbc.update("UPDATE ma_session_worktree SET revision = revision + 1");
         assertThat(files.inspect("tenant", "actor", query)).isNotEqualTo(first);
         assertThatThrownBy(() -> files.inspect("tenant", "actor", patch)).isInstanceOfSatisfying(ManagedAgentException.class,
-                error -> assertThat(error.getCode()).isEqualTo("workspace_git_stale"));
+                error -> assertThat(error.getCode()).isEqualTo("workspace_git_conflict"));
         assertThat(versions.get(0)).isEqualTo(versions.get(1)).isNotEqualTo(versions.get(2));
         assertThat(versions.get(2)).isEqualTo(versions.get(3));
         org.mockito.Mockito.doAnswer(call -> {
@@ -148,6 +149,40 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
         }).when(local).readGit(anyString(), anyString(), any());
         assertThatThrownBy(() -> files.inspect("tenant", "actor", query)).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        org.mockito.Mockito.doThrow(new RuntimeBrokerException(400, "invalid_request", "bad", false))
+                .doThrow(new RuntimeBrokerException(409, "workspace_files_unsupported", "no", false))
+                .doThrow(new RuntimeBrokerException(502, "workspace_git_unavailable", "secret", false))
+                .when(local).readGit(anyString(), anyString(), any());
+        assertThatThrownBy(() -> files.inspect("tenant", "actor", query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> {
+                    assertThat(error.getStatus()).isEqualTo(400);
+                    assertThat(error.getCode()).isEqualTo("invalid_request");
+                });
+        assertThatThrownBy(() -> files.inspect("tenant", "actor", query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+                });
+        assertThatThrownBy(() -> files.inspect("tenant", "actor", query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> {
+                    assertThat(error.getStatus()).isEqualTo(503);
+                    assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
+                });
+    }
+
+    @Test
+    void inspectRejectsWorkspaceReaderWithoutWorkerDispatch() {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        session("reader-session");
+        jdbc.update("UPDATE ma_workspace_access SET role = 'READER'");
+        assertThatThrownBy(() -> files.inspect("tenant", "actor",
+                Map.of("sessionId", "reader-session", "operation", "changes")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(404);
+                    assertThat(error.getCode()).isEqualTo("session_not_found");
+                });
+        verifyNoInteractions(local, ssh);
     }
 
     @Test
