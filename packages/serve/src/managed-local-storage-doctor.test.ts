@@ -660,7 +660,9 @@ describe.skipIf(process.platform === 'win32')(
         brokenBytes,
         { mode: 0o600 },
       );
-      const mutatedState = createAlternateValidStateJson(46200);
+      // Restore refuses when a recorded port accepts connections. Low ports are
+      // never assigned to another test's server.
+      const mutatedState = createAlternateValidStateJson(1);
       expect(mutatedState).not.toBe(stateContent);
       await writeFile(path.join(directory, 'state.json'), mutatedState, {
         mode: 0o600,
