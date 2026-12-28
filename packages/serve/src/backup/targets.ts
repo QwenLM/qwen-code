@@ -7,6 +7,7 @@
 import { join } from 'node:path';
 import { DirectoryBackupStorage } from './directory.js';
 import { BackupService } from './engine.js';
+import { OssBackupStorage } from './oss.js';
 import { BackupScheduler, type BackupJob } from './scheduler.js';
 import { isGlobalContextBackupPath, streamBackupFiles } from './sources.js';
 
@@ -17,9 +18,18 @@ export type BackupTarget = Pick<
   repositoryId: string;
   includeSessions?: boolean;
   loadRecoveryKey(): Promise<Uint8Array>;
-  type: 'directory';
-  directory: string;
-};
+} & (
+    | { type: 'directory'; directory: string }
+    | {
+        type: 'oss';
+        bucket: string;
+        region: string;
+        prefix: string;
+        loadCredentials(): Promise<
+          ConstructorParameters<typeof OssBackupStorage>[0]['credentials']
+        >;
+      }
+  );
 
 interface BackupRoots {
   qwenHome: string;
@@ -67,11 +77,29 @@ export function createBackupScheduler(
         type,
         intervalMinutes,
         async run(signal: AbortSignal) {
-          const storage = await DirectoryBackupStorage.open({
-            directory: target.directory,
-            repositoryId,
-            protectedRoots,
-          });
+          const storage =
+            target.type === 'directory'
+              ? await DirectoryBackupStorage.open({
+                  directory: target.directory,
+                  repositoryId,
+                  protectedRoots,
+                })
+              : new OssBackupStorage(
+                  {
+                    bucket: target.bucket,
+                    region: target.region,
+                    prefix: target.prefix,
+                    repositoryId,
+                    credentials: await target.loadCredentials(),
+                  },
+                  (url, init) =>
+                    fetch(url, {
+                      ...init,
+                      signal: init?.signal
+                        ? AbortSignal.any([signal, init.signal])
+                        : signal,
+                    }),
+                );
           const service = await BackupService.open(
             storage,
             repositoryId,

@@ -30,13 +30,29 @@ const common = {
 const config = z.strictObject({
   targets: z
     .array(
-      z.strictObject({
-        ...common,
-        type: z.literal('directory'),
-        directory: absolute,
-      }),
+      z.discriminatedUnion('type', [
+        z.strictObject({
+          ...common,
+          type: z.literal('directory'),
+          directory: absolute,
+        }),
+        z.strictObject({
+          ...common,
+          type: z.literal('oss'),
+          bucket: z.string(),
+          region: z.string(),
+          prefix: z.string(),
+          credentialsFile: absolute,
+        }),
+      ]),
     )
     .min(1),
+});
+
+const sts = z.object({
+  accessKeyId: z.string().min(1),
+  accessKeySecret: z.string().min(1),
+  securityToken: z.string().min(1),
 });
 
 async function readPrivate(file: string, excluded: readonly string[]) {
@@ -99,21 +115,24 @@ export async function loadOwnerBackupTargets(
     // Resolve aliases so a symlinked target spelling cannot hide a private file
     // stored inside that repository.
     const directories = await Promise.all(
-      targets.map((target) =>
-        realpath(target.directory).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOENT') throw error;
-          return path.resolve(target.directory);
-        }),
-      ),
+      targets.map((target) => {
+        if (target.type !== 'directory') return undefined;
+        return realpath(target.directory).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+            return path.resolve(target.directory);
+          },
+        );
+      }),
     );
     const inRepository = (name: string) =>
-      directories.some((root) => isWithinRoot(name, root));
+      directories.some(
+        (root) => root !== undefined && isWithinRoot(name, root),
+      );
     if (inRepository(file)) throw new Error();
     return targets.map((target, index): BackupTarget => {
       const { id, name, intervalMinutes, repositoryId, keyFile } = target;
-      return {
-        type: target.type,
-        directory: directories[index]!,
+      const base = {
         id,
         name,
         intervalMinutes,
@@ -127,6 +146,31 @@ export async function loadOwnerBackupTargets(
             return key;
           } catch {
             throw new Error('Cannot read private backup recovery key');
+          }
+        },
+      };
+      if (target.type === 'directory') {
+        return { ...base, type: 'directory', directory: directories[index]! };
+      }
+      const { bucket, region, prefix, credentialsFile } = target;
+      return {
+        ...base,
+        type: 'oss',
+        bucket,
+        region,
+        prefix,
+        async loadCredentials() {
+          try {
+            if (
+              credentialsFile === file ||
+              credentialsFile === keyFile ||
+              inRepository(credentialsFile)
+            )
+              throw new Error();
+            const bytes = await readPrivate(credentialsFile, excluded);
+            return sts.parse(JSON.parse(bytes.toString()));
+          } catch {
+            throw new Error('Cannot read private backup STS credentials');
           }
         },
       };
