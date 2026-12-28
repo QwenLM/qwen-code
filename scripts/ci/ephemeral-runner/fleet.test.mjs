@@ -335,28 +335,49 @@ test('shutdown retries failed cleanup without restarting the manager', async () 
   assert.deepEqual(f.events, ['start', 'stop']);
 });
 
-test('quota-paused cleanup keeps the manager and logs at info level', async (t) => {
-  let attempts = 0;
-  const logs = t.mock.method(console, 'log', () => {});
-  const errors = t.mock.method(console, 'error', () => {});
-  const f = fixture(async () => {
-    attempts++;
-    if (attempts === 1)
-      throw Object.assign(new Error('GitHub budget paused'), {
+for (const [shape, buildError] of [
+  [
+    'direct retryAt',
+    () =>
+      Object.assign(new Error('GitHub budget paused'), {
         retryAt: Date.now() + 60000,
-      });
+      }),
+  ],
+  [
+    'wrapped cause.retryAt',
+    () =>
+      Object.assign(
+        new Error(
+          'Runner 7 deletion was rejected (HTTP 429); retrying on the next cycle',
+        ),
+        {
+          status: 429,
+          cause: Object.assign(new Error('gh failed'), {
+            retryAt: Date.now() + 60000,
+          }),
+        },
+      ),
+  ],
+])
+  test(`quota-paused cleanup keeps the manager and logs at info level (${shape})`, async (t) => {
+    let attempts = 0;
+    const logs = t.mock.method(console, 'log', () => {});
+    const errors = t.mock.method(console, 'error', () => {});
+    const f = fixture(async () => {
+      attempts++;
+      if (attempts === 1) throw buildError();
+    });
+    await f.run([false]);
+    assert.equal(attempts, 2);
+    assert.equal(errors.mock.callCount(), 0);
+    assert.ok(
+      logs.mock.calls.some((call) =>
+        String(call.arguments[0]).includes('cleanup paused by GitHub quota'),
+      ),
+    );
+    assert.equal(f.stats.managerCreations, 1);
+    assert.deepEqual(f.events, []);
   });
-  await f.run([false]);
-  assert.equal(attempts, 2);
-  assert.equal(errors.mock.callCount(), 0);
-  assert.ok(
-    logs.mock.calls.some((call) =>
-      String(call.arguments[0]).includes('cleanup paused by GitHub quota'),
-    ),
-  );
-  assert.equal(f.stats.managerCreations, 1);
-  assert.deepEqual(f.events, []);
-});
 
 test('shutdown fails if the final cleanup retry cannot clear the slot', async () => {
   let attempts = 0;
