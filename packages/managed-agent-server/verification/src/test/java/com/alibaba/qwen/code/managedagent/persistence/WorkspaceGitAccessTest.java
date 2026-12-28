@@ -1,0 +1,230 @@
+package com.alibaba.qwen.code.managedagent.persistence;
+
+import com.alibaba.qwen.code.managedagent.VerificationFixtures;
+import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
+import com.alibaba.qwen.code.managedagent.adapters.workspace.SessionWorktreeGit;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
+import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
+
+import static com.alibaba.qwen.code.managedagent.persistence.SessionWorktreeStoreTest.git;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.verifyNoInteractions;
+
+class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
+    private WorkspaceGitAccess access;
+    private DataSourceTransactionManager manager;
+    private Locator main;
+    private Path storage;
+    private Path repo;
+    private boolean exclusive = true;
+
+    @Override
+    StorageIdentityReader identities() {
+        return new NativeStorageIdentityReader();
+    }
+
+    @BeforeEach
+    void repository() throws Exception {
+        manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        access = new WorkspaceGitAccess(files, registry, guard, jdbc, manager, (binding, physical) -> exclusive);
+        main = new Locator(null, workspace, "src");
+        storage = guard.verifiedRoot(files.scope("tenant", "actor", main).binding());
+        repo = storage.resolve("src");
+        git(repo, "init", "-b", "main");
+        git(repo, "commit", "--allow-empty", "-m", "base");
+    }
+
+    @Test
+    void bindsBothFamiliesAndRejectsUnverifiedWriters() throws Exception {
+        var preview = resolve(main, "preview");
+        assertThat(preview.root()).isEqualTo(repo);
+        assertThat(preview.target()).matches("[a-f0-9]{64}");
+        assertThat(preview.physicalId()).isEqualTo(LocalStorageOwners.key(jdbc, "tenant", preview.binding().getStorageId()));
+        assertThat(preview.worktreeId()).isNotEqualTo(preview.physicalId()).isNotEqualTo(preview.commonId());
+        for (String operation : List.of("stage", "unstage", "commit")) {
+            access.recheck("tenant", "actor", main, operation, preview.target());
+        }
+        var refs = resolve(main, "refs");
+        for (String operation : List.of("createBranch", "switchBranch", "addRemote", "setRemote", "removeRemote")) {
+            access.recheck("tenant", "actor", main, operation, refs.target());
+        }
+        stale(main, "commit", refs.target());
+        stale(main, "stage", "0".repeat(64));
+        git(repo, "commit", "--allow-empty", "-m", "after");
+        access.recheck("tenant", "actor", main, "commit", preview.target());
+        exclusive = false;
+        stale(main, "commit", preview.target());
+    }
+
+    @Test
+    void requiresOwnerEvenForPreviewAndRefs() {
+        var target = resolve(main, "preview");
+        jdbc.update("UPDATE ma_workspace_access SET role = 'OPERATOR'");
+        assertThat(registry.accessOf("tenant", "actor", workspace).canCreate()).isTrue();
+        stale(main, "stage", target.target());
+        denied(main, "refs");
+        jdbc.update("UPDATE ma_workspace_access SET role = 'READER'");
+        denied(main, "preview");
+        assertThatThrownBy(() -> access.resolve("other", "actor", main, "preview"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(404));
+    }
+
+    @Test
+    void refusesImportedLocalRepositoryEvenForOwner() throws Exception {
+        properties.getRuntimeBroker().setLocalDirectoryImportEnabled(true);
+        properties.getRuntimeBroker().setStateDirectory(Files.createDirectory(temp.resolve("runtime")).toRealPath().toString());
+        var importGuard = new WorkspaceStorageGuard(jdbc, manager, properties, identities());
+        Path project = Files.createDirectories(temp.resolve("projects/imported")).toRealPath();
+        git(project, "init");
+        git(project, "commit", "--allow-empty", "-m", "base");
+        var imported = new WorkspaceCreationStore(jdbc, manager, importGuard, registry, properties, new ObjectMapper(), Clock.systemUTC())
+                .create("tenant", "actor", "Imported", "import", null, null, project.toString());
+        var locator = new Locator(null, imported.workspaceId(), imported.defaultCwdRelative());
+        assertThat(files.scope("tenant", "actor", locator).kind()).isEqualTo("LOCAL");
+        denied(locator, "preview");
+    }
+
+    @Test
+    void refusesBothAliasesAfterDirectoryReuse() {
+        var second = new WorkspaceCreationStore(jdbc, manager, guard, registry, properties, new ObjectMapper(), Clock.systemUTC())
+                .create("tenant", "actor", "Shared", "reuse", workspace, "src");
+        denied(new Locator(null, second.workspaceId(), "src"), "preview");
+        denied(main, "preview");
+    }
+
+    @Test
+    void registrationAndMountChangesInvalidateIssuedTargets() {
+        String before = resolve(main, "preview").target();
+        jdbc.update("UPDATE ma_storage SET registration_revision = registration_revision + 1");
+        stale(main, "stage", before);
+        String next = resolve(main, "refs").target();
+        jdbc.update("UPDATE ma_storage_owner SET mount_revision = mount_revision + 1");
+        stale(main, "refs", next);
+        jdbc.update("UPDATE ma_storage SET registration_json = '{}' ");
+        denied(main, "commit");
+    }
+
+    @Test
+    void requiresCompletedReceiptAndLocalStorage() {
+        jdbc.update("UPDATE ma_request_receipt SET state = 'PENDING'");
+        denied(main, "preview");
+        jdbc.update("UPDATE ma_request_receipt SET state = 'COMPLETED'");
+        jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL'");
+        denied(main, "refs");
+        verifyNoInteractions(ssh);
+    }
+
+    @Test
+    void rejectsNestedOrForeignMetadataAndNeverSearchesParents() throws Exception {
+        Path child = Files.createDirectory(repo.resolve("child"));
+        Locator nested = new Locator(null, workspace, "src/child");
+        denied(nested, "preview");
+        git(child, "init");
+        denied(nested, "refs");
+        denied(main, "preview");
+        Files.move(child, temp.resolve("other"));
+        Files.createSymbolicLink(repo.resolve("escape"), temp);
+        denied(main, "refs");
+        Files.delete(repo.resolve("escape"));
+        Files.move(repo.resolve(".git"), temp.resolve("outside"));
+        Files.createSymbolicLink(repo.resolve(".git"), temp.resolve("outside"));
+        denied(main, "preview");
+    }
+
+    @Test
+    void samePathDifferentPhysicalCheckoutOrCommonDirectoryIsStale() throws Exception {
+        var original = resolve(main, "preview");
+        Files.move(repo, storage.resolve("old"));
+        Files.createDirectory(repo);
+        Files.move(storage.resolve("old/.git"), repo.resolve(".git"));
+        var replacement = resolve(main, "preview");
+        assertThat(replacement.commonId()).isEqualTo(original.commonId());
+        assertThat(replacement.worktreeId()).isNotEqualTo(original.worktreeId());
+        stale(main, "commit", original.target());
+        Files.move(repo.resolve(".git"), storage.resolve("saved"));
+        git(repo, "init");
+        git(repo, "commit", "--allow-empty", "-m", "replacement");
+        stale(main, "commit", replacement.target());
+    }
+
+    @Test
+    void sessionRequiresOwnerAndCurrentGeneration() {
+        Locator session = session("src");
+        var target = resolve(session, "preview");
+        stale(main, "stage", target.target());
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'other', owner_only = 0");
+        stale(session, "stage", target.target());
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'actor'");
+        jdbc.update("UPDATE ma_workspace SET workspace_generation = workspace_generation + 1");
+        denied(session, "refs");
+    }
+
+    @Test
+    void readyWorktreeSharesCommonIdentityButCannotSwitchOrReuseOldRevision() throws Exception {
+        var store = VerificationFixtures.configure(new JdbcSessionWorktreeStore(jdbc, registry, guard));
+        var location = store.source("tenant", "actor", new WorkspaceSelection(workspace, "src"));
+        var binding = location.resolved().binding();
+        String id = UUID.randomUUID().toString().replace("-", "");
+        String cwd = SessionWorktreeGit.CONTAINER + "/" + id;
+        Locator session = session(cwd);
+        try (var git = new SessionWorktreeGit(new ChildWorktreeGit("git", Duration.ofSeconds(10)))) {
+            var source = git.source(storage, "src", null);
+            var plan = new Plan("tenant", workspace, binding.getWorkspaceGeneration(), binding.getStorageId(), "src",
+                    binding.getContextConfigRef(), binding.getContextRevision(), storage.toString(), SessionWorktreeGit.identity(storage),
+                    source.repositoryRelative(), source.offset(), source.commonDirectory(), source.commonIdentity(), null,
+                    source.commit(), id, cwd, cwd, "worktree-managed-" + id);
+            new TransactionTemplate(manager).executeWithoutResult(status -> store.admit("tenant", "actor", "session", plan, location.resolved()));
+            denied(session, "preview");
+            var claim = store.claim(store.due().getFirst(), "owner", 120000);
+            assertThat(store.complete(claim, "owner", "READY", git.prepare(plan), null)).isTrue();
+        }
+        var checkout = resolve(session, "refs");
+        var original = resolve(main, "refs");
+        assertThat(checkout.root()).isEqualTo(storage.resolve(cwd));
+        assertThat(checkout.physicalId()).isEqualTo(original.physicalId());
+        assertThat(checkout.commonId()).isEqualTo(original.commonId());
+        assertThat(checkout.worktreeId()).isNotEqualTo(original.worktreeId());
+        denied(new Locator(null, workspace, cwd), "preview");
+        denied(session, "switchBranch");
+        jdbc.update("UPDATE ma_session_worktree SET revision = revision + 1");
+        stale(session, "createBranch", checkout.target());
+    }
+
+    private Locator session(String cwd) {
+        var binding = files.scope("tenant", "actor", main).binding();
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
+                + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, owner_actor_key)"
+                + " SELECT tenant_id, 'session', 'agent', 0, 0, workspace_id, workspace_generation, storage_id, ?, ?, 1, config_ref, policy_ref, 'actor'"
+                + " FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = ?", cwd, binding.getContextConfigRef(), workspace);
+        return new Locator("session", null, null);
+    }
+
+    private WorkspaceGitAccess.Target resolve(Locator locator, String operation) {
+        return access.resolve("tenant", "actor", locator, operation);
+    }
+
+    private void denied(Locator locator, String operation) {
+        assertThatThrownBy(() -> resolve(locator, operation)).isInstanceOf(ManagedAgentException.class);
+    }
+
+    private void stale(Locator locator, String operation, String target) {
+        assertThatThrownBy(() -> access.recheck("tenant", "actor", locator, operation, target)).isInstanceOf(ManagedAgentException.class);
+    }
+}

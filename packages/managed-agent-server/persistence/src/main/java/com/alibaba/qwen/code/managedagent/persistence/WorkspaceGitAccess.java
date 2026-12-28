@@ -1,0 +1,203 @@
+package com.alibaba.qwen.code.managedagent.persistence;
+
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Scope;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.Objects;
+import java.util.function.BiPredicate;
+
+public final class WorkspaceGitAccess {
+    public record Target(ContextBinding binding, Path root, String physicalId, String commonId,
+            String worktreeId, String target) { }
+
+    private final WorkspaceFileStore files;
+    private final JdbcManagedWorkspaceRegistry registry;
+    private final WorkspaceStorageGuard guard;
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transaction;
+    private final BiPredicate<ContextBinding, String> exclusiveWriters;
+
+    public WorkspaceGitAccess(WorkspaceFileStore files, JdbcManagedWorkspaceRegistry registry,
+            WorkspaceStorageGuard guard, JdbcTemplate jdbc, PlatformTransactionManager manager,
+            BiPredicate<ContextBinding, String> exclusiveWriters) {
+        this.files = files;
+        this.registry = registry;
+        this.guard = guard;
+        this.jdbc = jdbc;
+        this.transaction = new TransactionTemplate(manager);
+        transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.exclusiveWriters = Objects.requireNonNull(exclusiveWriters);
+    }
+
+    public Target resolve(String tenant, String actor, Locator locator, String operation) {
+        if (locator == null || StringUtils.isAnyBlank(tenant, actor, operation)) {
+            throw WorkspaceGitProtocol.invalid();
+        }
+        String family = switch (operation) {
+            case "preview", "stage", "unstage", "commit" -> "preview";
+            case "refs", "createBranch", "switchBranch", "addRemote", "setRemote", "removeRemote" -> "refs";
+            default -> throw WorkspaceGitProtocol.invalid();
+        };
+        try {
+            return transaction.execute(status -> {
+                Scope scope = files.scope(tenant, actor, locator);
+                if (locator.sessionId() != null && !registry.isSessionOwner(tenant, actor, locator.sessionId())) {
+                    throw new ManagedAgentException(404, "session_not_found", "Session not found.");
+                }
+                ContextBinding binding = scope.binding();
+                if (!"LOCAL".equals(scope.kind()) || scope.mountRevision() == null || scope.mountRevision() <= 0
+                        || !binding.getStorageId().matches("created-[0-9a-f]{64}") || registry.isExternal(binding)) {
+                    throw WorkspaceGitProtocol.unsupported();
+                }
+                // Only ROOT OWNER grants cover both the checkout and the common repository.
+                var owner = registry.resolveOwnedDirectory(tenant, actor, binding.getWorkspaceId(), ".").binding();
+                if (owner.getWorkspaceGeneration() != binding.getWorkspaceGeneration()
+                        || !owner.getStorageId().equals(binding.getStorageId())
+                        || !owner.getContextConfigRef().equals(binding.getContextConfigRef())) {
+                    throw WorkspaceGitProtocol.invalidScope();
+                }
+                Path storage = guard.verifiedRoot(binding);
+                String physical = LocalStorageOwners.physicalKey(guard.identity(storage));
+                requireCreated(binding, storage, physical);
+                if (!exclusiveWriters.test(binding, physical)) {
+                    throw WorkspaceGitProtocol.unsupported();
+                }
+                try {
+                    return checkout(actor, locator, operation, family, scope, storage, physical);
+                } catch (IOException | UncheckedIOException | IllegalArgumentException error) {
+                    throw WorkspaceGitProtocol.invalidScope();
+                }
+            });
+        } catch (RuntimeBrokerException error) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+    }
+
+    public void recheck(String tenant, String actor, Locator locator, String operation, String target) {
+        if (!resolve(tenant, actor, locator, operation).target().equals(target)) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+    }
+
+    private void requireCreated(ContextBinding binding, Path root, String physical) {
+        String tenant = binding.getTenantId();
+        String storage = binding.getStorageId();
+        String key = storage.substring("created-".length());
+        if (!("workspace-" + key).equals(binding.getWorkspaceId()) || !root.equals(guard.createdStorageRoot(tenant, storage))) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        var receipts = jdbc.queryForList("SELECT result_json FROM ma_request_receipt WHERE tenant_id = ? AND receipt_key = ?"
+                + " AND namespace = 'WORKSPACE_CREATE' AND state = 'COMPLETED'", String.class, tenant, key);
+        if (receipts.size() != 1) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        var details = WorkspaceCreationRoots.details(receipts.getFirst(), key);
+        var alias = LocalStorageOwners.alias(jdbc, tenant, storage, false);
+        if (details.localRoot() != null || details.sourceWorkspaceId() != null || !storage.equals(details.storageId())
+                || alias == null || !physical.equals(alias.get("physical_id")) || !"REGISTERED".equals(alias.get("registration_state"))
+                || !(alias.get("registration_revision") instanceof Number revision) || revision.longValue() <= 0
+                || !(alias.get("registration_json") instanceof String json)) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        var registration = WorkspaceRecoveryProtocol.parse(json);
+        if (registration.size() != 2 || WorkspaceRecoveryProtocol.positive(registration, "schemaVersion") != 1
+                || !details.registrationId().equals(WorkspaceRecoveryProtocol.uuid(registration, "operationId"))
+                || jdbc.queryForList("SELECT 1 FROM ma_storage_owner WHERE physical_id = ? AND tenant_id = ? AND storage_id = ?"
+                        + " AND mount_completed_operation_id = ? AND (SELECT COUNT(*) FROM ma_storage WHERE physical_id = ?) = 1"
+                        + " AND (SELECT COUNT(*) FROM ma_workspace WHERE tenant_id = ? AND storage_id = ?) = 1",
+                        Integer.class, physical, tenant, storage, details.registrationId(), physical, tenant, storage).size() != 1) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+    }
+
+    private Target checkout(String actor, Locator locator, String operation, String family, Scope scope,
+            Path storage, String physical) throws IOException {
+        ContextBinding binding = scope.binding();
+        String cwd = binding.getCwdRelative();
+        Path root = storage.resolve(cwd).normalize();
+        Path repository = root;
+        String id = "";
+        String revision = "";
+        if (scope.sessionFileScope() != null) {
+            var row = JdbcSessionWorktreeStore.find(jdbc, binding.getTenantId(), locator.sessionId());
+            if (row == null || !"READY".equals(row.state()) || !actor.equals(row.actor()) || row.plan().isSsh()
+                    || !row.workspaceId().equals(binding.getWorkspaceId()) || !row.worktreeId().equals(scope.sessionFileScope().get("worktreeId"))
+                    || !Long.valueOf(row.revision()).equals(scope.sessionFileScope().get("worktreeRevision"))
+                    || "switchBranch".equals(operation)
+                    || jdbc.queryForList("SELECT 1 FROM ma_session_worktree WHERE tenant_id = ? AND session_id = ?"
+                            + " AND storage_id = ? AND physical_id = ? AND revision = ? AND state = 'READY'", Integer.class,
+                            binding.getTenantId(), locator.sessionId(), binding.getStorageId(), physical, row.revision()).size() != 1) {
+                throw WorkspaceGitProtocol.invalidScope();
+            }
+            var plan = row.plan();
+            id = row.worktreeId();
+            revision = Long.toString(row.revision());
+            repository = storage.resolve(plan.repositoryRelative()).normalize();
+            if (!id.matches("[0-9a-f]{32}") || !id.equals(plan.worktreeId()) || !storage.toString().equals(plan.root())
+                    || !binding.getTenantId().equals(plan.tenantId()) || !binding.getWorkspaceId().equals(plan.workspaceId())
+                    || !binding.getStorageId().equals(plan.storageId()) || binding.getWorkspaceGeneration() != plan.workspaceGeneration()
+                    || !binding.getContextConfigRef().equals(plan.contextConfigRef()) || !cwd.equals(plan.cwdRelative())
+                    || !cwd.equals(".qwen-managed-worktrees/" + id) || !cwd.equals(plan.worktreeRoot())
+                    || !repository.resolve(".git").toString().equals(plan.commonDirectory())
+                    || !WorkspaceGitProtocol.path(plan.repositoryRelative())) {
+                throw WorkspaceGitProtocol.invalidScope();
+            }
+        } else if (!".".equals(cwd) && !WorkspaceGitProtocol.path(cwd)) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        for (Path parent = repository; !parent.equals(storage);) {
+            parent = parent.getParent();
+            if (parent == null || !parent.startsWith(storage) || !Files.notExists(parent.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) {
+                throw WorkspaceGitProtocol.invalidScope();
+            }
+        }
+        Path common = repository.resolve(".git");
+        if (!common.equals(common.toRealPath()) || !Files.isDirectory(common.resolve("objects"), LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(common.resolve("refs"), LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(common.resolve("HEAD"), LinkOption.NOFOLLOW_LINKS)
+                || !Files.notExists(common.resolve("commondir"), LinkOption.NOFOLLOW_LINKS)
+                || !Files.notExists(common.resolve("objects/info/alternates"), LinkOption.NOFOLLOW_LINKS)) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        checkTree(root, false);
+        if (!repository.equals(root)) {
+            checkTree(common, true);
+        }
+        String commonId = LocalStorageOwners.physicalKey(guard.identity(common));
+        String checkoutId = root.equals(storage) ? physical : LocalStorageOwners.physicalKey(guard.identity(root));
+        String target = DigestUtils.sha256Hex(String.join("\0", "workspace-git/1", scope.revision(), binding.getContextDigest(),
+                family, physical, commonId, checkoutId, id, revision));
+        return new Target(binding, root, physical, commonId, checkoutId, target);
+    }
+
+    private static void checkTree(Path root, boolean metadata) throws IOException {
+        try (var paths = Files.walk(root, 128)) {
+            var iterator = paths.iterator();
+            int remaining = 100000;
+            while (iterator.hasNext()) {
+                Path path = iterator.next();
+                if (--remaining < 0 || Files.isSymbolicLink(path) || path.getNameCount() - root.getNameCount() >= 128
+                        || ".git".equalsIgnoreCase(path.getFileName().toString()) && !path.equals(root.resolve(".git")) && !path.equals(root)
+                        || (metadata || path.startsWith(root.resolve(".git"))) && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+                        && !Integer.valueOf(1).equals(Files.getAttribute(path, "unix:nlink", LinkOption.NOFOLLOW_LINKS))) {
+                    throw WorkspaceGitProtocol.invalidScope();
+                }
+            }
+        }
+    }
+}
