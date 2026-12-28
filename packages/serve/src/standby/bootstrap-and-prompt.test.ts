@@ -476,8 +476,23 @@ describe('POST /workspaces/:workspace/bootstrap-and-prompt & GET /session/:id/tu
         .status,
     ).toBe(404);
 
-    // sourcePersisted: false or non-default sourceType fails closed (503) and cleans orphan.
+    // modelApplied: false fails closed (422), cleans orphan, and rolls back claim.
     mock.setLastEventId(0);
+    mock.killSessionMock.mockClear();
+    mock.setSpawnOverrides({ modelApplied: false });
+    const badModel = await postBootstrap(app, wsDir, makeBody(wsDir));
+    expect(badModel.status).toBe(422);
+    expect(badModel.body.code).toBe('MODEL_APPLY_FAILED');
+    expect(mock.sendPromptCalls).toHaveLength(0);
+    expect(mock.killSessionMock).toHaveBeenCalledWith(SESSION_1, {
+      requireZeroAttaches: true,
+    });
+    expect(
+      (await authed(app, 'get', `/session/${SESSION_1}/turns/${ATTEMPT_1}`))
+        .status,
+    ).toBe(404);
+
+    // sourcePersisted: false or non-default sourceType fails closed (503) and cleans orphan.
     mock.killSessionMock.mockClear();
     mock.setSpawnOverrides({ sourcePersisted: false });
     const badPersist = await postBootstrap(app, wsDir, makeBody(wsDir));

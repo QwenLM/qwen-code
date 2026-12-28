@@ -63,7 +63,7 @@ import type {
 } from '../workspace-registry.js';
 import {
   requireTrustedWorkspaceRuntime,
-  resolveWorkspaceRuntimeFromParamAsync,
+  resolveWorkspaceRuntimeFromParam,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import {
@@ -620,7 +620,7 @@ export function registerBootstrapAndPromptRoutes(
         res.once('close', onPreDisconnect);
 
         try {
-          const runtime = await resolveWorkspaceRuntimeFromParamAsync(
+          const runtime = resolveWorkspaceRuntimeFromParam(
             deps.workspaceRegistry,
             { params: { workspace: workspaceCwd } } as unknown as Request,
             res,
@@ -628,16 +628,6 @@ export function registerBootstrapAndPromptRoutes(
           );
           if (!runtime) return;
           resolvedRuntime = runtime;
-          if (preAdmissionAborted || isClientDisconnected(res)) {
-            return;
-          }
-          if (isClosing()) {
-            res.status(503).json({
-              code: 'daemon_shutting_down',
-              error: 'Daemon is shutting down.',
-            });
-            return;
-          }
           if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
           if (runtime.provenance === 'live-conversation') {
             res.status(400).json({
