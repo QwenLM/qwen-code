@@ -13,6 +13,10 @@ import { PersonalWorkerDirectoryBrowser } from './PersonalWorkerDirectoryBrowser
 import { setInputValue } from './personal-worker-test-fixtures';
 import type { WorkerGatewayNode } from './worker-gateway-client';
 
+async function flush() {
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+}
+
 function makeNode(
   overrides: Partial<WorkerGatewayNode> = {},
 ): WorkerGatewayNode {
@@ -591,6 +595,96 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
       );
     });
     for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(container.textContent).not.toContain('Allowed roots');
+  });
+
+  it('retries the current root after a listing failure without clearing a probe failure', async () => {
+    const listDirectory = vi.fn(async (_id: string, p: string) => {
+      if (p !== '/Users/alice/Work') throw new Error('gateway down');
+      return {
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: p,
+        directories: [
+          { name: 'child', canonicalPath: '/Users/alice/Work/child' },
+        ],
+        truncated: false,
+      };
+    });
+    const onProbeErrorChange = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={makeNode()}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path="/Users/alice/Work"
+            onPathChange={() => {}}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            probeError="This directory is not available."
+            onProbeErrorChange={onProbeErrorChange}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(flush);
+    const childButton = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'child',
+    )!;
+    await act(async () => {
+      childButton.click();
+      await flush();
+    });
+    expect(container.textContent).toContain('gateway down');
+    onProbeErrorChange.mockClear();
+    listDirectory.mockClear();
+
+    const rootButton = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === '/Users/alice/Work',
+    )!;
+    await act(async () => {
+      rootButton.click();
+      await flush();
+    });
+    expect(listDirectory).toHaveBeenCalledWith(
+      'pwn_1',
+      '/Users/alice/Work',
+      expect.anything(),
+    );
+    expect(onProbeErrorChange).not.toHaveBeenCalled();
+  });
+
+  it('navigates children of a bare Windows drive root case-insensitively', async () => {
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories: [],
+      truncated: false,
+    }));
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={makeNode({ allowedRoots: ['C:\\'] })}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path={'c:\\users\\alice'}
+            onPathChange={() => {}}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            onProbeErrorChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    const navButtons = [...container.querySelectorAll('nav button')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(navButtons.length).toBeGreaterThanOrEqual(3);
     expect(container.textContent).not.toContain('Allowed roots');
   });
 });

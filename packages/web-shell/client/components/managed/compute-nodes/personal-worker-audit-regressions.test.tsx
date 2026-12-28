@@ -1330,6 +1330,7 @@ describe('Personal Worker UX audit regressions', () => {
       'path_unsupported',
       'local_policy_denied',
       'path_too_long',
+      'path_exceeds_1024_characters',
     ];
     for (const code of codes) {
       expect(

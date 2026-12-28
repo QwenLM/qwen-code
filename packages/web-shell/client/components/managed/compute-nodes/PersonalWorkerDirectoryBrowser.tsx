@@ -77,7 +77,9 @@ function isPathWithinRoot(path: string, root: string): boolean {
   const caseInsensitive = /^[A-Za-z]:\//.test(normalizedRoot);
   const left = caseInsensitive ? normalizedPath.toLowerCase() : normalizedPath;
   const right = caseInsensitive ? normalizedRoot.toLowerCase() : normalizedRoot;
-  return left === right || left.startsWith(right === '/' ? '/' : `${right}/`);
+  const prefix =
+    right === '/' ? '/' : right.endsWith('/') ? right : `${right}/`;
+  return left === right || left.startsWith(prefix);
 }
 
 interface BreadcrumbEntry {
@@ -110,7 +112,10 @@ function buildInitialTrail(
       const left = caseInsensitive ? normPath.toLowerCase() : normPath;
       const right = caseInsensitive ? rootNorm.toLowerCase() : rootNorm;
       return (
-        left === right || left.startsWith(right === '/' ? '/' : `${right}/`)
+        left === right ||
+        left.startsWith(
+          right === '/' ? '/' : right.endsWith('/') ? right : `${right}/`,
+        )
       );
     });
   if (!match) return [{ label: rawPath, path: rawPath }];

@@ -1199,12 +1199,100 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     ).toBeNull();
   });
 
+  it('clears a failed probe when switching to another worker node', async () => {
+    const probeDirectory = vi.fn().mockRejectedValue(new Error('gateway down'));
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi.fn().mockResolvedValue({
+          supported: true,
+          nodes: [
+            makeNode({
+              nodeId: 'pwn_alpha',
+              displayName: 'alpha',
+              allowedRoots: ['/srv/alpha'],
+            }),
+            makeNode({
+              nodeId: 'pwn_beta',
+              displayName: 'beta',
+              allowedRoots: ['/srv/beta'],
+            }),
+          ],
+        }),
+        listDirectory: vi.fn().mockResolvedValue({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/srv/alpha',
+          directories: [],
+          truncated: false,
+        }),
+        probeDirectory,
+        createWorkspace: vi.fn(),
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('alpha');
+    await clickButton('Probe directory');
+    const submitButton = () =>
+      [...document.querySelectorAll('button')].find(
+        (item) => item.textContent?.trim() === 'Create workspace',
+      )!;
+    expect(submitButton().disabled).toBe(true);
+
+    const betaOption = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="workspace-remote-node-option"]',
+      ),
+    ].find((item) => item.textContent?.includes('beta'))!;
+    await act(async () => {
+      betaOption.click();
+      await flush();
+    });
+    expect(submitButton().disabled).toBe(false);
+  });
+
+  it('keeps creation blocked after a submit-time probe rejection', async () => {
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
+        listDirectory: vi.fn().mockResolvedValue({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/Users/alice/Work',
+          directories: [],
+          truncated: false,
+        }),
+        probeDirectory: vi.fn().mockRejectedValue(new Error('gateway down')),
+        createWorkspace: vi.fn(),
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('mac-office');
+    await clickButton('Create workspace');
+    await flush();
+    const submitButton = [
+      ...document.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((item) => item.textContent?.trim() === 'Create workspace')!;
+    expect(submitButton.disabled).toBe(true);
+    expect(document.body.textContent).toContain('gateway down');
+    expect(
+      provider.workspaceBinding!.personalWorker!.createWorkspace,
+    ).not.toHaveBeenCalled();
+  });
+
   it('probes an unprobed alias path before creating and submits the canonical remote path', async () => {
     const probeDirectory = vi.fn().mockResolvedValue({
       exists: true,
       isDirectory: true,
       allowed: true,
-      canonicalPath: '/private/var/root/actual',
+      canonicalPath: '/private/var/root/actual ',
     });
     const createPersonalWorkspace = vi.fn().mockResolvedValue({
       workspaceId: 'pw_remote_1',
@@ -1570,6 +1658,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     expect(submitButton().disabled).toBe(false);
     expect(summary()).not.toBeNull();
 
+    await setInputValue('managed-new-workspace-name', 'bad\u0007name');
+    expect(submitButton().disabled).toBe(true);
+    expect(summary()).toBeNull();
+    await setInputValue('managed-new-workspace-name', '');
+    expect(submitButton().disabled).toBe(false);
+
     await setInputValue('managed-personal-worker-path', '');
     expect(submitButton().disabled).toBe(true);
     expect(summary()).toBeNull();
@@ -1625,5 +1719,14 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     await submitForm();
     expect(probeDirectory).not.toHaveBeenCalled();
     expect(createPersonalWorkspace).not.toHaveBeenCalled();
+
+    await selectLocation('mac-office');
+    await setInputValue('managed-personal-worker-path', `${'a'.repeat(1024)} `);
+    await submitForm();
+    expect(probeDirectory).toHaveBeenCalledWith(
+      'pwn_mac_1',
+      'a'.repeat(1024),
+      expect.anything(),
+    );
   });
 });
