@@ -20,7 +20,7 @@ Post-rollout 48-hour CI telemetry (`2026-12-26` – `2026-12-28`) and `scripts/c
 ### Goals
 
 - Split all four monolithic slow test files into focused, self-contained sibling test files (`<= 812` lines each, 100% green under `.github/scripts/check-test-file-size.mjs`) so Vitest parallelizes them across workers and shards.
-- Extract shared test harness and fixture setup into collocated non-test helper modules to minimize boilerplate and keep net PR test growth well below the 2,000-line advisory threshold of `.github/scripts/check-test-growth.mjs` (`~+1,009` net test lines, `0` production lines).
+- Extract shared test harness and fixture setup into collocated non-test helper modules to minimize boilerplate and keep net PR test growth well below the 2,000-line advisory threshold of `.github/scripts/check-test-growth.mjs` (`+940` net test lines, `isFlagged: false`, `isBlocked: false`).
 - Preserve **100% exact test-case and test-title parity** (`326 === 326` `it`/`it.each` calls, zero dropped, zero renamed, zero skipped).
 
 ### Non-Goals / Out of Scope
@@ -51,7 +51,7 @@ Following the proven pattern from PR #22424, each monolithic suite keeps its ori
 
 - **Test-case drop or rename risk**: Mitigated via a TypeScript compiler-API AST parity script comparing `origin/main` against `HEAD` across all 4 tracks (`4 + 61 + 82 + 179 = 326 === 326` exact call kind + title parity).
 - **Unused-import / type-only import / formatting lint regressions**: Mitigated by running an AST import/binding audit (0 unused imports, 0 type-only value imports, 0 broken relative paths, 0 comma-joined `let` declarations) and `prettier --check` across all 28 touched/created files.
-- **CI test-size & test-growth gates**: Every split test file is `<= 812` lines (`red: []`, `yellow: []` in `check-test-file-size.mjs`) and net test growth across `packages/` is `~+1,009` lines (below the 2,000-line advisory threshold in `check-test-growth.mjs`).
+- **CI test-size & test-growth gates**: Every split test file is `<= 812` lines (`red: []`, `yellow: []` in `check-test-file-size.mjs`) and net test growth across `packages/` is `+940` lines (below the 2,000-line advisory threshold in `check-test-growth.mjs`).
 
 ## Validation Plan
 

@@ -20,7 +20,7 @@
 ### 目标
 
 - 将上述四个最慢单体测试文件拆分为聚焦、自包含的同级测试文件（每个文件均 `<= 812` 行，在 `.github/scripts/check-test-file-size.mjs` 下 100% 为绿色），使 Vitest 能够在多 worker 与多分片间充分并行。
-- 将公共测试夹具与 setup 逻辑提取到同级非测试 helper 模块中，减少重复样板代码，使 PR 净增测试行数远低于 `.github/scripts/check-test-growth.mjs` 的 2,000 行提示阈值（约 `+1,009` 行净增测试代码，`0` 行生产代码）。
+- 将公共测试夹具与 setup 逻辑提取到同级非测试 helper 模块中，减少重复样板代码，使 PR 净增测试行数远低于 `.github/scripts/check-test-growth.mjs` 的 2,000 行提示阈值（`+940` 行净增测试代码，`isFlagged: false`，`isBlocked: false`）。
 - 保证 **100% 精确用例数与标题一致**（`326 === 326` 个 `it`/`it.each` 调用，零丢弃、零改名、零跳过）。
 
 ### 非目标 / 范围之外
@@ -51,7 +51,7 @@
 
 - **用例遗漏或改名风险**：通过 TypeScript 编译器 API 编写 AST 一致性脚本，逐一比对 `origin/main` 与 `HEAD` 的全部 4 条拆分轨道（`4 + 61 + 82 + 179 = 326 === 326` 个调用类型与标题完全一致）。
 - **未使用导入 / 类型导入 / 格式回归风险**：对全部 28 个新增或修改文件执行 AST 导入与绑定审计（0 未使用导入、0 应为 `import type` 的值导入、0 断链相对路径、0 逗号拼接 `let` 声明）并运行 `prettier --check`。
-- **CI 测试体积与增长守卫**：全部拆分测试文件均 `<= 812` 行（`check-test-file-size.mjs` 输出 `red: []`、`yellow: []`），`packages/` 下净增测试行数约 `+1,009` 行（低于 `check-test-growth.mjs` 的 2,000 行提示阈值）。
+- **CI 测试体积与增长守卫**：全部拆分测试文件均 `<= 812` 行（`check-test-file-size.mjs` 输出 `red: []`、`yellow: []`），`packages/` 下净增测试行数为 `+940` 行（低于 `check-test-growth.mjs` 的 2,000 行提示阈值）。
 
 ## 验证计划
 
