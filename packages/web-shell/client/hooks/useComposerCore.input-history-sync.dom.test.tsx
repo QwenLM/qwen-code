@@ -301,6 +301,10 @@ describe('useComposerCore cross-device input history sync', () => {
       .slice(TABLE_PREVIEW_PREFIX.length)
       .replaceAll('":', '": ');
     const cell = preview.slice(preview.indexOf('CONFIDENTIAL-alpha'));
+    const basis = preview.slice(
+      preview.indexOf('"rowBasis"'),
+      preview.indexOf(',"rowCount"'),
+    );
 
     for (const action of ['submit', 'save draft']) {
       it.each([
@@ -308,6 +312,13 @@ describe('useComposerCore cross-device input history sync', () => {
         ['row suffix', row, false],
         ['row suffix after remount', row, true],
         ['cell suffix', cell, false],
+        ['question above a partial cell', cell.slice(2), false, true],
+        ['question above a remounted partial cell', cell.slice(2), true, true],
+        [
+          'fragment requiring the remembered preview',
+          `note ${basis},"rows":[1 hm`,
+          false,
+        ],
         ['space-edited fragment after remount', fragment, true],
         ['spaced JSON after remount', spaced, true],
         [
@@ -322,7 +333,7 @@ describe('useComposerCore cross-device input history sync', () => {
         ],
       ] as const)(
         `keeps only the question on ${action} for %s`,
-        async (_, snapshot, remount) => {
+        async (_, snapshot, remount, questionFirst = false) => {
           const onSubmit = vi.fn();
           const recordInputHistory = vi.fn().mockResolvedValue(undefined);
           let revision = 0;
@@ -339,7 +350,9 @@ describe('useComposerCore cross-device input history sync', () => {
             client: makeFakeClient(),
           };
           await mount({ onSubmit });
-          const edited = `${snapshot}\n\ncompare`;
+          const edited = questionFirst
+            ? `compare\n${snapshot}`
+            : `${snapshot}\n\ncompare`;
           act(() => {
             latest!.handle.setText(original);
             latest!.handle.restoreInputAnnotations?.(

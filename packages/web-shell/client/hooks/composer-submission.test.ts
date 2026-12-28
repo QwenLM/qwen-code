@@ -354,10 +354,39 @@ it('strips a parser-unvalidated mid-line fragment via known previews', () => {
 
 it('strips a surviving known-preview suffix after deleting its prefix', () => {
   const preview = previewTag('CONFIDENTIAL-alpha').serialized!;
-  const edited = preview.slice(preview.indexOf('{"row":2'));
-  expect(withoutRestoredSnapshots(`${edited}\n\ncompare`, [], [preview])).toBe(
-    'compare',
-  );
+  const edited = 'compare\n' + preview.slice(preview.lastIndexOf('filters'));
+  expect(withoutRestoredSnapshots(edited, [])).toBe(edited);
+  expect(withoutRestoredSnapshots(edited, [], [preview])).toBe('compare');
+});
+
+it('keeps a question directly above a partial sample with or without a cache', () => {
+  const values = [
+    [100, 'East'],
+    [200, 'West'],
+  ];
+  const preview = selectionTag(
+    {
+      source: 'XLSX',
+      columns: [0, 1],
+      rowCount: 2,
+      sourceRow: (index) => index + 1,
+      heading: () => 'heading',
+      value: (i, j) => values[i]![j]!,
+    },
+    'en',
+  ).serialized!;
+  const check = (question: string, row: string) => {
+    const edited = `${question}\n${row}`;
+    expect(withoutRestoredSnapshots(edited, [])).toBe(question);
+    expect(withoutRestoredSnapshots(edited, [], [preview])).toBe(question);
+  };
+  const rows = preview.slice(preview.indexOf('100'));
+  expect(rows.indexOf('West')).toBeGreaterThan(0);
+  for (let i = 0; i <= rows.indexOf('West'); i++) {
+    check('Why did Q3 drop?', rows.slice(i));
+  }
+  check('What does {"rows":[2]} mean?', rows.replace('100,', '100,\n'));
+  check('Explain:', rows.replace('100,', '100\n,'));
 });
 
 it('strips all surviving sample rows without a cached preview', () => {

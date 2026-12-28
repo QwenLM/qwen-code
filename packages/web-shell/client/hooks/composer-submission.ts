@@ -322,11 +322,27 @@ function fragmentStart(text: string, from: number, key: number): number {
       const row = /(?:\{\s*)?"row"\s*:\s*\d+\s*,\s*"values"\s*:\s*\[/.exec(
         rows,
       );
-      if (row && !/\]\s*}\s*,\s*$/.test(rows.slice(0, row.index))) {
-        return start + row.index;
+      if (row) {
+        const prefix = rows.slice(0, row.index);
+        if (!/\]\s*}\s*,\s*$/.test(prefix)) {
+          return start + prefix.replace(/(?:^|\n)\s*}?\s*,\s*$/, '').length;
+        }
       }
-      const boundary = rows.split(/\]\s*}/, 1)[0]!.lastIndexOf('\n\n');
-      return start + (boundary < 0 ? 0 : boundary + 2);
+      // Only cross a line break when the surrounding JSON continues the
+      // same values array. A question can be on the very previous line.
+      const firstRow = rows.split(/\]\s*}\s*,\s*\{\s*"row"/, 1)[0]!;
+      let boundary = firstRow.lastIndexOf('\n');
+      while (boundary >= 0) {
+        const previous = firstRow.slice(0, boundary).trimEnd();
+        const next = firstRow.slice(boundary + 1).trimStart();
+        const continued =
+          /(?:,|\[|"values"\s*:)$/.test(previous) ||
+          (/^(?:[,:]|$)/.test(next) &&
+            /(?:"|\d|true|false|null)$/.test(previous));
+        if (!continued) break;
+        boundary = previous.lastIndexOf('\n');
+      }
+      return start + boundary + 1;
     }
   }
   return previewLineStart(text, key);
