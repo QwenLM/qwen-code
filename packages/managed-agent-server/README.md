@@ -257,6 +257,15 @@ structures retain the legacy text fallback; private fields are excluded.
 See the complete design:
 [English](../../docs/design/2026-10-19-managed-inline-tool-details.md) |
 [简体中文](../../docs/design/2026-10-19-managed-inline-tool-details.zh-CN.md).
+Multiple expanded cards in one Session can be queried together through
+`/api/agent/web-shell/v1/tool-details/batch-get` (up to 20 `itemIds` per batch,
+deduplicated within the limit, total response capped at 1 MiB UTF-8 JSON, served
+from one bounded backward history scan of up to 512 transactions and 16 MiB).
+Each entry is keyed by `itemId` with closed status `available`, `unavailable`
+(covering missing records and IDs from another Session without existence leaks),
+or `limit_exceeded`. See
+[English](../../docs/design/2026-12-28-managed-tool-details-batch.md) |
+[简体中文](../../docs/design/2026-12-28-managed-tool-details-batch.zh-CN.md).
 
 ## Tool publication storage
 
