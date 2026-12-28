@@ -179,6 +179,12 @@ async function fixture(singleEvent = false) {
   const run = vi
     .spyOn(model, 'completeInboxDecision')
     .mockResolvedValue(reply(dispatch));
+  vi.spyOn(model, 'completeInboxDecisionWithUsage').mockImplementation(
+    async (...args) => ({
+      text: await model.completeInboxDecision(...args),
+      metadata: { configuredModel: 'm', outputTokens: 7 },
+    }),
+  );
   const archiveSession = vi.fn(
     async (
       _runtime: typeof rt,
@@ -301,6 +307,78 @@ async function fixture(singleEvent = false) {
     pass,
   };
 }
+
+it('captures only structured observations before hold, even if logging fails', async () => {
+  const f = await fixture();
+  f.settings.mode = 'observe';
+  f.settings.learning = { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true };
+  const outcome = vi.fn();
+  f.deps.onCaseOutcome = outcome;
+  let atCapture: ReturnType<typeof f.current> | undefined;
+  const capture = vi.fn(() => {
+    atCapture = f.current();
+    throw new Error('unavailable');
+  });
+  f.deps.onObservation = capture;
+  const c = await f.decide();
+  expect(capture).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: c.workspaceId,
+    caseId: c.id,
+    caseRevision: c.revision - 1,
+    ...dispatch,
+    prSignals: expect.arrayContaining(['failingCi', 'conflict']),
+    usage: { configuredModel: 'm', outputTokens: 7 },
+  });
+  expect(atCapture).toMatchObject({
+    state: 'analyzing',
+    revision: c.revision - 1,
+  });
+  expect(c.state).toBe('awaiting_user');
+  expect(c.decision).toBeUndefined();
+  expect(f.store.get(c.id).history.at(-1)?.reason).toBe('simulated');
+  expect(f.hooks().work()).toEqual([]);
+  expect(f.admit).not.toHaveBeenCalled();
+  expect(outcome).not.toHaveBeenCalled();
+});
+
+it.each(['disabled', 'invalid', 'automatic'])(
+  'skips observation for %s',
+  async (kind) => {
+    const f = await fixture();
+    if (kind !== 'automatic') f.settings.mode = 'observe';
+    f.settings.learning = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: kind !== 'disabled',
+    };
+    const capture = vi.fn();
+    f.deps.onObservation = capture;
+    await f.decide(kind === 'invalid' ? { action: 'unknown' } : dispatch);
+    expect(capture).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['learning', 'scope', 'case'])(
+  'drops an observation when %s changes during planning',
+  async (change) => {
+    const f = await fixture();
+    f.settings.mode = 'observe';
+    f.settings.learning = { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true };
+    const capture = vi.fn();
+    f.deps.onObservation = capture;
+    f.run.mockImplementationOnce(async () => {
+      if (change === 'learning')
+        f.settings.learning = DEFAULT_INBOX_AGENT_LEARNING;
+      if (change === 'scope') f.settings.workspaceIds = [];
+      if (change === 'case') f.store.hold(f.id, f.current().revision, 'stale');
+      return reply(dispatch);
+    });
+    const hooks = f.hooks();
+    await hooks.decide(hooks.work()[0]!, 1, sig());
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(capture).not.toHaveBeenCalled();
+    expect(f.current().decision).toBeUndefined();
+  },
+);
 
 async function archiveReady(
   f: Awaited<ReturnType<typeof fixture>>,
