@@ -59,6 +59,7 @@ export interface LinkedLaunchRequest extends LinkedWorkspace {
   sessionId?: string;
   name?: string;
   model?: string;
+  reasoningEffort?: string;
   callerReasoningEffort?: string;
 }
 
@@ -252,7 +253,10 @@ export async function resolveLinkedWorkspace(
   selector: string,
   signal?: AbortSignal,
   requireFollowUp = false,
-  capabilities?: { callerReasoningEffort?: boolean },
+  capabilities?: {
+    callerReasoningEffort?: boolean;
+    requestedReasoningEffort?: boolean;
+  },
 ): Promise<LinkedWorkspace> {
   // The URL policy is checked before anything is sent.
   const url = endpoint(link, 'daemon-link/sub-sessions/resolve');
@@ -294,6 +298,8 @@ export async function resolveLinkedWorkspace(
   if (capabilities) {
     capabilities.callerReasoningEffort =
       body['supportsCallerReasoningEffort'] === true;
+    capabilities.requestedReasoningEffort =
+      body['supportsRequestedReasoningEffort'] === true;
   }
   return {
     workspaceId: body['workspaceId'] as string,

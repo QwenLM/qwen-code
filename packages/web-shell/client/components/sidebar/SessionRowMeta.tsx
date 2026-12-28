@@ -33,7 +33,7 @@ export interface SessionRowMetaProps {
   gitTitle?: string;
   worktreeLabel?: string;
   /**
-   * Compact stack-position pill for a stacked child row. Desktop keeps it in
+   * Compact stack-position pill for a stacked row. Desktop keeps it in
    * the title line beside the tree toggle; touch puts it on the secondary meta
    * line, and only when that line already exists — a stack marker alone must
    * not turn a single-line phone row into two.
