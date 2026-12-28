@@ -1415,4 +1415,21 @@ describe('retryWithBackoff - retry wait notifications', () => {
     await vi.runAllTimersAsync();
     await expect(promise).resolves.toBe('ok');
   });
+
+  it('honors Retry-After header for HTTP 529 overloaded responses', async () => {
+    const { events, run } = observe();
+    const fn = vi
+      .fn()
+      .mockRejectedValueOnce(retryAfterError(529, 8))
+      .mockResolvedValue('recovered-529');
+    const promise = run(() =>
+      retryWithBackoff(fn, { maxAttempts: 3, initialDelayMs: 1_500 }),
+    );
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(fn).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(promise).resolves.toBe('recovered-529');
+    expect(fn).toHaveBeenCalledTimes(2);
+    expect(events[0]).toMatchObject({ phase: 'start', delayMs: 8_000 });
+  });
 });

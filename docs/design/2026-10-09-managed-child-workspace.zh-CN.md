@@ -58,7 +58,7 @@ Issue #13753 要求三项：
     - W0e 的 `releaseLost` 识别维护形态不属于丢失的 binding，会跳过它，而不是当作损坏拒绝。
     - 获取 hold 要求该行当前的 claim generation，在同一事务中加锁读取：claim 已被其他 worker 接管的 worker 会被拒绝，新的 claimant 可以替换带有自己 `maintenance_id` 的 hold。过期 worker 的释放带着它旧的 claim generation，所以永远释放不了新的 hold。claim 已过期但仍是当前 generation 的 worker 可以拿到 hold；一旦没有人再续期该 claim，scan 就会释放它。
     - hold 与 Runtime claim 经过同样的 W1a storage 守卫检查。
-    - hold 比它的步骤活得更久，但最多只到下一次 scan：scan 首先释放每一个其 child Workspace 已无存活 claim 的 hold，即 worker 在最后一个步骤之后死亡或未能释放的情形。无论能力开启与否，每台主机都会这样做，因为它不需要 Git，而且没有别的东西能释放那个 storage。在能力开启的主机上，其 child Workspace 仍处于步骤状态的 hold 会被保留：scan 会续做那一行，其新的 claimant 接管该 hold，因此不会有 tool turn 插入其间。能力关闭的主机要等该 claim 过期 4 分钟（claim 时长的两倍）之后才释放这种 hold，先留给能运行步骤的主机处理。主机按自己的时钟判断 claim 是否过期，所以各主机的时钟偏差必须小于 claim 的续期余量（约 80 秒）。
+    - hold 比它的步骤活得更久，但最多只到下一次 scan：scan 首先释放每一个其 child Workspace 已无存活 claim 的 hold，即 worker 在最后一个步骤之后死亡或未能释放的情形。无论能力开启与否，每台主机都会这样做，因为它不需要 Git，而且没有别的东西能释放那个 storage。在能力开启的主机上，其 child Workspace 仍处于步骤状态的 hold 会被保留：scan 会续做那一行，其新的 claimant 接管该 hold，因此不会有 tool turn 插入其间。能力关闭的主机要等该 claim 过期 4 分钟（claim 时长的两倍）之后才释放这种 hold，先留给能运行步骤的主机处理。所有主机都按数据库时钟判断 claim 是否过期（[2026-12-22-managed-claim-database-clock](2026-12-22-managed-claim-database-clock.zh-CN.md)）。
     - W1c storage 迁移把不处于 `merged`、`discarded`、`failed` 或 `conflicted` 的 child Workspace 计为未结束的工作，因为它的 worktree 记录了 storage 根的绝对路径。
     - 与 `shared` child 的 tool turn 一样，当父的 Hook catalog 或 MCP owner 在整个 Session 期间持有 storage 时，步骤会等待。Agent 工具在这种状态下已经拒绝 launch child（H4b），I2 保留这一拒绝。
 11. **Git 以加固方式运行，因为模型可以写仓库。** 每条命令运行时：

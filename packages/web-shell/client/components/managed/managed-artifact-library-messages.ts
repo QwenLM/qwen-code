@@ -20,6 +20,23 @@ export const ARTIFACT_LIBRARY_MESSAGES_EN: Record<string, string> = {
   'managed.artifactLibrary.refresh': 'Refresh',
   'managed.artifactLibrary.close': 'Close',
 };
+export const ARTIFACT_LIBRARY_MESSAGES_JA: Record<string, string> = {
+  'managed.artifactLibrary.title': 'アーティファクトライブラリ',
+  'managed.artifactLibrary.description':
+    'このワークスペースの各セッションで生成されたアーティファクトを新しい順に表示します。',
+  'managed.artifactLibrary.empty':
+    'このワークスペースではまだ成果物が生成されていません。',
+  'managed.artifactLibrary.unavailable':
+    'このサーバーではアーティファクトライブラリを利用できません。',
+  'managed.artifactLibrary.workspaceGone':
+    'このワークスペースはあなたのアカウントでは利用できなくなりました。',
+  'managed.artifactLibrary.loadFailed':
+    'アーティファクトライブラリを読み込めませんでした:',
+  'managed.artifactLibrary.unavailableBadge': '利用不可',
+  'managed.artifactLibrary.sessionFallback': 'セッション',
+  'managed.artifactLibrary.refresh': '更新',
+  'managed.artifactLibrary.close': '閉じる',
+};
 
 export const ARTIFACT_LIBRARY_MESSAGES_ZH: Record<string, string> = {
   'managed.artifactLibrary.title': '产物库',

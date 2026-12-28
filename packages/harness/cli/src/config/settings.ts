@@ -430,6 +430,19 @@ function injectEnvironment(key: string, value: string): void {
   process.env[key] = value;
 }
 
+/** Return a shallow copy of `process.env` excluding variables currently injected from `.env`. */
+export function getBaseProcessEnvironment(): NodeJS.ProcessEnv {
+  const snapshot: NodeJS.ProcessEnv = { ...process.env };
+  if (environmentOwner === process.env) {
+    for (const [key, { previous, injected }] of loadedEnvironment) {
+      if (snapshot[key] !== injected) continue;
+      if (previous === undefined) delete snapshot[key];
+      else snapshot[key] = previous;
+    }
+  }
+  return snapshot;
+}
+
 /** 项目运行环境退出后，仅恢复 CLI 仍持有的注入值，不覆盖其他来源的更新。 */
 export function restoreLoadedEnvironment(): void {
   if (environmentOwner === process.env) {
@@ -448,16 +461,31 @@ export function loadEnvironment(
   workspaceDir: string,
   isWorkspaceTrustedFn = isWorkspaceTrusted,
 ): void {
-  const envFilePath = findEnvFile(workspaceDir);
-  const trustResult = isWorkspaceTrustedFn(settings, workspaceDir);
+  const trusted = isWorkspaceTrustedFn(settings, workspaceDir).isTrusted ?? false;
+  for (const [key, value] of Object.entries(
+    readEnvironment(workspaceDir, trusted, process.env),
+  )) {
+    injectEnvironment(key, value);
+  }
+}
 
-  const isTrusted = trustResult.isTrusted ?? false;
+export function readEnvironment(
+  workspaceDir: string,
+  isTrusted: boolean,
+  host: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const envFilePath = findEnvFile(workspaceDir);
+  const values: Record<string, string> = {};
 
   if (envFilePath) {
     // Parse explicitly so values already supplied by the host or shell keep precedence.
     try {
       const envFileContent = fs.readFileSync(envFilePath, 'utf-8');
       const parsedEnv = dotenv.parse(envFileContent);
+      // A plain snapshot loses process.env's case-insensitive lookup on Windows.
+      const windowsKeys = process.platform === 'win32'
+        ? new Set(Object.keys(host).map((name) => name.toUpperCase()))
+        : undefined;
 
       const resolvedEnvFilePath = normalizePath(envFilePath);
       const isProjectExecutionEnvFile =
@@ -500,8 +528,9 @@ export function loadEnvironment(
           }
 
           // Load variable only if it's not already set in the environment.
-          if (!Object.hasOwn(process.env, key)) {
-            injectEnvironment(key, value);
+          if (!(windowsKeys?.has(processOnlyKey) ?? Object.hasOwn(host, key))) {
+            values[key] = value;
+            windowsKeys?.add(processOnlyKey);
           }
         }
       }
@@ -509,6 +538,7 @@ export function loadEnvironment(
       // Errors are ignored to match the behavior of `dotenv.config({ quiet: true })`.
     }
   }
+  return values;
 }
 
 export type SettingSource = 'user' | 'project' | 'local';

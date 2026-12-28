@@ -435,7 +435,9 @@ function getStandaloneInstallInfo(
     isStandalone: true,
     standaloneDir: installDir,
     updateMessage: realPath.endsWith('/lib/qwen-aot')
-      ? 'Use the preview bin/qwen update --target-version <version> with a matching AOT archive.'
+      ? isAutoUpdateEnabled
+        ? 'Standalone install detected. Attempting to automatically update now...'
+        : 'Use the preview bin/qwen update to update from the isolated Bun AOT preview channel.'
       : isAutoUpdateEnabled
         ? 'Standalone install detected. Attempting to automatically update now...'
         : `${STANDALONE_UPDATE_PREFIX}${updateCommand}`,

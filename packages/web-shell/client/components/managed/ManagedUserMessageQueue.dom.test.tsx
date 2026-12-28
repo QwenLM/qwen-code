@@ -4,6 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ManagedUserMessageQueue } from './ManagedUserMessageQueue';
 import type { ManagedUserMessageSnapshot } from './use-managed-user-messages';
+import {
+  expandPromptWithReplyQuotes,
+  formatReplyQuoteBlock,
+} from '../../utils/reply-quote';
+import { replyQuote } from '../../test/replyQuoteHelper';
 
 vi.mock('../../i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 (
@@ -31,6 +36,14 @@ afterEach(() => {
     container.remove();
   }
 });
+const pinnedResource = {
+  type: 'resource' as const,
+  resource: {
+    uri: 'managed-input:///notes.md',
+    mimeType: 'text/markdown',
+    text: 'pinned content',
+  },
+};
 const snapshot: ManagedUserMessageSnapshot = {
   paused: false,
   messages: [
@@ -39,17 +52,7 @@ const snapshot: ManagedUserMessageSnapshot = {
       sequence: 1,
       revision: 3,
       state: 'queued',
-      input: [
-        { type: 'text', text: 'original' },
-        {
-          type: 'resource',
-          resource: {
-            uri: 'managed-input:///notes.md',
-            mimeType: 'text/markdown',
-            text: 'pinned content',
-          },
-        },
-      ],
+      input: [{ type: 'text', text: 'original' }, pinnedResource],
     },
   ],
 };
@@ -61,6 +64,27 @@ function button(container: HTMLElement, label: string) {
   return found;
 }
 describe('ManagedUserMessageQueue', () => {
+  it('shows attachment names alongside quoted body previews', () => {
+    const quote = replyQuote(
+      'assistant-queue-attachment',
+      'Quoted attachment excerpt',
+    );
+    const rawPrompt = expandPromptWithReplyQuotes([quote], 'Why?');
+    const { container } = render({
+      paused: false,
+      messages: [
+        {
+          ...snapshot.messages[0],
+          input: [{ type: 'text', text: rawPrompt }, pinnedResource],
+        },
+      ],
+    });
+    expect(container.textContent).toContain('Why?');
+    expect(container.textContent).toContain('Quoted attachment excerpt');
+    expect(container.textContent).toContain('notes.md');
+    expect(container.textContent).not.toContain('qwen-quote://');
+  });
+
   it('withdraws using the exact message revision', async () => {
     const { container, command } = render(snapshot);
     await act(async () => button(container, 'managed.queue.withdraw').click());
@@ -117,6 +141,57 @@ describe('ManagedUserMessageQueue', () => {
     });
     expect(container.querySelectorAll('button')).toHaveLength(0);
   });
+  it('separates quote metadata from editable body and enforces expanded length', async () => {
+    const quote = replyQuote('assistant-queued-quote', 'Quoted queued excerpt');
+    const rawPrompt = expandPromptWithReplyQuotes([quote], 'Why?');
+    const { container, command } = render({
+      paused: false,
+      messages: [
+        {
+          ...snapshot.messages[0],
+          input: [{ type: 'text', text: rawPrompt }],
+        },
+      ],
+    });
+    expect(container.textContent).not.toContain('qwen-quote://');
+    expect(container.textContent).toContain('Quoted queued excerpt');
+    expect(container.textContent).toContain('Why?');
+    act(() => button(container, 'managed.queue.edit').click());
+    const textarea = container.querySelector('textarea')!;
+    expect(textarea.value).toBe('Why?');
+    const setValue = (value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(textarea, value);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const blockLength = formatReplyQuoteBlock(quote).length;
+
+    act(() => setValue('x'.repeat(60001 - blockLength - 2)));
+    await act(async () => button(container, 'managed.queue.save').click());
+    expect(command).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'replyQuote.promptTooLong',
+    );
+
+    const body = 'y'.repeat(60000 - blockLength - 2);
+    act(() => setValue(body));
+    await act(async () => button(container, 'managed.queue.save').click());
+    expect(command).toHaveBeenCalledWith({
+      action: 'edit',
+      messageId: 'umsg_1',
+      expectedRevision: 3,
+      input: [
+        {
+          type: 'input_text',
+          text: expandPromptWithReplyQuotes([quote], body),
+        },
+      ],
+    });
+  });
+
   it('allows withdrawing a context mismatch that was never dispatched', async () => {
     const { container, command } = render({
       paused: true,

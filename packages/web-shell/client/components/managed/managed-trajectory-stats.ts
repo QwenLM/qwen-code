@@ -6,11 +6,14 @@
 
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import type { TrajectorySummarySupplement } from '../../trajectory/summarizeTrajectory';
+import { isInternalTelemetryPromptId } from './managed-agent-provider';
 import type {
   ManagedAgentProvider,
   ManagedAgentRequestOptions,
   ManagedAgentSessionEvent,
   ManagedDiagnosticStats,
+  ManagedModelTelemetryAttempt,
+  ManagedSessionModelTelemetry,
 } from './managed-agent-provider';
 
 export type { TrajectorySummarySupplement };
@@ -41,6 +44,112 @@ function isUsableStats(
  * Reads the Managed session's diagnostic model statistics without letting
  * transient or unauthorized failures break transcript rendering.
  */
+export async function readManagedTrajectoryModelTelemetry(
+  provider: ManagedAgentProvider,
+  sessionId: string,
+  request: ManagedAgentRequestOptions,
+): Promise<ManagedSessionModelTelemetry | undefined> {
+  if (typeof provider.diagnostics?.getModelTelemetry !== 'function') {
+    return undefined;
+  }
+  try {
+    const telemetry = await provider.diagnostics.getModelTelemetry(
+      sessionId,
+      request,
+    );
+    if (
+      !telemetry ||
+      telemetry.schemaVersion !== 1 ||
+      telemetry.sessionId !== sessionId ||
+      !Array.isArray(telemetry.attempts)
+    ) {
+      return undefined;
+    }
+    return telemetry;
+  } catch {
+    return undefined;
+  }
+}
+
+function nonNegativeSafeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function attemptUsageFrame(
+  sessionId: string,
+  attempt: ManagedModelTelemetryAttempt,
+): DaemonEvent | undefined {
+  const inputTokens = nonNegativeSafeInt(attempt.inputTokens);
+  const outputTokens =
+    nonNegativeSafeInt(attempt.candidatesTokens) ??
+    nonNegativeSafeInt(attempt.outputTokens);
+  if (inputTokens === undefined && outputTokens === undefined) {
+    return undefined;
+  }
+  const cachedReadTokens = nonNegativeSafeInt(attempt.cachedTokens);
+  return {
+    v: 1,
+    type: 'session_update',
+    data: {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: {
+          'qwen.session.recordId': attempt.executionId,
+          usage: {
+            ...(inputTokens !== undefined ? { inputTokens } : {}),
+            ...(outputTokens !== undefined ? { outputTokens } : {}),
+            ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
+          },
+        },
+      },
+    },
+  };
+}
+
+function attemptTimingFrame(
+  sessionId: string,
+  attempt: ManagedModelTelemetryAttempt,
+): DaemonEvent {
+  const durationMs = nonNegativeSafeInt(attempt.durationMs) ?? 0;
+  const startedAt =
+    nonNegativeSafeInt(attempt.startedAt) ??
+    Math.max(0, attempt.at - durationMs);
+  const ttftMs = nonNegativeSafeInt(attempt.ttftMs);
+  const firstVisibleOffsetMs = nonNegativeSafeInt(attempt.firstVisibleOffsetMs);
+  const status: 'ok' | 'error' = attempt.outcome === 'success' ? 'ok' : 'error';
+  return {
+    v: 1,
+    type: 'session_update',
+    data: {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: {
+          'qwen.session.recordId': attempt.executionId,
+          timing: {
+            kind: 'request',
+            executionId: attempt.executionId,
+            model: attempt.model,
+            durationMs,
+            startedAt,
+            ...(ttftMs !== undefined ? { ttftMs } : {}),
+            ...(firstVisibleOffsetMs !== undefined &&
+            firstVisibleOffsetMs <= durationMs
+              ? { firstVisibleOffsetMs }
+              : {}),
+            status,
+          },
+        },
+      },
+    },
+  };
+}
+
 export async function readManagedTrajectoryStats(
   provider: ManagedAgentProvider,
   sessionId: string,
@@ -122,6 +231,10 @@ function requestTimingFrame(
   sessionId: string,
   statistics: ManagedStatisticsSnapshot,
   sample: ManagedRecentSample,
+  override?: {
+    readonly recordId?: string;
+    readonly subagentId?: string;
+  },
 ): DaemonEvent {
   const startedAt = Math.max(0, sample.at - sample.durationMs);
   const model = resolveModelLabel(statistics, sample.modelKey);
@@ -135,10 +248,13 @@ function requestTimingFrame(
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: '' },
         _meta: {
-          'qwen.session.recordId': sample.executionId,
+          'qwen.session.recordId': override?.recordId ?? sample.executionId,
           timing: {
             kind: 'request',
             executionId: sample.executionId,
+            ...(override?.subagentId !== undefined
+              ? { subagentId: override.subagentId }
+              : {}),
             model,
             durationMs: sample.durationMs,
             startedAt,
@@ -212,14 +328,10 @@ export function planManagedRequestTimingInsertions(
     isLatestPage: boolean;
     hasMore: boolean;
     newerPageMinAt?: number;
+    modelTelemetry?: ManagedSessionModelTelemetry | null;
   },
 ): PositionedRequestFrame[] {
-  if (!isUsableStats(stats) || transcriptEvents.length === 0) return [];
-  const { statistics } = stats;
-  const mainSamples = statistics.recent.filter(
-    (sample) => sample.source === 'main',
-  );
-  if (mainSamples.length === 0) return [];
+  if (transcriptEvents.length === 0) return [];
 
   const timedEvents: Array<{
     at: number;
@@ -250,31 +362,21 @@ export function planManagedRequestTimingInsertions(
     timedEvents[0]!.at,
   );
   const firstTurnStart = timedEvents.find((entry) => entry.isTurnStart);
-
-  const sorted = [...mainSamples].sort((a, b) => {
-    const startA = Math.max(0, a.at - a.durationMs);
-    const startB = Math.max(0, b.at - b.durationMs);
-    return startA - startB || a.at - b.at;
-  });
-
   const singlePageSession = options.isLatestPage && !options.hasMore;
-  const insertions: PositionedRequestFrame[] = [];
 
-  for (const sample of sorted) {
-    const startedAt = Math.max(0, sample.at - sample.durationMs);
-    if (!singlePageSession) {
-      const owned =
-        startedAt >= pageMinAt &&
-        (options.newerPageMinAt !== undefined
-          ? startedAt < options.newerPageMinAt
-          : options.isLatestPage
-            ? true
-            : startedAt <= pageMaxAt);
-      if (!owned) continue;
-    }
-    // Anchor inside the turn that was active when this request started; never
-    // place before the first user turn of a single-page session so we do not
-    // open a spurious partial turn ahead of turn 1.
+  const isOwnedByPage = (startedAt: number): boolean => {
+    if (singlePageSession) return true;
+    return (
+      startedAt >= pageMinAt &&
+      (options.newerPageMinAt !== undefined
+        ? startedAt < options.newerPageMinAt
+        : options.isLatestPage
+          ? true
+          : startedAt <= pageMaxAt)
+    );
+  };
+
+  const resolveAnchor = (startedAt: number): number => {
     let anchor: number | undefined;
     for (const entry of timedEvents) {
       if (entry.at <= startedAt) {
@@ -282,23 +384,175 @@ export function planManagedRequestTimingInsertions(
       }
     }
     if (anchor === undefined) {
-      anchor = firstTurnStart
+      return firstTurnStart
         ? firstTurnStart.emittedIndex
         : timedEvents[0]!.emittedIndex;
-    } else if (
+    }
+    if (
       firstTurnStart &&
       anchor < firstTurnStart.emittedIndex &&
       singlePageSession
     ) {
-      anchor = firstTurnStart.emittedIndex;
+      return firstTurnStart.emittedIndex;
     }
+    return anchor;
+  };
+
+  const telemetry = options.modelTelemetry;
+  const usableTelemetryAttempts =
+    telemetry &&
+    telemetry.schemaVersion === 1 &&
+    telemetry.sessionId === sessionId &&
+    Array.isArray(telemetry.attempts)
+      ? telemetry.attempts
+      : [];
+  const suppressedExecutionIds = new Set<string>();
+  const telemetryMainAttempts: ManagedModelTelemetryAttempt[] = [];
+  for (const attempt of usableTelemetryAttempts) {
+    if (isInternalTelemetryPromptId(attempt.promptId)) {
+      suppressedExecutionIds.add(attempt.executionId);
+      continue;
+    }
+    if (attempt.source === 'main') {
+      telemetryMainAttempts.push(attempt);
+    }
+  }
+
+  if (telemetryMainAttempts.length > 0) {
+    const insertions: PositionedRequestFrame[] = [];
+    const emittedExecutionIds = new Set<string>();
+    for (const attempt of telemetryMainAttempts) {
+      emittedExecutionIds.add(attempt.executionId);
+      const startedAt =
+        nonNegativeSafeInt(attempt.startedAt) ??
+        Math.max(0, attempt.at - (nonNegativeSafeInt(attempt.durationMs) ?? 0));
+      if (!isOwnedByPage(startedAt)) continue;
+      const frames: DaemonEvent[] = [attemptTimingFrame(sessionId, attempt)];
+      const usage = attemptUsageFrame(sessionId, attempt);
+      if (usage) frames.push(usage);
+      insertions.push({
+        afterEventIndex: resolveAnchor(startedAt),
+        startedAt,
+        frames,
+      });
+    }
+    if (isUsableStats(stats)) {
+      const { statistics } = stats;
+      for (const sample of statistics.recent) {
+        if (
+          sample.source !== 'main' ||
+          emittedExecutionIds.has(sample.executionId) ||
+          suppressedExecutionIds.has(sample.executionId)
+        ) {
+          continue;
+        }
+        const startedAt = Math.max(0, sample.at - sample.durationMs);
+        if (!isOwnedByPage(startedAt)) continue;
+        insertions.push({
+          afterEventIndex: resolveAnchor(startedAt),
+          startedAt,
+          frames: [requestTimingFrame(sessionId, statistics, sample)],
+        });
+      }
+    }
+    insertions.sort((a, b) => a.startedAt - b.startedAt);
+    return insertions;
+  }
+
+  if (!isUsableStats(stats)) return [];
+  const { statistics } = stats;
+  const mainSamples = statistics.recent.filter(
+    (sample) =>
+      sample.source === 'main' &&
+      !suppressedExecutionIds.has(sample.executionId),
+  );
+  if (mainSamples.length === 0) return [];
+
+  const sorted = [...mainSamples].sort((a, b) => {
+    const startA = Math.max(0, a.at - a.durationMs);
+    const startB = Math.max(0, b.at - b.durationMs);
+    return startA - startB || a.at - b.at;
+  });
+
+  const insertions: PositionedRequestFrame[] = [];
+
+  for (const sample of sorted) {
+    const startedAt = Math.max(0, sample.at - sample.durationMs);
+    if (!isOwnedByPage(startedAt)) continue;
     const frames: DaemonEvent[] = [
       requestTimingFrame(sessionId, statistics, sample),
     ];
     const usage = singleRequestUsageFrame(sessionId, statistics, sample);
     if (usage) frames.push(usage);
-    insertions.push({ afterEventIndex: anchor, startedAt, frames });
+    insertions.push({
+      afterEventIndex: resolveAnchor(startedAt),
+      startedAt,
+      frames,
+    });
   }
 
+  return insertions;
+}
+
+/**
+ * Projects a child session's main-source `statistics.recent[]` into depth-1
+ * subagent request timing frames anchored against the child's emitted frames.
+ * Requests that precede the first emitted child event (or belong to a child
+ * with no emitted blocks, such as an immediate failure) anchor at `-1` so they
+ * sit immediately after the spawning parent tool call. Never emits usage
+ * frames, keeping child token counts off main-session rows.
+ */
+export function planManagedSubagentRequestTimingInsertions(
+  parentSessionId: string,
+  subagentId: string,
+  recordIdPrefix: string,
+  stats: ManagedDiagnosticStats | undefined,
+  childTranscriptEvents: readonly ManagedAgentSessionEvent[],
+  emittedIndexByTranscriptIndex: ReadonlyMap<number, number>,
+): PositionedRequestFrame[] {
+  if (!isUsableStats(stats)) return [];
+  const { statistics } = stats;
+  const mainSamples = statistics.recent.filter(
+    (sample) => sample.source === 'main',
+  );
+  if (mainSamples.length === 0) return [];
+
+  const timedEvents: Array<{ at: number; emittedIndex: number }> = [];
+  for (let i = 0; i < childTranscriptEvents.length; i += 1) {
+    const emittedIndex = emittedIndexByTranscriptIndex.get(i);
+    if (emittedIndex === undefined) continue;
+    const ev = childTranscriptEvents[i]!;
+    if (typeof ev.at !== 'number' || !Number.isFinite(ev.at) || ev.at <= 0) {
+      continue;
+    }
+    timedEvents.push({ at: ev.at, emittedIndex });
+  }
+
+  const sorted = [...mainSamples].sort((a, b) => {
+    const startA = Math.max(0, a.at - a.durationMs);
+    const startB = Math.max(0, b.at - b.durationMs);
+    return startA - startB || a.at - b.at;
+  });
+
+  const insertions: PositionedRequestFrame[] = [];
+  for (const sample of sorted) {
+    const startedAt = Math.max(0, sample.at - sample.durationMs);
+    let anchor = -1;
+    for (const entry of timedEvents) {
+      if (entry.at <= startedAt) {
+        anchor = entry.emittedIndex;
+      }
+    }
+    insertions.push({
+      afterEventIndex: anchor,
+      startedAt,
+      frames: [
+        requestTimingFrame(parentSessionId, statistics, sample, {
+          recordId: `${recordIdPrefix}:${encodeURIComponent(sample.executionId)}`,
+          subagentId,
+        }),
+      ],
+    });
+  }
   return insertions;
 }

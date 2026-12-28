@@ -1687,6 +1687,35 @@ describe('MCPOAuthProvider', () => {
   });
 
   describe('refresh lock', () => {
+    it.each([
+      { issuer: 'https://other.example.com', config: {} },
+      {
+        issuer: mockToken.issuer,
+        config: { issuer: 'https://other.example.com' },
+      },
+      { issuer: mockToken.issuer, config: { clientSecret: 'unbound-secret' } },
+    ])(
+      'does not combine a stored client with a different issuer or unbound secret ($issuer, $config)',
+      async ({ issuer, config }) => {
+        const storage = new MCPOAuthTokenStorage();
+        vi.mocked(storage.getCredentials).mockResolvedValue({
+          serverName: 'test-server',
+          token: { ...mockToken, expiresAt: 1 },
+          issuer,
+          clientId: 'discovered-client',
+          tokenUrl: mockConfig.tokenUrl,
+          updatedAt: Date.now(),
+        });
+        vi.mocked(storage.isTokenExpired).mockReturnValue(true);
+        const provider = new MCPOAuthProvider(storage);
+        const refresh = vi.spyOn(provider, 'refreshAccessToken');
+        await expect(
+          provider.getValidOAuthToken('test-server', config),
+        ).resolves.toBeNull();
+        expect(refresh).not.toHaveBeenCalled();
+      },
+    );
+
     it.each(['same identity', 'new sign-in'] as const)(
       'handles %s saved while waiting without mixing client credentials',
       async (change) => {
@@ -2191,7 +2220,9 @@ describe('MCPOAuthProvider', () => {
       expect(coreEvents.emitFeedback).toHaveBeenCalledWith(
         'error',
         expect.stringContaining('Failed to refresh auth token'),
-        expect.any(Error),
+        expect.objectContaining({
+          message: 'OAuth refresh failed (HTTP 400): invalid_grant',
+        }),
       );
     });
 
@@ -2399,7 +2430,9 @@ describe('MCPOAuthProvider', () => {
       expect(coreEvents.emitFeedback).toHaveBeenCalledWith(
         'error',
         expect.stringContaining('Failed to refresh auth token'),
-        expect.any(Error),
+        expect.objectContaining({
+          message: 'OAuth refresh failed (HTTP 400): invalid_request',
+        }),
       );
     });
 

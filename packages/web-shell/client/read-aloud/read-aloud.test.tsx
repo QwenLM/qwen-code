@@ -831,5 +831,6 @@ describe('ReadAloudSettingsRow & persistence', () => {
     expect(messagesStub.READ_ALOUD_MESSAGES_ZH_TW).toEqual({});
     expect(messagesStub.READ_ALOUD_MESSAGES_RU).toEqual({});
     expect(messagesStub.READ_ALOUD_MESSAGES_AR).toEqual({});
+    expect(messagesStub.READ_ALOUD_MESSAGES_JA).toEqual({});
   });
 });

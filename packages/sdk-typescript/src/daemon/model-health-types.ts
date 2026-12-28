@@ -26,7 +26,10 @@ export interface DaemonModelRouteHealthMetrics {
   outputTokensPerSec?: number;
   generationTokensPerSec?: number;
   ttftP50Ms?: number;
+  ttftP95Ms?: number;
   errorRate?: number;
+  retryRate?: number;
+  cacheReadRate?: number;
   requests?: number;
   errors?: number;
   retries?: number;
@@ -35,6 +38,20 @@ export interface DaemonModelRouteHealthMetrics {
   lastError?: DaemonModelRouteHealthError;
   updatedAt: number;
   note?: string;
+}
+
+export interface DaemonModelRouteHealthBaseline {
+  windowMs: number;
+  updatedAt: number;
+  outputTokensPerSec?: number;
+  generationTokensPerSec?: number;
+  ttftP50Ms?: number;
+  ttftP95Ms?: number;
+  errorRate?: number;
+  retryRate?: number;
+  cacheReadRate?: number;
+  requests: number;
+  sampleCount: number;
 }
 
 export interface DaemonModelRouteHealth extends DaemonModelRouteHealthMetrics {
@@ -47,6 +64,7 @@ export interface DaemonModelRouteHealth extends DaemonModelRouteHealthMetrics {
   localFaultOverride?: boolean;
   provider?: DaemonModelRouteHealthMetrics;
   local?: DaemonModelRouteHealthMetrics;
+  baseline?: DaemonModelRouteHealthBaseline;
 }
 
 export interface DaemonModelHealthResponse {
@@ -67,7 +85,10 @@ export interface DaemonProviderModelHealthInput {
   outputTokensPerSec?: number;
   generationTokensPerSec?: number;
   ttftP50Ms?: number;
+  ttftP95Ms?: number;
   errorRate?: number;
+  retryRate?: number;
+  cacheReadRate?: number;
   requests?: number;
   errors?: number;
   retries?: number;

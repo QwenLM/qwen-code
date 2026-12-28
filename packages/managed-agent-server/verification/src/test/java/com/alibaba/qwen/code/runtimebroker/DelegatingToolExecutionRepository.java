@@ -53,6 +53,12 @@ abstract class DelegatingToolExecutionRepository
     }
 
     @Override
+    public ToolExecutionRecord adoptDispatch(String executionCallId,
+            String owner, Duration leaseDuration) {
+        return delegate.adoptDispatch(executionCallId, owner, leaseDuration);
+    }
+
+    @Override
     public ToolExecutionRecord renewDispatch(String executionCallId,
             String owner, long dispatchGeneration, Duration leaseDuration) {
         return delegate.renewDispatch(executionCallId, owner,
@@ -77,6 +83,12 @@ abstract class DelegatingToolExecutionRepository
             Map<String, Object> resolutionResult, Instant resolutionTime) {
         return delegate.resolveUnsettled(expected, resolutionResult,
                 resolutionTime);
+    }
+
+    @Override
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected,
+            String evidenceId, Instant time) {
+        return delegate.abandonFenced(expected, evidenceId, time);
     }
 
     @Override
@@ -164,8 +176,20 @@ abstract class DelegatingToolExecutionRepository
     }
 
     @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String tenantId, String harnessSessionId) {
+        return delegate.listPhaseDiagnosticsBySession(tenantId, harnessSessionId);
+    }
+
+    @Override
     public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
             String harnessSessionId, Collection<String> toolCallIds) {
         return delegate.listPhaseDiagnosticsByToolCalls(harnessSessionId, toolCallIds);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String tenantId, String harnessSessionId, Collection<String> toolCallIds) {
+        return delegate.listPhaseDiagnosticsByToolCalls(tenantId, harnessSessionId, toolCallIds);
     }
 }

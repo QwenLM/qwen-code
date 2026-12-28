@@ -146,6 +146,7 @@ export class RepeatedToolCallController {
         });
         if (activeEvent) {
           publishQueryFact(EVENT_NAMES.DOOM_LOOP_PROMPTED, activeEvent, config);
+
         }
       } catch {
         void 0;

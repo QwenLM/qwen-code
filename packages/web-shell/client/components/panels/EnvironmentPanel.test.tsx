@@ -392,11 +392,12 @@ describe('EnvironmentPanel', () => {
       view.querySelectorAll('button[aria-expanded="true"] svg'),
     ).toHaveLength(0);
     expect(view.textContent).toContain('Explore code');
-    expect(view.textContent).toContain('npm run build');
+    expect(view.textContent).toContain('Run build');
     expect(view.textContent).toContain('Development server');
     const agentItem = Array.from(view.querySelectorAll('ul button')).find(
       (button) => button.textContent?.includes('Explore code'),
     );
+    expect(agentItem).toBeDefined();
     expect(agentItem?.firstElementChild?.querySelector('svg')).toBeNull();
     expect(
       agentItem?.querySelector(
@@ -404,14 +405,15 @@ describe('EnvironmentPanel', () => {
       ),
     ).not.toBeNull();
     const completedItem = Array.from(view.querySelectorAll('ul button')).find(
-      (button) => button.textContent?.includes('npm run build'),
+      (button) => button.textContent?.includes('Run build'),
     );
+    expect(completedItem).toBeDefined();
     expect(
       completedItem?.querySelector('svg.lucide-square-terminal'),
     ).not.toBeNull();
-    expect(
-      completedItem?.querySelector('[title="npm run build"]'),
-    ).not.toBeNull();
+    expect(completedItem?.querySelector('[title]')?.getAttribute('title')).toBe(
+      'Run build\nnpm run build',
+    );
     expect(
       completedItem?.querySelector(
         '[data-status="failed"] svg.lucide-circle-x',
@@ -420,6 +422,7 @@ describe('EnvironmentPanel', () => {
     const monitorItem = Array.from(view.querySelectorAll('ul button')).find(
       (button) => button.textContent?.includes('Development server'),
     );
+    expect(monitorItem).toBeDefined();
     expect(
       monitorItem?.querySelector('svg.lucide-square-activity'),
     ).not.toBeNull();
@@ -428,9 +431,15 @@ describe('EnvironmentPanel', () => {
         '[data-status="running"] svg.lucide-loader-circle',
       ),
     ).not.toBeNull();
-    const cancelledItem = Array.from(view.querySelectorAll('ul button')).find(
-      (button) => button.textContent?.includes('sleep 300'),
+    const settledToggle = view.querySelector<HTMLButtonElement>(
+      '[data-testid="environment-tasks-settled-toggle"]',
     );
+    expect(settledToggle).not.toBeNull();
+    act(() => settledToggle?.click());
+    const cancelledItem = Array.from(view.querySelectorAll('ul button')).find(
+      (button) => button.textContent?.includes('Wait'),
+    );
+    expect(cancelledItem).toBeDefined();
     expect(
       cancelledItem?.querySelector(
         '[data-status="cancelled"] svg.lucide-circle-stop',

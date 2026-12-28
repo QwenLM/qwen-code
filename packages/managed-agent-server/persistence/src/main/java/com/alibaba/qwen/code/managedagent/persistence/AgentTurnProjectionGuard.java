@@ -4,7 +4,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
  * The Session-column projection a Turn inherits, split out of the session
  * commands along the projection seam. A profile the projection does not name
  * keeps NULL policy columns, and the external profiles project no policy at all
- * unless the Session is the built-in qwen-code root Agent.
+ * unless the Session is a top-level root Agent without public child agents.
  */
 final class AgentTurnProjectionGuard {
     private static final String EXTERNAL_PROFILES_SQL =
@@ -16,7 +16,7 @@ final class AgentTurnProjectionGuard {
             + " 'hosted-workspace-shell/1','hosted-workspace-shell/3','hosted-workspace-shell/4','hosted-workspace-files/3','hosted-workspace-files/4',"
             + " " + EXTERNAL_PROFILES_SQL + ")"
             + " AND (tool_profile NOT IN (" + EXTERNAL_PROFILES_SQL + ") OR"
-            + " (agent_id = 'qwen-code' AND agent_definition_digest IS NULL AND parent_session_id IS NULL))";
+            + " (parent_session_id IS NULL AND public_child_agents_version = 0))";
 
     /** The external profiles project no plan flag of their own. */
     static final String PLAN_ENABLED = " CASE WHEN tool_profile IN (" + EXTERNAL_PROFILES_SQL + ")"

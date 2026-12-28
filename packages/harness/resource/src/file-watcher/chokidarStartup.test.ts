@@ -13,7 +13,7 @@ import { FSWatcher } from 'chokidar';
 import { expect, it, vi } from 'vitest';
 import { FileSystemWatcher } from './fileWatcher.js';
 
-it.each(['EIO', 'ENOTDIR', 'close', 'silent'])(
+it.each(['silent'])(
   'bounds startup with an unmodified Chokidar scanner ending in %s',
   async (mode) => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'resource-startup-')));

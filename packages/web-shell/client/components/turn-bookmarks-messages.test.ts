@@ -50,6 +50,7 @@ describe('turn-bookmarks i18n catalog parity & transcript stubs', () => {
       ['zh-TW', bookmarkMessagesReal.TURN_BOOKMARKS_MESSAGES_ZH_TW],
       ['ru', bookmarkMessagesReal.TURN_BOOKMARKS_MESSAGES_RU],
       ['ar', bookmarkMessagesReal.TURN_BOOKMARKS_MESSAGES_AR],
+      ['ja', bookmarkMessagesReal.TURN_BOOKMARKS_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -106,7 +107,7 @@ describe('turn-bookmarks i18n catalog parity & transcript stubs', () => {
     )) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
