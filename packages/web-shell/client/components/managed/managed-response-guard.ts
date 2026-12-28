@@ -11,6 +11,7 @@ import { isNonRetryableClientError } from './managed-request-error';
 
 interface Attempt {
   clientId: string;
+  sessionId: string;
   identity?: string | symbol;
   version: string;
   fingerprint: string;
@@ -66,9 +67,18 @@ function discardAttempt(
   attempts: Map<string, Attempt>,
   key: string,
   attempt: Attempt,
+  status?: ManagedAgentOperationSettlement['status'],
 ) {
   if (attempts.get(key) !== attempt) return false;
-  for (const release of attempt.observers.values()) release();
+  const settlement =
+    status && attempt.operationId
+      ? {
+          sessionId: attempt.sessionId,
+          operationId: attempt.operationId,
+          status,
+        }
+      : undefined;
+  for (const release of attempt.observers.values()) release(settlement);
   attempt.observers.clear();
   attempts.delete(key);
   return true;
@@ -173,7 +183,8 @@ export function recordExpiredDecisions(
   for (const entry of targets) {
     const attempt = attempts.get(entry.key);
     if (attempt?.version === entry.version) {
-      changed = discardAttempt(attempts, entry.key, attempt) || changed;
+      changed =
+        discardAttempt(attempts, entry.key, attempt, 'failed') || changed;
     }
   }
   if (changed) {
@@ -252,8 +263,7 @@ export async function sendManagedResponse(
   if (expired.has(version)) return false;
   for (const [id, entry] of scope) {
     if (!entry.busy && entry.expiresAt <= now) {
-      for (const release of entry.observers.values()) release();
-      scope.delete(id);
+      discardAttempt(scope, id, entry, 'failed');
     }
   }
   const original = scope.get(key);
@@ -287,6 +297,7 @@ export async function sendManagedResponse(
     ? { ...original }
     : {
         clientId: command.clientId,
+        sessionId: action.sessionId,
         identity: reader.responseScope?.identity,
         version: actionVersion(action),
         fingerprint,
@@ -356,7 +367,7 @@ export async function sendManagedResponse(
         : undefined;
     if (code === 'action_response_decision_expired') {
       expired.add(version);
-      discardAttempt(scope, key, attempt);
+      discardAttempt(scope, key, attempt, 'failed');
     } else if (
       code === 'action_already_resolved' ||
       code === 'action_expired' ||
@@ -371,7 +382,7 @@ export async function sendManagedResponse(
       !attempt.operationId &&
       isNonRetryableClientError(error)
     ) {
-      scope.delete(key);
+      discardAttempt(scope, key, attempt);
     }
     throw error;
   } finally {

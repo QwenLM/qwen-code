@@ -604,6 +604,79 @@ describe('useManagedChatController', () => {
     expect(h.submitPrompt).not.toHaveBeenCalled();
   });
 
+  it('allows a new action revision after an accepted older response expires in the list', async () => {
+    const first: ManagedAgentPendingAction = {
+      actionId: 'perm-expire',
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      functionCallId: 'call-expire',
+      toolName: 'write_file',
+      inputRevision: 1,
+      policyRevision: 'hosted-tool-approval/1',
+      expiresAt: Date.now() + 600_000,
+      options: [
+        { id: 'allow', label: 'Allow' },
+        { id: 'deny', label: 'Deny' },
+      ],
+    };
+    const h = mount({ pending: [first] });
+    await h.render();
+    await flushReact();
+    const respond = vi.mocked(h.provider.actions!.respond);
+    respond
+      .mockImplementationOnce(async (_action, _response, options) => {
+        options.onAccepted?.({
+          sessionId: first.sessionId,
+          operationId: 'op-expire-1',
+        });
+        throw new Error('timeout');
+      })
+      .mockImplementationOnce(async (_action, _response, options) => {
+        options.onAccepted?.({
+          sessionId: first.sessionId,
+          operationId: 'op-expire-2',
+        });
+        options.onSettlement?.({
+          sessionId: first.sessionId,
+          operationId: 'op-expire-2',
+          status: 'completed',
+        });
+      });
+    const admitted = await h.controller!.respondApproval(
+      first.actionId,
+      'allow',
+    );
+    expect(admitted.admission).toBe('accepted');
+    await flushReact();
+
+    h.setPending([
+      { ...first, responseFailureCode: 'action_response_decision_expired' },
+    ]);
+    await act(async () => h.emit(event(2, first.sessionId, 'action_updated')));
+    await flushReact();
+    expect(h.controller!.pendingApprovals).toEqual([]);
+
+    const revised = {
+      ...first,
+      inputRevision: 2,
+      policyRevision: 'hosted-tool-approval/2',
+    };
+    h.setPending([revised]);
+    await act(async () => h.emit(event(3, first.sessionId, 'action_updated')));
+    await flushReact();
+    expect(h.controller!.pendingApprovals.map((item) => item.id)).toEqual([
+      first.actionId,
+    ]);
+    await act(async () => {
+      const retry = await h.controller!.respondApproval(
+        first.actionId,
+        'allow',
+      );
+      expect(retry.admission).toBe('accepted');
+    });
+    expect(respond).toHaveBeenCalledTimes(2);
+  });
+
   it('binds immediate completion of a re-admitted response with the same operation ID', async () => {
     const action = pendingQuestion();
     const h = mount({ pending: [action] });

@@ -354,6 +354,40 @@ describe('page-local managed responses', () => {
     );
     expect(respond).toHaveBeenCalledTimes(2);
   });
+  it('does not remove a newer revision placeholder when an expired attempt rejects late', async () => {
+    const { provider, respond } = fixture();
+    const old = Promise.withResolvers<void>();
+    const current = Promise.withResolvers<void>();
+    respond
+      .mockImplementationOnce(() => old.promise)
+      .mockImplementationOnce(() => current.promise);
+    const first = sendManagedResponse(provider, action, 'allow', command);
+    expect(respond).toHaveBeenCalledTimes(1);
+    filterPendingResponses(
+      provider,
+      [
+        {
+          ...action,
+          responseFailureCode: 'action_response_decision_expired',
+        },
+      ],
+      currentResponseSequence(),
+    );
+    const revised = { ...action, inputRevision: 2, policyRevision: 'p2' };
+    const second = sendManagedResponse(provider, revised, 'allow', command);
+    expect(respond).toHaveBeenCalledTimes(2);
+    old.reject(Object.assign(new Error('bad request'), { status: 400 }));
+    await expect(first).rejects.toMatchObject({ status: 400 });
+    expect(
+      await sendManagedResponse(provider, revised, 'deny', {
+        ...command,
+        idempotencyKey: 'a:deny',
+      }),
+    ).toBe(false);
+    expect(respond).toHaveBeenCalledTimes(2);
+    current.resolve();
+    expect(await second).toBe(true);
+  });
   it('allows a new action revision after a list confirms a lost submission expired', async () => {
     const { provider, respond } = fixture();
     respond.mockRejectedValueOnce(new Error('lost'));
