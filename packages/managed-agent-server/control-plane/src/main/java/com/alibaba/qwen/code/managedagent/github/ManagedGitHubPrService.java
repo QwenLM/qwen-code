@@ -374,8 +374,7 @@ public class ManagedGitHubPrService {
         String author = authorInput instanceof String s ? s : null;
         String search = searchInput instanceof String s ? s : null;
         boolean authorInvalid = authorInput != null && (author == null || !author.matches("@me|[A-Za-z0-9][A-Za-z0-9-]{0,38}"));
-        boolean searchInvalid = searchInput != null && (search == null || search.length() > 512
-                || search.codePointCount(0, search.length()) > 256 || search.isBlank()
+        boolean searchInvalid = searchInput != null && (search == null || search.length() > 256 || search.isBlank()
                 || search.stripLeading().startsWith("-") || search.chars().anyMatch(c -> c <= 31 || c == 127));
         if (!listCache || executor == null || !(input.get("workspaceId") instanceof String workspace)
                 || workspace.length() > 256 || workspace.isBlank() || workspace.codePointCount(0, workspace.length()) > 128
