@@ -324,6 +324,11 @@ class SshSessionWorktreeTest {
                         "auth", Map.of("mode", "token", "token", "ghp_test")));
         assertThat(connections.lastRequest.get("sessionFileScope")).isEqualTo(scope.sessionFileScope());
 
+        var previous = connections.lastRequest;
+        assertThatThrownBy(() -> new WorkspaceGitInspector(fileStore).inspect(TENANT, ACTOR, Map.of("sessionId", SESSION_ID, "operation", "changes")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
+        assertThat(connections.lastRequest).isSameAs(previous);
         var response = fileStore.git(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null), Map.of("operation", "log"));
         assertThat(response).containsOnlyKeys("operation", "data").containsEntry("operation", "log");
         assertThat(connections.gitRequest).containsEntry("sessionFileScope", scope.sessionFileScope())
