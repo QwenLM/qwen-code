@@ -36,21 +36,24 @@ function fixture(cleanup = async () => {}) {
         assert.equal(fleetNodeId, worker.nodeId);
         const { promise, resolve, reject } = Promise.withResolvers();
         let retired = false;
+        let running = false;
         return {
           start(options) {
-            if (retired) events.push('reused retired manager');
             if (options?.cleanupOnly)
               return cleanup().catch((error) => {
                 retired = true;
                 throw error;
               });
+            if (retired) events.push('reused retired manager');
             managers.push({ resolve, reject });
+            running = true;
             events.push('start');
             return promise;
           },
           stop() {
             retired = true;
-            events.push('stop');
+            if (running) events.push('stop');
+            running = false;
             if (shutdown.signal.aborted) resolve();
           },
         };
@@ -609,6 +612,105 @@ test('shutdown while stopped discards a late grant without starting a manager', 
     },
   ]);
   assert.deepEqual(f.events, []);
+});
+
+test('shutdown stops a cleanup-only manager during reconcile', async (t) => {
+  const f = await managerFixture(t);
+  const shutdown = new AbortController();
+  const started = Promise.withResolvers();
+  const stopped = Promise.withResolvers();
+  let stopCalls = 0;
+  const run = runFleet(f.config, worker, shutdown.signal, {
+    makeManager() {
+      return {
+        start(options) {
+          assert.equal(options?.cleanupOnly, true);
+          started.resolve();
+          return stopped.promise;
+        },
+        stop() {
+          stopCalls++;
+          stopped.resolve();
+        },
+        slotUsage: () => ({
+          busy: 0,
+          idle: 0,
+          failed: 0,
+          unknown: 0,
+          draining: 0,
+        }),
+      };
+    },
+  });
+  await started.promise;
+  shutdown.abort();
+  await Promise.race([
+    run,
+    new Promise((_, reject) =>
+      setTimeout(
+        () => reject(new Error('shutdown hung during reconcile')),
+        500,
+      ),
+    ),
+  ]);
+  assert.ok(stopCalls >= 1);
+});
+
+test('shutdown stops cleanup-only managers created after an aborted running manager', async (t) => {
+  const f = await managerFixture(t);
+  const shutdown = new AbortController();
+  let created = 0;
+  let runningStarted = false;
+  const stops = [];
+  const run = runFleet(f.config, worker, shutdown.signal, {
+    makeManager() {
+      const id = created++;
+      const running = Promise.withResolvers();
+      const cleanup = Promise.withResolvers();
+      let isRunning = false;
+      return {
+        start(options) {
+          if (options?.cleanupOnly) {
+            if (id === 0) return Promise.resolve();
+            return cleanup.promise;
+          }
+          isRunning = true;
+          runningStarted = true;
+          return running.promise;
+        },
+        stop() {
+          stops.push(id);
+          if (isRunning) {
+            isRunning = false;
+            running.resolve();
+          }
+          if (id > 0) cleanup.resolve();
+        },
+        slotUsage: () => ({
+          busy: 0,
+          idle: 0,
+          failed: 0,
+          unknown: 0,
+          draining: 0,
+        }),
+      };
+    },
+    async request() {
+      return Response.json({ enabled: true });
+    },
+    async wait() {
+      shutdown.abort();
+    },
+  });
+  await Promise.race([
+    run,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('shutdown hung after abort')), 500),
+    ),
+  ]);
+  assert.ok(runningStarted);
+  assert.ok(stops.includes(0));
+  assert.ok(stops.includes(1));
 });
 
 test('signal interrupts a report and discards a late grant', async () => {

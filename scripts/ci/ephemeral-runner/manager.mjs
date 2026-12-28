@@ -461,6 +461,7 @@ export function createManager(config, dependencies = {}) {
     if (quota.resetAt !== undefined && quota.resetAt <= now) {
       quota.left = undefined;
       quota.resetAt = undefined;
+      quota.resetSynthetic = false;
       quota.generation = (quota.generation ?? 0) + 1;
     }
   }
@@ -484,7 +485,6 @@ export function createManager(config, dependencies = {}) {
       rawResetAt > now && rawResetAt - now <= MAX_RATE_LIMIT_WAIT_MS
         ? rawResetAt
         : 0;
-    if (resetAt && resetAt < quota.resetAt) return;
     if (
       reset !== undefined &&
       rawResetAt > 0 &&
@@ -492,13 +492,24 @@ export function createManager(config, dependencies = {}) {
       requestStartedAt < rawResetAt
     )
       return;
+    const replacesReset =
+      resetAt > 0 &&
+      (quota.resetAt === undefined ||
+        quota.resetSynthetic === true ||
+        resetAt > quota.resetAt);
+    const staleReset =
+      resetAt > 0 &&
+      quota.resetAt !== undefined &&
+      !replacesReset &&
+      resetAt < quota.resetAt;
+    const knownResetAt = replacesReset ? resetAt : quota.resetAt || resetAt;
     const retryDelayMs =
       retry !== undefined && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS
         ? retry * 1000
         : 0;
-    if (limited || exhausted) {
+    if (limited || (exhausted && !staleReset)) {
       const deadline = Math.max(
-        exhausted ? resetAt || quota.resetAt || 0 : 0,
+        exhausted && !staleReset ? knownResetAt : 0,
         retryDelayMs ? now + retryDelayMs : 0,
       );
       quota.failures = (quota.failures ?? 0) + 1;
@@ -508,16 +519,28 @@ export function createManager(config, dependencies = {}) {
       );
       response.retryAt = quota.until;
     } else if (status >= 200 && status < 300) quota.failures = 0;
-    if (
+    if (replacesReset) {
+      quota.left =
+        remaining !== undefined
+          ? remaining
+          : quota.resetSynthetic === true
+            ? undefined
+            : quota.left;
+      quota.resetAt = resetAt;
+      quota.resetSynthetic = false;
+    } else if (
+      !staleReset &&
       remaining !== undefined &&
       (remaining === 0 || resetAt || (remaining > 0 && remaining <= reserve))
     ) {
       // Clamp concurrent responses only within the same budget window.
-      quota.left =
-        resetAt > quota.resetAt
-          ? remaining
-          : Math.min(quota.left ?? Infinity, remaining);
-      quota.resetAt = resetAt || quota.resetAt || now + 30000;
+      if (quota.resetAt === undefined) {
+        quota.left = remaining;
+        quota.resetAt = resetAt || now + 30000;
+        quota.resetSynthetic = !resetAt;
+      } else {
+        quota.left = Math.min(quota.left ?? Infinity, remaining);
+      }
     }
     if (limited || remaining <= reserve)
       log(

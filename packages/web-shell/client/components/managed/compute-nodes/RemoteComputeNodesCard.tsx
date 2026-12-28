@@ -364,6 +364,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     useState<PlacementPreviewResponse | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const supportedRef = useRef(supported);
   supportedRef.current = supported;
   const mutationVersionRef = useRef(0);
@@ -394,13 +395,19 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         ? composeSignals([parent, deadline.signal])
         : deadline.signal;
       try {
-        return await withActionTimeout(request(signal), copy.errNetwork);
+        return await withActionTimeout(request(signal), copy.errTimeout);
       } catch (failure) {
         deadline.abort();
+        if (
+          failure instanceof Error &&
+          failure.message.startsWith(`${copy.errTimeout} after `)
+        ) {
+          throw new Error(copy.errTimeout);
+        }
         throw failure;
       }
     },
-    [copy.errNetwork],
+    [copy.errTimeout],
   );
 
   const loadData = useCallback(
@@ -528,6 +535,13 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     refresh();
     return () => abortRef.current?.abort();
   }, [refresh, refreshKey]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const resumePending = useRef(false);
   const paused =
@@ -681,6 +695,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       const { enabled } = await timedRequest((signal) =>
         client.setRunnerEnabled(nodeId, change, signal),
       );
+      if (!mountedRef.current) return;
       mutationVersionRef.current += 1;
       setNodes((prev) =>
         prev.map((node) =>

@@ -66,14 +66,24 @@ export async function runFleet(
   // A stopped manager can resolve even when its final slot cleanup failed.
   // Verify under the pool lock before advertising stopped or accepting grants.
   async function reconcile() {
+    let stopped = false;
+    const stopCleanup = () => {
+      if (stopped || state === 'stopped') return;
+      stopped = true;
+      manager.stop();
+    };
+    signal.addEventListener('abort', stopCleanup, { once: true });
+    if (signal.aborted) stopCleanup();
     try {
       await manager.start({ cleanupOnly: true });
       state = 'stopped';
     } catch (error) {
       console.error('fleet: cleanup failed; remaining in drain', error.message);
       manager = newManager();
+    } finally {
+      signal.removeEventListener('abort', stopCleanup);
+      completion = undefined;
     }
-    completion = undefined;
   }
   function drain() {
     clearTimeout(lease);
@@ -210,7 +220,10 @@ export async function runFleet(
     drain();
     await completion;
     // The reporting loop can no longer retry a failed reconciliation.
-    if (state === 'draining') await manager.start({ cleanupOnly: true });
+    if (state === 'draining') {
+      if (signal.aborted) manager.stop();
+      await manager.start({ cleanupOnly: true });
+    }
   }
 }
 

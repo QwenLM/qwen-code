@@ -524,12 +524,57 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       expect(lists).toBe(1);
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(pending?.aborted).toBe(true);
-      expect(screen.getByRole('alert')).toBeTruthy();
+      expect(screen.getByRole('alert').textContent).toBe(
+        'The worker gateway request timed out. Please try again.',
+      );
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(lists).toBe(2);
       expect(button('Enable runner')?.disabled).toBe(false);
     },
   );
+
+  it('localizes timeout errors without a raw duration suffix', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    await act(async () => {
+      render(
+        <I18nProvider language="zh-CN">
+          <RemoteComputeNodesCard
+            request={() => new Promise<Response>(() => {})}
+            fleetOnly
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Worker 网关请求超时，请重试。',
+    );
+  });
+
+  it('does not issue a follow-up list request after unmount', async () => {
+    const pending = createDeferred<Response>();
+    let lists = 0;
+    const request: WorkerGatewayRequester = async (path) => {
+      if (path.endsWith('/runner')) return pending.promise;
+      if (path.endsWith('/nodes')) {
+        lists++;
+        return jsonResponse({ nodes: [fleetHost('a', 30_000)] });
+      }
+      return jsonResponse({ workspaces: [] });
+    };
+    const view = render(
+      <I18nProvider language="en">
+        <RemoteComputeNodesCard request={request} fleetOnly />
+      </I18nProvider>,
+    );
+    await screen.findByText(/Current reports: 1\/1/);
+    await act(async () => button('Enable runner')!.click());
+    expect(lists).toBe(1);
+    view.unmount();
+    await act(async () => pending.resolve(jsonResponse({ enabled: true })));
+    expect(lists).toBe(1);
+  });
 
   it('shows only one alert when the initial request and retry both fail', async () => {
     await renderTimed(async () => jsonResponse({}, 503));
