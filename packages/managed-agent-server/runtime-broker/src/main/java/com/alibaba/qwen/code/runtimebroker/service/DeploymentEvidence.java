@@ -5,6 +5,7 @@ import org.apache.commons.lang3.StringUtils;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Local evidence for one host-verified deployment, never a decision about a session. */
 public final class DeploymentEvidence {
@@ -23,6 +24,7 @@ public final class DeploymentEvidence {
 
     private final Scope deployment;
     private final Clock clock;
+    private final ReentrantLock lock = new ReentrantLock();
     private long version;
     private Snapshot current;
 
@@ -31,20 +33,30 @@ public final class DeploymentEvidence {
         this.clock = clock;
     }
 
-    /** The host verifies the issuer and subtracts clock skew. Publish null to withdraw. */
-    public synchronized void replace(long nextVersion, Snapshot snapshot) {
-        current = nextVersion > version ? snapshot : null;
-        version = Math.max(version, nextVersion);
+    /** Host verifies issuer and subtracts skew. Strictly higher versions replace; null, equal or lower withdraw. */
+    public void replace(long nextVersion, Snapshot snapshot) {
+        lock.lock();
+        try {
+            current = nextVersion > version ? snapshot : null;
+            version = Math.max(version, nextVersion);
+        } finally {
+            lock.unlock();
+        }
     }
 
-    synchronized void requireCurrent() {
-        Instant now = clock.instant();
-        if (current == null || !deployment.equals(current.scope())
-                || current.validUntil() == null || !now.isBefore(current.validUntil())
-                || current.revocationTrustedUntil() == null || !now.isBefore(current.revocationTrustedUntil())) {
-            current = null;
-            throw RuntimeBrokerSupport.unavailable("runtime_deployment_evidence_required",
-                    "Current Runtime deployment evidence is required", new AdmissionDenied());
+    void requireCurrent() {
+        lock.lock();
+        try {
+            Instant now = clock.instant();
+            if (current == null || !deployment.equals(current.scope())
+                    || current.validUntil() == null || !now.isBefore(current.validUntil())
+                    || current.revocationTrustedUntil() == null || !now.isBefore(current.revocationTrustedUntil())) {
+                current = null;
+                throw RuntimeBrokerSupport.unavailable("runtime_deployment_evidence_required",
+                        "Current Runtime deployment evidence is required", new AdmissionDenied());
+            }
+        } finally {
+            lock.unlock();
         }
     }
 }

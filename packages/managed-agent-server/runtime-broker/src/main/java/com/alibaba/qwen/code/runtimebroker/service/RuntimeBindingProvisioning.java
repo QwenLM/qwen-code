@@ -229,18 +229,18 @@ final class RuntimeBindingProvisioning {
             return provisioner.provision(claimed.getRequest());
         })
                 .handle((lease, error) -> {
-                    RuntimeBindingRecord currentClaim =
-                            renewal.stopAndGet();
+                    RuntimeBindingRecord currentClaim = renewal.stopAndGet();
                     if (error != null || lease == null) {
-                        if (currentClaim != null) {
-                            failBinding(currentClaim);
-                        }
                         Throwable cause = error == null
-                                ? new IllegalStateException(
-                                        "provisioner returned no lease")
+                                ? new IllegalStateException("provisioner returned no lease")
                                 : unwrap(error);
-                        throw unavailable("runtime_provision_failed",
-                                "Runtime provisioning failed", cause);
+                        RuntimeBrokerException failure =
+                                provisionFailureHandler.legacyFailure(currentClaim, cause);
+                        if (RuntimeProvisionFailureHandler.isAdmissionDenial(cause)) {
+                            bindingRegistry.releaseOperationQuietly(claimed.getBindingId(),
+                                    claimed.getOperationGeneration());
+                        }
+                        throw failure;
                     }
                     if (currentClaim == null) {
                         releaseQuietly(claimed.getRequest(), lease);
@@ -982,11 +982,6 @@ final class RuntimeBindingProvisioning {
         static ReconcileStep ready(RuntimeObservation observation) {
             return new ReconcileStep(Kind.READY, observation, null);
         }
-    }
-
-    private void failBinding(RuntimeBindingRecord claimed) {
-        bindingRepository.compareAndSet(claimed, claimed.withState(
-                RuntimeBindingRecord.State.FAILED, null, clock.instant()));
     }
 
     private void releaseQuietly(RuntimeProvisionRequest request,

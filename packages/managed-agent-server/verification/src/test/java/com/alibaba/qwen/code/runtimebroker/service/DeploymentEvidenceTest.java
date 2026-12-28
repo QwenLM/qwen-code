@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -355,6 +356,128 @@ class DeploymentEvidenceTest {
     }
 
     @Test
+    void nonDurableEvidenceLapseKeepsProvisioningForRetry() {
+        var legacy = new Provider("static");
+        try (var broker = service(legacy)) {
+            legacy.evidence = broker.requireDeploymentEvidence(TARGET);
+            legacy.evidence.replace(1, VALID);
+            when(clock.instant()).thenReturn(START, END);
+            denied(broker.warm("harness"));
+            var pending = broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.PROVISIONING, pending.getState());
+            assertEquals(1, pending.getGeneration());
+            assertEquals(0, legacy.starts);
+
+            when(clock.instant()).thenReturn(START);
+            legacy.evidence.replace(3, VALID);
+            var ready = broker.warm("harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            assertEquals(1, ready.getGeneration());
+            assertEquals(1, legacy.starts);
+        }
+    }
+
+    @Test
+    void nonDurableProviderFailureStillFailsBinding() {
+        var legacy = new Provider("static");
+        legacy.failProvision = true;
+        try (var broker = service(legacy)) {
+            legacy.evidence = broker.requireDeploymentEvidence(TARGET);
+            legacy.evidence.replace(1, VALID);
+            var failure = assertThrows(CompletionException.class,
+                    () -> broker.warm("harness").toCompletableFuture().join());
+            assertEquals("runtime_provision_failed",
+                    assertInstanceOf(RuntimeBrokerException.class, failure.getCause()).getCode());
+            assertEquals(RuntimeBindingRecord.State.FAILED,
+                    broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join().getState());
+        }
+    }
+
+    @Test
+    void withdrawalDuringReadyConfirmDeniesWarmWithoutCreation() {
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            assertEquals(RuntimeBindingRecord.State.READY,
+                    broker.warm("harness").toCompletableFuture().join().getState());
+            startup.revokeOnConfirm = true;
+            denied(broker.warm("harness"));
+            assertEquals(1, startup.ensures);
+            assertEquals(1, startup.starts);
+            assertEquals(RuntimeBindingRecord.State.READY,
+                    broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join().getState());
+        }
+    }
+
+    @Test
+    void withdrawnEvidenceDeniesMcpDefinitionsButReleaseStillWorks() {
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        when(transport.release(any(), any())).thenReturn(completedFuture(true));
+        when(transport.mcpDefinitions(any())).thenReturn(completedFuture(List.of()));
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            broker.warm("harness").toCompletableFuture().join();
+            broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+            assertEquals(List.of(), broker.mcpDefinitions("harness", "session").toCompletableFuture().join());
+            startup.evidence.replace(2, null);
+            denied(broker.mcpDefinitions("harness", "session"));
+            verify(transport, times(1)).mcpDefinitions(any());
+            assertTrue(broker.release("harness", "session").toCompletableFuture().join());
+        }
+    }
+
+    @Test
+    void extensionControlRechecksEvidenceButKeepsRecoveryExemption() {
+        when(transport.extensionControl(any(), any(), any()))
+                .thenReturn(completedFuture(Map.of("state", "active")));
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, scope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            var binding = broker.warm("harness").toCompletableFuture().join();
+            var ordinary = Map.<String, Object>of("kind", "extension-skill-candidates",
+                    "operationId", "550e8400-e29b-41d4-a716-446655440000");
+            broker.extensionControl("harness", binding.getBindingId(), binding.getGeneration(), ordinary)
+                    .toCompletableFuture().join();
+            verify(transport, times(1)).extensionControl(any(), any(), any());
+
+            startup.evidence.replace(2, null);
+            denied(broker.extensionControl("harness", binding.getBindingId(), binding.getGeneration(), ordinary));
+            verify(transport, times(1)).extensionControl(any(), any(), any());
+
+            var recovery = Map.<String, Object>of("kind", "extension-status",
+                    "operationId", "550e8400-e29b-41d4-a716-446655440000");
+            broker.extensionControl("harness", binding.getBindingId(), binding.getGeneration(), recovery)
+                    .toCompletableFuture().join();
+            verify(transport, times(2)).extensionControl(any(), any(), any());
+        }
+    }
+
+    @Test
+    void savedSessionRecoveryChecksEvidence() {
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        when(transport.reclaimRecoveryMount(any(), any())).thenReturn(completedFuture(null));
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            var binding = broker.warm("harness").toCompletableFuture().join();
+            broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+            startup.evidence.replace(2, null);
+            denied(broker.acquireRecovery("harness", "session", binding.getBindingId(),
+                    binding.getGeneration(), null, null));
+            startup.evidence.replace(3, VALID);
+            assertEquals("session", broker.acquireRecovery("harness", "session", binding.getBindingId(),
+                    binding.getGeneration(), null, null).toCompletableFuture().join().getRuntimeSessionId());
+        }
+    }
+
+    @Test
     void defaultNeedsNoEvidence() {
         try (var broker = service(provider)) {
             broker.warm("harness").toCompletableFuture().join();
@@ -369,7 +492,9 @@ class DeploymentEvidenceTest {
         private int revokeReserveAt;
         private long reserveRevokeVersion = 2;
         private boolean revokeOnEnsure;
+        private boolean revokeOnConfirm;
         private boolean failStart;
+        private boolean failProvision;
         private int reserves;
         private int ensures;
         private int starts;
@@ -390,12 +515,27 @@ class DeploymentEvidenceTest {
 
         @Override
         public RuntimeProvisionRequest createRequest(RuntimeScope scope, String isolationKey) {
-            return new RuntimeProvisionRequest(scope, isolationKey, kind, scope.getWorkspaceId());
+            String storage = "static".equals(kind) || "legacy".equals(kind) ? null : scope.getWorkspaceId();
+            return new RuntimeProvisionRequest(scope, isolationKey, kind, storage);
         }
 
         @Override
         public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
-            throw new AssertionError("Durable provisioning must use provisionAttested");
+            starts++;
+            if (failProvision) {
+                return failedFuture(new RuntimeBrokerException(500, "runtime_static_failed",
+                        "Static provisioning failed", false));
+            }
+            return completedFuture(new RuntimeLease("runtime", URI.create("http://127.0.0.1:4000"),
+                    "test", "lease", 1));
+        }
+
+        @Override
+        public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
+            if (revokeOnConfirm) {
+                evidence.replace(2, null);
+            }
+            return completedFuture(null);
         }
 
         @Override

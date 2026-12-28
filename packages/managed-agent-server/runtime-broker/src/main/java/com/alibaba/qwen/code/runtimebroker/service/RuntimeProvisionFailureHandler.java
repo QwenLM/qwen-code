@@ -109,6 +109,22 @@ final class RuntimeProvisionFailureHandler {
                 && failure.getCause() instanceof DeploymentEvidence.AdmissionDenied;
     }
 
+    static boolean isAdmissionDenial(Throwable cause) {
+        return cause instanceof RuntimeBrokerException denied
+                && denied.getCause() instanceof DeploymentEvidence.AdmissionDenied;
+    }
+
+    RuntimeBrokerException legacyFailure(RuntimeBindingRecord current, Throwable cause) {
+        if (isAdmissionDenial(cause)) {
+            return (RuntimeBrokerException) cause;
+        }
+        if (current != null) {
+            bindingRepository.compareAndSet(current, current.withState(
+                    RuntimeBindingRecord.State.FAILED, null, clock.instant()));
+        }
+        return unavailable("runtime_provision_failed", "Runtime provisioning failed", cause);
+    }
+
     private RuntimeBindingRecord claimForRetainedRetry(RuntimeBindingRecord original, Throwable cause) {
         try {
             RuntimeBindingRecord latest = bindingRepository.findById(original.getBindingId());
@@ -134,9 +150,7 @@ final class RuntimeProvisionFailureHandler {
                 || original.getOperationOwner() == null
                 || !original.getOperationOwner().equals(current.getOperationOwner())
                 || original.getOperationGeneration() != current.getOperationGeneration()
-                || original.getResourceHandle() != null
-                || current.getState() != RuntimeBindingRecord.State.PROVISIONING
-                || current.getLease() != null || current.getAttestationGeneration() != 0) {
+                || original.getResourceHandle() != null || !isFirstStart(current)) {
             return false;
         }
         if (current.getResourceHandle() == null) {

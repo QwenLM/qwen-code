@@ -1766,7 +1766,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return bindingProvisioning.recoverBinding(bindingId, expectedGeneration, false, expectedVersion);
     }
 
-    /** Before traffic, bind all routes and reusable resources to one host-verified deployment. */
+    /** Before traffic, one-shot binding of all routes and reusable resources to one host-verified deployment; returned evidence starts closed. */
     public DeploymentEvidence requireDeploymentEvidence(DeploymentEvidence.Scope deployment) {
         return bindingRegistry.requireDeploymentEvidence(deployment);
     }
