@@ -61,6 +61,7 @@ class FilePlatformPackageSourceTest {
         "{\"packages\":[{\"id\":\"guard\",\"revision\":\"3\",\"archive\":\"guard.tar.gz\",\"target\":{\"platform\":\"linux\",\"arch\":\"any\"}},{\"id\":\"guard\",\"revision\":\"4\",\"archive\":\"guard.tar.gz\",\"target\":{\"platform\":\"linux\",\"arch\":\"any\"}}]}",
         "{\"packages\":[{\"id\":\"guard\",\"revision\":\"3\",\"archive\":\"guard.tar.gz\"}]}",
         "{\"packages\":[{\"id\":\"guard\",\"revision\":\"3\",\"archive\":\"guard.tar.gz\",\"target\":{\"platform\":\"windows\",\"arch\":\"any\"}}]}",
+        "{\"packages\":[{\"id\":\"guard\",\"revision\":\"3\",\"archive\":\"guard.tar.gz\",\"target\":{\"platform\":\"linux\",\"arch\":\"amd64\"}}]}",
     })
     void refusesToStartWithAnInvalidList(String content) throws Exception {
         Files.writeString(directory.resolve("guard.tar.gz"), "guard bytes");
@@ -79,6 +80,23 @@ class FilePlatformPackageSourceTest {
                 .hasStackTraceContaining("Invalid platform package list")
                 .satisfies(error -> assertThat(org.apache.commons.lang3.exception.ExceptionUtils.getStackTrace(error))
                         .doesNotContain("privatevalue"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "{\"1BAD\":\"privatevalue\"}", "{\"TOKEN\":null}", "too many", "too large"})
+    void settingsThatCouldNotBeSavedStopStartup(String content) throws Exception {
+        Files.writeString(directory.resolve("guard.tar.gz"), "guard bytes");
+        Files.writeString(directory.resolve("guard.json"), switch (content) {
+            case "too many" -> java.util.stream.IntStream.range(0, 129).mapToObj(index -> "\"K" + index + "\":\"\"")
+                    .collect(java.util.stream.Collectors.joining(",", "{", "}"));
+            case "too large" -> "{\"TOKEN\":\"" + "x".repeat(8 * 1024) + "\"}";
+            default -> content;
+        });
+        assertThatThrownBy(() -> source("""
+                {"packages":[{"id":"guard","revision":"3","archive":"guard.tar.gz",
+                  "target":{"platform":"linux","arch":"any"},"settings":"guard.json"}]}"""))
+                .hasRootCauseMessage(directory.resolve("guard.json")
+                        + " has an invalid name or value, more than 128 entries or more than 8 KiB");
     }
 
     @Test

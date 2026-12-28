@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.adapters.extensions;
 
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedPlatformPackageSource;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -64,12 +65,18 @@ public final class FilePlatformPackageSource implements ManagedPlatformPackageSo
     }
 
     private static Map<String, String> settings(ObjectMapper json, Path file) throws IOException {
+        Map<String, String> values;
         try {
-            return json.readValue(file.toFile(), new TypeReference<>() { });
+            values = json.readValue(file.toFile(), new TypeReference<>() { });
         } catch (JsonProcessingException error) {
             // The parser's message quotes the file, which holds credentials.
             throw new IllegalArgumentException(file + " must be a JSON object of strings");
         }
+        if (!ManagedExtensionPackages.validSettings(values)
+                || json.writeValueAsBytes(values).length > ManagedExtensionPackages.MAX_SETTINGS_BYTES) {
+            throw new IllegalArgumentException(file + " has an invalid name or value, more than 128 entries or more than 8 KiB");
+        }
+        return values;
     }
 
     @Override

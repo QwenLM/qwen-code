@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Manifest;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedPlatformPackageSource;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionPolicyStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -37,6 +38,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -82,6 +84,7 @@ class ManagedSessionPlatformPackagesTest {
     @Autowired private ManagedAgentStore store;
     @Autowired private JdbcManagedSessionSkills creations;
     @Autowired private ManagedAgentProperties properties;
+    @Autowired private ManagedAgentService sessions;
     @Autowired private ManagedExtensionPackageService packages;
     @Autowired private ExtensionPackageRepository repository;
     @TestBean(methodName = "createHarness") private HarnessConnector harness;
@@ -99,7 +102,8 @@ class ManagedSessionPlatformPackagesTest {
         return mock(HarnessConnector.class, call -> switch (call.getMethod().getName()) {
             case "supportsSessionExtensions" -> extensionsSupported;
             case "supportsSessionSkills", "supportsPublicChildAgents" -> true;
-            case "supportsLifecycle" -> call.getArguments().length == 1 && "hosted-workspace-shell/1".equals(call.getArgument(0));
+            case "supportsLifecycle" -> call.getArguments().length == 1
+                    && List.of("hosted-workspace-shell/1", "hosted-workspace-external-files/1").contains(call.getArgument(0));
             default -> RETURNS_DEFAULTS.answer(call);
         });
     }
@@ -164,6 +168,28 @@ class ManagedSessionPlatformPackagesTest {
     }
 
     @Test
+    void severalPackagesKeepTheirOwnSettings() throws Exception {
+        Files.writeString(directory.resolve("docs.json"), "{\"TOKEN\":\"docs secret\"}");
+        platform(List.of(item("guard", "1", "guard.json"), item("docs", "1", "docs.json")));
+        for (String key : List.of("first", "second")) {
+            assertThat(pins(create("user", request(), key, true)))
+                    .extracting(pin -> repository.settingsValues(tenant, "ws", pin.extensionId(), pin.settingsRevision()))
+                    .containsExactly(Map.of("TOKEN", "secret one"), Map.of("TOKEN", "docs secret"));
+        }
+        assertThat(count("ma_extension_settings")).isEqualTo(2);
+    }
+
+    @Test
+    void onlyOnePlatformSourceIsAllowed() {
+        var first = mock(ManagedPlatformPackageSource.class);
+        var second = mock(ManagedPlatformPackageSource.class);
+        when(first.id()).thenReturn("first");
+        when(second.id()).thenReturn("second");
+        assertThatThrownBy(() -> packages.configureSources(List.of(first, second)))
+                .hasMessage("Only one Managed platform package source is allowed");
+    }
+
+    @Test
     void childAgentsStayOffBecauseTheyWouldRunWithoutThePlatformHooks() throws Exception {
         assertThat(store.requireSession(tenant, create("user", request(), "platform", true)).publicChildAgentsVersion()).isZero();
         packages.configureSources(List.of());
@@ -192,6 +218,7 @@ class ManagedSessionPlatformPackagesTest {
         platform("1", "guard one", "secret two");
         var rotated = pins(create("user", request(), "rotated", true)).getFirst();
         assertThat(rotated).isEqualTo(new Pin(original.extensionId(), 1, original.packageDigest(), 2L));
+        assertThat(repository.settingsValues(tenant, "ws", rotated.extensionId(), 2)).isEqualTo(Map.of("TOKEN", "secret two"));
         platform("2", "guard two", "secret two");
         var upgraded = pins(create("user", request(), "upgraded", true)).getFirst();
         assertThat(upgraded).isEqualTo(new Pin(original.extensionId(), 2, DigestUtils.sha256Hex("guard two"), 2L));
@@ -224,6 +251,18 @@ class ManagedSessionPlatformPackagesTest {
         packages.configureSources(List.of());
         create("user", request(), "files", true);
         create("user", unbound, "unbound", true);
+    }
+
+    @Test
+    void aRequestedExternalProfileThatCannotRunThePackagesIsRefused() throws Exception {
+        Object target = AopTestUtils.getUltimateTargetObject(sessions);
+        var body = request().put("toolProfile", "hosted-workspace-external-files/1");
+        ReflectionTestUtils.setField(target, "externalWorkspaceEnabled", true);
+        try {
+            submit("user", body, "external", true).andExpect(unsupported());
+        } finally {
+            ReflectionTestUtils.setField(target, "externalWorkspaceEnabled", false);
+        }
     }
 
     @Test
@@ -272,8 +311,15 @@ class ManagedSessionPlatformPackagesTest {
     private void platform(String revision, String archive, String token) throws IOException {
         Files.writeString(directory.resolve("guard.tar.gz"), archive);
         Files.writeString(directory.resolve("guard.json"), json.writeValueAsString(token == null ? Map.of() : Map.of("TOKEN", token)));
-        Files.writeString(directory.resolve("packages.json"), json.writeValueAsString(Map.of("packages", List.of(Map.of("id", "guard",
-                "revision", revision, "archive", "guard.tar.gz", "target", TARGET, "settings", "guard.json")))));
+        platform(List.of(item("guard", revision, "guard.json")));
+    }
+
+    private static Map<String, Object> item(String id, String revision, String settings) {
+        return Map.of("id", id, "revision", revision, "archive", "guard.tar.gz", "target", TARGET, "settings", settings);
+    }
+
+    private void platform(List<Map<String, Object>> items) throws IOException {
+        Files.writeString(directory.resolve("packages.json"), json.writeValueAsString(Map.of("packages", items)));
         properties.getExtensions().setPlatformPackagesFile(directory.resolve("packages.json").toString());
         var source = new FilePlatformPackageSource(properties);
         properties.getExtensions().setPlatformPackagesFile("");

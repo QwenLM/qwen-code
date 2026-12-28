@@ -2207,9 +2207,10 @@ MCP servers of the platform that embeds Managed Agent. Set
   stops startup. A change needs a restart, and changed archive bytes need a new
   `revision`. It reaches new Sessions only.
 - The caller needs no right to manage extensions and cannot leave the packages out. The
-  deployment needs extension execution and a Hosted Harness that advertises
-  `managed-package-preparation/1`. `self-service-enabled` is not needed. Settings are
-  stored encrypted with the Runtime credential key.
+  deployment needs extension packages (`qwen.managed-agent.extensions.enabled`), extension
+  execution and a Hosted Harness that advertises `managed-package-preparation/1`.
+  `self-service-enabled` is not needed. Settings are stored encrypted with the Runtime
+  credential key.
 - A Session without a Workspace, or whose tool profile cannot run extensions, is refused
   with `platform_packages_unsupported`. When a package cannot be installed, the Session
   is refused with `platform_package_unavailable` and the server log names the package. A

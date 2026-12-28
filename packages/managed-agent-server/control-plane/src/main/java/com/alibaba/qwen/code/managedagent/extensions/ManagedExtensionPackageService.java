@@ -276,7 +276,7 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         if (current > 0 && values.equals(repository.settingsValues(tenant, workspace, extensionId, current))) {
             return current;
         }
-        return saveSettings(tenant, PLATFORM_ACTOR, workspace, extensionId, "after-" + current,
+        return saveSettings(tenant, PLATFORM_ACTOR, workspace, extensionId, extensionId + "-after-" + current,
                 new SettingsCommand(current, values), access).revision();
     }
 
@@ -1200,9 +1200,7 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     private Operation saveSettings(String tenant, String actor, String workspace, String extensionId,
             String idempotencyKey, SettingsCommand command, ExtensionPackageRepository.Access access) {
         if (command == null || command.expectedRevision() < 0 || command.expectedRevision() >= 9_007_199_254_740_991L
-                || command.values() == null || command.values().size() > 128
-                || command.values().entrySet().stream().anyMatch(entry -> entry.getKey() == null
-                        || !entry.getKey().matches("[A-Za-z_][A-Za-z0-9_]{0,127}") || entry.getValue() == null)) {
+                || !ManagedExtensionPackages.validSettings(command.values())) {
             throw invalid();
         }
         byte[] plaintext = encode(new TreeMap<>(command.values())).getBytes(StandardCharsets.UTF_8);
