@@ -830,6 +830,28 @@ it('expires an open detail by timer and clears the timer on unmount', async () =
   }
 });
 
+it('does not expire an open detail early after the clock moves backwards', async () => {
+  const { open } = setup();
+  vi.useFakeTimers({ now: Date.now() });
+  await open();
+  expect(button('Yes, allow once')).toBeTruthy();
+  vi.setSystemTime(Date.now() - 600000);
+  await act(async () => {
+    vi.advanceTimersByTime(600001);
+  });
+  expect(button('Yes, allow once')).toBeTruthy();
+  expect(document.body.textContent).not.toContain(
+    'The request you opened is unavailable.',
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(1200000);
+  });
+  expect(button('Yes, allow once')).toBeUndefined();
+  expect(document.body.textContent).toContain(
+    'The request you opened is unavailable.',
+  );
+});
+
 it('keeps Check status reachable when an admitted detail expires', async () => {
   const { open, respond } = setup();
   respond.mockImplementationOnce(async (_, __, options) => {

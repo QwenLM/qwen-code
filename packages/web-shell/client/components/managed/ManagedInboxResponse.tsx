@@ -98,17 +98,28 @@ export function ManagedInboxResponse({
     const current = new AbortController();
     controller.current = current;
     const { signal } = current;
-    const delay = item.expiresAt - Date.now();
-    const timer =
-      delay <= 2147483647
-        ? setTimeout(
-            () => {
-              setExpired(true);
-              onRetryAnswerRef.current?.(undefined);
-            },
-            Math.max(0, delay),
-          )
-        : undefined;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expire = () => {
+      setExpired(true);
+      onRetryAnswerRef.current?.(undefined);
+    };
+    const scheduleExpiry = () => {
+      const remaining = item.expiresAt - Date.now();
+      if (remaining <= 0) {
+        expire();
+        return;
+      }
+      timer = setTimeout(
+        () => {
+          if (cancelled) return;
+          if (Date.now() >= item.expiresAt) expire();
+          else scheduleExpiry();
+        },
+        Math.min(2147483647, remaining + 1),
+      );
+    };
+    scheduleExpiry();
     void readInboxTarget(provider, clientId, item, signal).then(
       (target) => {
         if (!signal.aborted) {
@@ -121,6 +132,7 @@ export function ManagedInboxResponse({
       },
     );
     return () => {
+      cancelled = true;
       current.abort();
       clearTimeout(timer);
     };
