@@ -557,6 +557,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     .withPublicChildModelRoute(publicChildModelRoute(session, childContext))
                     .withPublicChildExtensionAgent(publicChildExtensionAgent(session, externalChildren, childContext))
                     .withForegroundOnly(foregroundOnly(session))
+                    .withAskUserQuestionEnabled(session.askUserQuestionEnabled())
                     .withChildWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session), childSnapshots && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session))
                     .forLifecycle(operation.operationId(), operation.claimGeneration(), operation.lifecycleProtocolVersion() == 2 ? 2 : 1));
             publishAttachment(key, ref);
@@ -698,6 +699,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                         && !supportsExternalPackageChildAgents()
                 || session.modelConfigDigest() != null && !supportsModelConfiguration()
                 || session.modelConfigReasoningEffort() && !supportsReasoningEffort()
+                || !session.askUserQuestionEnabled() && !supportsAskUserQuestionControl()
                 || session.memoryStoreId() != null && !supportsPersonalMemory()
                 || sessionSkills != null
                         && (!supportsSessionSkills() && sessionSkills.snapshot(tenantId, sessionId) != null
@@ -734,6 +736,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         requireShellApproval(session);
         if (session.publicChildAgentsVersion() == 1 && !supportsPublicChildAgents()) {
             throw publicChildRecoveryUnavailable();
+        }
+        if (!session.askUserQuestionEnabled() && !supportsAskUserQuestionControl()) {
+            throw new IllegalStateException("Hosted ask_user_question control is unavailable");
         }
         if (session.workspace() != null) {
             if (!isWorkspaceFilesAvailable()) {
@@ -885,6 +890,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public boolean supportsApprovalSelection() {
         return feature(HarnessFeature.APPROVAL_SELECTION);
+    }
+
+    @Override
+    public boolean supportsAskUserQuestionControl() {
+        return feature(HarnessFeature.ASK_USER_QUESTION_CONTROL);
     }
 
     @Override
@@ -1674,6 +1684,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                         .withPublicChildModelRoute(publicChildModelRoute(session, childContext))
                         .withPublicChildExtensionAgent(publicChildExtensionAgent(session, externalChildren, childContext))
                         .withForegroundOnly(foregroundOnly(session))
+                        .withAskUserQuestionEnabled(session.askUserQuestionEnabled())
                         .withChildWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session), childSnapshots && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session));
         HarnessSessionRef attached = client().loadSession(
                 stopMessages ? load.withStoppedMessages() : load);
@@ -1955,6 +1966,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                             .toolProfile(profile)
                             .externalPackageChildren(externalChildren)
                             .foregroundOnly(foregroundOnly(session))
+                            .askUserQuestionEnabled(session.askUserQuestionEnabled())
                             .childWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session))
                             .childSnapshots(childSnapshots && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session));
             builder.publicChildAgentsVersion(session.publicChildAgentsVersion())
@@ -2082,6 +2094,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 .withPublicChildModelRoute(publicChildModelRoute(session, childContext))
                 .withPublicChildExtensionAgent(publicChildExtensionAgent(session, externalChildren, childContext))
                 .withForegroundOnly(foregroundOnly(session))
+                .withAskUserQuestionEnabled(session.askUserQuestionEnabled())
                 .withChildWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session), childSnapshots && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session));
         if (promptId != null) {
             request.withCancellationPromptId(promptId);
@@ -2246,6 +2259,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     .withPublicChildModelRoute(publicChildModelRoute(session, childContext))
                     .withPublicChildExtensionAgent(publicChildExtensionAgent(session, externalChildren, childContext))
                     .withForegroundOnly(foregroundOnly(session))
+                    .withAskUserQuestionEnabled(session.askUserQuestionEnabled())
                     .withChildWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session), childSnapshots && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session))
                     .forRecoveryCleanup(promptId));
             attachments.compute(key, (ignored, held) -> {
