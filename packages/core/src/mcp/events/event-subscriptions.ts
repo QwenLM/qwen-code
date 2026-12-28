@@ -23,6 +23,8 @@ export const MAX_EVENT_SUBSCRIPTIONS = 8;
 export const MAX_UNREAD_EVENTS = 200;
 export const MAX_UNREAD_BYTES = 256 * 1024;
 export const MAX_SUBSCRIPTION_NOTICES = 100;
+/** Notices of all subscriptions together between two messages of a person. */
+export const MAX_UNATTENDED_NOTICES = 20;
 export const MAX_SUBSCRIPTION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 export const UNREAD_NOTICE_INTERVAL_MS = 60_000;
 /**
@@ -104,6 +106,7 @@ export class McpEventSubscriptions {
   private readonly subscriptions = new Map<string, Subscription>();
   private pending = new AbortController();
   private readStart = 0;
+  private unattendedNotices = 0;
   // A finished task owns its last batch while its server is still valid
   // and the task stays in the registry.
   private completed = new WeakMap<
@@ -118,6 +121,8 @@ export class McpEventSubscriptions {
     request: SubscribeRequest,
     signal: AbortSignal,
   ): Promise<string> {
+    // A person approved this call.
+    this.attended();
     this.checkLimit();
     const id = `mcpev_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const state: Omit<Subscription, 'stream'> = {
@@ -391,19 +396,33 @@ export class McpEventSubscriptions {
    * Tells the model that events wait, now and then once a minute while they
    * stay unread: the notification queue may evict a single notice. The text
    * carries the count and the model's own description, nothing from the server.
+   * Each notice can start a turn, so they pause when nobody is there.
    */
   private startNotices(subscription: Subscription): void {
-    const notify = () =>
+    const notify = () => {
+      if (this.unattendedNotices >= MAX_UNATTENDED_NOTICES) return;
+      const last = ++this.unattendedNotices === MAX_UNATTENDED_NOTICES;
       this.host.monitors.emitNotice(
         subscription.id,
-        `MCP events "${truncateNotificationLabel(subscription.request.description)}": ${subscription.unread.length} unread${subscription.gap ? ', and some may have been missed' : ''}. Get them with mcp_events, action "read".`,
+        `MCP events "${truncateNotificationLabel(subscription.request.description)}": ${subscription.unread.length} unread${subscription.gap ? ', and some may have been missed' : ''}. Get them with mcp_events, action "read".${last ? ' Notices of all event subscriptions now pause until the user sends a message. Events are still collected.' : ''}`,
       );
+    };
     // The timer goes first: a notice at the limit ends the subscription, and
     // its release must clear this timer.
     clearInterval(subscription.noticeTimer);
     subscription.noticeTimer = setInterval(notify, UNREAD_NOTICE_INTERVAL_MS);
     subscription.noticeTimer.unref?.();
     notify();
+  }
+
+  /** A person is there: notices start again if they had paused. */
+  attended(): void {
+    const paused = this.unattendedNotices >= MAX_UNATTENDED_NOTICES;
+    this.unattendedNotices = 0;
+    if (!paused) return;
+    for (const subscription of [...this.subscriptions.values()]) {
+      if (subscription.unread.length) this.startNotices(subscription);
+    }
   }
 
   /** Offer each event (or a gap alone) before removing it from the buffer. */

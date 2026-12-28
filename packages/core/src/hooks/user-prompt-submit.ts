@@ -21,6 +21,17 @@ export interface UserPromptSubmitDecision {
   additionalContext?: string;
 }
 
+const userMessageListeners = new WeakMap<Config, () => void>();
+
+/** Calls `listener` for each message a person sends to the session. */
+export function onUserMessage(config: Config, listener: () => void): void {
+  userMessageListeners.set(config, listener);
+}
+
+/**
+ * Runs for every message of a person, also one sent during a turn. `source` is
+ * set when another session sent it.
+ */
 export async function runUserPromptSubmit(
   config: Config,
   prompt: string,
@@ -29,6 +40,7 @@ export async function runUserPromptSubmit(
   owner?: HookExecutionOwner,
   source?: UserPromptSource,
 ): Promise<UserPromptSubmitDecision | undefined> {
+  if (!source) userMessageListeners.get(config)?.();
   if (
     config.getDisableAllHooks?.() ||
     !config.hasHooksForEvent?.('UserPromptSubmit')

@@ -18,6 +18,7 @@ import {
   MAX_EVENT_SUBSCRIPTIONS,
   MAX_READ_EVENTS,
   MAX_SUBSCRIPTION_NOTICES,
+  MAX_UNATTENDED_NOTICES,
   MAX_UNREAD_BYTES,
   MAX_UNREAD_EVENTS,
   McpEventSubscriptions,
@@ -675,6 +676,7 @@ describe('McpEventSubscriptions', () => {
   it('stops at the notice limit and delivers the last event exactly once', async () => {
     const id = await subscriptions.subscribe(request(), never);
     for (let n = 1; n <= MAX_SUBSCRIPTION_NOTICES; n++) {
+      subscriptions.attended();
       streams[0].push(n);
       await settle();
       expect(subscriptions.read().groups[0]?.events).toEqual([
@@ -689,6 +691,116 @@ describe('McpEventSubscriptions', () => {
     });
     expect(streams[0].cancel).toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  describe('while nobody sends a message', () => {
+    const texts = () => notified.mock.calls.map(([text]) => String(text));
+    const PAUSE = 'now pause until the user sends a message';
+
+    /** Sends events that are read at once, each with a notice of its own. */
+    async function notices(count: number, stream = streams[0]) {
+      for (let n = 1; n <= count; n++) {
+        stream.push(n);
+        await settle();
+        subscriptions.read();
+      }
+    }
+
+    it('pauses the notices of all subscriptions together, and says so in the last one', async () => {
+      await subscriptions.subscribe(request(), never);
+      await subscriptions.subscribe(request({ description: 'other' }), never);
+      await notices(MAX_UNATTENDED_NOTICES - 1);
+      expect(texts().join()).not.toContain(PAUSE);
+
+      await notices(3, streams[1]);
+      await notices(3);
+
+      expect(texts()).toHaveLength(MAX_UNATTENDED_NOTICES);
+      expect(texts().at(-1)).toContain('"other": 1 unread.');
+      expect(texts().at(-1)).toContain(PAUSE);
+    });
+
+    it('counts the reminders of events that stay unread', async () => {
+      await subscriptions.subscribe(request(), never);
+      streams[0].push(1);
+      await vi.advanceTimersByTimeAsync(60 * UNREAD_NOTICE_INTERVAL_MS);
+
+      expect(texts()).toHaveLength(MAX_UNATTENDED_NOTICES);
+    });
+
+    it('keeps collecting events, and tells of them once a person is there', async () => {
+      await subscriptions.subscribe(request(), never);
+      await subscriptions.subscribe(request({ description: 'quiet' }), never);
+      await notices(MAX_UNATTENDED_NOTICES);
+      notified.mockClear();
+      for (let n = 1; n <= MAX_UNREAD_EVENTS + 20; n++) streams[0].push(n);
+      await vi.advanceTimersByTimeAsync(10 * UNREAD_NOTICE_INTERVAL_MS);
+      expect(notified).not.toHaveBeenCalled();
+      expect(streams[0].taken).toBe(MAX_UNATTENDED_NOTICES + MAX_UNREAD_EVENTS);
+
+      subscriptions.attended();
+
+      expect(texts()).toEqual([
+        expect.stringContaining(`"new issues": ${MAX_UNREAD_EVENTS} unread.`),
+      ]);
+      expect(texts()[0]).not.toContain(PAUSE);
+      await vi.advanceTimersByTimeAsync(UNREAD_NOTICE_INTERVAL_MS);
+      expect(texts()).toHaveLength(2);
+      const read = [];
+      for (let page; (page = subscriptions.read().groups[0]); await settle()) {
+        read.push(...page.events.map(({ eventId }) => eventId));
+      }
+      expect(read).toEqual(
+        Array.from({ length: MAX_UNREAD_EVENTS + 20 }, (_, n) => `e${n + 1}`),
+      );
+    });
+
+    it('starts counting again with each message, without a notice of its own', async () => {
+      await subscriptions.subscribe(request(), never);
+      await notices(MAX_UNATTENDED_NOTICES - 2);
+      streams[0].push(1);
+      await settle();
+      subscriptions.attended();
+      expect(texts()).toHaveLength(MAX_UNATTENDED_NOTICES - 1);
+      subscriptions.read();
+
+      await notices(MAX_UNATTENDED_NOTICES + 5);
+
+      expect(texts()).toHaveLength(2 * MAX_UNATTENDED_NOTICES - 1);
+    });
+
+    it('starts again when a person approves another subscription', async () => {
+      await subscriptions.subscribe(request(), never);
+      await notices(MAX_UNATTENDED_NOTICES);
+      streams[0].push(1);
+      await settle();
+      notified.mockClear();
+
+      await subscriptions.subscribe(request({ description: 'other' }), never);
+      await notices(1, streams[1]);
+
+      expect(texts()).toEqual([
+        expect.stringContaining('"new issues": 1 unread.'),
+        expect.stringContaining('"other": 1 unread.'),
+      ]);
+    });
+
+    it('still reports the end of a subscription', async () => {
+      const id = await subscriptions.subscribe(request(), never);
+      await notices(MAX_UNATTENDED_NOTICES);
+      notified.mockClear();
+      streams[0].push(1);
+      await settle();
+      await streams[0].cancel();
+      await settle();
+
+      expect(notified).toHaveBeenCalledTimes(1);
+      expect(notified.mock.calls[0]?.[1]).toContain(
+        'The server ended the subscription.',
+      );
+      expect(monitors.get(id)?.status).toBe('failed');
+      expect(subscriptions.read().groups[0]?.events).toHaveLength(1);
+    });
   });
 
   it('cancels the SDK subscription when the task is stopped', async () => {

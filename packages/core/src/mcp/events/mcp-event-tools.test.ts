@@ -32,6 +32,7 @@ import {
   DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
 } from '../../config/config-constants.js';
 import { CoreToolScheduler } from '../../core/coreToolScheduler.js';
+import { runUserPromptSubmit } from '../../hooks/user-prompt-submit.js';
 import { MonitorRegistry } from '../../services/monitorRegistry.js';
 import type { McpEventsConnection } from '../../tools/mcp-client.js';
 import { ToolErrorType } from '../../tools/tool-error.js';
@@ -41,6 +42,7 @@ import {
   ToolConfirmationOutcome,
   type ToolCallConfirmationDetails,
 } from '../../tools/tools.js';
+import { MAX_UNATTENDED_NOTICES } from './event-subscriptions.js';
 import {
   getMcpEventSubscriptions,
   McpEventsTool,
@@ -419,6 +421,41 @@ describe('MCP event tools', () => {
       });
       expect(tracker.stream.cancel).toHaveBeenCalled();
     });
+
+    it.each([
+      ['a person', undefined, 1],
+      ['another session', { session_id: 'other', cwd: '/tmp' }, 0],
+    ])(
+      'resumes paused notices with a message from %s: %#',
+      async (_, source, resumed) => {
+        await (await approved()).execute(never);
+        const notified = vi.fn();
+        session.monitors.setNotificationCallback(notified);
+        const read = new McpEventsTool(session.config).build({
+          action: 'read',
+        });
+        for (let n = 0; n < MAX_UNATTENDED_NOTICES; n++) {
+          tracker.push({ n });
+          await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(n + 1));
+          await read.execute(never);
+        }
+        tracker.push({});
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        notified.mockClear();
+
+        // No hook is configured.
+        await runUserPromptSubmit(
+          session.config,
+          'hi',
+          'hi',
+          never,
+          undefined,
+          source,
+        );
+
+        expect(notified).toHaveBeenCalledTimes(resumed);
+      },
+    );
 
     it('rejects parameters that the schema does not allow', () => {
       const tool = new SubscribeMcpEventTool(session.config);
