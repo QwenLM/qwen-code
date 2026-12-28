@@ -207,6 +207,8 @@ class ManagedGitHubPrPreviewCacheTest {
                 Map.<String, Object>of("version", 1, "clientId", "tab", "workspaceId", "ws",
                         "cwdRelative", ".", "extra", true),
                 Map.<String, Object>of("version", 1, "clientId", "tab", "workspaceId", "ws",
+                        "extra", true),
+                Map.<String, Object>of("version", 1, "clientId", "tab", "workspaceId", "ws",
                         "cwdRelative", ".", "summaryCacheMode", "prefer", "extra", true),
                 Map.<String, Object>of("version", 1, "clientId", "tab", "workspaceId", "ws",
                         "cwdRelative", ".", "previewId", String.valueOf(cold.get("previewId")),
