@@ -37,6 +37,12 @@ type Progress = Pick<
   ReturnType<typeof useSwarmSnapshot>,
   'snapshot' | 'connectionHealth'
 >;
+const SwarmEnabledContext = createContext(false);
+
+export function useSwarmEnabled() {
+  return useContext(SwarmEnabledContext);
+}
+
 const SwarmProgressContext = createContext<{
   sessionId?: string;
   panelId?: string | null;
@@ -45,10 +51,12 @@ const SwarmProgressContext = createContext<{
 } | null>(null);
 
 export function SwarmProgressProvider({
+  enabled,
   sessionId,
   panelId,
   children,
 }: {
+  enabled: boolean;
   sessionId?: string;
   panelId?: string | null;
   children: ReactNode;
@@ -59,9 +67,11 @@ export function SwarmProgressProvider({
     [sessionId, panelId, progress],
   );
   return (
-    <SwarmProgressContext.Provider value={value}>
-      {children}
-    </SwarmProgressContext.Provider>
+    <SwarmEnabledContext.Provider value={enabled}>
+      <SwarmProgressContext.Provider value={enabled ? value : null}>
+        {children}
+      </SwarmProgressContext.Provider>
+    </SwarmEnabledContext.Provider>
   );
 }
 

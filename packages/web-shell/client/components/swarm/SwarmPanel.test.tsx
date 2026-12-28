@@ -305,13 +305,16 @@ describe('Swarm entry extraction, tab deduplication & persistence', () => {
       'swarm-alpha',
       'Search Pagination Swarm',
     );
+    const group = (
+      <ToolGroup
+        tools={[addTool]}
+        workspaceCwd="/repo"
+        onTurnOutputOpen={onTurnOutputOpen}
+      />
+    );
     const { rerender } = render(
       <I18nProvider language="en">
-        <ToolGroup
-          tools={[addTool]}
-          workspaceCwd="/repo"
-          onTurnOutputOpen={onTurnOutputOpen}
-        />
+        <SwarmProgressProvider enabled>{group}</SwarmProgressProvider>
       </I18nProvider>,
     );
     expect(onTurnOutputOpen).not.toHaveBeenCalled();
@@ -325,13 +328,17 @@ describe('Swarm entry extraction, tab deduplication & persistence', () => {
     );
     rerender(
       <I18nProvider language="en">
-        <TranscriptRenderModeProvider value="document">
-          <ToolGroup
-            tools={[addTool]}
-            workspaceCwd="/repo"
-            onTurnOutputOpen={onTurnOutputOpen}
-          />
-        </TranscriptRenderModeProvider>
+        <SwarmProgressProvider enabled={false}>{group}</SwarmProgressProvider>
+      </I18nProvider>,
+    );
+    expect(screen.queryByTestId('open-swarm-action')).toBeNull();
+    rerender(
+      <I18nProvider language="en">
+        <SwarmProgressProvider enabled>
+          <TranscriptRenderModeProvider value="document">
+            {group}
+          </TranscriptRenderModeProvider>
+        </SwarmProgressProvider>
       </I18nProvider>,
     );
     expect(screen.queryByTestId('open-swarm-action')).toBeNull();
@@ -424,6 +431,7 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     render(
       <I18nProvider language="en">
         <SwarmProgressProvider
+          enabled
           sessionId={sessionId}
           panelId={buildSwarmTabId(sessionId, swarmId)}
         >

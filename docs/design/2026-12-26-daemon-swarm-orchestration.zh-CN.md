@@ -10,7 +10,7 @@ Swarm 编排围绕有序公共消息板（`#1..#head`）、结构化工作计划
 
 1. **零改动 `packages/harness`（`qodercli`）**——不修改 harness 内核、默认工具注册表或 CLI 评测基线。
 2. **不新增 `core` 内置工具**——不在 `packages/core` 中新增静态内置工具（不触碰 `ToolNames`、权限别名表、Java managed-agent 镜像、工具预算测试以及 CLI 弹窗/快捷键穷举表）。
-3. **Daemon 优先、`experimental.swarm` 实验开关 + 按会话显式激活**——Swarm 作为 `qwen serve`（`packages/serve`）的一等多会话编排能力实现，由 `experimental.swarm` 实验设置控制（默认 `false`、`requiresRestart: false`，Daemon 按请求实时读取、Web Shell 响应式生效，无需重启）。关闭时 Web Shell 隐藏 `/swarm` 入口，Daemon 侧接口严格返回 `403 swarm_disabled`（已运行中的 Swarm 仍允许 `stop` 正常停止）；即便开启，未激活 Swarm 的普通会话也保持零工具注入、零额外 token、零后台定时器开销。
+3. **Daemon 优先、`experimental.swarm` 实验开关 + 按会话显式激活**——Swarm 作为 `qwen serve`（`packages/serve`）的一等多会话编排能力实现，由 `experimental.swarm` 实验设置控制（默认 `false`、`requiresRestart: false`，Daemon 按请求实时读取、Web Shell 响应式生效，无需重启）。关闭时 Web Shell 隐藏输入框和历史消息中的快捷入口，停止面板和聊天进度刷新，仍可用 `/swarm stop` 停止正在运行的 Swarm。Daemon 侧接口严格返回 `403 swarm_disabled`（已运行中的 Swarm 仍允许 `stop` 正常停止）；即便开启，未激活 Swarm 的普通会话也保持零工具注入、零额外 token、零后台定时器开销。
 
 ## 2. 核心架构
 

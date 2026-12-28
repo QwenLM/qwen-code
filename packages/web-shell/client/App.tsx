@@ -23074,13 +23074,12 @@ export function App({
   );
 
   const swarmShadowed = commandShadowed('swarm');
-  const swarmAvailable =
-    swarmExperimentalEnabled &&
-    workspaceContextActive &&
-    !managedMode &&
-    Boolean(composerWorkspaceCwd);
+  const swarmWorkspaceAvailable =
+    workspaceContextActive && !managedMode && Boolean(composerWorkspaceCwd);
+  const swarmAvailable = swarmWorkspaceAvailable && swarmExperimentalEnabled;
   const handleSwarmCommand = useWebShellSwarmCommand({
-    available: swarmAvailable,
+    available: swarmWorkspaceAvailable,
+    enabled: swarmExperimentalEnabled,
     t,
     connectionRef,
     ensureComposerSessionRef,
@@ -28947,7 +28946,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
-          <SwarmProgressProvider sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null}>
+          <SwarmProgressProvider enabled={swarmAvailable} sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null}>
           <SessionSourceNavigation.Provider value={resolveSessionSource}>
           <ImageProxyContext.Provider value={imageProxyConfig}>
           <ModelChannelsEnabledContext.Provider value={showModelChannels}>

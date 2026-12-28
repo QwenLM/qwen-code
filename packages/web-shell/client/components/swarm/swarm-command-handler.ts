@@ -39,6 +39,7 @@ export function parseWebShellSwarmCommand(
 
 type SwarmCommandOptions = {
   available: boolean;
+  enabled: boolean;
   t: ReturnType<typeof getTranslator>;
   connectionRef: { current: { sessionId?: string; workspaceCwd?: string } };
   ensureComposerSessionRef: { current: () => Promise<string> };
@@ -48,6 +49,7 @@ type SwarmCommandOptions = {
 
 export function useWebShellSwarmCommand({
   available,
+  enabled,
   t,
   connectionRef,
   ensureComposerSessionRef,
@@ -76,6 +78,10 @@ export function useWebShellSwarmCommand({
               : 'session.workspaceActionUnavailable',
           ),
         );
+        return false;
+      }
+      if (!enabled && parsed.kind !== 'stop') {
+        pushToast('warning', t('swarm.command.disabled'));
         return false;
       }
       if (pending.current || (parsed.kind === 'start' && blocked)) {
@@ -168,6 +174,7 @@ export function useWebShellSwarmCommand({
     [
       actions,
       available,
+      enabled,
       connectionRef,
       ensureComposerSessionRef,
       onOpenSwarm,
