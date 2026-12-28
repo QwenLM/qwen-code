@@ -1655,6 +1655,7 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
           prompt: string;
           completion: 'sent' | 'first-turn';
           model?: string;
+          reasoningEffort?: string;
           groupId?: string;
           name?: string;
           sourceType?: string;
@@ -1727,6 +1728,7 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
       prompt: 'summarize',
       completion: 'first-turn',
       model: 'm1',
+      reasoningEffort: 'low',
       name: 'digest',
       sourceType: 'default',
       sourceId: 'scheduled_task_run:task-1',
@@ -1738,6 +1740,7 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
       prompt: 'summarize',
       completion: 'first-turn',
       model: 'm1',
+      reasoningEffort: 'low',
       name: 'digest',
       sourceType: 'default',
       sourceId: 'scheduled_task_run:task-1',
@@ -1773,6 +1776,7 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
       { daemon: 'dev box', workspace: 'repo', workspaceGeneration },
       { ...followUp, model: 'other' },
       { ...followUp, name: 'other' },
+      { ...followUp, reasoningEffort: 'low' },
       { ...followUp, workspaceGeneration: undefined },
     ]) {
       await expect(
@@ -1905,6 +1909,7 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
       { sessionId: 'a\u0000b' },
       { sessionId: 'kid', model: 'm1' },
       { sessionId: 'kid', name: 'n' },
+      { sessionId: 'kid', reasoningEffort: 'high' },
       {
         sessionId: 'kid',
         sourceType: 'default',
@@ -2049,6 +2054,20 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
       ).rejects.toThrow(/control characters|at most 256/i);
     }
 
+    expect(onCreate).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown reasoningEffort', async () => {
+    const onCreate = vi.fn(async () => ({ sessionId: 'sub-effort' }));
+    const client = makeClientWithCreateSubSession(onCreate);
+    await expect(
+      client.extMethod(METHOD, {
+        prompt: 'x',
+        completion: 'sent',
+        callerSessionId: 'caller-1',
+        reasoningEffort: 'highest',
+      }),
+    ).rejects.toThrow(/reasoningEffort/);
     expect(onCreate).not.toHaveBeenCalled();
   });
 

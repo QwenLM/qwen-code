@@ -9,6 +9,7 @@ import java.util.Collection;
  */
 enum HarnessFeature {
     APPROVAL_SELECTION("approval-selection/1", null),
+    ASK_USER_QUESTION_CONTROL("ask-user-question-control/1", null),
     LIVE_APPROVAL_SELECTION("live-approval-selection/1", APPROVAL_SELECTION),
     AUTO_APPROVAL("auto-approval/1", APPROVAL_SELECTION),
     PERMISSION_RULES("permission-rules/1", APPROVAL_SELECTION),
