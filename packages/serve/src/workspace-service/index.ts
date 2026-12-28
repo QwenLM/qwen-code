@@ -33,7 +33,6 @@ import {
   type ServeWorkspacePreflightStatus,
   type ServeWorkspaceSkillsRefreshResult,
   type ServeWorkspaceSkillsStatus,
-  type ServeWorkspaceProvidersStatus,
 } from '@qwen-code/acp-bridge/status';
 import type { WorkspaceReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
@@ -644,15 +643,14 @@ export function createDaemonWorkspaceService(
         );
         if (!subscriptionModelCatalog.available) return { ...local, providers };
         try {
-          const child =
-            await queryWorkspaceStatus<ServeWorkspaceProvidersStatus>(
-              SERVE_STATUS_EXT_METHODS.workspaceProviders,
-              () => createIdleWorkspaceProvidersStatus(boundWorkspace),
-              {
-                workspaceModelPreferences:
-                  workspaceModelPreferences && isWorkspaceTrusted(),
-              },
-            );
+          const child = await queryWorkspaceStatus(
+            SERVE_STATUS_EXT_METHODS.workspaceProviders,
+            () => createIdleWorkspaceProvidersStatus(boundWorkspace),
+            {
+              workspaceModelPreferences:
+                workspaceModelPreferences && isWorkspaceTrusted(),
+            },
+          );
           assertActiveGeneration();
           if (new QwenSubscriptionSession().getIdentity() !== identity)
             return local;
@@ -821,13 +819,9 @@ export function createDaemonWorkspaceService(
           );
           // The ACP response may contain only ACP-locality cells.
           if (acpResult && 'cells' in acpResult) {
-            const result = acpResult as {
-              cells: ServeWorkspacePreflightStatus['cells'];
-              errors?: ServeWorkspacePreflightStatus['errors'];
-            };
             // Filter to only ACP cells from the ACP response (daemon cells come from our provider).
-            acpCells = result.cells.filter((c) => c.locality !== 'daemon');
-            errors = result.errors;
+            acpCells = acpResult.cells.filter((c) => c.locality !== 'daemon');
+            errors = acpResult.errors;
           }
         } catch (err) {
           if (isAcpMethodNotFoundError(err)) {
@@ -1096,7 +1090,7 @@ export function createDaemonWorkspaceService(
           data: { key, value: request.rules, scope: request.scope },
           originatorClientId: ctx.originatorClientId,
         });
-        return result as ReturnType<typeof buildPermissionSettings>;
+        return result;
       } catch (err) {
         if (
           err instanceof WorkspaceChangePartiallyAppliedError &&
@@ -1841,7 +1835,10 @@ export function createDaemonWorkspaceService(
       return result;
     },
 
-    async reload(ctx: WorkspaceRequestContext) {
+    async reload(
+      ctx: WorkspaceRequestContext,
+      options?: { beforeChildReload?: () => Promise<void> },
+    ) {
       assertActiveGeneration();
       let runtimeEnvironmentApplied: boolean | undefined;
       if (deps.reloadDaemonEnv) {
@@ -1878,6 +1875,8 @@ export function createDaemonWorkspaceService(
         sessionsSkipped = childResult.sessionsSkipped;
       };
       try {
+        await options?.beforeChildReload?.();
+        assertActiveGeneration();
         applyChildResult(
           (await invokeWorkspaceCommand(
             SERVE_CONTROL_EXT_METHODS.workspaceReload,
@@ -1973,7 +1972,7 @@ export function createDaemonWorkspaceService(
       assertActiveGeneration();
 
       try {
-        const child = (await invokeWorkspaceCommand(
+        const child = await invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
           {
             cwd: boundWorkspace,
@@ -1983,7 +1982,7 @@ export function createDaemonWorkspaceService(
               : {}),
           },
           { timeoutMs: 30_000 },
-        )) as { configsFailed?: number; modelCatalogWarning?: string };
+        );
         if ((child.configsFailed ?? 0) > 0) failed = true;
         if (
           refreshIdentity &&
