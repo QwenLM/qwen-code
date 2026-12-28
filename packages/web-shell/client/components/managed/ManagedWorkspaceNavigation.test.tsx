@@ -300,20 +300,27 @@ describe('Managed workspace navigation', () => {
 
   it('loads workspace pages explicitly and deduplicates IDs without fetching sessions again', async () => {
     const onWorkspacesChange = vi.fn();
+    const third = {
+      ...workspace,
+      workspaceId: 'c',
+      displayName: 'Third',
+      canSelectDirectory: true,
+    };
     list
       .mockResolvedValueOnce({
         data: [workspace],
         nextCursor: 'next',
         supported: true,
+        canSelectDirectory: true,
       })
       .mockResolvedValueOnce({
-        data: [
-          { ...workspace, displayName: 'Updated' },
-          { ...workspace, workspaceId: 'c', displayName: 'Third' },
-        ],
+        data: [{ ...workspace, displayName: 'Updated' }, third],
         supported: true,
+        canSelectDirectory: true,
       });
+    provider.workspaceBinding!.directories = vi.fn();
     await render({ onWorkspacesChange });
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith([workspace], false);
     expect(container.querySelector('[data-managed-workspace="c"]')).toBeNull();
     await act(async () =>
       container
@@ -330,10 +337,10 @@ describe('Managed workspace navigation', () => {
       container.querySelectorAll('[data-managed-workspace="a"]'),
     ).toHaveLength(1);
     expect(provider.listSessions).not.toHaveBeenCalled();
-    expect(onWorkspacesChange).toHaveBeenLastCalledWith([
-      { ...workspace, displayName: 'Updated' },
-      { ...workspace, workspaceId: 'c', displayName: 'Third' },
-    ]);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      [{ ...workspace, displayName: 'Updated' }, third],
+      true,
+    );
   });
 
   it('projects the supported default catalog and removes task choices after discovery fails', async () => {
@@ -348,18 +355,19 @@ describe('Managed workspace navigation', () => {
         data: [workspace],
         defaultWorkspace,
         supported: true,
+        canCreateWorkspace: true,
       })
       .mockRejectedValueOnce(new Error('Offline'))
       .mockResolvedValueOnce({ data: [workspace], supported: false });
     await render({ onWorkspacesChange });
-    expect(onWorkspacesChange).toHaveBeenLastCalledWith([
-      workspace,
-      defaultWorkspace,
-    ]);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      [workspace, defaultWorkspace],
+      true,
+    );
     await render({ revision: 1 });
-    expect(onWorkspacesChange).toHaveBeenLastCalledWith([]);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith([], false);
     await render({ revision: 2 });
-    expect(onWorkspacesChange).toHaveBeenLastCalledWith([]);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith([], false);
   });
 
   it('retains reachable history when workspace discovery fails and refreshes after creation', async () => {

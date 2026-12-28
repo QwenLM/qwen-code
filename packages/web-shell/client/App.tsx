@@ -30070,6 +30070,7 @@ export function App({
                   }
                   newWorkspaceLabeled={
                     managedMode &&
+                    managedSidebarSnapshot?.canCreateWorkspace &&
                     Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
                   }
                   workspaces={workspaces}

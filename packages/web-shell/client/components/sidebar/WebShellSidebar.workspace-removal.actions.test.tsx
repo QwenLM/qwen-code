@@ -224,7 +224,7 @@ describe('WebShellSidebar workspace removal', () => {
     expect(workspaceGit).not.toHaveBeenCalled();
   });
 
-  it('delegates labeled New workspace to the Add workspace dialog', () => {
+  it('delegates labeled New workspace to the Add workspace dialog', async () => {
     const onOpenAddWorkspace = vi.fn();
     renderSidebar({ onOpenAddWorkspace, newWorkspaceLabeled: true });
 
@@ -237,7 +237,7 @@ describe('WebShellSidebar workspace removal', () => {
     expect(
       container.querySelector('button[aria-label="Add workspace"]'),
     ).toBeNull();
-    act(() => click(newButton!));
+    await act(async () => click(newButton!));
 
     expect(onOpenAddWorkspace).toHaveBeenCalledOnce();
   });
