@@ -170,6 +170,7 @@ import {
   SessionRestoreTimeoutError,
   createIdleWorkspaceExtensionsStatus,
   createIdleWorkspaceHooksStatus,
+  createIdleWorkspaceMcpStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
@@ -206,7 +207,12 @@ import type {
   SessionBranchResult,
   SessionRewindResult,
 } from '@qwen-code/acp-protocol/child/families/history.js';
+import type {
+  DaemonToChildRequests,
+  ResultOf,
+} from '@qwen-code/acp-protocol/child/contract.js';
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type { WorkspaceMcpManageResult } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type {
   UserLanguageParams,
   UserLanguageResult,
@@ -380,8 +386,6 @@ import {
   type WorkspaceStatusResult,
   type BridgePromptContentBlock,
   type BridgePromptRequest,
-  type RuntimeMcpServerAddResult,
-  type RuntimeMcpServerRemoveResult,
 } from '../bridgeTypes.js';
 import type {
   ChannelWorkExclusions,
@@ -1293,6 +1297,32 @@ function extractPermissionResponseMetadata(
   ).expectedPlanExecutionMode;
   if (typeof expectedPlanExecutionMode === 'string') {
     metadata['expectedPlanExecutionMode'] = expectedPlanExecutionMode;
+  }
+  const planExecutionMode = (
+    response as { readonly planExecutionMode?: unknown }
+  ).planExecutionMode;
+  if (planExecutionMode !== undefined) {
+    metadata['planExecutionMode'] =
+      typeof planExecutionMode === 'string'
+        ? planExecutionMode.trim()
+        : planExecutionMode;
+  }
+  const subSessionModel = (response as { readonly subSessionModel?: unknown })
+    .subSessionModel;
+  if (subSessionModel !== undefined) {
+    metadata['subSessionModel'] =
+      typeof subSessionModel === 'string'
+        ? subSessionModel.trim()
+        : subSessionModel;
+  }
+  const subSessionReasoningEffort = (
+    response as { readonly subSessionReasoningEffort?: unknown }
+  ).subSessionReasoningEffort;
+  if (subSessionReasoningEffort !== undefined) {
+    metadata['subSessionReasoningEffort'] =
+      typeof subSessionReasoningEffort === 'string'
+        ? subSessionReasoningEffort.trim()
+        : subSessionReasoningEffort;
   }
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
@@ -6955,10 +6985,10 @@ export function createSessionControlPlane(
         ? [server['name']]
         : [],
     );
-    const cacheDetail = async <T>(
+    const cacheDetail = async <M extends keyof DaemonToChildRequests>(
       serverName: string,
-      method: string,
-      cache: Map<string, T>,
+      method: M,
+      cache: Map<string, ResultOf<DaemonToChildRequests, M>>,
     ): Promise<void> => {
       try {
         const result = await withTimeout(
@@ -6972,7 +7002,7 @@ export function createSessionControlPlane(
           initTimeoutMs,
           method,
         );
-        cache.set(serverName, result as unknown as T);
+        cache.set(serverName, result as ResultOf<DaemonToChildRequests, M>);
       } catch (error) {
         await harness.retireChannelOnTimeout(
           info.harness,
@@ -7166,7 +7196,7 @@ export function createSessionControlPlane(
     try {
       await requestWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => undefined,
+        () => createIdleWorkspaceMcpStatus(boundWorkspace),
         {},
         new Set([serverName]),
       );
@@ -15508,16 +15538,20 @@ export function createSessionControlPlane(
       const cancel = () => {
         calls.delete(callId);
         permissionMediator.cancelForPrompt(sessionId, callId);
-        void entry.connection
-          .extMethod(MCP_APP_METHODS.cancel, { sessionId, callId })
-          .catch(() => undefined);
+        void requestChild(entry.connection, MCP_APP_METHODS.cancel, {
+          sessionId,
+          callId,
+        }).catch(() => undefined);
       };
       calls.set(callId, { clientId, cancel });
       signal.addEventListener('abort', cancel, { once: true });
       try {
-        return await requestSessionStatus<
-          import('../bridgeTypes.js').BridgeMcpAppToolResult
-        >(sessionId, MCP_APP_METHODS.call, { ...request, callId }, 300_000);
+        return await requestSessionStatus(
+          sessionId,
+          MCP_APP_METHODS.call,
+          { ...request, callId },
+          300_000,
+        );
       } finally {
         signal.removeEventListener('abort', cancel);
         cancel();
@@ -18026,25 +18060,13 @@ export function createSessionControlPlane(
               action === 'authenticate'
                 ? MCP_OAUTH_TIMEOUT_MS
                 : MCP_RESTART_TIMEOUT_MS;
-            let response: {
-              serverName: string;
-              action:
-                | 'approve'
-                | 'enable'
-                | 'disable'
-                | 'authenticate'
-                | 'clear-auth';
-              ok: true;
-              changed?: boolean;
-              messages?: string[];
-              authUrl?: string;
-              pending?: boolean;
-            };
+            let response: WorkspaceMcpManageResult;
             try {
-              response = (await statusCache.withAllContextMutation(() =>
+              response = await statusCache.withAllContextMutation(() =>
                 raceLongLived(
                   withTimeout(
-                    info.connection.extMethod(
+                    requestChild(
+                      info.connection,
                       SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
                       { serverName, action, originatorClientId },
                     ),
@@ -18053,7 +18075,7 @@ export function createSessionControlPlane(
                   ),
                   getChannelClosedReject(info),
                 ),
-              )) as typeof response;
+              );
             } catch (error) {
               if (
                 action === 'authenticate' &&
@@ -18139,9 +18161,10 @@ export function createSessionControlPlane(
       return await statusCache.withAllContextMutation(() =>
         withEnsuredWorkspaceControl(async (info) => {
           info.workspaceMcpDiscoveryRequested = true;
-          const result = (await raceLongLived(
+          const result = await raceLongLived(
             withTimeout(
-              info.connection.extMethod(
+              requestChild(
+                info.connection,
                 SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize,
                 { cwd: boundWorkspace },
               ),
@@ -18149,7 +18172,7 @@ export function createSessionControlPlane(
               SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize,
             ),
             getChannelClosedReject(info),
-          )) as { accepted: boolean };
+          );
           if (result.accepted) {
             beginWorkspaceMcpDiscovery(info);
           }
@@ -18162,17 +18185,19 @@ export function createSessionControlPlane(
       return await statusCache.withAllContextMutation(() =>
         withEnsuredWorkspaceControl(async (info) => {
           info.workspaceMcpDiscoveryRequested = true;
-          const result = (await raceLongLived(
+          const params = { cwd: boundWorkspace, ...options };
+          const result = await raceLongLived(
             withTimeout(
-              info.connection.extMethod(
+              requestChild(
+                info.connection,
                 SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
-                { cwd: boundWorkspace, ...options },
+                params,
               ),
               initTimeoutMs,
               SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
             ),
             getChannelClosedReject(info),
-          )) as { accepted: boolean };
+          );
           if (result.accepted) {
             beginWorkspaceMcpDiscovery(info);
           }
@@ -18181,7 +18206,7 @@ export function createSessionControlPlane(
               shardBroadcastContext(),
               info,
               SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
-              { cwd: boundWorkspace, ...options },
+              params,
               initTimeoutMs,
             );
           }
@@ -18343,37 +18368,24 @@ export function createSessionControlPlane(
           { data: { errorKind: 'acp_channel_unavailable' } },
         );
       }
-      type AddOk = {
-        name: string;
-        transport: 'stdio' | 'sse' | 'http' | 'tcp' | 'sdk';
-        replaced: boolean;
-        shadowedSettings: boolean;
-        toolCount: number;
-        originatorClientId: string;
-      };
-      type AddSkip = {
-        name: string;
-        skipped: true;
-        reason: 'budget_warning_only' | 'runtime_name_conflict';
-      };
+      const params = { name, config, originatorClientId };
       return await runtimeMcpShards.serialize(() =>
         statusCache.withAllContextMutation(() =>
           harness.withWorkspaceControl(info.harness, async () => {
-            const response = (await raceLongLived(
+            const response = await raceLongLived(
               withTimeout(
-                info.connection.extMethod(
+                requestChild(
+                  info.connection,
                   SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
-                  { name, config, originatorClientId },
+                  params,
                 ),
                 MCP_RESTART_SERVER_DEADLINE_MS,
                 SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
               ),
               getChannelClosedReject(info),
-            )) as AddOk | AddSkip;
-            const addSkipped =
-              (response as { skipped?: boolean }).skipped === true;
-            if (!addSkipped) {
-              const ok = response as AddOk;
+            );
+            if (!('skipped' in response)) {
+              const ok = response;
               // Names recorded on a replaced child are gone with it; do not let
               // a later add on the new child inherit them.
               if (runtimeMcpServerChannelId !== info.id) {
@@ -18388,7 +18400,7 @@ export function createSessionControlPlane(
                   shardBroadcastContext(),
                   info,
                   SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
-                  { name, config, originatorClientId },
+                  params,
                   MCP_RESTART_SERVER_DEADLINE_MS,
                 );
               }
@@ -18422,60 +18434,53 @@ export function createSessionControlPlane(
           { data: { errorKind: 'acp_channel_unavailable' } },
         );
       }
-      type RemoveOk = {
-        name: string;
-        removed: true;
-        wasShadowingSettings: boolean;
-        originatorClientId: string;
-      };
-      type RemoveSkip = { name: string; skipped: true; reason: 'not_present' };
+      const params = { name, originatorClientId };
       return await runtimeMcpShards.serialize(() =>
         statusCache.withAllContextMutation(() =>
           harness.withWorkspaceControl(info.harness, async () => {
-            const response = (await raceLongLived(
+            const response = await raceLongLived(
               withTimeout(
-                info.connection.extMethod(
+                requestChild(
+                  info.connection,
                   SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
-                  { name, originatorClientId },
+                  params,
                 ),
                 MCP_RESTART_SERVER_DEADLINE_MS,
                 SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
               ),
               getChannelClosedReject(info),
-            )) as RemoveOk | RemoveSkip;
-            const removeSkipped =
-              (response as { skipped?: boolean }).skipped === true;
+            );
+            const removed = 'skipped' in response ? undefined : response;
             const hadDesiredConfig = shardingEnabled
               ? runtimeMcpServerConfigs.delete(name)
               : false;
             // Before the throwing fan-out: a retry answers `not_present`.
-            if (!removeSkipped || hadDesiredConfig) {
+            if (removed || hadDesiredConfig) {
               runtimeMcpServerDisabled.delete(name);
               runtimeMcpServerNames.delete(name);
               if (runtimeMcpServerNames.size === 0) {
                 runtimeMcpServerChannelId = undefined;
               }
             }
-            if (!removeSkipped || hadDesiredConfig) {
-              const ok = response as RemoveOk;
+            if (removed || hadDesiredConfig) {
               broadcastWorkspaceEvent({
                 type: 'mcp_server_removed',
                 data: {
-                  name: ok.name ?? name,
-                  wasShadowingSettings: ok.wasShadowingSettings ?? false,
+                  name: response.name ?? name,
+                  wasShadowingSettings: removed?.wasShadowingSettings ?? false,
                   originatorClientId:
-                    ok.originatorClientId ?? originatorClientId,
+                    removed?.originatorClientId ?? originatorClientId,
                 },
                 ...(originatorClientId ? { originatorClientId } : {}),
               });
             }
-            if (shardingEnabled && (!removeSkipped || hadDesiredConfig)) {
+            if (shardingEnabled && (removed || hadDesiredConfig)) {
               runtimeMcpServerConfigRevision++;
               await fanOutExtMethodToSiblingShards(
                 shardBroadcastContext(),
                 info,
                 SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
-                { name, originatorClientId },
+                params,
                 MCP_RESTART_SERVER_DEADLINE_MS,
                 { kind: 'mcpRuntimeRemove', result: response },
               );
@@ -18493,7 +18498,7 @@ export function createSessionControlPlane(
       originatorClientId,
       options,
     ) {
-      return requestSessionStatus<RuntimeMcpServerAddResult>(
+      return requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
         {
@@ -18512,7 +18517,7 @@ export function createSessionControlPlane(
       originatorClientId,
       options,
     ) {
-      return requestSessionStatus<RuntimeMcpServerRemoveResult>(
+      return requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
         {
