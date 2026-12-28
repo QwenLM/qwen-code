@@ -294,3 +294,71 @@ it('keeps retention publication suspended when a subsequent list reload fails', 
   await act(flush);
   expect(onGitSelection).not.toHaveBeenCalled();
 });
+
+it('clears publication when an explicit request for a suspended target fails and removes it from items', async () => {
+  sessionStorage.setItem(
+    'qwen-managed-workspace-selection:git-creator',
+    'ws-a',
+  );
+  const { render, container, onGitSelection, get } = setup();
+  get
+    .mockReset()
+    .mockResolvedValueOnce(workspace)
+    .mockRejectedValueOnce(new Error('503 busy'))
+    .mockRejectedValue(new Error('explicit load failed'));
+  await render();
+  onGitSelection.mockClear();
+  const refresh = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Refresh',
+  )!;
+  await act(async () => refresh.click());
+  await act(flush);
+  await act(async () => render('ws-a'));
+  await act(flush);
+  expect(onGitSelection).toHaveBeenLastCalledWith(undefined);
+});
+
+it('clears retention suspension when the list reload explicit get fails before external get starts', async () => {
+  sessionStorage.setItem(
+    'qwen-managed-workspace-selection:git-creator',
+    'ws-a',
+  );
+  const { render, container, onGitSelection, get, provider } = setup();
+  const page = {
+    data: [workspace],
+    defaultWorkspace: workspace,
+    supported: true,
+  };
+  let phase: 'initial' | 'suspend' | 'explicit' = 'initial';
+  let listSignal: AbortSignal | undefined;
+  get
+    .mockReset()
+    .mockImplementation((_id: string, options?: { signal?: AbortSignal }) => {
+      if (phase === 'initial') return Promise.resolve(workspace);
+      if (phase === 'suspend') return Promise.reject(new Error('503 busy'));
+      return listSignal !== undefined && options?.signal === listSignal
+        ? Promise.reject(new Error('explicit 404'))
+        : new Promise(() => {});
+    });
+  vi.mocked(provider.workspaceBinding!.list).mockImplementation(
+    async (request: { signal?: AbortSignal }) => {
+      if (phase === 'explicit') listSignal = request?.signal;
+      return page;
+    },
+  );
+  await render();
+  onGitSelection.mockClear();
+  const refresh = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Refresh',
+  )!;
+  phase = 'suspend';
+  await act(async () => refresh.click());
+  await act(flush);
+  expect(onGitSelection).not.toHaveBeenCalled();
+  listSignal = undefined;
+  phase = 'explicit';
+  await render('ws-a');
+  await act(async () => refresh.click());
+  await act(flush);
+  expect(onGitSelection).toHaveBeenLastCalledWith(undefined);
+});

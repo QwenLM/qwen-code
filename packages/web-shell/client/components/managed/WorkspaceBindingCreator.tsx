@@ -1070,6 +1070,7 @@ export function WorkspaceBindingCreator({
           } catch (failure) {
             if (abort.signal.aborted) return;
             if (explicit) {
+              setUnconfirmedRetention(undefined);
               setItems((current) =>
                 current.filter((item) => item.workspaceId !== previous),
               );
@@ -1578,6 +1579,7 @@ export function WorkspaceBindingCreator({
       .catch((failure: unknown) => {
         if (abort.signal.aborted) return;
         handledWorkspaceRequest.current = workspaceId;
+        setUnconfirmedRetention(undefined);
         cwdEdited.current = false;
         setCwdRelative('.');
         setSelected(workspaceId);

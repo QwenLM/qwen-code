@@ -305,10 +305,11 @@ it('blocks credentials and foreign targets on openGit even with a hybrid provide
     getWorkspaceGitHubCredentialStatus: vi.fn(),
     setWorkspaceGitHubCredential: vi.fn(),
   };
+  const discoveryRead = vi.fn().mockReturnValue(new Promise(() => {}));
   const provider: ManagedAgentProvider = {
     ...customProvider({
       capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
-      readWorkspaceGit: vi.fn(),
+      readWorkspaceGit: discoveryRead,
     }),
     workspaceGit,
   };
@@ -323,7 +324,12 @@ it('blocks credentials and foreign targets on openGit even with a hybrid provide
       summary,
     });
     open = git.openGit;
-    return <div>{git.access ? 'granted' : 'off'}</div>;
+    return (
+      <>
+        <div>{git.access ? 'granted' : 'off'}</div>
+        {git.gitDialog}
+      </>
+    );
   }
   const m = mount(
     <I18nProvider language="en">
@@ -341,6 +347,10 @@ it('blocks credentials and foreign targets on openGit even with a hybrid provide
     expect(document.querySelector('[role=dialog]')).toBeNull();
     expect(m.container.textContent).toBe('granted');
   }
+  expect(discoveryRead).not.toHaveBeenCalled();
+  expect(
+    workspaceGit.getWorkspaceGitHubCredentialStatus,
+  ).not.toHaveBeenCalled();
 });
 
 it('ignores a late read 403 after the dialog already aborted its signal', async () => {
