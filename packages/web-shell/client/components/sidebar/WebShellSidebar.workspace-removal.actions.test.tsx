@@ -242,6 +242,18 @@ describe('WebShellSidebar workspace removal', () => {
     expect(onOpenAddWorkspace).toHaveBeenCalledOnce();
   });
 
+  it('hides the labeled New workspace entry in a locked workspace context', () => {
+    renderSidebar({
+      onOpenAddWorkspace: vi.fn(),
+      newWorkspaceLabeled: true,
+      lockedWorkspaceCwd: '/tmp/project',
+    });
+
+    expect(
+      container.querySelector('button[aria-label="New workspace"]'),
+    ).toBeNull();
+  });
+
   it('keeps workspace navigation reachable outside workspace contexts', async () => {
     connection.capabilities = {
       ...capabilities,

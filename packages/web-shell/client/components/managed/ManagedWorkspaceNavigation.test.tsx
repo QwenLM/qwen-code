@@ -4,6 +4,11 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import {
+  PersonalWorkerCatalogContext,
+  type PersonalWorkerCatalogValue,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
+import type { WorkerGatewayNode } from './compute-nodes/worker-gateway-client';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import type {
   ManagedAgentProvider,
@@ -89,15 +94,64 @@ describe('Managed workspace navigation', () => {
     container.remove();
   });
 
-  async function render(overrides: Partial<typeof props> = {}) {
+  async function render(
+    overrides: Partial<typeof props> = {},
+    catalog?: Partial<PersonalWorkerCatalogValue>,
+  ) {
     props = { ...props, ...overrides };
+    const catalogValue: PersonalWorkerCatalogValue = {
+      active: true,
+      supported: true,
+      loading: false,
+      error: null,
+      nodes: [],
+      workspaces: [],
+      hasPersonalWorkerContext: false,
+      getWorkspaceMeta: () => undefined,
+      client: null,
+      refresh: () => {},
+      notifyWorkspaceBound: () => {},
+      ...catalog,
+    };
+    const tree = (
+      <I18nProvider language="en">
+        <ManagedWorkspaceNavigation {...props} />
+      </I18nProvider>
+    );
     await act(async () =>
       root.render(
-        <I18nProvider language="en">
-          <ManagedWorkspaceNavigation {...props} />
-        </I18nProvider>,
+        catalog ? (
+          <PersonalWorkerCatalogContext.Provider value={catalogValue}>
+            {tree}
+          </PersonalWorkerCatalogContext.Provider>
+        ) : (
+          tree
+        ),
       ),
     );
+  }
+
+  function workerNode(
+    overrides: Partial<WorkerGatewayNode> = {},
+  ): WorkerGatewayNode {
+    return {
+      nodeId: 'pwn_1',
+      displayName: 'worker',
+      status: 'ACTIVE',
+      onlineState: 'ONLINE',
+      online: true,
+      tokenGeneration: 1,
+      protocolVersion: 1,
+      clientVersion: '0.32.0',
+      platform: 'darwin',
+      capabilities: [],
+      allowedRoots: [],
+      lastHeartbeatAt: 1,
+      revokedAt: null,
+      createdAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    };
   }
 
   function group(id: string) {
@@ -105,6 +159,95 @@ describe('Managed workspace navigation', () => {
       `[data-managed-workspace="${id}"]`,
     )!;
   }
+
+  it('derives creation availability from local import and directory selection gates', async () => {
+    const onWorkspacesChange = vi.fn();
+    provider.workspaceBinding!.directories = vi.fn();
+    list.mockResolvedValue({
+      data: [{ ...workspace, canSelectDirectory: true }],
+      supported: true,
+      canImportLocalDirectory: true,
+    });
+    await render({ onWorkspacesChange });
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      true,
+    );
+
+    list.mockResolvedValue({
+      data: [{ ...workspace, canSelectDirectory: true }],
+      supported: true,
+      canSelectDirectory: false,
+    });
+    await render({ revision: 1 });
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      false,
+    );
+
+    list.mockResolvedValue({
+      data: [{ ...workspace, canSelectDirectory: true }],
+      supported: true,
+      canSelectDirectory: true,
+    });
+    await render({ revision: 2 });
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      true,
+    );
+  });
+
+  it('derives worker creation from personalWorker binding and node readiness', async () => {
+    const onWorkspacesChange = vi.fn();
+    const withWorker = (): ManagedAgentProvider => ({
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        personalWorker: {} as NonNullable<
+          ManagedAgentProvider['workspaceBinding']
+        >['personalWorker'],
+      },
+    });
+    const activeNodes = { nodes: [workerNode()] };
+    await render({ provider: withWorker(), onWorkspacesChange }, activeNodes);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      true,
+    );
+
+    await render(
+      { onWorkspacesChange },
+      { nodes: [workerNode({ draining: true })] },
+    );
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      false,
+    );
+
+    await render(
+      { onWorkspacesChange },
+      { nodes: [workerNode({ online: false, onlineState: 'OFFLINE' })] },
+    );
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      false,
+    );
+
+    await render(
+      { onWorkspacesChange },
+      { nodes: [workerNode({ status: 'REVOKED' })] },
+    );
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      false,
+    );
+
+    await render({ provider, onWorkspacesChange }, activeNodes);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      false,
+    );
+  });
 
   it('opens Git with the default directory and credentials with only the workspace id', async () => {
     const onOpenGit = vi.fn();

@@ -1,3 +1,8 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -89,7 +94,7 @@ test('keeps the Managed workspace toggle and creation entry separate at minimum 
   await expect(create).toBeFocused();
 });
 
-test('keeps the original icon when no Managed creation path is available', async ({
+test('keeps the original icon when no Managed creation path is available @smoke', async ({
   page,
 }) => {
   await openManagedHome(page, false);

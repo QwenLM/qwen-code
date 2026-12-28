@@ -3029,6 +3029,35 @@ describe('Managed home integration', () => {
     expect(mockSessionActions.createSession).not.toHaveBeenCalled();
   });
 
+  it('labels the sidebar entry only when Managed can create workspaces', async () => {
+    window.history.replaceState(null, '', '/?managed=1');
+    const labeled = (c: HTMLElement) =>
+      c
+        .querySelector('[data-testid="open-add-workspace"]')
+        ?.getAttribute('data-new-workspace-labeled');
+    const publishTrue = () =>
+      act(() =>
+        testState.onSidebarSnapshotChange?.({
+          workspaces: [],
+          canCreateWorkspace: true,
+        }),
+      );
+    const first = renderApp({
+      managedAgentProvider: providerWithWorkspaceCreation(),
+    });
+    await flush();
+    publishTrue();
+    expect(labeled(first.container)).toBe('true');
+    first.unmount();
+    const noFn = providerWithWorkspaceCreation();
+    noFn.workspaceBinding!.createWorkspace = undefined;
+    const second = renderApp({ managedAgentProvider: noFn });
+    await flush();
+    publishTrue();
+    expect(labeled(second.container)).toBe('false');
+    second.unmount();
+  });
+
   it('does not activate a late workspace completion after its dialog has been dismissed', async () => {
     window.history.replaceState(null, '', '/?managed=0');
     const { container } = renderApp({
