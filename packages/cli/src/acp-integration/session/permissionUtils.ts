@@ -307,6 +307,7 @@ export function resolvePermissionOutcome(
   outcome: ToolConfirmationOutcome;
   answers?: Record<string, string>;
   planApprovalId?: string;
+  grantSessionAccess?: boolean;
 } {
   if (response.outcome.outcome === 'cancelled') {
     return { outcome: ToolConfirmationOutcome.Cancel };
@@ -327,6 +328,15 @@ export function resolvePermissionOutcome(
       throw new Error('Missing sub-session plan approval.');
     }
     return { outcome: ToolConfirmationOutcome.RestorePrevious, planApprovalId };
+  }
+  if (
+    optionId === 'allow_session_workspace' ||
+    optionId === 'allow_session_directory'
+  ) {
+    return {
+      outcome: ToolConfirmationOutcome.ProceedOnce,
+      grantSessionAccess: true,
+    };
   }
   if (
     confirmation.type === 'ask_user_question' &&
