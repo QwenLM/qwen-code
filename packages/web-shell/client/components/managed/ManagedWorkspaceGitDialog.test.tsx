@@ -553,6 +553,24 @@ describe('Managed workspace Git', () => {
     expect(onClose).toHaveBeenCalledOnce();
     expect(portal.querySelector('[role=dialog]')).toBeNull();
   });
+  it('moves focus to the recovered status in a shadow portal', async () => {
+    const shadow = container.attachShadow({ mode: 'open' });
+    shadow.append(portal);
+    fetch
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(
+        response({ operation: 'status', data: { ...status, hasHead: false } }),
+      );
+    await render();
+    const retry = button('Try again');
+    retry.focus();
+    expect(shadow.activeElement).toBe(retry);
+    await click('Try again');
+    const result = portal.querySelector('[role=dialog] [tabindex="-1"]');
+    expect(result?.textContent).toContain('main');
+    expect(shadow.activeElement).toBe(result);
+  });
+
   it('retries a failed first-page diff in place without losing keyboard focus', async () => {
     const pendingRetry = Promise.withResolvers<Response>();
     fetch
@@ -966,6 +984,12 @@ describe('Managed workspace Git', () => {
     expect(requests()).toEqual([{ ...session, operation: 'status' }]);
   });
   it.each([
+    Response.json({ error: { code: 'forbidden' } }, { status: 403 }),
+    Response.json({ error: { code: 'session_not_found' } }, { status: 404 }),
+    Response.json(
+      { error: { code: 'workspace_git_unsupported' } },
+      { status: 409 },
+    ),
     Response.json(
       {
         error: {

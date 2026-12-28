@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
 import type {
@@ -12,6 +13,60 @@ import type {
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 import type { ManagedGitTarget } from './ManagedWorkspaceNavigation';
+import type { GitScope, WorkspaceGitReadClient } from './managed-workspace-git';
+import {
+  InvalidWorkspaceGitCapabilitiesError,
+  normalizeGitCwd,
+} from './managed-workspace-git';
+
+type Workspace = Pick<GitScope, 'workspaceId' | 'cwdRelative'>;
+
+function sameGitScope(a: GitScope, b: GitScope): boolean {
+  return (
+    a.sessionId === b.sessionId &&
+    a.workspaceId === b.workspaceId &&
+    a.cwdRelative === b.cwdRelative &&
+    a.worktreeId === b.worktreeId &&
+    a.worktreeRevision === b.worktreeRevision
+  );
+}
+
+function isAccessLoss(error: unknown): boolean {
+  return (
+    error instanceof JavaManagedAgentHttpError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429
+  );
+}
+
+function sessionScope(
+  session?: ManagedAgentSessionSummary,
+): GitScope | undefined {
+  if (!session?.workspace || !session.sessionId) return;
+  const { sessionId, workspace, worktree } = session;
+  const { workspaceId, cwdRelative, state } = workspace;
+  if (state !== undefined && state !== 'ready') return;
+  if (!worktree) return { sessionId, workspaceId, cwdRelative };
+  if (
+    worktree.state !== 'ready' ||
+    worktree.sessionId !== sessionId ||
+    worktree.workspaceId !== workspaceId ||
+    worktree.cwdRelative !== cwdRelative ||
+    !worktree.id ||
+    !Number.isSafeInteger(worktree.revision) ||
+    worktree.revision < 1
+  )
+    return;
+  return {
+    sessionId,
+    workspaceId,
+    cwdRelative,
+    worktreeId: worktree.id,
+    worktreeRevision: worktree.revision,
+  };
+}
 
 export function useManagedGitDialog({
   provider,
@@ -19,28 +74,218 @@ export function useManagedGitDialog({
   sessionId,
   interactive,
   findSession,
+  summary,
 }: {
   findSession?: (id: string) => ManagedAgentSessionSummary | undefined;
   provider: ManagedAgentProvider;
   workspaceId?: string;
   sessionId?: string;
   interactive: boolean;
+  summary?: ManagedAgentSessionSummary;
 }) {
+  const [selection, setSelection] = useState<Workspace>();
+  const discovery = provider.gitDiscovery;
+  const selected: GitScope | undefined =
+    sessionId !== undefined
+      ? summary?.sessionId === sessionId
+        ? sessionScope(summary)
+        : undefined
+      : selection;
+  const {
+    workspaceId: id,
+    cwdRelative,
+    worktreeId,
+    worktreeRevision,
+  } = selected ?? {};
+  const contextRevision = summary?.workspace?.contextRevision;
+  const [refresh, setRefresh] = useState(0);
+  const normalizedCwd = useMemo(() => {
+    if (!cwdRelative) return undefined;
+    try {
+      return normalizeGitCwd(cwdRelative);
+    } catch {
+      return undefined;
+    }
+  }, [cwdRelative]);
+  const key =
+    interactive &&
+    discovery &&
+    id &&
+    normalizedCwd &&
+    (!workspaceId || workspaceId === id)
+      ? JSON.stringify({
+          workspaceId: id,
+          cwdRelative: normalizedCwd,
+          sessionId,
+          worktreeId,
+          worktreeRevision,
+        })
+      : undefined;
+  const [grant, setGrant] = useState<{
+    key: string;
+    discovery: NonNullable<ManagedAgentProvider['gitDiscovery']>;
+    gitInspect: boolean;
+  }>();
+  const probeRef = useRef<AbortController | undefined>(undefined);
+  const grantRef = useRef(grant);
+  grantRef.current = grant;
+  useEffect(() => {
+    if (!key || !discovery) return;
+    const abort = new AbortController();
+    probeRef.current = abort;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
+    const run = () => {
+      if (abort.signal.aborted) return;
+      void discovery
+        .capabilities(JSON.parse(key) as GitScope, abort.signal)
+        .then(
+          ({ gitInspect }) => {
+            if (abort.signal.aborted) return;
+            setGrant((current) =>
+              current !== undefined &&
+              current.key === key &&
+              current.discovery === discovery &&
+              current.gitInspect === gitInspect
+                ? current
+                : { key, discovery, gitInspect },
+            );
+          },
+          (error: unknown) => {
+            if (abort.signal.aborted) return;
+            if (
+              isAccessLoss(error) ||
+              error instanceof InvalidWorkspaceGitCapabilitiesError
+            ) {
+              setGrant((current) =>
+                current !== undefined &&
+                current.key === key &&
+                current.discovery === discovery
+                  ? undefined
+                  : current,
+              );
+            } else if (
+              (grantRef.current === undefined ||
+                grantRef.current.key !== key ||
+                grantRef.current.discovery !== discovery) &&
+              attempt < 2
+            ) {
+              timer = setTimeout(run, attempt === 0 ? 2000 : 5000);
+              attempt++;
+            }
+          },
+        );
+    };
+    const recheck = () => setRefresh((n) => n + 1);
+    window.addEventListener('focus', recheck);
+    run();
+    return () => {
+      clearTimeout(timer);
+      if (probeRef.current === abort) probeRef.current = undefined;
+      abort.abort();
+      window.removeEventListener('focus', recheck);
+    };
+  }, [key, discovery, refresh, contextRevision]);
+  const access = useMemo(
+    () =>
+      grant &&
+      key &&
+      discovery &&
+      grant.key === key &&
+      grant.discovery === discovery
+        ? { scope: JSON.parse(key) as GitScope, gitInspect: grant.gitInspect }
+        : undefined,
+    [grant, key, discovery],
+  );
+  const client = useMemo<
+    | Pick<WorkspaceGitReadClient, 'readWorkspaceGit' | 'inspectWorkspaceGit'>
+    | undefined
+  >(() => {
+    if (!discovery) return provider.workspaceGit;
+    if (!access) return;
+    return {
+      inspectWorkspaceGit:
+        access.gitInspect && discovery.inspectWorkspaceGit
+          ? async (request, signal) => {
+              try {
+                return await discovery.inspectWorkspaceGit!(request, signal);
+              } catch (error) {
+                if (
+                  !signal?.aborted &&
+                  error instanceof JavaManagedAgentHttpError &&
+                  (error.status === 401 ||
+                    error.status === 403 ||
+                    error.status === 404)
+                ) {
+                  probeRef.current?.abort();
+                  setGrant((current) =>
+                    current !== undefined &&
+                    current.key === key &&
+                    current.discovery === discovery
+                      ? { ...current, gitInspect: false }
+                      : current,
+                  );
+                }
+                throw error;
+              }
+            }
+          : undefined,
+      async readWorkspaceGit(request, signal) {
+        try {
+          return await discovery.readWorkspaceGit(request, signal);
+        } catch (error) {
+          if (
+            !signal?.aborted &&
+            !(
+              error instanceof JavaManagedAgentHttpError &&
+              error.status === 409 &&
+              error.code === 'workspace_git_not_repository'
+            ) &&
+            isAccessLoss(error)
+          ) {
+            probeRef.current?.abort();
+            setGrant((current) =>
+              current !== undefined &&
+              current.key === key &&
+              current.discovery === discovery
+                ? undefined
+                : current,
+            );
+          }
+          throw error;
+        }
+      },
+    };
+  }, [access, discovery, provider, key]);
   const [gitDialog, setGitDialog] = useState<{
     provider: ManagedAgentProvider;
     target: ManagedGitTarget;
     triggerRef: RefObject<HTMLButtonElement | null>;
   }>();
-  const client = provider.workspaceGit;
   const openGit =
     interactive && client
-      ? (target: ManagedGitTarget, trigger: HTMLButtonElement | null) =>
-          setGitDialog({ provider, target, triggerRef: { current: trigger } })
+      ? (target: ManagedGitTarget, trigger: HTMLButtonElement | null) => {
+          if (
+            access &&
+            ('credentialsFor' in target ||
+              ('sessionId' in target
+                ? target.sessionId !== access.scope.sessionId
+                : access.scope.sessionId !== undefined ||
+                  target.workspaceId !== access.scope.workspaceId ||
+                  target.cwdRelative !== access.scope.cwdRelative))
+          )
+            return;
+          setGitDialog({ provider, target, triggerRef: { current: trigger } });
+        }
       : undefined;
 
   function closeGit() {
     setGitDialog(undefined);
   }
+
+  useEffect(() => {
+    if (!client) setGitDialog(undefined);
+  }, [client]);
 
   useEffect(
     () => setGitDialog(undefined),
@@ -56,8 +301,15 @@ export function useManagedGitDialog({
   const workspace = session?.workspace;
   const inspectTree =
     client?.inspectWorkspaceGit &&
-    tree?.gitInspect === true &&
-    tree.state === 'ready' &&
+    tree?.state === 'ready' &&
+    (discovery
+      ? tree.gitInspect !== false &&
+        access?.scope.sessionId === tree.sessionId &&
+        access.scope.workspaceId === tree.workspaceId &&
+        access.scope.cwdRelative === tree.cwdRelative &&
+        access.scope.worktreeId === tree.id &&
+        access.scope.worktreeRevision === tree.revision
+      : tree.gitInspect === true) &&
     typeof tree.baseCommit === 'string' &&
     /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree.baseCommit) &&
     tree.sessionId === session?.sessionId &&
@@ -68,14 +320,16 @@ export function useManagedGitDialog({
       ? tree
       : undefined;
   const dialog =
-    interactive && gitDialog?.provider === provider && client ? (
+    interactive && client && gitDialog?.provider === provider ? (
       'credentialsFor' in gitDialog.target ? (
-        <ManagedGitCredentialsDialog
-          client={client}
-          workspaceId={gitDialog.target.credentialsFor}
-          modalRestoreFocusRef={gitDialog.triggerRef}
-          onClose={closeGit}
-        />
+        provider.workspaceGit && (
+          <ManagedGitCredentialsDialog
+            client={provider.workspaceGit}
+            workspaceId={gitDialog.target.credentialsFor}
+            modalRestoreFocusRef={gitDialog.triggerRef}
+            onClose={closeGit}
+          />
+        )
       ) : (
         <ManagedWorkspaceGitDialog
           client={client}
@@ -86,5 +340,29 @@ export function useManagedGitDialog({
         />
       )
     ) : null;
-  return { openGit, gitDialog: dialog };
+  return {
+    openGit,
+    gitDialog: dialog,
+    access,
+    onGitSelection:
+      discovery && interactive && sessionId === undefined
+        ? setSelection
+        : undefined,
+    gitWorkspace: access && !sessionId ? access.scope : undefined,
+    sessionAction(session: ManagedAgentSessionSummary) {
+      if (!openGit || !session.workspace) return;
+      if (discovery) {
+        const row = sessionScope(session);
+        if (
+          !row ||
+          !access ||
+          row.sessionId !== sessionId ||
+          !sameGitScope(access.scope, row)
+        )
+          return;
+      }
+      return (trigger: HTMLButtonElement | null) =>
+        openGit({ sessionId: session.sessionId }, trigger);
+    },
+  };
 }

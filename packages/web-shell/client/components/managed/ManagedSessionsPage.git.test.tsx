@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import type { ManagedAgentProvider } from './managed-agent-provider';
@@ -35,7 +36,17 @@ it('requires explicit server support before exposing Managed Git', () => {
   ).toBeTypeOf('function');
 });
 
-it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
+const cases = [
+  'workspace',
+  'session',
+  'credentials',
+  'credentials-switch',
+  'claimed',
+  'unsupported',
+  'selected',
+  'selected-session',
+];
+it.each(cases)(
   'respects Git capability, routing and focus: %s',
   async (kind) => {
     stubMatchMedia(true);
@@ -47,6 +58,21 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
       title: 'Task',
       workspace,
     });
+    const discovery = kind.startsWith('selected');
+    const credentials = kind.startsWith('credentials');
+    const selectedWorkspace = {
+      workspaceId: 'ws',
+      displayName: 'Project',
+      state: 'active',
+      defaultCwdRelative: 'src',
+      canCreateSession: true,
+    };
+    const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+    const read = vi
+      .fn()
+      .mockRejectedValue(
+        new JavaManagedAgentHttpError(403, 'forbidden', 'Denied'),
+      );
     const provider: ManagedAgentProvider = {
       storageKey: 'git-menu',
       canCancel: false,
@@ -61,6 +87,7 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
         agentId: 'agent',
         list: vi.fn().mockResolvedValue({
           data: [{ ...workspace, displayName: 'Project', state: 'active' }],
+          defaultWorkspace: discovery ? selectedWorkspace : undefined,
           supported: true,
         }),
         get: vi.fn(),
@@ -87,22 +114,30 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
         );
       });
     }
-    try {
-      await act(async () =>
+    const render = (current: ManagedAgentProvider) =>
+      act(async () =>
         root.render(
           <I18nProvider language="en">
             <ManagedSessionsPage
-              sessionId="s1"
+              sessionId={kind === 'selected' ? undefined : 's1'}
               onSelectSession={vi.fn()}
-              managedAgentProvider={
-                kind === 'unsupported'
-                  ? { ...provider, workspaceGit: undefined }
-                  : provider
-              }
+              managedAgentProvider={current}
               navigationTarget={slot}
             />
           </I18nProvider>,
         ),
+      );
+    try {
+      await render(
+        discovery
+          ? {
+              ...provider,
+              workspaceGit: undefined,
+              gitDiscovery: { capabilities, readWorkspaceGit: read },
+            }
+          : kind === 'unsupported'
+            ? { ...provider, workspaceGit: undefined }
+            : provider,
       );
       if (kind === 'unsupported') {
         expect(slot.textContent).toContain('Project');
@@ -113,8 +148,9 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
         ).toBeNull();
         return;
       }
-      const label =
-        kind === 'session' ? 'Session actions: Task' : 'Git: Project';
+      const label = kind.endsWith('session')
+        ? 'Session actions: Task'
+        : 'Git: Project';
       const trigger = slot.querySelector<HTMLButtonElement>(
         `[aria-label="${label}"]`,
       )!;
@@ -123,13 +159,38 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
         document.querySelectorAll<HTMLElement>('[role=menuitem]'),
       ).find(
         (el) =>
-          el.textContent ===
-          (kind === 'credentials' ? 'Git HTTPS credentials' : 'Git'),
+          el.textContent === (credentials ? 'Git HTTPS credentials' : 'Git'),
       )!;
+      if (discovery) {
+        expect(capabilities).toHaveBeenCalledOnce();
+        expect(document.body.textContent).not.toContain(
+          'Git HTTPS credentials',
+        );
+        expect(
+          slot.querySelector(
+            kind === 'selected'
+              ? '[aria-label="Session actions: Task"]'
+              : '[aria-label="Git: Project"]',
+          ),
+        ).toBeNull();
+        await press(item, 'Enter');
+        expect(read).toHaveBeenCalledOnce();
+        expect(read).toHaveBeenCalledWith(
+          {
+            operation: 'status',
+            ...(kind === 'selected'
+              ? { workspaceId: 'ws', cwdRelative: 'src' }
+              : { sessionId: 's1' }),
+          },
+          expect.any(AbortSignal),
+        );
+        expect(slot.querySelector(`[aria-label="${label}"]`)).toBeNull();
+        return;
+      }
       await press(item, 'Enter');
       expect(item.isConnected).toBe(false);
       const git = provider.workspaceGit!;
-      if (kind === 'credentials') {
+      if (credentials) {
         expect(git.readWorkspaceGit).not.toHaveBeenCalled();
         expect(git.getWorkspaceGitHubCredentialStatus).toHaveBeenCalledWith(
           'ws',
@@ -147,6 +208,18 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
         );
       }
       expect(document.querySelector('[role=dialog]')).toBeTruthy();
+      if (kind === 'credentials-switch') {
+        const getWorkspaceGitHubCredentialStatus = vi
+          .fn()
+          .mockResolvedValue({ source: 'none', configured: false });
+        await render({
+          ...provider,
+          workspaceGit: { ...git, getWorkspaceGitHubCredentialStatus },
+        });
+        expect(document.querySelector('[role=dialog]')).toBeNull();
+        expect(getWorkspaceGitHubCredentialStatus).not.toHaveBeenCalled();
+        return;
+      }
       await act(async () => {
         document.dispatchEvent(
           new KeyboardEvent('keydown', {
@@ -173,3 +246,519 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
     }
   },
 );
+
+it('keeps an open dialog and its in-flight read across unchanged focus revalidation, then revokes on denial', async () => {
+  stubMatchMedia(true);
+  const slot = document.body.appendChild(document.createElement('div'));
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const workspace = {
+    workspaceId: 'ws',
+    displayName: 'Project',
+    state: 'active',
+    defaultCwdRelative: 'src',
+    canCreateSession: true,
+  };
+  let signal: AbortSignal | undefined;
+  const read = vi.fn().mockImplementation(
+    (_request: unknown, nextSignal: AbortSignal) =>
+      new Promise((_resolve, reject) => {
+        signal = nextSignal;
+        nextSignal.addEventListener('abort', () =>
+          reject(new DOMException('aborted', 'AbortError')),
+        );
+      }),
+  );
+  const first = Promise.resolve({ gitInspect: false });
+  const pendingRecheck = Promise.withResolvers<{ gitInspect: boolean }>();
+  const capabilities = vi
+    .fn()
+    .mockReturnValueOnce(first)
+    .mockReturnValueOnce(pendingRecheck.promise)
+    .mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(503, 'workspace_files_busy', 'Busy'),
+    )
+    .mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(429, 'rate_limited', 'Slow down'),
+    )
+    .mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(403, 'forbidden', 'Denied'),
+    );
+  const providerBase = (): ManagedAgentProvider => ({
+    storageKey: 'git-focus',
+    canCancel: false,
+    workspaceBinding: {
+      agentId: 'agent',
+      list: vi.fn().mockResolvedValue({
+        data: [workspace],
+        defaultWorkspace: workspace,
+        supported: true,
+      }),
+      get: vi.fn(),
+      createEmpty: vi.fn(),
+    },
+    listSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+    getSession: vi.fn(),
+    getTranscript: vi.fn(),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+  });
+  async function press(el: HTMLElement) {
+    await act(async () => {
+      el.focus();
+      el.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId={undefined}
+            onSelectSession={vi.fn()}
+            navigationTarget={slot}
+            managedAgentProvider={
+              {
+                ...providerBase(),
+                workspaceGit: undefined,
+                gitDiscovery: { capabilities, readWorkspaceGit: read },
+              } as ManagedAgentProvider
+            }
+          />
+        </I18nProvider>,
+      ),
+    );
+    let slotButton = slot.querySelector<HTMLButtonElement>(
+      '[aria-label="Git: Project"]',
+    );
+    for (let attempt = 0; !slotButton && attempt < 20; attempt++) {
+      await act(async () => new Promise((done) => setTimeout(done, 25)));
+      slotButton = slot.querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      );
+    }
+    expect(slotButton).not.toBeNull();
+    await press(slotButton!);
+    const item = Array.from(
+      document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+    ).find((el) => el.textContent === 'Git')!;
+    await press(item);
+    const openedDialog = document.querySelector('[role=dialog]');
+    expect(openedDialog).not.toBeNull();
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(capabilities).toHaveBeenCalledTimes(2);
+    expect(slotButton!.isConnected).toBe(true);
+    expect(document.querySelector('[role=dialog]')).toBe(openedDialog);
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => pendingRecheck.resolve({ gitInspect: false }));
+    expect(document.querySelector('[role=dialog]')).toBe(openedDialog);
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    for (let attempt = 0; capabilities.mock.calls.length < 3; attempt++) {
+      if (attempt > 20) break;
+      await act(async () => new Promise((done) => setTimeout(done, 10)));
+    }
+    expect(capabilities).toHaveBeenCalledTimes(3);
+    expect(document.querySelector('[role=dialog]')).toBe(openedDialog);
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(capabilities).toHaveBeenCalledTimes(4);
+    expect(document.querySelector('[role=dialog]')).toBe(openedDialog);
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    for (
+      let attempt = 0;
+      capabilities.mock.calls.length < 5 ||
+      document.querySelector('[role=dialog]') !== null;
+      attempt++
+    ) {
+      if (attempt > 20) break;
+      await act(async () => new Promise((done) => setTimeout(done, 10)));
+    }
+    expect(capabilities).toHaveBeenCalledTimes(5);
+    expect(document.querySelector('[role=dialog]')).toBeNull();
+    expect(slotButton!.isConnected).toBe(false);
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    slot.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps the Git dialog open on transient 503 status errors', async () => {
+  stubMatchMedia(true);
+  const slot = document.body.appendChild(document.createElement('div'));
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const workspace = {
+    workspaceId: 'ws',
+    displayName: 'Project',
+    state: 'active',
+    defaultCwdRelative: 'src',
+    canCreateSession: true,
+  };
+  const pendingStatus = Promise.withResolvers<{
+    operation: 'status';
+    data: {
+      v: number;
+      branch: string;
+      staged: number;
+      unstaged: number;
+      untracked: number;
+      conflicted: number;
+      hasHead: boolean;
+    };
+  }>();
+  const read = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(503, 'workspace_files_busy', 'Busy'),
+    )
+    .mockReturnValueOnce(pendingStatus.promise);
+  const provider: ManagedAgentProvider = {
+    storageKey: 'git-transient',
+    canCancel: false,
+    workspaceBinding: {
+      agentId: 'agent',
+      list: vi.fn().mockResolvedValue({
+        data: [workspace],
+        defaultWorkspace: workspace,
+        supported: true,
+      }),
+      get: vi.fn(),
+      createEmpty: vi.fn(),
+    },
+    gitDiscovery: {
+      capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
+      readWorkspaceGit: read,
+    },
+    listSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+    getSession: vi.fn(),
+    getTranscript: vi.fn(),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId={undefined}
+            onSelectSession={vi.fn()}
+            navigationTarget={slot}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      ),
+    );
+    let trigger = slot.querySelector<HTMLButtonElement>(
+      '[aria-label="Git: Project"]',
+    );
+    for (let attempt = 0; !trigger && attempt < 20; attempt++) {
+      await act(async () => new Promise((done) => setTimeout(done, 25)));
+      trigger = slot.querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      );
+    }
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    const item = Array.from(
+      document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+    ).find((el) => el.textContent === 'Git')!;
+    await act(async () => {
+      item.click();
+      await new Promise((done) => setTimeout(done, 30));
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    const retry = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ).find((el) => el.textContent === 'Try again');
+    expect(retry).toBeTruthy();
+    await act(async () => {
+      retry!.focus();
+      retry!.click();
+      await new Promise((done) => setTimeout(done, 30));
+    });
+    expect(
+      read.mock.calls.filter(([req]) => req.operation === 'status'),
+    ).toHaveLength(2);
+    const retryingButton = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ).find((el) => el.textContent === 'Loading changes…');
+    expect(retryingButton).toBeTruthy();
+    expect(retryingButton?.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => retryingButton!.click());
+    expect(
+      read.mock.calls.filter(([req]) => req.operation === 'status'),
+    ).toHaveLength(2);
+
+    await act(async () => {
+      pendingStatus.resolve({
+        operation: 'status',
+        data: {
+          v: 2,
+          branch: 'recovered-branch',
+          staged: 0,
+          unstaged: 1,
+          untracked: 0,
+          conflicted: 0,
+          hasHead: true,
+        },
+      });
+      await new Promise((done) => setTimeout(done, 40));
+    });
+    const dialogText = document.querySelector('[role=dialog]')?.textContent;
+    expect(dialogText).toContain('recovered-branch');
+    const result = document.querySelector('[role=dialog] [tabindex="-1"]');
+    expect(result?.textContent).toContain('recovered-branch');
+    expect(document.activeElement).toBe(result);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    slot.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('does not steal focus on status retry recovery when focus moved away meanwhile', async () => {
+  stubMatchMedia(true);
+  const slot = document.body.appendChild(document.createElement('div'));
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const workspace = {
+    workspaceId: 'ws',
+    displayName: 'Project',
+    state: 'active',
+    defaultCwdRelative: 'src',
+    canCreateSession: true,
+  };
+  const pendingStatus = Promise.withResolvers<{
+    operation: 'status';
+    data: {
+      v: number;
+      branch: string;
+      staged: number;
+      unstaged: number;
+      untracked: number;
+      conflicted: number;
+      hasHead: boolean;
+    };
+  }>();
+  const read = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(503, 'workspace_files_busy', 'Busy'),
+    )
+    .mockReturnValueOnce(pendingStatus.promise);
+  const provider: ManagedAgentProvider = {
+    storageKey: 'git-focus-steal',
+    canCancel: false,
+    workspaceBinding: {
+      agentId: 'agent',
+      list: vi.fn().mockResolvedValue({
+        data: [workspace],
+        defaultWorkspace: workspace,
+        supported: true,
+      }),
+      get: vi.fn(),
+      createEmpty: vi.fn(),
+    },
+    gitDiscovery: {
+      capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
+      readWorkspaceGit: read,
+    },
+    listSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+    getSession: vi.fn(),
+    getTranscript: vi.fn(),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId={undefined}
+            onSelectSession={vi.fn()}
+            navigationTarget={slot}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      ),
+    );
+    let trigger = slot.querySelector<HTMLButtonElement>(
+      '[aria-label="Git: Project"]',
+    );
+    for (let attempt = 0; !trigger && attempt < 20; attempt++) {
+      await act(async () => new Promise((done) => setTimeout(done, 25)));
+      trigger = slot.querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      );
+    }
+    expect(trigger).toBeTruthy();
+    await act(async () => {
+      trigger!.focus();
+      trigger!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    const item = Array.from(
+      document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+    ).find((el) => el.textContent === 'Git')!;
+    await act(async () => {
+      item.click();
+      await new Promise((done) => setTimeout(done, 30));
+    });
+    const retry = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ).find((el) => el.textContent === 'Try again')!;
+    await act(async () => {
+      retry.focus();
+      retry.click();
+    });
+    const closeBtn = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ).find((el) => el.textContent === 'Close')!;
+    await act(async () => {
+      closeBtn.focus();
+    });
+    expect(document.activeElement).toBe(closeBtn);
+    await act(async () => {
+      pendingStatus.resolve({
+        operation: 'status',
+        data: {
+          v: 2,
+          branch: 'moved-away-branch',
+          staged: 0,
+          unstaged: 0,
+          untracked: 0,
+          conflicted: 0,
+          hasHead: true,
+        },
+      });
+      await new Promise((done) => setTimeout(done, 40));
+    });
+    expect(document.querySelector('[role=dialog]')?.textContent).toContain(
+      'moved-away-branch',
+    );
+    expect(document.activeElement).toBe(closeBtn);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    slot.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps an open Git dialog across a transient session summary poll failure', async () => {
+  stubMatchMedia(true);
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const summary = makeManagedSessionSummary('s1', {
+    workspace: { workspaceId: 'ws', cwdRelative: '.' },
+  });
+  const getSession = vi
+    .fn()
+    .mockResolvedValueOnce(summary)
+    .mockRejectedValue(
+      new JavaManagedAgentHttpError(503, 'unavailable', 'Transient busy'),
+    );
+  let readSignal: AbortSignal | undefined;
+  const provider: ManagedAgentProvider = {
+    storageKey: 'git-poll',
+    canCancel: false,
+    gitDiscovery: {
+      capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
+      readWorkspaceGit: vi.fn().mockImplementation(
+        (_req: unknown, signal: AbortSignal) =>
+          new Promise(() => {
+            readSignal = signal;
+          }),
+      ),
+    },
+    listSessions: vi.fn().mockResolvedValue({ sessions: [summary] }),
+    getSession,
+    getTranscript: vi
+      .fn()
+      .mockResolvedValue(makeManagedSessionTranscript('s1')),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const trigger = await vi.waitFor(
+      () =>
+        container.querySelector<HTMLElement>(
+          '[aria-label="Session actions: Task s1"]',
+        ),
+      { timeout: 3000 },
+    );
+    await act(async () => {
+      trigger!.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const gitItem = [
+      ...document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+    ].find((item) => item.textContent === 'Git')!;
+    await act(async () => gitItem.click());
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    await act(async () => new Promise((done) => setTimeout(done, 3400)));
+    expect(getSession.mock.calls.length).toBeGreaterThan(1);
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    expect(readSignal?.aborted).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+}, 15000);

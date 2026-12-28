@@ -296,6 +296,7 @@ export function WorkspaceBindingCreator({
   onCreated,
   onAbandoned,
   workspaceId: explicitWorkspaceId,
+  onGitSelection,
   onSelectWorkspace,
   onWorkspaceCreated,
   interactive = true,
@@ -323,6 +324,10 @@ export function WorkspaceBindingCreator({
   onCreated: (sessionId: string, workspaceId: string) => void;
   onAbandoned?: () => void;
   workspaceId?: string;
+  onGitSelection?: (target?: {
+    workspaceId: string;
+    cwdRelative: string;
+  }) => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onWorkspaceCreated?: (workspaceId: string) => void;
   interactive?: boolean;
@@ -556,6 +561,35 @@ export function WorkspaceBindingCreator({
   const [nextCursor, setNextCursor] = useState<string>();
   const [supported, setSupported] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [unconfirmedRetention, setUnconfirmedRetention] = useState<string>();
+  const gitTargetId =
+    !creationOnly &&
+    (!explicitWorkspaceId || explicitWorkspaceId === selected) &&
+    items.some(
+      (item) => item.workspaceId === selected && item.state === 'active',
+    )
+      ? selected
+      : undefined;
+  const gitSelectionCallback = useRef(onGitSelection);
+  gitSelectionCallback.current = onGitSelection;
+  useEffect(() => {
+    const publishTo = gitSelectionCallback.current;
+    if (!publishTo) return;
+    if (loading) return;
+    if (!gitTargetId) {
+      if (unconfirmedRetention && unconfirmedRetention === selected) return;
+      publishTo(undefined);
+      return;
+    }
+    const publish = () => publishTo({ workspaceId: gitTargetId, cwdRelative });
+    if (!cwdEdited.current) {
+      publish();
+      return;
+    }
+    const timer = setTimeout(publish, 300);
+    return () => clearTimeout(timer);
+  }, [gitTargetId, cwdRelative, loading, unconfirmedRetention, selected]);
+  useEffect(() => () => gitSelectionCallback.current?.(), []);
   const [busy, setBusy] = useState(true);
   // True only while a creation request is in flight. Neither `busy` (also set
   // by the pending-restore window) nor `workspaceCreating` (the add-workspace
@@ -960,6 +994,7 @@ export function WorkspaceBindingCreator({
     const abort = new AbortController();
     lifetime.current = abort;
     setLoading(true);
+    setUnconfirmedRetention(undefined);
     setError(undefined);
     void (async () => {
       try {
@@ -1049,6 +1084,7 @@ export function WorkspaceBindingCreator({
               );
               setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');
             } else {
+              setUnconfirmedRetention(previous);
               setError(
                 `${t('managed.workspaceLoadFailed')} ${message(failure)}`,
               );
@@ -1530,6 +1566,8 @@ export function WorkspaceBindingCreator({
       .catch((failure: unknown) => {
         if (abort.signal.aborted) return;
         handledWorkspaceRequest.current = workspaceId;
+        cwdEdited.current = false;
+        setCwdRelative('.');
         setSelected(workspaceId);
         setItems((current) =>
           current.filter((item) => item.workspaceId !== workspaceId),
