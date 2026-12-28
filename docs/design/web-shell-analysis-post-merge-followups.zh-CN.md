@@ -55,7 +55,7 @@ A1–A12 数据分析切片已经合入 `main`。合入后的评审识别出若�
 
 ### 恢复预览标记边界
 
-要求序列化表格预览标记包含结构化值前缀与结构性邻接字段（`"columns":[` 或 `"rows":[`），不再匹配普通文本中任意出现的 `"rowBasis":`。保留完整预览和现有 omitted-row fallback 的识别，并增加普通提问引用标记文字的测试。在 `withoutRestoredSnapshots` 中改为对剩余全文扫描预览跨度，不再按行启发式判断：只有锚定位置才能开启跨度——banner（起始括号被编辑掉时按虚拟对象体处理）、后跟预览 JSON 键的 `{`，或位于行首边界/散文空白之后的预览 JSON 键。无 banner 的预览对象与片段必须在结构化扫描跨度中带有预览标记，键片段还必须符合 JSON 语法而不是散文。跨行跟踪 JSON 字符串、转义与括号深度，使样本值中的引号或括号无法提前结束预览；只删除预览跨度及紧随预览的 `@` 提及，并保留预览之前、之间和之后的文本，使 JSON 片段、仅引用标记的散文、不配对括号和类 JSON 提问尾部都能保留。未闭合的非 banner 片段只删除其锚定段落；带 banner 的畸形预览仍保守跳过到文本末尾以保护隐私。仅一条桌面 Line 下载用例带 `@smoke`，完整下载矩阵与报告用例留在全量 E2E。
+要求序列化表格预览标记包含结构化值前缀与结构性邻接字段（`"columns":[` 或 `"rows":[`），不再匹配普通文本中任意出现的 `"rowBasis":`。保留完整预览和现有 omitted-row fallback 的识别，并增加普通提问引用标记文字的测试。在 `withoutRestoredSnapshots` 中改为从锚定预览标记扫描剩余全文，不再按行启发式判断：banner 预览用 `JSON.parse` 校验，失败时放宽删除其锚定段落（未闭合 banner 保留到文本末尾的保守跳过）；无 banner 的对象与片段只有在解析后的 JSON 含预览字段时才被接受，并以有界标记前瞻保证大段粘贴 JSON 的线性耗时。从恢复注解/标签保留的已知序列化预览为解析器无法验证的编辑提供按行兜底。跨行跟踪 JSON 字符串、转义与括号深度，使样本值中的引号或括号无法提前结束预览；删除预览跨度及紧随预览的连续 `@` 提及，并保留预览之前、之间和之后的文本，使 JSON 片段、仅引用标记的散文、不配对括号和类 JSON 提问尾部都能保留。未闭合的非 banner 片段只删除其锚定段落；带 banner 的畸形预览仍保守跳过到文本末尾以保护隐私。仅一条桌面 Line 下载用例带 `@smoke`，完整下载矩阵与报告用例留在全量 E2E。
 
 ## 文件
 
@@ -67,6 +67,8 @@ A1–A12 数据分析切片已经合入 `main`。合入后的评审识别出若�
 - `packages/web-shell/client/e2e/web-shell.analysis-panel.spec.ts`
 - `packages/web-shell/client/hooks/composer-submission.ts`
 - `packages/web-shell/client/hooks/composer-submission.test.ts`
+- `packages/web-shell/client/hooks/composer-preview-texts.ts`
+- `packages/web-shell/client/hooks/useComposerCore.ts`
 - `packages/web-shell/client/utils/table-preview.ts`
 - `packages/web-shell/client/utils/table-preview.test.ts`
 - `packages/web-shell/client/daemon/session/actions.table-history.test.ts`

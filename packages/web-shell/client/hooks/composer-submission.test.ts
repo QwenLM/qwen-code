@@ -111,6 +111,16 @@ it('drops a reference token on the line after a closed preview', () => {
   );
 });
 
+it('drops a run of reference tokens after a closed preview', () => {
+  const preview = previewTag().serialized!;
+  expect(
+    withoutRestoredSnapshots(`${preview}\n@a.txt\n@b.txt\n\nask`, []),
+  ).toBe('ask');
+  expect(withoutRestoredSnapshots(`${preview} @a.txt @b.txt\n\nask`, [])).toBe(
+    'ask',
+  );
+});
+
 it('keeps the question when the banner is removed and columns are on a new line', () => {
   const preview = previewTag().serialized!;
   const split = preview
@@ -284,4 +294,48 @@ it('conservatively drops malformed previews without a structural close', () => {
   expect(
     withoutRestoredSnapshots('"rowCount":1,"omitted":{"rows":0}\n\nask', []),
   ).toBe('ask');
+});
+
+it('drops an edited banner preview whose columns entry lost its opening brace', () => {
+  const preview = previewTag('CONFIDENTIAL-alpha').serialized!;
+  const edited = preview.replace('"columns":[{"column"', '"columns":["column"');
+  expect(
+    withoutRestoredSnapshots(`${edited}\n\nwhat does this mean?`, []),
+  ).toBe('what does this mean?');
+});
+
+it('drops a banner-less preview whose first key was edited', () => {
+  const preview = previewTag().serialized!;
+  const edited = preview
+    .slice(TABLE_PREVIEW_PREFIX.length)
+    .replace('"source"', '"souce"');
+  expect(withoutRestoredSnapshots(`${edited}\n\nask`, [])).toBe('ask');
+});
+
+it('drops a banner-less brace-less fragment with an inserted word', () => {
+  const preview = previewTag().serialized!;
+  const fragment = preview
+    .slice(TABLE_PREVIEW_PREFIX.length + 1)
+    .replace('"CSV"', '"CSV" hm');
+  expect(withoutRestoredSnapshots(`${fragment}\n\nask`, [])).toBe('ask');
+  expect(withoutRestoredSnapshots(`compare with ${fragment}\n\nask`, [])).toBe(
+    'compare with\n\nask',
+  );
+});
+
+it('drops a banner-less brace-less fragment glued to prose', () => {
+  const preview = previewTag().serialized!;
+  const fragment = preview.slice(TABLE_PREVIEW_PREFIX.length + 1);
+  expect(withoutRestoredSnapshots(`compare${fragment}`, [])).toBe('compare');
+  expect(withoutRestoredSnapshots(`compare${fragment}\n\nask`, [])).toBe(
+    'compare\n\nask',
+  );
+});
+
+it('drops a known edited preview that the text parser cannot validate', () => {
+  const preview = previewTag().serialized!;
+  const edited = `compare with ${preview
+    .slice(TABLE_PREVIEW_PREFIX.length + 1)
+    .replace('"CSV"', '"CSV" hm')}`;
+  expect(withoutRestoredSnapshots(edited, [], [preview])).toBe('compare with');
 });

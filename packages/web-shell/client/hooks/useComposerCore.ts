@@ -200,6 +200,10 @@ import {
   type ComposerSubmitCommit,
   type ComposerSubmitMetadata,
 } from './composer-submission';
+import {
+  collectPreviewTexts,
+  rememberPreviewTexts,
+} from './composer-preview-texts';
 export {
   mapRestoredInputAnnotationsAfterTextChange,
   resolveComposerSubmission,
@@ -1450,6 +1454,7 @@ export function useComposerCore(
   const pendingMobileCaretRef = useRef<number | null>(null);
   const composingRef = useRef(false);
   const restoredInputAnnotationsRef = useRef<DaemonInputAnnotation[]>([]);
+  const previewTextsRef = useRef<string[]>([]);
   const skipNextRestoredAnnotationMappingRef = useRef(false);
   const draftIdentityRef = useRef({
     sessionId,
@@ -1847,6 +1852,15 @@ export function useComposerCore(
     setComposerTagsState(next);
     publishDraftContentRef.current();
   }, []);
+  const getKnownPreviewTexts = useCallback(
+    () =>
+      collectPreviewTexts(
+        previewTextsRef.current,
+        composerTagsRef.current,
+        viewRef.current ? getInlineComposerTagPlacements(viewRef.current) : [],
+      ),
+    [],
+  );
   const addTopTags = useCallback(
     (tags: readonly WebShellComposerTag[]) => {
       setComposerTags((current) => {
@@ -3576,6 +3590,7 @@ export function useComposerCore(
         setComposerTagsState(draft.tags);
         quoteState.replaceReplyQuotes(draft.replyQuotes ?? []);
         restoredInputAnnotationsRef.current = draft.inputAnnotations;
+        rememberPreviewTexts(previewTextsRef.current, draft.inputAnnotations);
         const view = viewRef.current;
         if (view) {
           const textChanged =
@@ -3625,6 +3640,7 @@ export function useComposerCore(
           pendingMobileCaretRef.current = null;
           setSlashMenu(null);
           restoredInputAnnotationsRef.current = draft.inputAnnotations;
+          rememberPreviewTexts(previewTextsRef.current, draft.inputAnnotations);
         }
       } finally {
         applyingSharedDraftRef.current = false;
@@ -4212,7 +4228,11 @@ export function useComposerCore(
     const localHistoryOnly = Boolean(asset) || hasSnapshot;
     const historyText = localHistoryOnly
       ? quoteState.encodeHistory(
-          withoutRestoredSnapshots(text, restoredAnnotations),
+          withoutRestoredSnapshots(
+            text,
+            restoredAnnotations,
+            getKnownPreviewTexts(),
+          ),
           quotesExpanded,
         )
       : promptText;
@@ -6481,6 +6501,7 @@ export function useComposerCore(
       const text = withoutRestoredSnapshots(
         getText(),
         restoredInputAnnotationsRef.current,
+        getKnownPreviewTexts(),
       );
       const entry = qRef.current.encodeHistory(text, includeQuotes);
       if (!entry.trim()) return;
@@ -6509,7 +6530,7 @@ export function useComposerCore(
         recordUsage: false,
       }).catch(() => {});
     },
-    [getText],
+    [getKnownPreviewTexts, getText],
   );
 
   const saveCurrentDraftToHistory = useCallback(() => {
@@ -7439,6 +7460,8 @@ export function useComposerCore(
       restoredInputAnnotationsRef.current = [...restored.values()].sort(
         (left, right) => left.start - right.start,
       );
+      rememberPreviewTexts(previewTextsRef.current, incoming);
+      rememberPreviewTexts(previewTextsRef.current, inputAnnotations);
       publishDraftContentRef.current();
     },
     [],
