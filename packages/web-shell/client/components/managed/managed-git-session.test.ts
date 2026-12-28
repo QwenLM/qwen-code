@@ -56,3 +56,83 @@ it('keeps newer list rows over stale pages and returns the same map when nothing
   expect(replaced.get('s1')).toBe(later);
   expect(initial.get('s1')).toBe(revoked);
 });
+
+function summaries() {
+  const worktree = {
+    id: 'wt1',
+    sessionId: 's1',
+    workspaceId: 'ws',
+    cwdRelative: '.',
+    baseCommit: 'a'.repeat(40),
+    revision: 1,
+    state: 'ready',
+    gitInspect: true,
+  };
+  const target = {
+    sessionId: 's1',
+    updatedAt: 20,
+    workspace: { workspaceId: 'ws', cwdRelative: '.', state: 'ready' },
+    worktree: { ...worktree },
+  } as unknown as ManagedAgentSessionSummary;
+  const listed = {
+    ...target,
+    worktree: { ...worktree },
+  } as ManagedAgentSessionSummary;
+  return { target, listed };
+}
+
+it('returns listed when both sides agree, target when listed is absent, and nothing when target is absent', () => {
+  const { target, listed } = summaries();
+  expect(resolveManagedGitSession(target, listed)).toBe(listed);
+  expect(resolveManagedGitSession(target, undefined)).toBe(target);
+  expect(resolveManagedGitSession(undefined, listed)).toBeUndefined();
+});
+
+const fieldMismatches: Array<[string, Record<string, unknown>]> = [
+  ['id', { id: 'wt-other' }],
+  ['sessionId', { sessionId: 's2' }],
+  ['workspaceId', { workspaceId: 'ws-other' }],
+  ['cwdRelative', { cwdRelative: 'sub' }],
+  ['baseCommit', { baseCommit: 'b'.repeat(40) }],
+  ['revision', { revision: 2 }],
+  ['gitInspect false', { gitInspect: false }],
+  ['gitInspect omitted', { gitInspect: undefined }],
+  ['state blocked', { state: 'blocked' }],
+];
+
+it.each(fieldMismatches)(
+  'rejects a listed row with mismatched %s',
+  (_label, patch) => {
+    const { target, listed } = summaries();
+    const variant = {
+      ...listed,
+      worktree: { ...listed.worktree, ...patch },
+    } as ManagedAgentSessionSummary;
+    expect(resolveManagedGitSession(target, variant)).toBeUndefined();
+  },
+);
+
+it.each(fieldMismatches)(
+  'rejects a detail row with mismatched %s',
+  (_label, patch) => {
+    const { target, listed } = summaries();
+    const variant = {
+      ...target,
+      worktree: { ...target.worktree, ...patch },
+    } as ManagedAgentSessionSummary;
+    expect(resolveManagedGitSession(variant, listed)).toBeUndefined();
+  },
+);
+
+it.each([
+  { workspaceId: 'ws-other' },
+  { cwdRelative: 'sub' },
+  { state: 'blocked' },
+])('rejects a target whose workspace disagrees (%j)', (patch) => {
+  const { target, listed } = summaries();
+  const variant = {
+    ...target,
+    workspace: { ...target.workspace!, ...patch },
+  } as ManagedAgentSessionSummary;
+  expect(resolveManagedGitSession(variant, listed)).toBeUndefined();
+});

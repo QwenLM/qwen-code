@@ -1702,6 +1702,33 @@ describe('touch follow-up catalog parity', () => {
   });
 });
 
+it('localizes managed.gitChanges keys for zh-CN, zh-TW and ja instead of falling back to EN', () => {
+  const keys = [
+    'managed.gitChanges.title',
+    'managed.gitChanges.download',
+    'managed.gitChanges.preparing',
+    'managed.gitChanges.summary',
+    'managed.gitChanges.empty',
+    'managed.gitChanges.tooLarge',
+    'managed.gitChanges.binary',
+    'managed.gitChanges.error',
+    'managed.gitChanges.exportError',
+  ] as const;
+  for (const key of keys) {
+    const en = getTranslator('en')(key, { base: 'abc1234', count: 2 });
+    for (const language of ['zh-CN', 'zh-TW', 'ja'] as const) {
+      const translated = getTranslator(language)(key, {
+        base: 'abc1234',
+        count: 2,
+      });
+      expect(translated).not.toBe(key);
+      expect(translated).not.toBe(en);
+      if (language === 'zh-TW')
+        expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+    }
+  }
+});
+
 const SETTINGS_NAV_KEYS = [
   'settings.category.Review',
   'settings.localControl.openDaemonStatus',
