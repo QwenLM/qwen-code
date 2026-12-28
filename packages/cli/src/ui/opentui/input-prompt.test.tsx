@@ -1229,7 +1229,9 @@ describe('OpenTuiInputPrompt submit guard', () => {
   it('merges late cancelled queue images before the current draft without restoring the older prompt', async () => {
     let settle!: OpenTuiCancelSettled;
     const submit = vi.fn(() => false);
+    const composerHandle: OpenTuiComposerSlot = { current: null };
     renderPrompt({
+      composerHandle,
       onSubmit: submit,
       streaming: true,
       onPopQueue: () => ({
@@ -1241,6 +1243,8 @@ describe('OpenTuiInputPrompt submit guard', () => {
       },
     });
     await pressKey('escape');
+    expect(composerHandle.current?.getText()).toBe('');
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await typeText('successor');
     await act(async () =>
       settle({
@@ -1252,6 +1256,7 @@ describe('OpenTuiInputPrompt submit guard', () => {
     expect(currentEditor().plainText).toBe(
       'queued earlier\n\nqueued later\nsuccessor',
     );
+    expect(composerHandle.current?.isInputBusy?.()).toBe(false);
     await pressKey('return');
     expect(submit).toHaveBeenCalledExactlyOnceWith(
       'queued earlier\n\nqueued later\nsuccessor',
@@ -1270,18 +1275,22 @@ describe('OpenTuiInputPrompt submit guard', () => {
       imagePaths: ['/tmp/queued.png'],
     }));
     const onSubmit = vi.fn(() => false);
+    const composerHandle: OpenTuiComposerSlot = { current: null };
     renderPrompt({
+      composerHandle,
       streaming: true,
       onInterrupt,
       onPopQueue,
       onSubmit,
     });
     await pressKey('escape');
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await pressKey('escape');
     expect(onInterrupt).toHaveBeenCalledTimes(1);
     await typeText('successor');
     await pressKey('v', true);
     await act(async () => settlements[0]({ kind: 'reset' }));
+    expect(composerHandle.current?.isInputBusy?.()).toBe(false);
     expect(onPopQueue).not.toHaveBeenCalled();
     expect(currentEditor().plainText).toBe('successor');
     await pressKey('return');
@@ -3412,13 +3421,13 @@ describe('composer admission and attachment ownership', () => {
     await typeText('old');
     await press('return');
     expect(currentEditor().plainText).toBe('');
-    expect(composerHandle.current?.hasPendingSubmission?.()).toBe(true);
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await typeText('new');
     await press('return');
     expect(onSubmit).toHaveBeenCalledTimes(1);
     await act(async () => admission.resolve(false));
     expect(currentEditor().plainText).toBe('old\n\nnew');
-    expect(composerHandle.current?.hasPendingSubmission?.()).toBe(false);
+    expect(composerHandle.current?.isInputBusy?.()).toBe(false);
     await press('return');
     expect(onSubmit).toHaveBeenCalledTimes(2);
     expect(onSubmit.mock.calls[1]).toEqual([
@@ -3465,7 +3474,7 @@ describe('composer admission and attachment ownership', () => {
     await press('v', true);
     await press('return');
     expect(composerHandle.current?.getText()).toBe('');
-    expect(composerHandle.current?.hasPendingSubmission?.()).toBe(true);
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await typeText('next');
     expect(onSubmit).not.toHaveBeenCalled();
     await act(async () => saved.resolve('/tmp/old.png'));
@@ -3478,7 +3487,7 @@ describe('composer admission and attachment ownership', () => {
       }),
     );
     expect(currentEditor().plainText).toBe('next');
-    expect(composerHandle.current?.hasPendingSubmission?.()).toBe(false);
+    expect(composerHandle.current?.isInputBusy?.()).toBe(false);
     await press('return');
     expect(onSubmit.mock.calls[1]).toEqual([
       'next',

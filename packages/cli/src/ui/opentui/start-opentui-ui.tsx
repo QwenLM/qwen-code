@@ -117,7 +117,10 @@ import {
 } from './live-turn.js';
 import type { LiveHistoryItem } from './live-session-model.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
-import { ensureConfigInitialized } from './live-session.js';
+import {
+  ensureConfigInitialized,
+  type WaitingCallInfo,
+} from './live-session.js';
 import { consumeLastRenderError } from './opentui-error-boundary.js';
 import { createExitGuard, exitGuardHint } from './exit-guard.js';
 import { exitSession } from './exit-lifecycle.js';
@@ -218,17 +221,23 @@ function OpenTuiEntryApp({
     },
     [config, resetLiveTranscript],
   );
+  const [foregroundShellFocused, setForegroundShellFocused] = useState(false);
   const { agentCalls, settleAgentCall } = useAgentApprovals({
     config,
     sessionId: transcriptSessionId,
     composer: composerHandle,
+    foregroundShellFocused,
     notify: useCallback(
       (text) => void applyEvent({ type: 'info', text }),
       [applyEvent],
     ),
   });
   const agentToolCall = agentCalls[0];
-  const activeToolCall = agentToolCall ?? live.waitingCalls[0];
+  const liveToolCall = live.waitingCalls[0];
+  const visibleAgentToolCallRef = useRef<WaitingCallInfo | null>(null);
+  const onAgentToolCallVisible = useCallback((call: WaitingCallInfo | null) => {
+    visibleAgentToolCallRef.current = call;
+  }, []);
   const settleWaitingCall = useCallback(
     (callId: string) => {
       settleLiveCall(callId);
@@ -406,10 +415,10 @@ function OpenTuiEntryApp({
   useEffect(() => {
     streamingRef.current = live.streaming;
   }, [live.streaming]);
-  const activeToolCallRef = useRef(activeToolCall);
-  useEffect(() => {
-    activeToolCallRef.current = activeToolCall;
-  }, [activeToolCall]);
+  const liveToolCallRef = useRef(liveToolCall);
+  useLayoutEffect(() => {
+    liveToolCallRef.current = liveToolCall;
+  }, [liveToolCall]);
   // ink AppContainer's ctrl+O / alt+T toggle: one app-wide flag that forces
   // every committed thought open. It lives here rather than in the transcript
   // so the keystroke still lands while a dialog or a confirmation owns the
@@ -429,7 +438,7 @@ function OpenTuiEntryApp({
     if (slashGateway.isCommitInProgress()) return;
     if (key.name === 'd' && composerHandle.current?.getText()) return;
     const guardKey = key.name === 'd' ? 'ctrl-d' : 'ctrl-c';
-    const parked = activeToolCallRef.current;
+    const parked = visibleAgentToolCallRef.current ?? liveToolCallRef.current;
     // Ink pre-arms C before cleanup; D only arms at an idle/confirmation boundary.
     if (key.name === 'c' || parked || !streamingRef.current) {
       if (exitGuard.press(guardKey) === 'exit') {
@@ -469,6 +478,7 @@ function OpenTuiEntryApp({
     (
       items: readonly LiveHistoryItem[],
       shell?: { owner: ForegroundShellOwner | null; focused: boolean },
+      awaitingCallId?: string,
     ) => (
       <box id="screen-reader-history" flexDirection="column">
         {/* The transcript box carries two columns of margin on each side, so
@@ -486,14 +496,13 @@ function OpenTuiEntryApp({
             settings.merged.ui?.showToolCallDetails !== false
           }
           mouseTracking={settings.merged.ui?.mouseTracking !== false}
-          awaitingCallId={activeToolCall?.callId}
+          awaitingCallId={awaitingCallId}
           activeShellCallId={shell?.owner?.callId}
           focusedShellCallId={shell?.focused ? shell.owner?.callId : undefined}
         />
       </box>
     ),
     [
-      activeToolCall,
       width,
       height,
       thoughtsExpanded,
@@ -503,9 +512,11 @@ function OpenTuiEntryApp({
     ],
   );
   const renderMain = useCallback(
-    (shell?: { owner: ForegroundShellOwner | null; focused: boolean }) =>
-      renderTranscript(live.items, shell),
-    [renderTranscript, live.items],
+    (
+      shell?: { owner: ForegroundShellOwner | null; focused: boolean },
+      awaitingCallId = liveToolCall?.callId,
+    ) => renderTranscript(live.items, shell, awaitingCallId),
+    [renderTranscript, live.items, liveToolCall],
   );
 
   const handleRenderError = useCallback(
@@ -598,7 +609,11 @@ function OpenTuiEntryApp({
   }, [config, quittingItems]);
 
   if (quittingItems !== null) {
-    return renderTranscript(quittingItems);
+    return renderTranscript(
+      quittingItems,
+      undefined,
+      visibleAgentToolCallRef.current?.callId ?? liveToolCall?.callId,
+    );
   }
 
   return (
@@ -640,8 +655,10 @@ function OpenTuiEntryApp({
       messageQueue={live.messageQueue}
       onPopQueue={live.popQueue}
       foregroundShellControl={live}
+      onForegroundShellFocusChange={setForegroundShellFocused}
       waitingToolCalls={live.waitingCalls}
       agentToolCall={agentToolCall}
+      onAgentToolCallVisible={onAgentToolCallVisible}
       onToolCallSettled={settleWaitingCall}
       onRenderError={handleRenderError}
       composerHandle={composerHandle}

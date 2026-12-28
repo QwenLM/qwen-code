@@ -1087,7 +1087,7 @@ describe('OpenTuiApp shell wiring', () => {
     view.unmount();
   });
 
-  it('keeps a foreground shell behind a dialog and does not transfer focus to a replacement owner', async () => {
+  it('waits for a focused PTY to lose its owner before showing an agent approval', async () => {
     const config = {
       ...CONFIG,
       getShellExecutionConfig: () => ({}),
@@ -1108,6 +1108,9 @@ describe('OpenTuiApp shell wiring', () => {
       commands: [],
       getSessionStats,
       foregroundShellControl: control,
+      onAgentToolCallVisible: vi.fn(),
+      onForegroundShellFocusChange: vi.fn(),
+      renderMain: vi.fn<NonNullable<AppProps['renderMain']>>(() => null),
     };
     const view = render(<OpenTuiApp {...props} />);
     await settle();
@@ -1118,29 +1121,31 @@ describe('OpenTuiApp shell wiring', () => {
       preventDefault: vi.fn(),
       stopPropagation: vi.fn(),
     };
-    act(() =>
-      (mocks.state.inputProps!['onShellKey'] as (key: unknown) => boolean)(key),
-    );
+    act(() => {
+      (mocks.state.inputProps!['onShellKey'] as (key: unknown) => boolean)(key);
+      view.rerender(<OpenTuiApp {...props} agentToolCall={parkedCall} />);
+    });
     expect(mocks.state.inputProps?.['focus']).toBe(false);
+    expect(props.onForegroundShellFocusChange).toHaveBeenLastCalledWith(true);
+    expect(props.onAgentToolCallVisible).toHaveBeenLastCalledWith(null);
+    expect(screen.queryByText('tool-confirm')).toBeNull();
+    expect(mocks.state.loadingProps?.['waiting']).toBeUndefined();
+    expect(props.renderMain.mock.lastCall?.[1]).toBeUndefined();
     view.rerender(
       <OpenTuiApp
         {...props}
+        agentToolCall={parkedCall}
         foregroundShellControl={{
           ...control,
           foregroundShell: { ...owner, turn: 2 },
         }}
       />,
     );
-    expect(mocks.state.inputProps?.['focus']).toBe(true);
-    mocks.state.handleResult = {
-      kind: 'open_dialog',
-      request: { dialog: 'help' },
-    };
-    await submit('/help');
-    expect(mocks.state.dialogProps).not.toBeNull();
-    const promote = { ...key, name: 'b', sequence: '\x02' };
-    act(() => mocks.state.keyboardHandlers.at(-1)!(promote));
-    expect(control.promoteShellToBackground).not.toHaveBeenCalled();
+    expect(props.onForegroundShellFocusChange).toHaveBeenLastCalledWith(false);
+    expect(props.onAgentToolCallVisible).toHaveBeenLastCalledWith(parkedCall);
+    expect(screen.getByText('tool-confirm')).toBeTruthy();
+    expect(mocks.state.loadingProps?.['waiting']).toBe(true);
+    expect(props.renderMain.mock.lastCall?.[1]).toBe('call-1');
     expect(control.writeShellInput).not.toHaveBeenCalled();
     view.unmount();
   });
@@ -1165,6 +1170,7 @@ describe('OpenTuiApp shell wiring', () => {
       commands: [],
       getSessionStats,
       foregroundShellControl: control,
+      onAgentToolCallVisible: vi.fn(),
     };
     const view = render(<OpenTuiApp {...props} />);
     await settle();
@@ -1183,8 +1189,9 @@ describe('OpenTuiApp shell wiring', () => {
     expect(mocks.state.inputProps?.['focus']).toBe(false);
     mocks.state.pendingHookLines = ['SessionStart  ./setup.sh'];
     const before = mocks.state.keyboardHandlers.length;
-    view.rerender(<OpenTuiApp {...props} />);
+    view.rerender(<OpenTuiApp {...props} agentToolCall={parkedCall} />);
     expect(screen.getByText('hooks-approval')).toBeTruthy();
+    expect(props.onAgentToolCallVisible).toHaveBeenLastCalledWith(null);
     const handlers = mocks.state.keyboardHandlers.slice(before);
     for (const k of [
       key('a', 'a'),
@@ -1349,7 +1356,7 @@ describe('OpenTuiApp shell wiring', () => {
 
   const parkedCall = {
     callId: 'call-1',
-    name: 'run_shell_command',
+    name: 'read_file',
     confirmationDetails: { type: 'info', title: 'ok?' },
   } as never;
 

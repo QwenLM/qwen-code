@@ -28,7 +28,7 @@ describe('useAgentApprovals', () => {
   let changeTeam: (manager: TeamManager | null) => void;
   let coreSessionId: string;
   let input: string | null;
-  let submissionPending: boolean;
+  let inputBusy: boolean;
   let notify: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -37,7 +37,7 @@ describe('useAgentApprovals', () => {
     team = new TeamEventEmitter();
     coreSessionId = 'session-1';
     input = '';
-    submissionPending = false;
+    inputBusy = false;
     notify = vi.fn();
   });
 
@@ -70,21 +70,44 @@ describe('useAgentApprovals', () => {
           ? null
           : {
               getText: () => input!,
-              hasPendingSubmission: () => submissionPending,
+              isInputBusy: () => inputBusy,
               setText: () => {},
             };
       },
     };
+    let transcriptSessionId = coreSessionId;
+    let shellFocused = false;
     const { result, rerender } = renderHook(
-      ({ sessionId }) =>
-        useAgentApprovals({ config, sessionId, composer, notify }),
-      { initialProps: { sessionId: coreSessionId } },
+      ({ sessionId, foregroundShellFocused }) =>
+        useAgentApprovals({
+          config,
+          sessionId,
+          composer,
+          foregroundShellFocused,
+          notify,
+        }),
+      {
+        initialProps: {
+          sessionId: coreSessionId,
+          foregroundShellFocused: false,
+        },
+      },
     );
+    const update = () =>
+      rerender({
+        sessionId: transcriptSessionId,
+        foregroundShellFocused: shellFocused,
+      });
     mountTeam(coreSessionId);
     return {
-      swapSession: (next: string, transcriptSessionId = next) => {
+      swapSession: (next: string, transcriptId = next) => {
         coreSessionId = next;
-        rerender({ sessionId: transcriptSessionId });
+        transcriptSessionId = transcriptId;
+        update();
+      },
+      focusShell: (focused: boolean) => {
+        shellFocused = focused;
+        update();
       },
       shown: () =>
         result.current.agentCalls.map(
@@ -301,8 +324,8 @@ describe('useAgentApprovals', () => {
     );
   });
 
-  it('waits for a claimed submission before showing any agent approval', () => {
-    submissionPending = true;
+  it('waits for pending input before showing any agent approval', () => {
+    inputBusy = true;
     const view = mount();
     startAgent('inner', false).ask('call-1');
     startAgent('fork', true).ask('call-1');
@@ -310,9 +333,44 @@ describe('useAgentApprovals', () => {
     act(() => vi.advanceTimersByTime(1000));
     expect(view.shown()).toEqual([]);
 
-    submissionPending = false;
+    inputBusy = false;
     act(() => vi.advanceTimersByTime(1000));
     expect(view.shown()).toHaveLength(3);
+  });
+
+  it('keeps waiting if input starts between a readiness poll and render', () => {
+    inputBusy = true;
+    const view = mount();
+    const respond = startAgent('fork', true).ask('call-1');
+    act(() => {
+      inputBusy = false;
+      vi.advanceTimersByTime(200);
+      inputBusy = true;
+    });
+    expect(view.shown()).toEqual([]);
+
+    inputBusy = false;
+    act(() => vi.advanceTimersByTime(200));
+    expect(view.shown()).toHaveLength(1);
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('rechecks composer readiness when the foreground shell releases focus', () => {
+    const view = mount();
+    view.focusShell(true);
+    const respond = startAgent('fork', true).ask('call-1');
+    act(() => vi.advanceTimersByTime(1000));
+    expect(view.shown()).toEqual([]);
+
+    inputBusy = true;
+    view.focusShell(false);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(view.shown()).toEqual([]);
+
+    inputBusy = false;
+    act(() => vi.advanceTimersByTime(1000));
+    expect(view.shown()).toEqual(['fork: Write a > Shell']);
+    expect(respond).not.toHaveBeenCalled();
   });
 
   it('waits until nothing else uses the composer', () => {

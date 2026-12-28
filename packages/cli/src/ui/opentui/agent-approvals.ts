@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type RefObject,
@@ -75,24 +76,26 @@ function agentCall(
 /**
  * The calls of subagents, background agents and teammates that wait for the
  * user. A confirmation replaces the composer and takes its keys, so the calls
- * wait until the composer is empty.
+ * wait for an empty, idle composer and a release of foreground shell focus.
  */
 export function useAgentApprovals({
   config,
   sessionId,
   composer,
+  foregroundShellFocused,
   notify,
 }: {
   config: Config;
   sessionId: string;
   composer: RefObject<OpenTuiComposerHandle | null>;
+  foregroundShellFocused: boolean;
   notify: (text: string) => void;
 }): {
   agentCalls: readonly WaitingCallInfo[];
   settleAgentCall: (callId: string) => void;
 } {
   const [calls, setCalls] = useState<readonly AgentCall[]>([]);
-  const [shownSessionId, setShownSessionId] = useState<string>();
+  const [readySessionId, setReadySessionId] = useState<string>();
 
   const settleAgentCall = useCallback(
     (callId: string) =>
@@ -233,22 +236,22 @@ export function useAgentApprovals({
       (sessionIsCurrent && teamSessionId === sessionId),
   );
   const requestedBy = currentCalls[0]?.requestedBy;
-  const waiting = requestedBy !== undefined;
+  const waiting = requestedBy !== undefined && !foregroundShellFocused;
   const requestedByRef = useRef(requestedBy);
   requestedByRef.current = requestedBy;
   useEffect(() => {
     if (!waiting) {
-      setShownSessionId(undefined);
+      setReadySessionId(undefined);
       return undefined;
     }
     let notified = false;
     const show = () => {
       const input = composer.current;
-      const text = input?.getText();
-      if (text === '' && !input?.hasPendingSubmission?.()) {
-        clearInterval(timer);
-        setShownSessionId(sessionId);
-      } else if (text && !notified) {
+      if (!input) return;
+      const text = input.getText();
+      const ready = text === '' && !input.isInputBusy?.();
+      setReadySessionId(ready ? sessionId : undefined);
+      if (text && !notified) {
         notified = true;
         notify(
           t(
@@ -263,8 +266,16 @@ export function useAgentApprovals({
     return () => clearInterval(timer);
   }, [waiting, composer, notify, sessionId]);
 
+  const ready = waiting && readySessionId === sessionId;
+  const input = ready ? composer.current : null;
+  // A recording or cancellation can start between the poll and this render.
+  const inputReady =
+    !input || (input.getText() === '' && !input.isInputBusy?.());
+  useLayoutEffect(() => {
+    if (ready && !inputReady) setReadySessionId(undefined);
+  }, [inputReady, ready]);
   return {
-    agentCalls: shownSessionId === sessionId ? currentCalls : NO_CALLS,
+    agentCalls: ready && inputReady ? currentCalls : NO_CALLS,
     settleAgentCall,
   };
 }

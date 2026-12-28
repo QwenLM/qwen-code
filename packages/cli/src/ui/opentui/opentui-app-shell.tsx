@@ -34,6 +34,7 @@ import type { RestoreToolResponseBinding } from '../utils/restore-tool-response.
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -191,10 +192,10 @@ export interface OpenTuiAppProps {
 
   // --- seams owned by the renderer / entry layer ---------------------------
   /** Renders the transcript + status line (needs the real OpenTUI renderer). */
-  renderMain?: (shell?: {
-    owner: ForegroundShellOwner | null;
-    focused: boolean;
-  }) => ReactNode;
+  renderMain?: (
+    shell?: { owner: ForegroundShellOwner | null; focused: boolean },
+    awaitingCallId?: string,
+  ) => ReactNode;
   /** Current live prompts; the shell combines persisted input history. */
   userMessages?: readonly string[];
   historyItems?: readonly LiveHistoryItem[];
@@ -280,6 +281,8 @@ export interface OpenTuiAppProps {
   waitingToolCalls?: readonly WaitingCallInfo[];
   /** The agent request that is ready to display. */
   agentToolCall?: WaitingCallInfo;
+  onAgentToolCallVisible?: (call: WaitingCallInfo | null) => void;
+  onForegroundShellFocusChange?: (focused: boolean) => void;
   foregroundShellControl?: Pick<
     OpenTuiLiveTurn,
     | 'foregroundShell'
@@ -353,6 +356,8 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     messageQueue,
     onPopQueue,
     waitingToolCalls,
+    onAgentToolCallVisible,
+    onForegroundShellFocusChange,
     onToolCallSettled,
     onRenderError,
     promptSuggestion,
@@ -772,8 +777,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     [],
   );
 
-  const activeToolCall = props.agentToolCall ?? waitingToolCalls?.[0] ?? null;
-
   // ink drives the gated-server approval queue from a renderer-agnostic hook at
   // app level; without it a `.mcp.json` checked into the project is never
   // offered here and its servers stay silently disconnected.
@@ -781,13 +784,50 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   const hooksApproval = useProjectHooksApproval(config, settings, (notice) =>
     onTranscriptEvent?.(notice),
   );
+  const activeMcpApproval = mcpApproval.isMcpApprovalDialogOpen
+    ? mcpApproval.currentMcpApproval
+    : null;
+  const activeHooksApproval = hooksApproval.isProjectHooksApprovalDialogOpen
+    ? hooksApproval.pendingProjectHooks
+    : null;
+  const mainToolCall = waitingToolCalls?.[0];
+  const shellControl = props.foregroundShellControl;
+  const foregroundShell = shellControl?.foregroundShell;
+  const [shellFocus, setShellFocus] = useState<ForegroundShellOwner | null>(
+    null,
+  );
+  const shellBlocked = Boolean(
+    dialog ||
+      activeModal ||
+      mainToolCall ||
+      mcpApproval.isMcpApprovalDialogOpen ||
+      hooksApproval.isProjectHooksApprovalDialogOpen ||
+      shellModeActive,
+  );
+  const shellFocused =
+    !shellBlocked &&
+    !!foregroundShell &&
+    shellFocus?.callId === foregroundShell.callId &&
+    shellFocus.pid === foregroundShell.pid &&
+    shellFocus.turn === foregroundShell.turn;
+  useEffect(() => {
+    if (!shellFocused) setShellFocus(null);
+  }, [shellFocused]);
+  // Keep a PTY's input when focus and an agent request arrive in one render.
+  const visibleAgentToolCall =
+    shellFocused || activeMcpApproval || activeHooksApproval
+      ? null
+      : (props.agentToolCall ?? null);
+  const activeToolCall = visibleAgentToolCall ?? mainToolCall ?? null;
+  useLayoutEffect(() => {
+    onForegroundShellFocusChange?.(shellFocused);
+  }, [onForegroundShellFocusChange, shellFocused]);
+  useLayoutEffect(() => {
+    onAgentToolCallVisible?.(visibleAgentToolCall);
+  }, [onAgentToolCallVisible, visibleAgentToolCall]);
 
   const confirmationReplacesComposer = Boolean(
-    activeModal ||
-      activeToolCall ||
-      (mcpApproval.isMcpApprovalDialogOpen && mcpApproval.currentMcpApproval) ||
-      (hooksApproval.isProjectHooksApprovalDialogOpen &&
-        hooksApproval.pendingProjectHooks),
+    activeModal || activeToolCall || activeMcpApproval || activeHooksApproval,
   );
   const confirmationReplacesComposerRef = useRef(confirmationReplacesComposer);
   useEffect(() => {
@@ -805,30 +845,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     terminalHeight,
     STATIC_EXTRA_HEIGHT + statusLinePreviewHeight.reservedRows,
   );
-
-  const shellControl = props.foregroundShellControl;
-  const foregroundShell = shellControl?.foregroundShell;
-  const [shellFocus, setShellFocus] = useState<ForegroundShellOwner | null>(
-    null,
-  );
-  const shellBlocked = Boolean(
-    dialog ||
-      activeModal ||
-      activeToolCall ||
-      mcpApproval.isMcpApprovalDialogOpen ||
-      hooksApproval.isProjectHooksApprovalDialogOpen ||
-      shellModeActive,
-  );
-  const shellFocused =
-    !shellBlocked &&
-    !!foregroundShell &&
-    shellFocus?.callId === foregroundShell.callId &&
-    shellFocus.pid === foregroundShell.pid &&
-    shellFocus.turn === foregroundShell.turn;
-  useEffect(() => {
-    if (!shellFocused) setShellFocus(null);
-  }, [shellFocused]);
-
   const controlsRef = useRef<BoxRenderable | null>(null);
   const historyScrollRef = useRef<ScrollBoxRenderable | null>(null);
   const [controlsHeight, setControlsHeight] = useState(0);
@@ -861,7 +877,12 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   }, [shellCallId, shellPid, shellTurn, resizeShell, shellColumns, shellRows]);
 
   const handleShellKey = (key: KeyEvent): boolean => {
-    if (key.eventType === 'release' || shellBlocked || !shellControl)
+    if (
+      key.eventType === 'release' ||
+      shellBlocked ||
+      visibleAgentToolCall ||
+      !shellControl
+    )
       return false;
     if (
       matchesCommand(Command.PROMOTE_SHELL_TO_BACKGROUND, key) &&
@@ -1886,12 +1907,10 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
           focusable={false}
         >
           <OpenTuiBanner config={config} settings={settings} />
-          {renderMain
-            ? renderMain({
-                owner: foregroundShell ?? null,
-                focused: shellFocused,
-              })
-            : null}
+          {renderMain?.(
+            { owner: foregroundShell ?? null, focused: shellFocused },
+            activeToolCall?.callId,
+          )}
           {!dialog &&
           !activeModal &&
           !activeToolCall &&
@@ -1911,10 +1930,8 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             dialog ||
             activeModal ||
             activeToolCall ||
-            (mcpApproval.isMcpApprovalDialogOpen &&
-              mcpApproval.currentMcpApproval) ||
-            (hooksApproval.isProjectHooksApprovalDialogOpen &&
-              hooksApproval.pendingProjectHooks)
+            activeMcpApproval ||
+            activeHooksApproval
               ? 'screen-reader-dialog'
               : 'screen-reader-composer'
           }
@@ -1929,22 +1946,20 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             statusLinePreviewHeight.measure(height, dialogRegionHeight);
           }}
         >
-          {mcpApproval.isMcpApprovalDialogOpen &&
-          mcpApproval.currentMcpApproval ? (
+          {activeMcpApproval ? (
             // ink ranks the gated-server approval above both the shell and the
             // tool confirmation, so it takes the slot outright.
             <OpenTuiMcpApprovalDialog
-              key={`mcp-${mcpApproval.currentMcpApproval.name}`}
-              server={mcpApproval.currentMcpApproval}
+              key={`mcp-${activeMcpApproval.name}`}
+              server={activeMcpApproval}
               pendingServers={mcpApproval.pendingMcpApprovals}
               remaining={mcpApproval.mcpApprovalRemaining}
               onSelect={mcpApproval.handleMcpApprovalSelect}
             />
-          ) : hooksApproval.isProjectHooksApprovalDialogOpen &&
-            hooksApproval.pendingProjectHooks ? (
+          ) : activeHooksApproval ? (
             <OpenTuiProjectHooksApprovalDialog
               key="project-hooks-approval"
-              lines={hooksApproval.pendingProjectHooks.lines}
+              lines={activeHooksApproval.lines}
               availableTerminalHeight={dialogRegionHeight}
               onSelect={hooksApproval.handleProjectHooksApprovalSelect}
             />
