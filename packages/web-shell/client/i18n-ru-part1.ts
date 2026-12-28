@@ -367,6 +367,11 @@ export const RU_PART1: Record<
   'managed.result.emptyStream': 'Пустой вывод (0 байт)',
   'managed.result.close': 'Закрыть вывод',
   'managed.result.refresh': 'Обновить вывод',
+  'managed.result.catalog.itemId': 'ID элемента',
+  'managed.result.catalog.turnId': 'ID хода',
+  'managed.result.catalog.reasonCode': 'Код причины',
+  'managed.result.catalog.stdoutArtifact': 'Есть артефакт stdout',
+  'managed.result.catalog.noStdoutArtifact': 'Нет артефакта stdout',
   // `Результаты` is this catalog's tool-outputs label
   // (`managed.result.outputs`), so reuse the `workflow.deliverables.title`
   // term to keep the two headings apart, as the Arabic catalog does.

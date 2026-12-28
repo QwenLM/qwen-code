@@ -16,6 +16,7 @@ import {
   projectJavaAgentItem,
 } from './java-managed-agent-event-projector';
 import { managedRequestId } from './managed-session-storage';
+import { recordExpiredDecisions } from './managed-response-guard';
 import {
   isManagedApprovalMode,
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
@@ -32,6 +33,7 @@ import { createPersonalWorkerBinding } from './compute-nodes/personal-worker-bin
 import { createWorkerGatewayClient } from './compute-nodes/worker-gateway-client';
 import type {
   ManagedAgentCommandOptions,
+  ManagedAgentOperationObserver,
   ManagedAgentPendingAction,
   ManagedAgentProvider,
   ManagedAgentRequestOptions,
@@ -467,6 +469,29 @@ export function createJavaManagedAgentProvider(
   if (options.enableWorkspaceBinding && !options.productScope?.trim()) {
     throw new Error('Workspace binding requires an explicit productScope');
   }
+  async function followResponse(
+    sessionId: string,
+    accepted: JavaCommandOperation,
+    command: ManagedAgentRequestOptions & ManagedAgentOperationObserver,
+  ) {
+    command.onAccepted?.({ ...accepted, sessionId });
+    const result = await settleActionResponse(
+      client,
+      sessionId,
+      accepted,
+      command.signal,
+    );
+    command.onSettlement?.({ ...result, sessionId });
+    // Only completion proves delivery; preserve failure codes for ended Actions.
+    if (result.status !== 'completed') {
+      throw Object.assign(
+        new Error(
+          `Managed Agent approval answer ${result.status} (${result.failureCode ?? 'unknown'})`,
+        ),
+        { code: result.failureCode ?? 'unknown' },
+      );
+    }
+  }
   async function createWorkspaceSession(
     request: {
       agentId: string;
@@ -540,7 +565,7 @@ export function createJavaManagedAgentProvider(
     return { sessionId: result.sessionId };
   }
   let contentSearchUnsupported = false;
-  return {
+  const provider: ManagedAgentProvider = {
     status: {
       getSummary: (query, request) =>
         client.getStatusSummary(query, request.signal),
@@ -1279,6 +1304,15 @@ export function createJavaManagedAgentProvider(
       },
     },
     actions: {
+      responseScope: {
+        key: JSON.stringify([
+          normalizeProviderBaseUrl(options.baseUrl),
+          options.productScope?.trim() || null,
+        ]),
+        identity: options.productScope?.trim()
+          ? options.productScope
+          : Symbol(),
+      },
       async listPending(sessionId, request) {
         request.signal?.throwIfAborted();
         const actions = new Map<string, ManagedAgentPendingAction>();
@@ -1306,7 +1340,9 @@ export function createJavaManagedAgentProvider(
           );
         } while (cursor && !request.signal?.aborted);
         request.signal?.throwIfAborted();
-        return [...actions.values()];
+        const rows = [...actions.values()];
+        recordExpiredDecisions(provider, rows);
+        return rows;
       },
       async listPendingBatch(targets, { signal }) {
         signal?.throwIfAborted();
@@ -1340,7 +1376,12 @@ export function createJavaManagedAgentProvider(
           )
             break;
           const next: typeof pending = [];
-          for (const [i, result] of results.entries()) {
+          // Consume validated batch pages before any single fallback can suspend the loop.
+          const ordered = [...results.entries()].sort(
+            ([, left], [, right]) =>
+              Number('error' in left) - Number('error' in right),
+          );
+          for (const [i, result] of ordered) {
             const state = pending[i]!;
             const { target, cursors, actions } = state;
             const { sessionId } = target;
@@ -1364,7 +1405,9 @@ export function createJavaManagedAgentProvider(
                   actions,
                 );
                 if (nextCursor === undefined) {
-                  complete.set(sessionId, [...actions.values()]);
+                  const rows = [...actions.values()];
+                  recordExpiredDecisions(provider, rows);
+                  complete.set(sessionId, rows);
                   break;
                 }
                 target.cursor = nextCursor;
@@ -1410,36 +1453,21 @@ export function createJavaManagedAgentProvider(
         ) {
           throw new Error('Managed Agent action response identity mismatch');
         }
-        command.onAccepted?.({
-          ...accepted,
-          sessionId: accepted.sessionId ?? action.sessionId,
-        });
-        const result = await settleActionResponse(
-          client,
-          action.sessionId,
-          accepted,
+        await followResponse(action.sessionId, accepted, command);
+      },
+      async confirmResponse(sessionId, operationId, command) {
+        const operation = await client.queryOperation(
+          { sessionId, operationId },
           command.signal,
         );
-        command.onSettlement?.({
-          ...result,
-          sessionId: result.sessionId ?? action.sessionId,
-        });
-        // A cancelled or recovery-blocked operation did not apply the answer,
-        // so the card must stay rather than hide as if it had. The failure
-        // code rides the error so the hook can tell an ended Action (no
-        // retry can succeed) from a delivery failure worth retrying.
         if (
-          result.status === 'failed' ||
-          result.status === 'cancelled' ||
-          result.status === 'recovery_blocked'
-        ) {
-          throw Object.assign(
-            new Error(
-              `Managed Agent approval answer ${result.status} (${result.failureCode ?? 'unknown'})`,
-            ),
-            { code: result.failureCode ?? 'unknown' },
-          );
-        }
+          operation.operationId !== operationId ||
+          operation.type !== 'action_response' ||
+          (operation.sessionId !== undefined &&
+            operation.sessionId !== sessionId)
+        )
+          throw new Error('Managed Agent action response identity mismatch');
+        await followResponse(sessionId, operation, command);
       },
     },
     toolDetails: {
@@ -2046,6 +2074,7 @@ export function createJavaManagedAgentProvider(
       }
     },
   };
+  return provider;
 }
 
 function toSessionSummary(
@@ -2385,7 +2414,7 @@ function collectPendingPage(
       ) ||
       !Number.isFinite(action.createdAt) ||
       !Number.isFinite(action.expiresAt) ||
-      !Number.isFinite(action.inputRevision) ||
+      !Number.isSafeInteger(action.inputRevision) ||
       !isNonBlankString(action.functionCallId) ||
       !isNonBlankString(action.policyRevision) ||
       !isNonBlankString(action.toolName) ||

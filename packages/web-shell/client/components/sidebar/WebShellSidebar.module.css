@@ -1322,11 +1322,12 @@ button.livePendingSession:hover {
 }
 
 .showAllSessions[data-web-shell-child-preview] {
-  --more-indent: 44px;
+  --more-indent: 30px;
 }
 
-.compactTreeRow + .showAllSessions[data-web-shell-child-preview] {
-  --more-indent: 30px;
+:where(.sessionTreeRow:not(.compactTreeRow))
+  + .showAllSessions[data-web-shell-child-preview] {
+  --more-indent: 44px;
 }
 
 .selectionRow + .showAllSessions[data-web-shell-child-preview] {

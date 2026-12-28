@@ -542,6 +542,7 @@ export interface ManagedAgentOperationAdmission {
 export interface ManagedAgentOperationSettlement
   extends ManagedAgentOperationAdmission {
   readonly status: components['schemas']['WebShellOperation']['status'];
+  readonly failureCode?: string | null;
 }
 
 export interface ManagedAgentOperationObserver {
@@ -873,6 +874,16 @@ export interface ManagedAgentProvider {
       action: ManagedAgentPendingAction,
       response: ManagedAgentActionResponse,
       options: ManagedAgentCommandOptions & ManagedAgentOperationObserver,
+    ): Promise<void>;
+    /** Stable reservation namespace; without an actor scope only the original instance can retry. */
+    readonly responseScope?: {
+      readonly key: string;
+      readonly identity: string | symbol;
+    };
+    confirmResponse?(
+      sessionId: string,
+      operationId: string,
+      options: ManagedAgentRequestOptions & ManagedAgentOperationObserver,
     ): Promise<void>;
   };
   readonly toolResults?: ManagedToolResultReader;
