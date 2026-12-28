@@ -30,7 +30,9 @@ import {
   type SetSessionModelRequest,
   type SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
+import type { ActiveWorkHoldCategory } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import {
+  ACTIVE_WORK_HEARTBEAT_META_KEY,
   CHANNEL_LIVENESS_META_KEY,
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   INVOCATION_CONTEXT_META_KEY,
@@ -52,6 +54,8 @@ import {
 import {
   CoreEvent,
   coreEvents,
+  getInFlightDrainBatch,
+  getSessionCommandQueue,
   getSessionTranscriptPath,
   isAgentSessionsEnabled,
   isInForkChild,
@@ -59,9 +63,16 @@ import {
   runSideQuestion,
   sessionIdContext,
   spawnForkSubtask,
+  subscribeCommandQueueChanges,
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
+import {
+  ActiveWorkReporter,
+  evaluateSessionActiveWork,
+  negotiateActiveWorkHeartbeat,
+  type CollectActiveWorkOptions,
+} from './active-work-reporter.js';
 import {
   CHANNEL_LIVENESS_VERSION,
   TOOL_GUARD_REQUIRED_VALUE,
@@ -112,6 +123,7 @@ import {
   createSessionTaskController,
   type SessionTaskController,
 } from './ext/session-tasks.js';
+import { handleSessionTeam } from './ext/session-team.js';
 import {
   handleSessionTitle,
   type SessionTitleSource,
@@ -187,7 +199,13 @@ export class QwenAcpServer extends AcpServer {
     string,
     { readonly session: object; readonly unsubscribe: () => void }
   >();
+  private readonly taskRegistryUnsubscribers = new Map<
+    string,
+    { readonly session: object; readonly unsubscribe: () => void }
+  >();
   private unsubscribeManager: (() => void) | undefined;
+  private unsubscribeCommandQueue: (() => void) | undefined;
+  private activeWorkReporter: ActiveWorkReporter | undefined;
   private readonly activePrompts = new Map<string, Set<ActivePromptRecord>>();
   private readonly executingPromptIds = new Map<string, string>();
   private readonly turnLedger = new SessionTurnLedger();
@@ -280,6 +298,7 @@ export class QwenAcpServer extends AcpServer {
       if (event.type === 'sessionOpened') {
         this.sessionStats.markOpened(event.sessionId, Date.now());
         this.attachSessionMcpListener(event.sessionId);
+        this.attachSessionTaskRegistryListener(event.sessionId);
         void this.runtimeMcp.replayWorkspaceServersToSession(event.sessionId);
         const config = this.manager.get?.(event.sessionId)?.requireConfig?.();
         if (config) {
@@ -287,6 +306,7 @@ export class QwenAcpServer extends AcpServer {
             decisionOverrides: this.hookDecisionOverrides,
           }).catch(() => {});
         }
+        this.activeWorkReporter?.notifyChanged();
         return;
       }
       if (event.type === 'sessionRenamed') {
@@ -298,11 +318,13 @@ export class QwenAcpServer extends AcpServer {
         event.type === 'sessionTerminated'
       ) {
         this.detachStaleSessionMcpListener(event.sessionId);
+        this.detachStaleSessionTaskRegistryListener(event.sessionId);
         // A late sessionClosed from a retiring generation must not wipe live
         // state (including runtime MCP ownership) for a reopened session.
         if (!this.manager.isLive(event.sessionId)) {
           this.cleanupSession(event.sessionId);
         }
+        this.activeWorkReporter?.notifyChanged();
       }
     });
     options.updateMeta?.setMessageReader(
@@ -681,6 +703,8 @@ export class QwenAcpServer extends AcpServer {
             persist: (sessionId) =>
               this.manager.requireSession(sessionId).persistSessionCheckpoint(),
             close: (sessionId) => this.closeSession({ sessionId }),
+            collectHolds: (sessionId, options) =>
+              this.evaluateSessionActiveWorkFor(sessionId, options).holds,
           }),
       ],
       [
@@ -833,6 +857,28 @@ export class QwenAcpServer extends AcpServer {
       [
         SERVE_STATUS_EXT_METHODS.sessionSavedWorkflow,
         (request) => handleSessionSavedWorkflow(request, savedWorkflowHost),
+      ],
+      [
+        SERVE_STATUS_EXT_METHODS.sessionTeam,
+        (request) =>
+          handleSessionTeam(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            getConfigSessionId: (sessionId) =>
+              this.getLiveSessionConfig(sessionId)?.getSessionId?.(),
+            getTaskRegistry: (sessionId) =>
+              this.getLiveTaskRegistry(this.manager.get?.(sessionId)),
+            listTasks: async (sessionId) =>
+              (await this.getLiveSessionConfig(sessionId)
+                ?.getTaskStore?.()
+                ?.listTasks?.()) ?? [],
+            isLeadActive: (sessionId) => {
+              const key = normalizeSessionId(sessionId);
+              return (
+                (this.activePrompts.get(key)?.size ?? 0) > 0 ||
+                this.manager.get?.(sessionId)?.isTurnRunning?.() === true
+              );
+            },
+          }),
       ],
       ...this.sessionTasks.handlers(),
       [
@@ -1083,6 +1129,16 @@ export class QwenAcpServer extends AcpServer {
     if (liveness?.v === CHANNEL_LIVENESS_VERSION) {
       meta[CHANNEL_LIVENESS_META_KEY] = { v: CHANNEL_LIVENESS_VERSION };
     }
+    const activeWork = negotiateActiveWorkHeartbeat(
+      args._meta?.[ACTIVE_WORK_HEARTBEAT_META_KEY],
+    );
+    if (activeWork) {
+      meta[ACTIVE_WORK_HEARTBEAT_META_KEY] = activeWork;
+      this.startActiveWorkReporter(
+        activeWork.intervalMs,
+        activeWork.categories,
+      );
+    }
     if (this.options.toolGuardInstalled) {
       meta[EXTERNAL_TOOL_GUARD_READY_META_KEY] = TOOL_GUARD_REQUIRED_VALUE;
     }
@@ -1272,6 +1328,7 @@ export class QwenAcpServer extends AcpServer {
     };
     const active = this.activePromptsFor(sessionId);
     active.add(record);
+    this.activeWorkReporter?.notifyChanged();
     const renameToken = isExplicitRenamePrompt(record.promptText)
       ? Symbol()
       : undefined;
@@ -1364,6 +1421,7 @@ export class QwenAcpServer extends AcpServer {
       }
       active.delete(record);
       if (active.size === 0) this.activePrompts.delete(sessionId);
+      await this.activeWorkReporter?.flush();
       resolveSettled();
     }
   }
@@ -1560,6 +1618,7 @@ export class QwenAcpServer extends AcpServer {
     ) {
       if (event.state === 'started') {
         this.executingPromptIds.set(sessionKey, event.commandUuid);
+        this.activeWorkReporter?.notifyChanged();
       } else if (
         (event.state === 'completed' ||
           event.state === 'cancelled' ||
@@ -1567,6 +1626,7 @@ export class QwenAcpServer extends AcpServer {
         this.executingPromptIds.get(sessionKey) === event.commandUuid
       ) {
         this.executingPromptIds.delete(sessionKey);
+        this.activeWorkReporter?.notifyChanged();
       }
     }
     this.captureResultDelta(sessionKey, event);
@@ -1846,12 +1906,20 @@ export class QwenAcpServer extends AcpServer {
   private cleanupListeners(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.activeWorkReporter?.dispose();
+    this.activeWorkReporter = undefined;
+    this.unsubscribeCommandQueue?.();
+    this.unsubscribeCommandQueue = undefined;
     this.unsubscribeManager?.();
     this.unsubscribeManager = undefined;
     for (const { unsubscribe } of this.mcpUnsubscribers.values()) {
       unsubscribe();
     }
     this.mcpUnsubscribers.clear();
+    for (const { unsubscribe } of this.taskRegistryUnsubscribers.values()) {
+      unsubscribe();
+    }
+    this.taskRegistryUnsubscribers.clear();
     coreEvents.off(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
     coreEvents.off(
       CoreEvent.HookDiagnosticsChanged,
@@ -1859,6 +1927,131 @@ export class QwenAcpServer extends AcpServer {
     );
     this.sessionSideActions.dispose();
     this.options.updateMeta?.dispose();
+  }
+
+  private startActiveWorkReporter(
+    intervalMs: number,
+    categories: readonly ActiveWorkHoldCategory[],
+  ): void {
+    this.activeWorkReporter?.dispose();
+    if (!this.unsubscribeCommandQueue) {
+      this.unsubscribeCommandQueue = subscribeCommandQueueChanges((event) => {
+        if (
+          !event.sessionId ||
+          this.manager.isLive(event.sessionId) ||
+          this.manager.isLive(normalizeSessionId(event.sessionId))
+        ) {
+          this.activeWorkReporter?.notifyChanged();
+        }
+      });
+    }
+    for (const sessionId of this.manager.getActiveSessionIds?.() ?? []) {
+      this.attachSessionTaskRegistryListener(sessionId);
+    }
+    this.activeWorkReporter = new ActiveWorkReporter(
+      (method, params) => this.connection.extNotification(method, params),
+      () =>
+        (this.manager.getActiveSessionIds?.() ?? []).map((sessionId) => ({
+          sessionId,
+          evaluate: (options) =>
+            this.evaluateSessionActiveWorkFor(sessionId, options),
+        })),
+      intervalMs,
+      categories,
+    );
+  }
+
+  private evaluateSessionActiveWorkFor(
+    sessionId: string,
+    options?: CollectActiveWorkOptions,
+  ) {
+    const key = normalizeSessionId(sessionId);
+    const session =
+      this.manager.get?.(sessionId) ??
+      (key !== sessionId ? this.manager.get?.(key) : undefined);
+    const taskRegistry = this.getLiveTaskRegistry(session);
+    const config = this.getLiveSessionConfig(sessionId);
+    const effectiveSessionId = config?.getSessionId?.() ?? sessionId;
+    const effectiveSessionKey = normalizeSessionId(effectiveSessionId);
+    const inFlightCommands = getInFlightDrainBatch().filter(
+      (cmd) =>
+        cmd.targetAgentId === undefined &&
+        cmd.sessionId !== undefined &&
+        normalizeSessionId(cmd.sessionId) === effectiveSessionKey,
+    );
+    return evaluateSessionActiveWork(
+      {
+        sessionId,
+        hasActivePrompt: (this.activePrompts.get(key)?.size ?? 0) > 0,
+        isTurnRunning: session?.isTurnRunning?.() === true,
+        tasks: taskRegistry?.all?.() ?? [],
+        supersededNotifications:
+          taskRegistry?.getSupersededNotifications?.() ?? [],
+        isWaitingForBackgroundShell: taskRegistry?.isWaitingForBackgroundShell
+          ? (task) => taskRegistry.isWaitingForBackgroundShell(task)
+          : undefined,
+        queuedCommands: [
+          ...getSessionCommandQueue(effectiveSessionId),
+          ...inFlightCommands,
+        ],
+        cronManager: config?.getCronManager?.(),
+      },
+      options,
+    );
+  }
+
+  private getLiveTaskRegistry(
+    session: ReturnType<NonNullable<AcpServerParams['manager']['get']>>,
+  ) {
+    if (!session) return undefined;
+    try {
+      return session.taskRegistry;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private attachSessionTaskRegistryListener(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    const session = this.manager.get?.(sessionId);
+    const registry = this.getLiveTaskRegistry(session);
+    if (!session || !registry || typeof registry.on !== 'function') return;
+    if (this.taskRegistryUnsubscribers.get(key)?.session === session) return;
+    this.detachSessionTaskRegistryListener(key);
+    const onChange = () => {
+      this.activeWorkReporter?.notifyChanged();
+    };
+    registry.on('task_registered', onChange);
+    registry.on('task_updated', onChange);
+    registry.on('task_removed', onChange);
+    this.taskRegistryUnsubscribers.set(key, {
+      session,
+      unsubscribe: () => {
+        registry.off('task_registered', onChange);
+        registry.off('task_updated', onChange);
+        registry.off('task_removed', onChange);
+      },
+    });
+  }
+
+  private detachStaleSessionTaskRegistryListener(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    const entry = this.taskRegistryUnsubscribers.get(key);
+    if (!entry) return;
+    if (
+      this.manager.isLive(sessionId) &&
+      this.manager.get?.(sessionId) === entry.session
+    ) {
+      return;
+    }
+    this.detachSessionTaskRegistryListener(key);
+  }
+
+  private detachSessionTaskRegistryListener(sessionKey: string): void {
+    const entry = this.taskRegistryUnsubscribers.get(sessionKey);
+    if (!entry) return;
+    this.taskRegistryUnsubscribers.delete(sessionKey);
+    entry.unsubscribe();
   }
 
   private verifyParent(supplied: unknown): void {
