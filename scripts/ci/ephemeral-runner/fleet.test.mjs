@@ -21,17 +21,18 @@ const worker = {
   deviceToken: 'device_secret',
 };
 
-function fixture(cleanup = async () => {}) {
+function fixture(cleanup = async () => {}, slotUsage, settings = config) {
   const shutdown = new AbortController();
   const events = [];
   const requests = [];
   const managers = [];
   const run = (responses, wait = async () => {}) =>
-    runFleet(config, worker, shutdown.signal, {
+    runFleet(settings, worker, shutdown.signal, {
       makeManager(localConfig) {
-        assert.equal(localConfig, config);
+        assert.equal(localConfig, settings);
         const { promise, resolve } = Promise.withResolvers();
         return {
+          slotUsage,
           start(options) {
             if (options?.cleanupOnly) return cleanup();
             managers.push(resolve);
@@ -59,6 +60,27 @@ function fixture(cleanup = async () => {}) {
     });
   return { shutdown, requests, events, managers, run };
 }
+
+test('keeps the heartbeat and slot identities when job details exceed 8 KiB', async () => {
+  const busyRunners = Array.from({ length: 64 }, (_, i) => ({
+    slot: i + 1,
+    runnerId: i + 1,
+    validMs: 9000,
+    job: { id: i + 1, runId: 42, name: '测'.repeat(160), validMs: 20000 },
+  }));
+  const f = fixture(undefined, () => ({ busy: 64, unknown: 0, busyRunners }), {
+    ...config,
+    slots: 64,
+    observeJobs: true,
+  });
+  await f.run([true, true]);
+  const { body } = f.requests[1];
+  assert.ok(Buffer.byteLength(body) <= 8192);
+  const { resources } = JSON.parse(body);
+  assert.equal(resources.busyRunners.length, 64);
+  assert.deepEqual(resources.busyRunners[0], busyRunners[0]);
+  assert.equal(resources.busyRunners.at(-1).job, undefined);
+});
 
 test('counts only observed runner processes and forgets exited containers', async (t) => {
   const f = await managerFixture(t);
@@ -97,6 +119,13 @@ test('counts only observed runner processes and forgets exited containers', asyn
     exit.resolve('0');
     await cycle;
     assert.equal(usage[kind], 1);
+    assert.equal(usage.busyRunners.length, usage.busy);
+    if (kind === 'busy') {
+      const [{ slot, runnerId, validMs }] = usage.busyRunners;
+      assert.equal(slot, 1);
+      assert.ok(runnerId > 0 && validMs > 0 && validMs <= 12000);
+      assert.deepEqual(manager.slotUsage().busyRunners, []);
+    }
     assert.equal(draining.draining, 1);
     assert.equal(draining[kind], 1);
     assert.equal(manager.slotUsage().unknown, 1);
@@ -311,6 +340,16 @@ test('failed startup and post-stop cleanup block grants until verified clean', a
     ['draining', 'stopped', 'running', 'draining', 'stopped'],
   );
   assert.deepEqual(f.events, ['start', 'stop', 'start', 'stop']);
+  assert.deepEqual(
+    f.requests.map(({ body }) => JSON.parse(body).resources.budget),
+    [
+      { cleanupFailed: true },
+      undefined,
+      undefined,
+      { cleanupFailed: true },
+      undefined,
+    ],
+  );
   assert.equal(attempts, 6);
 });
 
@@ -345,6 +384,7 @@ test(
     const times = [];
     const states = [];
     const samples = [];
+    let pausedBudget;
     const paused = Promise.withResolvers();
     const stopped = Promise.withResolvers();
     const resumed = Promise.withResolvers();
@@ -363,6 +403,8 @@ test(
                 throw Object.assign(new Error('quota'), {
                   status: 429,
                   retry: 515,
+                  remaining: 0,
+                  reset: 1500,
                 });
             }
             if (args[0] === 'start') started.resolve();
@@ -396,7 +438,10 @@ test(
         const { runner, resources } = JSON.parse(options.body);
         states.push(runner.state);
         samples.push(resources.slotUsage);
-        if (states.length === 2) throw new Error('offline');
+        if (states.length === 2) {
+          pausedBudget = resources.budget;
+          throw new Error('offline');
+        }
         return Response.json({ enabled: true });
       },
       async wait() {
@@ -409,6 +454,12 @@ test(
       },
     });
     assert.deepEqual(times, [1000000, 1515000]);
+    assert.deepEqual(pausedBudget, {
+      remaining: 0,
+      windowMs: 500000,
+      reset: true,
+      cooldownMs: 515000,
+    });
     assert.equal(samples[1].failed, 1);
     assert.equal(samples[2].draining, 1);
     assert.deepEqual(states.slice(0, 3), ['stopped', 'running', 'draining']);

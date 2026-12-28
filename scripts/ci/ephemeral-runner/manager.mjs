@@ -381,6 +381,7 @@ export function createManager(config, dependencies = {}) {
   const observations = new Map();
   function slotUsage() {
     const counts = {
+      busyRunners: [],
       busy: 0,
       idle: 0,
       failed: 0,
@@ -388,17 +389,30 @@ export function createManager(config, dependencies = {}) {
       draining: stopping ? config.slots : 0,
     };
     if (!lostOwnership) {
-      for (const sample of observations.values()) {
-        if (!sample.kind || performance.now() >= sample.until) continue;
+      const now = performance.now();
+      for (const [slot, sample] of observations) {
+        const validMs = Math.floor(sample.until - now);
+        if (!sample.kind || validMs <= 0) continue;
+        if (sample.kind === 'busy')
+          counts.busyRunners.push({ slot, runnerId: sample.runnerId, validMs });
         counts[sample.kind]++;
         counts.unknown--;
       }
     }
+    if (
+      config.observeJobs === true &&
+      counts.busy &&
+      !stopping &&
+      (!process.env.GH_HOST || process.env.GH_HOST === 'github.com') &&
+      /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/.test(config.repo)
+    ) {
+      attachJobs(counts.busyRunners);
+    }
     return counts;
   }
 
-  async function observeSlot(slot, id, signal) {
-    const sample = { until: performance.now() + 12_000 };
+  async function observeSlot(slot, id, runnerId, signal) {
+    const sample = { runnerId, until: performance.now() + 12_000 };
     observations.set(slot, sample);
     try {
       const names = (
@@ -472,6 +486,7 @@ export function createManager(config, dependencies = {}) {
     ) {
       // Concurrent responses can arrive out of order. Never refund spent calls.
       quota.left = Math.min(quota.left ?? Infinity, remaining);
+      if (resetAt) quota.headerResetAt = resetAt;
       quota.resetAt = resetAt || quota.resetAt || now + 30000;
     }
     if (limited || remaining <= reserve)
@@ -480,7 +495,7 @@ export function createManager(config, dependencies = {}) {
       );
   }
 
-  async function api(args, input, optional = false) {
+  async function api(args, input, optional = false, signal) {
     const now = Date.now();
     expireWindow(now);
     const retryAt = Math.max(
@@ -499,6 +514,7 @@ export function createManager(config, dependencies = {}) {
         {
           env: process.env,
           input: input && JSON.stringify(input),
+          ...(signal && { signal, timeout: 4000 }),
         },
       );
       const response = githubResponse(output);
@@ -510,6 +526,140 @@ export function createManager(config, dependencies = {}) {
     } finally {
       if (mutation) listing = undefined;
     }
+  }
+
+  const jobs = new Map();
+  let jobsExpireAt = 0;
+  let jobScan;
+  let jobExpiry;
+
+  function attachJobs(runners) {
+    const now = Date.now();
+    if (now < jobsExpireAt) {
+      for (const runner of runners) {
+        const match = jobs.get(runner.runnerId);
+        if (!match) continue;
+        const { started, ...job } = match;
+        runner.job = {
+          ...job,
+          validMs: jobsExpireAt - now,
+          ...(started >= 0 && started <= now && { elapsedMs: now - started }),
+        };
+      }
+      return;
+    }
+    jobs.clear();
+    if (jobScan || now < quota.nextJobScan) return;
+    jobsExpireAt = quota.nextJobScan = now + 30_000;
+    clearTimeout(jobExpiry);
+    jobExpiry = setTimeout(() => jobs.clear(), 30_000).unref();
+    jobScan = new AbortController();
+    const signal = AbortSignal.any([
+      jobScan.signal,
+      AbortSignal.timeout(10_000),
+    ]);
+    void scanJobs(new Set(runners.map((r) => r.runnerId)), signal)
+      .catch((error) => {
+        if ([401, 403, 404].includes(error.status))
+          quota.nextJobScan = Date.now() + 300_000;
+      })
+      .finally(() => {
+        jobScan = undefined;
+      });
+  }
+
+  async function scanJobs(ids, signal) {
+    const positive = (value) => Number.isSafeInteger(value) && value > 0;
+    const text = (value) =>
+      typeof value === 'string' &&
+      value.length <= 160 &&
+      value.trim() &&
+      !/[\p{Cc}\p{Bidi_Control}]/u.test(value);
+    async function list(path, key, limit) {
+      signal.throwIfAborted();
+      expireWindow(Date.now());
+      if (
+        stopping ||
+        lostOwnership ||
+        Date.now() >= jobsExpireAt ||
+        quota.left <= reserve + 1
+      )
+        return;
+      const response = await api(
+        [
+          '--hostname',
+          'github.com',
+          `/repos/${config.repo}/actions/runs${path}per_page=${limit}`,
+        ],
+        undefined,
+        true,
+        signal,
+      );
+      if (response.status !== 200 || response.next) return;
+      const data = parseJson(response.body);
+      const rows = data[key];
+      if (
+        Array.isArray(rows) &&
+        rows.length === data.total_count &&
+        rows.length <= limit
+      )
+        return rows;
+    }
+    const runs = await list('?status=in_progress&', 'workflow_runs', 5);
+    if (!runs) return;
+    const matches = new Map();
+    for (const run of runs) {
+      if (
+        run.repository?.full_name?.toLowerCase() !==
+          config.repo.toLowerCase() ||
+        run.status !== 'in_progress' ||
+        !positive(run.id) ||
+        !positive(run.run_attempt)
+      )
+        return;
+      const rows = await list(
+        `/${run.id}/attempts/${run.run_attempt}/jobs?`,
+        'jobs',
+        100,
+      );
+      if (!rows) return;
+      for (const job of rows) {
+        if (job.run_id !== run.id || job.run_attempt !== run.run_attempt)
+          return;
+        if (job.status !== 'in_progress' || !ids.has(job.runner_id)) continue;
+        const pr =
+          run.pull_requests?.length === 1
+            ? run.pull_requests[0]?.number
+            : undefined;
+        if (
+          matches.has(job.runner_id) ||
+          !positive(job.id) ||
+          !text(job.name) ||
+          job.completed_at != null
+        ) {
+          matches.set(job.runner_id, null);
+          continue;
+        }
+        matches.set(job.runner_id, {
+          id: job.id,
+          runId: run.id,
+          name: job.name,
+          started:
+            typeof job.started_at === 'string'
+              ? Date.parse(job.started_at)
+              : NaN,
+          ...(positive(pr) && { pr }),
+          ...(text(run.head_branch) && { branch: run.head_branch }),
+        });
+      }
+    }
+    if (
+      !signal.aborted &&
+      !stopping &&
+      !lostOwnership &&
+      Date.now() < jobsExpireAt
+    )
+      for (const [id, match] of matches) if (match) jobs.set(id, match);
   }
 
   async function gh(args, input) {
@@ -1294,7 +1444,7 @@ export function createManager(config, dependencies = {}) {
               Date.now() >= nextObservation
             ) {
               nextObservation = Date.now() + 5000;
-              void observeSlot(slot, id, controller.signal);
+              void observeSlot(slot, id, state.runnerId, controller.signal);
             }
             if (remoteSsh) {
               if (Date.now() >= nextStateCheck) {
@@ -1692,6 +1842,9 @@ export function createManager(config, dependencies = {}) {
   }
   function stop() {
     stopping = true;
+    jobScan?.abort();
+    clearTimeout(jobExpiry);
+    jobs.clear();
     const drainMs = (config.drainTimeoutSeconds ?? 0) * 1000;
     if (drainMs > 0)
       log(

@@ -47,6 +47,15 @@ export interface ComputeNodesMessages {
     draining: number | string,
   ) => string;
   idleHint: string;
+  busyRunner: (slot: number, id: number) => string;
+  jobUnknown: string;
+  jobElapsed: (time: string) => string;
+  jobLogs: string;
+  apiBudget: (remaining: number | string, reset: string) => string;
+  cooldown: (time: string) => string;
+  reserve: (time: string) => string;
+  cleanupFailed: string;
+  slotRetry: string;
   runnerCapacity: (
     cpu: number,
     ram: string,
@@ -228,6 +237,17 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   slotCounts: (busy, idle, failed, unknown, draining) =>
     `Busy: ${busy} · Idle: ${idle} · Failed: ${failed} · Unknown: ${unknown} · Draining (overlapping): ${draining}`,
   idleHint: 'Idle slots may not be schedulable. — means unknown.',
+  busyRunner: (slot, id) => `Slot ${slot} · Runner #${id} busy`,
+  jobUnknown: 'Job name, PR/branch, elapsed time and logs: unknown',
+  jobElapsed: (time) => `Elapsed: ${time}`,
+  jobLogs: 'GitHub logs',
+  apiBudget: (remaining, reset) =>
+    `GitHub API · Estimated remaining: ${remaining} · Reset in: ${reset}`,
+  cooldown: (time) =>
+    `Rate limit: replenishment and cleanup API calls paused · Retry in ${time}`,
+  reserve: (time) => `Cleanup reserve: replenishment paused · Retry in ${time}`,
+  cleanupFailed: 'Cleanup incomplete · Retrying',
+  slotRetry: 'Last report: slot replenishment in backoff',
   enableRunner: 'Enable runner',
   drainRunner: 'Drain runner',
   enable: 'Enable',
@@ -430,6 +450,16 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   slotCounts: (busy, idle, failed, unknown, draining) =>
     `占用 ${busy} · 空闲 ${idle} · 异常 ${failed} · 未知 ${unknown} · 排空中（含前述槽位）：${draining}`,
   idleHint: '空闲不代表可调度。— 表示未知。',
+  busyRunner: (slot, id) => `槽位 ${slot} · Runner #${id} 占用中`,
+  jobUnknown: '作业名称、PR/分支、执行时长和日志：未知',
+  jobElapsed: (time) => `已执行：${time}`,
+  jobLogs: 'GitHub 日志',
+  apiBudget: (remaining, reset) =>
+    `GitHub API · 预计剩余：${remaining} · 距重置：${reset}`,
+  cooldown: (time) => `限流：补位与清理 API 已暂停 · ${time} 后可重试`,
+  reserve: (time) => `为清理预留配额，暂停补位 · ${time} 后可重试`,
+  cleanupFailed: '清理未完成，将重试',
+  slotRetry: '上次报告：槽位补位处于退避等待中',
   enableRunner: '启用 Runner',
   drainRunner: '排空 Runner',
   enable: '启用',

@@ -136,6 +136,29 @@ describe('RemoteComputeNodesCard runner hosts', () => {
             diskBytes: 2 ** 31,
             slots: 2,
             slotUsage: { busy: 1, idle: 1, failed: 0, unknown: 0, draining: 0 },
+            busyRunners: [
+              {
+                slot: 1,
+                runnerId: 987,
+                validMs: 12000,
+                job: {
+                  name: 'Linux',
+                  runId: 42,
+                  id: 78,
+                  branch: 'fix/one',
+                  pr: 17,
+                  elapsedMs: 60000,
+                  validMs: 8000,
+                  url: 'secret',
+                },
+              },
+            ],
+            budget: {
+              remaining: 3,
+              windowMs: 20000,
+              reset: nodeId === 'b',
+              cooldownMs: nodeId === 'a' ? 30000 : undefined,
+            },
           },
         },
       },
@@ -161,8 +184,26 @@ describe('RemoteComputeNodesCard runner hosts', () => {
         screen.getByText(/CPU usage: 75% · RAM used: 1.0 GiB/),
       ).toBeTruthy();
       expect(screen.getByText(/Busy: 2 · Idle: 2/)).toBeTruthy();
+      expect(screen.getAllByText(/GitHub API/)).toHaveLength(2);
+      expect(
+        screen.getByText(/Estimated remaining: 3 · Reset in: 00:15/),
+      ).toBeTruthy();
+      expect(screen.getByText(/Cleanup reserve: .*00:15/)).toBeTruthy();
+      expect(screen.getByText(/Rate limit: .*00:12/)).toBeTruthy();
+      expect(screen.getByText('Slot 1 · Runner #987 busy')).toBeTruthy();
+      expect(screen.queryByText(/secret/)).toBeNull();
       request.mockImplementation(async () => jsonResponse({}, 502));
-      await act(() => vi.advanceTimersByTimeAsync(10000));
+      expect(
+        screen.getByRole('link', { name: 'GitHub logs' }).getAttribute('href'),
+      ).toBe('https://github.com/a/b/actions/runs/42/job/78');
+      expect(screen.getByText(/Elapsed: 01:05/)).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(screen.queryByRole('link', { name: 'GitHub logs' })).toBeNull();
+      expect(screen.getByText('Slot 1 · Runner #987 busy')).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      expect(screen.queryByText(/Runner #987/)).toBeNull();
+      expect(screen.getByText(/Cleanup reserve: .*00:08/)).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(3000));
       expect(request).toHaveBeenCalledTimes(2);
       hidden.mockReturnValue(true);
       await act(() => vi.advanceTimersByTimeAsync(11000));

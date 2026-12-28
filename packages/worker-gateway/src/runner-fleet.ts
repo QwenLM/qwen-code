@@ -18,6 +18,27 @@ interface WorkerResources {
   availableMemoryBytes?: number;
   usedMemoryBytes?: number;
   diskBytes?: number;
+  busyRunners?: Array<{
+    slot: number;
+    runnerId: number;
+    validMs: number;
+    job?: {
+      id: number;
+      runId: number;
+      name: string;
+      pr?: number;
+      branch?: string;
+      elapsedMs?: number;
+      validMs: number;
+    };
+  }>;
+  budget?: {
+    remaining?: number;
+    windowMs?: number;
+    reset?: boolean;
+    cooldownMs?: number;
+    cleanupFailed?: boolean;
+  };
   slotUsage?: {
     busy: number;
     idle: number;
@@ -27,7 +48,7 @@ interface WorkerResources {
   };
 }
 
-function parseReport(body: Record<string, unknown>) {
+function parseReport(body: Record<string, unknown>, now: number) {
   const r = body['resources'] as Partial<WorkerResources> | undefined;
   const runner = body['runner'] as Record<string, unknown> | undefined;
   const repo = runner?.['repo'];
@@ -112,6 +133,76 @@ function parseReport(body: Record<string, unknown>) {
     const { busy, idle, failed, unknown, draining } = usage;
     resources.slotUsage = { busy, idle, failed, unknown, draining };
   }
+  const { busyRunners, budget } = r;
+  const sampledAt = body['sampledAt'];
+  const delay = integer(sampledAt, 0) ? Math.max(0, now - sampledAt) : Infinity;
+  if (
+    Array.isArray(busyRunners) &&
+    busyRunners.length === usage?.busy &&
+    busyRunners.every(
+      (item) =>
+        integer(item?.slot) &&
+        item.slot <= slots &&
+        integer(item.runnerId) &&
+        integer(item.validMs) &&
+        item.validMs > delay &&
+        item.validMs <= 12_000,
+    ) &&
+    new Set(busyRunners.map((item) => item.slot)).size === busyRunners.length &&
+    new Set(busyRunners.map((item) => item.runnerId)).size ===
+      busyRunners.length
+  ) {
+    const text = (value: unknown): value is string =>
+      typeof value === 'string' &&
+      value.length <= 160 &&
+      !!value.trim() &&
+      !/[\p{Cc}\p{Bidi_Control}]/u.test(value);
+    resources.busyRunners = busyRunners.map(
+      ({ slot, runnerId, validMs, job }) => {
+        const sample = { slot, runnerId, validMs: validMs - delay };
+        if (
+          !job ||
+          !integer(job.id) ||
+          !integer(job.runId) ||
+          !text(job.name) ||
+          !integer(job.validMs) ||
+          job.validMs <= delay ||
+          job.validMs > 30_000
+        )
+          return sample;
+        return {
+          ...sample,
+          job: {
+            id: job.id,
+            runId: job.runId,
+            name: job.name,
+            validMs: job.validMs - delay,
+            ...(integer(job.pr) && { pr: job.pr }),
+            ...(text(job.branch) && { branch: job.branch }),
+            ...(integer(job.elapsedMs, 0) &&
+              Number.isSafeInteger(job.elapsedMs + delay) && {
+                elapsedMs: job.elapsedMs + delay,
+              }),
+          },
+        };
+      },
+    );
+  }
+  if (budget && delay < 30_000) {
+    const { remaining, windowMs, cooldownMs, reset, cleanupFailed } = budget;
+    resources.budget = {
+      ...(integer(remaining, 0) &&
+        integer(windowMs) &&
+        windowMs > delay && {
+          remaining,
+          windowMs: windowMs - delay,
+          reset: reset === true,
+        }),
+      ...(integer(cooldownMs) &&
+        cooldownMs > delay && { cooldownMs: cooldownMs - delay }),
+      ...(state === 'draining' && cleanupFailed === true && { cleanupFailed }),
+    };
+  }
   return {
     resources,
     runner: { repo, poolId, labels: labels as string[], state },
@@ -154,7 +245,7 @@ export class RunnerFleet {
   }
 
   report(node: AuthenticatedWorkerNode, body: Record<string, unknown>) {
-    const report = parseReport(body);
+    const report = parseReport(body, this.now());
     const { repo, poolId, labels } = report.runner;
     const policy = JSON.stringify([
       node.actorId,
@@ -183,11 +274,17 @@ export class RunnerFleet {
     const current = this.#current(node, now);
     const enabled = !!this.store.runnerGrant(node.tenantId, node.nodeId);
     if (!current) return enabled ? { enabled } : undefined;
+    const remainingMs = Math.min(30_000, current.expiresAt - now);
+    const age = 30_000 - remainingMs;
+    for (const runner of current.report.resources.busyRunners ?? []) {
+      if (runner.job && Math.min(runner.validMs, runner.job.validMs) <= age)
+        delete runner.job;
+    }
     return {
       enabled,
       revision: current.revision,
       report: current.report,
-      remainingMs: Math.min(30_000, current.expiresAt - now),
+      remainingMs,
     };
   }
 

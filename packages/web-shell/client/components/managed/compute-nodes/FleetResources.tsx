@@ -4,11 +4,146 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useEffect, useState } from 'react';
 import { useComputeNodesMessages } from './compute-nodes-messages';
 import {
+  formatCountdownMmSs,
   formatCapacityBytes,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
+
+export function FleetActivity({
+  fleet,
+  deadline,
+}: {
+  fleet: NonNullable<WorkerGatewayNode['fleet']>;
+  deadline: number;
+}) {
+  const copy = useComputeNodesMessages();
+  const [, tick] = useState(0);
+  const { budget, busyRunners, slotUsage, slots } = fleet.report!.resources;
+  const age = Math.max(
+    30_000 - (fleet.remainingMs ?? 0),
+    30_000 + Date.now() - deadline,
+  );
+  const active = (ms?: number): ms is number =>
+    typeof ms === 'number' && Number.isSafeInteger(ms) && ms > age;
+  const runners =
+    Array.isArray(busyRunners) && busyRunners.length === slotUsage?.busy
+      ? busyRunners.filter(
+          (item) =>
+            Number.isSafeInteger(item?.slot) &&
+            item.slot > 0 &&
+            item.slot <= slots &&
+            Number.isSafeInteger(item.runnerId) &&
+            item.runnerId > 0 &&
+            active(item.validMs) &&
+            item.validMs <= 12000,
+        )
+      : [];
+  const { remaining, windowMs, cooldownMs } = budget ?? {};
+  const left =
+    active(windowMs) &&
+    remaining !== undefined &&
+    Number.isSafeInteger(remaining) &&
+    remaining >= 0
+      ? remaining
+      : undefined;
+  const blocked = Math.max(
+    active(cooldownMs) ? cooldownMs : 0,
+    left === 0 ? windowMs! : 0,
+  );
+  const retry = left !== undefined && left <= 2 * slots ? windowMs! : 0;
+  const next = Math.min(
+    ...runners.map(({ validMs, job }) =>
+      Math.min(
+        validMs - age,
+        active(job?.validMs) ? Math.min(1000, job.validMs - age) : Infinity,
+      ),
+    ),
+    active(windowMs) ? Math.min(1000, windowMs - age) : Infinity,
+    active(cooldownMs) ? Math.min(1000, cooldownMs - age) : Infinity,
+  );
+  useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const timer = window.setTimeout(() => tick((n) => n + 1), next);
+    return () => window.clearTimeout(timer);
+  });
+  if (age >= 30000) return null;
+  return (
+    <div className="space-y-1 tabular-nums">
+      {runners.map(({ slot, runnerId, job }) => {
+        const { repo } = fleet.report!.runner;
+        const positive = (value: unknown) =>
+          typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+        const valid =
+          job &&
+          active(job.validMs) &&
+          job.validMs <= 30000 &&
+          positive(job.runId) &&
+          positive(job.id) &&
+          typeof job.name === 'string' &&
+          job.name.trim() &&
+          job.name.length <= 160 &&
+          /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo);
+        return (
+          <div key={slot}>
+            <p>{copy.busyRunner(slot, runnerId)}</p>
+            {valid && job ? (
+              <p>
+                <bdi>{job.name}</bdi> · {positive(job.pr) && `PR #${job.pr} · `}
+                <bdi>
+                  {typeof job.branch === 'string' && job.branch
+                    ? job.branch
+                    : '—'}
+                </bdi>{' '}
+                ·{' '}
+                {copy.jobElapsed(
+                  job.elapsedMs !== undefined &&
+                    Number.isSafeInteger(job.elapsedMs) &&
+                    job.elapsedMs >= 0
+                    ? formatCountdownMmSs(
+                        Math.floor((job.elapsedMs + age) / 1000) * 1000,
+                        0,
+                      )
+                    : '—',
+                )}{' '}
+                ·{' '}
+                <a
+                  className="text-primary underline"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  href={`https://github.com/${repo}/actions/runs/${job.runId}/job/${job.id}`}
+                >
+                  {copy.jobLogs}
+                </a>
+              </p>
+            ) : (
+              <p>{copy.jobUnknown}</p>
+            )}
+          </div>
+        );
+      })}
+      {!!slotUsage?.busy && runners.length < slotUsage.busy && (
+        <p>{copy.jobUnknown}</p>
+      )}
+      <p>
+        {copy.apiBudget(
+          left ?? '—',
+          left !== undefined && budget?.reset === true
+            ? formatCountdownMmSs(windowMs!, age)
+            : '—',
+        )}
+      </p>
+      {blocked > 0 && <p>{copy.cooldown(formatCountdownMmSs(blocked, age))}</p>}
+      {retry > blocked && (
+        <p>{copy.reserve(formatCountdownMmSs(retry, age))}</p>
+      )}
+      {budget?.cleanupFailed === true && <p>{copy.cleanupFailed}</p>}
+      {!!slotUsage?.failed && !blocked && !retry && <p>{copy.slotRetry}</p>}
+    </div>
+  );
+}
 
 export function FleetResources({
   hosts,

@@ -43,6 +43,27 @@ export interface WorkerGatewayNode {
         availableMemoryBytes?: number;
         usedMemoryBytes?: number;
         diskBytes?: number;
+        busyRunners?: Array<{
+          slot: number;
+          runnerId: number;
+          validMs: number;
+          job?: {
+            id: number;
+            runId: number;
+            name: string;
+            pr?: number;
+            branch?: string;
+            elapsedMs?: number;
+            validMs: number;
+          };
+        }>;
+        budget?: {
+          remaining?: number;
+          windowMs?: number;
+          reset?: boolean;
+          cooldownMs?: number;
+          cleanupFailed?: boolean;
+        };
         slotUsage?: {
           busy: number;
           idle: number;
