@@ -743,10 +743,9 @@ export function transcriptBlocksToDaemonMessages(
       const awaitingProcessing =
         !displayOnly && (lastConsumedTaskIndex.get(taskId ?? '') ?? -1) <= i;
       if (
-        !displayOnly &&
-        (!awaitingProcessing ||
-          (task?.['kind'] === 'agent' &&
-            loadedToolIds.has(getString(task, 'toolUseId') ?? '')))
+        (!displayOnly && !awaitingProcessing) ||
+        (task?.['kind'] === 'agent' &&
+          loadedToolIds.has(getString(task, 'toolUseId') ?? ''))
       )
         continue;
       messages.push({

@@ -20,7 +20,7 @@ const MAX_LINE_HEAD_CHARS = 128;
 // blocks and blockquote (`>`) examples are preserved without a Markdown parser.
 const FULL_OPEN_RE = /^ {0,3}(?:user)?<task-notification(?:\s[^<>]*)?>/i;
 const NOTIFICATION_FIELDS =
-  'task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|teammate|workspace|plan-approval-request|agent-id|event|untrusted_objective';
+  'task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|signal|completed-at|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|teammate|workspace|plan-approval-request|agent-id|event|untrusted_objective';
 const ORPHAN_START_RE = new RegExp(
   `^ {0,3}<(\\/?)(${NOTIFICATION_FIELDS})(?:\\s[^>]*)?>`,
   'i',

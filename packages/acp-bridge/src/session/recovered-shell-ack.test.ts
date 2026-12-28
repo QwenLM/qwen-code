@@ -125,4 +125,36 @@ describe('recovered shell ack helpers', () => {
       }),
     );
   });
+
+  it('clears resumeFromZero without acknowledging on state_resync_required', async () => {
+    const { entry, extMethod } = fakeEntry({ resumeFromZero: true });
+    const armed = ackShellsOnSubscribe(
+      entry,
+      { lastEventId: 0 },
+      (async function* () {
+        yield notice(1, 'bg_aaaa0001');
+        yield {
+          v: 1,
+          type: 'state_resync_required',
+          data: {},
+        } satisfies BridgeEvent;
+        yield {
+          v: 1,
+          type: 'replay_complete',
+          data: {},
+        } satisfies BridgeEvent;
+      })(),
+    );
+    const seen: string[] = [];
+    for await (const event of armed) {
+      seen.push(event.type);
+    }
+    expect(seen).toEqual([
+      'session_update',
+      'state_resync_required',
+      'replay_complete',
+    ]);
+    expect(entry.resumeFromZero).toBe(false);
+    expect(extMethod).not.toHaveBeenCalled();
+  });
 });

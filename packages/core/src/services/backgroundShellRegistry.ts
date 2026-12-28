@@ -210,8 +210,6 @@ export interface ShellTask extends TaskBase {
   pid?: number;
   status: BackgroundShellStatus;
   interruptedBy?: 'daemon_shutdown' | 'session_dispose';
-  /** The child exited, but its output stream has not finished flushing. */
-  settlePendingExit?: () => void;
   /** Process exit code when available, including non-zero exits. */
   exitCode?: number;
   signal?: string | number;
@@ -294,6 +292,7 @@ const VALID_SHELL_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const MAX_STATUS_SIDECAR_BYTES = 64 * 1024;
 const MAX_SIDECAR_COMMAND_CHARS = 32 * 1024;
 const MAX_SIDECAR_DESCRIPTION_CHARS = 4 * 1024;
+const MAX_SIDECAR_ID_CHARS = 512;
 const SIDECAR_TRUNCATION_SUFFIX = '... [truncated]';
 
 function truncateSidecarField(text: string, maxChars: number): string {
@@ -311,9 +310,25 @@ function serializeBoundedSidecar(payload: Record<string, unknown>): string {
   // control chars) can exceed 64 KiB even below the UTF-16 char cap. Shrink
   // large string fields in priority order by binary search so every sidecar
   // written here stays readable by `readEvictedShellTaskFromDisk`.
-  for (const key of ['command', 'description', 'error'] as const) {
+  const suffixEncodedBytes = Buffer.byteLength(
+    JSON.stringify(SIDECAR_TRUNCATION_SUFFIX),
+    'utf8',
+  );
+  for (const key of [
+    'command',
+    'description',
+    'error',
+    'ownerCallId',
+    'toolUseId',
+    'ownerPromptId',
+    'ownerAgentId',
+    'ownerRecordUuid',
+  ] as const) {
     const raw = payload[key];
     if (typeof raw !== 'string' || raw.length === 0) continue;
+    if (Buffer.byteLength(JSON.stringify(raw), 'utf8') <= suffixEncodedBytes) {
+      continue;
+    }
     payload[key] = SIDECAR_TRUNCATION_SUFFIX;
     if (
       Buffer.byteLength(JSON.stringify(payload, null, 2), 'utf8') >
@@ -505,6 +520,7 @@ export type BackgroundShellStatusChangeCallback = (entry?: ShellTask) => void;
 
 export class BackgroundShellRegistry {
   private readonly entries = new Map<string, ShellTask>();
+  private readonly pendingExitSettlers = new WeakMap<ShellTask, () => void>();
 
   private registerCallback: BackgroundShellRegisterCallback | undefined;
   private notificationCallback: BackgroundShellNotificationCallback | undefined;
@@ -631,6 +647,7 @@ export class BackgroundShellRegistry {
   complete(shellId: string, exitCode: number, endTime: number): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
+    this.pendingExitSettlers.delete(entry);
     entry.status = 'completed';
     entry.exitCode = exitCode;
     entry.endTime = endTime;
@@ -651,6 +668,7 @@ export class BackgroundShellRegistry {
   ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
+    this.pendingExitSettlers.delete(entry);
     entry.status = 'failed';
     entry.error = error;
     if (outcome?.exitCode != null) entry.exitCode = outcome.exitCode;
@@ -686,6 +704,7 @@ export class BackgroundShellRegistry {
     entry: BackgroundShellEntry,
     endTime: number,
   ): boolean {
+    this.pendingExitSettlers.delete(entry);
     entry.status = 'cancelled';
     entry.endTime = endTime;
     // Written here rather than in `cancel()` so the `abortAll()` batch
@@ -758,15 +777,31 @@ export class BackgroundShellRegistry {
         MAX_SIDECAR_DESCRIPTION_CHARS,
       );
     }
-    if (entry.toolUseId !== undefined) payload['toolUseId'] = entry.toolUseId;
+    if (entry.toolUseId !== undefined)
+      payload['toolUseId'] = truncateSidecarField(
+        entry.toolUseId,
+        MAX_SIDECAR_ID_CHARS,
+      );
     if (entry.ownerAgentId !== undefined)
-      payload['ownerAgentId'] = entry.ownerAgentId;
+      payload['ownerAgentId'] = truncateSidecarField(
+        entry.ownerAgentId,
+        MAX_SIDECAR_ID_CHARS,
+      );
     if (entry.ownerPromptId !== undefined)
-      payload['ownerPromptId'] = entry.ownerPromptId;
+      payload['ownerPromptId'] = truncateSidecarField(
+        entry.ownerPromptId,
+        MAX_SIDECAR_ID_CHARS,
+      );
     if (entry.ownerCallId !== undefined)
-      payload['ownerCallId'] = entry.ownerCallId;
+      payload['ownerCallId'] = truncateSidecarField(
+        entry.ownerCallId,
+        MAX_SIDECAR_ID_CHARS,
+      );
     if (entry.ownerRecordUuid !== undefined)
-      payload['ownerRecordUuid'] = entry.ownerRecordUuid;
+      payload['ownerRecordUuid'] = truncateSidecarField(
+        entry.ownerRecordUuid,
+        MAX_SIDECAR_ID_CHARS,
+      );
     if (entry.pid !== undefined) payload['pid'] = entry.pid;
     if (entry.endTime !== undefined) {
       payload['endTime'] = new Date(entry.endTime).toISOString();
@@ -929,7 +964,7 @@ export class BackgroundShellRegistry {
   ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
-    if (entry.settlePendingExit) {
+    if (this.pendingExitSettlers.has(entry)) {
       // The child already exited and only stream flush remains. Keep the
       // observed outcome instead of aborting into a cancelled status.
       return;
@@ -940,6 +975,28 @@ export class BackgroundShellRegistry {
       entry.notified = true;
     }
     entry.abortController.abort();
+  }
+
+  /**
+   * Register a one-shot exit settler while a finished child's output stream is
+   * still flushing. Kept outside `ShellTask` so public task records stay pure
+   * data.
+   */
+  registerPendingExitSettler(shellId: string, settle: () => void): () => void {
+    const entry = this.entries.get(shellId);
+    let settled = false;
+    const runOnce = () => {
+      if (settled) return;
+      settled = true;
+      if (entry && this.pendingExitSettlers.get(entry) === runOnce) {
+        this.pendingExitSettlers.delete(entry);
+      }
+      settle();
+    };
+    if (entry && entry.status === 'running') {
+      this.pendingExitSettlers.set(entry, runOnce);
+    }
+    return runOnce;
   }
 
   /**
@@ -963,7 +1020,7 @@ export class BackgroundShellRegistry {
    */
   settlePendingExits(): void {
     for (const entry of Array.from(this.entries.values())) {
-      entry.settlePendingExit?.();
+      this.pendingExitSettlers.get(entry)?.();
     }
   }
 
@@ -985,8 +1042,9 @@ export class BackgroundShellRegistry {
     let lastCancelled: BackgroundShellEntry | undefined;
     for (const entry of Array.from(this.entries.values())) {
       if (entry.status !== 'running') continue;
-      if (entry.settlePendingExit) {
-        entry.settlePendingExit();
+      const settlePendingExit = this.pendingExitSettlers.get(entry);
+      if (settlePendingExit) {
+        settlePendingExit();
         continue;
       }
       if (reason && !entry.abortController.signal.aborted) {

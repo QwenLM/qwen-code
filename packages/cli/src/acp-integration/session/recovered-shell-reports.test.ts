@@ -59,6 +59,33 @@ describe('recovered shell reports', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
+  it('isolates pending reports across distinct Config instances for the same sessionId', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'shell-reports-'));
+    const dir = join(temp, 'background-shells', 'sess-1');
+    await mkdir(dir, { recursive: true });
+    const configA = {
+      getSessionId: () => 'sess-1',
+      storage: { getProjectTempDir: () => temp },
+    } as unknown as Config;
+    const configB = {
+      getSessionId: () => 'sess-1',
+      storage: { getProjectTempDir: () => temp },
+    } as unknown as Config;
+    try {
+      deferInterruptedShellReported(configA, 'bg_aaaa0001');
+      await expect(flushInterruptedShellReported(configB)).resolves.toBe(0);
+      await expect(
+        readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(flushInterruptedShellReported(configA)).resolves.toBe(1);
+      await expect(
+        readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
+      ).resolves.toContain('1');
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
   it('validates session and task ids before flushing', async () => {
     await expect(
       flushRecoveredShellReports('', undefined, () => undefined),

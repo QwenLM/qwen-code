@@ -183,7 +183,13 @@ describe('ShellTool', () => {
   };
   /** What `mockConfig.getBackgroundShellRegistry()` returns. */
   let registry: Record<
-    'register' | 'get' | 'getAll' | 'cancel' | 'complete' | 'fail',
+    | 'register'
+    | 'get'
+    | 'getAll'
+    | 'cancel'
+    | 'complete'
+    | 'fail'
+    | 'registerPendingExitSettler',
     Mock
   > & { hasNotificationCallback: boolean };
 
@@ -359,6 +365,16 @@ describe('ShellTool', () => {
       cancel: vi.fn(),
       complete: vi.fn(),
       fail: vi.fn(),
+      registerPendingExitSettler: vi.fn(
+        (_shellId: string, settle: () => void) => {
+          let settled = false;
+          return () => {
+            if (settled) return;
+            settled = true;
+            settle();
+          };
+        },
+      ),
     };
 
     mockConfig = {

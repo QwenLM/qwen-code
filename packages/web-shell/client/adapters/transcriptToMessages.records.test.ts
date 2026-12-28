@@ -135,4 +135,36 @@ describe('display-only background recovery', () => {
       },
     ]);
   });
+
+  it('still suppresses a display-only agent completion when its tool card is loaded', () => {
+    const messages = transcriptBlocksToDaemonMessages([
+      block({
+        id: 'agent-tool',
+        kind: 'tool',
+        toolCallId: 'call_agent_1',
+        title: 'Agent',
+        status: 'completed',
+        preview: {},
+      }),
+      block({
+        id: 'agent-status',
+        kind: 'status',
+        source: 'background_task_completed',
+        text: 'Background agent completed.',
+        data: {
+          taskId: 'agent_1',
+          kind: 'agent',
+          status: 'completed',
+          toolUseId: 'call_agent_1',
+          displayOnly: true,
+        },
+        clientReceivedAt: 2,
+        createdAt: 2,
+        updatedAt: 2,
+      }),
+    ]);
+    expect(
+      messages.filter((m) => m.source === 'background_task_completed'),
+    ).toEqual([]);
+  });
 });

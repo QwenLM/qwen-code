@@ -89,6 +89,7 @@ import {
 } from '../services/shellExecutionService.js';
 import {
   statusFilePathFor,
+  type BackgroundShellRegistry,
   type ShellTaskRegistration,
 } from '../services/backgroundShellRegistry.js';
 import stripAnsi from 'strip-ansi';
@@ -2280,20 +2281,17 @@ const OUTPUT_FLUSH_TIMEOUT_MS = 10_000;
  * whichever lands first, `settle` runs exactly once.
  */
 function endStreamThenSettle(
+  registry: BackgroundShellRegistry,
   stream: fs.WriteStream,
   origin: 'promote' | 'background',
-  entry: ShellTaskRegistration,
+  shellId: string,
   settle: () => void,
 ): void {
-  const { shellId } = entry;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
-  const runOnce = () => {
-    if (!entry.settlePendingExit) return;
-    delete entry.settlePendingExit;
+  const runOnce = registry.registerPendingExitSettler(shellId, () => {
     if (flushTimer !== null) clearTimeout(flushTimer);
     settle();
-  };
-  entry.settlePendingExit = runOnce;
+  });
   // A destroyed or already-finished stream emits neither 'finish' nor
   // 'error' — `.end()` on it is a silent no-op (Node only delivers
   // ERR_STREAM_DESTROYED to an `end()` callback), so waiting would
@@ -5210,7 +5208,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         transitionRegistry(info);
         return;
       }
-      endStreamThenSettle(stream, 'promote', entry, () =>
+      endStreamThenSettle(registry, stream, 'promote', shellId, () =>
         transitionRegistry(info),
       );
     };
@@ -5483,37 +5481,43 @@ export class ShellToolInvocation extends BaseToolInvocation<
     void resultPromise.then(
       (result) => {
         const endTime = Date.now();
-        endStreamThenSettle(outputStream, 'background', registration, () => {
-          if (entryAc.signal.aborted) {
-            if (registry.get(shellId)?.status === 'running') {
-              registry.cancel(shellId, endTime);
+        endStreamThenSettle(
+          registry,
+          outputStream,
+          'background',
+          shellId,
+          () => {
+            if (entryAc.signal.aborted) {
+              if (registry.get(shellId)?.status === 'running') {
+                registry.cancel(shellId, endTime);
+              }
+            } else if (
+              result.error ||
+              (result.exitCode !== null && result.exitCode !== 0) ||
+              isSignalTermination(result.signal)
+            ) {
+              // Non-zero exit / killed by signal / spawn error all count as failed.
+              // Treating them as `completed` would let `/tasks` (and any future
+              // model-facing notification) misreport a failed `npm test` or
+              // `false` command as a success.
+              const reason = result.error
+                ? result.error.message
+                : isSignalTermination(result.signal)
+                  ? `terminated by signal ${result.signal}`
+                  : `exited with code ${result.exitCode}`;
+              registry.fail(shellId, reason, endTime, {
+                exitCode: result.exitCode,
+                signal: result.signal,
+              });
+            } else {
+              registry.complete(shellId, result.exitCode ?? 0, endTime);
             }
-          } else if (
-            result.error ||
-            (result.exitCode !== null && result.exitCode !== 0) ||
-            isSignalTermination(result.signal)
-          ) {
-            // Non-zero exit / killed by signal / spawn error all count as failed.
-            // Treating them as `completed` would let `/tasks` (and any future
-            // model-facing notification) misreport a failed `npm test` or
-            // `false` command as a success.
-            const reason = result.error
-              ? result.error.message
-              : isSignalTermination(result.signal)
-                ? `terminated by signal ${result.signal}`
-                : `exited with code ${result.exitCode}`;
-            registry.fail(shellId, reason, endTime, {
-              exitCode: result.exitCode,
-              signal: result.signal,
-            });
-          } else {
-            registry.complete(shellId, result.exitCode ?? 0, endTime);
-          }
-        });
+          },
+        );
       },
       (err) => {
         const endTime = Date.now();
-        endStreamThenSettle(outputStream, 'background', registration, () =>
+        endStreamThenSettle(registry, outputStream, 'background', shellId, () =>
           registry.fail(shellId, getErrorMessage(err), endTime),
         );
       },

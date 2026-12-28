@@ -213,6 +213,7 @@ class TrackedChild implements TrackedChildProcess {
   private terminatePromise: Promise<void> | undefined;
   private terminating = false;
   private terminationSettled = false;
+  private windowsForceTreeKillState: 'none' | 'succeeded' | 'failed' = 'none';
 
   constructor(
     private readonly child: ChildProcess,
@@ -289,8 +290,13 @@ class TrackedChild implements TrackedChildProcess {
       return;
     }
     if (process.platform === 'win32') {
-      if (!firstForceKill) return;
-      if (!taskkillSync(rootPid)) this.killDirectChildSync();
+      if (!firstForceKill || this.rootHasExited) return;
+      if (taskkillSync(rootPid)) {
+        this.windowsForceTreeKillState = 'succeeded';
+      } else {
+        this.windowsForceTreeKillState = 'failed';
+        this.killDirectChildSync();
+      }
       return;
     }
     if (firstForceKill && !this.rootHasExited) {
@@ -408,7 +414,12 @@ class TrackedChild implements TrackedChildProcess {
   }
 
   private async terminateTree(daemonShutdown: boolean): Promise<void> {
-    if (this.exitedSettled && (process.platform === 'win32' || this.released)) {
+    if (
+      this.exitedSettled &&
+      (process.platform === 'win32'
+        ? this.windowsForceTreeKillState !== 'failed'
+        : this.released)
+    ) {
       return;
     }
     const rootPid = this.rootPid;
@@ -437,7 +448,10 @@ class TrackedChild implements TrackedChildProcess {
       return;
     }
     try {
-      await waitForPromise(this.prepareShutdown(), 500);
+      await waitForPromise(
+        Promise.race([this.prepareShutdown(), this.exited]),
+        500,
+      );
     } catch {
       // A broken channel must never prevent process-tree cleanup.
     }
@@ -518,16 +532,37 @@ class TrackedChild implements TrackedChildProcess {
     }
   }
 
+  private currentWindowsForceTreeKill(): 'none' | 'succeeded' | 'failed' {
+    return this.windowsForceTreeKillState;
+  }
+
   private async terminateWindowsTree(
     rootPid: number,
     startedAt: number,
   ): Promise<void> {
     let treeKillError: Error | undefined;
-    try {
-      await taskkill(rootPid);
-    } catch (error) {
-      treeKillError = toError(error);
-      this.killDirectChildSync();
+    if (this.currentWindowsForceTreeKill() === 'failed') {
+      treeKillError = new Error(
+        `taskkill failed during synchronous teardown of pid=${rootPid}`,
+      );
+    } else if (
+      !this.rootHasExited &&
+      this.currentWindowsForceTreeKill() !== 'succeeded'
+    ) {
+      try {
+        await taskkill(rootPid);
+      } catch (error) {
+        const forceState = this.currentWindowsForceTreeKill();
+        const ignored =
+          forceState === 'succeeded' ||
+          (forceState === 'none' &&
+            this.rootHasExited &&
+            isWindowsProcessNotFound(error));
+        if (!ignored) {
+          treeKillError = toError(error);
+          this.killDirectChildSync();
+        }
+      }
     }
 
     const remainingMs = Math.max(
@@ -868,6 +903,12 @@ function taskkillSync(rootPid: number): boolean {
   } catch {
     return false;
   }
+}
+
+function isWindowsProcessNotFound(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false;
+  const err = error as { code?: unknown; killed?: unknown };
+  return err.killed !== true && err.code === 128;
 }
 
 function runExecFile(

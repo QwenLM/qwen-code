@@ -52,6 +52,8 @@ describe('TaskNotificationLeakFilter', () => {
       'Done.\n<session-link>qwen-session://1</session-link>\n</task-notification>',
       'Done.\n<teammate>builder</teammate>\n<workspace>/repo</workspace>\n</task-notification>',
       'Done.\n<agent-id>explore</agent-id>\n</task-notification>',
+      'Done.\n<signal>SIGTERM</signal>\n<completed-at>2026-12-28T00:00:00.000Z</completed-at>\n</task-notification>',
+      'Done.\n<completed-at>2026-12-28T00:00:00.000Z</completed-at>\n</task-notification>',
     ];
     for (const sample of samples) {
       expect(run([sample])).toEqual({ output: 'Done.', stripped: true });
