@@ -330,9 +330,17 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
   const defaultRoot = node.allowedRoots[0] ?? '';
   const supportsList = nodeSupportsDirectoryListing(node);
 
+  const resetProbeLocal = useCallback(() => {
+    probeSeqRef.current += 1;
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    setProbeBusy(false);
+    setProbeState(null);
+  }, []);
+
   useEffect(() => {
     cancelBrowse();
-    cancelProbe();
+    resetProbeLocal();
     setBrowseError(null);
     setDirectories([]);
     setTruncated(false);
@@ -349,16 +357,17 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
     );
   }, [
     cancelBrowse,
-    cancelProbe,
     defaultRoot,
     loadDirectory,
     node.nodeId,
     node.online,
     node.status,
+    resetProbeLocal,
     supportsList,
   ]);
 
   const handleSelectRoot = (root: string) => {
+    if (root.trim() === activePathRef.current) return;
     selectionSeqRef.current += 1;
     cancelProbe();
     onPathChange(root);
@@ -385,6 +394,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
   const handleBreadcrumb = (index: number) => {
     const target = breadcrumbs[index];
     if (!target) return;
+    if (target.path.trim() === activePathRef.current) return;
     selectionSeqRef.current += 1;
     cancelProbe();
     onPathChange(target.path);
@@ -392,6 +402,10 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
   };
 
   const handleManualPathChange = (nextPath: string) => {
+    if (nextPath.trim() === activePathRef.current) {
+      onPathChange(nextPath);
+      return;
+    }
     selectionSeqRef.current += 1;
     cancelBrowse();
     cancelProbe();

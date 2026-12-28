@@ -340,4 +340,42 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
       result.compareDocumentPosition(tree) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
+
+  it('keeps a probe failure when the current breadcrumb is clicked again', async () => {
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories: [],
+      truncated: false,
+    }));
+    const onProbeErrorChange = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={makeNode()}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path="/Users/alice/Work"
+            onPathChange={() => {}}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            probeError="This path is outside the worker’s allowed roots."
+            onProbeErrorChange={onProbeErrorChange}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(onProbeErrorChange).not.toHaveBeenCalled();
+
+    const currentCrumb =
+      container.querySelector<HTMLButtonElement>('nav button')!;
+    await act(async () => {
+      currentCrumb.click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    expect(onProbeErrorChange).not.toHaveBeenCalled();
+  });
 });

@@ -192,6 +192,10 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   );
 
   const handlePathChange = (nextPath: string) => {
+    if (nextPath.trim() === cleanTargetPath) {
+      setTargetPath(nextPath);
+      return;
+    }
     setTargetPath(nextPath);
     setError(null);
     setCreatedWorkspace(null);

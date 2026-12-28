@@ -734,6 +734,7 @@ export function WorkspaceBindingCreator({
     setCreationTarget('remote-worker');
     setSelectedRemoteNodeId(preferred.nodeId);
     setPersonalWorkerPath(preferred.allowedRoots[0] ?? '');
+    setWorkerProbeError(undefined);
   }, [
     binding.personalWorker,
     creationTarget,
@@ -786,6 +787,7 @@ export function WorkspaceBindingCreator({
       if (nodeId === selectedRemoteNodeId) return;
       setSelectedRemoteNodeId(nodeId);
       setWorkspaceError(undefined);
+      setWorkerProbeError(undefined);
       const nextNode = personalWorkerNodes.find(
         (node) => node.nodeId === nodeId,
       );
@@ -1029,6 +1031,7 @@ export function WorkspaceBindingCreator({
     personalWorkerPath.trim().length > 1024 ||
     (workspaceName.trim().length > 0 &&
       !validWorkspaceName(workspaceName.trim()));
+  const cleanPersonalWorkerPath = personalWorkerPath.trim();
 
   async function updatePending(value?: PendingCreation) {
     const abort = commandLifetime.current;
@@ -3217,7 +3220,7 @@ export function WorkspaceBindingCreator({
                       {computeCopy.workspaceCreateSummary(
                         selectedPersonalWorkerNode.displayName?.trim() ||
                           selectedPersonalWorkerNode.nodeId,
-                        personalWorkerPath,
+                        cleanPersonalWorkerPath,
                         personalWorkerIsolation === 'session'
                           ? computeCopy.workspaceIsolationSession
                           : computeCopy.workspaceIsolationWorkspace,

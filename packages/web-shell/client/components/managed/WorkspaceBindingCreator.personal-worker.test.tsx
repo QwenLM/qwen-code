@@ -1590,6 +1590,7 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     await setInputValue('managed-personal-worker-path', `${'a'.repeat(1024)} `);
     expect(submitButton().disabled).toBe(false);
     expect(summary()).not.toBeNull();
+    expect(summary()?.textContent).toContain(`${'a'.repeat(1024)} (session)`);
 
     await clickButton('/Users/alice/git');
     expect(listDirectory).toHaveBeenCalledWith(
