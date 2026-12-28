@@ -1027,12 +1027,11 @@ export interface AgentsCollabSettings {
    * launches. For background launches the tighter of this cap and the global
    * `maxParallelAgents` binds; foreground launches are bounded by this cap
    * alone. Applies to top-level launches only — nested sub-agents, teammate
-   * fan-out, foreground interactive forks, external-executor subagents, and
-   * agents dispatched by a workflow script are not capped. Models not listed
-   * here fall back to the global limit for background launches and are
-   * uncapped for foreground launches — list a model here to bound its
-   * foreground fan-out. Useful when a model has a lower concurrency capacity
-   * than the rest.
+   * fan-out, external-executor subagents, and agents dispatched by a workflow
+   * script are not capped. Models not listed here fall back to the global
+   * limit for background launches and are uncapped for foreground launches —
+   * list a model here to bound its foreground fan-out. Useful when a model has
+   * a lower concurrency capacity than the rest.
    */
   maxParallelAgentsByModel?: Record<string, number>;
   /** Display mode for multi-agent sessions ('in-process' | 'tmux' | 'iterm2') */
