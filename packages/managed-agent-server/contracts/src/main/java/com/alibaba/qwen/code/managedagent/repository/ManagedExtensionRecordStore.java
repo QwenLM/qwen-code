@@ -13,11 +13,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 public interface ManagedExtensionRecordStore {
@@ -31,6 +34,8 @@ public interface ManagedExtensionRecordStore {
 
     public static final String ERROR_REJECTED =
             "managed_session_extension_record_rejected";
+
+    public static final int MAX_REASSEMBLED_MESSAGE_BYTES = 32 * 1024 * 1024;
 
     public record TaskRow(String taskId, String kind,
             TaskProjection projection, String resourceId,
@@ -101,6 +106,10 @@ public interface ManagedExtensionRecordStore {
     public TaskPage listTasks(String tenantId, String sessionId,
             Long beforeCreatedAt, String beforeTaskId, int limit);
 
+    public List<TaskRow> listUsageTasks(String tenantId, String sessionId, int limit);
+
+    public TaskPage listChildRuns(String tenantId, String sessionId, int limit);
+
     public TaskPage listChildTasks(String tenantId, String sessionId,
             Long beforeCreatedAt, String beforeTaskId, int limit);
 
@@ -123,6 +132,10 @@ public interface ManagedExtensionRecordStore {
 
     public ChildTaskDetails childTaskDetails(String tenantId, String sessionId, TaskRow task);
 
+    public default Long countSessionTurns(String tenantId, String sessionId) {
+        return null;
+    }
+
     public static JsonNode parse(String text) {
         try {
             JsonNode node = Codec.JSON.readTree(text);
@@ -137,6 +150,62 @@ public interface ManagedExtensionRecordStore {
     public static List<JsonNode> parseRecords(byte[] bytes) {
         return Arrays.stream(new String(bytes, StandardCharsets.UTF_8).split("\n"))
                 .map(ManagedExtensionRecordStore::parse).collect(Collectors.toList());
+    }
+
+    /**
+     * Parses a committed message resource or reassembles its ordered managed-message-part
+     * chunks. The caller validates the top-level reference and supplies a resolver that
+     * validates each part reference; protocol violations go to reject and return null.
+     */
+    public static JsonNode parseReassembled(StoredResource resource,
+            Function<JsonNode, StoredResource> resolvePart, Consumer<String> reject) {
+        if (!List.of("managed-message", "managed-message-chunks").contains(resource.kind())) {
+            reject.accept("Invalid message resource.");
+            return null;
+        }
+        if (resource.bytes() == null) {
+            reject.accept("Message body is unavailable.");
+            return null;
+        }
+        JsonNode record = parse(new String(resource.bytes(), StandardCharsets.UTF_8));
+        if (record == null) {
+            reject.accept("Invalid message record.");
+            return null;
+        }
+        if (!"managed-message-chunks".equals(resource.kind())) {
+            return record;
+        }
+        JsonNode parts = record.path("parts");
+        if (!parts.isArray() || parts.isEmpty()
+                || parts.size() > ManagedSessionStoreModels.MAX_RESOURCES_PER_TRANSACTION) {
+            reject.accept("Invalid message chunk manifest.");
+            return null;
+        }
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        long totalBytes = 0;
+        for (JsonNode part : parts) {
+            if (!"managed-message-part".equals(part.path("kind").asText())) {
+                reject.accept("Invalid message part reference.");
+                return null;
+            }
+            StoredResource chunk = resolvePart.apply(part);
+            if (chunk == null || !"managed-message-part".equals(chunk.kind())
+                    || chunk.bytes() == null || chunk.bytes().length != chunk.byteLength()) {
+                reject.accept("Invalid message part.");
+                return null;
+            }
+            totalBytes += chunk.byteLength();
+            if (totalBytes > MAX_REASSEMBLED_MESSAGE_BYTES) {
+                reject.accept("Reassembled message is too large.");
+                return null;
+            }
+            body.writeBytes(chunk.bytes());
+        }
+        JsonNode reassembled = parse(body.toString(StandardCharsets.UTF_8));
+        if (reassembled == null) {
+            reject.accept("Invalid reassembled message.");
+        }
+        return reassembled;
     }
 
     public static boolean finite(JsonNode node) {

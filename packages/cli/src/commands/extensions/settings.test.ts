@@ -23,7 +23,7 @@ const mockUpdateSetting = vi.hoisted(() => vi.fn());
 const mockPromptForSetting = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: vi.fn(),
   clearScreen: vi.fn(),
@@ -36,7 +36,7 @@ vi.mock('./utils.js', () => ({
   }),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/extension/extensionSettings.js', () => ({
   ExtensionSettingScope: {
     USER: 'user',
     WORKSPACE: 'workspace',
@@ -416,5 +416,60 @@ describe('settings list handler', () => {
       '  Value: host-workspace (workspace)',
     );
     expect(mockWriteStdoutLine).toHaveBeenCalledWith('  Value: [not set]');
+  });
+
+  it('forwards versioned settings path coordinates to both scoped env reads', async () => {
+    const versionedExtension = {
+      name: 'my-extension',
+      id: 'a'.repeat(64),
+      path: '/qwen-home/extension-versions/my-extension/2.0.0-aaaaaaaa',
+      versionSlot: '2.0.0-aaaaaaaa',
+      config: { name: 'my-extension' },
+      settings: [
+        {
+          name: 'API Key',
+          envVar: 'API_KEY',
+          description: 'Your API key',
+          sensitive: false,
+        },
+      ],
+    };
+    const pathOptions: ExtensionSettingsPathOptions = {
+      workspaceDir: '/ws/current',
+      extensionDir: versionedExtension.path,
+      workspaceEnvFilePath:
+        '/qwen-home/extension-store/workspace-env/id/ws-hash.env',
+      userSettingsDir: '/qwen-home/extension-store/user-settings/my-extension',
+      userSettingsKey: 'stable-source-key',
+    };
+    mockGetLoadedExtensions.mockReturnValueOnce([versionedExtension]);
+    mockGetExtensionSettingsPathOptions.mockReturnValueOnce(pathOptions);
+    mockGetScopedEnvContents
+      .mockResolvedValueOnce({ API_KEY: 'user-val' })
+      .mockResolvedValueOnce({ API_KEY: 'slot-ws-val' });
+
+    const parser = yargs([]).command(settingsCommand);
+    await parser.parseAsync('settings list my-extension');
+
+    expect(mockGetExtensionSettingsPathOptions).toHaveBeenCalledWith(
+      versionedExtension,
+    );
+    expect(mockGetScopedEnvContents).toHaveBeenNthCalledWith(
+      1,
+      versionedExtension.config,
+      versionedExtension.id,
+      'user',
+      pathOptions,
+    );
+    expect(mockGetScopedEnvContents).toHaveBeenNthCalledWith(
+      2,
+      versionedExtension.config,
+      versionedExtension.id,
+      'workspace',
+      pathOptions,
+    );
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      '  Value: slot-ws-val (workspace)',
+    );
   });
 });

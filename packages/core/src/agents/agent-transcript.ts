@@ -43,10 +43,11 @@ import type {
   ChatRecord,
 } from '../services/chatRecordingService.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { MAX_SUBAGENT_DEPTH_LIMIT } from '../config/config.js';
+import { MAX_SUBAGENT_DEPTH_LIMIT } from '../config/subagent-limits.js';
 import type { Config, SandboxConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { hasVerifiableInode } from '../utils/file-identity.js';
+import { sanitizeFilenameComponent } from '../utils/paths.js';
 import { getCachedGitBranch } from '../utils/gitUtils.js';
 import { _recoverObjectsFromLine } from '../utils/jsonl-utils.js';
 import {
@@ -68,9 +69,7 @@ const MAX_PENDING_STREAM_BYTES = 64 * 1024;
 // back would turn a type-only edge into a runtime import cycle.
 const MAX_PERSISTED_RECENT_ACTIVITIES = 10;
 
-export function sanitizeFilenameComponent(value: string): string {
-  return value.replace(/[^a-zA-Z0-9_-]/g, '_');
-}
+export { sanitizeFilenameComponent } from '../utils/paths.js';
 
 /** Root dir holding every session's subagent transcripts: `<projectDir>/subagents/`. */
 export function getSubagentsRootDir(projectDir: string): string {
@@ -789,14 +788,18 @@ export type RootAgentToolOwnerResolver = (
   | { promptId?: string; callId?: string; legacyLaunchId?: string }
   | undefined;
 
+export function rootAgentLaunchCallId(meta: AgentMeta): string | undefined {
+  if (typeof meta.toolUseId === 'string' && meta.toolUseId) {
+    return meta.toolUseId;
+  }
+  return meta.workflowOwner
+    ? /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(meta.agentId)?.[1]
+    : undefined;
+}
+
 function legacyRootAgentLaunch(meta: AgentMeta) {
   // Older Workflow sidecars kept the launch call only in the agent ID.
-  const callId =
-    typeof meta.toolUseId === 'string'
-      ? meta.toolUseId
-      : meta.workflowOwner
-        ? /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(meta.agentId)?.[1]
-        : undefined;
+  const callId = rootAgentLaunchCallId(meta);
   if (!callId) return undefined;
   const legacyLaunchId =
     // Workflow sidecars record child dispatch time, not root launch time.
@@ -1345,10 +1348,14 @@ export function attachJsonlTranscriptWriter(
         message: { role: 'user', parts: response.responseParts },
         toolCallResult: {
           callId: response.callId,
-          ...(sessionReadiness.has(response.callId) &&
-          response.responseParts.some(
-            (part) => part.functionResponse?.response?.['error'],
-          )
+          ...(response.ruleReminderDigest && {
+            ruleReminderDigest: response.ruleReminderDigest,
+          }),
+          ...(response.success === false ||
+          (sessionReadiness.has(response.callId) &&
+            response.responseParts.some(
+              (part) => part.functionResponse?.response?.['error'],
+            ))
             ? { status: 'error' as const }
             : {}),
           ...(response.durationMs !== undefined

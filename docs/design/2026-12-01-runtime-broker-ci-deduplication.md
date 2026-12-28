@@ -29,6 +29,11 @@ The full Java workflow runs these phases on two independent matrix runners.
 Both build the Node prerequisites and resolve dependencies in job-local Maven
 repositories. The unit job runs Maven through `test` and needs no MySQL.
 
+In the CI deduplication profile, only Surefire's `default-test` runs up to
+two classes concurrently. Each class gets a fresh JVM with a maximum heap of
+25% of available memory. H2 databases stay isolated, and the two native
+producer classes keep their separate serial execution.
+
 The MySQL job activates a CI-only profile that skips the `default-test`
 Surefire execution in the verification module. The profile leaves the separate
 `artifact-packaging` Surefire execution enabled. The MySQL job retains the full

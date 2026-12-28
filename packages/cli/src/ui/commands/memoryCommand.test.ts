@@ -286,4 +286,81 @@ describe('memoryCommand', () => {
       messageType: 'error',
     });
   });
+
+  it('acknowledges legacy reconciliation and refreshes memory when no changes or conflicts are proposed', async () => {
+    prepareMigration.mockReset();
+    refreshMemory.mockClear();
+    const apply = vi.fn(async () => {});
+    const acknowledgeReconciled = vi.fn(async () => {});
+    prepareMigration.mockResolvedValue({
+      source: '/runtime/projects/-legacy/memory',
+      sources: ['/runtime/projects/-legacy/memory'],
+      target: '/runtime/projects/-current/memory',
+      topics: [],
+      conflicts: [],
+      acknowledgeReconciled,
+      apply,
+    });
+    const config = {
+      isManagedMemoryAvailable: () => true,
+      isTrustedFolder: () => true,
+      isProvisionalWorkspace: () => false,
+      getExecutionEnvironment: () => undefined,
+    } as unknown as Config;
+    const context = createMockCommandContext({
+      executionMode: 'acp',
+      services: { config },
+      abortSignal: new AbortController().signal,
+      confirmAction: vi.fn(),
+    });
+
+    const result = await memoryCommand.action?.(
+      context,
+      'migrate-worktree /runtime/projects/-legacy/memory',
+    );
+
+    expect(result).toMatchObject({
+      type: 'message',
+      messageType: 'info',
+      content: 'No project memory changes were proposed.',
+    });
+    expect(apply).not.toHaveBeenCalled();
+    expect(acknowledgeReconciled).toHaveBeenCalledOnce();
+    expect(refreshMemory).toHaveBeenCalledOnce();
+  });
+
+  it('does not acknowledge legacy reconciliation when conflicts remain on a no-change plan', async () => {
+    prepareMigration.mockReset();
+    refreshMemory.mockClear();
+    const acknowledgeReconciled = vi.fn(async () => {});
+    prepareMigration.mockResolvedValue({
+      source: '/runtime/projects/-legacy/memory',
+      sources: ['/runtime/projects/-legacy/memory'],
+      target: '/runtime/projects/-current/memory',
+      topics: [],
+      conflicts: ['Unresolved conflict'],
+      acknowledgeReconciled,
+      apply: vi.fn(),
+    });
+    const config = {
+      isManagedMemoryAvailable: () => true,
+      isTrustedFolder: () => true,
+      isProvisionalWorkspace: () => false,
+      getExecutionEnvironment: () => undefined,
+    } as unknown as Config;
+    const context = createMockCommandContext({
+      executionMode: 'acp',
+      services: { config },
+      abortSignal: new AbortController().signal,
+      confirmAction: vi.fn(),
+    });
+
+    await memoryCommand.action?.(
+      context,
+      'migrate-worktree /runtime/projects/-legacy/memory',
+    );
+
+    expect(acknowledgeReconciled).not.toHaveBeenCalled();
+    expect(refreshMemory).not.toHaveBeenCalled();
+  });
 });

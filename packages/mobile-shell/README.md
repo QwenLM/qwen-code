@@ -57,7 +57,7 @@ Gradle and SDK cache.
 
 The H5 loads directly from the daemon, without a local copy. Direct same-origin HTTP API calls need no extra CORS
 configuration. Reverse proxies and remote terminal/voice WebSocket connections
-retain the daemon's [origin requirements](../../docs/users/qwen-serve.md#security-threat-model). Same-origin navigation compares scheme, host and effective port. Supported external main-frame links open in other apps; file/content and mixed-content access are disabled. Connection failures show a native Retry screen.
+retain the daemon's [origin requirements](../../docs/users/qwen-serve-security.md#default-deployment-threat-model). Same-origin navigation compares scheme, host and effective port. Supported external main-frame links open in other apps; file/content and mixed-content access are disabled. Connection failures show a native Retry screen.
 
 ## Microphone
 

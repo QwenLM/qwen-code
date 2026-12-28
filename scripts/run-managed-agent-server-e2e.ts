@@ -107,6 +107,7 @@ let loopFire = false;
 let harnessOnly = false;
 let freeze = false;
 let modelRoundFailover = false;
+let beforeFirstAttempt = false;
 let frozenControlPlane = false;
 let g3VerifyArgument: string | undefined;
 // Step 3 A5/A5a barriers, the A4/C4 lost-reply arms, and the C1-C3
@@ -163,6 +164,8 @@ for (let index = 0; index < argumentsList.length; index += 1) {
     modelRoundFailover = true;
   } else if (argument === '--frozen-control-plane') {
     frozenControlPlane = true;
+  } else if (argument === '--before-first-attempt') {
+    beforeFirstAttempt = true;
   } else if (argument === '--g3-verify' && value) {
     g3VerifyArgument = value;
     index += 1;
@@ -171,7 +174,7 @@ for (let index = 0; index < argumentsList.length; index += 1) {
     index += 1;
   } else {
     throw new Error(
-      'Usage: run-managed-agent-server-e2e.ts [--model ID] [--runtime-delay-ms N] [--settings PATH] [--session-failover|--inflight-failover|--continuation-failover|--model-round-failover|--big-output|--loop-skill|--loop-fire] [--harness-only] [--freeze] [--frozen-control-plane] [--g3-verify allow|deny|cancel|expiry|continuation] [--g3-fault after-decision|after-prepare|after-result|finished-before-commit|sibling-approval|command-rewrite|after-earlier-tools|cleanup-failed|decision-reply-lost|admission-reply-lost|load-reply-lost|terminal-reply-lost|terminal-write-failed]',
+      'Usage: run-managed-agent-server-e2e.ts [--model ID] [--runtime-delay-ms N] [--settings PATH] [--session-failover|--inflight-failover|--continuation-failover|--model-round-failover|--big-output|--loop-skill|--loop-fire] [--harness-only] [--freeze] [--frozen-control-plane] [--before-first-attempt] [--g3-verify allow|deny|cancel|expiry|continuation] [--g3-fault after-decision|after-prepare|after-result|finished-before-commit|sibling-approval|command-rewrite|after-earlier-tools|cleanup-failed|decision-reply-lost|admission-reply-lost|load-reply-lost|terminal-reply-lost|terminal-write-failed]',
     );
   }
 }
@@ -265,6 +268,12 @@ if (modelRoundFailover && harnessOnly === frozenControlPlane) {
 }
 if (frozenControlPlane && !modelRoundFailover) {
   throw new Error('--frozen-control-plane requires --model-round-failover');
+}
+
+if (beforeFirstAttempt && !(sessionFailover && harnessOnly)) {
+  throw new Error(
+    '--before-first-attempt requires --session-failover --harness-only',
+  );
 }
 
 if (verificationMode && (!continuationFailover || !harnessOnly || freeze)) {
@@ -3318,10 +3327,6 @@ try {
     throw new Error('Fake model server did not start');
   }
 
-  const mysqlPort = await freePort();
-  dumpPort = mysqlPort;
-  const springPort = await freePort();
-  const springUrl = `http://127.0.0.1:${springPort}`;
   const harnessHealthFile = path.join(
     harnessHome,
     'hosted-harness-health.json',
@@ -3352,17 +3357,6 @@ try {
       return null;
     }
   };
-  // C1/C2 replace the Harness's Session Store reply/write after the
-  // payable checkpoint, so the store URL the control plane advertises
-  // must point at this proxy from the first load onward. Other arms keep
-  // the direct URL and an unchanged path.
-  if (
-    approvalFault === 'terminal-reply-lost' ||
-    approvalFault === 'terminal-write-failed'
-  ) {
-    storeFaultProxy = await startStoreFaultProxy(springUrl);
-  }
-  const sessionStoreUrl = storeFaultProxy?.baseUrl ?? springUrl;
 
   const initialized = spawnSync(
     mysqld,
@@ -3377,154 +3371,223 @@ try {
   if (initialized.status !== 0) {
     throw new Error(`MySQL initialization failed: ${initialized.stderr}`);
   }
-  const mysqlServer = start(
-    mysqld,
-    [
-      '--no-defaults',
-      ...mysqldUserArguments,
-      `--datadir=${mysqlData}`,
-      `--socket=${mysqlSocket}`,
-      `--port=${mysqlPort}`,
-      '--bind-address=127.0.0.1',
-      '--mysqlx=0',
-      `--pid-file=${path.join(temporary, 'mysql.pid')}`,
-      `--log-error=${mysqlError}`,
-    ],
-    {},
-    'MySQL',
-  );
-  await waitUntil(
-    'MySQL',
-    // spawnSync blocks the event loop, so the race deadline cannot fire
-    // inside one iteration: the probe carries its own timeout.
-    () =>
-      spawnSync(
-        mysqladmin,
-        [
-          '--no-defaults',
-          '--protocol=tcp',
-          '--host=127.0.0.1',
-          `--port=${mysqlPort}`,
-          '--user=root',
-          'ping',
-        ],
-        {
-          stdio: 'ignore',
-          env: mysqlClientEnv,
-          timeout: 10_000,
-        },
-      ).status === 0,
-    60_000,
-    mysqlServer,
-  );
+  const isPortInUseError = (error: unknown): boolean =>
+    error instanceof Error &&
+    /Port \d+ was already in use|Address already in use/i.test(error.message);
+
+  const isMysqlPortInUse = (error: unknown): boolean => {
+    if (isPortInUseError(error)) return true;
+    if (!existsSync(mysqlError)) return false;
+    const logTail = readFileSync(mysqlError, 'utf8').slice(-16_384);
+    return /MY-010262|Bind on TCP\/IP port: Address already in use|Do you already have another mysqld server running on port/i.test(
+      logTail,
+    );
+  };
+
+  // Reserve the MySQL port only after --initialize-insecure completes, and
+  // retry with a fresh ephemeral port if another process on a shared runner
+  // binds it before mysqld opens its TCP listener (MY-010262).
+  const mysqlPidFile = path.join(temporary, 'mysql.pid');
+  let mysqlPort = 0;
+  for (let attempt = 1; ; attempt++) {
+    rmSync(mysqlError, { force: true });
+    rmSync(mysqlSocket, { force: true });
+    rmSync(mysqlPidFile, { force: true });
+    mysqlPort = await freePort();
+    dumpPort = mysqlPort;
+    const mysqlServer = start(
+      mysqld,
+      [
+        '--no-defaults',
+        ...mysqldUserArguments,
+        `--datadir=${mysqlData}`,
+        `--socket=${mysqlSocket}`,
+        `--port=${mysqlPort}`,
+        '--bind-address=127.0.0.1',
+        '--mysqlx=0',
+        `--pid-file=${mysqlPidFile}`,
+        `--log-error=${mysqlError}`,
+      ],
+      {},
+      'MySQL',
+    );
+    try {
+      await waitUntil(
+        'MySQL',
+        // spawnSync blocks the event loop, so the race deadline cannot fire
+        // inside one iteration: the probe carries its own timeout.
+        () =>
+          spawnSync(
+            mysqladmin,
+            [
+              '--no-defaults',
+              '--protocol=tcp',
+              '--host=127.0.0.1',
+              `--port=${mysqlPort}`,
+              '--user=root',
+              'ping',
+            ],
+            {
+              stdio: 'ignore',
+              env: mysqlClientEnv,
+              timeout: 10_000,
+            },
+          ).status === 0,
+        60_000,
+        mysqlServer,
+      );
+      break;
+    } catch (error) {
+      if (attempt < 3 && isMysqlPortInUse(error)) {
+        await stopChild(mysqlServer.child);
+        continue;
+      }
+      throw error;
+    }
+  }
   runMysql(
     mysqlPort,
     'CREATE DATABASE qwen_managed_agent CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci',
   );
 
-  const spring = start(
-    java,
-    springArguments,
-    {
-      env: {
-        ...cleanEnvironment,
-        HOME: runtimeHome,
-        LANG: process.env['LANG'] ?? 'C',
-        LC_ALL: process.env['LC_ALL'] ?? 'C',
-        NO_PROXY: '127.0.0.1,localhost',
-        QWEN_HOME: path.join(runtimeHome, '.qwen'),
-        TMPDIR: temporary,
-        no_proxy: '127.0.0.1,localhost',
-        SERVER_PORT: String(springPort),
-        SPRING_DATASOURCE_PASSWORD: '',
-        SPRING_DATASOURCE_URL: `jdbc:mysql://127.0.0.1:${mysqlPort}/qwen_managed_agent?useSSL=false&allowPublicKeyRetrieval=true`,
-        SPRING_DATASOURCE_USERNAME: 'root',
-        QWEN_MANAGED_AGENT_APPROVAL_MODE: approvalRecovery ? 'default' : 'yolo',
-        QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
-          verificationMode === 'expiry' ? '30s' : '5m',
-        QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
-        QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
-        QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
-        QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
-        QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY: sessionStoreBindingKey,
-        MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
-        MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
-          'readinessState,db,harnessContract',
-        // Failover replaces processes on the same boot.
-        QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
-        ...(registerStorage
-          ? {
-              QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED:
-                'true',
-            }
-          : {}),
-        QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: trustedActorHeader,
-        QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
-        ...(loopSkill || loopFire
-          ? {
-              QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES:
-                'hosted-workspace-files/4',
-            }
-          : {}),
-        // The fire arm waits for a real minute-boundary slot; a 1s scan
-        // delay keeps the tick from adding its default 10s on top. The
-        // cadence itself stays the cron minimum (D2: no clock shortcut).
-        ...(loopFire ? { QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY: '1s' } : {}),
-        ...(commandRewriteRecovery
-          ? commandRewriteSpringEnvironment(
-              commandRewriteCgroupRoot!,
-              commandRewriteExtensionArtifacts,
-              commandRewriteExtensionCache,
-            )
-          : {}),
-        QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-          String(durableLocalProcess),
-        ...(durableFailover
-          ? {
-              QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
-              QWEN_MANAGED_AGENT_DISPATCH_LEASE_RENEW_INTERVAL: '500ms',
-              QWEN_MANAGED_AGENT_DISPATCH_SCAN_DELAY: '200ms',
-              QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL: sessionStoreUrl,
-              QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED: 'true',
-              QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '5s',
-              QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
-              QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-              QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
-              QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
-              QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
-              QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY: runtimeState,
-              QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: cliBundle,
-              QWEN_MANAGED_AGENT_NODE_EXECUTABLE: process.execPath,
-              QWEN_MANAGED_AGENT_WORKSPACE_CWD: workspace,
-            }
-          : {
-              QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-              QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
-              QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
-              QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
-              QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY: runtimeState,
-              QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: cliBundle,
-              QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL: sessionStoreUrl,
-              QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED: 'true',
-              QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '60s',
-              QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
-              QWEN_MANAGED_AGENT_NODE_EXECUTABLE:
-                runtimeDelayMs === 0 ? process.execPath : delayedNode,
-              QWEN_MANAGED_AGENT_WORKSPACE_CWD: workspace,
-            }),
+  // Reserve the Spring port only after MySQL is up, and retry with a fresh
+  // ephemeral port if another process on a shared runner binds it during
+  // Spring/Flyway startup before Tomcat opens its listener.
+  let springPort = 0;
+  let springUrl = '';
+  let spring!: Child;
+  for (let attempt = 1; ; attempt++) {
+    springPort = await freePort();
+    springUrl = `http://127.0.0.1:${springPort}`;
+    // C1/C2 replace the Harness's Session Store reply/write after the
+    // payable checkpoint, so the store URL the control plane advertises
+    // must point at this proxy from the first load onward. Other arms keep
+    // the direct URL and an unchanged path.
+    if (
+      approvalFault === 'terminal-reply-lost' ||
+      approvalFault === 'terminal-write-failed'
+    ) {
+      storeFaultProxy = await startStoreFaultProxy(springUrl);
+    }
+    const sessionStoreUrl = storeFaultProxy?.baseUrl ?? springUrl;
+    spring = start(
+      java,
+      springArguments,
+      {
+        env: {
+          ...cleanEnvironment,
+          HOME: runtimeHome,
+          LANG: process.env['LANG'] ?? 'C',
+          LC_ALL: process.env['LC_ALL'] ?? 'C',
+          NO_PROXY: '127.0.0.1,localhost',
+          QWEN_HOME: path.join(runtimeHome, '.qwen'),
+          TMPDIR: temporary,
+          no_proxy: '127.0.0.1,localhost',
+          SERVER_PORT: String(springPort),
+          SPRING_DATASOURCE_PASSWORD: '',
+          SPRING_DATASOURCE_URL: `jdbc:mysql://127.0.0.1:${mysqlPort}/qwen_managed_agent?useSSL=false&allowPublicKeyRetrieval=true`,
+          SPRING_DATASOURCE_USERNAME: 'root',
+          QWEN_MANAGED_AGENT_APPROVAL_MODE: approvalRecovery
+            ? 'default'
+            : 'yolo',
+          QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
+            verificationMode === 'expiry' ? '30s' : '5m',
+          QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
+          QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
+          QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
+          QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
+          QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY: sessionStoreBindingKey,
+          MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
+          MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
+            'readinessState,db,harnessContract',
+          // Failover replaces processes on the same boot.
+          QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
+          ...(registerStorage
+            ? {
+                QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED:
+                  'true',
+              }
+            : {}),
+          QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: trustedActorHeader,
+          QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
+          ...(loopSkill || loopFire
+            ? {
+                QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES:
+                  'hosted-workspace-files/4',
+              }
+            : {}),
+          // The fire arm waits for a real minute-boundary slot; a 1s scan
+          // delay keeps the tick from adding its default 10s on top. The
+          // cadence itself stays the cron minimum (D2: no clock shortcut).
+          ...(loopFire
+            ? { QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY: '1s' }
+            : {}),
+          ...(commandRewriteRecovery
+            ? commandRewriteSpringEnvironment(
+                commandRewriteCgroupRoot!,
+                commandRewriteExtensionArtifacts,
+                commandRewriteExtensionCache,
+              )
+            : {}),
+          QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+            String(durableLocalProcess),
+          ...(durableFailover
+            ? {
+                QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
+                QWEN_MANAGED_AGENT_DISPATCH_LEASE_RENEW_INTERVAL: '500ms',
+                QWEN_MANAGED_AGENT_DISPATCH_SCAN_DELAY: '200ms',
+                QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL: sessionStoreUrl,
+                QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED: 'true',
+                QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '5s',
+                QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
+                QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
+                QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
+                QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
+                QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
+                QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY: runtimeState,
+                QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: cliBundle,
+                QWEN_MANAGED_AGENT_NODE_EXECUTABLE: process.execPath,
+                QWEN_MANAGED_AGENT_WORKSPACE_CWD: workspace,
+              }
+            : {
+                QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
+                QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
+                QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
+                QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
+                QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY: runtimeState,
+                QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: cliBundle,
+                QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL: sessionStoreUrl,
+                QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED: 'true',
+                QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '60s',
+                QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
+                QWEN_MANAGED_AGENT_NODE_EXECUTABLE:
+                  runtimeDelayMs === 0 ? process.execPath : delayedNode,
+                QWEN_MANAGED_AGENT_WORKSPACE_CWD: workspace,
+              }),
+        },
       },
-    },
-    'Spring Managed Agent Server',
-  );
-  await waitUntil(
-    'Spring Managed Agent Server',
-    async () => {
-      const response = await fetch(`${springUrl}/actuator/health/liveness`);
-      return response.ok;
-    },
-    60_000,
-    spring,
-  );
+      'Spring Managed Agent Server',
+    );
+    try {
+      await waitUntil(
+        'Spring Managed Agent Server',
+        async () => {
+          const response = await fetch(`${springUrl}/actuator/health/liveness`);
+          return response.ok;
+        },
+        60_000,
+        spring,
+      );
+      break;
+    } catch (error) {
+      if (attempt < 3 && isPortInUseError(error)) {
+        await storeFaultProxy?.close();
+        storeFaultProxy = undefined;
+        continue;
+      }
+      throw error;
+    }
+  }
   runMysql(
     mysqlPort,
     `INSERT INTO qwen_managed_agent.ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id, display_name, config_ref, policy_ref, state) VALUES (${sqlString(tenant)}, ${sqlString(boundWorkspaceId)}, 1, ${sqlString(boundStorageId)}, 'E2E', 'managed-runtime-tools/1', 'preapproved-workspace-tools/1', 'ACTIVE')`,
@@ -4775,82 +4838,92 @@ try {
       // original Spring port so the woken former writer's store calls meet
       // a live, fencing control plane instead of a dead socket — otherwise
       // every post-wake assertion would hold by disconnection, not fencing.
-      const replacementSpringPort = freeze ? springPort : await freePort();
-      replacementSpringUrl = `http://127.0.0.1:${replacementSpringPort}`;
-      replacementSpring = start(
-        java,
-        springArguments,
-        {
-          env: {
-            ...cleanEnvironment,
-            HOME: replacementRuntimeHome,
-            LANG: process.env['LANG'] ?? 'C',
-            LC_ALL: process.env['LC_ALL'] ?? 'C',
-            NO_PROXY: '127.0.0.1,localhost',
-            QWEN_HOME: path.join(replacementRuntimeHome, '.qwen'),
-            TMPDIR: temporary,
-            no_proxy: '127.0.0.1,localhost',
-            SERVER_PORT: String(replacementSpringPort),
-            SPRING_DATASOURCE_PASSWORD: '',
-            SPRING_DATASOURCE_URL: `jdbc:mysql://127.0.0.1:${mysqlPort}/qwen_managed_agent?useSSL=false&allowPublicKeyRetrieval=true`,
-            SPRING_DATASOURCE_USERNAME: 'root',
-            QWEN_MANAGED_AGENT_APPROVAL_MODE: approvalRecovery
-              ? 'default'
-              : 'yolo',
-            QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
-              verificationMode === 'expiry' ? '30s' : '5m',
-            QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
-            QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
-            QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
-            QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
-            QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY:
-              sessionStoreBindingKey,
-            MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
-            MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
-              'readinessState,db,harnessContract',
-            QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
-            ...(registerStorage
-              ? {
-                  QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED:
-                    'true',
-                }
-              : {}),
-            QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: trustedActorHeader,
-            QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
-            QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-              String(durableLocalProcess),
-            QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
-            QWEN_MANAGED_AGENT_DISPATCH_LEASE_RENEW_INTERVAL: '500ms',
-            QWEN_MANAGED_AGENT_DISPATCH_SCAN_DELAY: '200ms',
-            QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL: replacementSpringUrl,
-            QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED: 'true',
-            QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '5s',
-            QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
-            QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-            QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
-            QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
-            QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
-            QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY: frozenControlPlane
-              ? replacementRuntimeState
-              : runtimeState,
-            QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: cliBundle,
-            QWEN_MANAGED_AGENT_NODE_EXECUTABLE: process.execPath,
-            QWEN_MANAGED_AGENT_WORKSPACE_CWD: workspace,
+      for (let attempt = 1; ; attempt++) {
+        const replacementSpringPort = freeze ? springPort : await freePort();
+        replacementSpringUrl = `http://127.0.0.1:${replacementSpringPort}`;
+        replacementSpring = start(
+          java,
+          springArguments,
+          {
+            env: {
+              ...cleanEnvironment,
+              HOME: replacementRuntimeHome,
+              LANG: process.env['LANG'] ?? 'C',
+              LC_ALL: process.env['LC_ALL'] ?? 'C',
+              NO_PROXY: '127.0.0.1,localhost',
+              QWEN_HOME: path.join(replacementRuntimeHome, '.qwen'),
+              TMPDIR: temporary,
+              no_proxy: '127.0.0.1,localhost',
+              SERVER_PORT: String(replacementSpringPort),
+              SPRING_DATASOURCE_PASSWORD: '',
+              SPRING_DATASOURCE_URL: `jdbc:mysql://127.0.0.1:${mysqlPort}/qwen_managed_agent?useSSL=false&allowPublicKeyRetrieval=true`,
+              SPRING_DATASOURCE_USERNAME: 'root',
+              QWEN_MANAGED_AGENT_APPROVAL_MODE: approvalRecovery
+                ? 'default'
+                : 'yolo',
+              QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
+                verificationMode === 'expiry' ? '30s' : '5m',
+              QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
+              QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
+              QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
+              QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
+              QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY:
+                sessionStoreBindingKey,
+              MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
+              MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
+                'readinessState,db,harnessContract',
+              QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
+              ...(registerStorage
+                ? {
+                    QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED:
+                      'true',
+                  }
+                : {}),
+              QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: trustedActorHeader,
+              QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
+              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+                String(durableLocalProcess),
+              QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
+              QWEN_MANAGED_AGENT_DISPATCH_LEASE_RENEW_INTERVAL: '500ms',
+              QWEN_MANAGED_AGENT_DISPATCH_SCAN_DELAY: '200ms',
+              QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL: replacementSpringUrl,
+              QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED: 'true',
+              QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '5s',
+              QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
+              QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
+              QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
+              QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
+              QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
+              QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY: frozenControlPlane
+                ? replacementRuntimeState
+                : runtimeState,
+              QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: cliBundle,
+              QWEN_MANAGED_AGENT_NODE_EXECUTABLE: process.execPath,
+              QWEN_MANAGED_AGENT_WORKSPACE_CWD: workspace,
+            },
           },
-        },
-        'Replacement Spring Managed Agent Server',
-      );
-      await waitUntil(
-        'Replacement Spring Managed Agent Server',
-        async () => {
-          const response = await fetch(
-            `${replacementSpringUrl}/actuator/health/liveness`,
+          'Replacement Spring Managed Agent Server',
+        );
+        try {
+          await waitUntil(
+            'Replacement Spring Managed Agent Server',
+            async () => {
+              const response = await fetch(
+                `${replacementSpringUrl}/actuator/health/liveness`,
+              );
+              return response.ok;
+            },
+            60_000,
+            replacementSpring,
           );
-          return response.ok;
-        },
-        60_000,
-        replacementSpring,
-      );
+          break;
+        } catch (error) {
+          if (!freeze && attempt < 3 && isPortInUseError(error)) {
+            continue;
+          }
+          throw error;
+        }
+      }
 
       if (inflightFailover) {
         replacementBrokerProxy = await startHeldExecutionStartProxy(
@@ -4862,6 +4935,9 @@ try {
         replacementBrokerProxy?.baseUrl ?? replacementSpringUrl;
     }
 
+    // Only the generation that must crash holds its Turn before the first
+    // model attempt; the one after it must not inherit the flag.
+    let crashBeforeModelAttempt = beforeFirstAttempt;
     // Every replacement generation starts in pull mode with a fresh home:
     // the Harness-only model-round arm starts a third one after the
     // second dies mid-round.
@@ -4919,6 +4995,9 @@ try {
             // crash in the same window forever.
             ...(crashBeforeAssistantCommit
               ? { QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT: session.id }
+              : {}),
+            ...(crashBeforeModelAttempt
+              ? { QWEN_E2E_CRASH_BEFORE_MODEL_ATTEMPT: session.id }
               : {}),
             // A3: only the generation that must crash carries this flag; it
             // holds the first sibling approval it asks (the pending sibling
@@ -7373,6 +7452,35 @@ try {
           `Second failover Turn returned ${secondResponse.status}: ${await secondResponse.text()}`,
         );
       }
+      if (beforeFirstAttempt) {
+        await waitUntil(
+          'Second Turn held before its first model attempt',
+          () =>
+            replacementHarness
+              .log()
+              .includes('E2E holding turn before its first model attempt'),
+          120_000,
+          replacementHarness,
+        );
+        await crashChild(
+          replacementHarness.child,
+          'Replacement Hosted Harness',
+        );
+        await waitUntil(
+          'Second generation writer lease expiry',
+          (remainingMs) =>
+            runMysql(
+              mysqlPort,
+              `SELECT IF(writer_lease_until IS NULL OR writer_lease_until < (${databaseEpochMillisSql}), 1, 0) FROM qwen_managed_agent.ma_session_head WHERE ${sessionFilter}`,
+              remainingMs,
+            ) === '1',
+          10_000,
+        );
+        crashBeforeModelAttempt = false;
+        replacementHarness = await startReplacementHarness(
+          'Third Hosted Harness',
+        );
+      }
       const secondTurn = await waitForTerminal(
         replacementSpringUrl,
         tenant,
@@ -7419,6 +7527,46 @@ try {
         throw new Error(
           'Replacement Harness did not restore first-Turn context',
         );
+      }
+
+      if (beforeFirstAttempt) {
+        // The dead generation asked the model nothing and the next one asked
+        // once, under the original Turn, prompt and admission.
+        const secondPromptId = runMysql(
+          mysqlPort,
+          `SELECT prompt_id FROM qwen_managed_agent.ma_turn WHERE ${sessionFilter} ORDER BY gmt_create DESC LIMIT 1`,
+        );
+        const audit = {
+          modelRequests: (fake?.requests ?? []).filter(
+            ({ body }) =>
+              body['stream'] === true &&
+              JSON.stringify(body['messages']).includes(failoverSecondMarker),
+          ).length,
+          promptCopies: restoredMessages.split(failoverSecondMarker).length - 1,
+          turns: Number(
+            runMysql(
+              mysqlPort,
+              `SELECT COUNT(*) FROM qwen_managed_agent.ma_turn WHERE ${sessionFilter}`,
+            ),
+          ),
+          admissions: Number(
+            runMysql(
+              mysqlPort,
+              `SELECT COUNT(*) FROM qwen_managed_agent.ma_session_journal_tx WHERE ${sessionFilter} AND command_id=${sqlString(secondPromptId)}`,
+            ),
+          ),
+        };
+        if (
+          !isDeepStrictEqual(audit, {
+            modelRequests: 1,
+            promptCopies: 1,
+            turns: 2,
+            admissions: 1,
+          })
+        )
+          throw new Error(
+            `Restarted Turn audit failed: ${JSON.stringify(audit)}`,
+          );
       }
 
       const secondBootId = runMysql(

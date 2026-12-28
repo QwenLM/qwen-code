@@ -145,7 +145,18 @@ describe('the build stamp and the staleness check agree', () => {
       const utils = join(root, 'packages', 'cli', 'src', 'utils');
       mkdirSync(utils, { recursive: true });
       writeFileSync(join(utils, 'shell-args.ts'), 'tokenizes the args');
-      writeFileSync(join(utils, 'paths.ts'), 'flattens the slug');
+      const support = join(root, 'packages', 'serve', 'src', 'support');
+      mkdirSync(join(support, 'utils'), { recursive: true });
+      writeFileSync(join(support, 'utils', 'paths.ts'), 'flattens the slug');
+      // The review modules the serve package holds are a directory root
+      // outside `commands/`, materialized here for the same reason.
+      mkdirSync(join(support, 'commands', 'review', 'lib'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(support, 'commands', 'review', 'lib', 'git.ts'),
+        'runs git for the review',
+      );
       writeFileSync(
         join(cli, 'review', 'findings.ts'),
         'validates the findings',
@@ -168,13 +179,13 @@ describe('the build stamp and the staleness check agree', () => {
       mkdirSync(join(skillDir, '__fixtures__'), { recursive: true });
       writeFileSync(join(skillDir, '__fixtures__', 'example.md'), '# fixture');
       // DESIGN.md is the copier's deliberate skip, so it must move neither
-      // side of the digest — pinned by the count below staying at 15.
+      // side of the digest — pinned by the count below staying at 16.
       writeFileSync(join(skillDir, 'DESIGN.md'), '# design');
 
       expect(reviewSourceDigestForBuild(root).digest).toBe(
         reviewSourcesDigest(root, reviewSourceRoots(root)),
       );
-      expect(reviewSourceDigestForBuild(root).count).toBe(15);
+      expect(reviewSourceDigestForBuild(root).count).toBe(16);
 
       // ...and neither a test file, nor a spec, nor a fixture moves either.
       writeFileSync(join(cli, 'review', 'drive.test.ts'), 'a test');
@@ -223,7 +234,7 @@ describe('the build stamp and the staleness check agree', () => {
       expect(reviewSourceDigestForBuild(root).digest).toBe(
         reviewSourcesDigest(root, reviewSourceRoots(root)),
       );
-      expect(reviewSourceDigestForBuild(root).count).toBe(15);
+      expect(reviewSourceDigestForBuild(root).count).toBe(16);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -269,15 +280,24 @@ describe('the build stamp and the staleness check agree', () => {
   );
 
   it('digests the review helpers that live outside commands/review/', () => {
-    // The two helpers of findings.ts live in utils/, outside the directory
-    // root. Root lists that lost them would keep both copies equal while a
-    // skipped rebuild silently runs the bundle's old validator — name the
-    // files so the omission fails here. findings.ts itself moved back into
-    // commands/review/ (#9146), which the directory root covers.
+    // The two helpers of findings.ts live outside the directory root:
+    // shell-args.ts in the CLI's utils/, paths.ts in the serve package's
+    // support/utils/. Root lists that lost them would keep both copies equal
+    // while a skipped rebuild silently runs the bundle's old validator — name
+    // the files so the omission fails here. findings.ts itself moved back
+    // into commands/review/ (#9146), which the directory root covers.
     const roots = reviewSourceRoots(repoRoot).map((r) => r.path);
     const utils = join(repoRoot, 'packages', 'cli', 'src', 'utils');
+    const supportUtils = join(
+      repoRoot,
+      'packages',
+      'serve',
+      'src',
+      'support',
+      'utils',
+    );
     expect(roots).toContain(join(utils, 'shell-args.ts'));
-    expect(roots).toContain(join(utils, 'paths.ts'));
+    expect(roots).toContain(join(supportUtils, 'paths.ts'));
     // findings.ts moved back into commands/review/ (#9146): re-adding its old
     // utils/ root would find no file there, and both digest copies skip
     // absent roots — every lane stays green while absentRoots darkens every
@@ -287,7 +307,20 @@ describe('the build stamp and the staleness check agree', () => {
     // root listed — both digest copies stay equal — while absentRoots
     // darkens every review's staleness check.
     expect(existsSync(join(utils, 'shell-args.ts'))).toBe(true);
-    expect(existsSync(join(utils, 'paths.ts'))).toBe(true);
+    expect(existsSync(join(supportUtils, 'paths.ts'))).toBe(true);
+    // The review modules that moved to the serve package (#19476) sit
+    // outside commands/review/ too, and the CLI keeps only re-exports there.
+    const supportReview = join(
+      repoRoot,
+      'packages',
+      'serve',
+      'src',
+      'support',
+      'commands',
+      'review',
+    );
+    expect(roots).toContain(supportReview);
+    expect(existsSync(join(supportReview, 'lib', 'git.ts'))).toBe(true);
     const reviewDir = join(
       repoRoot,
       'packages',

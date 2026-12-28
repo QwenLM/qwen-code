@@ -17,13 +17,13 @@ import type { ManagedToolInvocationReference } from '@qwen-code/qwen-code-core/t
 import {
   ManagedRuntimeBrokerClient,
   type ManagedRuntimeBrokerClientOptions,
-} from '../../packages/cli/src/serve/managed-runtime-broker-client.js';
-import type { ManagedRuntimePrepareRequest } from '../../packages/cli/src/serve/managed-runtime-protocol.js';
+} from '@qwen-code/serve/managed-runtime-broker-client.js';
+import type { ManagedRuntimePrepareRequest } from '@qwen-code/serve/managed-runtime-protocol.js';
 import {
   parseManagedRuntimeProviderOperation,
   parseManagedRuntimeProviderResult,
   type ManagedRuntimeProviderOperation,
-} from '../../packages/cli/src/serve/managed-runtime-provider-protocol.js';
+} from '@qwen-code/serve/managed-runtime-provider-protocol.js';
 
 const REQUEST_TIMEOUT_MS = 60_000;
 const POLL_DELAY_MS = 100;

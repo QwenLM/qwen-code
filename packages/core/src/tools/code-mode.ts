@@ -36,6 +36,8 @@ const HIDDEN_TOOLS = new Set<string>([
 const DIRECT_ONLY_TOOLS = new Set<string>([
   ToolNames.AGENT,
   ToolNames.ASK_USER_QUESTION,
+  ToolNames.ASK_USER_QUESTION_ASYNC,
+  ToolNames.WAIT_FOR_USER_INPUT,
   ToolNames.STRUCTURED_OUTPUT,
   ToolNames.ENTER_PLAN_MODE,
   ToolNames.EXIT_PLAN_MODE,
@@ -43,6 +45,8 @@ const DIRECT_ONLY_TOOLS = new Set<string>([
   ToolNames.ENTER_WORKTREE,
   ToolNames.EXIT_WORKTREE,
   ToolNames.CREATE_SUB_SESSION,
+  ToolNames.LIST_SUB_SESSIONS,
+  ToolNames.WAIT_SUB_SESSIONS,
   // Its confirmations are the user's consent to push and to run unattended.
   ToolNames.AUTOFIX_PR,
   'speak_to_user',
@@ -116,11 +120,12 @@ export function planCodeModeBindings(
       continue;
     }
     claimed.set(jsName, tool.name);
+    const schema = tool.schema;
     bindings.push({
       name: tool.name,
       jsName,
-      description: tool.description,
-      parametersJsonSchema: tool.schema.parametersJsonSchema,
+      description: schema.description ?? tool.description,
+      parametersJsonSchema: schema.parametersJsonSchema,
       ...(tool.codeModeResultSignature && {
         codeModeResultSignature: tool.codeModeResultSignature,
       }),

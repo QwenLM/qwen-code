@@ -381,6 +381,7 @@ describe('AnthropicContentGenerator', () => {
           config: { maxOutputTokens: 500 },
         });
         expect(lastCall().req).not.toHaveProperty('thinking');
+        expect(lastCall().req).not.toHaveProperty('output_config');
       }
     },
   );
@@ -772,6 +773,34 @@ describe('AnthropicContentGenerator', () => {
       );
     });
 
+    it('disables provider retries under a boundedRetries context', async () => {
+      const { retryContext } = await import('../../utils/retryContext.js');
+      const context = {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        boundedRetries: true,
+      };
+      const generator = await newGenerator(cfg());
+      createImpl.mockResolvedValueOnce(reply('claude-test'));
+      await retryContext.run(context, () => generator.generateContent(hello()));
+      createImpl
+        .mockResolvedValueOnce(streamOf(messageDelta('end_turn', 1)))
+        .mockResolvedValueOnce(streamOf({ type: 'message_stop' }))
+        .mockResolvedValueOnce(reply('claude-test'));
+      await retryContext.run(context, async () => {
+        await drain(await generator.generateContentStream(hello()));
+      });
+      await retryContext.run(context, async () => {
+        await drain(await generator.generateContentStream(hello()));
+      });
+      expect(
+        createImpl.mock.calls.map(
+          ([, options]) => (options as { maxRetries?: number })?.maxRetries,
+        ),
+      ).toEqual([0, 0, 0, 0]);
+    });
+
     it('does not retry an unrelated proxy 400', async () => {
       createImpl.mockRejectedValue(
         status400('Invalid signature in thinking block'),
@@ -907,6 +936,19 @@ describe('AnthropicContentGenerator', () => {
       expect(second.req.messages[0].content[0]).not.toHaveProperty(
         'cache_control',
       );
+    });
+
+    it('marks no message when the request asks for system-only caching', async () => {
+      const { req } = await send(base({ reasoning: false }), {
+        ...sysAndTools(),
+        promptCacheSystemOnly: true,
+      });
+      expect(
+        (req.system as Array<{ cache_control?: unknown }>)[0],
+      ).toHaveProperty('cache_control');
+      expect(req.tools?.[0]).toHaveProperty('cache_control');
+      expect(req.messages[0].content[0]).not.toHaveProperty('cache_control');
+      expect(req).not.toHaveProperty('promptCacheSystemOnly');
     });
 
     it('suppresses the cache-scope beta when the body has no scope field (empty system + no tools)', async () => {
@@ -2171,7 +2213,11 @@ describe('AnthropicContentGenerator', () => {
     ) =>
       (
         await send(
-          nativeCfg('deepseek-v4-pro', { baseUrl: DEEPSEEK, ...overrides }),
+          nativeCfg('deepseek-v4-pro', {
+            baseUrl: DEEPSEEK,
+            samplingParams: { max_tokens: 64_000 },
+            ...overrides,
+          }),
           request,
         )
       ).req;
@@ -2237,11 +2283,14 @@ describe('AnthropicContentGenerator', () => {
     });
 
     it('does not inject when reasoning is explicitly disabled', async () => {
-      // Without top-level `thinking`, synthetic thinking blocks would be a
-      // protocol violation even on a confirmed-DeepSeek tool-use turn.
+      // Official DeepSeek defaults thinking on when omitted, so disabling emits
+      // `{ type: 'disabled' }` while still treating history as thinking-off.
       const req = await sendDeepSeek({ reasoning: false });
 
-      expect(req).toEqual(NO_THINKING);
+      expect(req).toMatchObject({ thinking: { type: 'disabled' } });
+      expect(req).toEqual(
+        expect.not.objectContaining({ output_config: expect.anything() }),
+      );
       expect(req.messages[1]).toEqual(toolOnlyAssistant);
     });
 
@@ -2263,7 +2312,7 @@ describe('AnthropicContentGenerator', () => {
         },
       );
 
-      expect(req).toEqual(NO_THINKING);
+      expect(req).toMatchObject({ thinking: { type: 'disabled' } });
       expect(req.messages[1]).toEqual({
         role: 'assistant',
         content: [{ type: 'text', text: 'Hello!' }],
@@ -2285,8 +2334,8 @@ describe('AnthropicContentGenerator', () => {
     });
 
     it('does not inject when request sets thinkingConfig.includeThoughts=false', async () => {
-      // The same per-request override (suggestionGenerator / forkedAgent /
-      // ArenaManager) must drop both `thinking` and `output_config`.
+      // Per-request override on official DeepSeek disables thinking explicitly
+      // while omitting `output_config` and keeping history thinking-off.
       const req = await sendDeepSeek(
         { reasoning: { effort: 'medium' } },
         {
@@ -2295,7 +2344,7 @@ describe('AnthropicContentGenerator', () => {
         },
       );
 
-      expect(req).toEqual(NO_THINKING);
+      expect(req).toMatchObject({ thinking: { type: 'disabled' } });
       expect(req).toEqual(
         expect.not.objectContaining({ output_config: expect.anything() }),
       );

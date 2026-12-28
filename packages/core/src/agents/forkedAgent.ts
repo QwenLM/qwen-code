@@ -67,6 +67,9 @@ import {
 import { AuthType } from '../utils/auth-type.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getFunctionResponseParts } from '../services/compactionInputSlimming.js';
+import { estimateContentTokens } from '../services/tokenEstimation.js';
+import { supportsOpenAIPrefixCaching } from '../core/openaiContentGenerator/prefix-caching.js';
+import { isDashScopeProvider } from '../core/openaiContentGenerator/provider/dashscope-detection.js';
 import { runWithChatRecordingSuppressed } from '../utils/chat-recording-suppression-context.js';
 import { createChildAbortController } from '../utils/abortController.js';
 import type { RetryInfo } from '../utils/rateLimit.js';
@@ -86,9 +89,9 @@ export interface CacheSafeParams {
   /** Full generation config including systemInstruction and tools */
   generationConfig: GenerateContentConfig;
   /**
-   * Curated conversation history with copied Content, parts arrays, and Part
-   * objects. Nested functionResponse parts are copied too; leaf payloads remain
-   * shared and must not be mutated.
+   * The whole curated conversation history with copied Content, parts arrays,
+   * and Part objects. Nested functionResponse parts are copied too; leaf
+   * payloads remain shared and must not be mutated.
    */
   history: Content[];
   /** Model identifier */
@@ -161,12 +164,14 @@ export function saveCacheSafeParams(
 }
 
 /**
- * Get the current cache-safe params, or null if not yet captured or owned by
- * another session. Production readers must pass their session id; omitting it
- * is retained for tests and callers that inspect the raw process-global slot.
+ * Get the current cache-safe params, or null if not yet captured, owned by
+ * another session, or saved for a different model. Production readers must pass
+ * their session id; omitting it is retained for tests and callers that inspect
+ * the raw process-global slot.
  */
 export function getCacheSafeParams(
   expectedSessionId?: string,
+  expectedModel?: string,
 ): CacheSafeParams | null {
   if (!currentCacheSafeParams) return null;
   if (
@@ -176,6 +181,12 @@ export function getCacheSafeParams(
     debugLogger.debug(
       `CacheSafeParams session_mismatch: requested=${expectedSessionId}, cached=${currentCacheSafeParams.sessionId ?? '(none)'}`,
     );
+    return null;
+  }
+  if (
+    expectedModel !== undefined &&
+    currentCacheSafeParams.model !== expectedModel
+  ) {
     return null;
   }
   return {
@@ -212,6 +223,36 @@ const NO_TOOLS = Object.freeze({ tools: [] as const }) as Pick<
   'tools'
 >;
 
+const MAX_FORK_HISTORY_ENTRIES = 40;
+
+/**
+ * A capped fork starts mid-conversation, so it shares only the system prompt
+ * and tools with the parent request and writes its whole tail to the cache,
+ * where no later request reads it. A full-history fork reads the parent
+ * request's cached prefix instead. DashScope bills reads at 0.1x and writes at
+ * 1.25x the input price, so the full history is cheaper while it stays within
+ * 12.5 times the tail.
+ */
+const FULL_HISTORY_MAX_TAIL_MULTIPLE = 12.5;
+
+// Only DashScope's OpenAI-compatible route is measured. On the Anthropic route
+// the fork's thinking settings differ from the parent's, and a thinking change
+// invalidates the cached messages there.
+function fullHistoryReadsParentCacheCheaper(
+  config: Config,
+  history: Content[],
+): boolean {
+  const generatorConfig = config.getContentGeneratorConfig();
+  return (
+    supportsOpenAIPrefixCaching(generatorConfig) &&
+    generatorConfig.enableCacheControl !== false &&
+    isDashScopeProvider(generatorConfig) &&
+    estimateContentTokens(history) <=
+      FULL_HISTORY_MAX_TAIL_MULTIPLE *
+        estimateContentTokens(history.slice(-MAX_FORK_HISTORY_ENTRIES))
+  );
+}
+
 /**
  * Create an isolated LlmChat that shares the main conversation's
  * generationConfig (including systemInstruction, tools, and history).
@@ -222,13 +263,15 @@ const NO_TOOLS = Object.freeze({ tools: [] as const }) as Pick<
 export function createForkedChat(
   config: Config,
   params: CacheSafeParams,
-  options: { fullHistory?: boolean } = {},
+  options: { fullHistory?: boolean; modelSelector?: string } = {},
 ): LlmChat {
-  const maxHistoryEntries = 40;
   const history =
-    !options.fullHistory && params.history.length > maxHistoryEntries
-      ? params.history.slice(-maxHistoryEntries)
-      : params.history;
+    options.fullHistory ||
+    params.history.length <= MAX_FORK_HISTORY_ENTRIES ||
+    (options.modelSelector === params.model &&
+      fullHistoryReadsParentCacheCheaper(config, params.history))
+      ? params.history
+      : params.history.slice(-MAX_FORK_HISTORY_ENTRIES);
 
   const forkedChat = new LlmChat(
     config,
@@ -427,7 +470,10 @@ export interface CachePathParams {
     restart: boolean;
     retryInfo?: RetryInfo;
   }) => void | Promise<void>;
-  /** Keep the whole parent history instead of the default 40-entry tail. */
+  /**
+   * Keep the whole parent history even where a fork would keep only its last
+   * 40 entries.
+   */
   fullHistory?: boolean;
   /**
    * With preserveTools, keep the tool declarations but ask the provider not
@@ -492,12 +538,27 @@ export interface AgentPathParams {
   completeAfterFirstSuccessfulWrite?: boolean | ((filePath: string) => boolean);
 }
 
+const MAX_RECORDED_FAILED_TOOL_CALLS = 5;
+
+export interface ForkedAgentFailedToolCall {
+  name: string;
+  error?: string;
+}
+
 export interface ForkedAgentResult {
   status: 'completed' | 'failed' | 'cancelled';
   /** Final text output from the agent's last response. */
   finalText?: string;
   /** AgentTerminateMode string explaining why the agent stopped. */
   terminateReason?: string;
+  /** Resolved model ID used for this forked agent run. */
+  model?: string;
+  /** Number of model rounds executed by this forked agent run. */
+  turns?: number;
+  /** Last provider finish reason observed during this run, when reported. */
+  finishReason?: string;
+  /** Tool calls that failed or were denied during execution (bounded). */
+  failedToolCalls?: ForkedAgentFailedToolCall[];
   /** File paths observed in path-like tool call arguments during execution. */
   filesTouched: string[];
   /** File paths from successful non-mutating tool results. */
@@ -594,7 +655,10 @@ export async function runForkedAgent(
     );
 
     return runWithForkedModelRuntime(modelRuntime, async (model) => {
-      const chat = createForkedChat(config, cacheSafeParams, { fullHistory });
+      const chat = createForkedChat(config, cacheSafeParams, {
+        fullHistory,
+        modelSelector,
+      });
 
       // Anthropic has no `tool_choice: none`, so preserving its tools cannot
       // disable calls; strip them instead of leaving tool choice on `auto`.
@@ -751,6 +815,8 @@ export async function runForkedAgent(
   >();
   const filesWritten = new Set<string>();
   const filesRead = new Set<string>();
+  const failedToolCalls: ForkedAgentFailedToolCall[] = [];
+  let turns: number | undefined;
   let usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
 
   const initialMessages =
@@ -803,6 +869,15 @@ export async function runForkedAgent(
     const pending = pendingFileCalls.get(event.callId);
     pendingFileCalls.delete(event.callId);
     if (!event.success) {
+      if (
+        !completedAfterWrite &&
+        failedToolCalls.length < MAX_RECORDED_FAILED_TOOL_CALLS
+      ) {
+        failedToolCalls.push({
+          name: event.name,
+          ...(event.error ? { error: event.error } : {}),
+        });
+      }
       return;
     }
     if (pending && !pending.mutating) {
@@ -831,6 +906,9 @@ export async function runForkedAgent(
   });
 
   emitter.on(AgentEventType.FINISH, (event) => {
+    if (typeof event.rounds === 'number') {
+      turns = event.rounds;
+    }
     usage = {
       inputTokens: event.inputTokens ?? 0,
       outputTokens: event.outputTokens ?? 0,
@@ -889,6 +967,16 @@ export async function runForkedAgent(
         ) || undefined;
     const touched = [...filesTouched];
     const written = [...filesWritten];
+    const resolvedTurns = turns ?? headless.executionStats?.rounds;
+    const finishReason = headless.getLastFinishReason?.();
+    const diagnostics = {
+      model: modelRuntime.model,
+      ...(typeof resolvedTurns === 'number' && resolvedTurns > 0
+        ? { turns: resolvedTurns }
+        : {}),
+      ...(finishReason ? { finishReason } : {}),
+      ...(failedToolCalls.length > 0 ? { failedToolCalls } : {}),
+    };
 
     // The reject path above consults the abort identity; this one must too.
     // When the external cancel lands on a batch boundary agent-core RESOLVES
@@ -904,6 +992,7 @@ export async function runForkedAgent(
       return {
         status: 'completed',
         terminateReason: AgentTerminateMode.GOAL,
+        ...diagnostics,
         finalText,
         filesTouched: touched,
         filesWritten: written,
@@ -915,6 +1004,7 @@ export async function runForkedAgent(
       return {
         status: 'cancelled',
         terminateReason,
+        ...diagnostics,
         finalText,
         filesTouched: touched,
         filesWritten: written,
@@ -926,6 +1016,7 @@ export async function runForkedAgent(
       return {
         status: 'failed',
         terminateReason,
+        ...diagnostics,
         finalText,
         filesTouched: touched,
         filesWritten: written,
@@ -936,6 +1027,7 @@ export async function runForkedAgent(
     return {
       status: 'completed',
       terminateReason,
+      ...diagnostics,
       finalText,
       filesTouched: touched,
       filesWritten: written,

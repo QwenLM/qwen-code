@@ -18,6 +18,7 @@ import type {
   ToolListUnion,
 } from '@google/genai';
 import { FinishReason, GenerateContentResponse } from '@google/genai';
+import type { ProviderCompletion } from '../genai-compat.js';
 import { buildAnthropicUsageMetadata } from './usage.js';
 import type Anthropic from '@anthropic-ai/sdk';
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
@@ -212,6 +213,11 @@ export interface ConvertLlmRequestToAnthropicOptions {
    */
   enableCacheControl?: boolean;
   /**
+   * Put no breakpoint on the last user message (the system one stays), for a
+   * request whose conversation no later request resends.
+   */
+  promptCacheSystemOnly?: boolean;
+  /**
    * When `true`, emit `cache_control: { type: 'ephemeral', scope: 'global' }`
    * on the system text and last tool entry so prefixes cache across
    * sessions; when `false` (or omitted), emit the SDK-standard per-session
@@ -397,7 +403,7 @@ export class AnthropicContentConverter {
           ),
         )
       : systemText;
-    if (enableCacheControl) {
+    if (enableCacheControl && !options.promptCacheSystemOnly) {
       this.addCacheControlToMessages(
         messages,
         this.resolveCacheRetention(
@@ -512,11 +518,19 @@ export class AnthropicContentConverter {
   convertAnthropicResponseToLlm(
     response: Anthropic.Message,
   ): GenerateContentResponse {
-    const llmResponse = new GenerateContentResponse();
+    const llmResponse =
+      new GenerateContentResponse() as GenerateContentResponse & {
+        providerCompletion?: ProviderCompletion;
+      };
     const parts: Part[] = [];
+    const rawStopReason = response.stop_reason;
+    let hasToolUseBlock = false;
 
     for (const block of response.content || []) {
       const blockType = String((block as { type?: string })['type'] || '');
+      if (blockType === 'tool_use' || blockType === 'server_tool_use') {
+        hasToolUseBlock = true;
+      }
       if (blockType === 'text') {
         const text =
           typeof (block as { text?: string }).text === 'string'
@@ -587,6 +601,11 @@ export class AnthropicContentConverter {
     llmResponse.createTime = Date.now().toString();
     llmResponse.modelVersion = response.model || undefined;
     llmResponse.promptFeedback = { safetyRatings: [] };
+    llmResponse.providerCompletion = {
+      explicitFinishReason:
+        typeof rawStopReason === 'string' && rawStopReason.trim().length > 0,
+      toolCallOutput: rawStopReason === 'tool_use' || hasToolUseBlock,
+    };
 
     if (response.usage) {
       llmResponse.usageMetadata = buildAnthropicUsageMetadata({

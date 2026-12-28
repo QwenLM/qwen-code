@@ -42,5 +42,6 @@ class HarnessConflictCodesTest {
         assertThat(HarnessConflictCodes.isTransient("hosted_session_closing")).isTrue();
         assertThat(HarnessConflictCodes.isTransient("hosted_session_open_busy")).isTrue();
         assertThat(HarnessConflictCodes.isTransient("hosted_session_teardown_blocked")).isFalse();
+        assertThat(HarnessConflictCodes.isTransient("managed_session_writer_boot_lapsed")).isTrue();
     }
 }

@@ -166,8 +166,6 @@ describe('Session review-worktree lease sweep', () => {
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getLlmClient: vi.fn().mockReturnValue(mockLlmClient),
-      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
-      isEventBusAgentLoopEnabled: vi.fn().mockReturnValue(true),
       getManagedAutoMemoryEnabled: vi.fn().mockReturnValue(false),
       getMemoryManager: vi.fn().mockReturnValue({
         resetExhaustedBodyRefsForCurrentTurn: vi.fn(),
@@ -199,6 +197,7 @@ describe('Session review-worktree lease sweep', () => {
         setApprovalRequestCallback: vi.fn(),
       }),
       setSubSessionSpawner: vi.fn(),
+      setSubSessionQuerier: vi.fn(),
       getSubSessionSpawner: vi.fn(),
       getGoalProposalHostSupported: vi.fn().mockReturnValue(false),
       // The Session constructor and Session.prompt both reach for the

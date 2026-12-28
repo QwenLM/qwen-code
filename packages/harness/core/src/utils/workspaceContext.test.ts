@@ -436,6 +436,94 @@ describe('WorkspaceContext with real filesystem', () => {
     });
   });
 
+  describe('removeDirectories', () => {
+    it('should remove directories and emit one event', () => {
+      const dir3 = path.join(tempDir, 'dir3');
+      fs.mkdirSync(dir3);
+      const workspaceContext = new WorkspaceContext(cwd);
+      workspaceContext.addDirectories([otherDir, dir3]);
+      const listener = vi.fn();
+      workspaceContext.onDirectoriesChanged(listener);
+
+      const result = workspaceContext.removeDirectories([otherDir, dir3]);
+
+      expect(result).toEqual({ removed: [otherDir, dir3], failed: [] });
+      expect(workspaceContext.getDirectories()).toEqual([cwd]);
+      expect(listener).toHaveBeenCalledOnce();
+    });
+
+    it('should remove a directory that no longer exists on disk', () => {
+      const workspaceContext = new WorkspaceContext(cwd);
+      workspaceContext.addDirectory(otherDir);
+      fs.rmSync(otherDir, { recursive: true });
+
+      const result = workspaceContext.removeDirectories([otherDir]);
+
+      expect(result.removed).toEqual([otherDir]);
+      expect(workspaceContext.getDirectories()).toEqual([cwd]);
+    });
+
+    it.skipIf(os.platform() === 'win32')(
+      'should remove a deleted directory named through a symlinked parent',
+      () => {
+        const proj = path.join(otherDir, 'proj');
+        fs.mkdirSync(proj);
+        const linkedParent = path.join(tempDir, 'link-to-other');
+        fs.symlinkSync(otherDir, linkedParent, 'dir');
+        const workspaceContext = new WorkspaceContext(cwd);
+        workspaceContext.addDirectory(path.join(linkedParent, 'proj'));
+        fs.rmSync(proj, { recursive: true });
+
+        const result = workspaceContext.removeDirectories([
+          path.join(linkedParent, 'proj'),
+        ]);
+
+        expect(result.removed).toEqual([proj]);
+        expect(workspaceContext.getDirectories()).toEqual([cwd]);
+      },
+    );
+
+    it.skipIf(os.platform() === 'win32')(
+      'should remove a directory through a symlink alias',
+      () => {
+        const symlinkDir = path.join(tempDir, 'link-to-other');
+        fs.symlinkSync(otherDir, symlinkDir, 'dir');
+        const workspaceContext = new WorkspaceContext(cwd);
+        workspaceContext.addDirectory(otherDir);
+
+        const result = workspaceContext.removeDirectories([symlinkDir]);
+
+        expect(result.removed).toEqual([otherDir]);
+        expect(workspaceContext.getDirectories()).toEqual([cwd]);
+      },
+    );
+
+    it('should refuse to remove the initial directory', () => {
+      const workspaceContext = new WorkspaceContext(cwd);
+      const listener = vi.fn();
+      workspaceContext.onDirectoriesChanged(listener);
+
+      const result = workspaceContext.removeDirectories([cwd]);
+
+      expect(result.removed).toEqual([]);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0].path).toBe(cwd);
+      expect(workspaceContext.getDirectories()).toEqual([cwd]);
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it('should ignore directories that are not in the workspace', () => {
+      const workspaceContext = new WorkspaceContext(cwd);
+      const listener = vi.fn();
+      workspaceContext.onDirectoriesChanged(listener);
+
+      const result = workspaceContext.removeDirectories([otherDir]);
+
+      expect(result).toEqual({ removed: [], failed: [] });
+      expect(listener).not.toHaveBeenCalled();
+    });
+  });
+
   describe('addDirectory', () => {
     it('should throw error if directory fails to add', () => {
       const workspaceContext = new WorkspaceContext(cwd);

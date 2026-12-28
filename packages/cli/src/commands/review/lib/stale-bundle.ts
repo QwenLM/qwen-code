@@ -30,8 +30,9 @@
 //
 // SCOPE, so silence is not read as more than it is: the roots are the review
 // commands, the file that registers them, the review-only lease they import
-// from `services/`, the two review helpers left in `utils/`, and the bundled
-// skill — not the modules those import. The validator itself is back under
+// from `services/`, the review library modules in the serve package, the two
+// helpers of the findings validator, and the bundled skill — not the modules
+// those import. The validator itself is back under
 // `commands/review/`, which the directory root covers. Editing
 // `utils/stdioHelpers.ts` or a core helper on a review path and skipping the
 // rebuild produces no warning. The line drawn here is the code
@@ -362,17 +363,41 @@ export function reviewSourceRoots(repoRoot: string): ReviewSourceRoot[] {
       ),
       kind: 'code',
     },
-    // The two helpers of the findings validator live in `utils/`, outside
-    // the `review/` directory root; a root list that lost them would keep
-    // both digest copies equal while a skipped rebuild silently runs the
-    // bundle's old validator. The validator itself moved back into
+    // The review library modules that moved to the serve package (#19476)
+    // live outside the `review/` directory root, and the CLI keeps only
+    // re-exports of them there.
+    {
+      path: join(
+        repoRoot,
+        'packages',
+        'serve',
+        'src',
+        'support',
+        'commands',
+        'review',
+      ),
+      kind: 'code',
+    },
+    // The two helpers of the findings validator live outside the `review/`
+    // directory root: `shell-args.ts` in the CLI's `utils/`, and `paths.ts`
+    // in the serve package's `support/utils/`. A root list that lost them
+    // would keep both digest copies equal while a skipped rebuild silently
+    // runs the bundle's old validator. The validator itself moved back into
     // `commands/review/` (#9146), which the directory root covers.
     {
       path: join(repoRoot, 'packages', 'cli', 'src', 'utils', 'shell-args.ts'),
       kind: 'code',
     },
     {
-      path: join(repoRoot, 'packages', 'cli', 'src', 'utils', 'paths.ts'),
+      path: join(
+        repoRoot,
+        'packages',
+        'serve',
+        'src',
+        'support',
+        'utils',
+        'paths.ts',
+      ),
       kind: 'code',
     },
     {

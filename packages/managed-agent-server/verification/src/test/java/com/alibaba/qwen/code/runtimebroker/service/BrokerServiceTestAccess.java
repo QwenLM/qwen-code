@@ -9,11 +9,13 @@ import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
 public final class BrokerServiceTestAccess {
@@ -98,6 +100,12 @@ public final class BrokerServiceTestAccess {
             RuntimeBindingRecord binding, RuntimeLease lease) throws ReflectiveOperationException {
         registry(service).registerSession(session.getRuntimeSessionId(), CompletableFuture.completedFuture(
                 new RuntimeBindingRegistry.SessionContext(session, binding, lease)));
+    }
+
+    public static CompletionStage<Void> acknowledgePersistedTools(RuntimeSessionRepository sessionRepository,
+            RuntimeTransport transport, RuntimeBindingRecord binding, ToolExecutionRecord execution) {
+        return new RuntimeToolAcknowledgements(sessionRepository, transport)
+                .acknowledgePersistedTools(binding, execution);
     }
 
     public static long pollDelay(int attempt) { return RuntimeExecutionDispatcher.v3PollDelayMillis(attempt); }

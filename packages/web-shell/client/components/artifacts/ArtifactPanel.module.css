@@ -1,4 +1,5 @@
 .panel {
+  position: relative;
   flex: 0 0 min(420px, 36vw);
   min-width: 320px;
   border-inline-start: 1px solid var(--border);
@@ -70,7 +71,10 @@
   cursor: pointer;
   flex: 1 1 auto;
   font: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   min-width: 0;
   padding-block: 5px;
   padding-inline: 8px 4px;
@@ -321,7 +325,10 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
@@ -377,13 +384,19 @@
 }
 
 .unsupportedAttachmentMeta {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   opacity: 0.75;
 }
 
 .empty {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   padding: 16px 4px;
 }
 
@@ -395,6 +408,9 @@
 .emptyAction {
   appearance: none;
   display: flex;
+  /* Grid items default to min-width:auto; a long nowrap hint would otherwise
+     push the chevron out of the panel instead of ellipsizing. */
+  min-width: 0;
   min-height: 36px;
   align-items: center;
   gap: 10px;
@@ -404,7 +420,10 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   text-align: start;
   cursor: pointer;
 }
@@ -444,7 +463,10 @@
   margin-inline-start: auto;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -471,8 +493,11 @@
 .sideTaskListTime {
   flex: 0 0 auto;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
   white-space: nowrap;
 }
 
@@ -515,7 +540,10 @@
 .rowMeta,
 .meta {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .detail {
@@ -530,7 +558,10 @@
 
 .sectionTitle {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   text-transform: uppercase;
 }
@@ -550,7 +581,10 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 4px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .fieldLabel {
@@ -590,8 +624,11 @@
   background: transparent;
   color: var(--link-color, #2563eb);
   font: inherit;
-  font-size: 12px;
-  line-height: 1;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
   padding: 5px 10px;
   cursor: pointer;
   text-decoration: none;
@@ -640,7 +677,10 @@
   align-items: center;
   gap: 4px;
   padding: 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
 }
 
@@ -774,7 +814,10 @@
   cursor: pointer;
   flex: 0 0 auto;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 2px 7px;
   pointer-events: auto;
 }
@@ -790,15 +833,20 @@
 
 .fileIcon {
   min-width: 24px;
-  height: 20px;
+  min-height: 20px;
+  height: auto;
   border-radius: 6px;
   background: var(--accent);
   color: var(--muted-foreground);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0 4px;
-  font-size: 10px;
+  padding: 2px 5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.25;
   font-weight: 700;
 }
 
@@ -837,7 +885,10 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   white-space: nowrap;
 }
@@ -894,7 +945,10 @@
 
 .diffError {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 8px 10px;
   border-top: 1px solid var(--border);
   background: var(--background);
@@ -902,7 +956,10 @@
 
 .codeMirrorDiff :global(.cm-editor) {
   direction: ltr;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   background: var(--background);
   color: var(--foreground);
 }
@@ -986,7 +1043,10 @@
 
 .diffEmpty {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 8px 10px;
   border: 1px solid var(--border);
 }
@@ -1023,11 +1083,13 @@
   text-align: start;
   width: 100%;
   min-width: 0;
-  height: 32px;
+  min-height: 32px;
+  height: auto;
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
+  padding-block: 4px;
   padding-inline-end: 10px;
   color: var(--foreground);
   position: relative;
@@ -1113,7 +1175,11 @@ button.treeRow:hover {
   border-radius: 999px;
   padding: 1px 6px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
 }
 
 .treeRow:hover .reviewBadge,
@@ -1132,6 +1198,14 @@ button.treeRow:hover {
   min-height: 100%;
   padding: 4px 8px 24px;
   overflow-wrap: anywhere;
+}
+
+.markdownPreviewWrap::highlight(qwen-markdown-annotation) {
+  background-color: color-mix(in srgb, var(--primary) 20%, transparent);
+}
+
+.markdownPreviewWrap::highlight(qwen-markdown-annotation-active) {
+  background-color: color-mix(in srgb, var(--primary) 38%, transparent);
 }
 
 .imagePreviewWrap {
@@ -1195,7 +1269,10 @@ button.treeRow:hover {
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 
@@ -1222,7 +1299,10 @@ button.treeRow:hover {
 .previewError {
   margin-top: 8px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .filePreviewWrap {
@@ -1246,7 +1326,10 @@ button.treeRow:hover {
 .codeMirrorFile :global(.cm-editor) {
   direction: ltr;
   height: 100%;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   background: var(--background);
   color: var(--foreground);
 }

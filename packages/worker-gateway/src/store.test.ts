@@ -1,0 +1,277 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computeExternalStorageRef, sha256Hex } from './crypto-utils.js';
+import { SqliteGatewayStore } from './store.js';
+
+const tempDirs: string[] = [];
+
+function createTempDbPath(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-gateway-store-'));
+  tempDirs.push(dir);
+  return path.join(dir, 'gateway.db');
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('SqliteGatewayStore', () => {
+  it('enforces single-use atomic pairing consumption and TTL expiry', () => {
+    const dbPath = createTempDbPath();
+    const store = new SqliteGatewayStore(dbPath);
+    const now = 1_700_000_000_000;
+    const deviceHash = sha256Hex('dev-code-1');
+    const userHash = sha256Hex('ABCD2345');
+
+    try {
+      store.insertPairing({
+        pairingId: 'pwp_1',
+        kind: 'DEVICE_CODE',
+        deviceCodeHash: deviceHash,
+        userCodeHash: userHash,
+        tenantId: null,
+        actorId: null,
+        displayName: 'Laptop',
+        platform: 'darwin',
+        clientVersion: '0.30.9',
+        protocolVersion: 1,
+        state: 'PENDING',
+        nodeId: null,
+        attemptCount: 0,
+        expiresAt: now + 60_000,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      expect(store.countActivePendingPairings(now)).toBe(1);
+      expect(
+        store.approvePairingByUserCodeHash(
+          userHash,
+          'tenant-a',
+          'actor-a',
+          'Alice Mac',
+          now + 100,
+        ),
+      ).toBe(true);
+      // Second approval must fail atomically.
+      expect(
+        store.approvePairingByUserCodeHash(
+          userHash,
+          'tenant-b',
+          'actor-b',
+          null,
+          now + 200,
+        ),
+      ).toBe(false);
+
+      const firstClaim = store.consumeApprovedPairing(
+        deviceHash,
+        'DEVICE_CODE',
+        'pwn_1',
+        now + 300,
+      );
+      expect(firstClaim?.state).toBe('CONSUMED');
+      expect(firstClaim?.displayName).toBe('Alice Mac');
+
+      const secondClaim = store.consumeApprovedPairing(
+        deviceHash,
+        'DEVICE_CODE',
+        'pwn_2',
+        now + 400,
+      );
+      expect(secondClaim).toBeNull();
+    } finally {
+      store.close();
+    }
+  });
+
+  it('persists nodes, workspaces, and leases across SQLite restarts with tokenGeneration fencing', () => {
+    const dbPath = createTempDbPath();
+    const now = 1_700_000_000_000;
+    const token1Hash = sha256Hex('qw_wrk_pwn_1.secret1');
+    const token2Hash = sha256Hex('qw_wrk_pwn_1.secret2');
+    const storageRef = computeExternalStorageRef('worker-gateway', 'pwk_1', 1);
+
+    const store1 = new SqliteGatewayStore(dbPath);
+    try {
+      store1.insertNode({
+        tenantId: 'tenant-1',
+        actorId: 'actor-1',
+        nodeId: 'pwn_1',
+        displayName: 'Dev Machine',
+        tokenHash: token1Hash,
+        tokenGeneration: 1,
+        status: 'ACTIVE',
+        onlineState: 'OFFLINE',
+        activeConnectionId: null,
+        agentBootId: null,
+        hostBootId: null,
+        protocolVersion: 1,
+        clientVersion: '0.30.9',
+        platform: 'linux',
+        capabilities: ['terminal/1'],
+        allowedRoots: ['/Users/alice/My Project'],
+        lastHeartbeatAt: 0,
+        revokedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      expect(
+        store1.recordHeartbeat({
+          tenantId: 'tenant-1',
+          nodeId: 'pwn_1',
+          tokenGeneration: 1,
+          connectionId: 'conn-1',
+          agentBootId: 'ab-1',
+          hostBootId: 'hb-1',
+          protocolVersion: 1,
+          clientVersion: '0.30.9',
+          platform: 'linux',
+          capabilities: ['terminal/1'],
+          allowedRoots: ['/Users/alice/My Project'],
+          now: now + 1000,
+        }),
+      ).toBe(true);
+
+      const nextGen = store1.rotateNodeToken(
+        'tenant-1',
+        'pwn_1',
+        1,
+        token2Hash,
+        now + 2000,
+      );
+      expect(nextGen).toBe(2);
+
+      // Stale generation heartbeat and rotation are fenced.
+      expect(
+        store1.recordHeartbeat({
+          tenantId: 'tenant-1',
+          nodeId: 'pwn_1',
+          tokenGeneration: 1,
+          connectionId: 'conn-1',
+          agentBootId: 'ab-1',
+          hostBootId: 'hb-1',
+          protocolVersion: 1,
+          clientVersion: '0.30.9',
+          platform: 'linux',
+          capabilities: ['terminal/1'],
+          allowedRoots: ['/Users/alice/My Project'],
+          now: now + 2100,
+        }),
+      ).toBe(false);
+      expect(
+        store1.rotateNodeToken(
+          'tenant-1',
+          'pwn_1',
+          1,
+          sha256Hex('another'),
+          now + 2200,
+        ),
+      ).toBeNull();
+
+      store1.upsertWorkspace({
+        tenantId: 'tenant-1',
+        actorId: 'actor-1',
+        workspaceId: 'pw_ws1',
+        nodeId: 'pwn_1',
+        canonicalRoot: '/Users/alice/My Project',
+        virtualMountRoot: '/personal/pw_ws1',
+        aliasPath: '/personal/pw_ws1',
+        providerId: 'worker-gateway',
+        physicalKey: 'pwk_1',
+        registrationRevision: 1,
+        storageRef,
+        displayName: 'My Project',
+        isolationClass: 'session',
+        markerId: 'marker-1',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      store1.upsertLease({
+        leaseId: 'lease-1',
+        leaseTokenHash: sha256Hex('lease-secret'),
+        leaseEpoch: 3,
+        handle: 'handle-1',
+        runtimeInstanceId: 'rt-1',
+        runtimeIncarnation: 'inc-1',
+        provisionRequestId: 'prov-1',
+        identity: 'ident-1',
+        tenantId: 'tenant-1',
+        actorId: 'actor-1',
+        workspaceId: 'pw_ws1',
+        nodeId: 'pwn_1',
+        canonicalRoot: '/Users/alice/My Project',
+        virtualMountRoot: '/personal/pw_ws1',
+        providerId: 'worker-gateway',
+        physicalKey: 'pwk_1',
+        registrationRevision: 1,
+        storageRef,
+        state: 'RUNNING',
+        createdAt: now,
+        updatedAt: now,
+      });
+    } finally {
+      store1.close();
+    }
+
+    // Reopen fresh instance from the same SQLite file.
+    const store2 = new SqliteGatewayStore(dbPath);
+    try {
+      expect(store2.findActiveNodeByTokenHash(token1Hash)).toBeNull();
+      const reopenedNode = store2.findActiveNodeByTokenHash(token2Hash);
+      expect(reopenedNode?.nodeId).toBe('pwn_1');
+      expect(reopenedNode?.tokenGeneration).toBe(2);
+      expect(store2.isTokenGenerationActive('tenant-1', 'pwn_1', 1)).toBe(
+        false,
+      );
+      expect(store2.isTokenGenerationActive('tenant-1', 'pwn_1', 2)).toBe(true);
+
+      const reopenedWs = store2.findWorkspaceById('tenant-1', 'pw_ws1');
+      expect(reopenedWs?.canonicalRoot).toBe('/Users/alice/My Project');
+      expect(reopenedWs?.virtualMountRoot).toBe('/personal/pw_ws1');
+
+      const reopenedLease = store2.findLeaseByHandle('handle-1');
+      expect(reopenedLease?.leaseId).toBe('lease-1');
+      expect(reopenedLease?.leaseEpoch).toBe(3);
+      expect(reopenedLease?.storageRef).toBe(storageRef);
+    } finally {
+      store2.close();
+    }
+  });
+
+  it('does not create filesystem parents for SQLite file: URIs', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-gateway-store-'));
+    tempDirs.push(dir);
+    const mkdirSpy = vi.spyOn(fs, 'mkdirSync');
+    try {
+      const store = new SqliteGatewayStore(
+        `file:${path.join(dir, 'virtual-parent', 'db.sqlite')}?mo%64e=%6Demory#ignored`,
+      );
+      try {
+        expect(store.countActivePendingPairings(0)).toBe(0);
+      } finally {
+        store.close();
+      }
+      expect(mkdirSpy).not.toHaveBeenCalled();
+
+      const nested = path.join(dir, 'created-parent', 'gateway.db');
+      const diskStore = new SqliteGatewayStore(nested);
+      diskStore.close();
+      expect(fs.existsSync(path.dirname(nested))).toBe(true);
+    } finally {
+      mkdirSpy.mockRestore();
+    }
+  });
+});

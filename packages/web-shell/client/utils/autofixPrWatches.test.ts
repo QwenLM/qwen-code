@@ -14,12 +14,14 @@ import {
   getWatchActiveStatus,
   indexAutofixPrWatches,
   isPrOpenForAutofix,
+  isRecoverableAutofixWatchHealth,
   isValidAutofixPrWatchInterval,
   isWatchActivePhase,
   nonEmptyCwd,
   normalizePrUrlKey,
   parseAutofixPrInput,
   parseAutofixPrTick,
+  resolveConfirmedNativeWatchOwnerCwd,
   resolveSessionAutofixPrAction,
   resumeCommand,
   stopCommand,
@@ -139,6 +141,13 @@ describe('watchPhase', () => {
     );
     expect(watchPhase(watch())).toBe('watching');
     expect(watchPhase(watch({ checkedRecently: false }))).toBe('idle');
+    // Under the health protocol, fixing never degrades to abandonedFix without
+    // a file marker, paused never maps to abandonedFix, and watch:null stays unscheduled.
+    expect(watchPhase(watch({ health: 'fixing', fix: null }))).toBe('fixing');
+    expect(
+      watchPhase(watch({ health: 'paused', fix: { ...fix, fresh: false } })),
+    ).toBe('idle');
+    expect(watchPhase(watch({ watch: null }))).toBe('unscheduled');
   });
 });
 
@@ -541,6 +550,98 @@ describe('indexAutofixPrWatches and helpers', () => {
     ).toEqual({ status: 'needsHuman', needsHumanCount: 2 });
   });
 
+  it('pins every adjacent SESSION_PRIORITY edge, clone order determinism, and terminal wins', () => {
+    const mk = (n: number, over: Partial<DaemonAutofixPrWatch> = {}) =>
+      watch({ pr: n, url: `https://github.com/o/r/pull/${n}`, ...over });
+    const pending = mk(10, { checkedRecently: false, lastCheck: null });
+    const watching = mk(11);
+    const fixing = mk(12, {
+      fix: { fresh: true, attempt: '0123456789ab', startedAt: null },
+    });
+    const overdue = mk(13, {
+      checkedRecently: false,
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    const retrying = mk(14, {
+      fix: { fresh: false, attempt: null, startedAt: null },
+    });
+    const needsHuman = mk(15, {
+      needsHuman: [{ sha: 'a', at: 'now', text: 'inspect' }],
+    });
+    const pairStatus = (a: DaemonAutofixPrWatch, b: DaemonAutofixPrWatch) =>
+      summarizeSessionPrWatchStatus(
+        indexAutofixPrWatches(
+          new Map([['m', { available: true, root: '/a', watches: [a, b] }]]),
+        ),
+        [a, b],
+      )?.status;
+    // Pin every adjacent edge: needsHuman > retrying > overdue > fixing > watching > pending.
+    expect(pairStatus(retrying, needsHuman)).toBe('needsHuman');
+    expect(pairStatus(overdue, retrying)).toBe('retrying');
+    expect(pairStatus(fixing, overdue)).toBe('overdue');
+    expect(pairStatus(watching, fixing)).toBe('fixing');
+    expect(pairStatus(pending, watching)).toBe('watching');
+
+    const twoClones = (a: DaemonAutofixPrWatch, b: DaemonAutofixPrWatch) =>
+      [
+        [a, b],
+        [b, a],
+      ].map(([x, y]) =>
+        indexAutofixPrWatches(
+          new Map([
+            ['w1', { available: true, root: '/c1', watches: [x!] }],
+            ['w2', { available: true, root: '/c2', watches: [y!] }],
+          ]),
+        ),
+      );
+    // Two idle clones of one PR yield overdue in either lists order.
+    const idleOverdue = mk(20, {
+      checkedRecently: false,
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    const idlePending = mk(20, { checkedRecently: false, lastCheck: null });
+    for (const idx of twoClones(idleOverdue, idlePending)) {
+      expect(summarizeSessionPrWatchStatus(idx, [idlePending])).toEqual({
+        status: 'overdue',
+        needsHumanCount: 0,
+      });
+    }
+    // Non-idle clones (ended / one-off) must not poison an idle pending watch.
+    const freshPending = mk(21, { checkedRecently: false, lastCheck: null });
+    const endedOld = mk(21, {
+      ended: { at: '2026-01-01T00:00:00Z', reason: 'stopped' },
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    const onceOld = mk(21, {
+      watch: null,
+      checkedRecently: false,
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    for (const nonIdle of [endedOld, onceOld]) {
+      for (const idx of twoClones(nonIdle, freshPending)) {
+        expect(summarizeSessionPrWatchStatus(idx, [freshPending])).toEqual({
+          status: 'pending',
+          needsHumanCount: 0,
+        });
+      }
+    }
+    // Terminal clone suppresses overdue and clears idleCheckedOnce in either order.
+    const closedClone = { ...idleOverdue, stopped: 'closed' as const };
+    for (const idx of twoClones(closedClone, idleOverdue)) {
+      expect(findWatchForPr(idx, idleOverdue.url)?.idleCheckedOnce).toBe(false);
+      expect(summarizeSessionPrWatchStatus(idx, [idleOverdue])).toBeNull();
+    }
+    // Linked checkouts share root (deduplicated); distinct clones sum needsHumanCount.
+    const lists = new Map([
+      ['c1', { available: true, root: '/c', watches: [needsHuman] }],
+      ['c2', { available: true, root: '/c', watches: [needsHuman] }],
+      ['d1', { available: true, root: '/d', watches: [needsHuman] }],
+    ]);
+    expect(
+      summarizeSessionPrWatchStatus(indexAutofixPrWatches(lists), [needsHuman]),
+    ).toEqual({ status: 'needsHuman', needsHumanCount: 2 });
+  });
+
   it('resolves session-owned autofix actions consistently across fresh start, resume, restart, ownership, and unavailable rows', () => {
     const url = 'https://github.com/o/r/pull/12';
     const emptyList = { available: true, watches: [] };
@@ -668,6 +769,17 @@ describe('indexAutofixPrWatches and helpers', () => {
       resolveSessionAutofixPrAction({
         prUrl: url,
         prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: idleIndex,
+        sessionWatchList: idleList,
+        watchStateReady: false,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
         sessionId: 'sess-sibling',
         watchIndex: idleIndex,
         sessionWatchList: idleList,
@@ -719,6 +831,17 @@ describe('indexAutofixPrWatches and helpers', () => {
       kind: 'start',
       prompt: `/autofix-pr ${url} --every 10 --no-reply --no-resolve keep api`,
     });
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: indexAutofixPrWatches(new Map([['', endedWorktreeList]])),
+        sessionWatchList: endedWorktreeList,
+        watchStateReady: false,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
 
     const endedInPlace = watch({
       session: 'sess-own',
@@ -912,5 +1035,123 @@ describe('indexAutofixPrWatches and helpers', () => {
         canStartInWorkspace: true,
       }),
     ).toMatchObject({ kind: 'open', entry: { watch: activeA } });
+  });
+
+  it('gates health resume on task, identity, and fleet pause and never marks paused health overdue', () => {
+    const url = 'https://github.com/o/r/pull/12';
+    const stalled = watch({
+      session: 'sess-own',
+      health: 'stalled',
+      checkedRecently: false,
+    });
+    const resolve = (
+      target: DaemonAutofixPrWatch,
+      fleetPaused = false,
+      nativeOwnerCwd?: string,
+    ) => {
+      const list = { available: true, watches: [target] };
+      return resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        sessionWorkspaceCwd: '/repo',
+        watchIndex: indexAutofixPrWatches(new Map([['', list]])),
+        sessionWatchList: list,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+        fleetPaused,
+        resolveNativeWatchOwnerCwd: nativeOwnerCwd
+          ? () => nativeOwnerCwd
+          : undefined,
+      });
+    };
+    expect(resolve(stalled)).toMatchObject({
+      kind: 'resume',
+      prompt: '/autofix-pr resume 12',
+    });
+    expect(
+      resolve(
+        watch({
+          ...stalled,
+          watch: { every: 2, reply: true, instructions: '' },
+        }),
+      ),
+    ).toBeNull();
+    expect(resolve({ ...stalled, host: 'other.example' })).toBeNull();
+    expect(resolve({ ...stalled, pr: 99 })).toBeNull();
+    expect(resolve(stalled, true)).toBeNull();
+    expect(resolve({ ...stalled, health: 'paused' })).toBeNull();
+    expect(resolve({ ...stalled, health: 'completed' })).toBeNull();
+    const nativeStalled = { ...stalled, nativeWorkspaceId: 'ws-native' };
+    expect(resolve(nativeStalled)).toBeNull();
+    expect(resolve(nativeStalled, false, '/repo')).toMatchObject({
+      kind: 'resume',
+    });
+    expect(resolve(nativeStalled, false, '/elsewhere')).toBeNull();
+    expect(
+      resolve({
+        ...stalled,
+        health: 'degraded',
+        fix: { attempt: null, startedAt: null, fresh: false },
+      }),
+    ).toMatchObject({ kind: 'resume' });
+
+    for (const health of ['paused', 'stalled', 'degraded'] as const) {
+      const paused = watch({ health, checkedRecently: false });
+      const list = { available: true, watches: [paused] };
+      expect(getWatchActiveStatus(paused)).toBeNull();
+      expect(
+        summarizeSessionPrWatchStatus(
+          indexAutofixPrWatches(new Map([['', list]])),
+          [{ url, state: 'open' }],
+        ),
+      ).toBeNull();
+    }
+  });
+
+  it('confirms native ownership independently of per-listing derived health', () => {
+    const owner = watch({
+      session: 'sess-own',
+      nativeWorkspaceId: 'ws-native',
+      health: 'stalled',
+    });
+    const aggregate = watch({
+      ...owner,
+      health: 'watching',
+    });
+    const ownList = {
+      available: true,
+      root: '/clone',
+      watches: [aggregate],
+    };
+    const workspaces = [
+      { id: 'ws-native', cwd: '/clone', trusted: true, primary: true },
+    ];
+    const keyForWorkspaceId = () => '';
+    expect(
+      resolveConfirmedNativeWatchOwnerCwd(
+        owner,
+        '/clone',
+        new Map([['', ownList]]),
+        workspaces,
+        keyForWorkspaceId,
+      ),
+    ).toBe('/clone');
+    expect(
+      resolveConfirmedNativeWatchOwnerCwd(
+        {
+          ...owner,
+          watch: { ...owner.watch!, task: 'ffffffffffff' },
+        },
+        '/clone',
+        new Map([['', ownList]]),
+        workspaces,
+        keyForWorkspaceId,
+      ),
+    ).toBeUndefined();
+    expect(isRecoverableAutofixWatchHealth('stalled')).toBe(true);
+    expect(isRecoverableAutofixWatchHealth('degraded')).toBe(true);
+    expect(isRecoverableAutofixWatchHealth('paused')).toBe(false);
+    expect(isRecoverableAutofixWatchHealth(undefined)).toBe(false);
   });
 });

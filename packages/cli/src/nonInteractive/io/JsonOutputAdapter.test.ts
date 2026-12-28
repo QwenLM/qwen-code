@@ -7,7 +7,8 @@
 import { Buffer } from 'node:buffer';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { Config, ServerLlmStreamEvent } from '@qwen-code/qwen-code-core';
-import { LlmEventType, OutputFormat } from '@qwen-code/qwen-code-core';
+import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import type { Part } from '@google/genai';
 import { JsonOutputAdapter } from './JsonOutputAdapter.js';
 import {

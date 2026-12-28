@@ -26,7 +26,7 @@ Actions 事件策略和 main 分支规则集继续生效。特权 job 保留原�
 
 ### Triage 授权
 
-自动 triage 接受同仓 PR 或通过预检的 fork PR。fork PR 只在打开或标记为可评审时走预检。其他 fork 事件没有预检结论，原有 triage 授权 job 会跳过。自动验证仅接受同仓 PR。
+自动 triage 接受同仓 PR，或在 `opened` / `ready_for_review` 时通过预检的 fork PR。在 `synchronize` / `reopened` 时，fork 预检仅对非 draft、作者本人拥有的个人 `User` fork 且 `author_association` 为 `OWNER`/`MEMBER`/`COLLABORATOR` 的候选 PR 运行（且 `QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`），并且 `authorize` 仅在 `precheck-pr` 通过 API 确认 `verified_write_permission == 'true'` 时放行这些事件；外部 fork 推送会同时跳过预检与授权。自动验证接受同仓 PR 以及写权限维护者本人拥有的个人 `User` fork PR（要求 PR 作者与事件发送者均具备写权限，在授权时记录 `verify_head_oid`，执行期复核实时 fork 归属，若排队期间 fork head 发生移动则降级为 `external` 控制集）。
 
 `/triage` 评论按评论者权限判断。`/tmux` 评论和 `tmux_pr` 调度按 PR 作者权限判断，因为 job 会执行该作者的代码。`/verify` 评论同时检查申请计算资源的评论者和代码执行涉及的 PR 作者。普通 issue triage 和只传 triage 编号的手动调度无需经过 agent 授权 job。
 

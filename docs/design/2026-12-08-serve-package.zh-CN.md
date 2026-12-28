@@ -5,9 +5,9 @@
 状态：进行中，由 #19476 跟踪。已完成：边界检查
 （`scripts/check-serve-boundary.mjs`）和它针对已搬模块的规则（#19509）；把参数解析器从
 `packages/cli/src/config/config.ts` 拆出（#19477）；建包并搬入第一个模块（#19498）；
-`runtime/` 的 9 个模块（#19537）；切断配置层对终端 UI 的引用（#19774）。进行中：块 L，
-分批搬叶子模块；块 T，包已建立（#19822），已按先叶子的顺序搬入配置层的 14 个模块，配置层
-的默认值和文件字节由测试固定（#19932）。其余为提议。
+`runtime/` 的 9 个模块（#19537）；切断配置层对终端 UI 的引用（#19774）；块 T：配置层按先
+叶子的顺序整体搬进独立的包（#19822），默认值和文件字节由测试固定（#19932）；块 L：不依赖
+配置层的模块；块 U：建在配置层之上的模块。进行中：块 H。块 M（搬迁）在 #19476 里公告。
 
 ## 问题
 
@@ -54,8 +54,9 @@
 
 `scripts/check-serve-boundary.mjs`（`npm run check:serve-boundary`）收集 serve 引用的
 CLI 包模块：源码和测试文件中的静态 import、仅类型 import、动态 import、re-export、
-`require()` 和 `vi.mock` 一族。serve 指 `packages/cli/src/serve`，以及将来建立的
-`packages/serve`。相对路径解析到 `packages/cli` 内、且不在引用方所在的 serve 目录里时计入
+`require()` 和 `vi.mock` 一族。serve 指 `packages/serve`，以及块 M 把 daemon 搬走之前的
+`packages/cli/src/serve`；`packages/serve` 不存在时检查失败。相对路径解析到 `packages/cli`
+内、且不在引用方所在的 serve 目录里时计入
 （从 `packages/serve` 出发，`packages/cli` 里的任何文件都算）；裸 specifier 写的是 CLI
 包名时计入。
 
@@ -93,19 +94,26 @@ bundle。它没有根入口：`exports` 把 `dist/` 下的每个路径都映射�
 CLI 在所有从源码读 core 的地方，也从源码读这个包：`packages/cli/tsconfig.json` 的路径
 映射（esbuild 打包时也读它）、`packages/cli/vitest.config.ts` 的别名，以及
 `scripts/dev.js` 生成的 loader（`npm run dev:daemon` 也经过它）。CLI 的测试和 dev 运行
-都不需要先构建这个包。包自己的 `tsconfig.json` 照抄 `packages/cli/tsconfig.json` 里
-core 和 `acp-bridge` 的条目，所以同一个 core 或 bridge 模块从两个包解析到同一个文件，
-bundle 里只有一份；这些条目要改时，两个文件一起改。
+都不需要先构建这个包。scripts 的测试也用别名把它指到源码：只改 Java 的变更走的 CI
+线路会跑一个加载 serve 模块的 scripts 测试，而且不构建任何包。包自己的 `tsconfig.json`
+照抄 `packages/cli/tsconfig.json` 里
+core、`acp-bridge` 和 SDK 的条目，所以同一个 core、bridge 或 SDK 模块从两个包解析到
+同一个文件，bundle 里只有一份；这些条目要改时，两个文件一起改。
 `scripts/tests/core-subpath-exports-resolution.test.js` 像从 CLI 那样从这个包打包 core
-的子路径，只要有一个解析到 core 的构建产物就失败。包自己的测试也从源码读 core 和
-bridge，同样不需要先构建。
+的子路径，只要有一个解析到 core 的构建产物就失败。包自己的测试从源码读 core、bridge
+和 SDK。其中加载 SDK daemon 模块或 HTML 模板的测试，还需要 SDK 协议包和 web templates
+的构建产物，在 CLI 里时也是这样；其余测试同样不需要先构建。
 
 `packages/settings`（`@qwen-code/settings`）放配置层，接入方式相同：private 包，打进
 CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。模块保持原路径，不设
 `support/` 目录，`packages/cli/src/<path>` 变成 `packages/settings/src/<path>`：包里的
-东西全都属于配置层，而且配置层分几次搬完的过程中，各文件之间的相对 import 一直有效。第一个
-模块没有任何 import；第一个引用 core 的模块搬过来时，包的 `tsconfig.json` 像 serve 那样
-照抄 core 的条目，检查 core 子路径的脚本也把它纳入。
+东西全都属于配置层，而且配置层分几次搬完的过程中，各文件之间的相对 import 一直有效。最早
+搬入的模块除了 Node 内置模块什么都不引用。从第一个引用 core 的模块（迁移调度器）起，这个包
+依赖 core：`tsconfig.json` 像 serve 那样照抄 core 的条目，包自己的测试从源码读 core，检查
+core 子路径的脚本也把它纳入。块 U 的模块引用配置层，所以从块 U 搬第一个模块起，serve 也依赖
+settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的测试从源码读配置层，
+`scripts/tests/core-subpath-exports-resolution.test.js` 还检查从两个包打包时，配置层都来自
+源码而不是构建产物。
 
 `acp-integration` 继续通过旧路径上的 re-export 引用搬走的模块。它来自 #8084 的 lint
 规则拒绝任何带 `serve` 路径段的 specifier，但放行从 `@qwen-code/serve/support/` 的静态
@@ -124,19 +132,39 @@ CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。�
 | C   | 参数解析器移出 `config/config.ts`，导出 `loadCliConfig` 的模块不再 import yargs、顶层选项定义和命令注册表。                                                                                                                 |      |
 | L   | 建立 `packages/serve`；试搬 `runtime/`，数出不再生效的 mock；边界检查开始拒绝指向搬迁后遗留 re-export 的 `vi.mock`；收窄 serve 只用了大模块一两个符号的边；不依赖配置层的 106 个模块从叶子开始搬。                          |      |
 | T   | 配置层成为 `@qwen-code/settings`，它对 core 的 import 保持不变。切断它对 i18n 和主题类型的引用，或者让这些模块随它一起搬。互相引用的 9 个文件在一个 PR 里搬完。schema 默认值不变，读写已有的 `settings.json` 不改变其字节。 |      |
-| U   | 建在配置层之上的 46 个模块从叶子开始搬。`serve/ssh-workspace-store` 下沉到 `loadCliConfig` 之下，`loadCliConfig` 里指向 CLI 的三处动态 import 改为注入；`loadCliConfig` 最后搬。                                            | C、T |
+| U   | 建在配置层之上的 46 个模块从叶子开始搬。`serve/ssh-workspace-store` 下沉到 `loadCliConfig` 之下；`loadCliConfig` 动态加载的三个 CLI 模块，两个外部 agent 执行器搬进 serve，终端图片渲染改为注入；`loadCliConfig` 最后搬。   | C、T |
 | H   | 角色分发收成 serve 导出的一个函数；版本和品牌、自更新由宿主提供；33 个前端文件移到 serve；serve 包里的测试宿主不 import `packages/cli` 就能启动 daemon。                                                                    | U    |
 | M   | 用脚本执行搬迁（`git mv`、import 和 mock 路径、写在其他文件里的路径）；先在分支上演练，再在公告的日子在 main 上运行。文档里的路径单独一个 PR。                                                                              | H    |
+
+块 M 只依赖块 H 的白名单条目；H 的角色分发、前端和测试宿主几项可以在搬迁之后做。
 
 ### 进行期间的规则
 
 - 搬走的模块在旧路径留一个 re-export，引用它的文件不用改。新代码引用新路径。旧路径上只有
   这一个 re-export：未合 PR 对这个模块的改动会在旧路径上冲突，而不会跟着搬过去，由 PR
   作者把改动移到新路径。
+- 在 serve 以外只有测试引用、又有未合 PR 正在修改的模块，不留 re-export：搬迁时把这些
+  测试改成引用新路径，PR 的改动由 git 沿着重命名带到新路径。2026-12-17 有 8 个未合 PR
+  修改 `i18n/mustTranslateKeys.ts`，它就是这样搬的。
 - `vi.mock` 写模块的真实位置。对 re-export 文件做的 mock 打不到直接引用真实模块的代码：
   那段代码跑的是真实实现，而只是为了隔离副作用才 mock 的测试照样通过。搬模块的 PR 同步
   改它的 mock。
 - 函数体原样搬；途中发现的问题先单独提 PR 修。
+- 按自身位置找文件的模块，只有在每种启动方式下从包里找到的路径都不变，才能原样搬。
+  打包后，`resolveBundleDir` 对 `dist/` 和 `dist/chunks/` 里的代码都返回 `dist/`；从源码
+  或编译后的 workspace 运行时，它返回模块自己所在的目录，搬了就会变。
+  `config/mem0-settings.ts` 可以原样搬：在这两种方式下它经由仓库根的标记文件找到 Mem0
+  运行时，解释器在新旧两处都是 `process.execPath`。读最近的 `package.json` 的模块，例如
+  `utils/package.ts`，会读到新包的 manifest，所以不能原样搬。要搬的模块原先从那里读的值改由
+  宿主提供：宿主接口提供版本号和默认容器镜像，CLI 在入口处装上自己的宿主，bundle 在构建时
+  为 serve 的默认宿主定义这两个值。managed npm update 模块留在 CLI，因为它建在 CLI 的安装信息
+  和 npm 运行时模块之上：daemon 通过宿主的自更新接口持有当前运行版本的租约、清理旧版本；
+  没有自更新的宿主没有需要持有或清理的受管版本。channel runtime 通过扩展管理器加载扩展
+  channel，而扩展管理器由 CLI 用自己的确认提示和设置构建，所以这也由宿主提供：宿主加载 CLI 的
+  扩展支持，返回构建管理器的函数。宿主不提供时，加载扩展 channel 会失败，而不是报告没有扩展
+  channel。`i18n/index.ts` 在自己旁边
+  找内置语言包，它和语言包一起原样搬：包构建把语言包拷到 serve 编译产物旁边，bundle 和
+  npm 包从新路径取。
 - `packages/serve/src/support` 下不设汇总入口，这样 serve 快速启动路径的静态闭包不会变大。
 - 搬走的代码和它的测试从定义符号的模块引用 core，不从包根引用。禁止从包根引用的 lint 规则
   （#10908）也覆盖这个包，而它的例外名单只能列 CLI 的文件；从包根加载还需要 core 依赖的
@@ -157,6 +185,10 @@ CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。�
 - **块 C 搬的是解析器，不是配置加载。** 解析器 425 行，除了解析结果的类型外不用
   `config.ts` 里的其他东西；加载这一侧是 33 个声明、2,539 行。改这个文件的 11 个未合 PR
   全都改了加载这一侧，它留在原处；其中 4 个也改了解析器。
+- **`loadCliConfig` 动态加载的三个 CLI 模块，两个搬走，一个改为注入。** 两个外部子 agent
+  执行器只引用 core、bridge 和 ACP SDK，每个 Config 都会注册它们，daemon 托管的 workflow
+  轮次也一样：改成注入就要每个调用方都传，serve 的调用方也在内。终端图片渲染是终端 UI
+  代码，只有交互式 TUI 会读，由 TUI 传入。
 - **settings 包保留对 core 的 import。** 去掉它们是另一项设计变更，不阻塞搬迁。
 - **搬走的模块在旧路径只留一个 re-export，别的都不留。** 不留 re-export，搬迁就要改写
   serve 之外的所有引用方：对 `runtime/` 来说是 acp-integration 的模块，而 #8084 的规则
@@ -170,7 +202,7 @@ CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。�
 ## 风险
 
 - **和未合 PR 冲突。** 2026-12-08 有 83 个未合 PR 动了 serve。在搬迁之前，re-export 让
-  引用方不用改；搬迁当天用脚本生成，并提前七天公告。
+  引用方不用改；搬迁当天用脚本生成，并提前一天公告。
 - **悄悄失效的 mock。** serve 之外有 175 个测试文件、serve 之内有 52 个测试文件 mock 了
   serve 牵连范围里的模块。上面的规则和块 L 的试搬负责度量和控制它。
 - **不会让 CI 变红的失败。** 单测分片带 `--passWithNoTests`，4 个 workflow 按
@@ -184,8 +216,10 @@ CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。�
   的检查失败。到 2026-12-08 为止的两周里，528 个提交中有 8 个新加了对白名单模块的 mock，
   没有一个指向先搬的 `runtime/` 模块；`utils/stdioHelpers.ts`（3 个）和
   `config/settings.ts`（2 个）属于块 T，块 T 的计划要考虑这一点。修复方法是改为 mock
-  新路径。块 T 不搬 `utils/stdioHelpers.ts`：配置层改用自己的两个写函数副本，这个模块的
-  mock 照旧有效，serve 对它的导入归块 L。
+  新路径。块 T 没有搬 `utils/stdioHelpers.ts`，块 L 把它搬进 serve 包，它的所有 mock
+  在同一个 PR 里改完；在这次搬迁之前切出、又新加了旧路径 mock 的分支，合并 `main`
+  后检查会失败，修复方法同上。配置层改用自己的两个写函数副本，要读这些输出的测试改为
+  mock 包里的模块。
 
 ## 验证与验收
 
@@ -211,8 +245,6 @@ CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。�
 
 ## 待定问题
 
-- 搬迁日期：白名单接近清空时在 #19476 里定，提前七天公告。
-- 块 U、H、M 的负责人。
 - 当 `packages/cli` 之外的宿主运行 daemon 时，由哪个进程承载 Managed 引擎的 ACP 子进程。
   现在是正在运行 daemon 的那个 CLI，带 `--acp-execution-engine managed` 启动；本工作
   保持这一点。

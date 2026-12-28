@@ -66,6 +66,11 @@ describe('App Split View toggle shortcut', () => {
     stubLargeScreen(true);
     const { container } = renderViewApp();
     await flush();
+    expect(
+      container
+        .querySelector('[data-testid="chat-pane-container"]')
+        ?.hasAttribute('data-web-shell-chat-pane'),
+    ).toBe(true);
     const openEvent = await press(SPLIT_CHORD);
     expect(openEvent.defaultPrevented).toBe(true);
     expect(container.querySelector(SPLIT_VIEW_PAGE)).not.toBeNull();

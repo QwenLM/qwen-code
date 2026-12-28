@@ -6,6 +6,7 @@ import {
   inboundTaskSourceKey,
   isInboundTaskRecord,
   isRecoverableInboundTask,
+  mergeFanoutSlots,
   pruneCommentTimes,
   RECOVERY_YIELD_BUDGET,
   selectLegacyBoundTargets,
@@ -337,6 +338,48 @@ describe('inbound-task-helpers', () => {
       expect(
         inboundTaskSourceKey({ ...base, source: { chatId: 'owner/repo' } }),
       ).toBe('owner/repo||');
+    });
+  });
+
+  describe('mergeFanoutSlots', () => {
+    const prev = [
+      { sessionId: 'old-fixer', role: 'fix' as const, completed: true },
+      { sessionId: 'old-reviewer', role: 'review' as const },
+    ];
+
+    it('stamps the finished mark onto the session the role re-resolves to', () => {
+      // The mark travels with the ROLE, so the rebound session inherits it and
+      // the old session entry is superseded rather than duplicated.
+      expect(
+        mergeFanoutSlots(prev, [{ sessionId: 'fixer-F', role: 'fix' }]),
+      ).toEqual([{ sessionId: 'fixer-F', role: 'fix', completed: true }]);
+    });
+
+    it('carries a finished absent-role slot and drops an unfinished one', () => {
+      expect(
+        mergeFanoutSlots(prev, [{ sessionId: 'reviewer-R', role: 'review' }]),
+      ).toEqual([
+        { sessionId: 'reviewer-R', role: 'review' },
+        { sessionId: 'old-fixer', role: 'fix', completed: true },
+      ]);
+    });
+
+    it('keys the untyped group by its undefined role, not by session', () => {
+      const untyped = [
+        { sessionId: 'old-plain', completed: true },
+        { sessionId: 'old-typed', role: 'fix' as const },
+      ];
+      expect(mergeFanoutSlots(untyped, [{ sessionId: 'new-plain' }])).toEqual([
+        { sessionId: 'new-plain', completed: true },
+      ]);
+    });
+
+    it('does not mark a re-resolved slot whose role never finished', () => {
+      expect(
+        mergeFanoutSlots(prev, [
+          { sessionId: 'reviewer-R', role: 'review' },
+        ])[0],
+      ).toEqual({ sessionId: 'reviewer-R', role: 'review' });
     });
   });
 });

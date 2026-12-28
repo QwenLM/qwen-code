@@ -70,6 +70,8 @@ export async function rewindSession(
         history,
         userItem.id,
         llmClient.getHistoryShallow(),
+        recordingService,
+        llmClient.getChat?.(),
       );
       if (apiTruncateIndex < 0) {
         messages.push({
@@ -220,6 +222,13 @@ export async function rewindSession(
       userItem.type === 'user' ? userItem.text : '',
     );
 
+    // Keep the live file history on the same branch that --resume will load.
+    if (option === 'conversation' && survivingFileHistorySnapshots) {
+      const files = config.getFileHistoryService();
+      if (files.getSnapshots().length > survivingFileHistorySnapshots.length) {
+        files.retainSnapshots(survivingFileHistorySnapshots);
+      }
+    }
     recordingService?.rewindRecording(
       recordingTurnIndex,
       { truncatedCount: removedCount ?? effectiveLength - truncatedUi.length },

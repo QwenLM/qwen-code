@@ -21,7 +21,10 @@
   overflow: hidden;
   color: var(--muted-foreground);
   background: var(--background);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -87,7 +90,10 @@
   align-items: center;
   column-gap: 1ch;
   padding: 2px 0 0;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   user-select: none;
 }
@@ -132,7 +138,10 @@
   align-items: center;
   gap: 6px;
   padding: 3px 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .searchLabel {
@@ -147,7 +156,10 @@
   outline: none;
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .searchInput::placeholder {
@@ -157,7 +169,10 @@
 .searchHint {
   color: var(--muted-foreground);
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .searchResults {
@@ -180,7 +195,10 @@
   background: transparent;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   text-align: start;
   cursor: pointer;
@@ -207,7 +225,10 @@
 .searchEmpty {
   padding: 4px 0 6px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .images {
@@ -234,7 +255,10 @@
   background: var(--secondary);
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.2;
 }
 
@@ -249,7 +273,10 @@
   background: var(--secondary);
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.2;
   vertical-align: baseline;
 }
@@ -277,14 +304,16 @@
 
 .tagRemove {
   flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
-  padding: 0;
+  min-width: calc(22px * var(--web-shell-font-scale, 1));
+  min-height: calc(22px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  padding: 0 4px;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  line-height: 22px;
+  line-height: 1.4;
   cursor: pointer;
 }
 
@@ -313,10 +342,16 @@
   position: absolute;
   top: 0;
   inset-inline-end: 0;
-  width: 16px;
-  height: 16px;
-  font-size: 12px;
-  line-height: 16px;
+  min-width: calc(16px * var(--web-shell-font-scale, 1));
+  min-height: calc(16px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  padding: 0 2px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.2;
   text-align: center;
   background: rgba(0, 0, 0, 0.7);
   color: var(--error-color);
@@ -361,7 +396,10 @@
   overflow: auto;
   border-radius: 6px;
   font-family: var(--font-mono, monospace);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-code,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
 }
@@ -461,7 +499,10 @@
   min-width: 0;
   font-style: normal;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-code,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   margin-inline-start: var(--web-shell-completion-column-gap);
   opacity: 0.8;
   overflow: hidden;
@@ -530,7 +571,10 @@
   color: var(--foreground, #e4e4e4);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   white-space: pre-line;
   overflow-wrap: anywhere;

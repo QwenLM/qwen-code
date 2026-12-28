@@ -17,7 +17,7 @@
 // `BindException: Address already in use`), so each chosen port is parked
 // behind a detached holder process that keeps it bound. The broker script
 // kills only the holder of the port it is about to hand to a JVM, shrinking
-// the race to the sub-second kill-to-bind window. RMQ_HOLDER_DIR names the
+// the race to the handoff itself. RMQ_HOLDER_DIR names the
 // directory with one pid file per held port; the broker script cleans it up
 // on success, rollback and stop.
 import net from 'node:net';
@@ -95,11 +95,36 @@ const bind = (port) =>
     server.listen(port, '0.0.0.0', () => resolve(server));
   });
 
-// Picks a kernel-reported free port and parks it behind a holder in one go,
-// so a companion failure can never leave a picked port unheld behind.
+function preferredPortRange() {
+  const path = '/proc/sys/net/ipv4/ip_local_port_range';
+  if (process.platform !== 'linux' || !fs.existsSync(path)) return null;
+  const [first, last] = fs
+    .readFileSync(path, 'utf8')
+    .trim()
+    .split(/\s+/)
+    .map(Number);
+  // Outbound connections can claim an ephemeral port after we release its
+  // holder but before the JVM binds it. Leave room for both broker companions.
+  const [min, max] =
+    first - 2 - 1026 >= 65534 - (last + 3)
+      ? [1026, first - 2]
+      : [last + 3, 65534];
+  return max - min >= 5 ? { min, max } : null;
+}
+
+const preferredRange = preferredPortRange();
+
+// Probe and park each candidate; on platforms without the Linux range use
+// the kernel's automatic port selection as before.
 const pick = async () => {
   for (;;) {
-    const server = await bind(0);
+    const candidate = preferredRange
+      ? preferredRange.min +
+        Math.floor(
+          Math.random() * (preferredRange.max - preferredRange.min + 1),
+        )
+      : 0;
+    const server = await bind(candidate);
     if (!server) return null;
     const port = server.address().port;
     server.close();

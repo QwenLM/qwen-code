@@ -54,7 +54,7 @@ export function syncFanoutParams(origins: readonly string[]): void {
   window.history.replaceState(window.history.state, '', url);
 }
 
-function isLoopbackHostname(hostname: string): boolean {
+export function isLoopbackHostname(hostname: string): boolean {
   const ipv4 = hostname.split('.');
   return (
     hostname === 'localhost' ||
@@ -345,6 +345,7 @@ export function buildDaemonConnectionUrl(
   // Session-scoped like the rest: a `?split=` deep link names sessions of the
   // daemon being left behind.
   url.searchParams.delete('split');
+  url.searchParams.delete('inboxEvent');
   if (daemonOrigin === url.origin) {
     url.searchParams.delete('daemon');
   } else {

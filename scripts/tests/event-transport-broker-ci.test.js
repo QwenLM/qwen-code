@@ -207,8 +207,14 @@ describe('EventTransport broker gates CI', () => {
         preload,
         `import net from 'node:net';
 import childProcess from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import fs, { writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+// This fixture drives kernel-assigned port 0, not the host's ephemeral range.
+const existsSync = fs.existsSync;
+fs.existsSync = (file) =>
+  file === '/proc/sys/net/ipv4/ip_local_port_range'
+    ? false
+    : existsSync(file);
 const createServer = net.createServer;
 const candidates = [41000, 42000, 43000, 65535, 44000];
 const allocated = [];

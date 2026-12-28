@@ -7,9 +7,12 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
+import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
@@ -32,11 +35,16 @@ final class RuntimeExecutionExternalShell {
     // every other claim. Virtual threads need no shutdown of their own.
     private final Thread.Builder.OfVirtual channelRenewals =
             Thread.ofVirtual().name("external-shell-renew-", 0);
+    private final RuntimeProvisionTracing tracing;
+    // The Shells this Broker waits for. They run on when it closes.
+    private final Set<ToolExecutionRecord> running = ConcurrentHashMap.newKeySet();
 
     RuntimeExecutionExternalShell(RuntimePublicationVerifier publicationVerifier,
-            ToolExecutionRepository executionRepository) {
+            ToolExecutionRepository executionRepository,
+            RuntimeProvisionTracing tracing) {
         this.publicationVerifier = publicationVerifier;
         this.executionRepository = executionRepository;
+        this.tracing = tracing;
     }
 
     private static boolean ownsDispatch(ToolExecutionRecord current,
@@ -54,8 +62,29 @@ final class RuntimeExecutionExternalShell {
      */
     static boolean lane(SessionContext context,
             ToolExecutionRecord execution) {
-        return WorkspaceExecutionProfile.isExternalShellRequest(context.binding().getRequest())
+        return WorkspaceExecutionProfile.usesExternalBrokerPull(context.binding().getRequest())
                 && isPublicationV3(execution.getReference());
+    }
+
+    void entered(SessionContext context, ToolExecutionRecord executing) {
+        if (lane(context, executing)) {
+            running.add(executing);
+        }
+    }
+
+    void left(ToolExecutionRecord executing) {
+        running.remove(executing);
+    }
+
+    /** Ends the claims of the running Shells within a second, so the next Broker need not wait for them. */
+    void releaseClaims() {
+        try {
+            running.forEach(executing -> executionRepository.renewDispatch(
+                    executing.getExecutionCallId(), executing.getDispatchOwner(),
+                    executing.getDispatchGeneration(), Duration.ofMillis(1)));
+        } catch (RuntimeException ignored) {
+            // An unreachable database must not hold up shutdown once per claim; the rest lapse.
+        }
     }
 
     /**
@@ -166,7 +195,7 @@ final class RuntimeExecutionExternalShell {
             RuntimePublicationGrant grant, CompletionStage<String> externalChannel,
             AtomicBoolean closed) {
         if (closed.get() || grant == null || publicationVerifier == null
-                || !WorkspaceExecutionProfile.isExternalShellRequest(
+                || !WorkspaceExecutionProfile.usesExternalBrokerPull(
                         context.binding().getRequest())) {
             return;
         }
@@ -183,7 +212,7 @@ final class RuntimeExecutionExternalShell {
         // renewal itself is an attested HTTP exchange. The tick thread also
         // renews every other claim, so neither may run on it: hand the pair
         // to a virtual thread and let the next tick start on time.
-        channelRenewals.start(() -> {
+        channelRenewals.start(tracing.tracer().wrap(() -> {
             try {
                 var current = publicationVerifier.verify(original,
                         grant.publicationId(), grant.token());
@@ -194,6 +223,6 @@ final class RuntimeExecutionExternalShell {
                 // observes the same refusal, so this must not settle or
                 // abandon anything here.
             }
-        });
+        }));
     }
 }

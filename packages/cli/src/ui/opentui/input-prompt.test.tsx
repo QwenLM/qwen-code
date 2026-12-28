@@ -33,8 +33,11 @@ import { tmpdir } from 'node:os';
 import { execFile, execFileSync } from 'child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ApprovalMode, Storage, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { t } from '../../i18n/index.js';
+import { catalogDeferred } from '../../test-utils/opentui-catalog.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   logoutCommand,
@@ -122,7 +125,8 @@ const mocks = vi.hoisted(() => {
           options: { beforeLaunch: () => void; preferredEditor?: string },
         ) => string
       >(),
-    readClipboardText: vi.fn<() => Promise<string | null>>(),
+    readClipboardText:
+      vi.fn<typeof import('../utils/clipboardUtils.js').readClipboardText>(),
     clipboardHasImage:
       vi.fn<(onUnavailable?: () => void) => Promise<boolean>>(),
     saveClipboardImage: vi.fn<() => Promise<string | null>>(),
@@ -462,7 +466,7 @@ vi.mock('./live-session.js', () => ({
   },
 }));
 vi.mock('../utils/clipboardUtils.js', () => ({
-  readClipboardText: () => mocks.state.readClipboardText(),
+  readClipboardText: mocks.state.readClipboardText,
   clipboardHasImage: (onUnavailable?: () => void) =>
     mocks.state.clipboardHasImage(onUnavailable),
   saveClipboardImage: () => mocks.state.saveClipboardImage(),
@@ -1225,7 +1229,9 @@ describe('OpenTuiInputPrompt submit guard', () => {
   it('merges late cancelled queue images before the current draft without restoring the older prompt', async () => {
     let settle!: OpenTuiCancelSettled;
     const submit = vi.fn(() => false);
+    const composerHandle: OpenTuiComposerSlot = { current: null };
     renderPrompt({
+      composerHandle,
       onSubmit: submit,
       streaming: true,
       onPopQueue: () => ({
@@ -1237,6 +1243,8 @@ describe('OpenTuiInputPrompt submit guard', () => {
       },
     });
     await pressKey('escape');
+    expect(composerHandle.current?.getText()).toBe('');
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await typeText('successor');
     await act(async () =>
       settle({
@@ -1248,6 +1256,7 @@ describe('OpenTuiInputPrompt submit guard', () => {
     expect(currentEditor().plainText).toBe(
       'queued earlier\n\nqueued later\nsuccessor',
     );
+    expect(composerHandle.current?.isInputBusy?.()).toBe(false);
     await pressKey('return');
     expect(submit).toHaveBeenCalledExactlyOnceWith(
       'queued earlier\n\nqueued later\nsuccessor',
@@ -1266,18 +1275,22 @@ describe('OpenTuiInputPrompt submit guard', () => {
       imagePaths: ['/tmp/queued.png'],
     }));
     const onSubmit = vi.fn(() => false);
+    const composerHandle: OpenTuiComposerSlot = { current: null };
     renderPrompt({
+      composerHandle,
       streaming: true,
       onInterrupt,
       onPopQueue,
       onSubmit,
     });
     await pressKey('escape');
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await pressKey('escape');
     expect(onInterrupt).toHaveBeenCalledTimes(1);
     await typeText('successor');
     await pressKey('v', true);
     await act(async () => settlements[0]({ kind: 'reset' }));
+    expect(composerHandle.current?.isInputBusy?.()).toBe(false);
     expect(onPopQueue).not.toHaveBeenCalled();
     expect(currentEditor().plainText).toBe('successor');
     await pressKey('return');
@@ -3318,8 +3331,14 @@ describe('composer admission and attachment ownership', () => {
   });
 
   it('provides actual attachment state with the unchanged filename', async () => {
-    const { container } = renderPrompt({ screenReader: true });
+    const saved = pending<string>();
+    mocks.state.saveClipboardImage.mockReturnValueOnce(saved.promise);
+    const composerHandle: OpenTuiComposerSlot = { current: null };
+    const { container } = renderPrompt({ composerHandle, screenReader: true });
     await press('v', true);
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
+    await act(async () => saved.resolve('/tmp/clipboard-test.png'));
+    expect(composerHandle.current?.isInputBusy?.()).toBe(false);
     const attachment = container.querySelector(
       '[data-id="screen-reader-unselected-attachment"]',
     );
@@ -3402,16 +3421,19 @@ describe('composer admission and attachment ownership', () => {
       .fn()
       .mockReturnValueOnce(admission.promise)
       .mockReturnValue(true);
-    render(<OpenTuiInputPrompt onSubmit={onSubmit} userMessages={[]} />);
+    const composerHandle: OpenTuiComposerSlot = { current: null };
+    renderPrompt({ onSubmit, composerHandle });
     await press('v', true);
     await typeText('old');
     await press('return');
     expect(currentEditor().plainText).toBe('');
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await typeText('new');
     await press('return');
     expect(onSubmit).toHaveBeenCalledTimes(1);
     await act(async () => admission.resolve(false));
     expect(currentEditor().plainText).toBe('old\n\nnew');
+    expect(composerHandle.current?.isInputBusy?.()).toBe(false);
     await press('return');
     expect(onSubmit).toHaveBeenCalledTimes(2);
     expect(onSubmit.mock.calls[1]).toEqual([
@@ -3452,10 +3474,13 @@ describe('composer admission and attachment ownership', () => {
     const saved = pending<string | null>();
     mocks.state.saveClipboardImage.mockReturnValueOnce(saved.promise);
     const onSubmit = vi.fn(() => true);
-    render(<OpenTuiInputPrompt onSubmit={onSubmit} userMessages={[]} />);
+    const composerHandle: OpenTuiComposerSlot = { current: null };
+    renderPrompt({ onSubmit, composerHandle });
     await typeText('old');
     await press('v', true);
     await press('return');
+    expect(composerHandle.current?.getText()).toBe('');
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await typeText('next');
     expect(onSubmit).not.toHaveBeenCalled();
     await act(async () => saved.resolve('/tmp/old.png'));
@@ -3468,6 +3493,7 @@ describe('composer admission and attachment ownership', () => {
       }),
     );
     expect(currentEditor().plainText).toBe('next');
+    expect(composerHandle.current?.isInputBusy?.()).toBe(false);
     await press('return');
     expect(onSubmit.mock.calls[1]).toEqual([
       'next',
@@ -3501,7 +3527,7 @@ describe('composer admission and attachment ownership', () => {
       ['/tmp/claimed.png'],
       expect.objectContaining({
         displayText: 'workflow recalled',
-        submittedPrompt: 'workflow recalled',
+        submittedPrompt: undefined,
         humanInput: undefined,
         hasUnknownInput: true,
       }),
@@ -3548,6 +3574,7 @@ describe('composer admission and attachment ownership', () => {
       expect.objectContaining({
         hasUnknownInput: true,
         humanInput: undefined,
+        submittedPrompt: undefined,
         restoredDraft: expect.objectContaining({
           modelText: 'unknown recalled\n\nknown successor',
           displayText: 'unknown recalled\n\nknown successor',
@@ -3829,19 +3856,15 @@ describe('composer admission and attachment ownership', () => {
           .join('\n');
         const onNotice = vi.fn();
         const onSubmit = vi.fn(() => true);
-        render(
-          <OpenTuiInputPrompt
-            onSubmit={onSubmit}
-            onNotice={onNotice}
-            userMessages={[]}
-          />,
-        );
+        const composerHandle: OpenTuiComposerSlot = { current: null };
+        renderPrompt({ composerHandle, onSubmit, onNotice });
         const preventDefault = vi.fn();
         await act(async () => {
           mocks.state.pasteHandlers.at(-1)!({
             bytes: new TextEncoder().encode(pasted),
             preventDefault,
           });
+          expect(composerHandle.current?.isInputBusy?.()).toBe(true);
         });
         expect(preventDefault).toHaveBeenCalledOnce();
         if (partialFailure) {
@@ -3929,11 +3952,12 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
         await waitFor(() => expect(searchLabel('expanded value')).toBeTruthy());
       else expect(searchLabel('expanded value')).toBeNull();
       await pressKey('return');
+      expect(composerHandle.current?.isInputBusy?.()).toBe(false);
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
         'expanded value',
         undefined,
         {
-          submittedPrompt: hasItem ? 'expanded value' : '@owned.txt',
+          submittedPrompt: hasItem ? undefined : '@owned.txt',
           deferUntilIdle: false,
           displayText: 'expanded value',
           humanInput: undefined,
@@ -4011,7 +4035,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
         await pressKey('return');
       }
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith('identical', undefined, {
-        submittedPrompt: 'identical',
+        submittedPrompt: undefined,
         deferUntilIdle: false,
         displayText: 'identical',
         humanInput: undefined,
@@ -4053,8 +4077,10 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
       await pressKey('r', true);
       await pressKey('u', true);
       expect(currentEditor().plainText).toBe('');
+      expect(composerHandle.current?.isInputBusy?.()).toBe(true);
       await pressKey('escape');
       expect(currentEditor().plainText).toBe(placeholder);
+      expect(composerHandle.current?.isInputBusy?.()).toBe(false);
       expect(currentEditor().cursorOffset).toBe(offset);
       await pressKey('return');
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
@@ -4170,7 +4196,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
     expect(onSubmit).not.toHaveBeenCalled();
     await pressKey('return');
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith('OLDER', undefined, {
-      submittedPrompt: 'OLDER',
+      submittedPrompt: undefined,
       deferUntilIdle: false,
       displayText: 'OLDER',
       humanInput: undefined,
@@ -4394,7 +4420,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
       expect(onSubmit).not.toHaveBeenCalled();
       await pressKey('return');
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith(displayText, undefined, {
-        submittedPrompt: recalled === null ? '@owned.txt' : displayText,
+        submittedPrompt: recalled === null ? '@owned.txt' : undefined,
         deferUntilIdle: false,
         displayText,
         humanInput: recalled === null ? { text: displayText } : undefined,
@@ -4854,7 +4880,7 @@ describe('Vim composer ownership', () => {
         expect(clipboard).toHaveBeenCalled();
         await pressKey('return');
         expect(onSubmit).toHaveBeenCalledExactlyOnceWith(text, undefined, {
-          submittedPrompt: pasted ? text : '@owned.txt',
+          submittedPrompt: pasted ? undefined : '@owned.txt',
           deferUntilIdle: false,
           displayText: text,
           humanInput: pasted ? undefined : { text: 'typed' },
@@ -5380,6 +5406,34 @@ describe('clipboard model framing and raw source through the actual composer', (
     },
   );
 
+  it.each(['active', 'unmounted'] as const)(
+    'handles a delayed oversized clipboard warning when the prompt is %s',
+    async (state) => {
+      const onNotice = vi.fn();
+      const warning = 'Clipboard text is too large';
+      const read = catalogDeferred<void>();
+      const { clipboardHasImage, readClipboardText } = mocks.state;
+      clipboardHasImage.mockResolvedValueOnce(false);
+      readClipboardText.mockImplementationOnce(async (onTooLarge) => {
+        await read.promise;
+        onTooLarge?.(warning);
+        return null;
+      });
+
+      const { unmount } = renderPrompt({ onNotice });
+      await pressKey('v', true);
+      await waitFor(() => expect(readClipboardText).toHaveBeenCalledOnce());
+      if (state === 'unmounted') unmount();
+      await act(async () => read.resolve());
+
+      if (state === 'active') {
+        expect(onNotice).toHaveBeenCalledExactlyOnceWith(warning);
+      } else {
+        expect(onNotice).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each([
     { detected: false, body: 'small clipboard text' },
     { detected: false, body: 'large'.repeat(250) },
@@ -5393,13 +5447,19 @@ describe('clipboard model framing and raw source through the actual composer', (
       try {
         mocks.state.clipboardHasImage.mockResolvedValueOnce(detected);
         mocks.state.saveClipboardImage.mockResolvedValueOnce(null);
-        mocks.state.readClipboardText.mockResolvedValueOnce(body);
+        const read = catalogDeferred<string>();
+        mocks.state.readClipboardText.mockReturnValueOnce(read.promise);
         const submit = vi.fn(() => true);
-        renderPrompt({ onSubmit: submit });
+        const composerHandle: OpenTuiComposerSlot = { current: null };
+        renderPrompt({ onSubmit: submit, composerHandle });
         await pressKey('v', true);
         await waitFor(() =>
           expect(mocks.state.readClipboardText).toHaveBeenCalledOnce(),
         );
+        expect(composerHandle.current?.getText()).toBe('');
+        expect(composerHandle.current?.isInputBusy?.()).toBe(true);
+        await act(async () => read.resolve(body));
+        expect(composerHandle.current?.isInputBusy?.()).toBe(false);
         await pressKey('return');
         const model =
           body.length > 1000

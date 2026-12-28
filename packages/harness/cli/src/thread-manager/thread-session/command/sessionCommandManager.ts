@@ -16,6 +16,7 @@ import { discardCommandContinuations } from '@qwen-code/core';
  */
 
 import {
+  isUnrecoverableBackgroundWakeError,
   runLogger,
   snapshotCustomContext,
   subscribeToCommandQueue,
@@ -86,8 +87,12 @@ export class SessionCommandManager {
    * 都调它，result 帧不会漏记。
    */
   private turnResultEmitted = false;
+  private turnActivitySeq = 0;
+  /** 上一轮因配额耗尽/403/鉴权失效等不可恢复错误结束时，暂停后台任务通知自动唤醒。 */
+  private suppressTaskNotificationWakeups = false;
   private pumpRunning = false;
   private activeCommand: Promise<void> | undefined;
+  private idleOperation: Promise<void> | undefined;
   private pumpScheduled = false;
   private pruneScheduled = false;
   private unsubscribeQueue: (() => void) | undefined;
@@ -161,7 +166,7 @@ export class SessionCommandManager {
     try {
       for (;;) {
         if (this.deps.isTerminated()) return;
-        if (this.turnRunning) return;
+        if (this.turnRunning || this.idleOperation) return;
         const command = this.queue.dequeueNext();
         if (!command) return;
         const active = this.runQueuedCommand(command);
@@ -186,18 +191,38 @@ export class SessionCommandManager {
   }
 
   private async runQueuedCommand(command: QueuedCommand): Promise<void> {
+    const isOwnCommand = this.queue.isOwnCommand(command);
     // prompt 正文刻意不打：只打归属与模式，正文属于脱敏红线。
     runLogger.log('[thread-session] queued command dispatched', {
       sessionId: this.deps.sessionId,
       commandUuid: command.uuid,
       queueId: command.queueId,
       commandMode: command.commandMode,
-      own: this.queue.isOwnCommand(command),
+      own: isOwnCommand,
     });
     try {
+      if (isOwnCommand) {
+        this.suppressTaskNotificationWakeups = false;
+      } else if (
+        command.commandMode === 'task-notification' &&
+        this.suppressTaskNotificationWakeups
+      ) {
+        // 配额耗尽/403 等不可恢复终态后，积压后台通知不再自动开新 turn，
+        // 避免触发一连串注定失败的 403 请求与 fork-compact。
+        runLogger.warn(
+          '[thread-session] suppressing background task-notification wakeup after unrecoverable turn error',
+          {
+            sessionId: this.deps.sessionId,
+            queueId: command.queueId,
+          },
+        );
+        this.queue.forgetQueueId(command);
+        this.pump();
+        return;
+      }
       const msg = this.takeDispatchMessage(command);
       const backgroundWakeBusinessId =
-        !this.queue.isOwnCommand(command) &&
+        !isOwnCommand &&
           command.commandMode === 'task-notification'
           ? command.backgroundWakeBusinessId
           : undefined;
@@ -226,7 +251,9 @@ export class SessionCommandManager {
  */
   private takeDispatchMessage(command: QueuedCommand): InboundUserMessage {
     if (!this.queue.isOwnCommand(command)) {
-      return buildSyntheticContinuationMessage(command);
+      return buildSyntheticContinuationMessage(
+        this.queue.batchShellNotifications(command),
+      );
     }
     const original = this.queue.originalMessage(command);
     if (!original) {
@@ -256,6 +283,7 @@ export class SessionCommandManager {
   ): Promise<'completed' | 'cancelled'> {
     this.turnRunning = true;
     this.turnResultEmitted = false;
+    this.turnActivitySeq += 1;
     const controller = new AbortController();
     this.turnController = controller;
     const startedAt = Date.now();
@@ -302,6 +330,7 @@ export class SessionCommandManager {
     } finally {
       this.turnRunning = false;
       this.turnController = null;
+      this.turnActivitySeq += 1;
       try {
         this.deps.onTurnSettled?.();
       } catch (error) {
@@ -318,12 +347,41 @@ export class SessionCommandManager {
    * 与主循环 user 分支同一个契约——跑完之后排队在后面的命令要拿到派发机会。
    */
   async runExclusive(msg: InboundUserMessage): Promise<void> {
+    if (this.idleOperation) {
+      await this.idleOperation;
+      if (this.deps.isTerminated()) return;
+    }
     const active = this.runTurnGuarded(msg).then(() => {});
     this.activeCommand = active;
     try { await active; } finally {
       if (this.activeCommand === active) this.activeCommand = undefined;
     }
     this.pump();
+  }
+
+  /** Allow an idle file rewind to finish before dispatching another turn. */
+  async runWhenIdle<T>(operation: () => Promise<T>): Promise<T | undefined> {
+    if (
+      this.deps.isTerminated() ||
+      this.turnRunning ||
+      this.activeCommand ||
+      this.idleOperation ||
+      this.queue.queuedUuids().length > 0 ||
+      this.queue.hasDispatchableCommand()
+    ) {
+      return undefined;
+    }
+    const result = Promise.resolve().then(operation);
+    this.idleOperation = result.then(
+      () => {},
+      () => {},
+    );
+    try {
+      return await result;
+    } finally {
+      this.idleOperation = undefined;
+      this.pump();
+    }
   }
 
   /**
@@ -344,12 +402,27 @@ export class SessionCommandManager {
   /** Shutdown must keep the host alive until cancellation emits its terminal frames. */
   async cancelAndDrain(): Promise<void> {
     this.interruptTurn();
-    await this.activeCommand;
+    await Promise.all([this.activeCommand, this.idleOperation]);
   }
 
   /** The live pump owns dispatch until print input and all continuations settle. */
   hasPendingCommands(): boolean {
-    return this.activeCommand !== undefined || this.turnRunning || this.queue.hasDispatchableCommand();
+    return (
+      this.activeCommand !== undefined ||
+      this.idleOperation !== undefined ||
+      this.turnRunning ||
+      this.queue.hasDispatchableCommand()
+    );
+  }
+
+  /** Monotonic turn activity counter used by print wind-down to detect sub-poll turns. */
+  getTurnActivitySeq(): number {
+    return this.turnActivitySeq;
+  }
+
+  /** True after an unrecoverable turn error (e.g. 403/quota) suppressed background wakeups. */
+  isTaskNotificationWakeupSuppressed(): boolean {
+    return this.suppressTaskNotificationWakeups;
   }
 
   /** 本轮 turn 的信号。权限询问通道用它挂反向请求（见 createThreadPermissionChannel）。 */
@@ -400,6 +473,8 @@ export class SessionCommandManager {
       this.emitLifecycle(uuid, 'cancelled');
       return { commandUuid: uuid, disposition: 'rejected' };
     }
+    // 用户主动提交新消息（如充值、切模或继续对话）后恢复后台通知唤醒。
+    this.suppressTaskNotificationWakeups = false;
     this.queue.enqueueMessage(message);
     this.emitLifecycle(uuid, 'queued');
     runLogger.log('[thread-session] user message queued', {
@@ -462,6 +537,23 @@ export class SessionCommandManager {
     return { cancelled };
   }
 
+  /** 按 queueId 原位更新一条仍在排队的命令正文，同时更新底层队列与原始帧缓存。 */
+  updateQueuedMessage(
+    queueId: string,
+    nextContent: InboundUserMessage['message']['content'],
+  ): { updated: boolean } {
+    return { updated: this.queue.updateByQueueId(queueId, nextContent) };
+  }
+
+  /** 按 queueId 取消一条仍在排队的命令，并在带公开 uuid 时结算 cancelled 终态。 */
+  cancelQueuedMessageByQueueId(queueId: string): { cancelled: boolean } {
+    const { cancelled, commandUuid } = this.queue.cancelByQueueId(queueId);
+    if (cancelled && commandUuid !== undefined) {
+      this.emitLifecycle(commandUuid, 'cancelled');
+    }
+    return { cancelled };
+  }
+
   /** `interrupt {cancel_queued:true}`：整批作废并逐个发 `cancelled` 终态。 */
   cancelQueuedCommands(commandUuids: readonly string[]): void {
     this.queue.cancelQueued();
@@ -496,6 +588,18 @@ export class SessionCommandManager {
   shouldForwardEngineMessage(message: SDKMessage): boolean {
     if (message.type === 'result') {
       this.turnResultEmitted = true;
+      if (message.is_error) {
+        if (
+          isUnrecoverableBackgroundWakeError({
+            errorCode: message.error_code,
+            errors: 'errors' in message ? message.errors : undefined,
+          })
+        ) {
+          this.suppressTaskNotificationWakeups = true;
+        }
+      } else {
+        this.suppressTaskNotificationWakeups = false;
+      }
     }
     return this.lifecycle.filterSdkMessage(message);
   }
@@ -524,6 +628,7 @@ export class SessionCommandManager {
  * `sessionId` 收敛；turn 记账仍由 `runTurnGuarded` 独占。
  */
   async drainContinuations(): Promise<number> {
+    if (this.idleOperation) await this.idleOperation;
     let drained = 0;
     for (;;) {
       const command = this.queue.dequeueContinuation();
@@ -572,12 +677,17 @@ export class SessionCommandManager {
 function buildSyntheticContinuationMessage(
   command: QueuedCommand,
 ): InboundUserMessage {
-  const prompt = typeof command.prompt === 'string' ? command.prompt : '';
+  const content =
+    typeof command.prompt === 'string'
+      ? [{ type: 'text' as const, text: command.prompt }]
+      : command.prompt.flatMap((block) =>
+          block.type === 'text' ? [block] : [],
+        );
   return {
     type: 'user',
     message: {
       role: 'user',
-      content: [{ type: 'text', text: prompt }],
+      content,
     },
     parent_tool_use_id: null,
     isSynthetic: true,

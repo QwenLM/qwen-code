@@ -1,0 +1,190 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  ResponsesStreamState,
+  convertResponsesEventToGemini,
+} from './responses-converter.js';
+import { isFunctionCallStreamingReady } from '../streaming-tool-call-boundary.js';
+import { normalizeModelToolCallIds } from '../toolCallIdUtils.js';
+import { LlmEventType, Turn } from '../turn.js';
+import { StreamEventType, type LlmChat } from '../llm-chat.js';
+
+describe('streaming tool dispatch boundary marker on response.output_item.done', () => {
+  it('marks cleanly parsed function_call items as streaming-ready and preserves the marker across normalizeModelToolCallIds', () => {
+    const state = new ResponsesStreamState();
+    const resp = convertResponsesEventToGemini(
+      {
+        event: 'response.output_item.done',
+        data: {
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc_1',
+            call_id: 'call_1',
+            name: 'read_file',
+            arguments: '{"file_path":"/tmp/a.ts"}',
+          },
+        },
+      },
+      'gpt-5',
+      state,
+    );
+    const fc = resp?.candidates?.[0]?.content?.parts?.[0]?.functionCall;
+    expect(fc).toEqual({
+      id: 'call_1',
+      name: 'read_file',
+      args: { file_path: '/tmp/a.ts' },
+    });
+    expect(isFunctionCallStreamingReady(fc)).toBe(true);
+    // Symbol marker must stay non-enumerable and invisible to JSON serialization.
+    expect(Object.keys(fc!)).not.toContain('streamingToolCallReady');
+    expect(JSON.parse(JSON.stringify(fc))).toEqual({
+      id: 'call_1',
+      name: 'read_file',
+      args: { file_path: '/tmp/a.ts' },
+    });
+
+    const normalized = normalizeModelToolCallIds(
+      resp!.candidates![0]!.content!.parts!,
+      new Set(),
+      new Set(),
+    );
+    const normFc = normalized[0]?.functionCall;
+    expect(isFunctionCallStreamingReady(normFc)).toBe(true);
+  });
+
+  it('leaves malformed/repaired, non-object, empty-argument, and custom_tool_call items off streaming dispatch', () => {
+    const cases = [
+      {
+        label: 'malformed JSON repaired by safeJsonParse',
+        item: {
+          type: 'function_call',
+          id: 'fc_bad',
+          call_id: 'call_bad',
+          name: 'read_file',
+          arguments: '{"file_path": "/tmp/a.ts"',
+        },
+      },
+      {
+        label: 'non-object JSON array collapsed to {}',
+        item: {
+          type: 'function_call',
+          id: 'fc_arr',
+          call_id: 'call_arr',
+          name: 'read_file',
+          arguments: '[1,2,3]',
+        },
+      },
+      {
+        label: 'empty string arguments',
+        item: {
+          type: 'function_call',
+          id: 'fc_empty',
+          call_id: 'call_empty',
+          name: 'list_directory',
+          arguments: '',
+        },
+      },
+      {
+        label: 'custom_tool_call freeform item',
+        item: {
+          type: 'custom_tool_call',
+          id: 'ct_1',
+          call_id: 'call_ct',
+          name: 'exec',
+          input: 'ls',
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      const state = new ResponsesStreamState();
+      const resp = convertResponsesEventToGemini(
+        {
+          event: 'response.output_item.done',
+          data: { output_index: 0, item: c.item },
+        },
+        'gpt-5',
+        state,
+      );
+      const fc = resp?.candidates?.[0]?.content?.parts?.[0]?.functionCall;
+      expect(
+        isFunctionCallStreamingReady(fc),
+        `${c.label} must not be marked streaming-ready`,
+      ).toBe(false);
+    }
+  });
+
+  it('propagates streamingReady through a real Turn for clean output_item.done calls and omits it for malformed calls', async () => {
+    const state = new ResponsesStreamState();
+    const cleanChunk = convertResponsesEventToGemini(
+      {
+        event: 'response.output_item.done',
+        data: {
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc_turn_ok',
+            call_id: 'call_turn_ok',
+            name: 'read_file',
+            arguments: '{"file_path":"/tmp/ok.ts"}',
+          },
+        },
+      },
+      'gpt-5',
+      state,
+    );
+    const malformedChunk = convertResponsesEventToGemini(
+      {
+        event: 'response.output_item.done',
+        data: {
+          output_index: 1,
+          item: {
+            type: 'function_call',
+            id: 'fc_turn_bad',
+            call_id: 'call_turn_bad',
+            name: 'read_file',
+            arguments: '{"file_path":"/tmp/bad.ts"',
+          },
+        },
+      },
+      'gpt-5',
+      state,
+    );
+
+    const chat = {
+      sendMessageStream: async () =>
+        (async function* () {
+          if (cleanChunk) {
+            yield { type: StreamEventType.CHUNK, value: cleanChunk };
+          }
+          if (malformedChunk) {
+            yield { type: StreamEventType.CHUNK, value: malformedChunk };
+          }
+        })(),
+    } as unknown as LlmChat;
+
+    const turn = new Turn(chat, 'p-turn');
+    const requests = [];
+    for await (const event of turn.run(
+      'gpt-5',
+      [{ text: 'go' }],
+      new AbortController().signal,
+    )) {
+      if (event.type === LlmEventType.ToolCallRequest) {
+        requests.push(event.value);
+      }
+    }
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.callId).toBe('call_turn_ok');
+    expect(requests[0]?.streamingReady).toBe(true);
+    expect(requests[1]?.callId).toBe('call_turn_bad');
+    expect(requests[1]?.streamingReady).toBeUndefined();
+  });
+});

@@ -11,15 +11,16 @@ on:
         type: 'string'
 
 concurrency:
-  group: 'sync-release-to-oss'
+  group: 'sync-release-to-oss-${{ github.event.release.tag_name || inputs.tag }}'
   cancel-in-progress: false
 
 jobs:
   prepare:
     name: 'Prepare and Verify Release Assets'
-    runs-on: 'ubuntu-latest'
+    # Kill-switch: MAINTAINER_ECS_RUNNER_DISABLED.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     if: |-
-      ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')) }}
+      ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'bun-aot-preview-v')) }}
     permissions:
       contents: 'read'
     outputs:
@@ -29,6 +30,32 @@ jobs:
       RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
 
     steps:
+      - name: 'Prepare isolated release runner'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        working-directory: '${{ runner.temp }}'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          bootstrap=$(mktemp -d "${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
+          trap 'rm -rf -- "$bootstrap"' EXIT
+          export GH_CONFIG_DIR="$bootstrap/gh"
+          mkdir -p "$GH_CONFIG_DIR"
+          for script in prepare-release-runner.sh check-disk-floor.sh; do
+            for attempt in 1 2 3; do
+              if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/${script}?ref=${WORKFLOW_SHA}" --jq .content | base64 --decode > "$bootstrap/$script" && [ -s "$bootstrap/$script" ]; then
+                break
+              fi
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep 2
+            done
+          done
+          bash "$bootstrap/prepare-release-runner.sh"
+          node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
+          bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
@@ -42,22 +69,29 @@ jobs:
         run: |-
           is_nightly="false"
           is_preview="false"
-          if [[ "${TAG}" == *"nightly"* ]]; then
+          is_bun_aot_preview="false"
+          if [[ "${TAG}" == bun-aot-preview-v* ]]; then
+            is_preview="true"
+            is_bun_aot_preview="true"
+          elif [[ "${TAG}" == *"nightly"* ]]; then
             is_nightly="true"
           elif [[ "${TAG}" == *"preview"* ]]; then
             is_preview="true"
           fi
           echo "is_nightly=${is_nightly}" >> "${GITHUB_OUTPUT}"
           echo "is_preview=${is_preview}" >> "${GITHUB_OUTPUT}"
+          echo "is_bun_aot_preview=${is_bun_aot_preview}" >> "${GITHUB_OUTPUT}"
           echo "is_stable=$([[ ${is_nightly} == 'false' && ${is_preview} == 'false' ]] && echo true || echo false)" >> "${GITHUB_OUTPUT}"
 
       - name: 'Setup Node.js'
+        if: "${{ runner.environment != 'self-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version-file: '.nvmrc'
           package-manager-cache: false
 
       - name: 'Install Dependencies'
+        if: "${{ steps.meta.outputs.is_bun_aot_preview != 'true' }}"
         env:
           NPM_CONFIG_PREFER_OFFLINE: 'true'
         run: |-
@@ -69,7 +103,7 @@ jobs:
 
       - name: 'Download Release Assets from GitHub'
         env:
-          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          GITHUB_TOKEN: '${{ github.token }}'
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
         run: |-
           set -euo pipefail
@@ -79,6 +113,7 @@ jobs:
 
       - name: 'Detect OpenTUI Preview Assets'
         id: 'flavor'
+        if: "${{ steps.meta.outputs.is_bun_aot_preview != 'true' }}"
         run: |-
           set -euo pipefail
 
@@ -96,10 +131,44 @@ jobs:
           echo "preview_args=${preview_args}" >> "${GITHUB_OUTPUT}"
 
       - name: 'Verify Downloaded Release Assets'
+        if: "${{ steps.meta.outputs.is_bun_aot_preview != 'true' }}"
         env:
           PREVIEW_ARGS: '${{ steps.flavor.outputs.preview_args }}'
         run: |-
           node scripts/verify-installation-release.js --dir dist/standalone ${PREVIEW_ARGS}
+
+      - name: 'Verify Downloaded Bun AOT Preview Assets'
+        if: "${{ steps.meta.outputs.is_bun_aot_preview == 'true' }}"
+        run: |-
+          set -euo pipefail
+
+          test -s dist/standalone/SHA256SUMS
+          archive_count=0
+          while read -r sum asset extra; do
+            [[ -n "${sum}" || -n "${asset}" ]] || continue
+            [[ -z "${extra}" ]] || {
+              echo "::error::malformed SHA256SUMS line for ${asset}" >&2
+              exit 1
+            }
+            [[ "${sum}" =~ ^[0-9a-fA-F]{64}$ ]] || {
+              echo "::error::invalid SHA256 digest in SHA256SUMS: ${sum}" >&2
+              exit 1
+            }
+            case "${asset}" in
+              qwen-code-linux-x64-bun-aot-preview.tar.gz | qwen-code-linux-arm64-bun-aot-preview.tar.gz | qwen-code-darwin-arm64-bun-aot-preview.tar.gz)
+                archive_count=$((archive_count + 1))
+                ;;
+              *)
+                echo "::error::unexpected Bun AOT preview asset in SHA256SUMS: ${asset}" >&2
+                exit 1
+                ;;
+            esac
+          done < dist/standalone/SHA256SUMS
+          [[ "${archive_count}" -gt 0 ]] || {
+            echo "::error::no Bun AOT preview archives listed in SHA256SUMS" >&2
+            exit 1
+          }
+          (cd dist/standalone && sha256sum --check --strict SHA256SUMS)
 
       - name: 'Upload Prepared OSS Assets'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
@@ -114,7 +183,13 @@ jobs:
     needs: ['prepare']
     runs-on: 'ubuntu-latest'
     if: |-
-      ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')) }}
+      ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'bun-aot-preview-v')) }}
+    # Stable syncs overwrite shared `installation/*` and `latest/VERSION`
+    # paths and verify them immediately after upload. Serialize only stable
+    # sync jobs while keeping skipped and prerelease tags isolated per tag.
+    concurrency:
+      group: "${{ needs.prepare.result == 'success' && needs.prepare.outputs.is_stable == 'true' && 'sync-release-to-oss-job:stable' || format('sync-release-to-oss-job:{0}', github.event.release.tag_name || inputs.tag) }}"
+      cancel-in-progress: false
     environment:
       name: 'production-release'
     permissions:
@@ -159,6 +234,7 @@ jobs:
           set -euo pipefail
 
           tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
           curl -fsSL --connect-timeout 15 --max-time 300 "${OSSUTIL_URL}" -o "${tmp_dir}/ossutil.zip"
           echo "${OSSUTIL_SHA256}  ${tmp_dir}/ossutil.zip" | sha256sum -c -
           unzip -q "${tmp_dir}/ossutil.zip" -d "${tmp_dir}"
@@ -170,11 +246,11 @@ jobs:
           fi
 
           chmod +x "${ossutil_path}"
-          mkdir -p "${HOME}/.local/bin"
-          install -m 0755 "${ossutil_path}" "${HOME}/.local/bin/ossutil"
-          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+          mkdir -p "${RUNNER_TEMP}/ossutil-bin"
+          install -m 0755 "${ossutil_path}" "${RUNNER_TEMP}/ossutil-bin/ossutil"
+          echo "${RUNNER_TEMP}/ossutil-bin" >> "${GITHUB_PATH}"
           rm -rf "${tmp_dir}"
-          "${HOME}/.local/bin/ossutil" >/dev/null
+          "${RUNNER_TEMP}/ossutil-bin/ossutil" >/dev/null
 
       - name: 'Authenticate to Aliyun via OIDC'
         uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0

@@ -14,6 +14,7 @@ import {
 import { assistantBlockRendersAsSystemNotice } from '../../adapters/transcriptToMessages.js';
 import { extractPendingPermission } from '../../adapters/transcriptAdapter.js';
 import { isAskUserPermission } from '../../utils/askUserPermission.js';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote.js';
 import type {
   DaemonConnectionState,
   DaemonProductSessionContext,
@@ -38,6 +39,7 @@ export interface TurnNotificationContent {
 
 export interface TurnNotification extends TurnNotificationContent {
   key: string;
+  promptId?: string;
   outcome:
     | 'completed'
     | 'failed'
@@ -238,7 +240,7 @@ export function useTurnNotificationBinding(
 }
 
 function notificationPromptText(text: string): string {
-  const lines = text
+  const lines = stripReplyQuotesForPreview(text)
     .slice(0, MAX_NOTIFICATION_SOURCE_LENGTH)
     .trimEnd()
     .split('\n');
@@ -467,6 +469,7 @@ export function createTurnNotificationObserver(
           ...(sessionTitle ? { sessionTitle } : {}),
           ...(promptText ? { promptText } : {}),
           key: keyFor(scope, promptId),
+          promptId,
           outcome:
             event.type === 'turn_error'
               ? 'failed'

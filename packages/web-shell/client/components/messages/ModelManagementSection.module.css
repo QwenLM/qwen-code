@@ -1,200 +1,323 @@
 .section {
+  container: models / inline-size;
+  --model-secondary: color-mix(
+    in srgb,
+    var(--foreground) 64%,
+    var(--background)
+  );
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  margin-bottom: 12px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 0.75rem;
   background: var(--background);
+  color: var(--foreground);
+  font-size: 0.875rem;
 }
 
 .header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+}
+
+.headerActions {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.heading {
+  display: flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex-direction: column;
 }
 
 .title {
+  font-size: 0.9375rem;
   font-weight: 600;
-  color: var(--foreground);
 }
 
-.addButton {
-  padding: 4px 12px;
-  border: 1px solid var(--agent-blue-500);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--agent-blue-500);
-  font-size: 13px;
-  cursor: pointer;
+.subtitle,
+.hint,
+.host,
+.unavailable,
+.windowLimit {
+  color: var(--model-secondary, var(--muted-foreground));
+  font-size: 0.75rem;
 }
 
-.addButton:hover {
-  background: color-mix(in srgb, var(--agent-blue-500) 12%, transparent);
+.filter {
+  padding: 0 1rem 0.75rem;
 }
 
 .hint,
-.empty {
-  font-size: 13px;
-  color: var(--muted-foreground);
-  padding: 4px 0;
+.notice {
+  padding: 0.5rem 1rem;
+  border-top: 1px solid var(--border);
 }
 
-.provider {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.providerName {
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted-foreground);
-  margin-top: 4px;
-}
-
-.modelRow {
+.notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--secondary);
+  gap: 0.5rem;
+  color: var(--destructive);
 }
 
-.modelInfo {
-  display: flex;
+.providerWarningsWrap {
+  padding: 0.5rem 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.providerWarningsList {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.125rem;
+}
+
+.table {
+  display: grid;
+  max-block-size: clamp(16rem, 42dvh, 24rem);
+  overflow-y: auto;
+  scroll-padding-block-start: 3.5rem;
+  grid-template-columns:
+    minmax(0, 1fr) minmax(7rem, 18%) minmax(12rem, 26%)
+    minmax(3.5rem, min-content);
+}
+
+.table[data-defaults='false'] {
+  grid-template-columns: minmax(0, 1fr) minmax(3.5rem, min-content);
+}
+
+.columns,
+.row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  gap: 0.75rem;
+  padding: 0.625rem 1rem;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.columns {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
+  padding-block: 0.5rem;
+  background: var(--muted);
+  color: var(--model-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.row:hover {
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+
+.row[data-current='true'] {
+  background: color-mix(
+    in srgb,
+    var(--agent-blue-500, var(--primary)) 8%,
+    transparent
+  );
+}
+
+.row:last-child {
+  border-end-start-radius: 0.75rem;
+  border-end-end-radius: 0.75rem;
 }
 
 .modelName {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-weight: 500;
+}
+
+.metaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.375rem;
+  margin-top: 0.125rem;
+}
+
+.metaBadge,
+.scopeBadge {
+  height: auto;
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.6875rem;
+  line-height: 1.25;
+}
+
+.scopeBadge {
+  color: var(--model-secondary, var(--muted-foreground));
+}
+
+.deleteImpact {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.deleteImpactScope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.375rem;
+  color: var(--foreground);
+}
+
+.deleteImpactLabel {
+  color: var(--model-secondary, var(--muted-foreground));
+}
+
+.deleteImpactScope code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.deleteImpactAffected {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.deleteImpactHeading {
   font-weight: 500;
   color: var(--foreground);
-  word-break: break-all;
 }
 
-.modelBaseUrl {
-  font-family: var(--font-mono);
-  font-size: 11px;
+.deleteImpactList {
+  margin: 0;
+  padding-inline-start: 1.125rem;
+  color: var(--model-secondary, var(--muted-foreground));
+}
+
+.nameText {
+  min-width: 0;
+}
+
+.actions {
   color: var(--muted-foreground);
-  word-break: break-all;
 }
 
-.modelId {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--muted-foreground);
-  overflow-wrap: anywhere;
+.defaultCell {
+  text-align: center;
+  overflow-wrap: normal;
 }
 
-.modelDescription,
-.modelDetails {
-  flex-basis: 100%;
-  font-size: 12px;
-  color: var(--muted-foreground);
-  overflow-wrap: anywhere;
-}
-
-.modelDetails {
+.defaultCell label {
   display: flex;
+  min-height: 2rem;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-}
-
-.capability {
-  padding: 1px 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-}
-
-.currentBadge {
-  font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--agent-blue-500);
-  color: #fff;
-}
-
-.runtimeBadge {
-  font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  color: var(--muted-foreground);
-}
-
-.modelActions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.actionButton,
-.deleteButton,
-.confirmButton {
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--background);
-  color: var(--foreground);
-  font-size: 13px;
+  justify-content: center;
   cursor: pointer;
-  white-space: nowrap;
 }
 
-.actionButton:hover {
-  border-color: var(--agent-blue-500);
+.defaultCell input {
+  width: 1.0625rem;
+  height: 1.0625rem;
+  cursor: pointer;
+  accent-color: var(--agent-blue-500, var(--primary));
 }
 
-.deleteButton {
-  color: var(--error-color);
-  border-color: color-mix(in srgb, var(--error-color) 40%, var(--border));
-}
-
-.deleteButton:hover {
-  background: color-mix(in srgb, var(--error-color) 12%, transparent);
-}
-
-.confirmButton {
-  color: #fff;
-  background: var(--error-color);
-  border-color: var(--error-color);
-}
-
-.addButton:disabled,
-.actionButton:disabled,
-.deleteButton:disabled,
-.confirmButton:disabled {
-  opacity: 0.5;
+.defaultCell input:disabled {
   cursor: default;
 }
 
-.addButton:focus-visible,
-.actionButton:focus-visible,
-.deleteButton:focus-visible,
-.confirmButton:focus-visible {
-  outline: 2px solid var(--agent-blue-500);
-  outline-offset: 2px;
+.mobile {
+  display: none;
 }
 
-@media (max-width: 640px) {
-  .modelRow {
-    flex-direction: column;
-    align-items: stretch;
+.note {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.note code,
+.modelId,
+.modelBaseUrl {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.windowLimit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding-top: 0.25rem;
+}
+
+.windowNotice {
+  color: var(--muted-foreground);
+}
+
+@container models (max-width: 38rem) {
+  .table {
+    display: block;
+    scroll-padding-block-start: 0;
   }
 
-  .modelActions {
-    flex-wrap: wrap;
-    justify-content: flex-end;
+  .columns,
+  .unavailable {
+    display: none;
+  }
+
+  .row {
+    grid-template-columns: minmax(0, 1fr) minmax(3rem, min-content);
+    gap: 0.5rem;
+  }
+
+  .table[data-defaults='true'] .rowMain {
+    grid-column: 1 / -1;
+  }
+
+  .modelName {
+    justify-content: space-between;
+  }
+
+  .defaultCell {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .table[data-defaults='true'] .defaultCell {
+    grid-row: 2;
+  }
+
+  .mobile {
+    display: block;
+    color: var(--model-secondary);
+    font-size: 0.75rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .defaultCell label {
+    flex-direction: column;
+  }
+}
+
+@media (pointer: coarse) {
+  .actions,
+  .defaultCell label {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
   }
 }

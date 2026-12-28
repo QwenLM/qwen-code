@@ -81,6 +81,7 @@ import { createJavaManagedAgentProvider } from './components/managed/java-manage
 import shellStyles from './App.module.css';
 import { artifact } from './components/managed/managed-tool-result.test-fixtures';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
+import { FONT_SCALE_STORAGE_KEY } from './typography/font-scale';
 
 describe('ManagedAgentWebShell', () => {
   let container: HTMLDivElement;
@@ -130,6 +131,23 @@ describe('ManagedAgentWebShell', () => {
       ),
     ).toBe(true);
   });
+
+  it.each([undefined, false, true])(
+    'forwards the deployment upgrade setting (%s) to the managed page',
+    async (enableDeploymentUpgrade) => {
+      await act(async () => {
+        root.render(
+          <ManagedAgentWebShell
+            baseUrl=""
+            enableDeploymentUpgrade={enableDeploymentUpgrade}
+          />,
+        );
+      });
+      expect(captured.renders.at(-1)).toMatchObject({
+        enableDeploymentUpgrade,
+      });
+    },
+  );
 
   it('accepts an empty base URL as the supported same-origin value', async () => {
     // `new URL('', origin)` resolves to the page origin, which is what the
@@ -208,6 +226,7 @@ describe('ManagedAgentWebShell', () => {
         <ManagedAgentWebShell
           baseUrl=""
           acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
           fetch={request}
           getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
           sessionId="s1"
@@ -333,6 +352,7 @@ describe('ManagedAgentWebShell', () => {
         <ManagedAgentWebShell
           baseUrl=""
           acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
           fetch={request}
           getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
           sessionId="s1"
@@ -454,6 +474,7 @@ describe('ManagedAgentWebShell', () => {
         <ManagedAgentWebShell
           baseUrl=""
           acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
           fetch={request}
           getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
           sessionId="s1"
@@ -704,6 +725,7 @@ describe('ManagedAgentWebShell', () => {
             managedAgentProvider={provider}
             navigationTarget={navigationTarget}
             theme="light"
+            themePresets={{ light: 'classic-light' }}
             language="en"
             style={{ ['--background' as string]: 'oklch(0.9 0 0)' }}
           />,
@@ -711,6 +733,13 @@ describe('ManagedAgentWebShell', () => {
       );
       expect(slot.classList.contains('dark')).toBe(false);
       expect(slot.lang).toBe('en');
+      const shell = container.querySelector('[data-web-shell-root]');
+      for (const target of [slot, shell]) {
+        expect(target?.getAttribute('data-web-shell-preset')).toBe(
+          'classic-light',
+        );
+        expect(target?.hasAttribute('data-web-shell-custom-colors')).toBe(true);
+      }
       // The host slot lives outside the shell, so it only inherits theme tokens
       // if the entry copies them across.
       expect(slot.style.getPropertyValue('--background')).toBe(
@@ -718,6 +747,43 @@ describe('ManagedAgentWebShell', () => {
       );
     } finally {
       navigationTarget.remove();
+    }
+  });
+
+  it('copies the font-scale attribute and tokens to host slots and follows preference changes', async () => {
+    localStorage.setItem(FONT_SCALE_STORAGE_KEY, 'large');
+    const provider = { storageKey: 'slot-font-scale' } as ManagedAgentProvider;
+    const navigationTarget = document.createElement('div');
+    document.body.appendChild(navigationTarget);
+    try {
+      await act(async () =>
+        root.render(
+          <ManagedAgentWebShell
+            managedAgentProvider={provider}
+            navigationTarget={navigationTarget}
+          />,
+        ),
+      );
+      const slot = navigationTarget.firstElementChild as HTMLElement;
+      expect(slot.getAttribute('data-web-shell-font-scale')).toBe('large');
+      expect(slot.style.getPropertyValue('--web-shell-text-base')).toBe(
+        '16.1px',
+      );
+
+      localStorage.setItem(FONT_SCALE_STORAGE_KEY, 'xxlarge');
+      await act(async () => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: FONT_SCALE_STORAGE_KEY,
+            newValue: 'xxlarge',
+          }),
+        );
+      });
+      expect(slot.getAttribute('data-web-shell-font-scale')).toBe('xxlarge');
+      expect(slot.style.getPropertyValue('--web-shell-text-base')).toBe('21px');
+    } finally {
+      navigationTarget.remove();
+      localStorage.removeItem(FONT_SCALE_STORAGE_KEY);
     }
   });
 
@@ -851,43 +917,51 @@ describe('ManagedAgentWebShell', () => {
     });
   });
 
-  it('shows the config fallback and renders no provider-less page when the guard fires', async () => {
-    const first = { storageKey: 'tenant-a:actor-a' } as ManagedAgentProvider;
-    const third = { storageKey: 'tenant-c:actor-c' } as ManagedAgentProvider;
-    // No provider and no baseUrl is a configuration error the baseUrl guard
-    // raises inside the boundary: that render commits nothing, which is what
-    // makes the identity-switch arm on a provider-less render unreachable.
-    // Relaxing or moving the guard lets a provider-less render commit and
-    // carry `s1` past the switch, so this test is the pin for the guard.
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const render = (provider?: ManagedAgentProvider) =>
-      act(async () =>
-        root.render(
-          <ManagedAgentWebShell
-            managedAgentProvider={provider}
-            hostSessionOnly
-            sessionId="s1"
-          />,
-        ),
-      );
-    try {
-      await render(first);
-      const committed = captured.props;
-      await render(undefined);
-      // The guard throws inside the boundary: the fallback is shown and the
-      // page never renders without a provider, so no selection state is
-      // committed for the intermediate step.
-      expect(container.textContent).toContain('Something went wrong');
-      expect(captured.props).toBe(committed);
-      await render(third);
-    } finally {
-      spy.mockRestore();
-    }
-    expect(captured.props).toMatchObject({
-      managedAgentProvider: third,
-      sessionId: 's1',
-    });
-  });
+  it.each(['s1', 's2'])(
+    'shows the config fallback without mounting a page and keeps %s across the gap',
+    async (sessionId) => {
+      vi.stubEnv('DEV', false);
+      const first = { storageKey: 'tenant-a:actor-a' } as ManagedAgentProvider;
+      const third = { storageKey: 'tenant-c:actor-c' } as ManagedAgentProvider;
+      // No provider and no baseUrl is a configuration error the baseUrl guard
+      // raises inside the boundary: that render commits nothing, which is what
+      // makes the identity-switch arm on a provider-less render unreachable.
+      // Relaxing or moving the guard lets a provider-less render commit and
+      // carry `s1` past the switch, so this test is the pin for the guard.
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const render = (provider?: ManagedAgentProvider) =>
+        act(async () =>
+          root.render(
+            <ManagedAgentWebShell
+              managedAgentProvider={provider}
+              hostSessionOnly
+              sessionId={provider === first ? 's1' : sessionId}
+            />,
+          ),
+        );
+      try {
+        await render(first);
+        const committed = captured.props;
+        await render(undefined);
+        // The guard throws inside the boundary: the fallback is shown and the
+        // page never renders without a provider, so no selection state is
+        // committed for the intermediate step.
+        expect(container.textContent).toContain('Something went wrong');
+        expect(container.textContent).toContain(
+          'Provide managedAgentProvider or baseUrl',
+        );
+        expect(captured.props).toBe(committed);
+        await render(third);
+      } finally {
+        spy.mockRestore();
+        vi.unstubAllEnvs();
+      }
+      expect(captured.props).toMatchObject({
+        managedAgentProvider: third,
+        sessionId,
+      });
+    },
+  );
 
   it('styles both wrappers when the host reuses one slot element', async () => {
     const provider = { storageKey: 'slot-reused' } as ManagedAgentProvider;
@@ -1494,6 +1568,27 @@ describe('ManagedAgentWebShell', () => {
     expect(captured.props).toMatchObject({
       onArchivedSessionsStatusChange: forwardedStatus,
     });
+
+    await act(async () =>
+      root.render(
+        <ManagedAgentWebShell
+          {...shellProps}
+          onArchivedSessionsStatusChange={second}
+        />,
+      ),
+    );
+    const next = vi.fn();
+    await act(async () =>
+      root.render(
+        <ManagedAgentWebShell
+          {...shellProps}
+          managedAgentProvider={{ storageKey: 'new' } as ManagedAgentProvider}
+          onArchivedSessionsStatusChange={next}
+        />,
+      ),
+    );
+    await act(async () => forwardedStatus({ ...status, count: 0 }));
+    expect(next.mock.calls).toEqual([[{ ...status, count: 0 }]]);
   });
 
   it('does not replay archived status into churning inline callbacks', async () => {
@@ -1530,6 +1625,70 @@ describe('ManagedAgentWebShell', () => {
     for (let index = 0; index < 3; index += 1)
       await act(async () => renderWithInline());
     expect(calls).toEqual([status]);
+  });
+
+  it('refreshes external CSS tokens when the host changes tokenSyncKey', async () => {
+    const provider = { storageKey: 'css' } as ManagedAgentProvider;
+    const target = document.createElement('div');
+    const render = (tokenSyncKey: number) =>
+      act(async () =>
+        root.render(
+          <ManagedAgentWebShell
+            managedAgentProvider={provider}
+            navigationTarget={target}
+            archivedNavigationTarget={target}
+            tokenSyncKey={tokenSyncKey}
+          />,
+        ),
+      );
+    await render(0);
+    const shell = container.querySelector<HTMLElement>(
+      '[data-web-shell-root]',
+    )!;
+    shell.style.setProperty('--host-accent', 'red');
+    await render(1);
+    const slots = [
+      ...target.querySelectorAll<HTMLElement>('[data-web-shell-portal-root]'),
+    ];
+    expect(
+      slots.map((slot) => slot.style.getPropertyValue('--host-accent')),
+    ).toEqual(['red', 'red']);
+    shell.style.removeProperty('--host-accent');
+    await render(2);
+    expect(
+      slots.map((slot) => slot.style.getPropertyValue('--host-accent')),
+    ).toEqual(['', '']);
+  });
+
+  it('refreshes external CSS tokens when the host changes only className', async () => {
+    const provider = { storageKey: 'css-class' } as ManagedAgentProvider;
+    const target = document.createElement('div');
+    const render = (className: string) =>
+      act(async () =>
+        root.render(
+          <ManagedAgentWebShell
+            managedAgentProvider={provider}
+            navigationTarget={target}
+            archivedNavigationTarget={target}
+            className={className}
+          />,
+        ),
+      );
+    await render('brand-a');
+    const shell = container.querySelector<HTMLElement>(
+      '[data-web-shell-root]',
+    )!;
+    expect(shell.className).toContain('brand-a');
+    // jsdom resolves no custom property out of a stylesheet, so what the class
+    // swap does to the root's cascade stands in as an inline declaration here.
+    shell.style.setProperty('--host-accent', 'blue');
+    await render('brand-b');
+    const slots = [
+      ...target.querySelectorAll<HTMLElement>('[data-web-shell-portal-root]'),
+    ];
+    expect(
+      slots.map((slot) => slot.style.getPropertyValue('--host-accent')),
+    ).toEqual(['blue', 'blue']);
   });
 
   it('drops a host token from the slot when the shell root stops defining it', async () => {

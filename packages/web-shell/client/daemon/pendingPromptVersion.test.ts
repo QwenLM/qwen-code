@@ -32,6 +32,18 @@ beforeEach(() => {
 });
 
 describe('pending prompt sidechannel', () => {
+  it('refreshes the queue without firing prompt callbacks on reorder', async () => {
+    const sidechannel = await loadModule();
+    const event = {
+      type: 'mid_turn_messages_reordered',
+      data: { sessionId: 's-1' },
+    };
+    expect(sidechannel.isPendingPromptEvent(event)).toBe(true);
+    expect(sidechannel.publishPendingPromptEvent(event)).toBe(true);
+    expect(sidechannel.getPendingPromptVersion()).toBe(1);
+    expect(sidechannel.getPendingPromptEvents()).toEqual([]);
+  });
+
   it('bumps queue version for pending-prompt queue events', async () => {
     const sidechannel = await loadModule();
     const listener = vi.fn();

@@ -12,6 +12,7 @@ import type { Content } from '@google/genai';
 import type { Config } from '../config/config.js';
 import type { GenerateTextOptions } from '../core/baseLlmClient.js';
 import { LlmChat } from '../core/llm-chat.js';
+import { wrapAsyncHookContext } from '../hooks/async-hook-context.js';
 import { getAutoMemorySnapshot } from '../memory/request-context.js';
 import {
   SYSTEM_REMINDER_CLOSE,
@@ -120,7 +121,7 @@ describe('generateSessionRecap', () => {
     },
   );
 
-  it('strips startup and mid-session system reminders from recap input', async () => {
+  it('strips system reminders and async hook output from recap input', async () => {
     const history: Content[] = [
       content(
         'user',
@@ -132,6 +133,8 @@ describe('generateSessionRecap', () => {
       content(
         'user',
         { text: reminder('PLAN_MODE_REMINDER') },
+        { text: wrapAsyncHookContext('BACKGROUND_OUTPUT') },
+        { text: 'Explain <qwen:async-hook-context>.' },
         {
           text: `continue with recap coverage\n${reminder('IDE_CONTEXT')}`,
         },
@@ -168,6 +171,8 @@ describe('generateSessionRecap', () => {
     expect(serialized).not.toContain('ADDED_MCP_TOOLS');
     expect(serialized).not.toContain('PLAN_MODE_REMINDER');
     expect(serialized).not.toContain('IDE_CONTEXT');
+    expect(serialized).not.toContain('BACKGROUND_OUTPUT');
+    expect(serialized).toContain('Explain <qwen:async-hook-context>.');
     expect(serialized).toContain('fix session title pollution');
     expect(serialized).toContain('continue with recap coverage');
   });

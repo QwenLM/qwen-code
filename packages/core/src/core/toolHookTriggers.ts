@@ -5,6 +5,7 @@
  */
 
 import type { HookExecutionOwner } from '../hooks/hook-execution-context.js';
+import { portableGrant } from '../extension/agent-plugins-v1/hook-protocol.js';
 
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
@@ -24,12 +25,16 @@ import {
 } from '../hooks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { ToolArtifact } from '../tools/tools.js';
+import type { HookSpanMetadata } from '../telemetry/session-tracing.js';
+import type { PostToolHookResult } from './tool-interruption.js';
 import type { Part, PartListUnion } from '@google/genai';
 
 const debugLogger = createDebugLogger('TOOL_HOOKS');
 const POST_TOOL_BATCH_HOOK_TIMEOUT_MS = 15_000;
 const INVALID_UPDATED_INPUT_REASON =
   'PreToolUse hook returned an invalid updatedInput: expected a JSON object that replaces the tool input.';
+export const WITHHELD_TOOL_OUTPUT =
+  'The tool ran, but its output was withheld: a PostToolUse hook returned an invalid updatedToolOutput (expected an object whose llmContent is a string or a list of text and inlineData parts).';
 
 /**
  * Generate a unique tool_use_id for tracking tool executions
@@ -44,6 +49,8 @@ export function generateToolUseId(): string {
 export interface PreToolUseHookResult {
   /** Whether the tool execution should proceed */
   shouldProceed: boolean;
+  /** Snapshot of the input covered by a portable one-call approval. */
+  portableApproval?: Record<string, unknown>;
   /** If blocked, the reason for blocking */
   blockReason?: string;
   /** If blocked, the error type */
@@ -82,6 +89,11 @@ export interface PostToolUseHookResult {
   additionalContext?: string;
   /** Structured artifacts returned by post-tool hooks. */
   artifacts?: ToolArtifact[];
+  /**
+   * What the model sees instead of the tool's output: the hook's replacement,
+   * or {@link WITHHELD_TOOL_OUTPUT} when the replacement was invalid.
+   */
+  updatedToolOutput?: PartListUnion;
   /** See PreToolUseHookResult.hookError. */
   hookError?: string;
 }
@@ -236,6 +248,11 @@ export async function firePreToolUseHook(
     return {
       shouldProceed: true,
       additionalContext,
+      ...(preToolOutput.hookSpecificOutput &&
+        portableGrant in preToolOutput.hookSpecificOutput &&
+        !preToolOutput.isBlockingDecision() && {
+          portableApproval: structuredClone(updatedInput ?? toolInput),
+        }),
       ...(updatedInput && { updatedInput }),
     };
   } catch (error) {
@@ -319,6 +336,21 @@ export async function firePostToolUseHook(
 
     const additionalContext = postToolOutput.getAdditionalContext();
     const artifacts = postToolOutput.getArtifacts();
+    // An explicit but unusable replacement must not fall back to the original
+    // output.
+    const replacement = postToolOutput.getUpdatedToolOutput();
+    if (replacement === null) {
+      debugLogger.warn(
+        `PostToolUse hook returned an invalid updatedToolOutput for ${toolName}; the output was withheld.`,
+      );
+    }
+    const outputs = {
+      ...(additionalContext !== undefined ? { additionalContext } : {}),
+      ...(artifacts.length > 0 ? { artifacts } : {}),
+      ...(replacement !== undefined
+        ? { updatedToolOutput: replacement ?? WITHHELD_TOOL_OUTPUT }
+        : {}),
+    };
 
     // A blocking output wins over `continue: false`, as on Stop: the prompt
     // and function runners write both when they block.
@@ -328,22 +360,41 @@ export async function firePostToolUseHook(
         shouldStop: blocking,
         ...(blocking ? {} : { endsTurn: true }),
         stopReason: postToolOutput.getEffectiveReason(),
-        ...(additionalContext !== undefined ? { additionalContext } : {}),
-        ...(artifacts.length > 0 ? { artifacts } : {}),
+        ...outputs,
       };
     }
 
-    return {
-      shouldStop: false,
-      ...(additionalContext !== undefined ? { additionalContext } : {}),
-      ...(artifacts.length > 0 ? { artifacts } : {}),
-    };
+    return { shouldStop: false, ...outputs };
   } catch (error) {
     // Hook errors should not affect tool result
     const message = error instanceof Error ? error.message : String(error);
     debugLogger.warn(`PostToolUse hook error for ${toolName}: ${message}`);
     return { shouldStop: false, hookError: message };
   }
+}
+
+/** The span metadata a settled PostToolUse hook result records. */
+export function postToolUseEndMeta(
+  r: PostToolHookResult<PostToolUseHookResult>,
+): HookSpanMetadata {
+  if (r.waitInterrupted) return { waitInterrupted: true };
+  return r.hookError
+    ? {
+        success: false,
+        error: r.hookError,
+        // Hook transport failures do NOT halt the post-execution
+        // flow (firePostToolUseHook returns shouldStop:false with
+        // a hookError). Mirror the PreToolUse fix so the span
+        // matches runtime semantics (#4321 review-2 DeepSeek
+        // Suggestion).
+        shouldStop: false,
+      }
+    : {
+        success: true,
+        shouldStop: r.shouldStop || r.endsTurn === true,
+        hasAdditionalContext: !!r.additionalContext,
+        blockType: r.shouldStop || r.endsTurn ? 'stop' : undefined,
+      };
 }
 
 /**
@@ -514,8 +565,6 @@ export async function firePostToolBatchHook(
 export interface NotificationHookResult {
   /** Additional context from the hook */
   additionalContext?: string;
-  /** Terminal escape sequence requested by the hook */
-  terminalSequence?: string;
 }
 
 /**
@@ -565,9 +614,6 @@ export async function fireNotificationHook(
     const additionalContext = notificationOutput.getAdditionalContext();
     if (additionalContext !== undefined) {
       result.additionalContext = additionalContext;
-    }
-    if (notificationOutput.terminalSequence !== undefined) {
-      result.terminalSequence = notificationOutput.terminalSequence;
     }
 
     return result;

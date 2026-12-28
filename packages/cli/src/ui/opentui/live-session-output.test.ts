@@ -186,7 +186,6 @@ function setup(
   };
   const config = {
     initialize: vi.fn(async () => {}),
-    isEventBusAgentLoopEnabled: () => true,
     getGeminiClient: () => client,
     getSessionId: () => 'session-output',
     getModel: () => 'test-model',

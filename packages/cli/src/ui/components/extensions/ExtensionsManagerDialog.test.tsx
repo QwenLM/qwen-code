@@ -17,7 +17,7 @@ import { KeypressProvider } from '../../contexts/KeypressContext.js';
 import { SettingsContext } from '../../contexts/SettingsContext.js';
 import { ShellFocusContext } from '../../contexts/ShellFocusContext.js';
 import { DialogSizeProvider } from '../../contexts/DialogSizeContext.js';
-import { LoadedSettings } from '../../../config/settings.js';
+import { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import type { UIState } from '../../contexts/UIStateContext.js';
 import type {
   Config,
@@ -25,7 +25,7 @@ import type {
   DiscoveredPlugin,
   ExtensionSource,
 } from '@qwen-code/qwen-code-core';
-import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import {
   ExtensionUpdateState,
   type ExtensionUpdateAction,
@@ -33,9 +33,11 @@ import {
 
 // The Installed tab reads real user/workspace settings from disk when MCP
 // servers exist; stub loadSettings to keep these tests hermetic.
-vi.mock('../../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: vi.fn(() => ({

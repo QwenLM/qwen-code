@@ -3066,35 +3066,41 @@ describe('loadUsageDashboard', () => {
   });
 
   it('does not let a future-ended run erase an earlier overlapping run', async () => {
-    const now = Date.now();
-    const sessionId = 'future-overlapping-run';
-    const past = rec({
-      sessionId,
-      timestamp: now - 1_000,
-      model: { inputTokens: 100, totalTokens: 100 },
-    });
-    const future = rec({
-      sessionId,
-      timestamp: now + 60_000,
-      model: { inputTokens: 100, totalTokens: 100 },
-    });
-    seed([
-      { ...past, startTime: now - 5_000, runScoped: true },
-      { ...future, startTime: now - 4_000, runScoped: true },
-    ]);
+    const now = new Date(2026, 4, 25, 12).getTime();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    try {
+      const sessionId = 'future-overlapping-run';
+      const past = rec({
+        sessionId,
+        timestamp: now - 1_000,
+        model: { inputTokens: 100, totalTokens: 100 },
+      });
+      const future = rec({
+        sessionId,
+        timestamp: now + 60_000,
+        model: { inputTokens: 100, totalTokens: 100 },
+      });
+      seed([
+        { ...past, startTime: now - 5_000, runScoped: true },
+        { ...future, startTime: now - 4_000, runScoped: true },
+      ]);
 
-    const sources = await loadUsageDashboardSources();
-    expect(sources.records.map((record) => record.timestamp).sort()).toEqual(
-      [now - 1_000, now + 60_000].sort(),
-    );
-    expect(
-      buildUsageDashboard(
-        sources.records,
-        { range: 'all' },
-        sources.ledgerDaily,
-        sources.runtimeScopes,
-      ).summary,
-    ).toMatchObject({ totalTokens: 200, requests: 2, sessions: 1 });
+      const sources = await loadUsageDashboardSources();
+      expect(sources.records.map((record) => record.timestamp).sort()).toEqual(
+        [now - 1_000, now + 60_000].sort(),
+      );
+      expect(
+        buildUsageDashboard(
+          sources.records,
+          { range: 'all' },
+          sources.ledgerDaily,
+          sources.runtimeScopes,
+        ).summary,
+      ).toMatchObject({ totalTokens: 200, requests: 2, sessions: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps partial execution identities conservative', async () => {
@@ -3654,49 +3660,55 @@ describe('loadUsageDashboard', () => {
   });
 
   it('counts supplemental API usage without inventing another ended run', () => {
-    const timestamp = Date.now();
-    const records = [
-      {
-        ...rec({ sessionId: 'ended-run', timestamp }),
-        runScoped: true,
-        durationMs: 1000,
-        models: {
-          'qwen-max': {
-            requests: 1,
-            inputTokens: 100,
-            outputTokens: 0,
-            cachedTokens: 0,
-            thoughtsTokens: 0,
-            totalTokens: 100,
+    const timestamp = new Date(2026, 4, 25, 12).getTime();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(timestamp);
+    try {
+      const records = [
+        {
+          ...rec({ sessionId: 'ended-run', timestamp }),
+          runScoped: true,
+          durationMs: 1000,
+          models: {
+            'qwen-max': {
+              requests: 1,
+              inputTokens: 100,
+              outputTokens: 0,
+              cachedTokens: 0,
+              thoughtsTokens: 0,
+              totalTokens: 100,
+            },
           },
         },
-      },
-      {
-        ...rec({ sessionId: 'ended-run', timestamp: timestamp + 1000 }),
-        transcriptRebuild: true,
-        transcriptSupplement: true,
-        durationMs: 10_000,
-        models: {
-          'qwen-max': {
-            requests: 1,
-            inputTokens: 500,
-            outputTokens: 0,
-            cachedTokens: 0,
-            thoughtsTokens: 0,
-            totalTokens: 500,
+        {
+          ...rec({ sessionId: 'ended-run', timestamp: timestamp + 1000 }),
+          transcriptRebuild: true,
+          transcriptSupplement: true,
+          durationMs: 10_000,
+          models: {
+            'qwen-max': {
+              requests: 1,
+              inputTokens: 500,
+              outputTokens: 0,
+              cachedTokens: 0,
+              thoughtsTokens: 0,
+              totalTokens: 500,
+            },
           },
         },
-      },
-    ];
+      ];
 
-    const dashboard = buildUsageDashboard(records, { range: 'today' });
+      const dashboard = buildUsageDashboard(records, { range: 'today' });
 
-    expect(dashboard.summary.sessions).toBe(1);
-    expect(dashboard.summary.requests).toBe(2);
-    expect(dashboard.summary.totalTokens).toBe(600);
-    expect(
-      dashboard.daily.find((d) => d.date === dayKey(timestamp))?.sessions,
-    ).toBe(1);
+      expect(dashboard.summary.sessions).toBe(1);
+      expect(dashboard.summary.requests).toBe(2);
+      expect(dashboard.summary.totalTokens).toBe(600);
+      expect(
+        dashboard.daily.find((d) => d.date === dayKey(timestamp))?.sessions,
+      ).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('attributes tokens to the day each response happened, not the session end', () => {
@@ -4067,6 +4079,21 @@ describe('loadUsageDashboard', () => {
     const cell = dash.heatmap[dayKey(now)];
     expect(cell?.tokens).toBe(1200);
     expect(cell?.cacheReadRate).toBeCloseTo(0.9, 6);
+  });
+
+  it('clamps cache-read rates above 100% at every dashboard surface', async () => {
+    const now = Date.now();
+    seed([
+      rec({
+        sessionId: 'over',
+        timestamp: now,
+        model: { inputTokens: 100, cachedTokens: 150, totalTokens: 200 },
+      }),
+    ]);
+    const dash = await loadUsageDashboard();
+    expect(dash.summary.cacheReadRate).toBe(1);
+    expect(dash.models[0]!.cacheReadRate).toBe(1);
+    expect(dash.heatmap[dayKey(now)]?.cacheReadRate).toBe(1);
   });
 
   it('deducts partial Gemini reasoning and cache-only live usage accurately', async () => {
@@ -5793,146 +5820,152 @@ describe('loadUsageDashboard', () => {
   });
 
   it('counts distinct active sessions from the ledger alongside ended records in summary and daily series', async () => {
-    const now = Date.now();
-    const today = dayKey(now);
-    const yesterdayMs = now - 24 * 60 * 60 * 1000;
-    const yesterday = dayKey(yesterdayMs);
-    const rootA = path.join(tmpHome, 'census-root-a');
-    const rootB = path.join(tmpHome, 'census-root-b');
-    fs.mkdirSync(rootA, { recursive: true });
-    fs.mkdirSync(rootB, { recursive: true });
+    const now = new Date(2026, 4, 25, 12).getTime();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    try {
+      const today = dayKey(now);
+      const yesterdayMs = now - 24 * 60 * 60 * 1000;
+      const yesterday = dayKey(yesterdayMs);
+      const rootA = path.join(tmpHome, 'census-root-a');
+      const rootB = path.join(tmpHome, 'census-root-b');
+      fs.mkdirSync(rootA, { recursive: true });
+      fs.mkdirSync(rootB, { recursive: true });
 
-    // Three ledger-only sessions (never persisted to usage_record.jsonl):
-    // two on today across two roots (with one shared sessionId across both
-    // roots to verify cross-root deduplication) and one on yesterday.
-    writeTestLedgerRows(rootA, [
-      {
-        timestamp: new Date(now - 3_000).toISOString(),
-        localDate: today,
-        sessionId: 'ledger-only-today-1',
-        executionId: 'exec-c-1',
-        model: 'qwen-max',
-        authType: 'openai',
-        inputTokens: 80,
-        outputTokens: 20,
-        totalTokens: 100,
-      },
-      {
-        timestamp: new Date(now - 2_000).toISOString(),
+      // Three ledger-only sessions (never persisted to usage_record.jsonl):
+      // two on today across two roots (with one shared sessionId across both
+      // roots to verify cross-root deduplication) and one on yesterday.
+      writeTestLedgerRows(rootA, [
+        {
+          timestamp: new Date(now - 3_000).toISOString(),
+          localDate: today,
+          sessionId: 'ledger-only-today-1',
+          executionId: 'exec-c-1',
+          model: 'qwen-max',
+          authType: 'openai',
+          inputTokens: 80,
+          outputTokens: 20,
+          totalTokens: 100,
+        },
+        {
+          timestamp: new Date(now - 2_000).toISOString(),
+          localDate: today,
+          sessionId: 'shared-multi-run',
+          executionId: 'exec-c-2',
+          model: 'qwen-max',
+          authType: 'openai',
+          inputTokens: 80,
+          outputTokens: 20,
+          totalTokens: 100,
+        },
+        {
+          timestamp: new Date(yesterdayMs).toISOString(),
+          localDate: yesterday,
+          sessionId: 'ledger-only-yesterday',
+          executionId: 'exec-c-4',
+          model: 'qwen-max',
+          authType: 'openai',
+          inputTokens: 80,
+          outputTokens: 20,
+          totalTokens: 100,
+        },
+      ]);
+      writeTestLedgerRow(rootB, {
+        timestamp: new Date(now - 1_500).toISOString(),
         localDate: today,
         sessionId: 'shared-multi-run',
-        executionId: 'exec-c-2',
+        executionId: 'exec-c-3',
         model: 'qwen-max',
         authType: 'openai',
         inputTokens: 80,
         outputTokens: 20,
         totalTokens: 100,
-      },
-      {
-        timestamp: new Date(yesterdayMs).toISOString(),
-        localDate: yesterday,
-        sessionId: 'ledger-only-yesterday',
-        executionId: 'exec-c-4',
-        model: 'qwen-max',
-        authType: 'openai',
-        inputTokens: 80,
-        outputTokens: 20,
-        totalTokens: 100,
-      },
-    ]);
-    writeTestLedgerRow(rootB, {
-      timestamp: new Date(now - 1_500).toISOString(),
-      localDate: today,
-      sessionId: 'shared-multi-run',
-      executionId: 'exec-c-3',
-      model: 'qwen-max',
-      authType: 'openai',
-      inputTokens: 80,
-      outputTokens: 20,
-      totalTokens: 100,
-    });
+      });
 
-    // Persisted records: two runs of `shared-multi-run` (must deduplicate to 1
-    // together with the ledger rows) plus one skill-only run without ledger.
-    seed([
-      {
-        ...rec({
-          sessionId: 'shared-multi-run',
-          timestamp: now - 1_800,
-          startTime: now - 2_200,
-          model: {
-            requests: 1,
-            inputTokens: 80,
-            outputTokens: 20,
-            totalTokens: 100,
-          },
-        }),
-        runScoped: true,
-        requestExecutionIds: ['exec-c-2'],
-        successfulRequestExecutionIds: ['exec-c-2'],
-      },
-      {
-        ...rec({
-          sessionId: 'shared-multi-run',
-          timestamp: now - 1_000,
-          startTime: now - 1_600,
-          model: {
-            requests: 1,
-            inputTokens: 80,
-            outputTokens: 20,
-            totalTokens: 100,
-          },
-        }),
-        runScoped: true,
-        requestExecutionIds: ['exec-c-3'],
-        successfulRequestExecutionIds: ['exec-c-3'],
-      },
-      {
-        ...rec({
-          sessionId: 'skills-only-today',
-          timestamp: now - 500,
-          startTime: now - 600,
-          model: undefined,
-        }),
-        models: {},
-        skills: { totalCalls: 1, totalSuccess: 1, totalFail: 0, byName: {} },
-        runScoped: true,
-      },
-    ]);
+      // Persisted records: two runs of `shared-multi-run` (must deduplicate to 1
+      // together with the ledger rows) plus one skill-only run without ledger.
+      seed([
+        {
+          ...rec({
+            sessionId: 'shared-multi-run',
+            timestamp: now - 1_800,
+            startTime: now - 2_200,
+            model: {
+              requests: 1,
+              inputTokens: 80,
+              outputTokens: 20,
+              totalTokens: 100,
+            },
+          }),
+          runScoped: true,
+          requestExecutionIds: ['exec-c-2'],
+          successfulRequestExecutionIds: ['exec-c-2'],
+        },
+        {
+          ...rec({
+            sessionId: 'shared-multi-run',
+            timestamp: now - 1_000,
+            startTime: now - 1_600,
+            model: {
+              requests: 1,
+              inputTokens: 80,
+              outputTokens: 20,
+              totalTokens: 100,
+            },
+          }),
+          runScoped: true,
+          requestExecutionIds: ['exec-c-3'],
+          successfulRequestExecutionIds: ['exec-c-3'],
+        },
+        {
+          ...rec({
+            sessionId: 'skills-only-today',
+            timestamp: now - 500,
+            startTime: now - 600,
+            model: undefined,
+          }),
+          models: {},
+          skills: { totalCalls: 1, totalSuccess: 1, totalFail: 0, byName: {} },
+          runScoped: true,
+        },
+      ]);
 
-    const sources = await loadUsageDashboardSources([rootA, rootB]);
-    const todayDash = buildUsageDashboard(
-      sources.records,
-      { range: 'today' },
-      sources.ledgerDaily,
-      sources.runtimeScopes,
-    );
-    // Today: ledger-only-today-1 + shared-multi-run + skills-only-today = 3
-    expect(todayDash.summary.sessions).toBe(3);
-    expect(todayDash.daily).toEqual([
-      { date: today, tokens: 300, sessions: 3 },
-    ]);
+      const sources = await loadUsageDashboardSources([rootA, rootB]);
+      const todayDash = buildUsageDashboard(
+        sources.records,
+        { range: 'today' },
+        sources.ledgerDaily,
+        sources.runtimeScopes,
+      );
+      // Today: ledger-only-today-1 + shared-multi-run + skills-only-today = 3
+      expect(todayDash.summary.sessions).toBe(3);
+      expect(todayDash.daily).toEqual([
+        { date: today, tokens: 300, sessions: 3 },
+      ]);
 
-    const weekDash = buildUsageDashboard(
-      sources.records,
-      { range: 'week' },
-      sources.ledgerDaily,
-      sources.runtimeScopes,
-    );
-    // Week adds ledger-only-yesterday = 4 distinct active sessions total.
-    expect(weekDash.summary.sessions).toBe(4);
-    const yesterdayPoint = weekDash.daily.find((d) => d.date === yesterday);
-    const todayPoint = weekDash.daily.find((d) => d.date === today);
-    expect(yesterdayPoint).toEqual({
-      date: yesterday,
-      tokens: 100,
-      sessions: 1,
-    });
-    expect(todayPoint).toEqual({
-      date: today,
-      tokens: 300,
-      sessions: 3,
-    });
+      const weekDash = buildUsageDashboard(
+        sources.records,
+        { range: 'week' },
+        sources.ledgerDaily,
+        sources.runtimeScopes,
+      );
+      // Week adds ledger-only-yesterday = 4 distinct active sessions total.
+      expect(weekDash.summary.sessions).toBe(4);
+      const yesterdayPoint = weekDash.daily.find((d) => d.date === yesterday);
+      const todayPoint = weekDash.daily.find((d) => d.date === today);
+      expect(yesterdayPoint).toEqual({
+        date: yesterday,
+        tokens: 100,
+        sessions: 1,
+      });
+      expect(todayPoint).toEqual({
+        date: today,
+        tokens: 300,
+        sessions: 3,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('counts ledger-only sessions through the 3-arg buildUsageDashboard fallback without runtimeScopes', async () => {

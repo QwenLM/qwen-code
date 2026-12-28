@@ -6,6 +6,7 @@ import {
   Code2Icon,
   EyeIcon,
   FolderIcon,
+  PencilIcon,
   RotateCwIcon,
   StickyNotePlusIcon,
   FolderPlusIcon,
@@ -13,6 +14,8 @@ import {
   XIcon,
 } from 'lucide-react';
 import {
+  lazy,
+  Suspense,
   useEffect,
   useId,
   useMemo,
@@ -23,11 +26,11 @@ import {
 } from 'react';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../themeContext';
-import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useWebShellCustomization } from '../../customization';
-import { useFileUpload } from '../../hooks/useFileUpload';
-import type { DaemonDirectoryEntry } from '@qwen-code/web-shell/daemon-react-sdk';
-import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
+import {
+  useFileUpload,
+  type FileUploadClient,
+} from '../../hooks/useFileUpload';
 import { Button } from '../ui/button';
 import {
   AlertDialog,
@@ -57,6 +60,7 @@ import {
 import {
   downloadWorkspaceFile,
   getImageMimeTypeFromPath,
+  isDelimitedTableFile,
   isExcelFile,
   isDocxFile,
   isPdfArtifact,
@@ -68,21 +72,70 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from '../ui/resizable';
+import {
+  clearWorkspaceFileBrowserSession,
+  clearWorkspaceFileDraftsForEdit,
+  getWorkspaceFileBrowserSession,
+  setWorkspaceFileBrowserSession,
+  WORKSPACE_FILE_EDIT_MAX_BYTES,
+  type WorkspaceFileEdit,
+} from './workspace-file-edit';
 import styles from './WorkspaceFileBrowser.module.css';
+
+const WorkspaceFileEditor = lazy(async () => ({
+  default: (await import('./WorkspaceFileEditor')).WorkspaceFileEditor,
+}));
+
+interface DirectoryEntry {
+  name: string;
+  kind: 'file' | 'directory' | 'symlink' | 'other';
+  ignored: boolean;
+}
 
 interface DirectoryState {
   path: string;
+  request?: AbortController;
   error?: string;
+  cancelled?: boolean;
   empty?: boolean;
   truncated?: boolean;
+  nextCursor?: string;
+}
+
+type DownloadActions = Parameters<typeof downloadWorkspaceFile>[0];
+
+export interface WorkspaceFileBrowserActions
+  extends Partial<FileUploadClient>,
+    Partial<DownloadActions> {
+  listDirectory(
+    path: string,
+    options?: { cursor?: string; signal?: AbortSignal },
+  ): Promise<{
+    entries: DirectoryEntry[];
+    truncated: boolean;
+    nextCursor?: string;
+  }>;
+  createFile?(path: string): Promise<void>;
+  createDirectory?(path: string): Promise<void>;
+  deleteWorkspaceFile?(path: string): Promise<void>;
+  deleteDirectory?(path: string): Promise<void>;
 }
 
 interface WorkspaceFileBrowserProps {
   workspaceCwd: string;
-  actions: ArtifactWorkspaceActions;
-  onOpenPreview: (path: string) => void;
+  actions: WorkspaceFileBrowserActions;
+  edit?: WorkspaceFileEdit;
+  draftKey?: string;
+  maxUploadBytes?: number;
+  onOpenPreview?: (path: string) => void;
   onReferenceFile?: (path: string) => void;
   renderPreview: (path: string, source: boolean, version: number) => ReactNode;
+}
+
+function canDownload(
+  actions: WorkspaceFileBrowserActions,
+): actions is WorkspaceFileBrowserActions & DownloadActions {
+  return Boolean(actions.stat && actions.readFileBytes);
 }
 
 function parentDirectory(path: string): string {
@@ -90,16 +143,38 @@ function parentDirectory(path: string): string {
   return normalized.slice(0, Math.max(0, normalized.lastIndexOf('/')));
 }
 
-export function WorkspaceFileBrowser({
+export function WorkspaceFileBrowser(props: WorkspaceFileBrowserProps) {
+  const { actions, workspaceCwd } = props;
+  // A label can stay the same across bindings. Never reuse a preview or upload
+  // queue with a replacement provider, even before the tree effect runs.
+  // Keep pure display labels (e.g. localized Managed labels) from remounting
+  // the tree and discarding an open editor draft on language changes.
+  const hasPathBinding = Boolean(
+    actions.stat ||
+      actions.readFileBytes ||
+      actions.uploadWorkspaceFile ||
+      /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(workspaceCwd),
+  );
+  const bindingCwd = hasPathBinding ? workspaceCwd : '';
+  const [target, setTarget] = useState({ actions, bindingCwd, key: 0 });
+  if (target.actions !== actions || target.bindingCwd !== bindingCwd) {
+    setTarget({ actions, bindingCwd, key: target.key + 1 });
+  }
+  return <WorkspaceFileTree key={target.key} {...props} />;
+}
+
+function WorkspaceFileTree({
   workspaceCwd,
   actions,
+  edit,
+  draftKey,
+  maxUploadBytes = 50 * 1024 * 1024,
   renderPreview,
   onOpenPreview,
   onReferenceFile,
 }: WorkspaceFileBrowserProps) {
   const { t } = useI18n();
   const theme = useTheme();
-  const workspace = useWorkspace();
   const { fileUploadEnabled } = useWebShellCustomization();
   const uploadClient = useMemo(
     () =>
@@ -108,9 +183,6 @@ export function WorkspaceFileBrowser({
         : undefined,
     [actions, fileUploadEnabled],
   );
-  const maxUploadBytes =
-    workspace.capabilities?.limits?.maxWorkspaceFileUploadBytes ??
-    50 * 1024 * 1024;
   const { uploads, isBusy, uploadFiles, removeUpload } = useFileUpload({
     client: uploadClient,
     maxBytes: maxUploadBytes,
@@ -149,8 +221,51 @@ export function WorkspaceFileBrowser({
   const [createName, setCreateName] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string>();
-  const retryRef = useRef<((path: string) => void) | undefined>(undefined);
-  const [selectedPath, setSelectedPath] = useState<string>();
+  const directoryActionRef = useRef<
+    ((directory: DirectoryState) => void) | undefined
+  >(undefined);
+  const browserSessionKey = draftKey ?? edit?.draftKey;
+  const [initialSession] = useState(() =>
+    getWorkspaceFileBrowserSession(browserSessionKey),
+  );
+  const [selectedPath, setSelectedPath] = useState<string | undefined>(
+    initialSession?.selectedPath,
+  );
+  const [regularFile, setRegularFile] = useState(
+    initialSession?.regularFile ?? false,
+  );
+  const [editing, setEditing] = useState<string | undefined>(
+    initialSession?.editing,
+  );
+  const [readOnlyPaths, setReadOnlyPaths] = useState(() => new Set<string>());
+  const [selectedSize, setSelectedSize] = useState<number>();
+  const lastDraftKeyRef = useRef(browserSessionKey);
+  const previousEditRef = useRef(Boolean(edit));
+  useEffect(() => {
+    if (browserSessionKey) lastDraftKeyRef.current = browserSessionKey;
+    if (edit) {
+      previousEditRef.current = true;
+      return;
+    }
+    if (!previousEditRef.current) return;
+    previousEditRef.current = false;
+    const previous = lastDraftKeyRef.current;
+    if (previous) {
+      clearWorkspaceFileDraftsForEdit(previous);
+      clearWorkspaceFileBrowserSession(previous);
+      lastDraftKeyRef.current = undefined;
+    }
+    setEditing(undefined);
+  }, [edit, browserSessionKey, editing]);
+  useEffect(() => {
+    if (!browserSessionKey) return;
+    setWorkspaceFileBrowserSession(browserSessionKey, {
+      selectedPath,
+      regularFile,
+      editing,
+    });
+  }, [browserSessionKey, selectedPath, regularFile, editing]);
+  const [previewRevision, setPreviewRevision] = useState(0);
   const hasPreview = selectedPath !== undefined;
   const [source, setSource] = useState(false);
   const [treeVisible, setTreeVisible] = useState(true);
@@ -160,13 +275,27 @@ export function WorkspaceFileBrowser({
   const [directories, setDirectories] = useState<DirectoryState[]>([]);
   const [menu, setMenu] = useState<{
     path: string;
-    kind: DaemonDirectoryEntry['kind'];
+    kind: DirectoryEntry['kind'];
     context: ContextMenuOpenContext;
   }>();
   const [actionError, setActionError] = useState<string>();
   const lifetimeRef = useRef<object | undefined>(undefined);
   // Pierre restores focus synchronously and can reenter Radix dismissal.
   const closingMenuRef = useRef(false);
+  useEffect(() => {
+    setSelectedSize(undefined);
+    if (!selectedPath || !regularFile || !actions.stat) return;
+    let active = true;
+    void actions.stat(selectedPath).then(
+      (info) => {
+        if (active) setSelectedSize(info.sizeBytes);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [actions, selectedPath, regularFile, version, previewRevision]);
 
   useEffect(() => {
     // Wait for the group to register the nonzero preview constraints.
@@ -198,9 +327,8 @@ export function WorkspaceFileBrowser({
     setDeletePath(undefined);
     setDeleting(false);
     const deletedPaths = new Set<string>();
-    const loads = new Map<string, object>();
-    const createdEntries = new Map<string, DaemonDirectoryEntry>();
-    const entries = new Map<string, DaemonDirectoryEntry>();
+    const createdEntries = new Map<string, DirectoryEntry>();
+    const entries = new Map<string, DirectoryEntry>();
     const cache = new Map<string, DirectoryState>();
     const hasDirectoryActions = Boolean(
       actions.createFile || actions.createDirectory || actions.deleteDirectory,
@@ -264,7 +392,14 @@ export function WorkspaceFileBrowser({
         const entry = path ? entries.get(path) : undefined;
         if (path && (entry?.kind === 'file' || entry?.kind === 'symlink')) {
           setSelectedPath(path);
+          setRegularFile(entry.kind === 'file');
           setSource(false);
+          setReadOnlyPaths((current) => {
+            if (!current.has(path)) return current;
+            const next = new Set(current);
+            next.delete(path);
+            return next;
+          });
         }
       },
     });
@@ -284,34 +419,40 @@ export function WorkspaceFileBrowser({
     const publish = () => {
       if (!disposed) setDirectories([...cache.values()]);
     };
-    const load = async (path: string) => {
-      if (disposed || cache.has(path)) return;
-      const request = {};
-      loads.set(path, request);
-      cache.set(path, { path });
+    const load = async (path: string, previous?: DirectoryState) => {
+      if (disposed || cache.get(path) !== previous) return;
+      const cursor = previous?.nextCursor;
+      const request = new AbortController();
+      cache.set(path, {
+        path,
+        request,
+        nextCursor: cursor,
+        empty: previous?.empty,
+      });
       publish();
       try {
-        const listing = await actions.listDirectory(path || '.');
-        if (disposed || loads.get(path) !== request) return;
+        const listing = await actions.listDirectory(path || '.', {
+          ...(cursor ? { cursor } : {}),
+          signal: request.signal,
+        });
+        if (request.signal.aborted) return;
         const mergedEntries = new Map(
           listing.entries.map((entry) => [entry.name, entry]),
         );
         for (const [createdPath, entry] of createdEntries) {
-          const parent = createdPath
-            .replace(/\/$/, '')
-            .split('/')
-            .slice(0, -1)
-            .join('/');
-          if (parent === path) mergedEntries.set(entry.name, entry);
+          if (parentDirectory(createdPath) === path)
+            mergedEntries.set(entry.name, entry);
         }
         const listedEntries = [...mergedEntries.values()].filter(
           (entry) =>
             !deletedPaths.has(`${path ? `${path}/` : ''}${entry.name}`),
         );
+        const nextCursor = listing.nextCursor;
         cache.set(path, {
           path,
-          empty: listedEntries.length === 0,
-          truncated: listing.truncated,
+          empty: listedEntries.length === 0 && cache.get(path)?.empty !== false,
+          truncated: listing.truncated || Boolean(nextCursor),
+          nextCursor: nextCursor !== cursor ? nextCursor : undefined,
         });
         const added = listedEntries.flatMap((entry) => {
           const child = `${path ? `${path}/` : ''}${entry.name}${entry.kind === 'directory' ? '/' : ''}`;
@@ -322,9 +463,11 @@ export function WorkspaceFileBrowser({
         const missing = added.filter((entry) => !tree.getItem(entry.path));
         if (missing.length) tree.batch(missing);
       } catch (error) {
-        if (disposed || loads.get(path) !== request) return;
+        if (request.signal.aborted) return;
         cache.set(path, {
           path,
+          nextCursor: cursor,
+          empty: cache.get(path)?.empty,
           error: error instanceof Error ? error.message : String(error),
         });
       }
@@ -343,9 +486,15 @@ export function WorkspaceFileBrowser({
         }
       }
     });
-    retryRef.current = (path) => {
-      cache.delete(path);
-      void load(path);
+    directoryActionRef.current = (directory) => {
+      const { path, request } = directory;
+      if (!request) {
+        void load(path, directory);
+      } else if (cache.get(path) === directory) {
+        request.abort();
+        cache.set(path, { ...directory, request: undefined, cancelled: true });
+        publish();
+      }
     };
     createdRef.current = (path, kind) => {
       const child = `${path}${kind === 'directory' ? '/' : ''}`;
@@ -355,7 +504,7 @@ export function WorkspaceFileBrowser({
           selected?.startsWith(child) ? undefined : selected,
         );
       }
-      const entry: DaemonDirectoryEntry = {
+      const entry: DirectoryEntry = {
         name: path.split('/').at(-1)!,
         kind,
         ignored: false,
@@ -380,10 +529,10 @@ export function WorkspaceFileBrowser({
           createdEntries.delete(key);
         }
       }
-      for (const key of cache.keys()) {
+      for (const [key, directory] of cache) {
         if (key === path || key.startsWith(child)) {
+          directory.request?.abort();
           cache.delete(key);
-          loads.delete(key);
         }
       }
       if (tree.getItem(child)) tree.remove(child, { recursive: true });
@@ -407,7 +556,7 @@ export function WorkspaceFileBrowser({
       deletedPaths.delete(path);
       const parent = parentDirectory(path);
       if (!entries.has(path)) {
-        const entry: DaemonDirectoryEntry = {
+        const entry: DirectoryEntry = {
           name: path.split('/').at(-1)!,
           kind: 'file',
           ignored: false,
@@ -423,13 +572,14 @@ export function WorkspaceFileBrowser({
     void load('');
     return () => {
       disposed = true;
+      for (const directory of cache.values()) directory.request?.abort();
       if (lifetimeRef.current === lifetime) lifetimeRef.current = undefined;
       observer.disconnect();
       unsubscribe();
       tree.cleanUp();
       host.replaceChildren();
       treeRef.current = undefined;
-      retryRef.current = undefined;
+      directoryActionRef.current = undefined;
       createdRef.current = undefined;
       deletedRef.current = undefined;
       uploadedRef.current = undefined;
@@ -655,19 +805,32 @@ export function WorkspaceFileBrowser({
     }
   };
 
+  const downloadActions = canDownload(actions) ? actions : undefined;
   const separator = /^(?:[a-z]:[\\/]|\\\\)/i.test(workspaceCwd) ? '\\' : '/';
-  const absolutePath = (path: string) =>
-    path
+  const hasAbsolutePath =
+    downloadActions && (separator === '\\' || workspaceCwd.startsWith('/'));
+  const displayPath = (path: string) => {
+    if (!hasAbsolutePath) return path || workspaceCwd;
+    return path
       ? `${workspaceCwd.replace(separator === '\\' ? /[\\/]+$/ : /\/+$/, '')}${separator}${path.replaceAll('/', separator)}`
       : workspaceCwd;
+  };
   const workspaceName = formatFileName(
-    workspaceCwd.split(/[\\/]/).filter(Boolean).at(-1) ?? workspaceCwd,
+    hasAbsolutePath
+      ? (workspaceCwd.split(/[\\/]/).filter(Boolean).at(-1) ?? workspaceCwd)
+      : workspaceCwd,
   );
-  const absoluteMenuPath = absolutePath(menu?.path ?? '');
   const canPreview =
-    selectedPath && /\.(?:md|markdown|html?)$/i.test(selectedPath);
+    onOpenPreview &&
+    selectedPath &&
+    /\.(?:md|markdown|html?)$/i.test(selectedPath);
   const notices = directories.filter(
-    (directory) => directory.error || directory.empty || directory.truncated,
+    (directory) =>
+      directory.request ||
+      directory.cancelled ||
+      directory.error !== undefined ||
+      directory.empty ||
+      directory.truncated,
   );
   return (
     <section
@@ -758,27 +921,30 @@ export function WorkspaceFileBrowser({
               </>
             ) : (
               <>
-                {(/\.(?:md|markdown|html?)$/i.test(menu.path) ||
-                  getImageMimeTypeFromPath(menu.path) ||
-                  isExcelFile(menu.path) ||
-                  isDocxFile(menu.path) ||
-                  isPdfArtifact({ workspacePath: menu.path })) && (
+                {onOpenPreview &&
+                  (/\.(?:md|markdown|html?)$/i.test(menu.path) ||
+                    getImageMimeTypeFromPath(menu.path) ||
+                    isDelimitedTableFile(menu.path) ||
+                    isExcelFile(menu.path) ||
+                    isDocxFile(menu.path) ||
+                    isPdfArtifact({ workspacePath: menu.path })) && (
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        void runMenuAction(() => onOpenPreview(menu.path), true)
+                      }
+                    >
+                      {t('attachment.showPreview')}
+                    </DropdownMenuItem>
+                  )}
+                {onReferenceFile && (
                   <DropdownMenuItem
                     onSelect={() =>
-                      void runMenuAction(() => onOpenPreview(menu.path), true)
+                      void runMenuAction(() => onReferenceFile(menu.path), true)
                     }
                   >
-                    {t('attachment.showPreview')}
+                    {t('files.reference')}
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuItem
-                  disabled={!onReferenceFile}
-                  onSelect={() =>
-                    void runMenuAction(() => onReferenceFile?.(menu.path), true)
-                  }
-                >
-                  {t('files.reference')}
-                </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() =>
                     void runMenuAction(() => writeClipboardText(menu.path))
@@ -786,30 +952,34 @@ export function WorkspaceFileBrowser({
                 >
                   {t('files.copyRelativePath')}
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() =>
-                    void runMenuAction(() =>
-                      writeClipboardText(absoluteMenuPath),
-                    )
-                  }
-                >
-                  {t('files.copyAbsolutePath')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => {
-                    const lifetime = lifetimeRef.current;
-                    void runMenuAction(() =>
-                      downloadWorkspaceFile(
-                        actions,
-                        menu.path,
-                        undefined,
-                        () => lifetimeRef.current !== lifetime,
-                      ),
-                    );
-                  }}
-                >
-                  {t('common.download')}
-                </DropdownMenuItem>
+                {hasAbsolutePath && (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void runMenuAction(() =>
+                        writeClipboardText(displayPath(menu.path)),
+                      )
+                    }
+                  >
+                    {t('files.copyAbsolutePath')}
+                  </DropdownMenuItem>
+                )}
+                {downloadActions && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      const lifetime = lifetimeRef.current;
+                      void runMenuAction(() =>
+                        downloadWorkspaceFile(
+                          downloadActions,
+                          menu.path,
+                          undefined,
+                          () => lifetimeRef.current !== lifetime,
+                        ),
+                      );
+                    }}
+                  >
+                    {t('common.download')}
+                  </DropdownMenuItem>
+                )}
                 {menu.kind === 'file' && actions.deleteWorkspaceFile && (
                   <DropdownMenuItem
                     variant="destructive"
@@ -864,7 +1034,7 @@ export function WorkspaceFileBrowser({
             </DialogTitle>
             <DialogDescription className="break-all">
               {t('files.destination')}:{' '}
-              {safeDisplayText(absolutePath(createTarget?.parent ?? ''))}
+              {safeDisplayText(displayPath(createTarget?.parent ?? ''))}
             </DialogDescription>
           </DialogHeader>
           <form
@@ -942,7 +1112,7 @@ export function WorkspaceFileBrowser({
               <span className="mt-2 block break-all font-medium text-foreground">
                 {safeDisplayText(
                   deleteKind === 'file'
-                    ? absolutePath(deletePath ?? '')
+                    ? displayPath(deletePath ?? '')
                     : deletePath,
                 )}
               </span>
@@ -976,14 +1146,48 @@ export function WorkspaceFileBrowser({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {editing && edit && (
+        <Suspense fallback={<span role="status">{t('common.loading')}</span>}>
+          <WorkspaceFileEditor
+            path={editing}
+            edit={edit}
+            onSaved={() => setPreviewRevision((value) => value + 1)}
+            onReadOnly={(path) =>
+              setReadOnlyPaths((current) => {
+                if (current.has(path)) return current;
+                const next = new Set(current);
+                next.add(path);
+                return next;
+              })
+            }
+            onClose={() => setEditing(undefined)}
+          />
+        </Suspense>
+      )}
       <header className={styles.toolbar}>
         <span
           className={styles.path}
-          title={formatFileName(absolutePath(selectedPath ?? ''))}
+          title={formatFileName(displayPath(selectedPath ?? ''))}
         >
           {workspaceName}
           {selectedPath && <> / {formatFileName(selectedPath)}</>}
         </span>
+        {edit &&
+          regularFile &&
+          selectedPath &&
+          !readOnlyPaths.has(selectedPath) &&
+          (selectedSize === undefined ||
+            selectedSize <= WORKSPACE_FILE_EDIT_MAX_BYTES) && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('files.edit')}
+              title={t('files.edit')}
+              onClick={() => setEditing(selectedPath)}
+            >
+              <PencilIcon />
+            </Button>
+          )}
         {canPreview && (
           <Button
             variant="ghost"
@@ -1019,7 +1223,12 @@ export function WorkspaceFileBrowser({
         <Button
           variant="ghost"
           size="icon-sm"
-          onClick={() => setVersion((value) => value + 1)}
+          onClick={() => {
+            setReadOnlyPaths((current) =>
+              current.size ? new Set<string>() : current,
+            );
+            setVersion((value) => value + 1);
+          }}
           aria-label={t('common.refresh')}
           title={t('common.refresh')}
         >
@@ -1113,7 +1322,8 @@ export function WorkspaceFileBrowser({
             data-testid="workspace-file-content"
             hidden={!hasPreview}
           >
-            {selectedPath && renderPreview(selectedPath, source, version)}
+            {selectedPath &&
+              renderPreview(selectedPath, source, version + previewRevision)}
           </div>
         </ResizablePanel>
         <ResizableHandle
@@ -1226,34 +1436,55 @@ export function WorkspaceFileBrowser({
             )}
             {notices.length > 0 && (
               <div className={styles.notices}>
-                {notices.map((directory) => (
-                  <div key={directory.path}>
-                    <span>
-                      {directory.path
-                        ? formatFileName(directory.path)
-                        : t('files.title')}
-                      :{' '}
-                    </span>
-                    {directory.empty && (
-                      <span>{t('files.emptyDirectory')}</span>
-                    )}
-                    {directory.truncated && (
-                      <span role="status">{t('files.truncated')}</span>
-                    )}
-                    {directory.error && (
-                      <>
-                        <span role="alert">{directory.error}</span>
+                {notices.map((directory) => {
+                  const {
+                    path,
+                    request,
+                    error,
+                    cancelled,
+                    nextCursor,
+                    truncated,
+                  } = directory;
+                  const label = path ? formatFileName(path) : t('files.title');
+                  const action = request
+                    ? 'common.cancel'
+                    : error !== undefined || cancelled
+                      ? 'common.retry'
+                      : nextCursor
+                        ? 'files.loadMore'
+                        : undefined;
+                  return (
+                    <div key={path} role="group" aria-label={label}>
+                      <span>{label}: </span>
+                      {error !== undefined ? (
+                        <span role="alert">
+                          {error || t('files.loadFailed')}
+                        </span>
+                      ) : request ? (
+                        <span role="status">{t('common.loading')}</span>
+                      ) : cancelled ? (
+                        <span role="status">{t('request.cancelled')}</span>
+                      ) : truncated ? (
+                        <span role="status">
+                          {t('files.incompleteDirectory')}
+                        </span>
+                      ) : (
+                        <span>{t('files.emptyDirectory')}</span>
+                      )}
+                      {action && (
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => retryRef.current?.(directory.path)}
+                          onClick={() =>
+                            directoryActionRef.current?.(directory)
+                          }
                         >
-                          {t('common.retry')}
+                          {t(action)}
                         </Button>
-                      </>
-                    )}
-                  </div>
-                ))}
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
             {treeVisible && uploadProgress}

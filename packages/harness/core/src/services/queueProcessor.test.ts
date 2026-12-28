@@ -243,4 +243,33 @@ describe('queueProcessor', () => {
     await vi.waitFor(() => expect(observed).toHaveLength(2));
     expect(observed).toEqual([undefined, undefined]);
   });
+
+  it('splits a batch before a subsequent command carrying selectedSkills', async () => {
+    enqueue({ prompt: 'first', commandMode: 'prompt' });
+    enqueue({
+      prompt: 'second with skill',
+      commandMode: 'prompt',
+      selectedSkills: [{ name: 'my-skill' }],
+    });
+    enqueue({ prompt: 'third', commandMode: 'prompt' });
+
+    const firstResult = processQueue();
+    expect(firstResult.processed).toBe(true);
+    expect(executeInput).toHaveBeenCalledTimes(1);
+    expect(executeInput.mock.calls[0][0].map((c) => c.prompt)).toEqual([
+      'first',
+    ]);
+    expect(getCommandQueueLength()).toBe(2);
+
+    await vi.waitFor(() => expect(queryGuard.isActive).toBe(false));
+
+    const secondResult = processQueue();
+    expect(secondResult.processed).toBe(true);
+    expect(executeInput).toHaveBeenCalledTimes(2);
+    expect(executeInput.mock.calls[1][0].map((c) => c.prompt)).toEqual([
+      'second with skill',
+      'third',
+    ]);
+    expect(getCommandQueueLength()).toBe(0);
+  });
 });

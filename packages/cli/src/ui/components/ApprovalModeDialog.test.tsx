@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { LoadedSettings } from '../../config/settings.js';
 import type { SettingScope } from '../../config/settings.js';
 import { renderWithProviders } from '../../test-utils/render.js';

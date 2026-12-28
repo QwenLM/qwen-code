@@ -2,6 +2,8 @@
 
 [English](token-usage-trend.md) | [简体中文](token-usage-trend.zh-CN.md)
 
+> **Note:** The per-request 5-neighbor median trend chart (D4–D5) has been superseded by the 30-interval time-windowed efficiency view in [Web Shell usage efficiency](usage-efficiency.md). Success rate (D1), model palette (D2), and core per-model sample retention (D3) remain active.
+
 ## Status and scope
 
 Implemented in two steps:

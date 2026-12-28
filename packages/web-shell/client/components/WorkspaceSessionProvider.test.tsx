@@ -628,7 +628,7 @@ describe('WorkspaceSessionProvider targets', () => {
     window.history.replaceState(null, '', '/?managed=1');
     // Capabilities present but without the standalone feature: the resolver
     // effect early-returns, so the managed view must render before the
-    // resolution gates instead of stranding on "Resolving session…".
+    // resolution gates instead of stranding on "Opening conversation...".
     await act(async () => {
       root.render(
         <WorkspaceSessionProvider
@@ -641,7 +641,7 @@ describe('WorkspaceSessionProvider targets', () => {
 
     expect(mocks.providerMounts).toBe(1);
     expect(mocks.getStandaloneSession).not.toHaveBeenCalled();
-    expect(container.textContent).not.toContain('Resolving session');
+    expect(container.textContent).not.toContain('Opening conversation');
   });
 
   it('skips the resolution ladder for a managed view even when the daemon advertises standalone sessions', async () => {

@@ -204,6 +204,29 @@ it('keeps the derived clientId within the daemon limit for a details tab', async
   expect((clientId as string).length).toBeLessThanOrEqual(128);
 });
 
+it('bounds and sanitizes the derived clientId for long or special-character async toolCallIds', async () => {
+  const parentId = 'da424824-c6a7-4ce5-a5fd-9b12c9255bef';
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  for (const toolCallId of ['call_' + 'x'.repeat(80), 'call/foo+bar=1|2']) {
+    await act(async () => {
+      renderSideTask({
+        tabId: `side-task:details:${toolCallId}`,
+        parentSessionId: parentId,
+        sessionId: '7f4e9d38-2b1a-4c6e-9a8d-1f2e3d4c5b6a',
+      });
+      await Promise.resolve();
+    });
+
+    const clientId = providerProps.current?.['clientId'];
+    expect(typeof clientId).toBe('string');
+    expect((clientId as string).length).toBeLessThanOrEqual(128);
+    expect(clientId).toMatch(/^[A-Za-z0-9._:-]+$/);
+  }
+});
+
 it('does not report a failed creation after the draft unmounts', async () => {
   let rejectCreation: ((error: Error) => void) | undefined;
   const createSession = vi.fn(

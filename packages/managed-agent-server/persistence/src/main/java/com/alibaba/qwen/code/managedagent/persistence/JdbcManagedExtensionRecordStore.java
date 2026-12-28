@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.Body;
@@ -35,6 +36,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
@@ -69,7 +71,7 @@ import java.util.regex.Pattern;
  */
 @Repository
 public class JdbcManagedExtensionRecordStore
-        implements ManagedExtensionRecordStore {
+        implements ManagedExtensionRecordStore, ManagedExtensionRecordReader {
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory
                     .builder().streamReadConstraints(StreamReadConstraints
                             .builder().maxNestingDepth(ManagedSessionStoreModels
@@ -133,9 +135,17 @@ public class JdbcManagedExtensionRecordStore
     private final ManagedMcpSettingsProjection mcpSettingsProjection;
     private final ManagedSkillActivationProjection skillActivationProjection;
     private JdbcJournalPacks packs;
+    private ToolPublicationObjectStore objects;
 
     @Autowired(required = false)
     void setJournalPacks(JdbcJournalPacks packs) { this.packs = packs; }
+
+    @Autowired(required = false)
+    void setObjectStore(ObjectProvider<ToolPublicationObjectStore> objects) {
+        this.objects = objects == null ? null : objects.getIfAvailable();
+    }
+
+    void setObjectStore(ToolPublicationObjectStore objects) { this.objects = objects; }
 
     JdbcJournalPacks journalPacks() { return packs; }
 
@@ -207,15 +217,16 @@ public class JdbcManagedExtensionRecordStore
         return ManagedExtensionAgentLaunch.readContributions(this, tenantId, sessionId, ref);
     }
 
-    public Map<String, WebShellModelContext> findModelContexts(
-            String tenantId, List<String> sessionIds) {
+    public Map<String, WebShellModelContext> findModelContexts(String tenantId, List<String> sessionIds) {
         return findModelContexts(jdbc, tenantId, sessionIds);
     }
-
     public ModelDiagnostics findModelDiagnostics(String tenantId, String sessionId) {
         return modelDiagnostics.findModelDiagnostics(tenantId, sessionId);
     }
-
+    @Override
+    public Long countSessionTurns(String tenantId, String sessionId) {
+        return modelDiagnostics.countSessionTurns(tenantId, sessionId);
+    }
     public JsonNode findActivityStatistics(String tenantId, String sessionId) {
         return activityDiagnostics.find(tenantId, sessionId,
                 ManagedActivityDiagnostics.STATS, "latest");
@@ -328,35 +339,8 @@ public class JdbcManagedExtensionRecordStore
 
     StoredResource readResource(String tenantId, String sessionId,
             String resourceId) {
-        // Agent configuration and inherited extension packages are published once and stay
-        // PUBLISHED for the Session's whole life: JournalResourceWrites.publishAgentResource
-        // writes that state and no writer ever promotes those kinds to REFERENCED. The
-        // transaction reader already treats PUBLISHED as their committed terminal state
-        // (JournalStoreRows.storedResource / verifyStoredResource), so this record reader must
-        // answer the same question the same way -- it asks that reader's own predicate,
-        // JournalStoreRows.settledPublishedConfiguration, instead of restating the kind
-        // whitelist and its per-kind byte bounds in SQL where the two copies could drift.
-        // Every other kind still has to be REFERENCED.
-        // The capture guards mirror that reader too: a deletion intent is refused outright, and a
-        // non-NULL capture_state is refused unless it is VERIFIED. VERIFIED must stay readable --
-        // ToolPublicationAdmissionStore.referenceCapturedResource promotes a captured receipt to
-        // REFERENCED and MYSQL_INLINE without clearing it, while quarantine later sets QUARANTINED
-        // on that same row and both readers refuse it.
-        JournalStoreRows.ResourceRow resource = jdbc.query(
-                                "SELECT " + ManagedSchemaProjection.RESOURCE.columns() + " FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND (state = 'REFERENCED' OR state = 'PUBLISHED') AND storage_kind = 'MYSQL_INLINE' AND object_key IS NULL AND object_version_id IS NULL AND encryption_key_id IS NULL AND (capture_state IS NULL OR capture_state = 'VERIFIED') AND deletion_operation_ref IS NULL",
-                (result, row) -> JournalStoreRows.resourceRow(result),
-                tenantId, sessionId, resourceId).stream()
-                .filter(candidate -> "REFERENCED".equals(candidate.state())
-                        || JournalStoreRows.settledPublishedConfiguration(candidate))
-                .findFirst()
-                .orElseThrow(() -> rejected("Missing committed MCP resource."));
-        require(resource.bytes() != null
-                && resource.bytes().length == resource.byteLength()
-                && sha256(resource.bytes()).equals(resource.digest()),
-                "The committed MCP resource is corrupt.");
-        return new StoredResource(resource.resourceId(), resource.kind(),
-                resource.schemaVersion(), resource.byteLength(),
-                resource.digest(), resource.bytes());
+        return SessionResourceObjectReader.readExtensionResource(
+                jdbc, objects, tenantId, sessionId, resourceId);
     }
 
     /**
@@ -476,7 +460,7 @@ public class JdbcManagedExtensionRecordStore
             if ("history_maintenance".equals(domain)) {
                 JsonNode maintenance = readBody(resources.apply(payload.path("recordRef").path("resourceId").asText()));
                 ManagedHistoryMaintenanceRecords.requireRecord(maintenance);
-                if (maintenance.path("schemaVersion").asInt() == 2 && !maintenance.path("modelStatsRef").isNull()) {
+                if (maintenance.path("schemaVersion").asInt() >= 2 && !maintenance.path("modelStatsRef").isNull()) {
                     modelDiagnostics.projectModelStatistics(tenantId, workspaceId, sessionId, event,
                             maintenance.path("modelStatsRef"), resources, occurredAt);
                 }
@@ -846,20 +830,27 @@ public class JdbcManagedExtensionRecordStore
         return "intent".equals(execution) && !List.of("intent", "not_started_proven").contains(after.path("execution").asText());
     }
 
-    public TaskPage listTasks(String tenantId, String sessionId,
-            Long beforeCreatedAt, String beforeTaskId, int limit) {
+    public TaskPage listTasks(String tenantId, String sessionId, Long beforeCreatedAt, String beforeTaskId, int limit) {
         return ManagedExtensionQueries.tasks(jdbc, tenantId, sessionId, beforeCreatedAt, recordKey(beforeTaskId), limit, false,
                 (result, row) -> taskRow(result, tenantId, sessionId));
     }
 
-    public TaskPage listChildTasks(String tenantId, String sessionId,
-            Long beforeCreatedAt, String beforeTaskId, int limit) {
+    @Override
+    public List<TaskRow> listUsageTasks(String tenantId, String sessionId, int limit) {
+        return ManagedExtensionQueries.usageTasks(jdbc, tenantId, sessionId, limit, (r, i) -> taskRow(r, tenantId, sessionId));
+    }
+
+    @Override
+    public TaskPage listChildRuns(String tenantId, String sessionId, int limit) {
+        return ManagedExtensionQueries.childRunTasks(jdbc, tenantId, sessionId, limit, (r, i) -> taskRow(r, tenantId, sessionId));
+    }
+
+    public TaskPage listChildTasks(String tenantId, String sessionId, Long beforeCreatedAt, String beforeTaskId, int limit) {
         return ManagedExtensionQueries.tasks(jdbc, tenantId, sessionId, beforeCreatedAt, recordKey(beforeTaskId), limit, true,
                 (result, row) -> taskRow(result, tenantId, sessionId));
     }
 
-    public Optional<TaskRow> findTask(String tenantId, String sessionId,
-            String taskId) {
+    public Optional<TaskRow> findTask(String tenantId, String sessionId, String taskId) {
         return ManagedExtensionQueries.task(jdbc, tenantId, sessionId, recordKey(taskId),
                 (result, row) -> taskRow(result, tenantId, sessionId));
     }

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -8,6 +8,9 @@ import {
 const workspaceCwd = '/tmp/pr-decision-e2e/project';
 const sessionId = 'pr-decision-session';
 const prUrl = 'https://github.com/QwenLM/qwen-code/pull/17417';
+// WebKit may report a nominal 44px control edge a few micro-pixels short after
+// rasterisation; tolerate that rounding without lowering the touch target.
+const TOUCH_TARGET_EPS_PX = 0.05;
 
 test('makes a self-contained mobile PR decision and refreshes through daemon @smoke', async ({
   page,
@@ -175,12 +178,10 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
 
   const primary = sheet.locator('[data-web-shell-session-pr-primary="ci"]');
   await expect(primary).toBeVisible();
-  await expect(primary).toContainText('CI failing (2)');
+  await expect(primary).toContainText('Checks failing (2)');
   await expect(primary.locator('a')).toHaveCount(0);
   const details = sheet.locator('[data-web-shell-pr-attention-details]');
-  await expect(details.locator('[data-pr-signal="ci"]')).toContainText(
-    'CI failing (2)',
-  );
+  await expect(details.locator('[data-pr-signal="ci"]')).toHaveCount(0);
   await expect(details.locator('[data-pr-signal="ci_pending"]')).toContainText(
     'Checks pending (3)',
   );
@@ -205,7 +206,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
   const refresh = sheet.getByRole('button', { name: 'Refresh PR #17417' });
   const refreshBox = await refresh.boundingBox();
   expect(refreshBox).not.toBeNull();
-  expect(refreshBox!.height).toBeGreaterThanOrEqual(44);
+  expect(refreshBox!.height).toBeGreaterThanOrEqual(44 - TOUCH_TARGET_EPS_PX);
 
   await testInfo.attach(`pr-decision-${testInfo.project.name}-mixed`, {
     body: await sheet.screenshot(),
@@ -234,7 +235,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
   await expect(
     sheet.getByRole('link', { name: 'Pull Request #44 · Merged' }),
   ).toBeVisible();
-  await expect(sheet).toContainText('CI failing (3)');
+  await expect(sheet).toContainText('Checks failing (3)');
   await expect(sheet).toContainText('CI / types');
   await expect(sheet).toContainText('Remote head ccccccc');
   await expect(sheet).not.toContainText('Remote head aaaaaaa');
@@ -249,7 +250,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
   await expect(
     sheet.locator('[data-web-shell-session-pr-refresh-error]'),
   ).not.toContainText('/workspaces/');
-  await expect(sheet).toContainText('CI failing (3)');
+  await expect(sheet).toContainText('Checks failing (3)');
   await expect(sheet).toContainText('Remote head ccccccc');
   await expect(sheet).toBeVisible();
   expect(scenario.sessions[0]!.prs).toHaveLength(2);
@@ -271,7 +272,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
   });
 });
 
-test('promotes remaining open PR when latest PRs are merged and collapses terminal PRs in mobile sheet @smoke', async ({
+test('promotes remaining open PR when latest PRs are merged and collapses terminal PRs in mobile sheet', async ({
   page,
 }, testInfo) => {
   const observedAt = new Date().toISOString();
@@ -345,17 +346,20 @@ test('promotes remaining open PR when latest PRs are merged and collapses termin
     .first();
   await expect(targetRow).toBeVisible();
 
-  // Sidebar badge promotes #17417 over the later merged/closed PRs (#44, #43).
-  const badge = targetRow.locator('a[data-web-shell-pr-badge]').first();
-  await expect(badge).toHaveAttribute('href', prUrl);
+  // Sidebar badge promotes #17417 over the later merged/closed PRs (#44, #43)
+  // and opens the Action Sheet directly instead of navigating away to GitHub.
+  const badge = targetRow.locator('button[data-web-shell-pr-badge]').first();
+  await expect(badge).toBeVisible();
+  await expect(targetRow.locator('a[data-web-shell-pr-badge]')).toHaveCount(0);
   await expect(badge).toContainText('#17417 +2');
   await expect(badge.locator('[data-pr-signal="ci"]')).toBeVisible();
 
-  await targetRow
-    .getByRole('button', { name: 'More actions', exact: true })
-    .tap();
+  await badge.tap();
   const sheet = page.locator('[data-web-shell-session-action-sheet]');
   await expect(sheet).toBeVisible();
+  await expect(
+    sheet.locator(`[data-web-shell-session-pr-open-console="17417"]`),
+  ).toBeVisible();
 
   // Active PR #17417 is immediately visible at the top; 2 terminal PRs collapse.
   const groups = sheet.locator('[data-web-shell-session-pr-group]');
@@ -371,7 +375,7 @@ test('promotes remaining open PR when latest PRs are merged and collapses termin
 
   const toggleBox = await toggle.boundingBox();
   expect(toggleBox).not.toBeNull();
-  expect(toggleBox!.height).toBeGreaterThanOrEqual(44);
+  expect(toggleBox!.height).toBeGreaterThanOrEqual(44 - TOUCH_TARGET_EPS_PX);
 
   const collapsedGeometry = await sheet.evaluate((element) => ({
     viewportWidth: window.innerWidth,

@@ -120,6 +120,12 @@ The private Hosted API adds `GET /session/:id/files/history` and
 Both are live-session-owner scoped and require the existing client identity;
 undo additionally requires an idle, writable, unblocked file-tool Session.
 Closing, busy or recovering owners refuse undo before acquiring a runtime.
+While a file rewind is active, an untargeted `POST /session/:id/cancel` is
+refused with `409 hosted_file_rewind_active` instead of appending a turn
+cancellation event for the rewind request ID. Targeted cancellation keeps its
+earlier outcomes: naming the rewind request ID returns
+`409 hosted_cancel_identity_mismatch`, and an already-settled target still
+returns 204. Normal prompt cancellation is unchanged.
 The request uses its own acquired runtime Session and restores the saved state.
 Workspace busy/unavailable returns a retryable 409. A definite bind refusal
 releases the acquired runtime and returns `409 hosted_file_history_refused`
@@ -163,10 +169,12 @@ for older records; null, malformed entries and unsupported fields are refused.
 An invalid record follows the existing read/recovery error paths before effects.
 The provider boundary also refuses rewind outcomes with duplicate or untracked
 changed paths, a missing requested snapshot, or changed paths on conflict before
-a receipt can be persisted. Unknown effects keep the readable pending record and
-existing recovery boundary. Receipt errors identify the index and failed rule;
-load and history-read failures log the cause server-side without changing client
-error codes or exposing validation details.
+a receipt can be persisted, naming the specific failed rule in its protocol
+error. Unknown effects keep the readable pending record and existing recovery
+boundary, and rewind recovery logs include the Broker's refusal reason (on one
+sanitized line) without changing client error codes. Receipt errors identify the
+index and failed rule; load and history-read failures log the cause server-side
+without changing client error codes or exposing validation details.
 
 Receipts are immutable historical outcomes, not a description of current file
 contents. Later undo and Write/Edit commits preserve them in order, and replay
@@ -181,10 +189,9 @@ prompt at 100 snapshots, and rewind passes `truncateHistory = false`. Future
 retention or pruning must remove receipts referencing evicted prompts or paths
 in the same durable commit, preserving replay for all retained receipts.
 
-This follow-up changes validation and disclosure only. Retention, pruning,
-same-prompt reconciliation, cancellation during undo, I/O optimization and
-operator recovery for unknown/partial effects remain separate work. No backup
-is deleted and no lease timeout authorizes another writer.
+Retention, pruning, same-prompt reconciliation, I/O optimization and operator
+recovery for unknown/partial effects remain separate work under #13124. No
+backup is deleted and no lease timeout authorizes another writer.
 
 ## Deployment and rollout
 

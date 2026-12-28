@@ -205,6 +205,7 @@ const WRITE_SCENARIOS: WriteScenario[] = [
 
     await rig.setup(`external-context-mem0-write-${scenario.approvalMode}`, {
       settings: {
+        ui: { enableFollowupSuggestions: false },
         memory: {
           enableManagedAutoMemory: false,
           enableManagedAutoDream: false,

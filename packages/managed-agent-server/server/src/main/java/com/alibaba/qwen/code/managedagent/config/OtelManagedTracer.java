@@ -25,6 +25,7 @@ final class OtelManagedTracer implements ManagedTracer {
     private static final String INSTRUMENTATION_NAME = "qwen-managed-agent-server";
     private static final String MDC_TRACE_ID = "traceId";
     private static final String MDC_SPAN_ID = "spanId";
+    private static final String MDC_REQUEST_ID = "requestId";
     private static final int MAX_ERROR_MESSAGE_LENGTH = 256;
     private static final W3CTraceContextPropagator PROPAGATOR = W3CTraceContextPropagator.getInstance();
     private static final TextMapGetter<Map<String, String>> MAP_GETTER = new TextMapGetter<>() {
@@ -78,8 +79,9 @@ final class OtelManagedTracer implements ManagedTracer {
             return null;
         }
         Context captured = Context.current();
+        String capturedRequestId = MDC.get(MDC_REQUEST_ID);
         return () -> {
-            try (io.opentelemetry.context.Scope ignored = activateContext(captured)) {
+            try (io.opentelemetry.context.Scope ignored = activateContext(captured, capturedRequestId, true)) {
                 task.run();
             }
         };
@@ -91,8 +93,9 @@ final class OtelManagedTracer implements ManagedTracer {
             return null;
         }
         Context captured = Context.current();
+        String capturedRequestId = MDC.get(MDC_REQUEST_ID);
         return () -> {
-            try (io.opentelemetry.context.Scope ignored = activateContext(captured)) {
+            try (io.opentelemetry.context.Scope ignored = activateContext(captured, capturedRequestId, true)) {
                 return task.call();
             }
         };
@@ -104,8 +107,9 @@ final class OtelManagedTracer implements ManagedTracer {
             return null;
         }
         Context captured = Context.current();
+        String capturedRequestId = MDC.get(MDC_REQUEST_ID);
         return () -> {
-            try (io.opentelemetry.context.Scope ignored = activateContext(captured)) {
+            try (io.opentelemetry.context.Scope ignored = activateContext(captured, capturedRequestId, true)) {
                 return task.get();
             }
         };
@@ -114,33 +118,46 @@ final class OtelManagedTracer implements ManagedTracer {
     @Override
     public Executor inCurrentContext() {
         Context captured = Context.current();
+        String capturedRequestId = MDC.get(MDC_REQUEST_ID);
         return task -> {
-            try (io.opentelemetry.context.Scope ignored = activateContext(captured)) {
+            try (io.opentelemetry.context.Scope ignored = activateContext(captured, capturedRequestId, true)) {
                 task.run();
             }
         };
     }
 
     private static io.opentelemetry.context.Scope activateContext(Context context) {
-        io.opentelemetry.context.Scope otelScope = context.makeCurrent();
-        SpanContext spanContext = Span.fromContext(context).getSpanContext();
+        return activateContext(context, null, false);
+    }
+
+    private static io.opentelemetry.context.Scope activateContext(
+            Context context, String propagatedRequestId, boolean propagateRequestId) {
+        // Capture existing MDC BEFORE context.makeCurrent() because Spring Boot's
+        // Slf4JEventListener mutates MDC synchronously on attach.
         String previousTraceId = MDC.get(MDC_TRACE_ID);
         String previousSpanId = MDC.get(MDC_SPAN_ID);
-        boolean updatedMdc = false;
+        String previousRequestId = propagateRequestId ? MDC.get(MDC_REQUEST_ID) : null;
+        io.opentelemetry.context.Scope otelScope = context.makeCurrent();
+        SpanContext spanContext = Span.fromContext(context).getSpanContext();
         if (spanContext.isValid()) {
             MDC.put(MDC_TRACE_ID, spanContext.getTraceId());
             MDC.put(MDC_SPAN_ID, spanContext.getSpanId());
-            updatedMdc = true;
+        } else {
+            MDC.remove(MDC_TRACE_ID);
+            MDC.remove(MDC_SPAN_ID);
         }
-        boolean restoreMdc = updatedMdc;
+        if (propagateRequestId) {
+            restoreMdcKey(MDC_REQUEST_ID, propagatedRequestId);
+        }
         return () -> {
             try {
-                if (restoreMdc) {
-                    restoreMdcKey(MDC_TRACE_ID, previousTraceId);
-                    restoreMdcKey(MDC_SPAN_ID, previousSpanId);
-                }
-            } finally {
                 otelScope.close();
+            } finally {
+                restoreMdcKey(MDC_TRACE_ID, previousTraceId);
+                restoreMdcKey(MDC_SPAN_ID, previousSpanId);
+                if (propagateRequestId) {
+                    restoreMdcKey(MDC_REQUEST_ID, previousRequestId);
+                }
             }
         };
     }
@@ -312,8 +329,13 @@ final class OtelManagedTracer implements ManagedTracer {
         @Override
         public SpanHandle recordError(Throwable error) {
             if (error != null) {
-                span.recordException(error);
-                setError(error.getClass().getSimpleName(), error.getMessage());
+                Throwable cause = ManagedTracer.unwrapFailure(error);
+                span.recordException(cause);
+                String code = ManagedTracer.errorCodeOf(cause);
+                if (code != null) {
+                    span.setAttribute("managed_agent.error_code", code);
+                }
+                setError(cause.getClass().getSimpleName(), cause.getMessage());
             }
             return this;
         }

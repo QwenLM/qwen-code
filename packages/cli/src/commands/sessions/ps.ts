@@ -13,11 +13,11 @@
  */
 
 import type { CommandModule, Argv } from 'yargs';
+import type { SessionRegistryRecord } from '@qwen-code/qwen-code-core';
 import {
   describeSessionKind,
   listLiveSessions,
-  type SessionRegistryRecord,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-registry.js';
 import stringWidth from 'string-width';
 import { listAgentViewSessionStates } from '../../agent-view/supervisor-store.js';
 import {

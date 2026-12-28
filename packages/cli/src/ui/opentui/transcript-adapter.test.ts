@@ -12,6 +12,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { slimToolResultDisplay } from '@qwen-code/qwen-code-core/utils/tool-result-display-envelope.js';
 import { transcriptToEvents } from './transcript-adapter.js';
 import { MID_TURN_USER_MESSAGE_PREFIX } from '../../utils/midTurnUserMessage.js';
 
@@ -143,6 +144,32 @@ describe('transcriptToEvents resumed tool calls', () => {
       { type: 'tool-end', id: 'c2', success: true, summary: 'ok' },
       { type: 'done' },
     ]);
+  });
+
+  it('restores an enveloped tool result display before rendering', () => {
+    const output = 'LONG_SHELL_OUTPUT '.repeat(1000);
+    const display = slimToolResultDisplay({
+      callId: 'c1',
+      status: 'success' as const,
+      resultDisplay: output,
+    });
+    expect(
+      (display.resultDisplay as unknown as Record<string, unknown>)[
+        '$qwenDisplayEnvelope'
+      ],
+    ).toBe(1);
+    const events = transcriptToEvents(
+      [
+        call('c1', 'run_shell_command', { command: 'echo' }),
+        JSON.stringify({ type: 'tool_result', toolCallResult: display }),
+      ].join('\n'),
+    );
+    expect(events).toContainEqual({
+      type: 'tool-output',
+      id: 'c1',
+      output,
+    });
+    expect(JSON.stringify(events)).not.toContain('$qwenDisplayEnvelope');
   });
 
   it('skips internal Code Mode results during resume replay', () => {

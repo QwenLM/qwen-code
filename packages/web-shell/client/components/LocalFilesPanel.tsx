@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useMemo } from 'react';
 import { useI18n } from '../i18n';
+import { isMobilePlatform } from '../utils/platform';
 import type { LocalFilesBlocker } from '../local-files/capabilities';
 import type {
   LocalFilesPhase,
@@ -86,19 +88,46 @@ export function getLocalFilesDotClass(status: LocalFilesStatus): string | null {
   }
 }
 
+function isMobileUnsupportedBlocker(
+  status: LocalFilesStatus,
+  mobile: boolean,
+): boolean {
+  return mobile && status.blocker === 'unsupported-browser';
+}
+
+function localFilesBlockerKey(
+  blocker: NonNullable<LocalFilesBlocker>,
+  mobile: boolean,
+): string {
+  if (mobile && blocker === 'unsupported-browser') {
+    return 'localFiles.blocker.mobileUnsupported';
+  }
+  if (mobile && blocker === 'insecure-context') {
+    return 'localFiles.blocker.mobileInsecureContext';
+  }
+  return BLOCKER_KEY[blocker];
+}
+
+export function localFilesStatusKey(
+  status: LocalFilesStatus,
+  mobile: boolean,
+): string {
+  if (status.blocker === 'workspace-resolving') {
+    return 'localFiles.status.resolving';
+  }
+  return isMobileUnsupportedBlocker(status, mobile)
+    ? STATUS_KEY.idle
+    : STATUS_KEY[status.phase];
+}
+
 /** Tooltip naming the state (and directory) instead of the static label. */
 export function getLocalFilesTooltip(
   status: LocalFilesStatus,
   t: (key: string) => string,
+  mobile = false,
 ): string {
   const name = status.rootName ? ` (${status.rootName})` : '';
-  // Mirror the panel's transient predicate: a resolving blip is "still
-  // resolving", not the permanent "Unavailable here" the raw phase key names.
-  const statusKey =
-    status.blocker === 'workspace-resolving'
-      ? 'localFiles.status.resolving'
-      : STATUS_KEY[status.phase];
-  return `${t('localFiles.trigger')} — ${t(statusKey)}${name}`;
+  return `${t('localFiles.trigger')} — ${t(localFilesStatusKey(status, mobile))}${name}`;
 }
 
 export interface LocalFilesPanelProps {
@@ -112,6 +141,8 @@ export interface LocalFilesPanelProps {
   sessionName?: string;
   /** Offered in needs-session when the host can create a session. */
   onNewSession?: () => void;
+  onInsertPrompt?: (prompt: string) => void;
+  onOpenBrowser?: () => void;
   /** Copies a concrete fix command; absent hosts render no copy buttons. */
   onCopyCommand?: (command: string) => void;
   /** SSH tunnel command for the insecure-context blocker, when derivable. */
@@ -120,11 +151,13 @@ export interface LocalFilesPanelProps {
   tunnelLocalPort?: number;
   /** Daemon startup command in the user's shell syntax; defaults to POSIX. */
   daemonCommand?: string;
+  /** Use the caller's platform decision when it already has one. */
+  mobile?: boolean;
 }
 
 /**
- * The popover body, kept prop-driven and free of hooks/portals so the phase →
- * affordance mapping is testable without a Radix portal or a daemon provider.
+ * The popover body is prop-driven and portal-free so the phase → affordance
+ * mapping is testable without a Radix portal or a daemon provider.
  */
 export function LocalFilesPanel({
   status,
@@ -134,10 +167,13 @@ export function LocalFilesPanel({
   onChangeDirectory,
   sessionName,
   onNewSession,
+  onInsertPrompt,
+  onOpenBrowser,
   onCopyCommand,
   tunnelCommand,
   tunnelLocalPort,
   daemonCommand,
+  mobile: providedMobile,
 }: LocalFilesPanelProps) {
   const { t } = useI18n();
   const busy = BUSY.includes(status.phase);
@@ -145,10 +181,18 @@ export function LocalFilesPanel({
     status.phase === 'connected' || status.phase === 'held-elsewhere';
   // A grant worth releasing: a directory is bound, or a bridge is running.
   const granted = status.rootName !== undefined || busy || active;
-  const canConnect = status.phase !== 'unavailable' && !busy && !active;
+  const canConnect =
+    status.phase !== 'unavailable' &&
+    status.phase !== 'needs-session' &&
+    !busy &&
+    !active;
   // The one transient blocker: pairing it with the permanent "Unavailable
   // here" header would assert impossibility next to a promise of progress.
   const resolving = status.blocker === 'workspace-resolving';
+  const mobile = useMemo(
+    () => providedMobile ?? isMobilePlatform(),
+    [providedMobile],
+  );
   const connectLabel =
     status.phase === 'needs-gesture'
       ? t('localFiles.reconnect')
@@ -162,9 +206,7 @@ export function LocalFilesPanel({
         {busy || resolving ? <Spinner /> : null}
         <h2 className="text-sm font-medium">{t('localFiles.title')}</h2>
         <span className="ms-auto text-xs text-muted-foreground">
-          {resolving
-            ? t('localFiles.status.resolving')
-            : t(STATUS_KEY[status.phase])}
+          {t(localFilesStatusKey(status, mobile))}
         </span>
       </div>
 
@@ -198,8 +240,9 @@ export function LocalFilesPanel({
         <div className="flex flex-col gap-2">
           <p className="text-xs text-muted-foreground">
             {t(
-              BLOCKER_KEY[status.blocker],
-              status.blocker === 'insecure-context' &&
+              localFilesBlockerKey(status.blocker, mobile),
+              !mobile &&
+                status.blocker === 'insecure-context' &&
                 tunnelLocalPort !== undefined
                 ? { localPort: tunnelLocalPort }
                 : undefined,
@@ -228,6 +271,7 @@ export function LocalFilesPanel({
             </Button>
           ) : null}
           {status.blocker === 'insecure-context' &&
+          !mobile &&
           onCopyCommand &&
           tunnelCommand ? (
             <Button
@@ -254,20 +298,42 @@ export function LocalFilesPanel({
         </p>
       ) : null}
 
-      <div className="flex gap-2">
+      {status.phase === 'connected' && onInsertPrompt ? (
+        <div className="flex flex-col gap-1 border-t pt-2">
+          <span className="text-xs text-muted-foreground">
+            {t('localFiles.examples')}
+          </span>
+          {['localFiles.analyze', 'localFiles.search', 'localFiles.readme'].map(
+            (key) => (
+              <Button
+                key={key}
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-auto justify-start whitespace-normal px-2 py-1.5 text-start text-xs"
+                onClick={() => onInsertPrompt(t(key))}
+              >
+                {t(key)}
+              </Button>
+            ),
+          )}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap gap-2">
         {canConnect ? (
-          <Button type="button" variant="outline" size="sm" onClick={onConnect}>
+          <Button type="button" size="sm" onClick={onConnect}>
             {connectLabel}
           </Button>
         ) : null}
         {status.phase === 'needs-session' && onNewSession ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onNewSession}
-          >
+          <Button type="button" size="sm" onClick={onNewSession}>
             {t('localFiles.newSession')}
+          </Button>
+        ) : null}
+        {status.phase === 'connected' && onOpenBrowser ? (
+          <Button type="button" size="sm" onClick={onOpenBrowser}>
+            {t('localFiles.browser.title')}
           </Button>
         ) : null}
         {status.phase === 'connected' && onChangeDirectory ? (

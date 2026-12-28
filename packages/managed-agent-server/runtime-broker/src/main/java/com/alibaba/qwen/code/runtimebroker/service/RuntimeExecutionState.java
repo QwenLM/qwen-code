@@ -14,11 +14,13 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Sessio
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
@@ -33,6 +35,8 @@ final class RuntimeExecutionState {
     private final String brokerOwnerId;
     private final Duration dispatchLeaseDuration;
     private final Clock clock;
+    private final Instant openedAt;
+    private final Consumer<String> onBackgroundSettled;
 
     RuntimeExecutionState(RuntimeBindingRepository bindingRepository,
             RuntimeSessionRepository sessionRepository,
@@ -40,7 +44,8 @@ final class RuntimeExecutionState {
             RuntimeTransport transport,
             String brokerOwnerId,
             Duration dispatchLeaseDuration,
-            Clock clock) {
+            Clock clock,
+            Consumer<String> onBackgroundSettled) {
         this.bindingRepository = bindingRepository;
         this.sessionRepository = sessionRepository;
         this.executionRepository = executionRepository;
@@ -48,6 +53,8 @@ final class RuntimeExecutionState {
         this.brokerOwnerId = brokerOwnerId;
         this.dispatchLeaseDuration = dispatchLeaseDuration;
         this.clock = clock;
+        this.openedAt = clock.instant();
+        this.onBackgroundSettled = onBackgroundSettled == null ? ignored -> {} : onBackgroundSettled;
     }
 
     ToolExecutionRecord admitExecution(SessionContext context, ToolExecutionRecord candidate, boolean dispatch) {
@@ -134,6 +141,39 @@ final class RuntimeExecutionState {
         fenceLapsedClaim(current);
     }
 
+    /** Whether another Broker process started this unfinished execution. */
+    boolean heldElsewhere(ToolExecutionRecord record) {
+        return (record.getState() == ToolExecutionRecord.State.EXECUTING
+                        || record.getState() == ToolExecutionRecord.State.CANCEL_REQUESTED)
+                && record.getDispatchOwner() != null
+                && !brokerOwnerId.equals(record.getDispatchOwner());
+    }
+
+    /**
+     * Whether an external Shell seems to run on without the Broker that started
+     * it: that Broker renews its claim every third of the lease and missed one.
+     * Only the caller still holds the grant the output needs. Its repeated start
+     * keeps the Worker's channel open, and takes the claim over once it lapsed.
+     */
+    boolean lostItsBroker(SessionContext context, ToolExecutionRecord record) {
+        return heldElsewhere(record) && RuntimeExecutionExternalShell.lane(context, record)
+                && record.getDispatchLeaseUntil().isBefore(
+                        clock.instant().plus(dispatchLeaseDuration.dividedBy(2)));
+    }
+
+    /**
+     * Whether the claim of such a Shell must not be fenced yet: the caller has
+     * one lease, from the lapse or from the start of this Broker, to resume it.
+     */
+    boolean awaitsResume(SessionContext context, ToolExecutionRecord record) {
+        if (!lostItsBroker(context, record)) {
+            return false;
+        }
+        Instant lapsed = record.getDispatchLeaseUntil();
+        return clock.instant().isBefore((lapsed.isAfter(openedAt) ? lapsed : openedAt)
+                .plus(dispatchLeaseDuration));
+    }
+
     /**
      * Once a claim has lapsed, no compare-and-set can settle the record or
      * mark it UNKNOWN; the takeover fence in {@code claimDispatch} can still
@@ -165,6 +205,18 @@ final class RuntimeExecutionState {
             String executionCallId) {
         return requireOwnership(harnessSessionId, runtimeSessionId,
                 executionCallId).record();
+    }
+
+    /** The Runtime Session that owns an execution of this Harness Session. */
+    String requireOwner(String harnessSessionId, String executionCallId) {
+        ToolExecutionRecord record = executionRepository
+                .findByExecutionCallId(executionCallId);
+        if (record == null
+                || !record.getHarnessSessionId().equals(harnessSessionId)) {
+            throw notFound("runtime_execution_not_found",
+                    "Runtime execution was not found");
+        }
+        return record.getRuntimeSessionId();
     }
 
     /**
@@ -310,10 +362,12 @@ final class RuntimeExecutionState {
             ToolExecutionRecord current = executionRepository
                     .findByExecutionCallId(process.getExecutionCallId());
             if (current == null || current.isTerminal()) {
+                onBackgroundSettled.accept(process.getExecutionCallId());
                 return;
             }
             if (executionRepository.settlePrepared(current, result,
                     clock.instant()) != null) {
+                onBackgroundSettled.accept(process.getExecutionCallId());
                 return;
             }
         }
