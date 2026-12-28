@@ -4361,6 +4361,14 @@ button.livePendingSession:hover {
   display: none;
 }
 
+.railLayout .railPrimary:has(+ .railCollapsedHeadroom) {
+  min-height: min-content;
+}
+
+.railLayout .rail:has(> .railCollapsedHeadroom) {
+  scrollbar-width: thin;
+}
+
 .railPrimary button:focus-visible {
   outline-offset: -2px;
 }

@@ -157,10 +157,7 @@ test('collapsed resource warnings stay above the footer with the pinned strip of
   }
 });
 
-test('pinned readings fit the collapsed rail at extra-large text sizes', async ({
-  page,
-  baseURL,
-}) => {
+function pinnedReadingsScenario() {
   const scenario = createWebShellDaemonScenario();
   scenario.settings.settings.push({
     key: 'ui.sidebar.showResourceStrip',
@@ -171,7 +168,48 @@ test('pinned readings fit the collapsed rail at extra-large text sizes', async (
     default: false,
     values: { effective: true },
   });
-  await installMockDaemon(page, scenario, { baseURL });
+  return scenario;
+}
+
+test('short collapsed rail keeps warnings visible before the pinned readings', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
+  const report = baseReport();
+  report.runtime.loadAdmission.loadRatio = 1.8;
+  await page.route('**/daemon/status*', (route) =>
+    route.fulfill({ json: report }),
+  );
+  await page.setViewportSize({ width: 1280, height: 275 });
+  await page.addInitScript(() => {
+    localStorage.setItem('qwen-code-web-shell-care-mode', 'true');
+    localStorage.setItem('qwen-code-web-shell-sidebar-collapsed', 'true');
+  });
+  await page.goto('/?language=en');
+  const rail = page.locator('[data-web-shell-navigation-rail]');
+  const alert = rail.locator('[data-web-shell-resource-headroom-strip]');
+  const reading = rail.locator('[data-daemon-resource-pill="load"]');
+  await expect(reading).toBeAttached();
+  await expect(alert).toBeInViewport({ ratio: 1 });
+  await expect(
+    rail.locator('[data-web-shell-rail-overflow-pill]'),
+  ).toBeInViewport({ ratio: 1 });
+  await alert.focus();
+  await page.keyboard.press('Tab');
+  await expect(reading).toBeFocused();
+  await expect(reading).toBeInViewport({ ratio: 1 });
+  await reading.press('Enter');
+  await expect(
+    page.getByRole('region', { name: 'Daemon Status' }),
+  ).toBeVisible();
+});
+
+test('pinned readings fit the collapsed rail at extra-large text sizes', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
   const report = baseReport();
   const load = report.runtime.loadAdmission;
   await page.route('**/daemon/status*', (route) =>

@@ -358,6 +358,7 @@ export function SidebarRail({
   const railStripCount =
     healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const primaryRef = useRef<HTMLDivElement>(null);
+  const hasPinnedReadings = !expandedFooter && Boolean(collapsedHeadroom);
   const hasHealthStrips = railStripCount > 0 && Boolean(healthStrips);
   const [railNavVisibleCount, setRailNavVisibleCount] = useState(
     entries.length,
@@ -366,6 +367,8 @@ export function SidebarRail({
   useLayoutEffect(() => {
     const primary = primaryRef.current;
     if (!primary) return;
+    const rail = primary.parentElement!;
+    const readings = hasPinnedReadings ? primary.nextElementSibling : null;
     const homeButton = primary.querySelector<HTMLElement>(
       '[data-web-shell-home-trigger]',
     )!;
@@ -380,8 +383,12 @@ export function SidebarRail({
       const strip = hasHealthStrips
         ? primary.querySelector<HTMLElement>(`.${styles.overloadStrip}`)
         : null;
+      // Pinned readings can push the rail past its viewport. Only count the
+      // space that remains before the rail needs to scroll.
+      const overflow = readings ? rail.scrollHeight - rail.clientHeight : 0;
       const available =
         primary.clientHeight -
+        overflow -
         rowHeight -
         railStripCount * ((strip?.offsetHeight || 32) + rowGap);
       if (!primary.clientHeight || entries.length * step <= available) {
@@ -394,11 +401,17 @@ export function SidebarRail({
     updateCount();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(updateCount);
-    for (const element of [primary, homeButton, pill]) {
+    for (const element of [primary, homeButton, pill, readings, rail]) {
       if (element) observer.observe(element, { box: 'border-box' });
     }
     return () => observer.disconnect();
-  }, [entries.length, hasOverflow, hasHealthStrips, railStripCount]);
+  }, [
+    entries.length,
+    hasOverflow,
+    hasHealthStrips,
+    hasPinnedReadings,
+    railStripCount,
+  ]);
   const [navigationHint, setNavigationHint] =
     useState<HTMLButtonElement | null>(null);
   const railHintDisabled = Boolean(mobileOpen);
@@ -564,7 +577,7 @@ export function SidebarRail({
           )}
           {railStripCount > 0 && healthStrips}
         </div>
-        {!expandedFooter && collapsedHeadroom && (
+        {hasPinnedReadings && (
           <div
             className={styles.railCollapsedHeadroom}
             data-web-shell-rail-headroom
