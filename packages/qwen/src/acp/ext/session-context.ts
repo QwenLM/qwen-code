@@ -24,6 +24,7 @@ import { deriveProviders } from '../../legacy-providers.js';
 import { normalizeProtocol } from '../../legacy-settings-keys.js';
 import { normalizeSessionId } from '../session-id.js';
 import { buildSessionModesData } from './session-approval-mode.js';
+import type { SessionRecoveryStatus } from './session-continue.js';
 import { STATUS_SCHEMA_VERSION } from './workspace-mcp-status.js';
 import {
   stripProviderPrefix,
@@ -64,6 +65,7 @@ export interface SessionContextHost {
   getConfig(sessionId: string): SessionContextConfig;
   getWorkspaceCwd(sessionId: string): string;
   canAcceptBackgroundNotifications?(sessionId: string): boolean;
+  getRecoveryStatus?(sessionId: string): SessionRecoveryStatus;
 }
 
 function positiveFinite(value: unknown): number | undefined {
@@ -719,7 +721,10 @@ export async function handleSessionContext(
     workspaceCwd: host.getWorkspaceCwd(sessionId),
     canAcceptBackgroundNotifications:
       host.canAcceptBackgroundNotifications?.(sessionId) ?? false,
-    recovery: { kind: 'clean', canContinue: false },
+    recovery: host.getRecoveryStatus?.(sessionId) ?? {
+      kind: 'clean',
+      canContinue: false,
+    },
     state: {
       _meta: {
         ...(typeof authType === 'string' && authType ? { authType } : {}),
