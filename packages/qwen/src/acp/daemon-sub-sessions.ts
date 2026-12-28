@@ -10,7 +10,7 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods
 import {
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
-} from '@qwen-code/qwen-code-core/subSessionConstants';
+} from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import type { AppPlugin } from '@qwen-code/cli';
 import {
   alwaysAllowChecker,
