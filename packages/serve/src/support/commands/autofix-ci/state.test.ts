@@ -39,32 +39,34 @@ afterEach(() => {
 });
 describe('ciGuard state writes, locks, and URL normalization', () => {
   it('refuses symlinked ancestors/targets and handles stale vs foreign/replaced locks', async () => {
-    const repo = makeDir('autofix-ci-ancestor-');
-    mkdirSync(join(repo, '.qwen'), { recursive: true });
-    symlinkSync(makeDir('autofix-ci-outside-'), join(repo, '.qwen', 'tmp'));
-    expect(() => autofixCiPaths(repo, 'main')).toThrow(/symlinked/);
-    const repo2 = makeDir('autofix-ci-state-');
-    const paths = autofixCiPaths(repo2, 'main');
-    mkdirSync(join(repo2, '.qwen', 'tmp'), { recursive: true });
-    const victim = join(repo2, 'victim.txt');
-    writeFileSync(victim, 'precious\n');
-    symlinkSync(victim, paths.statePath);
-    writeCiState(paths.statePath, {
-      version: 1,
-      host: 'github.com',
-      owner: 'acme',
-      repo: 'demo',
-      branch: 'main',
-      remote: 'origin',
-      rerunRunIds: [],
-      attempts: [],
-      openFixPrs: [],
-    } satisfies AutofixCiState);
-    expect([
-      readFileSync(victim, 'utf8'),
-      lstatSync(paths.statePath).isSymbolicLink(),
-      lstatSync(paths.statePath).isFile(),
-    ]).toEqual(['precious\n', false, true]);
+    if (process.platform !== 'win32') {
+      const repo = makeDir('autofix-ci-ancestor-');
+      mkdirSync(join(repo, '.qwen'), { recursive: true });
+      symlinkSync(makeDir('autofix-ci-outside-'), join(repo, '.qwen', 'tmp'));
+      expect(() => autofixCiPaths(repo, 'main')).toThrow(/symlinked/);
+      const repo2 = makeDir('autofix-ci-state-');
+      const paths = autofixCiPaths(repo2, 'main');
+      mkdirSync(join(repo2, '.qwen', 'tmp'), { recursive: true });
+      const victim = join(repo2, 'victim.txt');
+      writeFileSync(victim, 'precious\n');
+      symlinkSync(victim, paths.statePath);
+      writeCiState(paths.statePath, {
+        version: 1,
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'demo',
+        branch: 'main',
+        remote: 'origin',
+        rerunRunIds: [],
+        attempts: [],
+        openFixPrs: [],
+      } satisfies AutofixCiState);
+      expect([
+        readFileSync(victim, 'utf8'),
+        lstatSync(paths.statePath).isSymbolicLink(),
+        lstatSync(paths.statePath).isFile(),
+      ]).toEqual(['precious\n', false, true]);
+    }
     const lp = autofixCiPaths(makeDir('autofix-ci-lock-'), 'main');
     mkdirSync(lp.tmpDir, { recursive: true });
     let ns: string | null = null;

@@ -21,6 +21,9 @@
   "dependencies": {
     "@a2a-js/sdk": "^1.1.0",
     "@agentclientprotocol/sdk": "^0.22.1",
+    "@babel/parser": "^7.29.8",
+    "@babel/types": "^7.29.8",
+    "@eslint-community/regexpp": "^4.12.1",
     "@google/genai": "2.6.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@opentelemetry/api": "^1.9.0",

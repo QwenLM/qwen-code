@@ -1,0 +1,1161 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { parse, type ParserPlugin } from '@babel/parser';
+import type * as t from '@babel/types';
+
+const SKIP_KEYS = new Set(['skip', 'todo', 'skipIf', 'runIf', 'fixme']);
+const STANDARD_ROOTS = new Set([
+  'it',
+  'test',
+  'describe',
+  'suite',
+  'xit',
+  'xtest',
+  'xdescribe',
+]);
+const TEST_MODULE_RE = /^(?:node:test|vitest|jest|@jest\/globals|mocha)$/;
+
+type Binding =
+  | { kind: 'testRoot' }
+  | { kind: 'skipFunction' }
+  | { kind: 'contextParam' }
+  | { kind: 'testCollection' }
+  | {
+      kind: 'value';
+      init: t.Expression | null;
+      declLines: number[];
+    }
+  | { kind: 'other' };
+
+type Resolved =
+  | { kind: 'testRoot' }
+  | { kind: 'skipFunction' }
+  | { kind: 'contextParam' }
+  | { kind: 'testCollection' }
+  | { kind: 'other'; init?: t.Expression | null; declLines?: number[] };
+
+interface OptionState {
+  skip: boolean;
+  lines: Set<number>;
+  hasSkipKey: boolean;
+}
+
+class SkipDetector {
+  private scopes: Array<Map<string, Binding>> = [new Map()];
+  private lines = new Set<number>();
+
+  constructor(private readonly addedLines?: Set<number>) {}
+
+  detect(source: string, file: string): boolean {
+    const plugins: ParserPlugin[] = [];
+    if (file.endsWith('.tsx')) plugins.push('jsx', 'typescript');
+    else if (file.endsWith('.ts')) plugins.push('typescript');
+    else plugins.push('jsx');
+    plugins.push('decorators-legacy');
+    const ast = parse(source, {
+      sourceType: 'unambiguous',
+      plugins,
+      allowReturnOutsideFunction: true,
+      allowAwaitOutsideFunction: true,
+      allowSuperOutsideMethod: true,
+      allowUndeclaredExports: true,
+    });
+    this.walk(ast.program, false);
+    if (this.lines.size === 0) return false;
+    if (!this.addedLines) return true;
+    for (const line of this.lines) {
+      if (this.addedLines.has(line)) return true;
+    }
+    return false;
+  }
+
+  private mark(node: t.Node | null | undefined): void {
+    if (!node?.loc) return;
+    for (let line = node.loc.start.line; line <= node.loc.end.line; line++) {
+      this.lines.add(line);
+    }
+  }
+
+  private markLines(lines: Iterable<number>): void {
+    for (const line of lines) this.lines.add(line);
+  }
+
+  private nodeLines(node: t.Node | null | undefined): number[] {
+    if (!node?.loc) return [];
+    const out: number[] = [];
+    for (let line = node.loc.start.line; line <= node.loc.end.line; line++) {
+      out.push(line);
+    }
+    return out;
+  }
+
+  private pushScope(): void {
+    this.scopes.push(new Map());
+  }
+
+  private popScope(): void {
+    this.scopes.pop();
+  }
+
+  private declare(name: string, binding: Binding): void {
+    this.scopes[this.scopes.length - 1]!.set(name, binding);
+  }
+
+  private lookup(name: string): Binding | undefined {
+    for (let i = this.scopes.length - 1; i >= 0; i--) {
+      const binding = this.scopes[i]!.get(name);
+      if (binding) return binding;
+    }
+    return undefined;
+  }
+
+  private updateBinding(name: string, binding: Binding): void {
+    for (let i = this.scopes.length - 1; i >= 0; i--) {
+      if (this.scopes[i]!.has(name)) {
+        this.scopes[i]!.set(name, binding);
+        return;
+      }
+    }
+  }
+
+  private unwrap(node: t.Node | null | undefined): t.Node | null {
+    let current = node ?? null;
+    while (current) {
+      if (
+        current.type === 'TSAsExpression' ||
+        current.type === 'TSSatisfiesExpression' ||
+        current.type === 'TSNonNullExpression' ||
+        current.type === 'TSTypeAssertion' ||
+        current.type === 'ParenthesizedExpression'
+      ) {
+        current = current.expression as t.Node;
+        continue;
+      }
+      break;
+    }
+    return current;
+  }
+
+  private staticKeyName(
+    key: t.Node | null | undefined,
+    computed: boolean | undefined,
+  ): string | null {
+    const unwrapped = this.unwrap(key);
+    if (!unwrapped) return null;
+    if (!computed && unwrapped.type === 'Identifier') return unwrapped.name;
+    if (unwrapped.type === 'StringLiteral') return unwrapped.value;
+    if (unwrapped.type === 'Identifier') {
+      const binding = this.lookup(unwrapped.name);
+      if (binding?.kind === 'value' && binding.init) {
+        const init = this.unwrap(binding.init);
+        if (init?.type === 'StringLiteral') return init.value;
+      }
+    }
+    return null;
+  }
+
+  private resolveExpr(expr: t.Node | null | undefined): Resolved {
+    const node = this.unwrap(expr);
+    if (!node) return { kind: 'other' };
+    if (node.type === 'Identifier') {
+      if (STANDARD_ROOTS.has(node.name)) return { kind: 'testRoot' };
+      const binding = this.lookup(node.name);
+      if (!binding) return { kind: 'other' };
+      switch (binding.kind) {
+        case 'testRoot':
+          return { kind: 'testRoot' };
+        case 'skipFunction':
+          return { kind: 'skipFunction' };
+        case 'contextParam':
+          return { kind: 'contextParam' };
+        case 'testCollection':
+          return { kind: 'testCollection' };
+        case 'other':
+          return { kind: 'other' };
+        case 'value': {
+          if (!binding.init) return { kind: 'other' };
+          const resolved = this.resolveExpr(binding.init);
+          if (resolved.kind === 'other') {
+            return {
+              kind: 'other',
+              init: binding.init,
+              declLines: binding.declLines,
+            };
+          }
+          return resolved;
+        }
+        default:
+          return { kind: 'other' };
+      }
+    }
+    if (
+      node.type === 'MemberExpression' ||
+      node.type === 'OptionalMemberExpression'
+    ) {
+      const object = this.resolveExpr(node.object);
+      const key = this.staticKeyName(node.property, node.computed);
+      if (
+        key &&
+        SKIP_KEYS.has(key) &&
+        (object.kind === 'testRoot' || object.kind === 'contextParam')
+      ) {
+        return { kind: 'skipFunction' };
+      }
+      if (object.kind === 'testRoot' && key !== null && !SKIP_KEYS.has(key)) {
+        return { kind: 'testRoot' };
+      }
+      if (object.kind === 'skipFunction' && key !== null) {
+        return { kind: 'skipFunction' };
+      }
+      return { kind: 'other' };
+    }
+    if (node.type === 'CallExpression') {
+      const callee = this.unwrap(node.callee);
+      if (
+        callee?.type === 'MemberExpression' ||
+        callee?.type === 'OptionalMemberExpression'
+      ) {
+        const object = this.resolveExpr(callee.object);
+        const key = this.staticKeyName(callee.property, callee.computed);
+        if (object.kind === 'testRoot' && key === 'extend') {
+          return { kind: 'testRoot' };
+        }
+      }
+      return { kind: 'other' };
+    }
+    if (node.type === 'ArrayExpression') {
+      const hasRoot = node.elements.some((el) => {
+        if (!el || el.type === 'SpreadElement') return false;
+        const resolved = this.resolveExpr(el);
+        return (
+          resolved.kind === 'testRoot' || resolved.kind === 'testCollection'
+        );
+      });
+      return hasRoot ? { kind: 'testCollection' } : { kind: 'other' };
+    }
+    return { kind: 'other' };
+  }
+
+  private truthiness(
+    expr: t.Node | null | undefined,
+    lines: Set<number>,
+  ): boolean {
+    const node = this.unwrap(expr);
+    if (!node) return false;
+    switch (node.type) {
+      case 'BooleanLiteral':
+        return node.value;
+      case 'NumericLiteral':
+        return node.value !== 0;
+      case 'StringLiteral':
+        return node.value.length > 0;
+      case 'NullLiteral':
+        return false;
+      case 'ObjectExpression':
+      case 'ArrayExpression':
+      case 'ArrowFunctionExpression':
+      case 'FunctionExpression':
+      case 'NewExpression':
+        return true;
+      case 'Identifier': {
+        if (node.name === 'undefined' || node.name === 'NaN') return false;
+        if (node.name === 'Infinity') return true;
+        const binding = this.lookup(node.name);
+        if (binding?.kind === 'value' && binding.init) {
+          const result = this.truthiness(binding.init, lines);
+          if (result) {
+            for (const line of binding.declLines) lines.add(line);
+          }
+          return result;
+        }
+        return binding === undefined;
+      }
+      case 'UnaryExpression': {
+        const arg = node.argument;
+        if (node.operator === '!') {
+          return !this.truthiness(arg, lines);
+        }
+        if (node.operator === 'void') return false;
+        if (node.operator === '+' || node.operator === '-') {
+          const unwrapped = this.unwrap(arg);
+          if (unwrapped?.type === 'NumericLiteral')
+            return unwrapped.value !== 0;
+          return false;
+        }
+        if (node.operator === '~') {
+          const unwrapped = this.unwrap(arg);
+          if (unwrapped?.type === 'NumericLiteral')
+            return ~unwrapped.value !== 0;
+          return false;
+        }
+        return false;
+      }
+      case 'LogicalExpression': {
+        const left = this.truthiness(node.left, lines);
+        if (node.operator === '&&')
+          return left && this.truthiness(node.right, lines);
+        if (node.operator === '||')
+          return left || this.truthiness(node.right, lines);
+        return left || this.truthiness(node.right, lines);
+      }
+      case 'ConditionalExpression':
+        return (
+          this.truthiness(node.consequent, lines) ||
+          this.truthiness(node.alternate, lines)
+        );
+      default: {
+        const resolved = this.resolveExpr(node);
+        if (resolved.kind === 'testRoot' || resolved.kind === 'skipFunction') {
+          return true;
+        }
+        return false;
+      }
+    }
+  }
+
+  private combineLines(...sets: Array<Iterable<number>>): Set<number> {
+    const out = new Set<number>();
+    for (const set of sets) {
+      for (const line of set) out.add(line);
+    }
+    return out;
+  }
+
+  private resolveOption(
+    expr: t.Node | null | undefined,
+    seen = new Set<t.Node>(),
+  ): OptionState {
+    const node = this.unwrap(expr);
+    const empty: OptionState = {
+      skip: false,
+      lines: new Set(),
+      hasSkipKey: false,
+    };
+    if (!node || seen.has(node)) return empty;
+    seen.add(node);
+    switch (node.type) {
+      case 'ObjectExpression': {
+        let skip = false;
+        let hasSkipKey = false;
+        let lines = new Set<number>();
+        for (const prop of node.properties) {
+          if (prop.type === 'SpreadElement') {
+            const spread = this.resolveOption(prop.argument, seen);
+            if (spread.hasSkipKey) {
+              skip = spread.skip;
+              hasSkipKey = true;
+              lines = spread.skip
+                ? new Set([...lines, ...spread.lines])
+                : new Set();
+            }
+            continue;
+          }
+          if (prop.type !== 'ObjectProperty') continue;
+          const key = this.staticKeyName(prop.key, prop.computed);
+          if (!key || !SKIP_KEYS.has(key)) continue;
+          hasSkipKey = true;
+          const valueLines = new Set<number>();
+          const truthy = this.truthiness(prop.value, valueLines);
+          skip = truthy;
+          if (truthy) {
+            lines = new Set([...lines, ...this.nodeLines(prop), ...valueLines]);
+          } else {
+            const propLines = new Set(this.nodeLines(prop));
+            lines = new Set([...lines].filter((line) => !propLines.has(line)));
+          }
+        }
+        return { skip, lines, hasSkipKey };
+      }
+      case 'Identifier': {
+        const binding = this.lookup(node.name);
+        if (binding?.kind === 'value' && binding.init) {
+          const inner = this.resolveOption(binding.init, seen);
+          if (inner.skip) {
+            return {
+              ...inner,
+              lines: this.combineLines(inner.lines, binding.declLines),
+            };
+          }
+          return inner;
+        }
+        return empty;
+      }
+      case 'MemberExpression':
+      case 'OptionalMemberExpression': {
+        const key = this.staticKeyName(node.property, node.computed);
+        if (!key) return empty;
+        const object = this.unwrap(node.object);
+        if (object?.type === 'ObjectExpression') {
+          for (const prop of object.properties) {
+            if (prop.type !== 'ObjectProperty') continue;
+            const propKey = this.staticKeyName(prop.key, prop.computed);
+            if (propKey === key) return this.resolveOption(prop.value, seen);
+          }
+          return empty;
+        }
+        if (object?.type === 'Identifier') {
+          const binding = this.lookup(object.name);
+          if (binding?.kind === 'value' && binding.init) {
+            const base = this.unwrap(binding.init);
+            if (base?.type === 'ObjectExpression') {
+              for (const prop of base.properties) {
+                if (prop.type !== 'ObjectProperty') continue;
+                const propKey = this.staticKeyName(prop.key, prop.computed);
+                if (propKey === key) {
+                  const inner = this.resolveOption(prop.value, seen);
+                  if (inner.skip) {
+                    return {
+                      ...inner,
+                      lines: this.combineLines(inner.lines, binding.declLines),
+                    };
+                  }
+                  return inner;
+                }
+              }
+            }
+          }
+        }
+        return empty;
+      }
+      case 'CallExpression': {
+        const callee = this.unwrap(node.callee);
+        if (
+          callee?.type === 'MemberExpression' ||
+          callee?.type === 'OptionalMemberExpression'
+        ) {
+          const object = this.unwrap(callee.object);
+          const key = this.staticKeyName(callee.property, callee.computed);
+          if (object?.type === 'Identifier' && key === 'freeze') {
+            return node.arguments[0]
+              ? this.resolveOption(node.arguments[0], seen)
+              : empty;
+          }
+          if (object?.type === 'Identifier' && key === 'assign') {
+            let aggregate: OptionState = {
+              skip: false,
+              lines: new Set(),
+              hasSkipKey: false,
+            };
+            for (const arg of node.arguments) {
+              if (arg.type === 'SpreadElement') continue;
+              const item = this.resolveOption(arg, seen);
+              if (item.hasSkipKey) {
+                aggregate = {
+                  skip: item.skip,
+                  lines:
+                    item.skip && aggregate.skip
+                      ? this.combineLines(aggregate.lines, item.lines)
+                      : item.skip
+                        ? item.lines
+                        : new Set(),
+                  hasSkipKey: true,
+                };
+              }
+            }
+            return aggregate;
+          }
+        }
+        for (const arg of node.arguments) {
+          if (arg.type === 'SpreadElement') continue;
+          const item = this.resolveOption(arg, seen);
+          if (item.skip) return item;
+        }
+        return empty;
+      }
+      case 'LogicalExpression': {
+        const left = this.resolveOption(node.left, seen);
+        const right = this.resolveOption(node.right, seen);
+        if (node.operator === '&&') {
+          return right.skip
+            ? {
+                skip: true,
+                lines: this.combineLines(left.lines, right.lines),
+                hasSkipKey: left.hasSkipKey || right.hasSkipKey,
+              }
+            : empty;
+        }
+        if (left.skip || right.skip) {
+          return {
+            skip: true,
+            lines: this.combineLines(left.lines, right.lines),
+            hasSkipKey: left.hasSkipKey || right.hasSkipKey,
+          };
+        }
+        return {
+          skip: false,
+          lines: this.combineLines(left.lines, right.lines),
+          hasSkipKey: left.hasSkipKey || right.hasSkipKey,
+        };
+      }
+      case 'ConditionalExpression': {
+        const consequent = this.resolveOption(node.consequent, seen);
+        const alternate = this.resolveOption(node.alternate, seen);
+        if (consequent.skip || alternate.skip) {
+          return {
+            skip: true,
+            lines: this.combineLines(consequent.lines, alternate.lines),
+            hasSkipKey: consequent.hasSkipKey || alternate.hasSkipKey,
+          };
+        }
+        return {
+          skip: false,
+          lines: this.combineLines(consequent.lines, alternate.lines),
+          hasSkipKey: consequent.hasSkipKey || alternate.hasSkipKey,
+        };
+      }
+      case 'SequenceExpression': {
+        const last = node.expressions[node.expressions.length - 1];
+        return last ? this.resolveOption(last, seen) : empty;
+      }
+      default:
+        return empty;
+    }
+  }
+
+  private testCollectionRight(expr: t.Node | null | undefined): boolean {
+    const node = this.unwrap(expr);
+    if (!node) return false;
+    if (node.type === 'ArrayExpression') {
+      return node.elements.some((el) => {
+        if (!el || el.type === 'SpreadElement') return false;
+        const resolved = this.resolveExpr(el);
+        return (
+          resolved.kind === 'testRoot' || resolved.kind === 'testCollection'
+        );
+      });
+    }
+    if (node.type === 'Identifier') {
+      const resolved = this.resolveExpr(node);
+      if (resolved.kind === 'testCollection') return true;
+      const binding = this.lookup(node.name);
+      if (binding?.kind === 'value' && binding.init) {
+        return this.testCollectionRight(binding.init);
+      }
+    }
+    return false;
+  }
+
+  private isTestRootExpression(expr: t.Node | null | undefined): boolean {
+    const resolved = this.resolveExpr(expr);
+    return resolved.kind === 'testRoot';
+  }
+
+  private classifyCallee(callee: t.Node): {
+    kind: 'testCall' | 'skipCall' | 'constructor' | 'other';
+    testRoot: boolean;
+  } {
+    const node = this.unwrap(callee);
+    if (!node) return { kind: 'other', testRoot: false };
+    if (
+      node.type === 'Identifier' ||
+      node.type === 'MemberExpression' ||
+      node.type === 'OptionalMemberExpression'
+    ) {
+      const resolved = this.resolveExpr(node);
+      if (resolved.kind === 'testRoot') {
+        return { kind: 'testCall', testRoot: true };
+      }
+      if (resolved.kind === 'skipFunction') {
+        if (
+          node.type === 'MemberExpression' ||
+          node.type === 'OptionalMemberExpression'
+        ) {
+          const key = this.staticKeyName(node.property, node.computed);
+          if (key && SKIP_KEYS.has(key)) {
+            return { kind: 'skipCall', testRoot: false };
+          }
+        }
+        return { kind: 'skipCall', testRoot: false };
+      }
+      return { kind: 'other', testRoot: false };
+    }
+    if (node.type === 'CallExpression') {
+      const innerCallee = this.unwrap(node.callee);
+      if (
+        innerCallee?.type === 'MemberExpression' ||
+        innerCallee?.type === 'OptionalMemberExpression'
+      ) {
+        const objectRoot = this.isTestRootExpression(innerCallee.object);
+        const key = this.staticKeyName(
+          innerCallee.property,
+          innerCallee.computed,
+        );
+        const memberResolved = this.resolveExpr(innerCallee);
+        if (memberResolved.kind === 'skipFunction') {
+          return { kind: 'skipCall', testRoot: false };
+        }
+        if (objectRoot && (key === 'each' || key === 'for')) {
+          return { kind: 'testCall', testRoot: true };
+        }
+      }
+    }
+    return { kind: 'other', testRoot: false };
+  }
+
+  private declarePattern(pattern: t.Node, isCallback: boolean): void {
+    switch (pattern.type) {
+      case 'Identifier':
+        this.declare(
+          pattern.name,
+          isCallback ? { kind: 'contextParam' } : { kind: 'other' },
+        );
+        return;
+      case 'AssignmentPattern':
+        this.declarePattern(pattern.left, isCallback);
+        return;
+      case 'RestElement':
+        this.declarePattern(pattern.argument, isCallback);
+        return;
+      case 'TSParameterProperty':
+        this.declarePattern(pattern.parameter, isCallback);
+        return;
+      case 'ObjectPattern':
+        for (const prop of pattern.properties) {
+          if (prop.type === 'RestElement') {
+            this.declarePattern(prop.argument, isCallback);
+            continue;
+          }
+          const key = this.staticKeyName(prop.key, false);
+          if (
+            isCallback &&
+            key &&
+            SKIP_KEYS.has(key) &&
+            prop.value.type === 'Identifier'
+          ) {
+            this.declare(prop.value.name, { kind: 'skipFunction' });
+          } else {
+            this.declarePattern(prop.value, isCallback);
+          }
+        }
+        return;
+      case 'ArrayPattern':
+        for (const el of pattern.elements) {
+          if (el) this.declarePattern(el, isCallback);
+        }
+        return;
+      default:
+        return;
+    }
+  }
+
+  private bindParams(
+    params: Array<
+      t.Identifier | t.Pattern | t.RestElement | t.TSParameterProperty
+    >,
+    isCallback: boolean,
+  ): void {
+    for (const param of params) {
+      const target = param.type === 'AssignmentPattern' ? param.left : param;
+      this.declarePattern(target as t.Node, isCallback);
+    }
+  }
+
+  private collectPatternNames(pattern: t.Node, out: Set<string>): void {
+    switch (pattern.type) {
+      case 'Identifier':
+        out.add(pattern.name);
+        return;
+      case 'AssignmentPattern':
+        this.collectPatternNames(pattern.left, out);
+        return;
+      case 'RestElement':
+        this.collectPatternNames(pattern.argument, out);
+        return;
+      case 'TSParameterProperty':
+        this.collectPatternNames(pattern.parameter, out);
+        return;
+      case 'ObjectPattern':
+        for (const prop of pattern.properties) {
+          if (prop.type === 'RestElement') {
+            this.collectPatternNames(prop.argument, out);
+          } else {
+            this.collectPatternNames(prop.value, out);
+          }
+        }
+        return;
+      case 'ArrayPattern':
+        for (const el of pattern.elements) {
+          if (el) this.collectPatternNames(el, out);
+        }
+        return;
+      default:
+        return;
+    }
+  }
+
+  private collectHoistedNames(
+    node: t.Node | null | undefined,
+    out: Set<string>,
+  ): void {
+    if (!node) return;
+    if (
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression' ||
+      node.type === 'ClassDeclaration' ||
+      node.type === 'ClassExpression'
+    ) {
+      return;
+    }
+    if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+      for (const decl of node.declarations) {
+        this.collectPatternNames(decl.id, out);
+      }
+    }
+    for (const key of Object.keys(node)) {
+      if (
+        key === 'loc' ||
+        key === 'start' ||
+        key === 'end' ||
+        key === 'extra' ||
+        key === 'leadingComments' ||
+        key === 'trailingComments' ||
+        key === 'innerComments'
+      ) {
+        continue;
+      }
+      const value = (node as unknown as Record<string, unknown>)[key];
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (
+            item &&
+            typeof item === 'object' &&
+            'type' in item &&
+            typeof (item as { type?: unknown }).type === 'string'
+          ) {
+            this.collectHoistedNames(item as t.Node, out);
+          }
+        }
+      } else if (
+        value &&
+        typeof value === 'object' &&
+        'type' in value &&
+        typeof (value as { type?: unknown }).type === 'string'
+      ) {
+        this.collectHoistedNames(value as t.Node, out);
+      }
+    }
+  }
+
+  private hoistFunctionScope(body: t.BlockStatement | t.Expression): void {
+    const names = new Set<string>();
+    this.collectHoistedNames(body, names);
+    const current = this.scopes[this.scopes.length - 1]!;
+    for (const name of names) {
+      if (!current.has(name)) current.set(name, { kind: 'other' });
+    }
+  }
+
+  private walkFunction(
+    node:
+      | t.FunctionDeclaration
+      | t.FunctionExpression
+      | t.ArrowFunctionExpression,
+    isCallback: boolean,
+  ): void {
+    this.pushScope();
+    this.bindParams(node.params, isCallback);
+    const body = node.body;
+    this.hoistFunctionScope(body);
+    if (body.type === 'BlockStatement') {
+      this.walkStatements(body.body);
+    } else {
+      this.walk(body, false);
+    }
+    this.popScope();
+  }
+
+  private walkMethod(
+    node: t.ClassMethod | t.ClassPrivateMethod | t.ObjectMethod,
+  ): void {
+    this.pushScope();
+    const params = node.params as Array<
+      t.Identifier | t.Pattern | t.RestElement | t.TSParameterProperty
+    >;
+    this.bindParams(params, false);
+    this.hoistFunctionScope(node.body);
+    this.walkStatements(node.body.body);
+    this.popScope();
+  }
+
+  private requireModuleName(
+    expr: t.Expression | null | undefined,
+  ): string | null {
+    const node = this.unwrap(expr);
+    if (!node || node.type !== 'CallExpression') return null;
+    const callee = this.unwrap(node.callee);
+    if (callee?.type !== 'Identifier' || callee.name !== 'require') {
+      return null;
+    }
+    const arg = node.arguments[0];
+    if (arg?.type === 'StringLiteral') return arg.value;
+    return null;
+  }
+
+  private handleVariableDeclaration(node: t.VariableDeclaration): void {
+    for (const decl of node.declarations) {
+      const init = decl.init;
+      const declLines = this.nodeLines(decl);
+      if (decl.id.type === 'ObjectPattern') {
+        const requireName = this.requireModuleName(init);
+        if (requireName && TEST_MODULE_RE.test(requireName)) {
+          for (const prop of decl.id.properties) {
+            if (prop.type !== 'ObjectProperty') continue;
+            const key = this.staticKeyName(prop.key, false);
+            const value = prop.value;
+            if (key && STANDARD_ROOTS.has(key) && value.type === 'Identifier') {
+              this.declare(value.name, { kind: 'testRoot' });
+            }
+          }
+        } else {
+          const resolved = this.resolveExpr(init);
+          for (const prop of decl.id.properties) {
+            if (prop.type !== 'ObjectProperty') continue;
+            const key = this.staticKeyName(prop.key, false);
+            const target =
+              prop.value.type === 'AssignmentPattern'
+                ? prop.value.left
+                : prop.value;
+            if (
+              key &&
+              SKIP_KEYS.has(key) &&
+              target.type === 'Identifier' &&
+              (resolved.kind === 'testRoot' || resolved.kind === 'contextParam')
+            ) {
+              this.declare(target.name, { kind: 'skipFunction' });
+            } else if (target.type === 'Identifier') {
+              this.declare(target.name, { kind: 'other' });
+            }
+          }
+        }
+        if (init) this.walk(init, false);
+        continue;
+      }
+      if (decl.id.type !== 'Identifier') {
+        if (init) this.walk(init, false);
+        continue;
+      }
+      const name = decl.id.name;
+      if (init) {
+        if (this.requireModuleName(init) === 'node:test') {
+          this.declare(name, { kind: 'testRoot' });
+        } else {
+          const resolved = this.resolveExpr(init);
+          if (resolved.kind === 'testRoot') {
+            this.declare(name, { kind: 'testRoot' });
+          } else if (resolved.kind === 'skipFunction') {
+            this.declare(name, { kind: 'skipFunction' });
+            this.mark(init);
+          } else if (resolved.kind === 'contextParam') {
+            this.declare(name, { kind: 'contextParam' });
+          } else if (resolved.kind === 'testCollection') {
+            this.declare(name, { kind: 'testCollection' });
+          } else {
+            this.declare(name, {
+              kind: 'value',
+              init,
+              declLines,
+            });
+          }
+        }
+        this.walk(init, false);
+      } else {
+        this.declare(name, { kind: 'value', init: null, declLines });
+      }
+    }
+  }
+
+  private handleFor(
+    node: t.ForStatement | t.ForOfStatement | t.ForInStatement,
+  ): void {
+    this.pushScope();
+    if (node.type === 'ForStatement') {
+      if (node.init) {
+        if (node.init.type === 'VariableDeclaration') {
+          this.handleVariableDeclaration(node.init);
+        } else {
+          this.walk(node.init, false);
+        }
+      }
+      if (node.test) this.walk(node.test, false);
+      if (node.update) this.walk(node.update, false);
+    } else {
+      const right = node.type === 'ForOfStatement' ? node.right : null;
+      const isCollection = right ? this.testCollectionRight(right) : false;
+      const left = node.left;
+      if (left.type === 'VariableDeclaration') {
+        for (const decl of left.declarations) {
+          if (decl.id.type === 'Identifier') {
+            this.declare(decl.id.name, {
+              kind: isCollection ? 'testRoot' : 'other',
+            });
+          } else if (decl.id.type === 'ObjectPattern') {
+            for (const prop of decl.id.properties) {
+              if (
+                prop.type === 'ObjectProperty' &&
+                prop.value.type === 'Identifier'
+              ) {
+                this.declare(prop.value.name, { kind: 'other' });
+              }
+            }
+          }
+          if (decl.init) this.walk(decl.init, false);
+        }
+      } else {
+        this.walk(left, false);
+      }
+      if (right) this.walk(right, false);
+    }
+    this.walk(node.body, false);
+    this.popScope();
+  }
+
+  private walkStatements(statements: t.Statement[]): void {
+    for (const stmt of statements) this.walk(stmt, false);
+  }
+
+  private walk(node: t.Node | null | undefined, isTestCallback: boolean): void {
+    if (!node) return;
+    switch (node.type) {
+      case 'Program': {
+        this.pushScope();
+        for (const stmt of node.body) {
+          if (stmt.type === 'ImportDeclaration') this.walk(stmt, false);
+          else if (stmt.type === 'FunctionDeclaration' && stmt.id) {
+            this.declare(stmt.id.name, { kind: 'other' });
+          }
+        }
+        const names = new Set<string>();
+        for (const stmt of node.body) this.collectHoistedNames(stmt, names);
+        const scope = this.scopes[this.scopes.length - 1]!;
+        for (const name of names) {
+          if (!scope.has(name)) scope.set(name, { kind: 'other' });
+        }
+        for (const stmt of node.body) {
+          if (stmt.type !== 'ImportDeclaration') this.walk(stmt, false);
+        }
+        this.popScope();
+        return;
+      }
+      case 'ClassMethod':
+      case 'ClassPrivateMethod':
+      case 'ObjectMethod':
+        this.walkMethod(node);
+        return;
+      case 'CatchClause': {
+        this.pushScope();
+        if (node.param) this.declarePattern(node.param, false);
+        this.walk(node.body, false);
+        this.popScope();
+        return;
+      }
+      case 'ImportDeclaration': {
+        const sourceName = node.source.value;
+        for (const spec of node.specifiers) {
+          if (
+            spec.type === 'ImportSpecifier' &&
+            spec.imported.type === 'Identifier' &&
+            STANDARD_ROOTS.has(spec.imported.name)
+          ) {
+            this.declare(spec.local.name, { kind: 'testRoot' });
+          } else if (
+            spec.type === 'ImportDefaultSpecifier' &&
+            TEST_MODULE_RE.test(sourceName)
+          ) {
+            this.declare(spec.local.name, { kind: 'testRoot' });
+          }
+        }
+        return;
+      }
+      case 'VariableDeclaration':
+        this.handleVariableDeclaration(node);
+        return;
+      case 'BlockStatement': {
+        this.pushScope();
+        this.walkStatements(node.body);
+        this.popScope();
+        return;
+      }
+      case 'FunctionDeclaration':
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression':
+        this.walkFunction(node, isTestCallback);
+        return;
+      case 'ForStatement':
+      case 'ForOfStatement':
+      case 'ForInStatement':
+        this.handleFor(node);
+        return;
+      case 'MemberExpression':
+      case 'OptionalMemberExpression': {
+        this.walk(node.object, false);
+        if (node.computed) this.walk(node.property, false);
+        return;
+      }
+      case 'AssignmentExpression': {
+        const left = this.unwrap(node.left);
+        if (
+          left &&
+          (left.type === 'MemberExpression' ||
+            left.type === 'OptionalMemberExpression')
+        ) {
+          const resolved = this.resolveExpr(left.object);
+          const key = this.staticKeyName(left.property, left.computed);
+          if (
+            key &&
+            SKIP_KEYS.has(key) &&
+            (resolved.kind === 'testRoot' || resolved.kind === 'contextParam')
+          ) {
+            const truthy = this.truthiness(node.right, new Set());
+            if (truthy) this.mark(left);
+            this.walk(node.right, false);
+            this.walk(left.object, false);
+            return;
+          }
+        }
+        if (left?.type === 'Identifier') {
+          const rhs = node.right;
+          const resolved = this.resolveExpr(rhs);
+          if (resolved.kind === 'testRoot') {
+            this.updateBinding(left.name, { kind: 'testRoot' });
+          } else if (resolved.kind === 'skipFunction') {
+            this.updateBinding(left.name, { kind: 'skipFunction' });
+            this.mark(node);
+          } else if (resolved.kind === 'contextParam') {
+            this.updateBinding(left.name, { kind: 'contextParam' });
+          } else if (node.operator === '=' || node.operator === '??=') {
+            this.updateBinding(left.name, {
+              kind: 'value',
+              init: rhs as t.Expression,
+              declLines: this.nodeLines(left),
+            });
+          }
+          this.walk(rhs, false);
+          return;
+        }
+        this.walk(node.left, false);
+        this.walk(node.right, false);
+        return;
+      }
+      case 'CallExpression':
+      case 'OptionalCallExpression': {
+        const callee = this.unwrap(node.callee);
+        if (!callee) return;
+        const classification = this.classifyCallee(callee);
+        if (classification.kind === 'skipCall') {
+          this.mark(node);
+          this.walk(callee, false);
+          for (const arg of node.arguments) {
+            if (arg.type === 'SpreadElement') this.walk(arg.argument, false);
+            else this.walk(arg, false);
+          }
+          return;
+        }
+        if (classification.kind === 'testCall') {
+          this.walk(callee, false);
+          let optionFound = false;
+          for (let i = 0; i < node.arguments.length; i++) {
+            const arg = node.arguments[i]!;
+            if (arg.type === 'SpreadElement') {
+              this.walk(arg.argument, false);
+              continue;
+            }
+            if (
+              arg.type === 'ArrowFunctionExpression' ||
+              arg.type === 'FunctionExpression'
+            ) {
+              this.walkFunction(arg, true);
+              continue;
+            }
+            if (i > 0) {
+              const option = this.resolveOption(arg);
+              if (option.skip) {
+                this.markLines(option.lines);
+                if (arg.type !== 'ObjectExpression') {
+                  this.mark(arg);
+                }
+                optionFound = true;
+              }
+            }
+            this.walk(arg, false);
+          }
+          void optionFound;
+          return;
+        }
+        this.walk(callee, false);
+        for (const arg of node.arguments) {
+          if (arg.type === 'SpreadElement') this.walk(arg.argument, false);
+          else this.walk(arg, false);
+        }
+        return;
+      }
+      case 'ObjectProperty': {
+        this.walk(node.value, false);
+        if (node.computed) this.walk(node.key, false);
+        return;
+      }
+      case 'ObjectExpression': {
+        for (const prop of node.properties) {
+          if (prop.type === 'SpreadElement') this.walk(prop.argument, false);
+          else if (prop.type === 'ObjectProperty') {
+            if (prop.computed) this.walk(prop.key, false);
+            this.walk(prop.value, false);
+          }
+        }
+        return;
+      }
+      default: {
+        for (const key of Object.keys(node)) {
+          if (
+            key === 'loc' ||
+            key === 'start' ||
+            key === 'end' ||
+            key === 'extra' ||
+            key === 'leadingComments' ||
+            key === 'trailingComments' ||
+            key === 'innerComments'
+          ) {
+            continue;
+          }
+          const value = (node as unknown as Record<string, unknown>)[key];
+          if (Array.isArray(value)) {
+            for (const item of value) {
+              if (
+                item &&
+                typeof item === 'object' &&
+                'type' in item &&
+                typeof (item as { type?: unknown }).type === 'string'
+              ) {
+                this.walk(item as t.Node, false);
+              }
+            }
+          } else if (
+            value &&
+            typeof value === 'object' &&
+            'type' in value &&
+            typeof (value as { type?: unknown }).type === 'string'
+          ) {
+            this.walk(value as t.Node, false);
+          }
+        }
+        return;
+      }
+    }
+  }
+}
+
+export function detectJsTestSkipsAst(
+  source: string,
+  file: string,
+  addedLines?: Set<number>,
+): boolean {
+  try {
+    return new SkipDetector(addedLines).detect(source, file);
+  } catch {
+    return false;
+  }
+}

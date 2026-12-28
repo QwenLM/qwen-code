@@ -2159,6 +2159,15 @@ importers:
       '@agentclientprotocol/sdk':
         specifier: ^0.22.1
         version: 0.22.1(zod@4.6.6)
+      '@babel/parser':
+        specifier: ^7.29.8
+        version: 7.29.8
+      '@babel/types':
+        specifier: ^7.29.8
+        version: 7.29.8
+      '@eslint-community/regexpp':
+        specifier: ^4.12.1
+        version: 4.12.1
       '@google/genai':
         specifier: 2.6.0
         version: 2.6.0(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.6))(supports-color@7.2.0)

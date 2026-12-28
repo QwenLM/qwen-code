@@ -872,7 +872,12 @@ function verificationTreeFingerprint(
   const problem = verificationTreeProblem(worktreePath, expectedGitDir);
   if (problem) return null;
   const hash = createHash('sha256');
-  for (const rel of ['config', 'info/attributes', 'objects/info/alternates']) {
+  for (const rel of [
+    'config',
+    'info/attributes',
+    'info/exclude',
+    'objects/info/alternates',
+  ]) {
     hash.update(rel).update('\0');
     hash
       .update(hashFileSafe(join(expectedGitDir, rel)) ?? 'missing')

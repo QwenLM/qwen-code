@@ -4,20 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { RegExpParser, type AST } from '@eslint-community/regexpp';
+
 const MAX_CUSTOM_PATTERN_LENGTH = 200;
 export const MAX_CUSTOM_PATTERNS = 20;
 const MAX_CUSTOM_BRACE_BOUND = 20;
-const MAX_CUSTOM_NFA_STATES = 128;
+const MAX_CUSTOM_NFA_STATES = 4096;
 export const MAX_CUSTOM_NFA_STEPS_PER_PATTERN = 800_000;
 export const MAX_CUSTOM_NFA_TOTAL_STEPS = 2_000_000;
 export const MAX_CUSTOM_LINES = 200;
 export const MAX_CUSTOM_LINE_CHARS = 256;
 export const CUSTOM_PATTERN_SAMPLE_BYTES = 32_768;
+const MAX_CUSTOM_QUANTIFIERS = 6;
 
 type NfaAnchor = 'start' | 'end' | 'word' | 'nonword';
 type NfaState =
   | { kind: 'pred'; test: (ch: string) => boolean; out: number }
   | { kind: 'anchor'; anchor: NfaAnchor; out: number }
+  | { kind: 'lookahead'; sub: LinearNfa; negated: boolean; out: number }
   | { kind: 'split'; out1: number; out2: number }
   | { kind: 'match' };
 
@@ -36,6 +40,7 @@ type AstNode =
       wildcard?: boolean;
     }
   | { kind: 'anchor'; anchor: NfaAnchor }
+  | { kind: 'lookahead'; body: AstNode; negated: boolean }
   | { kind: 'seq'; items: AstNode[] }
   | { kind: 'alt'; branches: AstNode[] }
   | { kind: 'repeat'; body: AstNode; min: number; max: number | null };
@@ -58,7 +63,8 @@ const isWsCode = (code: number): boolean =>
   code === 0x3000 ||
   code === 0xfeff;
 const isDigitCode = (code: number): boolean => code >= 48 && code <= 57;
-const IDENTITY_ESCAPES = new Set('^$\\.*+?()[]{}|/'.split(''));
+const isLineTerminator = (ch: string): boolean =>
+  ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
 
 const isWordChar = (ch: string | undefined): boolean =>
   ch !== undefined && isWordCode(ch.charCodeAt(0));
@@ -77,86 +83,238 @@ function ecmascriptCanonical(ch: string): string {
   return up;
 }
 
-function escapeCharPred(
-  pattern: string,
-  pos: number,
-  inClass: boolean,
-): { test: (ch: string) => boolean; nextPos: number; literal?: string } | null {
-  if (pos >= pattern.length) return null;
-  const esc = pattern[pos]!;
-  if (esc === 's')
-    return { test: (c) => isWsCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  if (esc === 'S')
-    return { test: (c) => !isWsCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  if (esc === 'd')
-    return { test: (c) => isDigitCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  if (esc === 'D')
-    return { test: (c) => !isDigitCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  if (esc === 'w')
-    return { test: (c) => isWordCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  if (esc === 'W')
-    return { test: (c) => !isWordCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  let ch = esc;
-  let nextPos = pos + 1;
-  if (inClass && esc === 'b') ch = '\b';
-  else if (esc === 'n') ch = '\n';
-  else if (esc === 'r') ch = '\r';
-  else if (esc === 't') ch = '\t';
-  else if (esc === 'f') ch = '\f';
-  else if (esc === 'v') ch = '\v';
-  else if (esc === '0') {
-    if (/[0-9]/.test(pattern[pos + 1] ?? '')) return null;
-    ch = '\0';
-  } else if (esc === 'x') {
-    const hex = pattern.slice(pos + 1, pos + 3);
-    if (!/^[0-9a-fA-F]{2}$/.test(hex)) return null;
-    ch = String.fromCharCode(Number.parseInt(hex, 16));
-    nextPos = pos + 3;
-  } else if (esc === 'u') {
-    const hex = pattern.slice(pos + 1, pos + 5);
-    if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
-    ch = String.fromCharCode(Number.parseInt(hex, 16));
-    nextPos = pos + 5;
-  } else if (!IDENTITY_ESCAPES.has(esc) && !(inClass && esc === '-')) {
-    return null;
+function characterSetMatches(
+  kind: AST.CharacterSet['kind'],
+  negate: boolean,
+  ch: string,
+): boolean {
+  const code = ch.charCodeAt(0);
+  let matched: boolean;
+  switch (kind) {
+    case 'any':
+      matched = !isLineTerminator(ch);
+      break;
+    case 'digit':
+      matched = isDigitCode(code);
+      break;
+    case 'space':
+      matched = isWsCode(code);
+      break;
+    case 'word':
+      matched = isWordCode(code);
+      break;
+    default:
+      matched = false;
   }
-  const canon = ecmascriptCanonical(ch);
+  return negate ? !matched : matched;
+}
+
+function rangeMatcher(min: number, max: number): (ch: string) => boolean {
+  if (max - min <= 512) {
+    const canon = new Set<string>();
+    for (let code = min; code <= Math.min(max, 0xffff); code++) {
+      canon.add(ecmascriptCanonical(String.fromCharCode(code)));
+    }
+    return (ch) => canon.has(ecmascriptCanonical(ch));
+  }
+  const hex = (value: number) =>
+    `\\u${Math.min(0xffff, Math.max(0, value)).toString(16).padStart(4, '0')}`;
+  const re = new RegExp(`[${hex(min)}-${hex(max)}]`, 'i');
+  return (ch) => re.test(ch);
+}
+
+function characterClassWildcard(
+  node: AST.CharacterClass | AST.CharacterClassRange,
+): boolean {
+  if (node.type === 'CharacterClassRange') return false;
+  if (node.negate) return true;
+  const seen = new Set<AST.CharacterSet['kind']>();
+  const negated = new Set<AST.CharacterSet['kind']>();
+  for (const el of node.elements) {
+    if (el.type !== 'CharacterSet') continue;
+    if (el.negate) negated.add(el.kind);
+    else seen.add(el.kind);
+  }
+  return [...negated].some((kind) => seen.has(kind));
+}
+
+function compileCharacterClass(node: AST.CharacterClass): AstNode | null {
+  const matchers: Array<(ch: string) => boolean> = [];
+  for (const el of node.elements) {
+    if (el.type === 'Character') {
+      if (!isSupportedCharacterRaw(el.raw)) return null;
+      const target = ecmascriptCanonical(String.fromCharCode(el.value));
+      matchers.push((ch) => ecmascriptCanonical(ch) === target);
+    } else if (el.type === 'CharacterSet') {
+      matchers.push((ch) => characterSetMatches(el.kind, el.negate, ch));
+    } else if (el.type === 'CharacterClassRange') {
+      if (
+        !isSupportedCharacterRaw(el.min.raw) ||
+        !isSupportedCharacterRaw(el.max.raw)
+      ) {
+        return null;
+      }
+      matchers.push(rangeMatcher(el.min.value, el.max.value));
+    } else if (el.type === 'CharacterClass') {
+      const nested = compileCharacterClass(el);
+      if (!nested || nested.kind !== 'pred') return null;
+      matchers.push(nested.test);
+    } else {
+      return null;
+    }
+  }
+  const negated = node.negate;
+  const ascii = new Uint8Array(128);
+  for (let code = 0; code < 128; code++) {
+    const ch = String.fromCharCode(code);
+    const matched = matchers.some((fn) => fn(ch));
+    ascii[code] = matched !== negated ? 1 : 0;
+  }
+  const test = (ch: string): boolean => {
+    const code = ch.charCodeAt(0);
+    if (code < 128) return ascii[code] === 1;
+    const matched = matchers.some((fn) => fn(ch));
+    return negated ? !matched : matched;
+  };
   return {
-    test: (c) => ecmascriptCanonical(c) === canon,
-    nextPos,
-    literal: ch,
+    kind: 'pred',
+    test,
+    wildcard: characterClassWildcard(node),
   };
 }
 
-const MAX_CUSTOM_QUANTIFIERS = 6;
+interface ConvertState {
+  quantifiers: number;
+  hasConsumedLiteral: boolean;
+}
 
-function firstLiteralChar(node: AstNode): string | undefined {
-  switch (node.kind) {
-    case 'pred':
-      return node.literal;
-    case 'seq': {
-      for (const item of node.items) {
-        const ch = firstLiteralChar(item);
-        if (ch !== undefined) return ch;
-        if (!isNullableNode(item)) return undefined;
-      }
-      return undefined;
+function convertAlternatives(
+  alternatives: readonly AST.Alternative[],
+  insideRepeat: boolean,
+  state: ConvertState,
+): AstNode | null {
+  const branches: AstNode[] = [];
+  for (const alt of alternatives) {
+    const items: AstNode[] = [];
+    for (const element of alt.elements) {
+      const converted = convertElement(element, insideRepeat, state);
+      if (!converted) return null;
+      items.push(converted);
     }
-    case 'alt': {
-      for (const branch of node.branches) {
-        const ch = firstLiteralChar(branch);
-        if (ch !== undefined) return ch;
-      }
-      return undefined;
+    branches.push(
+      items.length === 0
+        ? { kind: 'empty' }
+        : items.length === 1
+          ? items[0]!
+          : { kind: 'seq', items },
+    );
+  }
+  if (branches.length === 0) return { kind: 'empty' };
+  return branches.length === 1 ? branches[0]! : { kind: 'alt', branches };
+}
+
+function isSupportedCharacterRaw(raw: string): boolean {
+  if (!raw.startsWith('\\')) return true;
+  return (
+    /^\\(?:[nrtfv0]|\^|\$|\.|\*|\+|\?|\(|\)|\[|\]|\{|\}|\||\/|-)$/.test(raw) ||
+    /^\\x[0-9a-fA-F]{2}$/.test(raw) ||
+    /^\\u[0-9a-fA-F]{4}$/.test(raw)
+  );
+}
+
+function convertElement(
+  node: AST.Element,
+  insideRepeat: boolean,
+  state: ConvertState,
+): AstNode | null {
+  switch (node.type) {
+    case 'Character': {
+      if (!isSupportedCharacterRaw(node.raw)) return null;
+      state.hasConsumedLiteral = true;
+      const literal = String.fromCharCode(node.value);
+      const canon = ecmascriptCanonical(literal);
+      return {
+        kind: 'pred',
+        test: (ch) => ecmascriptCanonical(ch) === canon,
+        literal,
+      };
     }
+    case 'CharacterSet': {
+      if (node.kind === 'any') {
+        return {
+          kind: 'pred',
+          test: (ch) => !isLineTerminator(ch),
+          wildcard: true,
+        };
+      }
+      return {
+        kind: 'pred',
+        test: (ch) => characterSetMatches(node.kind, node.negate, ch),
+        wildcard: node.negate,
+      };
+    }
+    case 'CharacterClass': {
+      const compiled = compileCharacterClass(node);
+      if (!compiled) return null;
+      return compiled;
+    }
+    case 'Quantifier': {
+      if (insideRepeat) return null;
+      if (++state.quantifiers > MAX_CUSTOM_QUANTIFIERS) return null;
+      const max = node.max === Infinity || node.max === null ? null : node.max;
+      if (
+        node.min > MAX_CUSTOM_BRACE_BOUND ||
+        (max !== null && (max > MAX_CUSTOM_BRACE_BOUND || max < node.min))
+      ) {
+        return null;
+      }
+      const body = convertElement(node.element, true, state);
+      if (!body) return null;
+      return { kind: 'repeat', body, min: node.min, max };
+    }
+    case 'Group':
+    case 'CapturingGroup': {
+      if ('modifiers' in node && node.modifiers) return null;
+      interface HasAlternatives {
+        alternatives: readonly AST.Alternative[];
+      }
+      const alternatives = (node as unknown as HasAlternatives).alternatives;
+      return convertAlternatives(alternatives, insideRepeat, state);
+    }
+    case 'Assertion': {
+      if (node.kind === 'lookahead') {
+        const body = convertAlternatives(
+          node.alternatives,
+          insideRepeat,
+          state,
+        );
+        if (!body) return null;
+        return { kind: 'lookahead', body, negated: node.negate };
+      }
+      if (node.kind === 'lookbehind') return null;
+      if (node.kind === 'start') return { kind: 'anchor', anchor: 'start' };
+      if (node.kind === 'end') return { kind: 'anchor', anchor: 'end' };
+      if (node.kind === 'word') {
+        return {
+          kind: 'anchor',
+          anchor: node.negate ? 'nonword' : 'word',
+        };
+      }
+      return null;
+    }
+    case 'Backreference':
+      return null;
     default:
-      return undefined;
+      return null;
   }
 }
 
 function isNullableNode(node: AstNode): boolean {
   switch (node.kind) {
     case 'empty':
+      return true;
+    case 'lookahead':
+    case 'anchor':
       return true;
     case 'seq':
       return node.items.every(isNullableNode);
@@ -178,6 +336,8 @@ function containsWildcard(node: AstNode): boolean {
     case 'alt':
       return node.branches.some(containsWildcard);
     case 'repeat':
+      return containsWildcard(node.body);
+    case 'lookahead':
       return containsWildcard(node.body);
     default:
       return false;
@@ -236,37 +396,72 @@ function normalizeAst(node: AstNode): AstNode {
       if (body.kind === 'empty') return { kind: 'empty' };
       return { ...node, body, min };
     }
+    case 'lookahead':
+      return { ...node, body: normalizeAst(node.body) };
     default:
       return node;
   }
 }
 
+function literalPrefix(node: AstNode): string {
+  switch (node.kind) {
+    case 'pred':
+      return node.literal ?? '';
+    case 'seq': {
+      let prefix = '';
+      for (const item of node.items) {
+        if (item.kind !== 'pred' || item.literal === undefined) break;
+        prefix += item.literal;
+      }
+      return prefix;
+    }
+    case 'repeat':
+      return node.min > 0 ? literalPrefix(node.body) : '';
+    default:
+      return '';
+  }
+}
+
+function canonicalPrefix(prefix: string): string {
+  let out = '';
+  for (let i = 0; i < prefix.length; i++) {
+    out += ecmascriptCanonical(prefix[i]!);
+  }
+  return out;
+}
+
 function hasUnsafeAst(ast: AstNode): boolean {
-  let quantifiers = 0;
   let wildcardRepeats = 0;
   const visit = (node: AstNode, insideRepeat: boolean): boolean => {
     switch (node.kind) {
       case 'seq':
         return node.items.some((item) => visit(item, insideRepeat));
+      case 'lookahead':
+        return visit(node.body, insideRepeat);
       case 'alt': {
-        const firsts = node.branches
-          .map(firstLiteralChar)
-          .filter((ch): ch is string => ch !== undefined);
+        const prefixes = node.branches
+          .map(literalPrefix)
+          .filter((p) => p.length > 0)
+          .map(canonicalPrefix);
         for (const branch of node.branches) {
           if (visit(branch, insideRepeat)) return true;
         }
-        if (
-          node.branches.length > 1 &&
-          (node.branches.some(isNullableNode) ||
-            new Set(firsts).size !== firsts.length)
-        ) {
-          return true;
+        if (node.branches.length > 1) {
+          if (node.branches.some(isNullableNode)) return true;
+          for (let i = 0; i < prefixes.length; i++) {
+            for (let j = i + 1; j < prefixes.length; j++) {
+              if (
+                prefixes[i]!.startsWith(prefixes[j]!) ||
+                prefixes[j]!.startsWith(prefixes[i]!)
+              ) {
+                return true;
+              }
+            }
+          }
         }
         return false;
       }
       case 'repeat': {
-        if (insideRepeat) return true;
-        if (++quantifiers > MAX_CUSTOM_QUANTIFIERS) return true;
         if (containsWildcard(node.body) && ++wildcardRepeats > 1) return true;
         return visit(node.body, true);
       }
@@ -277,327 +472,126 @@ function hasUnsafeAst(ast: AstNode): boolean {
   return visit(ast, false);
 }
 
-function compileLinearNfa(pattern: string): LinearNfa | null {
-  let i = 0;
-
-  const parseCharClass = (): AstNode | null => {
-    i++; // consume '['
-    let negated = false;
-    if (pattern[i] === '^') {
-      negated = true;
-      i++;
-    }
-    // Precompute O(1) ASCII 128-byte bitmap + O(1) non-ASCII canonical Set
-    // (plus bounded wide-range / shorthand fallbacks) with exact ECMAScript `/i`
-    // canonicalization so large character classes stay O(1) per char.
-    const ascii = new Uint8Array(128);
-    const nonAsciiChars = new Set<string>();
-    const nonAsciiPreds: Array<(ch: string) => boolean> = [];
-    const seenShorthands = new Set<string>();
-    const markChar = (ch: string) => {
-      const code = ch.charCodeAt(0);
-      if (code < 128) {
-        ascii[code] = 1;
-        const lo = ch.toLowerCase().charCodeAt(0);
-        const up = ch.toUpperCase().charCodeAt(0);
-        if (lo < 128) ascii[lo] = 1;
-        if (up < 128) ascii[up] = 1;
-      } else {
-        nonAsciiChars.add(ecmascriptCanonical(ch));
-      }
+function buildNfa(root: AstNode): LinearNfa | null {
+  const budget = { states: MAX_CUSTOM_NFA_STATES };
+  const build = (node: AstNode): LinearNfa | null => {
+    const states: NfaState[] = [];
+    const addState = (state: NfaState): number => {
+      if (budget.states <= 0) return -1;
+      budget.states--;
+      states.push(state);
+      return states.length - 1;
     };
-    const markPred = (key: string, fn: (ch: string) => boolean) => {
-      if (seenShorthands.has(key)) return;
-      seenShorthands.add(key);
-      for (let c = 0; c < 128; c++) {
-        if (fn(String.fromCharCode(c))) ascii[c] = 1;
-      }
-      nonAsciiPreds.push(fn);
-    };
-
-    while (i < pattern.length && pattern[i] !== ']') {
-      let startLit: string | undefined;
-      let startPred: ((ch: string) => boolean) | null = null;
-      let startKey = '';
-      if (pattern[i] === '\\') {
-        startKey = `\\${pattern[i + 1] ?? ''}`;
-        const res = escapeCharPred(pattern, i + 1, true);
-        if (!res) return null;
-        startPred = res.test;
-        startLit = res.literal;
-        i = res.nextPos;
-      } else {
-        startLit = pattern[i]!;
-        i++;
-      }
-      if (
-        startLit !== undefined &&
-        pattern[i] === '-' &&
-        i + 1 < pattern.length &&
-        pattern[i + 1] !== ']'
-      ) {
-        i++; // consume '-'
-        let endLit: string | undefined;
-        if (pattern[i] === '\\') {
-          const res = escapeCharPred(pattern, i + 1, true);
-          if (!res || res.literal === undefined) return null;
-          endLit = res.literal;
-          i = res.nextPos;
-        } else {
-          endLit = pattern[i]!;
-          i++;
+    const emit = (current: AstNode, next: number): number => {
+      if (next < 0) return -1;
+      switch (current.kind) {
+        case 'empty':
+          return next;
+        case 'pred':
+          return addState({
+            kind: 'pred',
+            test: current.test,
+            out: next,
+          });
+        case 'anchor':
+          return addState({
+            kind: 'anchor',
+            anchor: current.anchor,
+            out: next,
+          });
+        case 'lookahead': {
+          const sub = build(current.body);
+          if (!sub) return -1;
+          return addState({
+            kind: 'lookahead',
+            sub,
+            negated: current.negated,
+            out: next,
+          });
         }
-        const lo = startLit.charCodeAt(0);
-        const hi = endLit.charCodeAt(0);
-        if (lo > hi) return null;
-        for (let code = lo; code <= Math.min(hi, 127); code++) {
-          markChar(String.fromCharCode(code));
-        }
-        if (hi >= 128) {
-          const nonAsciiLo = Math.max(lo, 128);
-          if (hi - nonAsciiLo <= 512) {
-            for (let code = nonAsciiLo; code <= hi; code++) {
-              nonAsciiChars.add(ecmascriptCanonical(String.fromCharCode(code)));
-            }
-          } else {
-            if (nonAsciiPreds.length >= 8) return null;
-            const loHex = `\\u${nonAsciiLo.toString(16).padStart(4, '0')}`;
-            const hiHex = `\\u${hi.toString(16).padStart(4, '0')}`;
-            const rangeRe = new RegExp(`[${loHex}-${hiHex}]`, 'i');
-            nonAsciiPreds.push((c) => rangeRe.test(c));
+        case 'seq': {
+          let target = next;
+          for (let idx = current.items.length - 1; idx >= 0; idx--) {
+            target = emit(current.items[idx]!, target);
+            if (target < 0) return -1;
           }
+          return target;
         }
-      } else if (startLit !== undefined) {
-        markChar(startLit);
-      } else if (startPred) {
-        markPred(startKey, startPred);
-      }
-    }
-    if (pattern[i] !== ']') return null;
-    i++; // consume ']'
-    if (negated) {
-      for (let c = 0; c < 128; c++) ascii[c] = ascii[c] ? 0 : 1;
-    }
-    const hasNonAsciiChars = nonAsciiChars.size > 0;
-    const hasNonAsciiPreds = nonAsciiPreds.length > 0;
-    const test = (c: string): boolean => {
-      const code = c.charCodeAt(0);
-      if (code < 128) return ascii[code] === 1;
-      let matched = false;
-      if (hasNonAsciiChars && nonAsciiChars.has(ecmascriptCanonical(c))) {
-        matched = true;
-      }
-      if (!matched && hasNonAsciiPreds) {
-        matched = nonAsciiPreds.some((fn) => fn(c));
-      }
-      return negated ? !matched : matched;
-    };
-    const hasComplementPair =
-      (seenShorthands.has('\\s') && seenShorthands.has('\\S')) ||
-      (seenShorthands.has('\\d') && seenShorthands.has('\\D')) ||
-      (seenShorthands.has('\\w') && seenShorthands.has('\\W'));
-    return { kind: 'pred', test, wildcard: negated || hasComplementPair };
-  };
-
-  const parseAtom = (): AstNode | null => {
-    if (i >= pattern.length) return null;
-    const ch = pattern[i]!;
-    if (ch === ')' || ch === '|') return null;
-    if (ch === '^') {
-      i++;
-      return { kind: 'anchor', anchor: 'start' };
-    }
-    if (ch === '$') {
-      i++;
-      return { kind: 'anchor', anchor: 'end' };
-    }
-    if (ch === '.') {
-      i++;
-      return {
-        kind: 'pred',
-        test: (c) =>
-          c !== '\n' && c !== '\r' && c !== '\u2028' && c !== '\u2029',
-        wildcard: true,
-      };
-    }
-    if (ch === '[') return parseCharClass();
-    if (ch === '(') {
-      i++;
-      if (pattern[i] === '?') {
-        if (pattern[i + 1] !== ':') return null;
-        i += 2;
-      }
-      const inner = parseAlt();
-      if (!inner || pattern[i] !== ')') return null;
-      i++;
-      return inner;
-    }
-    if (ch === '\\') {
-      const next = pattern[i + 1];
-      if (next === 'b') {
-        i += 2;
-        return { kind: 'anchor', anchor: 'word' };
-      }
-      if (next === 'B') {
-        i += 2;
-        return { kind: 'anchor', anchor: 'nonword' };
-      }
-      const res = escapeCharPred(pattern, i + 1, false);
-      if (!res) return null;
-      i = res.nextPos;
-      return {
-        kind: 'pred',
-        test: res.test,
-        wildcard: next === 'S' || next === 'D' || next === 'W',
-      };
-    }
-    if (ch === '*' || ch === '+' || ch === '?') return null;
-    i++;
-    const canon = ecmascriptCanonical(ch);
-    return {
-      kind: 'pred',
-      test: (c) => ecmascriptCanonical(c) === canon,
-      literal: ch,
-    };
-  };
-
-  const parseQuant = (): AstNode | null => {
-    const atom = parseAtom();
-    if (!atom) return null;
-    const ch = pattern[i];
-    if (ch === '*' || ch === '+' || ch === '?') {
-      if (atom.kind === 'anchor') return null;
-      i++;
-      if (pattern[i] === '?') i++; // lazy modifier does not change boolean match
-      return {
-        kind: 'repeat',
-        body: atom,
-        min: ch === '+' ? 1 : 0,
-        max: ch === '?' ? 1 : null,
-      };
-    }
-    if (ch === '{') {
-      const brace = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i));
-      if (brace) {
-        if (atom.kind === 'anchor') return null;
-        const min = Number.parseInt(brace[1]!, 10);
-        const unbounded = brace[2] === ',';
-        const max = unbounded
-          ? null
-          : brace[3]
-            ? Number.parseInt(brace[3], 10)
-            : min;
-        if (
-          min > MAX_CUSTOM_BRACE_BOUND ||
-          (max !== null && (max > MAX_CUSTOM_BRACE_BOUND || max < min))
-        ) {
-          return null;
+        case 'alt': {
+          let cur = emit(current.branches[current.branches.length - 1]!, next);
+          for (let idx = current.branches.length - 2; idx >= 0; idx--) {
+            const left = emit(current.branches[idx]!, next);
+            if (left < 0 || cur < 0) return -1;
+            cur = addState({ kind: 'split', out1: left, out2: cur });
+          }
+          return cur;
         }
-        i += brace[0].length;
-        if (pattern[i] === '?') i++;
-        return { kind: 'repeat', body: atom, min, max };
-      }
-    }
-    return atom;
-  };
-
-  const parseSeq = (): AstNode | null => {
-    const items: AstNode[] = [];
-    while (i < pattern.length && pattern[i] !== ')' && pattern[i] !== '|') {
-      const node = parseQuant();
-      if (!node) return null;
-      items.push(node);
-    }
-    if (items.length === 0) return { kind: 'empty' };
-    return items.length === 1 ? items[0]! : { kind: 'seq', items };
-  };
-
-  const parseAlt = (): AstNode | null => {
-    const first = parseSeq();
-    if (!first) return null;
-    const branches: AstNode[] = [first];
-    while (i < pattern.length && pattern[i] === '|') {
-      i++;
-      const next = parseSeq();
-      if (!next) return null;
-      branches.push(next);
-    }
-    return branches.length === 1 ? first : { kind: 'alt', branches };
-  };
-
-  const ast = parseAlt();
-  if (!ast || i !== pattern.length) return null;
-  const normalizedAst = normalizeAst(ast);
-  if (hasUnsafeAst(normalizedAst)) return null;
-
-  // Build Thompson NFA from AST with strict state cap so runtime is O(states * len).
-  const states: NfaState[] = [];
-  const addState = (state: NfaState): number => {
-    if (states.length >= MAX_CUSTOM_NFA_STATES) return -1;
-    states.push(state);
-    return states.length - 1;
-  };
-
-  const emit = (node: AstNode, next: number): number => {
-    if (next < 0) return -1;
-    switch (node.kind) {
-      case 'empty':
-        return next;
-      case 'pred':
-        return addState({ kind: 'pred', test: node.test, out: next });
-      case 'anchor':
-        return addState({ kind: 'anchor', anchor: node.anchor, out: next });
-      case 'seq': {
-        let target = next;
-        for (let idx = node.items.length - 1; idx >= 0; idx--) {
-          target = emit(node.items[idx]!, target);
-          if (target < 0) return -1;
-        }
-        return target;
-      }
-      case 'alt': {
-        let cur = emit(node.branches[node.branches.length - 1]!, next);
-        for (let idx = node.branches.length - 2; idx >= 0; idx--) {
-          const left = emit(node.branches[idx]!, next);
-          if (left < 0 || cur < 0) return -1;
-          cur = addState({ kind: 'split', out1: left, out2: cur });
-        }
-        return cur;
-      }
-      case 'repeat': {
-        let tail = next;
-        if (node.max === null) {
-          const splitId = addState({ kind: 'split', out1: -1, out2: next });
-          if (splitId < 0) return -1;
-          const loopStart = emit(node.body, splitId);
-          if (loopStart < 0) return -1;
-          (
-            states[splitId] as { kind: 'split'; out1: number; out2: number }
-          ).out1 = loopStart;
-          tail = splitId;
-        } else {
-          for (let k = node.max - node.min; k > 0; k--) {
-            const opt = emit(node.body, tail);
-            if (opt < 0) return -1;
-            tail = addState({ kind: 'split', out1: opt, out2: tail });
+        case 'repeat': {
+          let tail = next;
+          if (current.max === null) {
+            const splitId = addState({
+              kind: 'split',
+              out1: -1,
+              out2: next,
+            });
+            if (splitId < 0) return -1;
+            const loopStart = emit(current.body, splitId);
+            if (loopStart < 0) return -1;
+            (
+              states[splitId] as {
+                kind: 'split';
+                out1: number;
+                out2: number;
+              }
+            ).out1 = loopStart;
+            tail = splitId;
+          } else {
+            for (let k = current.max - current.min; k > 0; k--) {
+              const opt = emit(current.body, tail);
+              if (opt < 0) return -1;
+              tail = addState({
+                kind: 'split',
+                out1: opt,
+                out2: tail,
+              });
+              if (tail < 0) return -1;
+            }
+          }
+          for (let k = current.min; k > 0; k--) {
+            tail = emit(current.body, tail);
             if (tail < 0) return -1;
           }
+          return tail;
         }
-        for (let k = node.min; k > 0; k--) {
-          tail = emit(node.body, tail);
-          if (tail < 0) return -1;
-        }
-        return tail;
+        default:
+          return -1;
       }
-      default:
-        return -1;
-    }
+    };
+    const match = addState({ kind: 'match' });
+    if (match < 0) return null;
+    const start = emit(node, match);
+    if (start < 0) return null;
+    return { states, start, match };
   };
+  return build(root);
+}
 
-  const match = addState({ kind: 'match' });
-  const start = emit(normalizedAst, match);
-  if (start < 0) return null;
-  return { states, start, match };
+const regexParser = new RegExpParser();
+
+function parseCustomPattern(pattern: string): AstNode | null {
+  try {
+    const parsed = regexParser.parsePattern(pattern, 0, pattern.length, {
+      unicode: false,
+    });
+    const state: ConvertState = {
+      quantifiers: 0,
+      hasConsumedLiteral: false,
+    };
+    const ast = convertAlternatives(parsed.alternatives, false, state);
+    return ast && state.hasConsumedLiteral ? ast : null;
+  } catch {
+    return null;
+  }
 }
 
 export function testLinearNfa(
@@ -606,63 +600,72 @@ export function testLinearNfa(
   visited = new Uint32Array(nfa.states.length),
   budget?: { remaining: number },
 ): boolean {
-  visited.fill(0);
-  let gen = 0;
-  let current: number[] = [];
-  let next: number[] = [];
-  const stack: number[] = [];
-  const states = nfa.states;
-  const matchState = nfa.match;
-
   const checkAnchor = (anchor: NfaAnchor, pos: number): boolean => {
     if (anchor === 'start') return pos === 0;
     if (anchor === 'end') return pos === text.length;
     const boundary = isWordChar(text[pos - 1]) !== isWordChar(text[pos]);
     return anchor === 'word' ? boundary : !boundary;
   };
-
-  const addClosure = (list: number[], id: number, pos: number): boolean => {
-    stack.length = 0;
-    stack.push(id);
-    while (stack.length > 0) {
-      if (budget && --budget.remaining <= 0) return false;
-      const cur = stack.pop()!;
-      if (visited[cur] === gen) continue;
-      visited[cur] = gen;
-      if (cur === matchState) return true;
-      const st = states[cur]!;
-      if (st.kind === 'split') {
-        stack.push(st.out2, st.out1);
-      } else if (st.kind === 'anchor') {
-        if (checkAnchor(st.anchor, pos)) stack.push(st.out);
-      } else {
-        list.push(cur);
+  const testFrom = (
+    currentNfa: LinearNfa,
+    startPos: number,
+    anchored: boolean,
+    sharedBudget?: { remaining: number },
+  ): boolean => {
+    const scratch = new Uint32Array(currentNfa.states.length);
+    const states = currentNfa.states;
+    const matchState = currentNfa.match;
+    let gen = 0;
+    let current: number[] = [];
+    let next: number[] = [];
+    const stack: number[] = [];
+    const addClosure = (list: number[], id: number, pos: number): boolean => {
+      stack.length = 0;
+      stack.push(id);
+      while (stack.length > 0) {
+        if (sharedBudget && --sharedBudget.remaining <= 0) return false;
+        const cur = stack.pop()!;
+        if (scratch[cur] === gen) continue;
+        scratch[cur] = gen;
+        if (cur === matchState) return true;
+        const st = states[cur]!;
+        if (st.kind === 'split') {
+          stack.push(st.out2, st.out1);
+        } else if (st.kind === 'anchor') {
+          if (checkAnchor(st.anchor, pos)) stack.push(st.out);
+        } else if (st.kind === 'lookahead') {
+          const subMatched = testFrom(st.sub, pos, true, sharedBudget);
+          if (subMatched !== st.negated) stack.push(st.out);
+        } else {
+          list.push(cur);
+        }
       }
+      return false;
+    };
+    gen++;
+    if (addClosure(current, currentNfa.start, startPos)) return true;
+    for (let pos = startPos; pos < text.length; pos++) {
+      if (sharedBudget && sharedBudget.remaining <= 0) return false;
+      const ch = text[pos]!;
+      next.length = 0;
+      gen++;
+      for (let idx = 0; idx < current.length; idx++) {
+        if (sharedBudget && --sharedBudget.remaining <= 0) return false;
+        const st = states[current[idx]!]!;
+        if (st.kind === 'pred' && st.test(ch)) {
+          if (addClosure(next, st.out, pos + 1)) return true;
+        }
+      }
+      if (!anchored) {
+        if (addClosure(next, currentNfa.start, pos + 1)) return true;
+      }
+      const swap = current;
+      current = next;
+      next = swap;
     }
     return false;
   };
-
-  gen++;
-  if (addClosure(current, nfa.start, 0)) return true;
-
-  for (let pos = 0; pos < text.length; pos++) {
-    if (budget && budget.remaining <= 0) return false;
-    const ch = text[pos]!;
-    next.length = 0;
-    gen++;
-    for (let idx = 0; idx < current.length; idx++) {
-      if (budget && --budget.remaining <= 0) return false;
-      const st = states[current[idx]!]!;
-      if (st.kind === 'pred' && st.test(ch)) {
-        if (addClosure(next, st.out, pos + 1)) return true;
-      }
-    }
-    if (addClosure(next, nfa.start, pos + 1)) return true;
-    const swap = current;
-    current = next;
-    next = swap;
-  }
-  return false;
+  return testFrom(nfa, 0, false, budget) || false;
 }
 
 export function compileValidatedCustomRegex(pattern: string): LinearNfa | null {
@@ -673,9 +676,13 @@ export function compileValidatedCustomRegex(pattern: string): LinearNfa | null {
   } catch {
     return null;
   }
-  const nfa = compileLinearNfa(trimmed);
+  const ast = parseCustomPattern(trimmed);
+  if (!ast) return null;
+  const normalizedAst = normalizeAst(ast);
+  if (hasUnsafeAst(normalizedAst)) return null;
+  const nfa = buildNfa(normalizedAst);
   if (!nfa) return null;
-  // Reject vacuous/catch-all patterns (e.g. `.*`, `.+`, `..`, `\S`, `\w`, `^`)
+  // Reject vacuous/catch-all patterns (e.g. `.*`, `. {20}`, `[^\\n]{10,}`)
   // that would misclassify ordinary test output as infrastructure noise.
   if (
     testLinearNfa(nfa, '') ||
@@ -689,8 +696,9 @@ export function compileValidatedCustomRegex(pattern: string): LinearNfa | null {
 }
 
 /**
- * Validates untrusted user/workspace infrastructure patterns and ensures they
- * compile into a bounded linear-time Thompson NFA (zero backtracking / ReDoS).
+ * Validates untrusted user/workspace infrastructure patterns with the
+ * authoritative ECMAScript parser and compiles a bounded linear/Thompson NFA
+ * (zero backtracking / ReDoS) with bounded zero-width lookahead support.
  */
 export function isSafeCustomRegex(pattern: string): boolean {
   return compileValidatedCustomRegex(pattern) !== null;

@@ -1063,8 +1063,8 @@ export async function runProbe(
       } catch (err) {
         if (err instanceof AutofixCiRefusal && err.code === 'no_failed_job') {
           firstNoFailedJob ??= {
-            action: 'fix',
-            actionable: true,
+            action: 'waiting',
+            actionable: false,
             host: repoInfo.host,
             owner: repoInfo.owner,
             repo: repoInfo.repo,
@@ -1231,7 +1231,21 @@ export async function runProbe(
       });
     }
 
-    return persistAndReturn(firstDeduped ?? firstNoFailedJob!);
+    return persistAndReturn(
+      firstDeduped ??
+        firstNoFailedJob ?? {
+          action: 'waiting',
+          actionable: false,
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          branch,
+          tipSha,
+          lastGreenSha,
+          checkedAt,
+          reason: `Watched workflows on ${branch} tip ${tipSha.slice(0, 12)} finished without an actionable failure.`,
+        },
+    );
   });
 }
 

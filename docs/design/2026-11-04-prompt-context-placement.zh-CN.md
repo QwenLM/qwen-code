@@ -23,7 +23,7 @@ available skills ... no specific task."
 4. 记忆目录快照，再追加在其后。
 
 于是真实指令落在条目中段，两侧都是注入上下文。三个各自独立的上限
-（`MAX_SKILL_LISTING_CHARS = 8000`、每个索引 `MAX_INDEX_CHARS = 25_000` 且会注入
+（`MAX_SKILL_LISTING_CHARS = 8300`、每个索引 `MAX_INDEX_CHARS = 25_000` 且会注入
 两个索引，加上无上限的 hook 上下文）让包围它的块可以达到几十 KB，此时 flash 级别
 的模型只读到这些信封，漏掉了任务。
 

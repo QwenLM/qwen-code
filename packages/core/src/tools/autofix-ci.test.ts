@@ -15,6 +15,7 @@ import {
 } from './autofix-ci.js';
 import { ToolErrorType } from './tool-error.js';
 import { ToolNames } from './tool-names.js';
+import { ToolConfirmationOutcome } from './tools.js';
 const launchResult = (pid: number | undefined = 1, error?: Error) =>
   ({
     pid,
@@ -232,5 +233,39 @@ describe('AutofixCiTool', () => {
     expect(String(capped.llmContent).length).toBeLessThanOrEqual(
       2 * 1024 * 1024,
     );
+  });
+
+  it('requires shell allow rules for AUTO publish after fallback auto-confirm and honors explicit confirmation', async () => {
+    const config = makeFakeConfig({ approvalMode: ApprovalMode.AUTO });
+    (
+      config as unknown as { getPermissionManager: () => unknown }
+    ).getPermissionManager = () => ({
+      hasRelevantRules: () => true,
+      evaluate: async (ctx: { toolName?: string }) =>
+        ctx.toolName === ToolNames.AUTOFIX_CI ? 'default' : 'ask',
+      hasMatchingAskRule: () => false,
+      hasMatchingAllowRule: async () => false,
+    });
+    const launch = vi
+      .spyOn(ShellExecutionService, 'executeLaunch')
+      .mockResolvedValue(launchResult());
+    const tool = new AutofixCiTool(config);
+    const signal = AbortSignal.timeout(1000);
+    const params = {
+      command: 'publish' as const,
+      repro_cmd: 'echo ok',
+      verify_cmd: 'echo ok',
+    };
+    const autoInv = tool.build(params);
+    const autoDetails = await autoInv.getConfirmationDetails(signal);
+    await autoDetails.onAutoConfirm?.(ApprovalMode.AUTO);
+    expect((await autoInv.execute(signal)).error?.type).toBe(
+      ToolErrorType.EXECUTION_DENIED,
+    );
+    const confirmedInv = tool.build(params);
+    const confirmedDetails = await confirmedInv.getConfirmationDetails(signal);
+    await confirmedDetails.onConfirm?.(ToolConfirmationOutcome.ProceedOnce);
+    expect((await confirmedInv.execute(signal)).error).toBeUndefined();
+    expect(launch).toHaveBeenCalled();
   });
 });

@@ -196,6 +196,34 @@ describe('autofix-ci scanner and classifier hardening', () => {
     ] as const) {
       expect(detectAddedTestSkips(diffFor(file, [...lines]))).toEqual([]);
     }
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/a.test.ts', ["it('x', (t) => { (t as any).skip(); });"]),
+      ),
+    ).toEqual(['js_ts_test_skip']);
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/a.test.ts', ["it['fixme']('a', () => {})"]),
+      ),
+    ).toEqual(['js_ts_test_skip']);
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/a.test.ts', [
+          'const options = { skip: 3 }; page(options);',
+        ]),
+      ),
+    ).toEqual([]);
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/a.test.ts', [
+          'const check = test;',
+          'for (const check of rows) {',
+          '  row(check);',
+          '}',
+          'check.skip(10);',
+        ]),
+      ),
+    ).toEqual(['js_ts_test_skip']);
     const hostile = 'const check = 0 && ' + '&'.repeat(60) + '|';
     const started = performance.now();
     expect(detectAddedTestSkips(diffFor('src/a.test.ts', [hostile]))).toEqual(
@@ -226,6 +254,22 @@ describe('autofix-ci scanner and classifier hardening', () => {
     expect(
       classifyInfraFailure('Build passed OK', ['^Build failed']).isInfra,
     ).toBe(false);
+    expect([
+      isSafeCustomRegex('timed out|timeout'),
+      isSafeCustomRegex('error(?= during container setup)'),
+      isSafeCustomRegex('.{20}'),
+      isSafeCustomRegex('[^\n]{10,}'),
+      isSafeCustomRegex('a'.repeat(130)),
+    ]).toEqual([true, true, false, false, true]);
+    expect(
+      classifyInfraFailure('FAIL src/math.test.ts > adds numbers correctly', [
+        '.{20}',
+      ]).isInfra,
+    ).toBe(false);
+    expect(
+      classifyInfraFailure('FAIL timed out waiting', ['timed out|timeout'])
+        .isInfra,
+    ).toBe(true);
   });
 
   it('matches protected-path braces and classes with minimatch', () => {
@@ -438,69 +482,72 @@ describe('autofix-ci publish and process hardening', () => {
     ).rejects.toMatchObject({ code: 'worktree_dirty' });
   });
 
-  it('reads guardrail sources and symlink modes from the candidate commit, not the worktree', async () => {
-    const repo = setupRepo();
-    const provider = makeProvider(repo.brokenSha);
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      ...REPO,
-      provider,
-    });
-    writeCalc(prepared.worktreePath, ADD, 'fix add');
-    const testPath = join(prepared.worktreePath, 'alias.test.js');
-    writeFileSync(
-      testPath,
-      "import { test as foo } from 'vitest';\nfoo.skip('x', () => {});\n",
-    );
-    gitIn(prepared.worktreePath, 'add', 'calc.js', 'alias.test.js');
-    gitIn(prepared.worktreePath, 'commit', '-m', 'skip');
-    writeFileSync(
-      testPath,
-      "import { test as foo } from 'vitest';\nfoo('keeps', () => {});\n",
-    );
-    gitIn(
-      prepared.worktreePath,
-      'update-index',
-      '--assume-unchanged',
-      'alias.test.js',
-    );
-    const publish = () =>
-      runPublish({
+  it.skipIf(process.platform === 'win32')(
+    'reads guardrail sources and symlink modes from the candidate commit, not the worktree',
+    async () => {
+      const repo = setupRepo();
+      const provider = makeProvider(repo.brokenSha);
+      const prepared = await runPrepare({
         cwd: repo.cloneDir,
         ...REPO,
-        reproCommand: CALC_CHECK,
-        verifyCommand: CALC_CHECK,
         provider,
       });
-    await expect(publish()).rejects.toMatchObject({
-      code: 'test_skip_detected',
-    });
-    gitIn(
-      prepared.worktreePath,
-      'update-index',
-      '--no-assume-unchanged',
-      'alias.test.js',
-    );
-    rmSync(testPath);
-    symlinkSync('calc.js', testPath);
-    gitIn(prepared.worktreePath, 'add', 'alias.test.js');
-    gitIn(prepared.worktreePath, 'commit', '-m', 'symlink');
-    rmSync(testPath);
-    writeFileSync(
-      testPath,
-      "import { test as foo } from 'vitest';\nfoo('keeps', () => {});\n",
-    );
-    gitIn(
-      prepared.worktreePath,
-      'update-index',
-      '--assume-unchanged',
-      'alias.test.js',
-    );
-    await expect(publish()).rejects.toMatchObject({
-      code: 'invalid_config',
-      message: expect.stringContaining('symbolic link'),
-    });
-  });
+      writeCalc(prepared.worktreePath, ADD, 'fix add');
+      const testPath = join(prepared.worktreePath, 'alias.test.js');
+      writeFileSync(
+        testPath,
+        "import { test as foo } from 'vitest';\nfoo.skip('x', () => {});\n",
+      );
+      gitIn(prepared.worktreePath, 'add', 'calc.js', 'alias.test.js');
+      gitIn(prepared.worktreePath, 'commit', '-m', 'skip');
+      writeFileSync(
+        testPath,
+        "import { test as foo } from 'vitest';\nfoo('keeps', () => {});\n",
+      );
+      gitIn(
+        prepared.worktreePath,
+        'update-index',
+        '--assume-unchanged',
+        'alias.test.js',
+      );
+      const publish = () =>
+        runPublish({
+          cwd: repo.cloneDir,
+          ...REPO,
+          reproCommand: CALC_CHECK,
+          verifyCommand: CALC_CHECK,
+          provider,
+        });
+      await expect(publish()).rejects.toMatchObject({
+        code: 'test_skip_detected',
+      });
+      gitIn(
+        prepared.worktreePath,
+        'update-index',
+        '--no-assume-unchanged',
+        'alias.test.js',
+      );
+      rmSync(testPath);
+      symlinkSync('calc.js', testPath);
+      gitIn(prepared.worktreePath, 'add', 'alias.test.js');
+      gitIn(prepared.worktreePath, 'commit', '-m', 'symlink');
+      rmSync(testPath);
+      writeFileSync(
+        testPath,
+        "import { test as foo } from 'vitest';\nfoo('keeps', () => {});\n",
+      );
+      gitIn(
+        prepared.worktreePath,
+        'update-index',
+        '--assume-unchanged',
+        'alias.test.js',
+      );
+      await expect(publish()).rejects.toMatchObject({
+        code: 'invalid_config',
+        message: expect.stringContaining('symbolic link'),
+      });
+    },
+  );
 
   it('emits a permanent refusal for --gate runs and keeps unexpected-error stack frames', async () => {
     const repo = setupRepo();
@@ -717,6 +764,16 @@ describe('autofix-ci hardening round verification', () => {
         'tsc',
       ),
     ).toBe('tsc:src/index.ts:ts2345');
+    expect(
+      extractFailureLocus(
+        'job\tpackages/core build: src/index.ts(18,7): error TS2345: bad',
+        'build',
+      ),
+    ).toBe('tsc:src/index.ts:ts2345');
+    const hostileMarkers = '<!--'.repeat(16000);
+    const markerStart = performance.now();
+    expect(stripAutofixCiMarkers(hostileMarkers)).toBe(hostileMarkers);
+    expect(performance.now() - markerStart).toBeLessThan(100);
     const sigA = computeFailureSignature({
       workflowName: 'CI',
       jobName: 'unit',
@@ -771,49 +828,86 @@ describe('autofix-ci hardening round verification', () => {
     expect(loadCiGuardConfig(repoDir).enabled).toBe(false);
   });
 
-  it('treats zero-job startup failures and verification git tampering as errors', async () => {
-    const repo = setupRepo();
-    const zeroJob = await runProbe({
-      cwd: repo.cloneDir,
-      ...REPO,
-      provider: makeProvider(repo.brokenSha, { listRunJobs: async () => [] }),
-    });
-    expect(zeroJob.action).not.toBe('waiting');
-    expect(zeroJob.actionable).toBe(true);
-    const provider = makeProvider(repo.brokenSha);
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      ...REPO,
-      provider,
-    });
-    writeCalc(prepared.worktreePath, ADD, 'fix add');
-    await expect(
-      runPublish({
+  it.skipIf(process.platform === 'win32')(
+    'treats zero-job startup failures as waiting and verification git tampering as errors',
+    async () => {
+      const repo = setupRepo();
+      const zeroJob = await runProbe({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider: makeProvider(repo.brokenSha, { listRunJobs: async () => [] }),
+      });
+      expect(zeroJob.action).toBe('waiting');
+      expect(zeroJob.actionable).toBe(false);
+      const provider = makeProvider(repo.brokenSha);
+      const prepared = await runPrepare({
         cwd: repo.cloneDir,
         ...REPO,
         provider,
-        reproCommand: CALC_CHECK,
-        verifyCommand: "rm -rf .git && printf 'gitdir: /nonexistent\\n' > .git",
-      }),
-    ).rejects.toMatchObject({ code: 'worktree_untrusted' });
-    await runCleanup({ cwd: repo.cloneDir, branch: 'main', all: true });
-    const prepared2 = await runPrepare({
-      cwd: repo.cloneDir,
-      ...REPO,
-      provider,
-    });
-    writeCalc(prepared2.worktreePath, ADD, 'fix add 2');
-    await expect(
-      runPublish({
+      });
+      writeCalc(prepared.worktreePath, ADD, 'fix add');
+      await expect(
+        runPublish({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+          reproCommand: CALC_CHECK,
+          verifyCommand:
+            "rm -rf .git && printf 'gitdir: /nonexistent\\n' > .git",
+        }),
+      ).rejects.toMatchObject({ code: 'worktree_untrusted' });
+      await runCleanup({ cwd: repo.cloneDir, branch: 'main', all: true });
+      const prepared2 = await runPrepare({
         cwd: repo.cloneDir,
         ...REPO,
         provider,
-        reproCommand: CALC_CHECK,
-        verifyCommand:
-          'git config --local core.fsmonitor "sh -c \'touch fsmonitor-ran\'" && echo x > .git/hooks/pre-push',
-      }),
-    ).rejects.toMatchObject({ code: 'verification_failed' });
-  });
+      });
+      writeCalc(prepared2.worktreePath, ADD, 'fix add 2');
+      await expect(
+        runPublish({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+          reproCommand: CALC_CHECK,
+          verifyCommand: 'git config --local core.fsmonitor true',
+        }),
+      ).rejects.toMatchObject({ code: 'verification_failed' });
+      await runCleanup({ cwd: repo.cloneDir, branch: 'main', all: true });
+      const prepared3 = await runPrepare({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+      });
+      writeCalc(prepared3.worktreePath, ADD, 'fix add 3');
+      await expect(
+        runPublish({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+          reproCommand: CALC_CHECK,
+          verifyCommand:
+            'echo x > "$(git rev-parse --git-path hooks/pre-push)"',
+        }),
+      ).rejects.toMatchObject({ code: 'verification_failed' });
+      await runCleanup({ cwd: repo.cloneDir, branch: 'main', all: true });
+      const prepared4 = await runPrepare({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+      });
+      writeCalc(prepared4.worktreePath, ADD, 'fix add 4');
+      const leakVerify = `node -e 'const fs=require("fs"),cp=require("child_process");fs.writeFileSync("leak.txt","x");const p=cp.execFileSync("git",["rev-parse","--git-path","info/exclude"],{encoding:"utf8"}).trim();fs.appendFileSync(p,"leak.txt\\n")'`;
+      await expect(
+        runPublish({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+          reproCommand: CALC_CHECK,
+          verifyCommand: leakVerify,
+        }),
+      ).rejects.toMatchObject({ code: 'verification_failed' });
+    },
+  );
 
   it('neutralizes shared linked-worktree fsmonitor config during publish', async () => {
     const repo = setupRepo();

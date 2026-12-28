@@ -50,12 +50,45 @@ describe('ciGuard settings loading', () => {
       infraFailurePatterns: ['TRANSIENT_ERR_503'],
     });
   });
-  it('prevents workspace from weakening explicit user policy and supports symlinked user settings', () => {
+  it('resolves $VAR interpolation in ciGuard settings layers', () => {
+    const home = makeTempDir('autofix-ci-env-home-');
+    const repo = makeTempDir('autofix-ci-env-repo-');
+    writeJson(join(home, '.qwen', 'settings.json'), {
+      ciGuard: {
+        enabled: true,
+        branch: '$GUARD_BRANCH',
+        pushRemote: '${AUTOFIX_REMOTE}',
+      },
+    });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GUARD_BRANCH', 'main');
+    vi.stubEnv('AUTOFIX_REMOTE', 'origin');
+    expect(loadCiGuardConfig(repo)).toMatchObject({
+      branch: 'main',
+      pushRemote: 'origin',
+    });
+  });
+  it.skipIf(process.platform === 'win32')(
+    'supports symlinked user settings',
+    () => {
+      const home = makeTempDir('autofix-ci-sym-home-');
+      const repo = makeTempDir('autofix-ci-sym-repo-');
+      const qwen = join(home, '.qwen');
+      mkdirSync(qwen, { recursive: true });
+      const dotfiles = join(home, 'dotfiles-settings.json');
+      const config = { enabled: true, branch: 'main' };
+      writeJson(dotfiles, { ciGuard: config });
+      symlinkSync(dotfiles, join(qwen, 'settings.json'));
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('QWEN_HOME', qwen);
+      expect(loadCiGuardConfig(repo)).toMatchObject(config);
+    },
+  );
+  it('prevents workspace from weakening explicit user policy', () => {
     const home = makeTempDir('autofix-ci-pol-home-');
     const repo = makeTempDir('autofix-ci-pol-repo-');
     const qwen = join(home, '.qwen');
     mkdirSync(qwen, { recursive: true });
-    const dotfiles = join(home, 'dotfiles-settings.json');
     const locked = {
       enabled: false,
       mode: 'triage_only',
@@ -63,8 +96,7 @@ describe('ciGuard settings loading', () => {
       pushRemote: 'fork',
       autoRerunInfra: false,
     };
-    writeJson(dotfiles, { ciGuard: locked });
-    symlinkSync(dotfiles, join(qwen, 'settings.json'));
+    writeJson(join(qwen, 'settings.json'), { ciGuard: locked });
     writeJson(join(repo, '.qwen', 'settings.json'), {
       ciGuard: {
         enabled: true,

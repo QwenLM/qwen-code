@@ -44,6 +44,7 @@ import {
 } from '@qwen-code/settings/config/trustedFolders.js';
 import { v1ToV2Migration } from '@qwen-code/settings/config/migration/versions/v1-to-v2.js';
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
+import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
 import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
 import { AutofixCiRefusal } from './refusal.js';
 import { isSafeCustomRegex } from './signature.js';
@@ -223,8 +224,8 @@ export function worktreePathForSignature(
  */
 function gitfilePointerPath(dotGit: string): string | null {
   try {
-    const text = readFileSync(dotGit, 'utf8');
-    if (!text.startsWith('gitdir: ')) return null;
+    const text = readRegularTextFile(dotGit);
+    if (text === null || !text.startsWith('gitdir: ')) return null;
     const pointer = text.slice('gitdir: '.length).replace(/[\r\n]+$/, '');
     if (!pointer || pointer.includes('\0')) return null;
     if (/[\r\n]/.test(pointer)) return null;
@@ -241,10 +242,12 @@ function resolveRootFromGitDir(targetDir: string): {
   const dotGit = join(targetDir, '.git');
   const st = lstatSync(dotGit, { throwIfNoEntry: false });
   if (!st) return {};
+  if (st.isSymbolicLink()) {
+    return {
+      problem: `${dotGit} is a symlink, not a git directory or gitfile`,
+    };
+  }
   if (st.isDirectory()) {
-    if (st.isSymbolicLink()) {
-      return { problem: `${dotGit} is a symlink, not a git directory` };
-    }
     try {
       const realGit = realpathSync.native(dotGit);
       const realTarget = realpathSync.native(targetDir);
@@ -263,9 +266,6 @@ function resolveRootFromGitDir(targetDir: string): {
   }
   if (!st.isFile()) {
     return { problem: `${dotGit} is neither a gitfile nor a git directory` };
-  }
-  if (st.isSymbolicLink()) {
-    return { problem: `${dotGit} is a symlink, not a gitfile` };
   }
   const pointer = gitfilePointerPath(dotGit);
   if (!pointer) {
@@ -293,7 +293,12 @@ function resolveRootFromGitDir(targetDir: string): {
         problem: `${dotGit} points to ${pointer}, whose common git dir is not a clone's`,
       };
     }
-    const backRaw = readFileSync(join(entry, 'gitdir'), 'utf8');
+    const backRaw = readRegularTextFile(join(entry, 'gitdir'));
+    if (backRaw === null) {
+      return {
+        problem: `${dotGit} points to ${pointer}, whose admin entry cannot be read safely`,
+      };
+    }
     const back = backRaw.replace(/[\r\n]+$/, '');
     if (
       realpathSync.native(resolve(entry, back)) !== realpathSync.native(dotGit)
@@ -427,13 +432,25 @@ interface OperatorCiGuardLayer {
   error: boolean;
 }
 
+function resolveCiGuardEnv(
+  parsed: Record<string, unknown>,
+): Record<string, unknown> {
+  try {
+    return resolveEnvVarsInObjectWithHooks(structuredClone(parsed), undefined, {
+      processEnvFallback: true,
+    });
+  } catch {
+    return parsed;
+  }
+}
+
 function readOperatorCiGuardLayer(settingsPath: string): OperatorCiGuardLayer {
   const read = readTrustLayerRaw(settingsPath);
   if (read.error) return { block: null, error: true };
   if (read.missing) return { block: null, error: false };
   const parsed = parseSettingsJsonObject(read.raw!);
   if (!parsed) return { block: null, error: true };
-  const block = parsed['ciGuard'];
+  const block = resolveCiGuardEnv(parsed)['ciGuard'];
   if (block === undefined) return { block: null, error: false };
   if (!block || typeof block !== 'object' || Array.isArray(block)) {
     return { block: null, error: true };
@@ -462,7 +479,9 @@ function readWorkspaceCiGuardBlock(
   }
   const raw = readRegularTextFile(join(qwenDir, 'settings.json'));
   if (raw === null) return null;
-  const block = parseSettingsJsonObject(raw)?.['ciGuard'];
+  const parsed = parseSettingsJsonObject(raw);
+  if (!parsed) return null;
+  const block = resolveCiGuardEnv(parsed)['ciGuard'];
   if (!block || typeof block !== 'object' || Array.isArray(block)) {
     return null;
   }

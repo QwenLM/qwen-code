@@ -48,7 +48,7 @@ Workflow 工具此前是同样的形状，并在 [#11013](https://github.com/Qwe
 
 即常见情形下每次请求省下 **2,344 字符 ≈ 586 token**，代价是 192 字符的指针。新 skill 会在 `<available_skills>` 清单里增加一条，而该清单是由会话启动前奏（session-start prelude）以 **user 角色消息**携带的，不在系统提示词里。这一条渲染后是 **371 字符、≈93 token**——由 `renderAvailableSkillsBlock` 实测得到，不是 frontmatter 里 `description` 那 247 字符，因为渲染还会加上 `<skill>` / `<name>` / `<description>` / `<location>` 外壳、一个 ` (bundled)` 后缀，并把 "the Agent tool's" 里的撇号转义成 `&apos;`。因此**对从不加载该 skill 的会话**，净收益是**每次请求 ≈493 token**——这类会话占多数，也正是本次改动的目标。
 
-这 371 只在一个门槛之下是线性的，而这份账应该把门槛写出来：`MAX_SKILL_LISTING_CHARS = 8000`（`environmentContext.ts:32`）。超过它，`trimSkillEntriesTowardsBudget`（`:322-336`）会原样保留每一条 `entry.level === 'bundled'` 的条目，把其余条目压成 description 的第一行、丢掉 `whenToUse`。新增这一条是 bundled——恰好豁免于它自己可能触发的那次裁剪——而这份快照每个会话只构建一次，所以一旦越界，用户自己的项目/个人 skill 会在整个会话里失去 `whenToUse`，而这一条仍然完整。这一条占据该预算的 372 字符（仓库现有内置参考下，带它渲染为 6,724、不带为 6,352），所以这个区间很窄但确实存在；某个具体部署是否落在其中，此处并未实测（发现这次裁剪的探针用的是合成项目 skill）。§3 漏掉的是这个不连续性本身，不是某个数字。
+这 371 只在一个门槛之下是线性的，而这份账应该把门槛写出来：`MAX_SKILL_LISTING_CHARS = 8300`（`environmentContext.ts:32`）。超过它，`trimSkillEntriesTowardsBudget`（`:322-336`）会原样保留每一条 `entry.level === 'bundled'` 的条目，把其余条目压成 description 的第一行、丢掉 `whenToUse`。新增这一条是 bundled——恰好豁免于它自己可能触发的那次裁剪——而这份快照每个会话只构建一次，所以一旦越界，用户自己的项目/个人 skill 会在整个会话里失去 `whenToUse`，而这一条仍然完整。这一条占据该预算的 372 字符（仓库现有内置参考下，带它渲染为 6,724、不带为 6,352），所以这个区间很窄但确实存在；某个具体部署是否落在其中，此处并未实测（发现这次裁剪的探针用的是合成项目 skill）。§3 漏掉的是这个不连续性本身，不是某个数字。
 
 **而加载过它的会话反而更贵，这一点我上一版藏起来了。** Skill 工具把整篇正文作为 `llmContent` 返回，于是那约 3,270 字符进入对话、并在之后每一轮被重新发送；重复加载只回一句「is already loaded in context」；虽然 `skill` 在 `COMPACTABLE_TOOLS` 里，但要清掉它需要至少一小时的空闲间隔、或上下文超过 500,000 字符。加载之后每轮的账：−2,344（描述）+ 371（清单项）+ 约 3,270（正文留在历史里）= **+1,297 字符 ≈ 比改动前每轮贵 324 token**。
 

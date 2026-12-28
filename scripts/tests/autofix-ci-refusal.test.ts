@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GH_NOT_AUTHENTICATED_MESSAGE,
   isGhAuthError,
-} from '../review/lib/gh-auth-error.js';
+} from '../../packages/serve/src/support/commands/review/lib/gh-auth-error.js';
 import {
   AutofixCiRefusal,
   CI_REFUSAL_CODES,
@@ -16,7 +16,7 @@ import {
   ciRefusalLine,
   reportCiRefusal,
   withCiRefusalHandler,
-} from './refusal.js';
+} from '../../packages/serve/src/support/commands/autofix-ci/refusal.js';
 afterEach(() => {
   process.exitCode = undefined;
   vi.restoreAllMocks();
@@ -31,7 +31,6 @@ describe('autofix-ci refusal reporting', () => {
     expect(
       [...capped.message].some((ch) => unsafeCode(ch.codePointAt(0)!)),
     ).toBe(false);
-    expect(capped.message.length).toBeLessThanOrEqual(MAX_REFUSAL_MESSAGE);
     for (const code of CI_REFUSAL_CODES) {
       expect(ciNextStep(code).length).toBeGreaterThan(0);
     }

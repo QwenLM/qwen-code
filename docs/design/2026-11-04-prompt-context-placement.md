@@ -24,7 +24,7 @@ assembly. A fresh turn's user entry is built from independent sources:
 4. The memory catalog snapshot, appended after that.
 
 The real instruction therefore sits mid-entry, with injected context on both
-sides. Three independent caps (`MAX_SKILL_LISTING_CHARS = 8000`,
+sides. Three independent caps (`MAX_SKILL_LISTING_CHARS = 8300`,
 `MAX_INDEX_CHARS = 25_000` per index with two indexes injected, plus unbounded
 hook context) let the surrounding blocks reach tens of kilobytes, at which point
 a flash-class model reads the envelopes and misses the task.

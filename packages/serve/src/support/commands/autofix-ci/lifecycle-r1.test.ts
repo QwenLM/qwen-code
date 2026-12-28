@@ -618,7 +618,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       getBranchTipSha: async () =>
         existsSync(marker) ? newTip : repo.brokenSha,
     });
-    const verifyCommand = `node -e 'require("fs").writeFileSync(${JSON.stringify(marker)},"1")'`;
+    const verifyCommand = `node -e "require('fs').writeFileSync('${marker.replace(/\\/g, '/')}','1')"`;
     await expect(publish({ verifyCommand })).rejects.toMatchObject(SUPERSEDED);
     const incomplete = draftSetup(1032, {
       listTipRuns: async () => ({ runs: [], complete: false }),
@@ -637,18 +637,21 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(race.createDraftPr).not.toHaveBeenCalled();
     expectNoAutofixBranches(repo);
   });
-  it('rejects a revert candidate that leaves a file mode change in place', async () => {
-    const prepared = await prepare(repo, makeProvider(repo.brokenSha));
-    gitIn(prepared.worktreePath, 'revert', '--no-edit', repo.brokenSha);
-    chmodSync(join(prepared.worktreePath, 'calc.js'), 0o755);
-    gitIn(prepared.worktreePath, 'add', 'calc.js');
-    gitIn(prepared.worktreePath, 'commit', '--amend', '--no-edit');
-    const { createDraftPr, publish } = draftSetup(104);
-    await expect(publish({ strategy: 'revert' })).rejects.toMatchObject(
-      REVERT_ERR,
-    );
-    expect(createDraftPr).not.toHaveBeenCalled();
-  });
+  it.skipIf(process.platform === 'win32')(
+    'rejects revert file-mode change',
+    async () => {
+      const prepared = await prepare(repo, makeProvider(repo.brokenSha));
+      gitIn(prepared.worktreePath, 'revert', '--no-edit', repo.brokenSha);
+      chmodSync(join(prepared.worktreePath, 'calc.js'), 0o755);
+      gitIn(prepared.worktreePath, 'add', 'calc.js');
+      gitIn(prepared.worktreePath, 'commit', '--amend', '--no-edit');
+      const { createDraftPr, publish } = draftSetup(104);
+      await expect(publish({ strategy: 'revert' })).rejects.toMatchObject(
+        REVERT_ERR,
+      );
+      expect(createDraftPr).not.toHaveBeenCalled();
+    },
+  );
   it('detects untracked files even when status.showUntrackedFiles is disabled', async () => {
     gitIn(repo.cloneDir, 'config', 'status.showUntrackedFiles', 'no');
     const provider = makeProvider(repo.brokenSha);

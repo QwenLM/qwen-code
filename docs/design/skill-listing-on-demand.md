@@ -14,7 +14,7 @@ messages prefix (`history[0]`) and resident for the whole session.
 
 The existing budget is ineffective:
 
-- `MAX_SKILL_LISTING_CHARS = 8000` (`environmentContext.ts`) triggers
+- `MAX_SKILL_LISTING_CHARS = 8300` (`environmentContext.ts`) triggers
   `trimSkillEntriesTowardsBudget`, which keeps **bundled** entries verbatim and
   for **non-bundled** entries retains only the first description line and drops
   `whenToUse`. In this reference session the non-bundled entries already have

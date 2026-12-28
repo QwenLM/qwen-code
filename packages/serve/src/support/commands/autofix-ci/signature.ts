@@ -23,6 +23,7 @@ import {
   type LinearNfa,
 } from './signature-regex-safety.js';
 export { isSafeCustomRegex } from './signature-regex-safety.js';
+import { detectJsTestSkipsAst } from './signature-skip-ast.js';
 import {
   advanceTestExtendHead,
   applyTestRootAliases,
@@ -249,10 +250,7 @@ const LOCUS_EXTRACTORS: ReadonlyArray<(line: string) => string | null> = [
   },
   // TypeScript compiler: "src/file.ts(12,5): error TS2345: ..."
   (line) => {
-    const m =
-      /^\s*(?:(?:npm|yarn|pnpm) ERR!\s*)?(\S+)\((\d+),(\d+)\):\s*error TS(\d+)\b/.exec(
-        line,
-      );
+    const m = /(?:^|\s)(\S+)\((\d+),(\d+)\):\s*error TS(\d+)\b/.exec(line);
     if (!m) return null;
     const file = m[1]!;
     if (file.length > 512 || /^[>-]/.test(file) || !/\.[cm]?tsx?$/.test(file)) {
@@ -360,7 +358,36 @@ const MARKER_GLOBAL_RE =
   /<!--\s*qwen-autofix-ci:(v\d+)\s+branch=([^\s>]+)\s+sig=([0-9a-f]{8,16})(?:\s+run=(\d+))?(?:\s+wf=([^\s>]+))?(?:\s+wfid=(\d+))?\s*-->/gi;
 
 export function stripAutofixCiMarkers(text: string): string {
-  return text.replace(/<!--[^>\n]*qwen-autofix-ci[^>\n]*-->/gi, '');
+  const lower = text.toLowerCase();
+  const marker = 'qwen-autofix-ci';
+  let out = '';
+  let lastOut = 0;
+  let i = 0;
+  while (i < text.length) {
+    const start = lower.indexOf('<!--', i);
+    if (start < 0) break;
+    const newline = lower.indexOf('\n', start + 4);
+    const lineEnd = newline < 0 ? text.length : newline;
+    const gt = lower.indexOf('>', start + 4);
+    if (gt < 0) break;
+    if (gt >= lineEnd) {
+      i = lineEnd + 1;
+      continue;
+    }
+    if (
+      gt >= start + 6 &&
+      text[gt - 2] === '-' &&
+      text[gt - 1] === '-' &&
+      lower.slice(start + 4, gt - 2).includes(marker)
+    ) {
+      out += text.slice(lastOut, start);
+      lastOut = gt + 1;
+      i = gt + 1;
+      continue;
+    }
+    i = gt + 1;
+  }
+  return lastOut === 0 ? text : out + text.slice(lastOut);
 }
 
 /**
@@ -503,7 +530,7 @@ const isStrongJsTsTestFile = (file: string): boolean =>
 const TEST_ROOT_CALL_RE =
   /(?:^|[^.\w$])(?:it|test|describe|suite)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/;
 
-const BRACKET_SKIP_KEYS = new Set(['skip', 'todo', 'skipIf', 'runIf']);
+const BRACKET_SKIP_KEYS = new Set(['skip', 'todo', 'skipIf', 'runIf', 'fixme']);
 const REGEX_START_PREV_RE =
   /(?:[=([{,;:!?&|~+\-*^%>/]|\b(?:return|case|throw|in|of|else)|\b(?:if|while|for)\s*\([^()\n]*\))$/;
 
@@ -983,6 +1010,20 @@ function getVisibleCallbackContextNames(
   return visible;
 }
 
+function hasInlineCastContextSkipAccess(
+  visible: Set<string>,
+  line: string,
+): boolean {
+  for (const name of visible) {
+    const escaped = escapeRegExp(name);
+    const re = new RegExp(
+      `\\(\\s*${escaped}\\s+(?:as|satisfies)\\s+[^()\\n]+?\\)\\s*(?:\\??\\.\\s*|\\??\\s*\\[\\s*['"\`])(?:skip|todo|skipIf|runIf|fixme)(?:\\b|['"\`])`,
+    );
+    if (re.test(line)) return true;
+  }
+  return false;
+}
+
 function hasScopedNamedContextSkipAccess(
   scopes: Array<{ names: string[]; shadows?: string[]; depth: number }>,
   lineNames: string[],
@@ -994,7 +1035,11 @@ function hasScopedNamedContextSkipAccess(
     lineNames,
     lineShadows,
   );
-  return visible.size > 0 && hasNamedContextSkipAccess(visible, line);
+  return (
+    visible.size > 0 &&
+    (hasNamedContextSkipAccess(visible, line) ||
+      hasInlineCastContextSkipAccess(visible, line))
+  );
 }
 
 const JS_SKIP_SHORTHAND_MEMBER_RE =
@@ -1018,6 +1063,16 @@ function isSkipOnlyOptionContent(content: string): boolean {
     SHORTHAND_SINGLE_CONTENT_RE.test(content) ||
     SKIP_ONLY_PROPERTY_CONTENT_RE.test(content)
   );
+}
+
+function hasDefiniteSkipOptionContent(content: string): boolean {
+  if (!isSkipOnlyOptionContent(content)) return false;
+  const value =
+    /^\s*(?:\[\s*)?['"`]?(?:skip|todo)['"`]?\s*\]?\s*:\s*([^,{}]+?),?\s*$/.exec(
+      content,
+    );
+  if (value && /^[+-]?(?:\d|\.\d)/.test(value[1]!.trim())) return false;
+  return true;
 }
 const SHORTHAND_ASSIGN_RE =
   /(?:^|[;,{]\s*)(?:(?:const|let|var)\s+)?(?:[A-Za-z_$][\w$]*\s*\.\s*)*([A-Za-z_$][\w$]*)\s*(?::\s*[^=,;]+?)?\s*(?:(?:\|\||&&|\?\?)=|=(?!=))/g;
@@ -2357,7 +2412,10 @@ function analyzeShorthandObjectExpression(
           return { immediate: true, trackVar: candidateVar };
         }
         if (candidateVar) {
-          if (/opt/i.test(candidateVar) && isSkipOnlyOptionContent(content)) {
+          if (
+            /opt/i.test(candidateVar) &&
+            hasDefiniteSkipOptionContent(content)
+          ) {
             return { immediate: true, trackVar: candidateVar };
           }
           trackVar = candidateVar;
@@ -2372,7 +2430,10 @@ function analyzeShorthandObjectExpression(
         continue;
       }
       if (candidateVar) {
-        if (/opt/i.test(candidateVar) && isSkipOnlyOptionContent(content)) {
+        if (
+          /opt/i.test(candidateVar) &&
+          hasDefiniteSkipOptionContent(content)
+        ) {
           return { immediate: true, trackVar: candidateVar };
         }
         trackVar = candidateVar;
@@ -2381,7 +2442,7 @@ function analyzeShorthandObjectExpression(
     }
     if (prev === '=') {
       if (!candidateVar) continue;
-      if (/opt/i.test(candidateVar) && isSkipOnlyOptionContent(content)) {
+      if (/opt/i.test(candidateVar) && hasDefiniteSkipOptionContent(content)) {
         return { immediate: true, trackVar: candidateVar };
       }
       trackVar = candidateVar;
@@ -2392,7 +2453,7 @@ function analyzeShorthandObjectExpression(
         return { immediate: true, trackVar: candidateVar };
       }
       if (!candidateVar) continue;
-      if (/opt/i.test(candidateVar) && isSkipOnlyOptionContent(content)) {
+      if (/opt/i.test(candidateVar) && hasDefiniteSkipOptionContent(content)) {
         return { immediate: true, trackVar: candidateVar };
       }
       trackVar = candidateVar;
@@ -2677,9 +2738,13 @@ function hasTaintedCastSkipAccess(
   if (state.taintedVars.size === 0) return false;
   for (const name of state.taintedVars) {
     const re = new RegExp(
-      `(?<![\\w$])${escapeRegExp(name)}(?![\\w$])\\s*(?:\\??\\.\\s*|\\??\\s*\\[\\s*['"\`])(?:skip|todo|skipIf|runIf|fixme)`,
+      `(?<![\\w$])${escapeRegExp(name)}(?![\\w$])\\s*(?:\\??\\.\\s*|\\??\\s*\\[\\s*['"\`])(?:skip|todo|skipIf|runIf|fixme)(['"\`]?\\s*\\]?)?(\\s*=(?!=))?`,
     );
-    if (re.test(line)) return true;
+    for (const match of line.matchAll(new RegExp(re, 'g'))) {
+      if (match[1] && !match[1].includes(']')) continue;
+      if (match[2] && !JS_SKIP_ASSIGN_RE.test(line)) continue;
+      return true;
+    }
   }
   return false;
 }
@@ -3826,6 +3891,19 @@ export function detectAddedTestSkips(
   let currentSource: string | null = null;
   let sourceMode = false;
   let addedLineNumbers = new Set<number>();
+  let currentAddedRawLines: string[] = [];
+  const flushDiffAst = () => {
+    if (
+      currentFile &&
+      currentAddedRawLines.length > 0 &&
+      isJsTsTestFile(currentFile)
+    ) {
+      if (detectJsTestSkipsAst(currentAddedRawLines.join('\n'), currentFile)) {
+        hits.add('js_ts_test_skip');
+      }
+    }
+    currentAddedRawLines = [];
+  };
   const flushSourceFile = () => {
     if (sourceMode && currentSource !== null && currentFile) {
       for (const label of detectJsTestSkipsInSource(
@@ -3834,6 +3912,9 @@ export function detectAddedTestSkips(
         addedLineNumbers,
       )) {
         hits.add(label);
+      }
+      if (detectJsTestSkipsAst(currentSource, currentFile, addedLineNumbers)) {
+        hits.add('js_ts_test_skip');
       }
     }
     currentSource = null;
@@ -3948,6 +4029,7 @@ export function detectAddedTestSkips(
   for (let idx = 0; idx < lines.length; idx++) {
     const line = lines[idx]!;
     if (line.startsWith('diff --git ')) {
+      flushDiffAst();
       flushSourceFile();
       fileHasTestRootContext = false;
       inHunk = false;
@@ -3977,6 +4059,7 @@ export function detectAddedTestSkips(
       if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
         raw = raw.slice(1, -1);
       }
+      flushDiffAst();
       flushSourceFile();
       fileHasTestRootContext = false;
       currentFile =
@@ -4022,6 +4105,9 @@ export function detectAddedTestSkips(
     const isGo = currentFile !== undefined && currentFile.endsWith('.go');
     const isJsTs = currentFile === undefined || isJsTsTestFile(currentFile);
     const rawContent = line.slice(1);
+    if (isAdded && currentFile && isJsTsTestFile(currentFile)) {
+      currentAddedRawLines.push(rawContent);
+    }
     const sanitizedState = stripCommentsAndMaskStrings(rawContent, {
       isPython,
       isRust,
@@ -4704,6 +4790,7 @@ export function detectAddedTestSkips(
   if (pendingParenAwaitArrow && pendingParenAwaitHit) {
     hits.add('js_ts_test_skip');
   }
+  flushDiffAst();
   flushSourceFile();
   return [...hits];
 }

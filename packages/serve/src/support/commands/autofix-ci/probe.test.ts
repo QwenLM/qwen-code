@@ -362,6 +362,25 @@ describe('autofix-ci probe funnel', () => {
     expect(getBranchTipSha).not.toHaveBeenCalled();
     expect(getDefaultBranch).not.toHaveBeenCalled();
   });
+  it('keeps a single zero-job startup failure waiting and non-actionable', async () => {
+    const tipSha = '7777777777777777777777777777777777777777';
+    const provider: CiGuardProvider = {
+      ...makeProvider({ tipSha }),
+      listBranchRuns: async () => [
+        ciRun({
+          id: 701,
+          name: 'BrokenYaml',
+          headSha: tipSha,
+          conclusion: 'startup_failure',
+        }),
+      ],
+      listRunJobs: async () => [],
+    };
+    expect(await probe(provider)).toMatchObject({
+      action: 'waiting',
+      actionable: false,
+    });
+  });
   it('ignores untrusted external PRs, separates same-name workflows by workflowId, and defers incomplete tip listings', async () => {
     const tipSha = '9999999999999999999999999999999999999999';
     const runs = [

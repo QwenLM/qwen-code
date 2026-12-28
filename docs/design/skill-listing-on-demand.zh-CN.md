@@ -13,7 +13,7 @@ command 以**名字 + 完整 description + location** 渲染出来。在一个�
 
 现有预算形同虚设：
 
-- `MAX_SKILL_LISTING_CHARS = 8000`（`environmentContext.ts`）触发
+- `MAX_SKILL_LISTING_CHARS = 8300`（`environmentContext.ts`）触发
   `trimSkillEntriesTowardsBudget`，后者保留 **bundled** 条目原样，对**非 bundled**
   条目只保留第一行 description 并丢弃 `whenToUse`。在本参考会话中非 bundled 条目
   本来就是单行 description 且无 `whenToUse`，因此裁剪在此几乎是**空操作**。
