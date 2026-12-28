@@ -44,6 +44,11 @@ vi.mock('../server/telemetry.js', async () => {
 
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { bearerAuth } from '../auth.js';
+import { AuditActivity } from '../server/audit-activity.js';
+import {
+  installAccessAuditMiddleware,
+  type AccessAuditRecord,
+} from '../server/access-audit.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { DaemonDrainingError } from '../server/session-archive.js';
 import { MAX_SELECTOR_CHARS } from '../workspace-route-runtime.js';
@@ -349,8 +354,16 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
     conversationRuntimeActivity?: Parameters<
       typeof registerSseEventsRoutes
     >[1]['conversationRuntimeActivity'];
+    auditRecords?: AccessAuditRecord[];
   }) {
     const app = express();
+    if (opts.auditRecords) {
+      installAccessAuditMiddleware(app, {
+        activity: new AuditActivity(),
+        getPath: () => 'audit.log',
+        write: (record) => opts.auditRecords!.push(record),
+      });
+    }
     app.use(express.json());
     const registry = createWorkspaceRegistry(opts.runtimes);
     registerSseEventsRoutes(app, {
@@ -1643,9 +1656,11 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
     vi.spyOn(primary.bridge, 'getSessionEventEpoch').mockReturnValue(
       'epoch-stall',
     );
+    const auditRecords: AccessAuditRecord[] = [];
     const { baseUrl } = await startServer({
       runtimes: [primary],
       writerIdleTimeoutMs: 400,
+      auditRecords,
     });
     const before = getSseOccupancy();
 
@@ -1724,6 +1739,17 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
     expect(text).toContain('"reason":"writer_idle_timeout"');
     expect(getSseOccupancy().bySurface.restEvents).toBe(
       before.bySurface.restEvents,
+    );
+    await vi.waitFor(() =>
+      expect(auditRecords).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            transport: 'sse',
+            outcome: 'closed',
+            closeReason: 'writer_idle_timeout',
+          }),
+        ]),
+      ),
     );
   });
 

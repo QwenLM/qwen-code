@@ -1631,6 +1631,35 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
     await agentPromise;
   });
 
+  it.each([false, true])(
+    'flushes and closes the recorder (skipTitleReanchor=%s)',
+    async (skipTitleReanchor) => {
+      const recording = makeRecordingService();
+      const { agent, agentPromise } = await bootAgent(
+        makeLiveSessionInnerConfig(recording),
+      );
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+            sessionId: liveSessionId,
+            requireFlush: true,
+            onlyIfUnheld: true,
+            ...(skipTitleReanchor ? { skipTitleReanchor: true } : {}),
+          }),
+        ).resolves.toEqual({ sessionId: liveSessionId, closed: true });
+        expect(recording.flush).toHaveBeenCalledTimes(2);
+        expect(recording.close).toHaveBeenCalledOnce();
+        expect(recording.finalize).toHaveBeenCalledTimes(
+          skipTitleReanchor ? 0 : 1,
+        );
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it('passes explicit client close intent through the close gate', async () => {
     const recording = makeRecordingService();
     const { agent, agentPromise } = await bootAgent(

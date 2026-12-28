@@ -147,6 +147,9 @@ describe('managed-local front-door flag validation', () => {
       '--agent-host-workspace-id=ws-1',
       '--enable-session-shell',
       '--external-tool-guard-mode=required',
+      '--standby-only',
+      '--standby-pool-size=1',
+      '--standby-replenish=idle',
     ]) {
       expect(() => validateManagedLocalFlags(['--managed', flag])).toThrow(
         /not supported with --managed/u,
@@ -543,6 +546,17 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
     expect(() =>
       validateManagedLocalFlags([
         '--managed',
+        '--backup-config',
+        '/private/s.json',
+      ]),
+    ).not.toThrow();
+    expect(() =>
+      validateManagedLocalFlags(['--managed', '--no-backup-config']),
+    ).toThrow(/not supported with --managed/);
+
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
         '--managed-only',
         '--workspace=/repo/one',
         '--workspace',
@@ -670,6 +684,9 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       managedOnlyBaseArgv({ 'rate-limit': true }),
       managedOnlyBaseArgv({ 'rate-limit': false }),
       managedOnlyBaseArgv({ 'memory-budget-mb': 4096 }),
+      managedOnlyBaseArgv({ 'standby-only': true }),
+      managedOnlyBaseArgv({ 'standby-pool-size': 1 }),
+      managedOnlyBaseArgv({ 'standby-replenish': 'idle' }),
     ]) {
       expect(() => buildManagedLocalServeOptionsFromArgv(badArgv)).toThrow(
         /not supported with --managed-only.*legacy Local Daemon/u,
