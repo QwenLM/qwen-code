@@ -237,7 +237,7 @@ describe('preparePortableSession', () => {
     );
   });
 
-  it('keeps the Teammate turn marker on exported notifications', () => {
+  it('keeps the Teammate turn marker through export and import', async () => {
     const teammate = {
       type: 'user',
       subtype: 'notification',
@@ -263,7 +263,11 @@ describe('preparePortableSession', () => {
       history(user, teammate, cold),
       source,
     );
-    const lines = exported.jsonl
+    const imported = preparePortableSession(exported.jsonl, source, {
+      sessionId: target,
+      cwd: await temp(),
+    });
+    const lines = imported.jsonl
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line) as { uuid: string });
