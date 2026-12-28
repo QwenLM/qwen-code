@@ -148,8 +148,13 @@ export function createAccessAuditSink(
   function drop(
     bytes: number,
     reason: string,
-    records = 1,
-    forceWarning = false,
+    {
+      records = 1,
+      forceWarning = false,
+    }: {
+      records?: number;
+      forceWarning?: boolean;
+    } = {},
   ) {
     droppedRecords += records;
     droppedBytes += bytes;
@@ -216,7 +221,10 @@ export function createAccessAuditSink(
           const lostBytes = pendingBytes;
           pendingRecords = 0;
           pendingBytes = 0;
-          drop(lostBytes, 'close timed out', lostRecords, true);
+          drop(lostBytes, 'close timed out', {
+            records: lostRecords,
+            forceWarning: true,
+          });
         }
       });
       return closePromise;

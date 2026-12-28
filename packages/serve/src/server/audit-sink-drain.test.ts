@@ -15,6 +15,10 @@ const state = vi.hoisted(() => ({
   openCalls: 0,
   onOpen: undefined as (() => void) | undefined,
   rejectOpen: undefined as ((error: Error) => void) | undefined,
+  stalledMkdir: false,
+  mkdirCalls: 0,
+  onMkdir: undefined as (() => void) | undefined,
+  releaseMkdir: undefined as (() => Promise<void>) | undefined,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -27,6 +31,19 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       state.onOpen?.();
       return new Promise((_, reject) => {
         state.rejectOpen = reject;
+      });
+    },
+    mkdir: (...args: Parameters<typeof actual.mkdir>) => {
+      state.mkdirCalls++;
+      if (!state.stalledMkdir) return actual.mkdir(...args);
+      state.onMkdir?.();
+      return new Promise<void>((resolve, reject) => {
+        state.releaseMkdir = () => {
+          actual.mkdir(...args).then(
+            () => resolve(),
+            (error) => reject(error),
+          );
+        };
       });
     },
   };
@@ -51,6 +68,10 @@ afterEach(() => {
   state.openCalls = 0;
   state.onOpen = undefined;
   state.rejectOpen = undefined;
+  state.stalledMkdir = false;
+  state.mkdirCalls = 0;
+  state.onMkdir = undefined;
+  state.releaseMkdir = undefined;
   vi.useRealTimers();
 });
 
@@ -104,6 +125,43 @@ it('bounds close to 250 ms and accounts abandoned queued records once', async ()
     await sink.close();
     expect(sink.getStatus().droppedRecords).toBe(2);
     expect(state.openCalls).toBe(1);
+  } finally {
+    vi.useRealTimers();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('stops before appending when close abandons a sink still initializing', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'audit-sink-init-drain-'));
+  try {
+    state.stalledMkdir = true;
+    const mkdirReached = new Promise<void>((resolve) => {
+      state.onMkdir = resolve;
+    });
+    const stderr = vi.fn();
+    const sink = createAccessAuditSink(
+      join(directory, 'nested', 'daemon.log'),
+      { stderr },
+    );
+    sink.write(record);
+    await mkdirReached;
+
+    vi.useFakeTimers();
+    const closing = sink.close();
+    await vi.advanceTimersByTimeAsync(250);
+    await closing;
+    expect(sink.getStatus().droppedRecords).toBe(1);
+    expect(stderr).toHaveBeenCalledOnce();
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('close timed out; dropped 1 records'),
+    );
+
+    vi.useRealTimers();
+    await state.releaseMkdir?.();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(state.openCalls).toBe(0);
+    expect(state.mkdirCalls).toBe(1);
+    expect(sink.getStatus().droppedRecords).toBe(1);
   } finally {
     vi.useRealTimers();
     await rm(directory, { recursive: true, force: true });
