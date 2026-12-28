@@ -130,23 +130,26 @@ OPEN capture 会在几秒内过期——夹具租户只容许四个活跃 captur
 恰好持有一个 binding，generation 为 1，其 slot 的 `last_generation` 为 1 且该
 binding 处于活跃（任何用例中都没有重铸）。
 
-| 用例                    | 注入                                                                                                   | 期望（JDBC / 证据）                                                                                                                                                                                                                                                                                                                                                                                              |
-| ----------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `harness-kill-dispatch` | 在 broker 代理处扣住已提交的 `:start` 应答（进程已在运行），SIGKILL Harness，在新 Harness 上重新加载   | 重新加载答 409 `hosted_turn_recovery_required` / `turn_unsettled`；它的 broker 流量只有读操作（never-started probe 的 `status` 读），且不再询问模型；run 保持存活且结局未知——记录为 `running` / `dispatch_started`，`stopReason` 为 null，`:process` 行为 PREPARED，journal 中没有 `turn.settled` 事件                                                                                                           |
-| `harness-kill-capture`  | 启动轮次结算且至少 3 个完整段提交之后，SIGKILL Harness；重新加载；close                                | 重新加载时已有 ≥ 3 个完整段，重新加载答 200，唯一的 broker 调用是 `active-holds`；close 恰好发出一次 release，`drain: true`，指名启动轮次的 Runtime Session，答 200；正是这次 drain 结束了进程（重新加载后仍存活，close 后消失）；`:process` 行由停止的证据结算（`error`、信号，绝不是 `success`），Runtime Session 为 RELEASED；记录保持 `running`；持久前缀逐字节相同，被杀 writer 被 fence 之后没有任何段落盘 |
-| `worker-kill`           | 在存活 run 下 SIGKILL 该用例的 worker；close                                                           | close 的 drain 答 503 `runtime_reconciliation_required`，close 仍答 204；binding 为 LOST 且没有停止证据，`:process` 行保持 PREPARED，Runtime Session 没有被释放；记录保持 `running`，`stopReason` 为 null                                                                                                                                                                                                        |
-| `worker-stop`           | SIGSTOP worker；driver 发出的例行 release 等满 broker 对 worker 的 30 s 上限；SIGCONT；打开 run 的闸门 | release 在 ≥ 25 s 后答 409 `runtime_session_held`；停住期间记录为 `running`、`:process` 行为 PREPARED、binding 为 READY；恢复后 run 由自身证据结算——记录 `exited`、exit 0；`:process` 行 SETTLED `success`、exit 0；binding 保持 READY                                                                                                                                                                           |
-| `process-kill`          | SIGKILL 后台进程本身（pid 由 producer 写出）                                                           | 记录结算为 `exited`，`exitSignal: SIGKILL`，`exitCode` 为 null，`stopRequested` 为 false；`:process` 行为 SETTLED `error`，带同样的证据；binding 保持 READY                                                                                                                                                                                                                                                      |
-| `generation-remint`     | SIGKILL worker；之后两个 prompt 各自要求一次前台 Shell；close                                          | 第一个 prompt 的 warm 答 503 `runtime_provision_failed`，第二个答 503 `runtime_broker_runtime_lost`（各自是该 prompt 唯一的拒绝）；不存在其他执行行（丢失的 generation 上什么都没跑）；binding 为 LOST，有丢失证据而无停止证据；`:process` 行以 `<bindingId>:1:journal-lost` 被 ABANDONED 且没有结果；close 的 drain 答 503 `runtime_reconciliation_required`；记录保持 `running`                                |
-| `monitor-worker-kill`   | 一个 idle 窗口为 60 s 的 watch 产出一次观测后沉默；SIGKILL worker；idle 停止触发；close                | 每个 `monitor-stop` 的回答都是拒绝（≥ 400）；记录 park 为 `recovery_blocked` / `runtime_lost` / `outcome_unknown`，`stopReason` 为 null，且 `notifiedThrough == observationSequence ≥ 1`；binding 为 LOST 且没有停止证据，`:process` 行为 PREPARED；close 的 drain 答 503 `runtime_reconciliation_required`                                                                                                      |
+| 用例                      | 注入                                                                                                                           | 期望（JDBC / 证据）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `harness-kill-dispatch`   | 在 broker 代理处扣住已提交的 `:start` 应答（进程已在运行），SIGKILL Harness，在新 Harness 上重新加载                           | 重新加载答 409 `hosted_turn_recovery_required` / `turn_unsettled`；它的 broker 流量只有读操作（never-started probe 的 `status` 读），且不再询问模型；run 保持存活且结局未知——记录为 `running` / `dispatch_started`，`stopReason` 为 null，`:process` 行为 PREPARED，journal 中没有 `turn.settled` 事件                                                                                                                                                                                                                                                                             |
+| `harness-kill-capture`    | 启动轮次结算且至少 3 个完整段提交之后，SIGKILL Harness；重新加载；close                                                        | 重新加载时已有 ≥ 3 个完整段，重新加载答 200，唯一的 broker 调用是 `active-holds`；close 恰好发出一次 release，`drain: true`，指名启动轮次的 Runtime Session，答 200；正是这次 drain 结束了进程（重新加载后仍存活，close 后消失）；`:process` 行由停止的证据结算（`error`、信号，绝不是 `success`），Runtime Session 为 RELEASED；记录保持 `running`；持久前缀逐字节相同，被杀 writer 被 fence 之后没有任何段落盘                                                                                                                                                                   |
+| `worker-kill`             | 在存活 run 下 SIGKILL 该用例的 worker；close                                                                                   | close 的 drain 答 503 `runtime_reconciliation_required`，close 仍答 204；binding 为 LOST 且没有停止证据，`:process` 行保持 PREPARED，Runtime Session 没有被释放；记录保持 `running`，`stopReason` 为 null                                                                                                                                                                                                                                                                                                                                                                          |
+| `worker-stop`             | SIGSTOP worker；driver 发出的例行 release 等满 broker 对 worker 的 30 s 上限；SIGCONT；打开 run 的闸门                         | release 在 ≥ 25 s 后答 409 `runtime_session_held`；停住期间记录为 `running`、`:process` 行为 PREPARED、binding 为 READY；恢复后 run 由自身证据结算——记录 `exited`、exit 0；`:process` 行 SETTLED `success`、exit 0；binding 保持 READY                                                                                                                                                                                                                                                                                                                                             |
+| `process-kill`            | SIGKILL 后台进程本身（pid 由 producer 写出）                                                                                   | 记录结算为 `exited`，`exitSignal: SIGKILL`，`exitCode` 为 null，`stopRequested` 为 false；`:process` 行为 SETTLED `error`，带同样的证据；binding 保持 READY                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `generation-remint`       | SIGKILL worker；之后两个 prompt 各自要求一次前台 Shell；close                                                                  | 第一个 prompt 的 warm 答 503 `runtime_provision_failed`，第二个答 503 `runtime_broker_runtime_lost`（各自是该 prompt 唯一的拒绝）；不存在其他执行行（丢失的 generation 上什么都没跑）；binding 为 LOST，有丢失证据而无停止证据；`:process` 行以 `<bindingId>:1:journal-lost` 被 ABANDONED 且没有结果；close 的 drain 答 503 `runtime_reconciliation_required`；记录保持 `running`                                                                                                                                                                                                  |
+| `monitor-worker-kill`     | 一个 idle 窗口为 60 s 的 watch 产出一次观测后沉默；SIGKILL worker；idle 停止触发；close                                        | 每个 `monitor-stop` 的回答都是拒绝（≥ 400）；记录 park 为 `recovery_blocked` / `runtime_lost` / `outcome_unknown`，`stopReason` 为 null，且 `notifiedThrough == observationSequence ≥ 1`；binding 为 LOST 且没有停止证据，`:process` 行为 PREPARED；close 的 drain 答 503 `runtime_reconciliation_required`                                                                                                                                                                                                                                                                        |
+| `broker-restart-backfill` | 启动轮次在存活后台 run 下结算后，SIGKILL Harness 并在新端口重启对着同一 MySQL 的 Spring/Broker；在新 Harness 上重新加载；close | 重新加载在重启后的 Broker 上答 200：`publisher` 重新附着答 409 `runtime_broker_recovery_blocked`（被忽略），`staged-deliveries/list` 答 200，`active-holds` 从 MySQL 持久行答 200 且加载期不发任何 `release`；`DELETE` 对重启后的 Broker 发出一次 `drain: true` 的 `release`（指名启动轮次的 Runtime Session），收到 503 `runtime_reconciliation_required` 并容忍它（#13986 R2-1）使 close 答 204；`:process` 行保持 PREPARED，binding 保持 generation 1 的 READY 且无停止/丢失证据，Runtime Session 保持 READY（非 RELEASED），`child_run` 保持 `running` 且 `stopReason` 为 null |
 
 ## 夹具设计
 
-**Probe。** 在 `state` 与 `ledger` 之外新增两个只读阶段：`workers` 返回 JVM 中带
+**Probe。** 在 `state` 与 `ledger` 之外新增三个阶段：`workers` 返回 JVM 中带
 `managed-runtime-worker` 参数的存活子进程（进程内 broker 以直接子进程的方式拉起
 worker）；`runtime` 返回该 Session 的 binding（隔离粒度是 Harness Session）、它们
-的 slot 与 Runtime Session，以及其执行行完整的丢失字段。driver 在用例第一次派发
-前后对 `workers` 做差集，以确定它要发信号的那一个 worker。
+的 slot 与 Runtime Session，以及其执行行完整的丢失字段；`restart-broker` 关闭并
+在新端口重启对着同一 MySQL 数据库的 Spring，刷新 probe 的 JDBC/store/projector
+引用，为 `broker-restart-backfill` 返回新的 `brokerUrl` 与 `storeUrl`。driver
+在用例第一次派发前后对 `workers` 做差集，以确定它要发信号的那一个 worker。
 
 **Driver。** 一个 `runCrashCase` 服务整个字母。broker 代理新增一份应答日志（操
 作、状态、声明的拒绝码、control kind，以及 release 的 Runtime Session 与臂），以
@@ -167,8 +170,18 @@ worker 按 pid 发信号；后台进程按其 producer 写出的 pid；Harness �
 记录 JDBC 快照；`FG8_PROCESS_CRASH_OK` 是本字母的终态标记。
 
 **IT。** `fg8cProcessCrashesNeverDuplicateOrFabricateOnMySql` 通过 `runLetter`
-运行这七个用例（`@Timeout(600)`，选择器 `-Dqwen.fg8c.case`），`assertCrashCase`
-持有账本中的全部断言，并读取 session journal 做终态事件检查。
+运行这七个用例（`@Timeout(600)`，选择器 `-Dqwen.fg8c.case`），
+`fg8cBrokerRestartBackfillRetiresUnprovenHoldOnMySql` 在独立的 Spring 生命周期内
+运行 `broker-restart-backfill`（`@Timeout(600)`，字母 `fg8c-broker-restart`），
+`assertCrashCase` 持有账本中的全部断言，并读取 session journal 做终态事件检查。
+`HostedBrokerRestartBackfillTest` 在不依赖 Linux cgroup v2 的环境下本地验证重启后
+Broker 的 HTTP/1.1 + JDBC 链路（`:publisher`、`:active-holds`、
+`:release(drain=true)` 与未篡改的 JDBC 地面真值）。两者对 `:publisher` 的拒绝码在
+构造上就不同：wire 夹具的 provisioner 保留默认的 `legacy` kind，其 binding 不需要
+持久身份，重启后的 Broker 因租约不可用而拒绝（503
+`runtime_reconciliation_required`）；而 Hosted 的 Broker 跑的是 `local-process`，
+其已保存的启动身份需要 `durable-local-process=false` 不会创建的 local Runtime
+store，因此恢复先被拒绝（409 `runtime_broker_recovery_blocked`）。
 
 **走索引的地面真值读取。** `ma_resource` 以 Session 的 `session_scope_key` 为键，
 并存放 inline capture 字节；probe 的 `state` 读取以及 IT 的 `extensionRecord` /
@@ -203,6 +216,14 @@ worker 按 pid 发信号；后台进程按其 producer 写出的 pid；Harness �
 7. `monitor-worker-kill` —— 远端 terminate 不问 worker 就回答「已证明停止」
    （#13929 去掉的那一类捷径）：watch 停留在 `running` 且无人再观测它，用例在等
    待 park 处变红。
+8. `broker-restart-backfill` ——（a）Broker 重启后
+   `RuntimeHoldInventory.activeRuntimeSessionIds` 返回空列表：`active-holds` 不
+   返回任何被持有的 Runtime Session id（`HostedBrokerRestartBackfillTest` 在
+   `heldRuntimeSessionIds` 长度为 1 处变红，打包用例在 `close.releases` 长度为 1
+   处变红）；（b）当 Runtime Session 不在重启后 Broker 的内存注册表中时，
+   `RuntimeBrokerService.releasedSession` 返回 `true`（200）而非抛出 503
+   `runtime_reconciliation_required`：在 503 `runtime_reconciliation_required`
+   拒绝断言处变红。
 
 ## CI 接线与预算
 
@@ -213,7 +234,10 @@ worker 按 pid 发信号；后台进程按其 producer 写出的 pid；Harness �
 等满 broker 对 worker 的上限）。按 FG9 的惯例，这次新增按本地实测的两倍把
 `hostedForkHealthySeconds` 从 2640 调到 2930；`@Timeout(600)` 的上限让单上限关系
 （600 + 2930 ≤ 3600）保持在 3600 s 的 fork 之内，并由本分支上的一次车道运行来确
-认。
+认。在 #15750 下新增 `fg8cBrokerRestartBackfillRetiresUnprovenHoldOnMySql` 为
+`hostedForkHealthySeconds`（13532 → 13592）与共享 fork（14432 → 14492 s）增加
+60 s（覆盖 Spring 重启与 10 s writer 租约过期的约 30 s Linux 预算的两倍），并将
+Verify 步骤上限从 251 调至 252 min（job 上限 `342 + 18 = 360 min`）。
 
 ## 验证与验收
 

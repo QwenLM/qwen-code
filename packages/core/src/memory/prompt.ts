@@ -7,6 +7,7 @@
 import { wrapSystemReminder } from '../core/environmentContext.js';
 import { normalizeContent } from '../utils/textUtils.js';
 import { AUTO_MEMORY_TREE_CATEGORIES } from './types.js';
+import { MAX_MEMORY_DESCRIPTION_CHARS } from './structured-scan.js';
 import {
   EMPTY_AUTO_MEMORY_CATALOG,
   MEMORY_CATALOG_HEADER,
@@ -55,14 +56,13 @@ function buildAutoMemoryTierLines(
 // Spell out the tier count so a future 4th tier never silently reads "two".
 const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four'] as const;
 
-export const MEMORY_METADATA_ITEM_BOUNDS =
-  'Keep each keyword and usage_scenario at most 64 characters, and keywords unique case-insensitively; double-quote every keyword and usage_scenario value, so YAML never misparses it.';
+export const MEMORY_METADATA_ITEM_BOUNDS = `Keep each keyword and usage_scenario at most 64 characters, and keywords unique case-insensitively; double-quote every keyword, usage_scenario and description value, escaping any quote inside it as \\" and any backslash as \\\\, so YAML never misparses it. Keep description to a single line of at most ${MAX_MEMORY_DESCRIPTION_CHARS} characters; put details in the body.`;
 
 export const MEMORY_FRONTMATTER_EXAMPLE: readonly string[] = [
   '```markdown',
   '---',
   'name: {{memory name}}',
-  'description: {{one-line description of what this memory says — used to decide relevance in future conversations, so be specific}}',
+  `description: "{{one-line description of what this memory says, at most ${MAX_MEMORY_DESCRIPTION_CHARS} characters — used to decide relevance in future conversations, so be specific; escape any quote inside it as \\" and any backslash as \\\\}}"`,
   'type: {{user, feedback, project, reference}}',
   'category: {{one fixed memory category}}',
   'keywords:',
@@ -380,6 +380,7 @@ export const MEMORY_WRITING_RULES: readonly string[] = [
   '- Use 2-6 discriminative retrieval terms or short phrases; prefer domain-qualified phrases over generic single words, with at most 2 exact identifiers last.',
   '- Keep one independently retrievable fact or rule per file.',
   '- Keep each memory body near or below 1,200 characters.',
+  `- Keep each memory description to a single concise line of at most ${MAX_MEMORY_DESCRIPTION_CHARS} characters; keep detailed notes and updates in the body.`,
   '- Organize memory semantically by topic, not chronologically — update an existing topic file in place when an initiative or decision advances instead of creating a dated or versioned sibling file (e.g., `*_YYYYMMDD.md`).',
   '- Update or remove memories that turn out to be wrong or outdated.',
 ];
@@ -599,7 +600,7 @@ export function buildResidentAutoMemoryPrompt(
     '',
     'Save one durable fact per `<type>/<name>.md`, updating existing topic files in place instead of creating dated sibling files. Skip code patterns, architecture, file paths, Git history, fix recipes, tool schemas, QWEN.md or AGENTS.md content, dated run/delivery status logs, and temporary details even when asked. Ask for the non-obvious takeaway.',
     '',
-    'Start the topic file with YAML frontmatter delimited by `---`. Set `name`, a specific one-line `description`, `type`, `category`, and the lists `keywords` and `usage_scenarios`.',
+    `Start the topic file with YAML frontmatter delimited by \`---\`. Set \`name\`, a specific one-line \`description\` (at most ${MAX_MEMORY_DESCRIPTION_CHARS} characters), \`type\`, \`category\`, and the lists \`keywords\` and \`usage_scenarios\`.`,
     `Pick one category from ${AUTO_MEMORY_TREE_CATEGORIES.join(', ')}.`,
     'Use 2–6 discriminative keywords, unique case-insensitively, with at most 2 exact identifiers last. Use 1–3 future tasks that differ from the description as usage_scenarios. Double-quote each keyword and scenario and keep it within 64 characters.',
     'For feedback and project, lead with the rule or fact, then add **Why:** and **How to apply:** lines.',

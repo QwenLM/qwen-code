@@ -11,6 +11,11 @@ import {
 import { ChevronDown } from 'lucide-react';
 import { isAgentTool } from '../../constants/toolNames.js';
 import type { PermissionRequest, TodoItem } from '../../adapters/types';
+import type { PlanApprovalSelection } from '../../chat-core/contract';
+import {
+  PlanApprovalFooter,
+  type PlanApprovalConfig,
+} from './PlanApprovalFooter';
 import { useI18n } from '../../i18n';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { GoalApprovalContent } from './GoalApprovalContent';
@@ -24,6 +29,7 @@ import {
 import {
   getEmptyMcpToolTitleDescription,
   isMachineToolDescription,
+  isPlanTitlePlaceholder,
   localizeToolDisplayName,
   sanitizeControlChars,
 } from './toolFormatting';
@@ -47,7 +53,11 @@ import { useLocalOnlyApproval } from '../../utils/local-only-approvals';
 
 interface ToolApprovalProps {
   request: PermissionRequest;
-  onConfirm: (id: string, selectedOption: string) => void | Promise<void>;
+  onConfirm: (
+    id: string,
+    selectedOption: string,
+    planSelection?: PlanApprovalSelection,
+  ) => void | Promise<void>;
   variant?: 'inline' | 'floating';
   disabled?: boolean;
   showBrowserNotifications?: boolean;
@@ -81,6 +91,7 @@ interface ToolApprovalProps {
   extraDescriptionId?: string;
   planTodos?: readonly TodoItem[];
   planExecutionMode?: string;
+  planApprovalConfig?: PlanApprovalConfig;
   generateContent?: SessionContentGenerator;
   /** Workspace the tool ran in, so a cwd-relative daemon title can match. */
   workspaceCwd?: string;
@@ -158,6 +169,9 @@ function getDescriptionText(request: PermissionRequest): string | undefined {
   const description = request.rawInput?.description;
   if (typeof description === 'string' && description.trim()) {
     return description.trim();
+  }
+  if (isPlanTitlePlaceholder(request.toolName, request.title)) {
+    return undefined;
   }
   const emptyMcpDescription = getEmptyMcpToolTitleDescription(
     request.toolName,
@@ -250,6 +264,10 @@ function getOptionI18nKey(
   if (option.kind === 'allow_once') return 'approval.option.allowOnce';
   if (option.kind === 'reject_once') return 'approval.option.rejectOnce';
   if (option.kind === 'allow_always') {
+    if (option.id === 'allow_session_workspace')
+      return 'approval.option.sessionWorkspace';
+    if (option.id === 'allow_session_directory')
+      return 'approval.option.sessionDirectory';
     if (option.id === 'proceed_always_project')
       return 'approval.option.allowAlwaysProject';
     if (option.id === 'proceed_always_user')
@@ -299,6 +317,7 @@ export function ToolApproval({
   extraDescriptionId,
   planTodos = [],
   planExecutionMode,
+  planApprovalConfig,
   generateContent,
   workspaceCwd: workspaceCwdProp,
 }: ToolApprovalProps) {
@@ -321,13 +340,19 @@ export function ToolApproval({
           ? request.options.filter(
               (option) =>
                 option.id === 'restore_previous' ||
+                option.id === 'execute_in_sub_session' ||
                 option.id === 'allow' ||
                 option.kind === 'reject_once' ||
                 option.kind === 'reject_always',
             )
-          : request.options,
+          : request.options.filter(
+              (option) => option.id !== 'execute_in_sub_session',
+            ),
       ),
     [request.options, hasPlanExecutionMode],
+  );
+  const offersSubSession = displayOptions.some(
+    (option) => option.id === 'execute_in_sub_session',
   );
   const { directOptions, menuOptions, primaryOption } = useMemo(() => {
     const allowOptions = displayOptions.filter(
@@ -339,10 +364,11 @@ export function ToolApproval({
       (option) => option.kind === 'allow_once',
     );
     const primary =
-      oneShotOptions.find(
-        (option) =>
-          option.id !== 'restore_previous' &&
-          option.id !== 'proceed_once_and_switch_to_default',
+      oneShotOptions.find((option) =>
+        offersSubSession
+          ? option.id !== 'execute_in_sub_session'
+          : option.id !== 'restore_previous' &&
+            option.id !== 'proceed_once_and_switch_to_default',
       ) ?? oneShotOptions[0];
     if (
       rejectOptions.length > 1 ||
@@ -363,8 +389,23 @@ export function ToolApproval({
         : allowOptions,
       primaryOption: primary,
     };
-  }, [displayOptions]);
+  }, [displayOptions, offersSubSession]);
   const hasApprovalMenu = menuOptions.length > 0;
+  const planSubOption = displayOptions.find(
+    (option) => option.id === 'execute_in_sub_session',
+  );
+  const planHereOption = displayOptions.find(
+    (option) =>
+      option.kind === 'allow_once' && option.id !== 'execute_in_sub_session',
+  );
+  const planRejectOption = displayOptions.find(isRejectOption);
+  const usesPlanApprovalFooter = Boolean(
+    hasPlanExecutionMode &&
+      offersSubSession &&
+      planApprovalConfig &&
+      planHereOption &&
+      planSubOption,
+  );
   const showsPlanWorkflow = planTodos.length > 0 && isExitPlanApproval;
   const focusableOptionIndexes = useMemo(
     () =>
@@ -393,6 +434,16 @@ export function ToolApproval({
       if (isGoal && keyCount.get(getOptionI18nKey(option) ?? '') === 1) {
         if (option.kind === 'allow_once') return t('approval.goal.confirm');
         if (option.kind === 'reject_once') return t('approval.goal.reject');
+      }
+      if (offersSubSession && option.kind === 'allow_once') {
+        return t(
+          option.id === 'execute_in_sub_session'
+            ? 'approval.option.executeInSubSession'
+            : 'approval.option.executeHere',
+          {
+            mode: t(`mode.label.${planExecutionMode}`),
+          },
+        );
       }
       if (
         hasPlanExecutionMode &&
@@ -428,6 +479,7 @@ export function ToolApproval({
     isGoal,
     showsPlanWorkflow,
     hasPlanExecutionMode,
+    offersSubSession,
     planExecutionMode,
     t,
   ]);
@@ -516,7 +568,7 @@ export function ToolApproval({
   );
 
   const confirm = useCallback(
-    (optionId: string) => {
+    (optionId: string, planSelection?: PlanApprovalSelection) => {
       if (disabled || submittedRef.current) return;
       let choice = optionId;
       if (onlyCancel) {
@@ -541,7 +593,9 @@ export function ToolApproval({
         }
       };
       try {
-        const submission = onConfirm(requestId, choice);
+        const submission = planSelection
+          ? onConfirm(requestId, choice, planSelection)
+          : onConfirm(requestId, choice);
         if (submission) void submission.catch(onFailure);
       } catch {
         onFailure();
@@ -689,7 +743,11 @@ export function ToolApproval({
         const idx = parseInt(e.key, 10) - 1;
         if (idx < count) {
           e.preventDefault();
-          confirm(directOptions[idx].id);
+          if (usesPlanApprovalFooter && directOptions[idx] === planHereOption) {
+            optionRefs.current[idx]?.click();
+          } else {
+            confirm(directOptions[idx].id);
+          }
         }
       }
     },
@@ -701,6 +759,8 @@ export function ToolApproval({
       selectAndFocus,
       escapeDismisses,
       onDismiss,
+      usesPlanApprovalFooter,
+      planHereOption,
     ],
   );
 
@@ -1013,73 +1073,133 @@ export function ToolApproval({
         </div>
       )}
 
-      <div
-        className={[
-          styles.footer,
-          isExec && command && generateContent && styles.footerWithExplanation,
-        ]
-          .filter(Boolean)
-          .join(' ')}
-      >
-        {isExec && command && generateContent && (
-          <div className={styles.explainRow}>
-            <ThinkingTranslateButton
-              key={request.id}
-              content={command}
-              generateContent={generateContent}
-              className={styles.explainButton}
-              mode="explain-shell"
-            />
-          </div>
-        )}
-
+      {usesPlanApprovalFooter &&
+      planApprovalConfig &&
+      planHereOption &&
+      planSubOption ? (
+        <PlanApprovalFooter
+          request={request}
+          config={planApprovalConfig}
+          rejectOption={planRejectOption}
+          hereOption={planHereOption}
+          subOption={planSubOption}
+          disabled={actionsDisabled}
+          onlyCancel={onlyCancel}
+          rejectButtonRef={(el) => {
+            if (planRejectOption) {
+              const idx = directOptions.indexOf(planRejectOption);
+              if (idx >= 0) optionRefs.current[idx] = el;
+            }
+          }}
+          primaryButtonRef={(el) => {
+            const idx = directOptions.indexOf(planHereOption);
+            if (idx >= 0) optionRefs.current[idx] = el;
+          }}
+          rejectTabIndex={
+            planRejectOption &&
+            directOptions.indexOf(planRejectOption) === selectedIndex
+              ? 0
+              : -1
+          }
+          primaryTabIndex={
+            directOptions.indexOf(planHereOption) === selectedIndex ? 0 : -1
+          }
+          onConfirm={(optionId, selection) => confirm(optionId, selection)}
+          onFocusOption={(optionId) => {
+            const idx = directOptions.findIndex(
+              (option) => option.id === optionId,
+            );
+            if (idx >= 0) {
+              selectedRef.current = idx;
+              setSelected(idx);
+            }
+          }}
+        />
+      ) : (
         <div
-          className={styles.options}
-          role={hasApprovalMenu ? 'group' : 'radiogroup'}
+          className={[
+            styles.footer,
+            isExec &&
+              command &&
+              generateContent &&
+              styles.footerWithExplanation,
+          ]
+            .filter(Boolean)
+            .join(' ')}
         >
-          {directOptions.map((option, index) =>
-            option === primaryOption ? null : renderOption(option, index),
-          )}
-          {hasApprovalMenu && (
-            <div className={primaryOption ? styles.splitAction : undefined}>
-              {primaryOption &&
-                renderOption(primaryOption, directOptions.length - 1)}
-              <DropdownMenu key={request.id} modal={false}>
-                <DropdownMenuTrigger
-                  ref={directOptions.length === 0 ? menuTriggerRef : undefined}
-                  className={`${styles.option} ${styles.optionPrimary} ${styles.menuTrigger}`}
-                  disabled={actionsDisabled || onlyCancel}
-                  aria-label={approvalMenuLabel}
-                >
-                  {!primaryOption && approvalMenuLabel}
-                  <ChevronDown size={16} aria-hidden="true" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="end"
-                  side="top"
-                  className={`w-max ${styles.approvalMenu}`}
-                  data-approval-shortcuts-ignore
-                >
-                  {menuOptions.map((option) => (
-                    <DropdownMenuItem
-                      key={option.id}
-                      className={`px-2 py-1.5 text-xs font-medium ${styles.approvalMenuItem}`}
-                      data-web-shell-permission-option
-                      data-option-id={option.id}
-                      disabled={actionsDisabled}
-                      onSelect={() => confirm(option.id)}
-                    >
-                      <span data-web-shell-option-label>
-                        {labelForOption(option)}
-                      </span>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
+          {isExec && command && generateContent && (
+            <div className={styles.explainRow}>
+              <ThinkingTranslateButton
+                key={request.id}
+                content={command}
+                generateContent={generateContent}
+                className={styles.explainButton}
+                mode="explain-shell"
+              />
             </div>
           )}
+
+          <div
+            className={styles.options}
+            role={hasApprovalMenu ? 'group' : 'radiogroup'}
+          >
+            {directOptions.map((option, index) =>
+              option === primaryOption ? null : renderOption(option, index),
+            )}
+            {hasApprovalMenu && (
+              <div className={primaryOption ? styles.splitAction : undefined}>
+                {primaryOption &&
+                  renderOption(primaryOption, directOptions.length - 1)}
+                <DropdownMenu key={request.id} modal={false}>
+                  <DropdownMenuTrigger
+                    ref={
+                      directOptions.length === 0 ? menuTriggerRef : undefined
+                    }
+                    className={`${styles.option} ${styles.optionPrimary} ${styles.menuTrigger}`}
+                    disabled={actionsDisabled || onlyCancel}
+                    aria-label={approvalMenuLabel}
+                  >
+                    {!primaryOption && approvalMenuLabel}
+                    <ChevronDown size={16} aria-hidden="true" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="end"
+                    side="top"
+                    className={`w-max ${styles.approvalMenu}`}
+                    data-approval-shortcuts-ignore
+                  >
+                    {menuOptions.map((option) => (
+                      <DropdownMenuItem
+                        key={option.id}
+                        className={`px-2 py-1.5 text-xs font-medium ${styles.approvalMenuItem}`}
+                        data-web-shell-permission-option
+                        data-option-id={option.id}
+                        disabled={actionsDisabled}
+                        onSelect={() => confirm(option.id)}
+                      >
+                        <span data-web-shell-option-label>
+                          {labelForOption(option)}
+                          {(option.id === 'allow_session_workspace' ||
+                            option.id === 'allow_session_directory') && (
+                            <span
+                              className="block text-muted-foreground"
+                              dir="ltr"
+                            >
+                              {sanitizeControlChars(
+                                option.label.split('\n')[1] ?? '',
+                              )}
+                            </span>
+                          )}
+                        </span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

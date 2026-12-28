@@ -16,7 +16,10 @@ import {
 import { DeviceFlowRegistry } from './auth/device-flow.js';
 import * as model from './inbox/conversation-model.js';
 import * as daemonAgent from './inbox/daemon-agent.js';
-import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
+import {
+  ServeAppLifecycleController,
+  getServeAppLifecycle,
+} from './serve-app-lifecycle.js';
 
 const baseUrl = 'http://gateway.example:8080/team/v1';
 const grant = { inboxHttpModelBaseUrls: [baseUrl] };
@@ -79,6 +82,35 @@ async function startInbox(
   expect(boot?.routes.map(({ id }) => id)).toEqual(initial.map(({ id }) => id));
   return { app, headers, initial, discover, writeUser };
 }
+
+it('waits for session-agent disposal before app close settles', async () => {
+  const { app } = await startInbox(grant);
+  const stop = app.locals[
+    'stopSessionAgentOrchestrators'
+  ] as () => Promise<void>;
+  let release!: () => void;
+  let entered = false;
+  app.locals['stopSessionAgentOrchestrators'] = () => {
+    entered = true;
+    return new Promise<void>((resolve) => {
+      release = resolve;
+    }).then(() => stop());
+  };
+  let closed = false;
+  const closing = getServeAppLifecycle(app)
+    .close()
+    .then(() => {
+      closed = true;
+    });
+  await vi.waitFor(() => expect(entered).toBe(true));
+  expect(closed).toBe(false);
+  // Outlast the listener close so an un-awaited drain would settle here.
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(closed).toBe(false);
+  release();
+  await closing;
+  expect(closed).toBe(true);
+});
 
 it('seeds the Inbox boot snapshot with HTTP routes granted by the user', async () => {
   const { initial } = await startInbox(grant);

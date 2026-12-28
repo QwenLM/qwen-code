@@ -972,6 +972,9 @@ describe('memory metadata migration', () => {
 
     expect(result.committed).toBe(1);
     expect(systemPrompt).toContain('at most 64 characters');
+    expect(systemPrompt).toContain(
+      'Keep description to a single line of at most 512 characters',
+    );
   });
 
   it('rebuilds vocabulary after every successful file', async () => {

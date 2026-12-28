@@ -89,6 +89,7 @@ export interface DaemonDiscoveryRecord {
   /** Whether `--require-auth` was set at startup. */
   requireAuth?: boolean;
   logPath?: string;
+  auditLogPath?: string;
   /**
    * The writer's PID namespace (`pid:[4026531836]`). A reader outside it
    * cannot resolve `pid`, so the number must not be read as proof of life
@@ -432,6 +433,8 @@ function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
       typeof record['requireAuth'] === 'boolean') &&
     (record['logPath'] === undefined ||
       typeof record['logPath'] === 'string') &&
+    (record['auditLogPath'] === undefined ||
+      typeof record['auditLogPath'] === 'string') &&
     (record['pidNamespace'] === undefined ||
       typeof record['pidNamespace'] === 'string') &&
     (record['managedLocal'] === undefined ||

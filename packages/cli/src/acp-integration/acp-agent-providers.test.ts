@@ -38,6 +38,8 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from '../config/config.js';
+import { SettingsWatcher } from '../config/settingsWatcher.js';
+import { ndJsonStream } from '@qwen-code/acp-bridge/ndJsonStream';
 import { AcpWorkspaceSessionCache } from './workspace/workspace-session-cache.js';
 import { createLoadedSettingsAdapter } from '@qwen-code/serve/support/config/loadedSettingsAdapter.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
@@ -1675,5 +1677,109 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('standbyOnlyLightweightBootstrap: lenientToolWarmup, watchers deferred past Turn 1, lazy SkillManager', async () => {
+    const spy = vi.spyOn(SettingsWatcher.prototype, 'startWatching');
+    spy.mockImplementation(() => {});
+    const fns: Array<() => unknown> = [];
+    const w = {
+      addChangeListener: (f: () => unknown) => (fns.push(f), () => {}),
+      stopWatching: vi.fn(),
+    } as unknown as SettingsWatcher;
+    const onFirstTurn = vi.fn(() => w);
+    let mgr: unknown = null;
+    const ensure = vi.fn(
+      async () => (mgr = { parseSkillContent: vi.fn(), refreshCache: vi.fn() }),
+    );
+    const cfg = {
+      ...mockConfig,
+      getSkillManager: () => mgr,
+      ensureSkillManagerInitialized: ensure,
+    };
+    setMockConfig(cfg as unknown as Config);
+    const done = runAcpAgent(mockConfig, makeSessionSettings(), mockArgv, {
+      standbyOnlyLightweightBootstrap: true,
+      onFirstTurnSettled: onFirstTurn,
+    });
+    try {
+      await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      const conn = { closed: mockConnectionState.promise };
+      const agent = capturedAgentFactory!(conn) as AgentLike & {
+        applyHooksReloadToKnownConfigs: () => Promise<void>;
+        sessions: Map<
+          string,
+          {
+            prompt: ReturnType<typeof vi.fn>;
+            getConfig: () => Config;
+            collectActiveWorkHolds: () => unknown[];
+          }
+        >;
+        prompt: (p: {
+          sessionId: string;
+          prompt: unknown[];
+        }) => Promise<unknown>;
+      };
+      expect(spy).not.toHaveBeenCalled();
+      expect(onFirstTurn).not.toHaveBeenCalled();
+      const opts = { skipSkillManager: true, lenientToolWarmup: true };
+      expect(mockConfig.initialize).toHaveBeenCalledWith(
+        expect.objectContaining(opts),
+      );
+      const reload = vi.spyOn(agent, 'applyHooksReloadToKnownConfigs');
+      reload.mockResolvedValue(undefined);
+      const obs = vi
+        .mocked(ndJsonStream)
+        .mock.calls.at(-1)?.[2]?.onMessageObserved;
+      const rx = { jsonrpc: '2.0' as const, id: 1, method: 'initialize' };
+      const tx = { jsonrpc: '2.0' as const, id: 1, result: {} };
+      obs?.({ direction: 'received', bytes: 1, message: rx });
+      obs?.({ direction: 'sent', bytes: 1, message: tx });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      // Watchers must remain off through ACP initialize until Turn 1 settles.
+      expect(onFirstTurn).not.toHaveBeenCalled();
+      expect(fns).toHaveLength(0);
+
+      const armWatchersIfCached = vi.fn().mockResolvedValue(undefined);
+      const enableFileWatching = vi.fn().mockResolvedValue(undefined);
+      const sessionCfg = {
+        ...mockConfig,
+        isShutdownRequested: () => false,
+        getSkillManager: () => ({ armWatchersIfCached }),
+        getHookSystem: () => ({ enableFileWatching }),
+        consumeDeferredBackgroundScans: () => false,
+      } as unknown as Config;
+      agent.sessions.set('turn-1-session', {
+        prompt: vi.fn().mockResolvedValue({ stopReason: 'end_turn' }),
+        getConfig: () => sessionCfg,
+        collectActiveWorkHolds: () => [],
+      });
+      await agent.prompt({
+        sessionId: 'turn-1-session',
+        prompt: [{ type: 'text', text: 'hi' }],
+      });
+      await vi.waitFor(() => expect(onFirstTurn).toHaveBeenCalledTimes(1));
+      expect(armWatchersIfCached).toHaveBeenCalledTimes(1);
+      expect(enableFileWatching).toHaveBeenCalledTimes(1);
+      // Deferred watcher startup reconciles Turn-1 disk settings edits once.
+      expect(reload.mock.calls).toEqual([[true]]);
+      await fns[0]!();
+      const ops = [
+        ['setEnabled', { slug: 'm', enabled: false }],
+        ['install', { id: 'x', slug: 'x', name: 'X', sourceUrl: 'http://b' }],
+        ['delete', { slug: 'm' }],
+      ] as const;
+      for (const [m, skill] of ops) {
+        mgr = null;
+        const call = agent.extMethod(`qwen/skills/${m}`, { skill });
+        await expect(call).rejects.not.toThrow(/not initialized/i);
+      }
+      expect(reload.mock.calls).toEqual([[true], [true]]);
+      expect(ensure).toHaveBeenCalledTimes(3);
+    } finally {
+      spy.mockRestore();
+      mockConnectionState.resolve();
+      await done;
+    }
   });
 });

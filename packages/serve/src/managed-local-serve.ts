@@ -58,6 +58,7 @@ import {
 import { startManagedLocalGateway } from './managed-local-gateway.js';
 import { removeDaemonToken } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
+import { buildManagedLocalExternalShellSpringProperties } from './managed-local-external-shell.js';
 import {
   assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
@@ -230,12 +231,22 @@ export function managedLocalJavaEnvironment(
   options?: {
     internalPort?: number;
     externalWorkspaceCompanionEnabled?: boolean;
+    externalWorkspaceShellEnabled?: boolean;
   },
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const internalPort = options?.internalPort;
   const externalWorkspaceCompanionEnabled =
     options?.externalWorkspaceCompanionEnabled === true;
+  const externalWorkspaceShellEnabled =
+    options?.externalWorkspaceShellEnabled === true;
+  if (externalWorkspaceShellEnabled) {
+    if (!externalWorkspaceCompanionEnabled) {
+      throw new Error(
+        'External workspace Shell requires external workspace companion to be enabled.',
+      );
+    }
+  }
   const sessionStoreBaseUrl =
     internalPort !== undefined
       ? `http://127.0.0.1:${internalPort}`
@@ -283,6 +294,7 @@ export function managedLocalJavaEnvironment(
       : {}),
     ...(database.engine === 'mysql'
       ? {
+          QWEN_MANAGED_LOCAL_SCHEMA_PREFLIGHT: '1',
           SPRING_DATASOURCE_URL: database.url,
           SPRING_DATASOURCE_DRIVER_CLASS_NAME: MANAGED_LOCAL_MYSQL_DRIVER,
           SPRING_DATASOURCE_USERNAME: database.username,
@@ -321,6 +333,9 @@ export function managedLocalJavaEnvironment(
         ? {
             'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
           }
+        : {}),
+      ...(externalWorkspaceShellEnabled
+        ? buildManagedLocalExternalShellSpringProperties(sessionStoreBaseUrl)
         : {}),
     }),
     SPRING_PROFILES_ACTIVE: 'managed-local',
@@ -417,6 +432,7 @@ async function stopChild(
 }
 
 export interface ManagedLocalServeDeps {
+  backupConfigFile?: string;
   /** Only CLI entrypoints opt into replacing their own process on update. */
   updateRestartArgv?: readonly string[];
 }
@@ -432,7 +448,19 @@ function buildManagedLocalManualUpdateInstructions(
   source: ManagedLocalRuntimeSource | undefined,
   managedOnly: boolean | undefined,
   javaSource: 'bundled' | 'system' | undefined,
+  cliEntry: string,
+  bootstrap: string | undefined,
 ): ((latestVersion: string) => readonly string[]) | undefined {
+  const versionedEntry =
+    /\/updates\/npm\/[^/]+\/versions\/[^/]+\/node_modules\/@qwen-code\/qwen-code\//u;
+  if (
+    versionedEntry.test(cliEntry) &&
+    (!bootstrap || versionedEntry.test(bootstrap))
+  ) {
+    return (version) => [
+      `External launcher points to a fixed CLI version. Update the startup script to use the stable qwen launcher and a matching Managed runtime for v${version}, then restart manually.`,
+    ];
+  }
   const restartCmd = managedOnly
     ? 'qwen serve --managed --managed-only'
     : 'qwen serve --managed';
@@ -606,6 +634,16 @@ export async function runManagedLocalServe(
     );
   }
   const runtime = await resolveManagedLocalRuntime();
+  if (
+    database.engine === 'mysql' &&
+    runtime.requiresIsolatedDatabase &&
+    /\/qwen_managed_agent$/iu.test(database.displayTarget) &&
+    process.env['QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB'] !== '1'
+  ) {
+    throw new Error(
+      'A development or unpinned custom Managed runtime may migrate qwen_managed_agent. Use --managed-db-url with a separate database and --managed-data-dir, or explicitly accept this risk with QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB=1.',
+    );
+  }
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
@@ -1193,8 +1231,16 @@ export async function runManagedLocalServe(
       .catch(() => {});
     pendingWorkerGatewayStartup = trackedWorkerGatewayStartup;
     workerGateway = await workerGatewayStartupPromise;
-    const workerGatewayJavaEnv =
-      buildManagedLocalWorkerGatewayJavaEnv(workerGateway);
+    const externalWorkspaceShellEnabled =
+      workerGateway.enabled &&
+      workerGateway.config.mode !== 'disabled' &&
+      workerGateway.config.externalShell === true;
+    const workerGatewayJavaEnv = buildManagedLocalWorkerGatewayJavaEnv(
+      workerGateway,
+      externalWorkspaceShellEnabled
+        ? { approvalMode, publicationServiceBaseUrl: internalUrl }
+        : undefined,
+    );
     const externalWorkspaceCompanionEnabled =
       workerGatewayJavaEnv[
         'QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'
@@ -1207,13 +1253,18 @@ export async function runManagedLocalServe(
       approvalMode,
       assetManifestPaths,
       database,
-      channelInternalPort !== undefined || externalWorkspaceCompanionEnabled
+      channelInternalPort !== undefined ||
+        externalWorkspaceCompanionEnabled ||
+        externalWorkspaceShellEnabled
         ? {
             ...(channelInternalPort !== undefined
               ? { internalPort: channelInternalPort }
               : {}),
             ...(externalWorkspaceCompanionEnabled
               ? { externalWorkspaceCompanionEnabled: true }
+              : {}),
+            ...(externalWorkspaceShellEnabled
+              ? { externalWorkspaceShellEnabled: true }
               : {}),
           }
         : undefined,
@@ -1581,6 +1632,10 @@ export async function runManagedLocalServe(
             workerManagement: {
               publicUrl: management!.publicUrl,
               managementToken: management!.managementToken,
+              ...(workerGatewayConfig.mode === 'external' &&
+              externalWorkspaceShellEnabled
+                ? { capabilitySyncSignal: shutdownAbort.signal }
+                : {}),
               tenantId,
               actorId,
               authorized: createPrimaryRuntimeCredentialGate(frontDoorToken),
@@ -1651,6 +1706,8 @@ export async function runManagedLocalServe(
         runtime.source,
         options.managedOnly,
         runtimeMetadata.javaSource,
+        runtime.cliEntry,
+        launcherBaseEnv['QWEN_CODE_CLI'],
       );
     let restartForUpdate: ((launcher: string) => Promise<void>) | undefined;
     if (deps.updateRestartArgv) {
@@ -1773,6 +1830,7 @@ export async function runManagedLocalServe(
           {
             installSignalHandlers: false,
             preheatBridge: false,
+            backupConfigFile: deps.backupConfigFile,
             managedLocalWeb,
             disableChannels: profile !== undefined,
             ...(expectedLoopbackAddress

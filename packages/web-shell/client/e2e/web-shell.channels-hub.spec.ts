@@ -296,10 +296,14 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
         document.activeElement?.closest('[data-web-shell-navigation-rail]'),
       ),
     }));
-    expect(next.tag).not.toBe('BODY');
-    expect(next.label).not.toBe('More actions for gh-bot');
+    expect(next.tag).toBe('INPUT');
+    expect(next.label).toBe('Search platforms or connections');
     expect(next.inNav).toBe(false);
-    expect(next.testId).toMatch(/^channel-platform-/);
+    await page.keyboard.press('Tab');
+    const firstPlatform = await page.evaluate(() => ({
+      testId: document.activeElement?.getAttribute('data-testid'),
+    }));
+    expect(firstPlatform.testId).toMatch(/^channel-platform-/);
   });
 
   test('renders Channels hub tabs cleanly on mobile without horizontal overflow', async ({

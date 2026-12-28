@@ -43,12 +43,18 @@ function decimalMean(values: number[]) {
   return prefix + rounded.slice(0, point) + (tail && `.${tail}`);
 }
 
+export function isNonblank(value: string | number | boolean | null) {
+  return value !== null && (typeof value !== 'string' || value.trim() !== '');
+}
+
 export function columnProfile(column: ChartSample['columns'][number]) {
-  const nonblank = column.cells.filter((cell) => cell.trim() !== '');
+  const nulls = column.values.filter((value) => value === null).length;
+  const nonblank = column.values.filter(isNonblank);
   const distinct = new Set(nonblank).size;
   const values = column.numbers.filter((value) => value !== null);
   return {
-    blank: column.cells.length - nonblank.length,
+    nulls,
+    blank: column.values.length - nonblank.length - nulls,
     nonblank: nonblank.length,
     distinct,
     repeats: nonblank.length - distinct,

@@ -383,6 +383,16 @@ function LiveRun({
           </Button>
         )}
       </div>
+      {!terminal &&
+        run.author.program === 'codex' &&
+        run.thoughtText &&
+        !isBlankAgentText(run.thoughtText) && (
+          <div className={detailStyles.thought}>
+            {run.thoughtText.split('\n').map((line, index) => (
+              <div key={index}>{line}</div>
+            ))}
+          </div>
+        )}
       {run.outputText && !isBlankAgentText(run.outputText) && (
         <div className={assistantStyles.content}>
           <div className={assistantStyles.contentBody}>

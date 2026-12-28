@@ -210,6 +210,17 @@ final class RuntimeExecutionReconciler {
             return CompletableFuture.completedFuture(notUnknown(unknown,
                     null));
         }
+        return safeStage(() -> reconcileUnknown(harnessSessionId, runtimeSessionId, unknown, cooled))
+                .whenComplete((ignored, error) -> {
+                    if (error != null) {
+                        bindingRegistry.workerFailed(unknown.getBindingId());
+                    }
+                });
+    }
+
+    private CompletionStage<ExecutionReconciliation> reconcileUnknown(
+            String harnessSessionId, String runtimeSessionId,
+            ToolExecutionRecord unknown, boolean cooled) {
         if (isPublicationV3(unknown.getReference())
                 && publicationVerifier != null) {
             Map<String, Object> durable = publicationVerifier.finished(unknown);
@@ -238,6 +249,18 @@ final class RuntimeExecutionReconciler {
                     });
         }
         return reconcileInContext(context, unknown, false, cooled);
+    }
+
+    /** Adoption may have checked while the tool was still running. */
+    CompletionStage<ToolExecutionRecord> observeForeign(SessionContext context, ToolExecutionRecord current) {
+        if (!executionState.heldElsewhere(current)) {
+            return CompletableFuture.completedFuture(current);
+        }
+        return reconcileInContext(context, current, true, true)
+                .thenApply(ExecutionReconciliation::getRecord)
+                .toCompletableFuture()
+                // Bound this poll without abandoning the shared Worker lookup.
+                .completeOnTimeout(current, 2, TimeUnit.SECONDS);
     }
 
     CompletionStage<ExecutionReconciliation> reconcileInContext(
@@ -356,6 +379,7 @@ final class RuntimeExecutionReconciler {
                 requireOpen(closed);
             }
             if (error != null) {
+                bindingRegistry.workerFailed(unknown.getBindingId());
                 if (takeover && !(unwrap(error) instanceof Error)) {
                     return new ExecutionReconciliation(unknown,
                             ExecutionReconciliation.Outcome.UNRESOLVED, null);

@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test, type Page } from './utils/test';
 import type { DaemonPermissionRequestEvent } from '@qwen-code/sdk/daemon';
 import {
@@ -669,10 +670,7 @@ test('does not repeat a dismissed manual authorization when an action arrives', 
   await page.evaluate(() => {
     window.__taskHoldNotificationPermission = true;
   });
-  await page
-    .getByRole('button', { name: 'Settings', exact: true })
-    .first()
-    .click();
+  await openSidebarSettings(page);
   await page
     .getByRole('navigation', { name: 'Settings' })
     .getByRole('button', { name: /^UI/ })
