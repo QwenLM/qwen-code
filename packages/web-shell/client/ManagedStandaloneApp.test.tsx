@@ -640,6 +640,7 @@ describe('Managed standalone application', () => {
     expect(opsSlot?.textContent).toContain('Local Managed runtime');
     expect(opsSlot?.textContent).toContain('Ready (UP)');
     expect(opsSlot?.textContent).toContain('Pair this machine');
+    expect(opsSlot?.textContent).toContain('Access log');
     const workerCall = fetch.mock.calls.find(
       ([url]) => url === `${window.location.origin}/managed/local/worker`,
     );
