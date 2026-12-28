@@ -36,10 +36,15 @@ button.resetButton {
   cursor: pointer;
 }
 
-button.resetButton:hover,
+button.resetButton:hover:not(:disabled),
 button.resetButton:focus-visible {
   background: var(--secondary);
   color: var(--foreground);
+}
+
+button.resetButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .footer {
@@ -105,7 +110,6 @@ button.rejectBtn {
   );
   font-weight: 500;
   line-height: 1.4;
-  white-space: nowrap;
   cursor: pointer;
   appearance: none;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
@@ -128,6 +132,7 @@ button.rejectBtn:disabled {
 .splitExec {
   display: inline-flex;
   flex-shrink: 0;
+  min-width: 0;
   border-radius: 8px;
   overflow: hidden;
   background: var(--primary);
@@ -151,9 +156,16 @@ button.execPrimary {
   );
   font-weight: 500;
   line-height: 1.4;
-  white-space: nowrap;
   cursor: pointer;
   appearance: none;
+}
+
+button.rejectBtn,
+button.execPrimary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
+  white-space: normal;
 }
 
 button.execMenuTrigger {
@@ -256,9 +268,13 @@ button.execMenuTrigger:disabled {
   .footerConfig,
   .footerActions {
     display: grid;
-    grid-template-columns: minmax(124px, 0.7fr) minmax(0, 1.3fr);
+    grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr);
     gap: 8px;
     width: 100%;
+  }
+
+  .footerActions {
+    align-items: stretch;
   }
 
   button.configTrigger,
@@ -307,8 +323,14 @@ button.execMenuTrigger:disabled {
 @media (pointer: coarse) {
   button.configTrigger,
   button.rejectBtn,
+  button.resetButton,
   button.execPrimary,
   button.execMenuTrigger {
     min-height: 44px;
+  }
+
+  button.resetButton,
+  button.execMenuTrigger {
+    min-width: 44px;
   }
 }

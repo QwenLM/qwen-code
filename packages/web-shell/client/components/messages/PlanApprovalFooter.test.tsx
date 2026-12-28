@@ -130,7 +130,7 @@ afterEach(() => {
 describe('PlanApprovalFooter responsive contract', () => {
   it('defines 1-row, 2x2 asymmetric aligned 2-row, and column-reverse 3-row container rules', () => {
     expect(css).toContain('@container approval-card (max-width: 559px)');
-    expect(css).toContain('minmax(124px, 0.7fr) minmax(0, 1.3fr)');
+    expect(css).toContain('minmax(0, 0.7fr) minmax(0, 1.3fr)');
     expect(css).toContain('@container approval-card (max-width: 419px)');
     expect(css).toContain('flex-direction: column-reverse');
     expect(css).toContain('min-height: 44px');
