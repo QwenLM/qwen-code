@@ -133,7 +133,7 @@ const mockConfirmationDetails = (type: string): ToolCallConfirmationDetails =>
   ({ type }) as unknown as ToolCallConfirmationDetails;
 
 describe('evaluatePermissionFlow', () => {
-  describe('local reads during Plan', () => {
+  describe('local and web reads during Plan', () => {
     const planRead = (
       toolName: string,
       config: Partial<Config> = {},
@@ -156,6 +156,8 @@ describe('evaluatePermissionFlow', () => {
       ToolNames.LS,
       ToolNames.GLOB,
       ToolNames.GREP,
+      ToolNames.WEB_SEARCH,
+      ToolNames.WEB_FETCH,
     ])('allows %s with explicit or inherited full access', async (name) => {
       const expected = { defaultPermission: 'ask', finalPermission: 'allow' };
       expect(await planRead(name)).toMatchObject(expected);
@@ -195,9 +197,46 @@ describe('evaluatePermissionFlow', () => {
     });
 
     it.each([
+      [ToolNames.WEB_SEARCH, { query: 'example' }, 'WebSearch'],
+      [
+        ToolNames.WEB_FETCH,
+        { url: 'https://example.org/page' },
+        'WebFetch(example.org)',
+      ],
+    ] as const)(
+      'keeps explicit rules and the default prompt for %s',
+      async (name, params, rule) => {
+        for (const decision of ['ask', 'deny'] as const) {
+          const pm = new PermissionManager({
+            getPermissionsAllow: () => [],
+            getPermissionsAsk: () => (decision === 'ask' ? [rule] : []),
+            getPermissionsDeny: () => (decision === 'deny' ? [rule] : []),
+          });
+          pm.initialize();
+          const flow = await evaluatePermissionFlow(
+            mockConfig({
+              getApprovalMode: () => ApprovalMode.PLAN,
+              getPrePlanMode: () => ApprovalMode.YOLO,
+              getPermissionManager: () => pm,
+            }),
+            mockInvocation(),
+            name,
+            params,
+          );
+          expect(flow.finalPermission).toBe(decision);
+        }
+        const manual = await planRead(name, {
+          getPrePlanMode: () => ApprovalMode.YOLO,
+          getPlanExecutionMode: () => ApprovalMode.DEFAULT,
+        });
+        expect(manual.finalPermission).toBe('ask');
+      },
+    );
+
+    it.each([
       ToolNames.WRITE_FILE,
       ToolNames.EDIT,
-      ToolNames.WEB_FETCH,
+      ToolNames.SKILL,
       ToolNames.READ_MCP_RESOURCE,
     ])('does not grant %s full access', async (name) => {
       expect((await planRead(name)).finalPermission).toBe('ask');
@@ -222,30 +261,36 @@ describe('evaluatePermissionFlow', () => {
       expect(denied.finalPermission).toBe('deny');
     });
 
-    it('keeps host-managed reads and MCP namesakes subject to approval', async () => {
-      const managed = await planRead(ToolNames.READ_FILE, {
-        getFileSystemService: vi.fn().mockReturnValue({ textFileIo: {} }),
-      });
-      expect(managed.finalPermission).toBe('ask');
-      const mcp = await planRead(
-        ToolNames.READ_FILE,
-        {},
-        {
-          mcpIdentity: {
-            serverName: 'test',
-            serverToolName: ToolNames.READ_FILE,
+    it.each([ToolNames.READ_FILE, ToolNames.WEB_FETCH, ToolNames.WEB_SEARCH])(
+      'keeps host-managed and MCP calls named %s subject to approval',
+      async (name) => {
+        const managed = await planRead(name, {
+          getFileSystemService: vi.fn().mockReturnValue({ textFileIo: {} }),
+        });
+        expect(managed.finalPermission).toBe('ask');
+        const mcp = await planRead(
+          name,
+          {},
+          {
+            mcpIdentity: {
+              serverName: 'test',
+              serverToolName: name,
+            },
           },
-        },
-      );
-      expect(mcp.finalPermission).toBe('ask');
-    });
+        );
+        expect(mcp.finalPermission).toBe('ask');
+      },
+    );
 
-    it('still requires an explicit rule for allow-only reads in Plan', async () => {
-      const flow = await planRead(ToolNames.READ_FILE, {
-        permissionsAllowOnly: [ToolNames.READ_FILE],
-      });
-      expect(flow.finalPermission).toBe('deny');
-    });
+    it.each([ToolNames.READ_FILE, ToolNames.WEB_FETCH, ToolNames.WEB_SEARCH])(
+      'requires an explicit rule for allow-only %s in Plan',
+      async (name) => {
+        const flow = await planRead(name, {
+          permissionsAllowOnly: [name],
+        });
+        expect(flow.finalPermission).toBe('deny');
+      },
+    );
   });
 
   it('passes caller cancellation to intrinsic permission evaluation', async () => {

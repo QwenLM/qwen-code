@@ -25,6 +25,10 @@ import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
+  canUsePlanFullAccess,
+  getPlanExecutionPolicy,
+} from './plan-execution-policy.js';
+import {
   buildPermissionCheckContext,
   evaluatePermissionRules,
 } from './permission-helpers.js';
@@ -122,14 +126,6 @@ export function canUsePortableApproval(
   );
 }
 
-function getPlanExecutionPolicy(config: Config): ApprovalMode {
-  return (
-    config.getPlanExecutionMode?.() ??
-    config.getPrePlanMode?.() ??
-    ApprovalMode.DEFAULT
-  );
-}
-
 /** Plan constrains actions while Shell keeps the selected execution policy. */
 export function getToolApprovalMode(
   config: Config,
@@ -191,16 +187,15 @@ export async function evaluatePermissionFlow(
   // ── L3: Tool's default permission ───────────────────────────────────
   const defaultPermission = await invocation.getDefaultPermission(signal);
 
-  // Apply Plan's effective full access to the built-in Read group before rules.
+  // Skill checks its own contents before granting a text-only load.
   // Using YOLO at confirmation time would also skip an explicit ask rule.
   const allowPlanRead =
     defaultPermission === 'ask' &&
-    toolMatchesRuleToolName(ToolNames.READ_FILE, toolName) &&
-    config.getApprovalMode?.() === ApprovalMode.PLAN &&
-    getPlanExecutionPolicy(config) === ApprovalMode.YOLO &&
     !invocation.mcpIdentity &&
-    !config.permissionsAllowOnly?.includes(toolName) &&
-    !config.getFileSystemService?.()?.textFileIo;
+    (toolMatchesRuleToolName(ToolNames.READ_FILE, toolName) ||
+      toolName === ToolNames.WEB_SEARCH ||
+      toolName === ToolNames.WEB_FETCH) &&
+    canUsePlanFullAccess(config, toolName);
 
   // ── L4: PermissionManager override ──────────────────────────────────
   const pm = config.getPermissionManager?.();
