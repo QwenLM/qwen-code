@@ -446,10 +446,10 @@ class ChildResultRelayTest {
                         + "\"definitionDigest\":\"" + "a".repeat(64)
                         + "\"},\"script\":\"return args.x + 1;\","
                         + "\"args\":{\"x\":1},\"shellEnvironment\":{\"PROJECT_ID\":\"alpha\"}}");
+        var environment = new ObjectMapper().createObjectNode().put("PROJECT_ID", "alpha");
         when(sessions.createWorkflowChildSession(TENANT, PARENT, RUN,
                 "workflow/audit", 1L, "a".repeat(64), "return args.x + 1;",
-                Map.of("x", 1), new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()
-                        .put("PROJECT_ID", "alpha"))).thenReturn(
+                Map.of("x", 1), environment)).thenReturn(
                     new CommandAdmission(CHILD, null, "accepted", false));
         RuntimeBindingRecord binding = privateBinding();
         when(binding.getBindingId()).thenReturn("binding-1");
