@@ -9,11 +9,6 @@ import type { DaemonClient, DaemonInboxEvent } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 
-type RecordEvent = DaemonInboxEvent & { eventNumber?: number };
-type NumberClient = DaemonClient & {
-  getInboxEvent?: (number: number) => Promise<{ event: RecordEvent }>;
-};
-
 export function inboxNumber(query: string) {
   const match = /^e([1-9]\d*)$/i.exec(query.trim());
   const number = Number(match?.[1]);
@@ -38,7 +33,7 @@ function shareLink(label: string) {
   return `${url.origin}${url.pathname}?inboxEvent=${label}`;
 }
 
-export function InboxNumber({ event }: { event: RecordEvent }) {
+export function InboxNumber({ event }: { event: DaemonInboxEvent }) {
   const { t } = useI18n();
   const [feedback, setFeedback] = useState('');
   const label = `E${event.eventNumber}`;
@@ -81,9 +76,9 @@ export function InboxNumber({ event }: { event: RecordEvent }) {
 
 function numbered(
   value: unknown,
-): value is RecordEvent & { eventNumber: number } {
+): value is DaemonInboxEvent & { eventNumber: number } {
   if (!value || typeof value !== 'object') return false;
-  const event = value as Partial<RecordEvent>;
+  const event = value as Partial<DaemonInboxEvent>;
   return (
     typeof event.eventNumber === 'number' &&
     Number.isSafeInteger(event.eventNumber) &&
@@ -96,9 +91,9 @@ function numbered(
   );
 }
 
-async function load(client: NumberClient, number?: number) {
+async function load(client: DaemonClient, number?: number) {
   if (number) {
-    const event = (await client.getInboxEvent?.(number))?.event;
+    const { event } = await client.getInboxEvent(number);
     return numbered(event) && event.eventNumber === number ? [event] : [];
   }
   const response = await client.requestRest('/daemon/inbox');
@@ -111,13 +106,13 @@ export function InboxRecords({
   client,
   number,
 }: {
-  client: NumberClient;
+  client: DaemonClient;
   number?: number;
 }) {
   const { t } = useI18n();
   const [result, setResult] = useState<{
-    client: NumberClient;
-    events: RecordEvent[];
+    client: DaemonClient;
+    events: DaemonInboxEvent[];
   }>();
   useEffect(() => {
     let active = true;

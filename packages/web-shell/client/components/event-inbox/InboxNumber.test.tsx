@@ -102,7 +102,7 @@ it('loads one snapshot, skips unnumbered and invalid rows and copies only a clea
   expect(getInboxEvent).not.toHaveBeenCalled();
   expect(screen.queryByText('Invalid')).toBeNull();
 });
-it('discards late responses, rejects mismatches and tolerates missing SDK support', async () => {
+it('discards late responses, rejects mismatches and tolerates old daemon 404s', async () => {
   let finish!: (value: unknown) => void;
   const client = {
     getInboxEvent: vi
@@ -120,6 +120,7 @@ it('discards late responses, rejects mismatches and tolerates missing SDK suppor
   expect(await screen.findByText(/No matching record/)).toBeTruthy();
   await act(async () => finish({ event }));
   expect(screen.queryByText('Old turn')).toBeNull();
-  view.rerender(records({}, 125));
+  client.getInboxEvent.mockRejectedValueOnce({ status: 404 });
+  view.rerender(records(client, 125));
   expect(await screen.findByText(/No matching record/)).toBeTruthy();
 });
