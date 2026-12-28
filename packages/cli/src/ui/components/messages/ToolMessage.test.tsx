@@ -1031,6 +1031,7 @@ describe('<ToolMessage />', () => {
         taskPrompt: string;
         status: 'running' | 'completed' | 'failed' | 'cancelled';
         pendingConfirmation?: object;
+        pendingConfirmationAgent?: string;
         terminateReason?: string;
         executionSummary?: object;
         toolCalls?: Array<{
@@ -1273,6 +1274,39 @@ describe('<ToolMessage />', () => {
       expect(output).toContain('fg-agent');
       expect(output).toContain('MockApprovalPrompt');
     });
+
+    it.each([true, false])(
+      'names the nested agent that asks (focused=%s)',
+      (isFocused) => {
+        const { lastFrame } = renderWithContext(
+          <ToolMessage
+            {...buildProps({
+              data: {
+                subagentName: 'outer-agent',
+                taskDescription: 'Search for files',
+                taskPrompt: 'Search',
+                status: 'running',
+                pendingConfirmation: {} as object,
+                pendingConfirmationAgent: 'nested-agent',
+                toolCalls: [
+                  {
+                    callId: 'c1',
+                    name: 'read_file',
+                    status: 'success',
+                    description: 'outer.ts',
+                  },
+                ],
+              },
+              isFocused,
+            })}
+          />,
+          StreamingState.Responding,
+        );
+        const output = lastFrame() ?? '';
+        expect(output).toContain('nested-agent');
+        expect(output).not.toContain('outer');
+      },
+    );
 
     it('focused approval shows the last three prior tool calls as context', () => {
       // Permission-context ask of issue #6569: the user should see what
