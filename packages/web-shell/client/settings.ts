@@ -88,7 +88,6 @@ const SETTING_KEYS = {
   'setting:session-writer-lease': 'experimental.sessionWriterLease',
   'setting:agent-team': 'experimental.agentTeam',
   'setting:agent-collaboration': 'experimental.agentCollaboration',
-  'setting:swarm': 'experimental.swarm',
   'setting:omni-media-delivery': 'omni.enabled',
   'setting:artifacts': 'experimental.artifact',
   'setting:tool-use-summaries': 'experimental.emitToolUseSummaries',

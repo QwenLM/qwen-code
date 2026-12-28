@@ -158,6 +158,8 @@ export interface AgentToolResponsesFinalizedEvent {
   responses: Array<{
     callId: string;
     responseParts: Part[];
+    ruleReminderDigest?: string;
+    success?: boolean;
     durationMs?: number;
   }>;
   timestamp: number;

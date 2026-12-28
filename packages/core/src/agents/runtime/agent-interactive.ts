@@ -27,8 +27,7 @@ import type { AgentStatsSummary } from './agent-statistics.js';
 import type { AgentCore } from './agent-core.js';
 import type { ContextState } from './agent-headless.js';
 import type { LlmChat } from '../../core/llm-chat.js';
-import type { Content, FunctionDeclaration } from '@google/genai';
-import type { RuntimeContentGeneratorView } from './agent-context.js';
+import type { FunctionDeclaration } from '@google/genai';
 import {
   ToolConfirmationOutcome,
   type ToolCallConfirmationDetails,
@@ -90,14 +89,6 @@ export class AgentInteractive {
   private toolsList: FunctionDeclaration[] = [];
   private processing = false;
   private roundCancelledByUser = false;
-  private roundHadToolFailure = false;
-  private onTurnSettled:
-    | ((info: {
-        roundError?: string;
-        cancelled: boolean;
-        hadToolFailure: boolean;
-      }) => string | null | undefined | Promise<string | null | undefined>)
-    | null = null;
 
   // Wall-clock timestamp when each currently-executing tool transitioned into
   // the scheduler's `executing` state. Keyed by callId. First TOOL_OUTPUT_UPDATE
@@ -187,20 +178,6 @@ export class AgentInteractive {
       let entry = this.queue.dequeue();
       while (entry !== null && !this.masterAbortController.signal.aborted) {
         await this.runOneRound(entry.message, entry.source);
-        if (
-          this.queue.size === 0 &&
-          !this.masterAbortController.signal.aborted &&
-          this.onTurnSettled
-        ) {
-          const followUp = await this.onTurnSettled({
-            roundError: this.lastRoundError,
-            cancelled: this.roundCancelledByUser,
-            hadToolFailure: this.roundHadToolFailure,
-          });
-          if (typeof followUp === 'string' && followUp.trim().length > 0) {
-            this.queue.enqueue({ message: followUp });
-          }
-        }
         entry = this.queue.dequeue();
       }
 
@@ -244,7 +221,6 @@ export class AgentInteractive {
     this.setStatus(AgentStatus.RUNNING);
     this.lastRoundError = undefined;
     this.roundCancelledByUser = false;
-    this.roundHadToolFailure = false;
     this.roundAbortController = createChildAbortController(
       this.masterAbortController,
     );
@@ -401,81 +377,6 @@ export class AgentInteractive {
     if (!this.processing) {
       this.executionPromise = this.startRunLoop();
     }
-  }
-
-  /**
-   * Switch the agent to `newModel` in place while preserving chat history.
-   * Only allowed while idle/stopped (never mid-turn or after terminal exit).
-   */
-  async switchModel(
-    newModel: string,
-    options?: {
-      runtimeView?: RuntimeContentGeneratorView;
-      notice?: string;
-    },
-  ): Promise<void> {
-    if (this.processing || this.status === AgentStatus.RUNNING) {
-      throw new Error(
-        `Cannot switch model while agent "${this.config.agentName}" is actively running.`,
-      );
-    }
-    if (isTerminalStatus(this.status)) {
-      throw new Error(
-        `Cannot switch model for agent "${this.config.agentName}" in terminal state "${this.status}".`,
-      );
-    }
-    const trimmed = newModel.trim();
-    if (!trimmed) {
-      throw new Error('Target model name must be a non-empty string.');
-    }
-
-    const previousModel = this.core.getModel();
-    const nextChat = await this.core.switchModel(this.chat, trimmed, {
-      interactive: true,
-      ...(options && 'runtimeView' in options
-        ? { runtimeView: options.runtimeView }
-        : {}),
-    });
-    if (!nextChat) {
-      throw new Error(
-        `Failed to recreate chat session for agent "${this.config.agentName}" on model "${trimmed}".`,
-      );
-    }
-    this.chat = nextChat;
-    this.addMessage(
-      'info',
-      `Switched model from ${previousModel} to ${trimmed}.`,
-      { metadata: { level: 'info' } },
-    );
-    if (options?.notice && options.notice.trim().length > 0) {
-      this.enqueueMessage(options.notice);
-    }
-  }
-
-  /**
-   * Registers an optional turn-end callback invoked after each round before
-   * settling to IDLE (used by SwarmWakeEngine for DeferPark / CheckStop).
-   */
-  setOnTurnSettled(
-    cb:
-      | ((info: {
-          roundError?: string;
-          cancelled: boolean;
-          hadToolFailure: boolean;
-        }) => string | null | undefined | Promise<string | null | undefined>)
-      | null,
-  ): void {
-    this.onTurnSettled = cb;
-  }
-
-  /** Returns the current curated LlmChat history snapshot (for fork/revival). */
-  getChatHistory(): Content[] {
-    return this.chat ? this.chat.getHistory(true) : [];
-  }
-
-  /** Returns the agent's currently active model identifier. */
-  getModel(): string {
-    return this.core.getModel();
   }
 
   /**
@@ -643,9 +544,6 @@ export class AgentInteractive {
 
     emitter.on(AgentEventType.TOOL_RESULT, (event: AgentToolResultEvent) => {
       this.executionStartTimes.delete(event.callId);
-      if (!event.success) {
-        this.roundHadToolFailure = true;
-      }
     });
 
     emitter.on(

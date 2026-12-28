@@ -475,6 +475,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_GITHUB_PR_FILES',
   },
+  workspace_github_pr_discussion_summary: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR discussion summary route',
+  ),
   workspace_github_pr_resolve: {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_GITHUB_PR_RESOLVE',
@@ -757,6 +760,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_move_v1: NO_MANAGED_EQUIVALENT(
     'Managed has no operation that moves a Session into another Workspace',
   ),
+  session_move_worktree_v1: NO_MANAGED_EQUIVALENT(
+    'Managed has no operation that moves a worktree-bound Session into another Workspace',
+  ),
   workspace_qualified_acp: LEGACY_ONLY('Managed ACP uses a single /acp route'),
   client_mcp_over_ws: NO_MANAGED_EQUIVALENT(
     'no client-hosted MCP over the Managed transport',
@@ -847,6 +853,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Loopback operator registration and instruction maintenance have no client
   // capability.
   'EXTERNAL_STORAGE_REGISTER',
+  'EXTERNAL_STORAGE_UPDATE_CAPABILITIES',
   'EXTERNAL_WORKSPACE_MATERIALIZE',
   'DEFAULT_USER_INSTRUCTIONS_GET',
   'DEFAULT_USER_INSTRUCTIONS_SET',
@@ -1004,6 +1011,9 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'USER_MESSAGE_GET',
   'WORKSPACE_GITHUB_CREDENTIALS_SET',
   'WORKSPACE_GITHUB_CREDENTIALS_STATUS',
+  'WORKSPACE_GITHUB_PRS_PREVIEW',
+  'WORKSPACE_GITHUB_PRS_PREVIEW_CHECKS',
+  'WORKSPACE_GIT_READ',
   'WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SET',
 ];

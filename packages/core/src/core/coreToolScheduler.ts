@@ -142,6 +142,7 @@ import type {
   Part,
   PartListUnion,
 } from '@google/genai';
+import { hash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { ToolNames, canonicalToolName } from '../tools/tool-names.js';
@@ -4574,6 +4575,7 @@ export class CoreToolScheduler {
                   autoModeFallback = {
                     reason: outcome.reason,
                     message: outcome.message,
+                    detail: outcome.detail,
                   };
                   debugLogger.warn(
                     `Auto mode fallback to manual approval (${outcome.reason}): ` +
@@ -4656,6 +4658,7 @@ export class CoreToolScheduler {
                 confirmationDetails,
                 autoModeFallback.reason,
                 autoModeFallback.message,
+                autoModeFallback.detail,
               );
             }
 
@@ -7537,6 +7540,7 @@ export class CoreToolScheduler {
         let postToolUseAdditionalContext: string | undefined;
         let postToolUseArtifacts: ToolArtifact[] | undefined;
         let reminderEnvelope: string | undefined;
+        let hasConditionalRules = false;
 
         // PostToolUse Hook
         if (hooksEnabled && messageBus) {
@@ -7682,12 +7686,14 @@ export class CoreToolScheduler {
           const reminderBlocks: string[] = [];
 
           for (const candidatePath of candidatePaths) {
-            // Inject conditional rules at most once per session per rule
-            // file. The registry tracks dedup internally.
+            // The registry deduplicates rule reminders within this context.
             const rulesCtx =
               await rulesRegistry?.matchAndConsume(candidatePath);
             if (cancelIfFinished()) return;
-            if (rulesCtx) reminderBlocks.push(rulesCtx);
+            if (rulesCtx) {
+              hasConditionalRules = true;
+              reminderBlocks.push(rulesCtx);
+            }
           }
 
           // Skill activation runs in a single batch over all candidate paths so
@@ -8004,6 +8010,9 @@ export class CoreToolScheduler {
             : undefined;
         const successResponse: CoreToolCallResponseInfo = {
           ...(project && { projectCodeModeResult: project }),
+          ...(hasConditionalRules && reminderEnvelope
+            ? { ruleReminderDigest: hash('sha256', reminderEnvelope) }
+            : {}),
           callId,
           responseParts: response,
           resultDisplay: this.compactResultDisplayForInteractiveHistory(
@@ -9636,6 +9645,7 @@ export class CoreToolScheduler {
                 const autoModeFallback: AutoModeFallbackConfirmation = {
                   reason: outcome.reason,
                   message: outcome.message,
+                  detail: outcome.detail,
                 };
                 this.setStatusInternal(
                   pendingTool.request.callId,
@@ -9644,6 +9654,7 @@ export class CoreToolScheduler {
                     pendingTool.confirmationDetails,
                     autoModeFallback.reason,
                     autoModeFallback.message,
+                    autoModeFallback.detail,
                   ),
                 );
               }

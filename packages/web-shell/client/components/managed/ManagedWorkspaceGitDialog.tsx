@@ -1,0 +1,542 @@
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Ref,
+  type RefObject,
+} from 'react';
+import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
+import { GitDiffHunks } from '../changes/GitDiffHunks';
+import {
+  delegateOverlayEscape,
+  isImeComposingEscape,
+  isTopOverlay,
+  useOverlayLayer,
+} from '../overlays/overlay-stack';
+import { sanitizeControlChars } from '../messages/toolFormatting';
+import { Button } from '../ui/button';
+import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
+import {
+  JavaManagedAgentHttpError,
+  type JavaManagedAgentClient,
+} from './java-managed-agent-client';
+import type { Locator, Query, Result } from './managed-workspace-git';
+
+interface Props {
+  client: Pick<JavaManagedAgentClient, 'readWorkspaceGit'>;
+  locator: Locator;
+  modalRestoreFocusRef?: RefObject<HTMLElement | null>;
+  onClose: () => void;
+}
+
+type ReadGit = (query: Query, signal: AbortSignal) => Promise<Result>;
+
+export function ManagedWorkspaceGitDialog({
+  client,
+  locator,
+  modalRestoreFocusRef,
+  onClose,
+}: Props) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(true);
+  const opener = useRef<Element | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const closedRef = useRef(false);
+  const closeDialog = useCallback(() => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    setOpen(false);
+    onCloseRef.current();
+  }, []);
+  const shellId = useOverlayLayer({
+    active: open,
+    band: 'modal',
+    preserveImeEscape: true,
+    onEscape: closeDialog,
+  });
+  const target =
+    'sessionId' in locator
+      ? { sessionId: locator.sessionId }
+      : { workspaceId: locator.workspaceId, cwdRelative: locator.cwdRelative };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) closeDialog();
+      }}
+    >
+      <DialogContent
+        aria-describedby={undefined}
+        onEscapeKeyDown={(event) => {
+          if (event.defaultPrevented) return;
+          if (isImeComposingEscape(event)) {
+            event.preventDefault();
+            return;
+          }
+          if (!isTopOverlay(shellId)) {
+            delegateOverlayEscape(event);
+            return;
+          }
+          event.preventDefault();
+          closeDialog();
+        }}
+        onOpenAutoFocus={(event) => {
+          opener.current = getShadowAwareActiveElement(event.target as Element);
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const target = modalRestoreFocusRef?.current ?? opener.current;
+          if (
+            target instanceof HTMLElement &&
+            target.isConnected &&
+            !target.matches(':disabled') &&
+            isFocusUnclaimed(target.getRootNode())
+          ) {
+            target.focus({ preventScroll: true });
+          }
+        }}
+        className="flex flex-col overflow-hidden sm:max-w-3xl"
+      >
+        <DialogTitle className="pe-8">{t('branchPicker.label')}</DialogTitle>
+        {open && (
+          <Repository
+            key={JSON.stringify(target)}
+            client={client}
+            locator={target}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Repository({ client, locator }: Omit<Props, 'onClose'>) {
+  const { t } = useI18n();
+  const [target] = useState(locator);
+  const clientRef = useRef(client);
+  clientRef.current = client;
+  const read = useCallback<ReadGit>(
+    (query, signal) =>
+      clientRef.current.readWorkspaceGit({ ...target, ...query }, signal),
+    [target],
+  );
+  const [history, setHistory] = useState(false);
+  const [snapshot, setSnapshot] = useState<{
+    read: ReadGit;
+    status?: Extract<Result, { operation: 'status' }>['data'];
+    notRepo?: boolean;
+  }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    read({ operation: 'status' }, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (result.operation !== 'status') {
+          setSnapshot({ read });
+        } else {
+          setSnapshot({ read, status: result.data });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setSnapshot({
+            read,
+            notRepo:
+              error instanceof JavaManagedAgentHttpError &&
+              error.code === 'workspace_git_not_repository',
+          });
+        }
+      });
+    return () => controller.abort();
+  }, [read]);
+  if (snapshot?.read !== read)
+    return <p role="status">{t('gitDiff.loading')}</p>;
+  const { status } = snapshot;
+  if (!status?.branch) {
+    return snapshot?.notRepo ? (
+      <p>{t('changeOverview.notGit')}</p>
+    ) : (
+      <p role="alert">{t('gitDiff.unavailable')}</p>
+    );
+  }
+  const branch = sanitizeControlChars(status.branch);
+  return (
+    <div className="min-h-0 space-y-3 overflow-y-auto [overflow-wrap:anywhere] tabular-nums">
+      <div className="font-medium">
+        {status.detached
+          ? `${t('git.detached')}: ${branch}`
+          : t('git.currentBranch', { branch })}
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+        {(['staged', 'unstaged', 'untracked', 'conflicted'] as const).map(
+          (name) => (
+            <span key={name}>{t(`git.${name}`, { count: status[name] })}</span>
+          ),
+        )}
+      </div>
+      {!status.hasHead ? (
+        <p>{t('gitLog.empty')}</p>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-1">
+            <Button
+              variant={history ? 'ghost' : 'secondary'}
+              aria-pressed={!history}
+              onClick={() => setHistory(false)}
+            >
+              {t('gitDiff.title')}
+            </Button>
+            <Button
+              variant={history ? 'secondary' : 'ghost'}
+              aria-pressed={history}
+              onClick={() => setHistory(true)}
+            >
+              {t('gitLog.title')}
+            </Button>
+          </div>
+          <GitPanel key={String(history)} read={read} history={history} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function escapeLiteralPath(path: string) {
+  return sanitizeControlChars(path.replaceAll('\\', '\\\\'))
+    .replace(
+      /(?! )[\p{Zs}\p{Zl}\p{Zp}\ufeff]/gu,
+      (ch) => `\\u${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`,
+    )
+    .replaceAll('\t', '\\t')
+    .replaceAll('\n', '\\n')
+    .replace(/ {2,}|^ | $/g, (spaces) => '\\x20'.repeat(spaces.length));
+}
+
+type HistoryEntry = Extract<
+  Result,
+  { operation: 'log' }
+>['data']['entries'][number];
+
+const HistoryRow = memo(function HistoryRow({
+  entry,
+  rowRef,
+}: {
+  entry: HistoryEntry;
+  rowRef?: Ref<HTMLLIElement>;
+}) {
+  return (
+    <li
+      ref={rowRef}
+      tabIndex={-1}
+      className="py-2 focus-visible:-outline-offset-2"
+    >
+      <div>{sanitizeControlChars(entry.subject)}</div>
+      <div className="text-xs text-muted-foreground">
+        <code>{sanitizeControlChars(entry.shortSha)}</code> ·{' '}
+        {sanitizeControlChars(entry.authorName)} ·{' '}
+        {new Date(entry.authorDate * 1000).toLocaleString()}
+      </div>
+    </li>
+  );
+});
+
+function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
+  const { t } = useI18n();
+  const [pageRequest, setPageRequest] = useState({ skip: 0 });
+  const [result, setResult] = useState<Result>();
+  const [failed, setFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [path, setPath] = useState<string>();
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const pageStart = useRef<HTMLElement>(null);
+  const setPageStart = useCallback((node: HTMLElement | null) => {
+    pageStart.current = node;
+  }, []);
+  const focusPage = useRef(false);
+
+  useLayoutEffect(() => {
+    if (focusPage.current) {
+      focusPage.current = false;
+      pageStart.current?.focus();
+    }
+  }, [result]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const query: Query = history
+      ? { operation: 'log', skip: pageRequest.skip, limit: 50 }
+      : { operation: 'diff' };
+    read(query, controller.signal)
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        if (
+          page.operation !== query.operation ||
+          (pageRequest.skip > 0 &&
+            page.operation === 'log' &&
+            !page.data.available)
+        ) {
+          setRetrying(false);
+          setFailed(true);
+          return;
+        }
+        focusPage.current =
+          moreButton.current?.matches(':focus') ||
+          retryButton.current?.matches(':focus') ||
+          false;
+        setFailed(false);
+        setRetrying(false);
+        setResult((previous) => {
+          if (
+            page.operation === 'log' &&
+            previous?.operation === 'log' &&
+            page.data.available
+          ) {
+            return {
+              operation: 'log',
+              data: {
+                ...page.data,
+                entries: [...previous.data.entries, ...page.data.entries],
+              },
+            };
+          }
+          return page;
+        });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setRetrying(false);
+          setFailed(true);
+        }
+      });
+    return () => controller.abort();
+  }, [read, history, pageRequest]);
+  if (failed && !result) {
+    return (
+      <div className="space-y-2">
+        <p role="alert">{t(history ? 'gitLog.error' : 'gitDiff.error')}</p>
+        <Button
+          ref={retryButton}
+          variant="outline"
+          aria-disabled={retrying}
+          onClick={() => {
+            if (retrying) return;
+            setRetrying(true);
+            setPageRequest({ skip: 0 });
+          }}
+        >
+          {t(
+            retrying
+              ? history
+                ? 'gitLog.loading'
+                : 'gitDiff.loading'
+              : 'common.retry',
+          )}
+        </Button>
+      </div>
+    );
+  }
+  if (!result)
+    return (
+      <p role="status">{t(history ? 'gitLog.loading' : 'gitDiff.loading')}</p>
+    );
+  if (result.operation === 'log') {
+    const { available, entries, hasMore } = result.data;
+    const loading = !failed && pageRequest.skip === entries.length;
+    if (!available)
+      return (
+        <p
+          ref={setPageStart}
+          tabIndex={-1}
+          className="focus-visible:-outline-offset-2"
+        >
+          {t('gitLog.unavailable')}
+        </p>
+      );
+    if (!entries.length)
+      return (
+        <p
+          ref={setPageStart}
+          tabIndex={-1}
+          className="focus-visible:-outline-offset-2"
+        >
+          {t('gitLog.empty')}
+        </p>
+      );
+    const start = Math.min(pageRequest.skip, entries.length - 1);
+    return (
+      <>
+        <ol className="divide-y">
+          {entries.map((entry, index) => (
+            <HistoryRow
+              key={`${entry.sha}:${index}`}
+              entry={entry}
+              rowRef={index === start ? setPageStart : undefined}
+            />
+          ))}
+        </ol>
+        {failed && <p role="alert">{t('gitLog.error')}</p>}
+        {hasMore &&
+          (entries.length > 10000 ? (
+            <p role="note">{t('managed.truncated')}</p>
+          ) : (
+            <Button
+              ref={moreButton}
+              variant="outline"
+              aria-disabled={loading}
+              onClick={() => {
+                if (loading) return;
+                setFailed(false);
+                setPageRequest({ skip: entries.length });
+              }}
+            >
+              {t(
+                failed
+                  ? 'common.retry'
+                  : loading
+                    ? 'gitLog.loadingMore'
+                    : 'gitLog.loadMore',
+              )}
+            </Button>
+          ))}
+      </>
+    );
+  }
+  if (result.operation !== 'diff') return null;
+  const {
+    available,
+    files,
+    filesCount,
+    linesAdded,
+    linesRemoved,
+    hiddenCount,
+  } = result.data;
+  if (!available)
+    return (
+      <p
+        ref={setPageStart}
+        tabIndex={-1}
+        className="focus-visible:-outline-offset-2"
+      >
+        {t('gitDiff.unavailable')}
+      </p>
+    );
+  if (!filesCount)
+    return (
+      <p
+        ref={setPageStart}
+        tabIndex={-1}
+        className="focus-visible:-outline-offset-2"
+      >
+        {t('gitDiff.empty')}
+      </p>
+    );
+  const firstExpandable = files.findIndex((file) => !file.isBinary);
+  return (
+    <>
+      <p
+        ref={files.length === 0 ? setPageStart : undefined}
+        tabIndex={files.length === 0 ? -1 : undefined}
+        className={
+          files.length === 0 ? 'focus-visible:-outline-offset-2' : undefined
+        }
+      >
+        {t('gitDiff.summary', {
+          count: filesCount,
+          added: linesAdded,
+          removed: linesRemoved,
+        })}
+      </p>
+      <ul className="divide-y">
+        {files.map((file, index) => {
+          const expanded = path === file.path;
+          const focusRow = firstExpandable === -1 && index === 0;
+          return (
+            <li
+              key={file.path}
+              ref={focusRow ? setPageStart : undefined}
+              tabIndex={focusRow ? -1 : undefined}
+              className={
+                focusRow ? 'focus-visible:-outline-offset-2' : undefined
+              }
+            >
+              <button
+                ref={index === firstExpandable ? setPageStart : undefined}
+                type="button"
+                className="flex w-full flex-wrap items-center gap-2 rounded-sm px-1 py-2 text-start enabled:hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                disabled={file.isBinary}
+                aria-expanded={file.isBinary ? undefined : expanded}
+                onClick={() => setPath(expanded ? undefined : file.path)}
+              >
+                <bdi className="min-w-0 flex-1 basis-40 font-mono text-xs">
+                  {file.oldPath && `${escapeLiteralPath(file.oldPath)} → `}
+                  {escapeLiteralPath(file.path)}
+                </bdi>
+                <span className="ms-auto flex shrink-0 items-center gap-2">
+                  {file.isUntracked && <span>{t('gitDiff.untracked')}</span>}
+                  {file.isDeleted && <span>{t('gitDiff.deleted')}</span>}
+                  <span>
+                    {file.isBinary
+                      ? t('gitDiff.binary')
+                      : `+${file.truncated ? '≥' : ''}${file.added ?? 0} −${file.removed ?? 0}`}
+                  </span>
+                </span>
+              </button>
+              {file.truncated && <p role="note">{t('gitDiff.truncated')}</p>}
+              {expanded && <FileDiff read={read} path={file.path} />}
+            </li>
+          );
+        })}
+      </ul>
+      {hiddenCount > 0 && (
+        <p role="note">{t('gitDiff.hidden', { count: hiddenCount })}</p>
+      )}
+    </>
+  );
+}
+
+function FileDiff({ read, path }: { read: ReadGit; path: string }) {
+  const { t } = useI18n();
+  const [diff, setDiff] = useState<
+    Extract<Result, { operation: 'diffFile' }>['data'] | null
+  >();
+  useEffect(() => {
+    const controller = new AbortController();
+    read({ operation: 'diffFile', path }, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (result.operation !== 'diffFile' || result.data.path !== path) {
+          setDiff(null);
+          return;
+        }
+        setDiff({
+          ...result.data,
+          hunks: result.data.hunks.map((hunk) => ({
+            ...hunk,
+            lines: hunk.lines.map(sanitizeControlChars),
+          })),
+        });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDiff(null);
+      });
+    return () => controller.abort();
+  }, [read, path]);
+  if (diff === null) return <p role="alert">{t('gitDiff.fileError')}</p>;
+  if (!diff) return <p role="status">{t('gitDiff.loading')}</p>;
+  return (
+    <div className="overflow-x-auto" dir="ltr">
+      {diff.available && diff.hunks.length ? (
+        <GitDiffHunks path={path} hunks={diff.hunks} />
+      ) : (
+        t('gitDiff.noDiff')
+      )}
+      {diff.truncated && <p role="note">{t('gitDiff.truncated')}</p>}
+    </div>
+  );
+}

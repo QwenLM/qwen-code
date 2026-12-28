@@ -87,10 +87,11 @@ export interface DaemonMessageToolCall {
   wasCancelled?: boolean;
   subContent?: string;
   /**
-   * Path-style identity of the agent that produced this call's sub-content,
-   * e.g. `/root/general-purpose`. Carried from the transcript block's `agent`
-   * field so the panel can name a subagent precisely instead of by type alone
-   * — two parallel subagents of the same type are otherwise indistinguishable.
+   * Path-style role identity carried from the transcript block's `agent`
+   * field, e.g. `/root/general-purpose` or `/root/security/deps`. This is a
+   * readable role path, not a unique execution id: concurrent subagents of the
+   * same type share it. Use `callId` (or `parentToolCallId` on child calls) to
+   * distinguish parallel executions.
    */
   agentPath?: string;
   subTools?: DaemonMessageToolCall[];

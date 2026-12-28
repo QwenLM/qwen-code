@@ -87,7 +87,6 @@ import type {
   RebuiltSessionArtifactSnapshot,
   SessionPromptReconciliationResult,
   ShellOutputEvent,
-  TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core';
 import { TrustGateError } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
@@ -204,9 +203,14 @@ import {
   QWEN_AGENT_MESSAGE_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  SessionTurnStatusResult,
+  TurnResultRecordPayload,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import {
   createSessionStatusReadCoordinator,
   isWorkspaceContextInvalidatingMethod,
+  type UntypedMethodName,
 } from './session-status-read-cache.js';
 import {
   countActiveSessionSlots,
@@ -268,6 +272,7 @@ import {
   SESSION_SOURCE_META_KEY,
   STANDALONE_SESSION_SOURCE_TYPE,
 } from './session-source.js';
+import { publishReasoningSelectionPersisted } from './reasoning-selection-event.js';
 import {
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -4271,7 +4276,12 @@ export function createSessionControlPlane(
           payload: { scope: params?.['scope'] },
         };
       case SERVE_CONTROL_EXT_METHODS.workspaceReload:
-        if (params?.['generatedUiOnly'] === true) return undefined;
+        if (
+          params?.['generatedUiOnly'] === true ||
+          params?.['modelPreferencesOnly'] === true
+        ) {
+          return undefined;
+        }
         return {
           kind: 'settings',
           tightening: true,
@@ -4550,9 +4560,11 @@ export function createSessionControlPlane(
     const previousDrain = pending.cancelForwardDrain;
     const initial = (async () => {
       try {
-        const extension = entry.connection
-          .extMethod(PROMPT_CANCEL_METHOD, notification)
-          .then((result) => ({ kind: 'result' as const, result }));
+        const extension = requestChild(
+          entry.connection,
+          PROMPT_CANCEL_METHOD,
+          notification,
+        ).then((result) => ({ kind: 'result' as const, result }));
         const outcome = await raceLongLived(
           [
             extension,
@@ -4568,7 +4580,7 @@ export function createSessionControlPlane(
         );
         if (outcome.kind === 'deadline') return;
         const { result } = outcome;
-        if (typeof result['cancelled'] !== 'boolean') {
+        if (typeof result.cancelled !== 'boolean') {
           throw new Error(
             `${PROMPT_CANCEL_METHOD} returned an invalid acknowledgement`,
           );
@@ -4681,6 +4693,9 @@ export function createSessionControlPlane(
         ? { updatedAt: new Date(entry.lastTurnEndedAtMs).toISOString() }
         : {}),
       displayName: entry.displayName,
+      ...(entry.displayNameSource !== undefined
+        ? { titleSource: entry.displayNameSource }
+        : {}),
       ...(entry.parentSessionId
         ? { parentSessionId: entry.parentSessionId }
         : {}),
@@ -5272,6 +5287,19 @@ export function createSessionControlPlane(
       opts.onUpdateAutofixWatch,
       opts.onSessionReference,
       opts.previewDesktopProject,
+      (sessionId, scope, settingsKey, originatorClientId) => {
+        const entry = byId.get(sessionId);
+        const owner = entry ? channelInfoForEntry(entry) : undefined;
+        void refreshSiblingShardModelPreferences(owner).then(() => {
+          publishReasoningSelectionPersisted(
+            byId.get(sessionId),
+            scope,
+            settingsKey,
+            originatorClientId,
+            broadcastWorkspaceEvent,
+          );
+        });
+      },
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5820,8 +5848,13 @@ export function createSessionControlPlane(
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
-    const { initialCwd, onFailedSpawnTeardown, planMode, automaticMemory } =
-      worktreeInit ?? {};
+    const {
+      initialCwd,
+      onFailedSpawnTeardown,
+      planMode,
+      automaticMemory,
+      persistReasoningPreference,
+    } = worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -6288,6 +6321,22 @@ export function createSessionControlPlane(
             bridgeApi,
             entry.sessionId,
             startupConfig,
+            persistReasoningPreference === true
+              ? {
+                  persistReasoningPreference: true,
+                  onReasoningPersisted: (scope, key) => {
+                    void refreshSiblingShardModelPreferences(ci).then(() => {
+                      publishReasoningSelectionPersisted(
+                        byId.get(entry.sessionId),
+                        scope ?? 'user',
+                        key ?? 'model.preferences',
+                        clientId,
+                        broadcastWorkspaceEvent,
+                      );
+                    });
+                  },
+                }
+              : undefined,
           );
           modelApplied = true;
         } catch (error) {
@@ -6773,6 +6822,43 @@ export function createSessionControlPlane(
         harness.killChannelWithLog(info.harness, 'change not acknowledged'),
     });
 
+  function refreshSiblingShardModelPreferences(
+    origin: ChannelInfo | undefined,
+  ): Promise<void> {
+    if (!shardingEnabled) return Promise.resolve();
+    const targets = liveChannelInfos().filter(
+      (info) => info !== origin && !info.harness.isDying,
+    );
+    if (targets.length === 0) return Promise.resolve();
+    const ctx = shardBroadcastContext();
+    return Promise.allSettled(
+      targets.map((info) =>
+        ctx.withWorkspaceControl(
+          info.harness,
+          () =>
+            ctx.invokeChannel(
+              info,
+              SERVE_CONTROL_EXT_METHODS.workspaceReload,
+              { cwd: boundWorkspace, modelPreferencesOnly: true },
+              initTimeoutMs,
+            ),
+          true,
+          false,
+        ),
+      ),
+    )
+      .then((outcomes) => {
+        outcomes.forEach((outcome, index) => {
+          if (outcome.status === 'rejected') {
+            ctx.onWarning(
+              `qwen serve: reasoning model preference reload failed on ACP shard ${targets[index]?.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
+            );
+          }
+        });
+      })
+      .catch(() => undefined);
+  }
+
   const liveChannelInfo = (): ChannelInfo | undefined => {
     const current = currentChannelInfo();
     if (current && !current.harness.isDying) {
@@ -7166,7 +7252,7 @@ export function createSessionControlPlane(
 
   const requestGeneratedUiState = async <T>(
     sessionId: string,
-    method: string,
+    method: UntypedMethodName,
     params: Record<string, unknown>,
     clientId: string,
   ): Promise<T> => {
@@ -12875,11 +12961,12 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       if (!entry.retryStatus) return { skipped: false };
       try {
-        const response = await entry.connection.extMethod(
+        const response = await requestChild(
+          entry.connection,
           SKIP_RETRY_DELAY_EXT_METHOD,
           { sessionId },
         );
-        return { skipped: response['skipped'] === true };
+        return { skipped: response.skipped === true };
       } catch {
         return { skipped: false };
       }
@@ -13200,7 +13287,7 @@ export function createSessionControlPlane(
           ) {
             unansweredRestorePrompts.delete(activePrompt);
           }
-          return true;
+          return outcome.resolvedOptionId === optionId;
         case 'recorded': // consensus-policy intermediate vote
           return true;
         case 'already_resolved':
@@ -14964,7 +15051,8 @@ export function createSessionControlPlane(
           );
           const response = await withTimeout(
             method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-              params?.['generatedUiOnly'] !== true
+              params?.['generatedUiOnly'] !== true &&
+              params?.['modelPreferencesOnly'] !== true
               ? trackApprovalModeReload(info, pending)
               : pending,
             timeout,
@@ -15026,6 +15114,10 @@ export function createSessionControlPlane(
         executionEngines && !runtimeStop
           ? sessionAffectingChange(method, params)
           : undefined;
+      const retireOnWorkspaceControlTimeout = !(
+        method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+        params?.['modelPreferencesOnly'] === true
+      );
       if (!change || (!info && change.persistedByControl)) {
         if (!info) {
           throw new SessionNotFoundError(`workspace-command:${method}`);
@@ -15033,6 +15125,8 @@ export function createSessionControlPlane(
         const primaryResult = await harness.withWorkspaceControl(
           info.harness,
           () => invoke(info),
+          true,
+          retireOnWorkspaceControlTimeout,
         );
         if (shardingEnabled) {
           return (await fanOutToSiblings(info, primaryResult)) as T;
@@ -15045,8 +15139,11 @@ export function createSessionControlPlane(
       let controlError: unknown;
       if (info) {
         try {
-          result = await harness.withWorkspaceControl(info.harness, () =>
-            invoke(info),
+          result = await harness.withWorkspaceControl(
+            info.harness,
+            () => invoke(info),
+            true,
+            retireOnWorkspaceControlTimeout,
           );
         } catch (error) {
           controlError = error;
@@ -15420,10 +15517,7 @@ export function createSessionControlPlane(
       action,
       expectedExtensionGeneration,
     ) {
-      return requestSessionStatus<{
-        extensionGeneration?: number;
-        unsupportedExtensionComponent?: true;
-      }>(sessionId, TURN_SKILL_LEASE_METHOD, {
+      return requestSessionStatus(sessionId, TURN_SKILL_LEASE_METHOD, {
         key,
         action,
         expectedExtensionGeneration,
@@ -15589,15 +15683,12 @@ export function createSessionControlPlane(
 
       // Accept/reject pre-check: the agent classifies the last turn (and rejects
       // when one is already in flight) without firing anything.
-      const decision = await requestSessionStatus<{
-        accepted: boolean;
-        interruption: 'none' | 'interrupted_prompt' | 'interrupted_turn';
-      }>(
+      const decision = await requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionContinue,
         typeof context?.confirmCancellation === 'string'
           ? { confirmCancellation: context.confirmCancellation }
-          : undefined,
+          : {},
       );
 
       if (!decision.accepted) {
@@ -16402,11 +16493,7 @@ export function createSessionControlPlane(
       }
 
       const rewindGenerationBeforeRead = entry.rewindGeneration;
-      let result: {
-        v: number;
-        sessionId: string;
-        turnResult: TurnResultRecordPayload | null;
-      };
+      let result: SessionTurnStatusResult;
       try {
         result = await requestSessionStatus(
           sessionId,
@@ -16905,13 +16992,13 @@ export function createSessionControlPlane(
         }
         // Best-effort: an agent without the method still drains the queue at
         // its next tool boundary.
-        void entry.connection
-          .extMethod(MID_TURN_SEND_NOW_METHOD, { sessionId: entry.sessionId })
-          .catch((error: unknown) => {
-            writeStderrLine(
-              `[mid-turn] session=${JSON.stringify(entry.sessionId)} send-now request failed: ${JSON.stringify(extractErrorMessage(error))}`,
-            );
-          });
+        void requestChild(entry.connection, MID_TURN_SEND_NOW_METHOD, {
+          sessionId: entry.sessionId,
+        }).catch((error: unknown) => {
+          writeStderrLine(
+            `[mid-turn] session=${JSON.stringify(entry.sessionId)} send-now request failed: ${JSON.stringify(extractErrorMessage(error))}`,
+          );
+        });
       };
       // The child takes a request with no drain out as proof that the host
       // still holds the input, so a drain that is still resolving attachments

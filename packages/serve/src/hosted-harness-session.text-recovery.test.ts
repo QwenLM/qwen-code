@@ -32,7 +32,6 @@ import { type Server } from 'node:http';
 import path from 'node:path';
 import supertest from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import * as modelRecovery from './hosted-model-recovery.js';
 import {
   LocalJsonlManagedSessionJournalHandle,
   LocalJsonlManagedSessionJournalStore,
@@ -539,11 +538,13 @@ describe('Hosted Harness no-tool session', () => {
   }, 60_000);
 
   it.each([
-    { cause: 'the stopped writer', preparationFailure: false },
-    { cause: 'an unrelated failure', preparationFailure: true },
+    { cause: 'the stopped writer', readFailure: false },
+    { cause: 'an unrelated failure', readFailure: true },
   ])(
-    'preserves the named store failure when resident model recovery meets $cause',
-    async ({ preparationFailure }) => {
+    'preserves the named store failure when another recheck meets $cause',
+    async ({ readFailure }) => {
+      // The Store gives the same writer its live lease again.
+      state.allowUnsealedTakeover = true;
       const server = await app();
       const created = await headers(supertest(server).post('/session')).send({
         sessionId: SESSION_ID,
@@ -551,10 +552,11 @@ describe('Hosted Harness no-tool session', () => {
         managedSessionStore: store(),
       });
       expect(created.status).toBe(200);
-      const clientId = created.body.clientId as string;
+      let clientId = created.body.clientId as string;
       const text = 'recover the interrupted model';
       const prompt = [{ type: 'text', text }];
       state.model.mockReset();
+      state.model.mockRejectedValue(new Error('interrupted model'));
       state.model.mockImplementationOnce(async (input) => {
         const prepare = (
           input as unknown as {
@@ -593,7 +595,6 @@ describe('Hosted Harness no-tool session', () => {
       });
       const originalAppend =
         LocalJsonlManagedSessionJournalHandle.prototype.appendTransaction;
-      let storeUnavailable = true;
       let settlementAttempts = 0;
       const append = vi
         .spyOn(
@@ -604,10 +605,7 @@ describe('Hosted Harness no-tool session', () => {
           this: LocalJsonlManagedSessionJournalHandle,
           records: readonly unknown[],
         ) {
-          if (
-            storeUnavailable &&
-            JSON.stringify(records).includes('"turn.settled"')
-          ) {
+          if (JSON.stringify(records).includes('"turn.settled"')) {
             settlementAttempts += 1;
             throw new ManagedSessionStoreTransportError(
               'terminal write unavailable',
@@ -623,7 +621,23 @@ describe('Hosted Harness no-tool session', () => {
           'X-Qwen-Client-Id',
           clientId,
         );
-      let preparation: { mockRestore(): void } | undefined;
+      const blocks = () =>
+        vi.waitFor(
+          async () => {
+            const blocked = await status();
+            expect(blocked.body.hasActivePrompt).toBe(false);
+            expect(blocked.body.recoveryBlocked).toBe(true);
+            expect(blocked.body.recoveryReason).toBe(
+              'managed_session_store_unavailable',
+            );
+          },
+          { timeout: settleTimeoutMs() },
+        );
+      const recheck = () =>
+        headers(supertest(server).post(`/session/${SESSION_ID}/load`))
+          .set('X-Qwen-Client-Id', clientId)
+          .send({ managedSessionStore: store(), driveRuntimeRecovery: true });
+      let read: { mockRestore(): void } | undefined;
       try {
         await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
           .set('X-Qwen-Client-Id', clientId)
@@ -633,68 +647,34 @@ describe('Hosted Harness no-tool session', () => {
             payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
           })
           .expect(202);
-        await vi.waitFor(
-          async () => {
-            const blocked = await status();
-            expect(blocked.body.hasActivePrompt).toBe(false);
-            expect(blocked.body.recoveryBlocked).toBe(true);
-            expect(blocked.body.recoveryReason).toBe(
-              'managed_session_store_unavailable',
-            );
-          },
-          { timeout: settleTimeoutMs() },
-        );
+        await blocks();
         expect(settlementAttempts).toBe(1);
-        storeUnavailable = false;
+
+        // The new writer is refused as well, and the Turn made no progress.
+        clientId = (await recheck().expect(200)).body.clientId as string;
+        await vi.waitFor(() => expect(settlementAttempts).toBe(2));
+        await blocks();
+        expect(state.model).toHaveBeenCalledTimes(2);
+
         const appended = append.mock.calls.length;
         stderr.mockClear();
-        if (preparationFailure)
-          preparation = vi
-            .spyOn(modelRecovery, 'findHostedCommittedModelOutput')
-            .mockRejectedValueOnce(
-              new Error('recovery preparation unavailable'),
-            );
-        const redriven = await headers(
-          supertest(server).post(`/session/${SESSION_ID}/load`),
-        )
-          .set('X-Qwen-Client-Id', clientId)
-          .send({ managedSessionStore: store(), driveRuntimeRecovery: true });
-        expect(redriven.status).toBe(409);
-        expect(redriven.body.code).toBe('hosted_turn_recovery_required');
-        await vi.waitFor(
-          async () => {
-            const blocked = await status();
-            expect(blocked.body.hasActivePrompt).toBe(false);
-            expect(blocked.body.recoveryBlocked).toBe(true);
-            expect(blocked.body.recoveryReason).toBe(
-              'managed_session_store_unavailable',
-            );
-          },
-          { timeout: settleTimeoutMs() },
-        );
-        expect(state.model).toHaveBeenCalledOnce();
+        if (readFailure)
+          read = vi
+            .spyOn(ManagedSessionRecordSink.prototype, 'project')
+            .mockRejectedValueOnce(new Error('history unavailable'));
+        await recheck().expect(readFailure ? 503 : 200);
+        await blocks();
+        expect(state.model).toHaveBeenCalledTimes(2);
         expect(append).toHaveBeenCalledTimes(appended);
-        if (preparationFailure) {
+        if (readFailure)
           expect(stderr).toHaveBeenCalledWith(
             expect.stringContaining(
-              'Hosted recovery redrive failed: Error: recovery preparation unavailable',
+              'recheck failed: Error: history unavailable',
             ),
           );
-        } else {
-          expect(stderr).toHaveBeenCalledWith(
-            expect.stringContaining(
-              'Hosted Harness recovery remained blocked: ManagedSessionWritesStoppedError:',
-            ),
-          );
-          expect(stderr).toHaveBeenCalledWith(
-            expect.stringContaining(
-              'Hosted recovery redrive failed: ManagedSessionWritesStoppedError:',
-            ),
-          );
-        }
       } finally {
         append.mockRestore();
-        preparation?.mockRestore();
+        read?.mockRestore();
         stderr.mockRestore();
         await headers(supertest(server).delete(`/session/${SESSION_ID}`));
       }

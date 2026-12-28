@@ -369,6 +369,73 @@
               "type": "string",
               "minLength": 1
             },
+            "modelPools": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "costTier": {
+                    "type": "string",
+                    "enum": [
+                      "flash",
+                      "high"
+                    ]
+                  },
+                  "members": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "modelServiceId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "reasoningEffort": {
+                          "type": "string",
+                          "enum": [
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "modelServiceId",
+                        "enabled"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "purpose",
+                  "costTier",
+                  "members"
+                ],
+                "additionalProperties": false
+              }
+            },
             "instructions": {
               "type": "string"
             },
@@ -664,6 +731,13 @@
           ],
           "additionalProperties": false,
           "description": "User-only Inbox Agent configuration. Off by default; independent of Inbox Autopilot."
+        },
+        "inboxHttpModelBaseUrls": {
+          "description": "User-only exact HTTP base URLs for explicitly selected Inbox models. Plaintext exposes prompts and API keys; prefer HTTPS.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "restartRecovery": {
           "description": "Controlled opt-in automatic continuation of interrupted sessions after a qwen serve daemon restart. Disabled by default and fails closed when any settings file cannot be read or decoded. Honored from user, system, and system-defaults settings only — workspace settings cannot enable automatic continuation.",
@@ -6047,11 +6121,6 @@
         },
         "agentCollaboration": {
           "description": "Enable persistent workspace Agents that you can @-mention in a chat session (experimental). Each mentioned Agent answers in the same session from its own native session. Independent of Agent Team: neither flag implies the other. Enabling permits collaboration; opening an Agent to outside callers, trusting a connection and registering a host each still require their own explicit configuration. Can also be enabled via QWEN_CODE_ENABLE_AGENT_COLLABORATION=1.",
-          "type": "boolean",
-          "default": false
-        },
-        "swarm": {
-          "description": "Enable Swarm shared-message-board multi-session orchestration via /swarm (experimental). Independent of Agent Team and Agent Collaboration: neither implies the other. Can also be enabled via QWEN_CODE_ENABLE_SWARM=1.",
           "type": "boolean",
           "default": false
         },

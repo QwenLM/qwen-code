@@ -142,6 +142,7 @@ export function useSessionPrBindController<
         if (mutation.kind === 'bind') setSubmitting(true);
         else setUnbindingPrNumber(mutation.pr.number);
         setError(undefined);
+        let succeeded = false;
         try {
           const result = await runSessionPrMetadataUpdate({
             isCurrentSession: isCurrentSession(target),
@@ -151,6 +152,7 @@ export function useSessionPrBindController<
             actions,
             mutation,
           });
+          succeeded = true;
           if (requestRef.current === request) {
             if (mutation.kind === 'bind') {
               setCandidate(null);
@@ -166,7 +168,6 @@ export function useSessionPrBindController<
               setUnbindingPrNumber(null);
             }
           }
-          await onSuccessRefresh(workspaceCwd);
         } catch (err: unknown) {
           onErrorRefresh(workspaceCwd);
           const base =
@@ -182,6 +183,13 @@ export function useSessionPrBindController<
           } else {
             onSupersededError?.(message);
           }
+        }
+        if (succeeded) {
+          await Promise.resolve()
+            .then(() => onSuccessRefresh(workspaceCwd))
+            .catch(() => {
+              // The mutation already succeeded; refresh failure is best-effort.
+            });
         }
       };
       if (wrapMutation) {
@@ -274,6 +282,7 @@ export interface BindSessionPrDialogProps {
   onSubmit: (pr: BindSessionPrPayload) => void;
   onUnbind?: (pr: UnbindSessionPrPayload) => void;
   onClose: () => void;
+  modalRestoreFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
 // The daemon answers a missing/unauthenticated gh with this code; surface the
@@ -326,6 +335,7 @@ export function BindSessionPrDialog({
   onSubmit,
   onUnbind,
   onClose,
+  modalRestoreFocusRef,
 }: BindSessionPrDialogProps) {
   const { t } = useI18n();
   const [value, setValue] = useState('');
@@ -509,6 +519,7 @@ export function BindSessionPrDialog({
       title={t('sessionsOverview.bindPr')}
       size="sm"
       onClose={onClose}
+      modalRestoreFocusRef={modalRestoreFocusRef}
     >
       <form
         className="flex flex-col gap-4"

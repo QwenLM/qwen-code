@@ -541,8 +541,10 @@ function verifyBundleArtifacts(rootDir, distDir) {
   const requiredPaths = [
     path.join(distDir, 'cli.js'),
     path.join(distDir, 'execution-worker.js'),
+    path.join(distDir, 'managed-workspace-github-identity.mjs'),
     path.join(distDir, 'mem0', 'main.js'),
     path.join(distDir, 'mem0', 'write-confirmation.js'),
+    path.join(distDir, 'worker-gateway', 'cli.js'),
     path.join(distDir, 'generated-ui', 'main.js'),
     path.join(distDir, 'generated-ui', 'app.html'),
     path.join(distDir, 'generated-ui', 'skills', 'generated-ui', 'SKILL.md'),
@@ -819,6 +821,7 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
       'cli-entry.js',
       'cli.js',
       'execution-worker.js',
+      'managed-workspace-github-identity.mjs',
       // Worker thread entry loaded by FzfWorkerHandle at runtime via
       // `resolveBundleDir(import.meta.url)` + `path.join(dir, 'fzfWorker.js')`.
       // Must ship in the tarball or the @-picker silently falls back to the
@@ -831,6 +834,7 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
       'sandboxLandlockRelay.js',
       'sandboxFileWorker.js',
       'mem0',
+      'worker-gateway',
       'generated-ui',
       'chunks',
       'vendor',

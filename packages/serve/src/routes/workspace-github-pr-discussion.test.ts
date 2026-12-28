@@ -13,13 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CreateGitHubPullRequestCommentResult,
   FetchGitHubPullRequestDiscussionResult,
-  GitHubPullRequestDiscussion,
 } from '@qwen-code/qwen-code-core/utils/github-pr-discussion.js';
 import type { ResolveWorkspacePullRequestUrlResult } from '@qwen-code/qwen-code-core/utils/github-pr-maintainer-actions.js';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
-  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
@@ -31,68 +28,12 @@ import {
   registerWorkspaceGitHubPrDiscussionRoutes,
   type WorkspaceGitHubPrDiscussionRouteDeps,
 } from './workspace-github-pr-discussion.js';
+import {
+  createRuntimeWithDirs as makeRuntime,
+  sampleDiscussion as okDiscussion,
+} from './workspace-github-pr-decision.test-helper.js';
 
 const PR_URL = 'https://github.com/QwenLM/qwen-code/pull/42';
-
-function makeRuntime(
-  root: string,
-  name: string,
-  primary: boolean,
-  trusted: boolean,
-  closed = false,
-): WorkspaceRuntime {
-  const workspaceCwd = path.join(root, name, 'repo');
-  const sessionRuntimeBaseDir = path.join(root, name, 'runtime');
-  fs.mkdirSync(workspaceCwd, { recursive: true });
-  fs.mkdirSync(sessionRuntimeBaseDir, { recursive: true });
-  const generationGuard = createWorkspaceGenerationGuard();
-  if (closed) generationGuard.close();
-  return {
-    workspaceId: name,
-    workspaceCwd,
-    sessionRuntimeBaseDir,
-    primary,
-    trusted,
-    env: {
-      mode: 'parent-process',
-      overlayKeys: [],
-      effectiveEnv: { PATH: process.env['PATH'], CUSTOM_WS: name },
-    },
-    bridge: {
-      markSessionCatalogChanged: vi.fn(),
-    } as unknown as AcpSessionBridge,
-    generationGuard,
-  } as unknown as WorkspaceRuntime;
-}
-
-const okDiscussion = (
-  o: Partial<GitHubPullRequestDiscussion> = {},
-): FetchGitHubPullRequestDiscussionResult => ({
-  kind: 'ok',
-  discussion: {
-    number: 42,
-    url: PR_URL,
-    title: 'Add PR discussion panel',
-    author: 'octocat',
-    createdAt: '2026-12-16T00:00:00Z',
-    updatedAt: '2026-12-17T00:00:00Z',
-    headSha: 'a'.repeat(40),
-    body: '## Summary\n\nAdds discussion panel.',
-    comments: [
-      {
-        id: 'IC_1',
-        kind: 'issue_comment',
-        author: 'alice',
-        createdAt: '2026-12-17T00:00:00Z',
-        body: 'Looks great!',
-      },
-    ],
-    commentsHasMore: false,
-    commentsTotalCount: 1,
-    reviewThreads: [],
-    ...o,
-  },
-});
 
 const okResolve = (
   o: Partial<

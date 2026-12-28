@@ -13,7 +13,6 @@ import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invo
 import type {
   ApprovalMode,
   McpAppToolResult,
-  BackgroundNotificationTurn,
   ManagedToolV2Client,
   GoalControlRequest,
   GoalSnapshotV2,
@@ -26,8 +25,6 @@ import type {
   SessionSourceRemoveResult,
   GeneratedUiStateSnapshot,
   GeneratedUiStateWriteResult,
-  TurnResultCode,
-  TurnResultErrorPayload,
   SessionExternalRecordRequest,
   SessionExternalRecordResponse,
   SessionPromptReconciliationResult,
@@ -102,6 +99,13 @@ import type {
   BridgeConversationDirectoryExpectation,
   ChildHeapReport,
 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  BackgroundNotificationTurn,
+  SessionRetryStatus,
+  TurnResultCode,
+  TurnResultErrorPayload,
+  TurnSkillLeaseResult,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import type {
   DaemonToChildRequests,
   ParamsOf,
@@ -382,6 +386,8 @@ export interface RewindResponse {
 
 export interface BridgeSpawnRequest {
   startupConfig?: SessionStartupConfig;
+  /** Persist `startupConfig.reasoningEffort` as the model's preference (best-effort). */
+  persistReasoningPreference?: boolean;
   /** Absolute path to the workspace root the child inherits as cwd. */
   workspaceCwd: string;
   /** Optional explicit model service id; falls back to settings default. */
@@ -479,7 +485,7 @@ export interface BridgeStandaloneSpawnRequest {
   automaticMemory?: SessionAutomaticMemoryPolicy;
 }
 
-export type { BackgroundNotificationTurn };
+export type { BackgroundNotificationTurn, SessionRetryStatus };
 
 export function parseBackgroundNotificationTurn(
   value: unknown,
@@ -1224,16 +1230,6 @@ export type BridgePendingInteraction =
   | BridgePendingUserQuestionInteraction;
 
 /** Wire-format mirror of the SDK's `DaemonSessionSummary`; keep fields synchronized. */
-export interface SessionRetryStatus {
-  attempt: number;
-  maxRetries: number;
-  delayMs: number;
-  retryAt: number;
-  statusCode?: number;
-  phase?: 'http' | 'rate_limit';
-  errorMessage?: string;
-}
-
 export interface BridgeSessionSummary {
   sessionId: string;
   workspaceCwd: string;
@@ -1416,6 +1412,8 @@ export interface BridgeSessionGoal {
     /** Why the Goal last stopped, or the verifier's most recent reason. */
     lastReason?: string;
   } | null;
+  /** True when read from persisted disk state because the live engine does not support goal methods (`-32601`). */
+  readOnly?: true;
 }
 
 export interface SessionPrCommentActivityInfo {
@@ -3085,10 +3083,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     key: string,
     action: 'prepareExtensions' | 'release',
     expectedExtensionGeneration?: number,
-  ): Promise<{
-    extensionGeneration?: number;
-    unsupportedExtensionComponent?: true;
-  }>;
+  ): Promise<TurnSkillLeaseResult>;
   /** Read sanitized Skill and MCP snapshots for a live session. */
   getSessionResourcesStatus(
     sessionId: string,

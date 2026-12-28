@@ -1,0 +1,381 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import { constants, promises as fs } from 'node:fs';
+import path from 'node:path';
+import type { GitReader, Query } from './workspace-git-read.js';
+import {
+  isPrivateWorkspaceSegment,
+  isWorkspaceFilePath,
+  signature,
+  workspaceFileDirectories,
+  type SessionWorkspaceFileScope,
+} from './managed-workspace-files.js';
+
+const MAX_METADATA_ENTRIES = 20_000;
+const MAX_CACHE_ENTRIES = 100_000;
+const MAX_METADATA_DEPTH = 32;
+// Leave margin under Java's 30s worker kill so errors still return an envelope.
+const WORKER_DEADLINE_MS = 22_000;
+
+class MetadataLimitError extends Error {}
+class MetadataBudgetError extends Error {}
+
+function parseQuery(raw: unknown): Query | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const { protocolVersion, operation, ...rest } = raw as Record<
+    string,
+    unknown
+  >;
+  if (protocolVersion !== 1) return;
+  const keys = Object.keys(rest);
+  if ((operation === 'status' || operation === 'diff') && !keys.length)
+    return { operation };
+  const file = rest['path'];
+  if (
+    operation === 'diffFile' &&
+    keys.length === 1 &&
+    isWorkspaceFilePath(file) &&
+    !/^[a-zA-Z]:/.test(file)
+  )
+    return { operation, path: file };
+  if (
+    operation === 'log' &&
+    keys.every((key) => key === 'skip' || key === 'limit')
+  ) {
+    const { skip = 0, limit = 50 } = rest;
+    if (
+      typeof skip === 'number' &&
+      Number.isInteger(skip) &&
+      skip >= 0 &&
+      skip <= 10000 &&
+      typeof limit === 'number' &&
+      Number.isInteger(limit) &&
+      limit >= 1 &&
+      limit <= 200
+    )
+      return { operation, skip, limit };
+  }
+  return;
+}
+
+async function stat(file: string) {
+  try {
+    return await fs.lstat(file, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return undefined;
+  }
+}
+
+function requireScope(valid: unknown): asserts valid {
+  if (!valid) throw new Error('Invalid checkout');
+}
+
+async function validDiffPath(
+  repoRoot: string,
+  target: string,
+): Promise<boolean> {
+  let file = repoRoot;
+  for (const segment of target.split('/')) {
+    file = path.join(file, segment);
+    const info = await stat(file);
+    if (!info || info.isFile()) return true;
+    if (!info.isDirectory() || (await stat(path.join(file, '.git'))))
+      return false;
+  }
+  return true;
+}
+
+async function pointer(file: string) {
+  requireScope((await stat(file))?.isFile());
+  const handle = await fs.open(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const buffer = Buffer.alloc(8193);
+    const { bytesRead } = await handle.read(buffer);
+    requireScope(bytesRead > 0 && bytesRead < buffer.length);
+    const text = new TextDecoder('utf-8', { fatal: true })
+      .decode(buffer.subarray(0, bytesRead))
+      .replace(/\r?\n$/, '');
+    requireScope(text && !/[\r\n\0]/.test(text));
+    return text;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function resolvePointer(baseDir: string, rawTarget: string) {
+  requireScope(
+    rawTarget && !rawTarget.includes('\0') && !rawTarget.includes('\\'),
+  );
+  const absolute = rawTarget.startsWith('/');
+  const parts = (absolute ? rawTarget.slice(1) : rawTarget).split('/');
+  let seenNormal = false;
+  for (const part of parts) {
+    requireScope(part && part !== '.');
+    if (part === '..') {
+      requireScope(!absolute && !seenNormal);
+    } else {
+      seenNormal = true;
+    }
+  }
+  const rawPath = absolute ? rawTarget : `${baseDir}/${rawTarget}`;
+  const resolved = path.resolve(baseDir, rawTarget);
+  requireScope((await fs.realpath(rawPath)) === resolved);
+  return resolved;
+}
+
+async function verifyReftableTables(...dirs: string[]) {
+  for (const base of new Set(dirs)) {
+    const reftableDir = path.join(base, 'reftable');
+    if (!(await stat(reftableDir))?.isDirectory()) continue;
+    const listPath = path.join(reftableDir, 'tables.list');
+    requireScope((await stat(listPath))?.isFile());
+    const handle = await fs.open(
+      listPath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const buffer = Buffer.allocUnsafe(1024 * 1024 + 1);
+      const { bytesRead } = await handle.read(buffer);
+      requireScope(bytesRead <= 1024 * 1024);
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(
+        buffer.subarray(0, bytesRead),
+      );
+      for (const raw of text.split('\n')) {
+        const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+        if (!line) continue;
+        requireScope(
+          line.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._-]*\.ref$/.test(line),
+        );
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+}
+
+async function metadataIdentity(common: string, git: string, deadline: number) {
+  const hash = createHash('sha256');
+  const hasReftable = Boolean(
+    (await stat(path.join(common, 'reftable')))?.isDirectory(),
+  );
+  const directories = new Set([
+    path.join(common, 'objects'),
+    path.join(common, 'objects', 'info'),
+    path.join(common, 'objects', 'pack'),
+    path.join(common, 'refs'),
+    ...(hasReftable ? [] : [path.join(common, 'refs', 'heads')]),
+    path.join(common, 'refs', 'tags'),
+    ...(git !== common ? [git] : []),
+  ]);
+  const worktreesDir = path.join(common, 'worktrees');
+  const commonIndex = path.join(common, 'index');
+  const commonLogsHead = path.join(common, 'logs', 'HEAD');
+  const lfsDir = path.join(common, 'lfs');
+  const modulesPrefix = path.join(common, 'modules') + path.sep;
+  const metadata = { remaining: MAX_METADATA_ENTRIES };
+  const caches = { remaining: MAX_CACHE_ENTRIES };
+
+  function skipSignature(file: string): boolean {
+    if (file === worktreesDir) return true;
+    if (
+      file.startsWith(worktreesDir + path.sep) &&
+      (git === common || (file !== git && !file.startsWith(git + path.sep)))
+    ) {
+      return true;
+    }
+    return git !== common && (file === commonIndex || file === commonLogsHead);
+  }
+
+  async function visit(
+    file: string,
+    depth: number,
+    parent: string,
+    name: string,
+    budget = metadata,
+  ): Promise<void> {
+    if (Date.now() > deadline) throw new MetadataBudgetError();
+    const info = await stat(file);
+    requireScope(info);
+    if ((parent === common || parent === git) && /^sharedindex\./i.test(name)) {
+      requireScope(info.isFile());
+      return;
+    }
+    if (!skipSignature(file)) {
+      hash.update(JSON.stringify([file, signature(info)]));
+    }
+    if (info.isFile() && depth > 0 && !directories.has(file)) return;
+    requireScope(info.isDirectory() && (await fs.realpath(file)) === file);
+    if (depth > MAX_METADATA_DEPTH) throw new MetadataLimitError();
+    // LFS and submodule objects still need the same link and identity checks.
+    if (
+      name === 'objects' &&
+      (parent === lfsDir || parent.startsWith(modulesPrefix))
+    ) {
+      budget = caches;
+    }
+    const names: string[] = [];
+    for await (const entry of await fs.opendir(file)) {
+      if (--budget.remaining < 0) throw new MetadataLimitError();
+      // A lossy UTF-8 name could make lstat inspect a different entry.
+      requireScope(!entry.name.includes('\uFFFD'));
+      names.push(entry.name);
+    }
+    for (const child of names.sort()) {
+      await visit(path.join(file, child), depth + 1, file, child, budget);
+    }
+  }
+  await visit(common, 0, '', '');
+  if (Date.now() > deadline) throw new MetadataBudgetError();
+  return hash.digest('hex');
+}
+
+async function checkout(
+  root: string,
+  base: string,
+  scope: SessionWorkspaceFileScope | undefined,
+  deadline: number,
+) {
+  const boundary = scope
+    ? path.join(root, '.qwen-managed-worktrees', scope.worktreeId)
+    : root;
+  let repo = base;
+  while (!(await stat(path.join(repo, '.git')))) {
+    if (repo === boundary) {
+      requireScope(!scope);
+      return undefined;
+    }
+    repo = path.dirname(repo);
+  }
+  const marker = path.join(repo, '.git');
+  let git = marker;
+  let common = marker;
+  if (scope) {
+    requireScope(repo === boundary && (await fs.realpath(repo)) === repo);
+    const link = await pointer(marker);
+    requireScope(link.startsWith('gitdir: '));
+    git = await resolvePointer(repo, link.slice(8));
+    common = path.dirname(path.dirname(git));
+    const relative = path.relative(root, common).split(path.sep);
+    requireScope(
+      relative.at(-1) === '.git' &&
+        relative
+          .slice(0, -1)
+          .every((part) => part !== '..' && !isPrivateWorkspaceSegment(part)) &&
+        path.dirname(git) === path.join(common, 'worktrees') &&
+        (await fs.realpath(git)) === git,
+    );
+    requireScope(
+      (await resolvePointer(
+        git,
+        await pointer(path.join(git, 'commondir')),
+      )) === common &&
+        (await resolvePointer(git, await pointer(path.join(git, 'gitdir')))) ===
+          marker,
+    );
+  }
+  const identity = [repo, git];
+  const markerStat = await stat(marker);
+  if (scope) {
+    if (!markerStat?.isFile()) throw new Error('Invalid checkout');
+    identity.push(`marker:${signature(markerStat)}`);
+  }
+  requireScope((await stat(path.join(common, 'objects')))?.isDirectory());
+  requireScope((await stat(path.join(common, 'refs')))?.isDirectory());
+  requireScope((await stat(path.join(git, 'HEAD')))?.isFile());
+  for (const name of [
+    'commondir',
+    'objects/info/alternates',
+    'objects/info/http-alternates',
+  ]) {
+    requireScope(!(await stat(path.join(common, name))));
+  }
+  if (scope) {
+    for (const name of ['commondir', 'gitdir']) {
+      requireScope((await stat(path.join(git, name)))?.isFile());
+    }
+  }
+  await verifyReftableTables(common, git);
+  identity.push(await metadataIdentity(common, git, deadline));
+  return { repo, identity: JSON.stringify(identity) };
+}
+
+export async function runManagedWorkspaceGit(
+  root: string,
+  cwdRelative: string,
+  rawRequest: unknown,
+  expected: { device: string; inode: string },
+  sessionScope: SessionWorkspaceFileScope | undefined,
+  read: GitReader,
+): Promise<Record<string, unknown>> {
+  const failure = (code: string) => ({ protocolVersion: 1, error: { code } });
+  const query = parseQuery(rawRequest);
+  if (!query) return failure('invalid_request');
+  const deadline = Date.now() + WORKER_DEADLINE_MS;
+  try {
+    const dirs = await workspaceFileDirectories(
+      root,
+      cwdRelative,
+      expected,
+      sessionScope,
+      true,
+    );
+    const before = await checkout(root, dirs.base, sessionScope, deadline);
+    if (!before) return failure('workspace_git_not_repository');
+    if (
+      query.operation === 'diffFile' &&
+      !(await validDiffPath(before.repo, query.path))
+    )
+      return failure('invalid_request');
+    let response: Record<string, unknown>;
+    try {
+      const result = await read(before.repo, query, deadline);
+      response =
+        result.operation === query.operation
+          ? {
+              protocolVersion: 1,
+              operation: result.operation,
+              data: result.data,
+            }
+          : failure('workspace_git_unavailable');
+    } catch (error) {
+      const code =
+        error instanceof Error && 'code' in error ? error.code : undefined;
+      response = failure(
+        code === 'invalid_request' || code === 'workspace_git_not_repository'
+          ? code
+          : 'workspace_git_unavailable',
+      );
+    }
+    await dirs.verify();
+    requireScope(
+      before.identity ===
+        (await checkout(root, dirs.base, sessionScope, deadline))?.identity,
+    );
+    if (query.operation === 'diffFile')
+      requireScope(await validDiffPath(before.repo, query.path));
+    return response;
+  } catch (error) {
+    if (
+      error instanceof MetadataLimitError ||
+      error instanceof MetadataBudgetError
+    )
+      return failure('workspace_git_unavailable');
+    const code =
+      error instanceof Error && 'code' in error ? error.code : undefined;
+    if (
+      typeof code === 'string' &&
+      /^(?:EACCES|EPERM|EIO|EMFILE|ENFILE)$/.test(code)
+    )
+      return failure('workspace_git_unavailable');
+    return failure('workspace_git_scope_invalid');
+  }
+}

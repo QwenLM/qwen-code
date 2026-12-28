@@ -106,7 +106,7 @@ export interface TranscriptUuidChainResult {
 
 export const GENERATED_UI_STATE_SUBTYPE = 'generated_ui_state';
 
-const RECORD_TYPES = new Set<TranscriptRecordType>([
+export const RECORD_TYPES = new Set<TranscriptRecordType>([
   'user',
   'assistant',
   'tool_result',

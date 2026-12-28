@@ -414,6 +414,7 @@ describe('GitHubPrsContent', () => {
       prompt: '/autofix-pr https://github.com/o/r/pull/43',
       workspaceCwd: '/repo',
       sessionTitle: 'Watch PR #43',
+      surfaceFailure: true,
     });
 
     await act(async () => {

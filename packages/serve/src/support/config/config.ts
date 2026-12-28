@@ -28,7 +28,10 @@ import type {
   OutputStyleDefinition,
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import {
+  Config,
+  type ToolOutputReferenceResolver,
+} from '@qwen-code/qwen-code-core/config/config.js';
 import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { DEFAULT_QWEN_EMBEDDING_MODEL } from '@qwen-code/qwen-code-core/config/models.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -1343,6 +1346,8 @@ export async function loadCliConfig(
     lspDisabled?: true;
     /** A host that supplies every tool the model sees; see `ConfigParameters`. */
     localToolsDisabled?: true;
+    /** A host that resolves truncated tool-output references without local disk spills. */
+    toolOutputReferenceResolver?: ToolOutputReferenceResolver;
     /** A host that publishes text in windows; see `ConfigParameters`. */
     streamReadBatching?: true;
     /** A host that never reuses a finished turn; see `ConfigParameters`. */
@@ -2318,6 +2323,7 @@ export async function loadCliConfig(
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
     sessionExecutionEngine: hostPolicy?.executionEngine,
     localToolsDisabled: hostPolicy?.localToolsDisabled === true,
+    toolOutputReferenceResolver: hostPolicy?.toolOutputReferenceResolver,
     streamReadBatching: hostPolicy?.streamReadBatching === true,
     cacheSafeParamsCaptureDisabled:
       hostPolicy?.cacheSafeParamsCaptureDisabled === true,
@@ -2543,7 +2549,6 @@ export async function loadCliConfig(
     lsToolEnabled: settings.tools?.listDirectory?.enabled === true,
     todoWriteEnabled: settings.tools?.todoWrite?.enabled === true,
     agentTeamEnabled: settings.experimental?.agentTeam ?? false,
-    swarmEnabled: settings.experimental?.swarm ?? false,
     streamingToolDispatch: settings.experimental?.streamingToolDispatch,
     modelAvailabilityTracking: settings.experimental?.modelAvailabilityTracking,
     agentCollaborationEnabled:
