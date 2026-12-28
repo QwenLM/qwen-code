@@ -36,8 +36,9 @@ describe('LlmChat context usage snapshot', () => {
       batchEmbedContents: vi.fn(),
     } as unknown as ContentGenerator;
     const config = makeFakeConfig({ usageStatisticsEnabled: false });
+    let activeRoute = 'route:active';
     vi.spyOn(config, 'getModelRouteIdentity').mockImplementation((model) =>
-      model ? `route:${model}` : 'route:active',
+      model ? `route:${model}` : activeRoute,
     );
     vi.spyOn(config, 'getBaseLlmClient').mockReturnValue({
       resolveForModel: vi.fn().mockResolvedValue({
@@ -65,6 +66,8 @@ describe('LlmChat context usage snapshot', () => {
 
     // The session's own window is 200K; the request went to a 32K route.
     const requestRoute = 'route:vision-agent';
+    // Equal counts must not let the active route borrow the request's prompt.
+    chat.setLastPromptTokenCount(321);
     await drain(
       await chat.sendMessageStream(
         'openai:vision-agent\0https://vision.example.com/v1\0',
@@ -113,5 +116,16 @@ describe('LlmChat context usage snapshot', () => {
     // Reading did not hand the counters back: the request route's count
     // is still where the keyed read for it left it.
     expect(chat.getLastPromptTokenCount(requestRoute)).toBe(321);
+
+    activeRoute = requestRoute;
+    const prompt = chat.getLastPromptSnapshot();
+    expect(prompt).toBeDefined();
+    activeRoute = 'route:active';
+    expect(chat.getLastPromptSnapshot()).toBeUndefined();
+    expect(chat.getLastPromptTokenCount()).toBe(321);
+    activeRoute = requestRoute;
+    expect(chat.getLastPromptSnapshot()).toBe(prompt);
+    chat.truncateHistory(1);
+    expect(chat.getLastPromptSnapshot()).toBeUndefined();
   });
 });

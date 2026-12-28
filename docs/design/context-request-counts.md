@@ -14,7 +14,9 @@ The CLI command and its ACP and control consumers use this input for both summar
 
 ## Counting
 
-For Qwen models, the collector loads the packaged Qwen3 vocabulary on demand. It counts text without added special tokens, limits intermediate allocations by splitting long inputs at Unicode code point boundaries and caches up to 1,024 chunk digests and counts. Other models retain the existing heuristic. Media sizing and the provider total are unchanged. Model versions, chunk boundaries and provider serialization can all affect the estimate. Category values are never scaled to force a match. Compaction and billing do not use this counter.
+For Qwen models, the collector loads the packaged Qwen3 vocabulary on demand. It counts text without added special tokens, limits intermediate allocations by splitting long inputs at Unicode code point boundaries and caches up to 1,024 chunk digests and counts. Other models retain the existing heuristic. Media sizing and the provider total are unchanged. Model versions, chunk boundaries and provider serialization can all affect the estimate. Category values are never scaled to force a match. Compaction and billing do not use this counter. Telemetry still uses the existing heuristic, so its category counts can differ from `/context` for the same Qwen request.
+
+To ship the vocabulary offline within the 168 MiB unpacked npm budget, the main CLI build shortens local identifiers with esbuild while preserving function and class names.
 
 ## Acceptance
 

@@ -321,6 +321,7 @@ const mainBuild = esbuild.build({
   metafile: true,
   write: true,
   keepNames: true,
+  minifyIdentifiers: true,
   minifyWhitespace: true,
 });
 
