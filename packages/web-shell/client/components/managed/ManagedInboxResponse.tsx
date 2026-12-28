@@ -87,6 +87,7 @@ export function ManagedInboxResponse({
   useLayoutEffect(() => {
     back.current?.focus();
     setReadFailed(false);
+    setAction(undefined);
     const current = new AbortController();
     controller.current = current;
     const { signal } = current;
@@ -113,7 +114,14 @@ export function ManagedInboxResponse({
   }, [provider, clientId, item, readAttempt]);
   async function submit(response?: ManagedAgentActionResponse) {
     const signal = controller.current?.signal;
-    if (!signal || signal.aborted || !action || sending.current || unavailable)
+    if (
+      !signal ||
+      signal.aborted ||
+      !action ||
+      sending.current ||
+      unavailable ||
+      readFailed
+    )
       return false;
     sending.current = true;
     setPending(true);

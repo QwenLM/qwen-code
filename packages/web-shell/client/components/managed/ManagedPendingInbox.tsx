@@ -53,10 +53,9 @@ export function ManagedPendingInbox({
       : undefined;
   const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState<ManagedFleetPendingItem>();
-  const [retryAnswer, setRetryAnswer] = useState<{
-    locator: string;
-    response: ManagedAgentActionResponse;
-  }>();
+  const [retryAnswers, setRetryAnswers] = useState<
+    Record<string, ManagedAgentActionResponse>
+  >({});
   const searchRef = useRef<HTMLInputElement>(null);
   const lastDetail = useRef<ManagedFleetPendingItem | undefined>(undefined);
   const detail =
@@ -68,7 +67,7 @@ export function ManagedPendingInbox({
       ? selected
       : undefined;
   useEffect(() => {
-    setRetryAnswer(undefined);
+    setRetryAnswers({});
     lastDetail.current = undefined;
   }, [provider, clientId]);
   useEffect(() => {
@@ -97,14 +96,26 @@ export function ManagedPendingInbox({
       ) ?? searchRef.current;
     target?.focus();
   }, [detail, open]);
+  function setRetryAnswer(
+    locator: string,
+    response: ManagedAgentActionResponse | undefined,
+  ) {
+    setRetryAnswers((current) => {
+      if (response === undefined) {
+        if (!(locator in current)) return current;
+        const next = { ...current };
+        delete next[locator];
+        return next;
+      }
+      return { ...current, [locator]: response };
+    });
+  }
   function jump(item: ManagedFleetPendingItem) {
     changeOpen(false);
-    setRetryAnswer(undefined);
     onOpenSession(item);
   }
   function refresh() {
     setSelected(undefined);
-    setRetryAnswer(undefined);
     setResult(undefined);
     setRevision((value) => value + 1);
   }
@@ -173,20 +184,18 @@ export function ManagedPendingInbox({
             provider={provider}
             clientId={clientId}
             retryAnswer={
-              retryAnswer?.locator === detail.inboxTarget
-                ? retryAnswer?.response
-                : undefined
+              detail.inboxTarget ? retryAnswers[detail.inboxTarget] : undefined
             }
             onRetryAnswer={(response) =>
-              setRetryAnswer(
-                response
-                  ? { locator: detail.inboxTarget ?? '', response }
-                  : undefined,
-              )
+              setRetryAnswer(detail.inboxTarget ?? '', response)
             }
             onBack={() => setSelected(undefined)}
             onOpen={() => jump(detail)}
-            onComplete={refresh}
+            onComplete={() => {
+              if (detail.inboxTarget)
+                setRetryAnswer(detail.inboxTarget, undefined);
+              refresh();
+            }}
           />
         ) : (
           <>

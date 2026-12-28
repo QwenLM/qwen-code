@@ -659,6 +659,106 @@ it('keeps the detail retryable when the pre-send target read fails', async () =>
   expect(respond).not.toHaveBeenCalled();
 });
 
+it('keeps a question retry across list refresh and another completed decision', async () => {
+  const { render, listPending, respond } = setup();
+  const question = {
+    kind: 'question' as const,
+    sessionId: 'owner',
+    actionId: 'ask',
+    functionCallId: 'ask',
+    inputRevision: 1,
+    policyRevision: 'hosted-user-question/1',
+    toolName: 'ask_user_question',
+    inboxResponseEligible: true,
+    expiresAt: action.expiresAt,
+    questions: [
+      {
+        id: 'q1',
+        prompt: 'Which color?',
+        multiple: false,
+        required: true,
+        allowText: true,
+        options: [
+          { id: 'q1o1', label: 'Red', description: 'Warm' },
+          { id: 'q1o2', label: 'Blue', description: 'Cool' },
+        ],
+      },
+    ],
+  };
+  const other = { ...action, actionId: 'other', functionCallId: 'call-2' };
+  listPending.mockImplementation(async () => [
+    structuredClone(question),
+    structuredClone(other),
+  ]);
+  let askCalls = 0;
+  respond.mockImplementation(async (a, _, options) => {
+    if (a.actionId === 'ask' && askCalls++ === 0) throw Error('offline');
+    const operationId = `op-${a.actionId}`;
+    options.onAccepted?.({ sessionId: 'owner', operationId });
+    options.onSettlement?.({
+      sessionId: 'owner',
+      operationId,
+      status: 'completed',
+      actionResolution: {
+        actionId: a.actionId,
+        outcome: 'decided',
+        receiptId: 'r',
+        decisionReceiptId: 'd',
+      },
+    });
+  });
+  await render();
+  await click('[data-web-shell-pending-inbox]');
+  await click(
+    '[data-web-shell-managed-pending-item="ask"] [data-web-shell-managed-pending-open]',
+  );
+  await press('Red');
+  await press('Submit');
+  expect(respond).toHaveBeenCalledTimes(1);
+  expect(button('Try again')).toBeTruthy();
+  await press('back');
+  const refresh = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Refresh"]',
+  );
+  expect(refresh).toBeTruthy();
+  await act(async () => refresh!.click());
+  await click(
+    '[data-web-shell-managed-pending-item="other"] [data-web-shell-managed-pending-open]',
+  );
+  await press();
+  await act(async () => {});
+  expect(respond).toHaveBeenCalledTimes(2);
+  await click(
+    '[data-web-shell-managed-pending-item="ask"] [data-web-shell-managed-pending-open]',
+  );
+  expect(button('Try again')).toBeTruthy();
+  expect(button('Submit').disabled).toBe(true);
+  await press('Try again');
+  expect(respond).toHaveBeenCalledTimes(3);
+  const askKeys = respond.mock.calls
+    .filter(([a]) => a.actionId === 'ask')
+    .map(([, , o]) => o.idempotencyKey);
+  expect(askKeys).toHaveLength(2);
+  expect(askKeys[0]).toBe(askKeys[1]);
+});
+
+it('hides the form while retrying a failed target read', async () => {
+  const { open, listPending, respond } = setup();
+  await open();
+  listPending.mockRejectedValueOnce(Error('502'));
+  await press('Yes, allow once');
+  expect(respond).not.toHaveBeenCalled();
+  const pending = Promise.withResolvers<(typeof action)[]>();
+  listPending.mockReturnValueOnce(pending.promise);
+  await press('Try again');
+  expect(button('Yes, allow once')).toBeUndefined();
+  await act(async () => pending.resolve([]));
+  expect(document.body.textContent).toContain(
+    'The request you opened is unavailable.',
+  );
+  expect(respond).not.toHaveBeenCalled();
+});
+
 it('expires an open detail by timer and clears the timer on unmount', async () => {
   const { open } = setup();
   vi.useFakeTimers({ now: Date.now() });
