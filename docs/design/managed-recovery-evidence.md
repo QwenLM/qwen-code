@@ -8,7 +8,7 @@ For [C/D](2026-12-26-managed-provider-admission.md), the [allocation](managed-de
 
 ## Decision
 
-The parent Broker rechecks evidence at the existing handoff sites after the SQL mount operation begins, before initial acquisition, ordinary cached-session reclaim and saved-session reclaim hand off to transport. S4.4 reuses that implementation without adding a second `RuntimeMountOperations` wrapper, constructor parameter or registry dependency. This slice retains cross-Broker restart regression coverage and this design record.
+The parent Broker rechecks evidence at the existing handoff sites after the SQL mount operation begins, before initial acquisition, ordinary cached-session reclaim and saved-session reclaim hand off to transport. After merging main's `RuntimeMountOperations.reclaim` refactor, that shared helper receives the Broker registry and invokes `handoffDeployment`; S4.4 adds no second wrapper or constructor field. This slice retains cross-Broker restart regression coverage and this design record.
 
 Result collection (including resumed Shell polling), observation, drain, stop and cleanup of an existing started resource, and terminal-hold settlement keep their independent authority; a recovery step that would create or start an unstarted resource still requires current evidence. Refusal finishes the mount operation normally; it does not undo claim fencing, retire the session or authorize a replacement. Existing identity, authority and generation checks still apply. No new SQL, RPC, resident resources, schema or protocol changes; default behavior stays opt-in and shared tiers remain disabled.
 

@@ -969,11 +969,6 @@ final class RuntimeBindingProvisioning {
             RuntimeResourceHandle handle) {
     }
 
-    private void failBinding(RuntimeBindingRecord claimed) {
-        bindingRepository.compareAndSet(claimed, claimed.withState(
-                RuntimeBindingRecord.State.FAILED, null, clock.instant()));
-    }
-
     private void releaseQuietly(RuntimeProvisionRequest request,
             RuntimeLease lease) {
         try {
