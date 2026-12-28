@@ -56,9 +56,16 @@ describe('QwenSettingsService', () => {
     ) as SettingsSchemaType;
 
     expect(schema.privacy.properties.usageStatisticsEnabled.default).toBe(true);
+    expect(
+      (
+        schema.permissions.properties.additionalDirectories as {
+          mergeStrategy?: string;
+        }
+      ).mergeStrategy,
+    ).toBe('concat');
   });
 
-  it('migrates user settings additively on disk while adapting project settings safely in memory', () => {
+  it('adapts user and project settings in memory and leaves the files alone', () => {
     const root = mkdtempSync(join(tmpdir(), 'qwen-settings-prep-'));
     try {
       const userDir = join(root, 'home', '.qwen');
@@ -94,18 +101,7 @@ describe('QwenSettingsService', () => {
         projectConfigDirName: '.qwen',
       });
 
-      // User settings file was additively migrated on disk with comments & legacy keys preserved
-      const migratedDiskText = readFileSync(userSettingsPath, 'utf8');
-      expect(migratedDiskText).toContain('// Keep user comment');
-      expect(migratedDiskText).toContain('"serve"');
-      expect(migratedDiskText).toContain('"approvalMode": "auto-edit"');
-      expect(migratedDiskText).toContain(
-        '"defaultPermissionMode": "accept_edits"',
-      );
-      expect(migratedDiskText).toContain('"outputStyle": "concise"');
-      expect(migratedDiskText).toContain('"language": "Chinese"');
-      // Hard-conflict field is NOT mutated on disk
-      expect(migratedDiskText).toContain('"my-skill"');
+      expect(readFileSync(userSettingsPath, 'utf8')).toBe(userOriginal);
 
       // Resolving reads memory-adapted user & project settings
       const resolved = service.resolve({ projectPath: projectDir });
@@ -134,6 +130,95 @@ describe('QwenSettingsService', () => {
 
       // Project settings file on disk remains byte-for-byte untouched
       expect(readFileSync(projectSettingsPath, 'utf8')).toBe(projectOriginal);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('concatenates additionalDirectories across user, trusted project/local, and flag layers and excludes untrusted layers', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-concat-dirs-'));
+    try {
+      const userDir = join(root, 'home', '.qwen');
+      const projectDir = join(root, 'repo');
+      const projectConfigDir = join(projectDir, '.qwen');
+      mkdirSync(userDir, { recursive: true });
+      mkdirSync(projectConfigDir, { recursive: true });
+
+      writeFileSync(
+        join(userDir, 'settings.json'),
+        JSON.stringify({ context: { includeDirectories: ['/u'] } }),
+      );
+      writeFileSync(
+        join(projectConfigDir, 'settings.json'),
+        JSON.stringify({ context: { includeDirectories: ['/w'] } }),
+      );
+      writeFileSync(
+        join(projectConfigDir, 'settings.local.json'),
+        JSON.stringify({ context: { includeDirectories: ['/l'] } }),
+      );
+
+      const resolveWithTrust = (trusted: boolean) => {
+        const service = new QwenSettingsService();
+        service.configureDefaults(
+          {
+            schema: {},
+            validation: {
+              safeParse: (data: unknown) => ({ success: true, data }),
+            },
+          } as unknown as Parameters<SettingsService['configureDefaults']>[0],
+          { resolveTrust: () => trusted, recomputeTrust: false },
+        );
+        service.initialize({
+          userConfigDir: userDir,
+          projectConfigDirName: '.qwen',
+        });
+        return service.resolve({
+          projectPath: projectDir,
+          flagSettings: { permissions: { additionalDirectories: ['/f'] } },
+        });
+      };
+
+      expect(
+        resolveWithTrust(true).merged.permissions?.additionalDirectories,
+      ).toEqual(['/u', '/w', '/l', '/f']);
+      expect(
+        resolveWithTrust(false).merged.permissions?.additionalDirectories,
+      ).toEqual(['/u', '/f']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('drops equal copies of providers at startup and writes nothing else', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-providers-'));
+    try {
+      const file = join(root, 'settings.json');
+      const start = (settings: object) => {
+        writeFileSync(file, `// mine\n${JSON.stringify(settings)}`);
+        new QwenSettingsService().initialize({ userConfigDir: root });
+        const text = readFileSync(file, 'utf8');
+        expect(text).toContain('// mine');
+        return JSON.parse(text.replace('// mine', ''));
+      };
+      const legacy = {
+        modelProviders: {
+          openai: [{ id: 'm', baseUrl: 'http://127.0.0.1:1', envKey: 'KEY' }],
+        },
+        fastModel: 'm',
+        tools: { approvalMode: 'yolo' },
+      };
+      const copy = {
+        protocol: 'openai',
+        baseUrl: 'http://127.0.0.1:1',
+        apiKey: '${KEY}',
+        model: 'm',
+        models: [{ model: 'm' }],
+        routing: { utility: 'm', session_title: 'm', summary: 'm' },
+      };
+      expect(start(legacy)).toEqual(legacy);
+      expect(start({ ...legacy, providers: { openai: copy } })).toEqual(legacy);
+      const providers = { openai: { ...copy, model: 'other' } };
+      expect(start({ ...legacy, providers })).toEqual({ ...legacy, providers });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -356,7 +356,7 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
     expect(timeoutMinutesOn('test', runner)).toBe(75);
   }
   expect(ci.jobs.test.strategy['fail-fast']).toBe(false);
-  expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2]);
+  expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2, 3]);
 });
 
 it('prices the test step above the measured lane cost on either event', () => {
@@ -375,7 +375,7 @@ it('prices the test step above the measured lane cost on either event', () => {
   const step = ci.jobs.test.steps.find(
     (s) => s.name === 'Run tests and generate reports',
   );
-  expect(step['timeout-minutes']).toBe(55);
+  expect(step['timeout-minutes']).toBe(60);
   expect(typeof step['timeout-minutes']).toBe('number');
   // 41.1min measured honest cost, so the cap must leave real headroom over
   // it rather than the sub-four-minute margin that timed out.
@@ -390,7 +390,7 @@ it('prices the test step above the measured lane cost on either event', () => {
   // cap stays a numeric literal: check-ci-budget.mjs counts an
   // expression-valued one as unbounded.
   const jobCap = ci.jobs.test['timeout-minutes'];
-  expect(typeof jobCap).toBe('number');
+  expect(jobCap).toBe(75);
   expect(jobCap - step['timeout-minutes']).toBeGreaterThanOrEqual(15);
 });
 
@@ -665,6 +665,7 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
     'bash .github/scripts/ci/run-in-isolated-netns.sh -- ',
   );
   expect(smoke.env.RUNNER_ENVIRONMENT).toBe('${{ runner.environment }}');
+  expect(smoke.env.WEB_SHELL_E2E_USE_PREVIEW).toBe('1');
   expect(ci.jobs.web_shell_e2e_smoke.strategy.matrix.shard).toEqual([
     1, 2, 3, 4,
   ]);
@@ -1344,7 +1345,7 @@ describe('post-merge push lane', () => {
       'Report npm cache usage (self-hosted)',
     ];
     for (const n of shared) {
-      if (n === profileStep) continue;
+      if (n === profileStep || n === 'Checkout') continue;
       if (PRELUDE_IF_DIVERGENCE.includes(n)) continue;
       expect(l.get(n), `step "${n}" drifted between the two jobs`).toBe(
         t.get(n),
@@ -1381,9 +1382,12 @@ describe('post-merge push lane', () => {
     // install `if` (the build guard differs) and PRELUDE_IF_DIVERGENCE excludes
     // Install, so without this assertion deleting any profile arm here would
     // pass every suite while silently dropping the install that provides
-    // Prettier/ESLint/HELPER_TESTS on those profiles (#16872, #16899).
+    // Prettier/ESLint/HELPER_TESTS on those profiles (#16872, #16899). When
+    // demand-driven lightweight provisioning succeeds on docs_only or
+    // ESLint-free github_ci_only PRs, full pnpm install skips and fails closed
+    // whenever lightweight provisioning is not active or fails.
     expect(String(install('lint_and_static')?.if ?? '')).toBe(
-      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}",
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') && (steps.lint_install_mode.outputs.need_node_modules != 'false' || steps.lightweight_lint_tools.outcome != 'success') }}",
     );
     // Name-keyed maps are order-blind, and order is load-bearing here: the
     // `steps` context only exposes steps that have already run, and a

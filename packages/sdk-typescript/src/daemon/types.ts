@@ -264,6 +264,8 @@ export type GoalControlRequest =
 
 export interface GoalStateResponse {
   snapshot: GoalSnapshotV2;
+  /** True when read from persisted disk state because the live engine does not support goal methods. */
+  readOnly?: true;
 }
 
 export type DaemonSessionGoalStageStatus =
@@ -1639,6 +1641,13 @@ export interface DaemonStatusReport {
   };
 }
 
+/** Worktree disposition reported by `POST /session/:id/move` when moving a worktree session. */
+export type DaemonSessionMoveWorktreeOutcome =
+  | 'migrated'
+  | 'detached_cleaned_source'
+  | 'detached_kept_source'
+  | 'detached_missing_source';
+
 /** Result of `POST /session/:id/move`. */
 export interface DaemonSessionMoveResult {
   sessionId: string;
@@ -1646,6 +1655,12 @@ export interface DaemonSessionMoveResult {
   workspaceCwd: string;
   /** The requested session and its moved descendants. Omitted for a single move. */
   movedSessionIds?: string[];
+  /** Present when the requested worktree session was migrated into a new target worktree. */
+  worktree?: DaemonWorktreeInfo;
+  /** Present when the requested session had a worktree binding. */
+  worktreeOutcome?: DaemonSessionMoveWorktreeOutcome;
+  /** Source worktree directory kept on disk because it was dirty, ahead, locked, protected, or changed after capture. */
+  preservedWorktreePath?: string;
 }
 
 /** Branch metadata returned when a session is created with a new branch. */
@@ -3673,6 +3688,8 @@ export interface DaemonSessionContextStatus {
     canContinue: boolean;
     cancellationConfirmationId?: string;
   };
+  /** True when the live ACP engine does not implement this status method. */
+  unavailable?: true;
 }
 
 export type DaemonWorkspaceSessionContext =
@@ -3772,6 +3789,7 @@ export interface DaemonSessionContextUsageStatus {
   v: 1;
   sessionId: string;
   workspaceCwd: string;
+  unavailable?: boolean;
   /**
    * Stable workspace root the session was admitted under. Unlike
    * `workspaceCwd` (the live target dir, which moves when a session enters a
@@ -3796,6 +3814,8 @@ export interface DaemonSessionSupportedCommandsStatus {
   sessionId: string;
   availableCommands: DaemonAvailableCommand[];
   availableSkills: string[];
+  /** True when the live ACP engine does not implement this status method. */
+  unavailable?: true;
   /** Whether Workflow is available for this session. */
   workflowsEnabled?: boolean;
   workflowToolFeatures?: {
@@ -4361,6 +4381,7 @@ export interface DaemonSessionStatsStatus {
   v: 1;
   sessionId: string;
   workspaceCwd: string;
+  unavailable?: boolean;
   sessionStartTimeMs: number;
   durationMs: number;
   promptCount: number;
@@ -4455,6 +4476,10 @@ export interface DaemonUsageHeatmapDay {
  */
 export interface DaemonUsageDashboard {
   generatedAt: string;
+  /** When the summary sources finished loading, before any cached reaggregation. */
+  dataAsOf?: string;
+  /** Daemon clock at response time, used to compute age without client clock skew. */
+  serverTime?: string;
   /** The window `summary` covers unless a specific date is selected. */
   range: DaemonUsageRange;
   /** Explicitly selected daemon-local day (YYYY-MM-DD), if requested. */
@@ -4566,6 +4591,8 @@ export interface ReasoningSelectionOptions {
   persist?: boolean;
   /** Set an initial default for an explicit tier when no default exists. */
   persistIfUnset?: boolean;
+  /** Remember this selection as the active model's default preference (best-effort). */
+  persistModelPreference?: boolean;
 }
 
 export interface DaemonSessionConfigOptionResult {
@@ -4863,6 +4890,8 @@ export interface DaemonModelPreferenceRow {
 export interface DaemonModelPreferences {
   workspaceWritable: boolean;
   models: DaemonModelPreferenceRow[];
+  /** The write persisted, but live reload was unsupported: restart to apply. */
+  requiresRestart?: boolean;
 }
 
 export interface DaemonModelPreferencesPatch {

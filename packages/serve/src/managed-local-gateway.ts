@@ -76,9 +76,11 @@ export interface ManagedLocalGatewayOptions {
   hostname: string;
   token: string;
   dataDirectory: string;
+  managedOnlyWorkspaces?: string[];
   managedLocalWeb: Omit<ManagedLocalWebOptions, 'managedOnly'>;
   tlsFiles?: ServingTlsFiles;
   allowOrigins?: string[];
+  expectedBoundAddress?: string;
   tokenQr?: boolean;
   webShellDir?: string;
   discoveryDir?: string;
@@ -502,6 +504,17 @@ export async function startManagedLocalGateway(
     options.port,
     listenHostname,
   );
+  if (
+    options.expectedBoundAddress !== undefined &&
+    bound.boundAddress !== options.expectedBoundAddress
+  ) {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await mcpAppSandboxHandle.stop();
+    throw new Error(
+      'trusted-local could not confirm the bound loopback address.',
+    );
+  }
   actualPort = bound.port;
   const versionLeasePromise =
     getServeHost().selfUpdate?.ensureManagedNpmVersionLease() ??
@@ -522,6 +535,7 @@ export async function startManagedLocalGateway(
         url,
         workspaces: [workspacesRoot],
         startupWorkspaces: [workspacesRoot],
+        managedOnlyWorkspaces: options.managedOnlyWorkspaces,
         primaryWorkspace: workspacesRoot,
         startedAt: inheritedProcessStartedAt ?? startedAtIso,
         ...(inheritedProcessStartedAt

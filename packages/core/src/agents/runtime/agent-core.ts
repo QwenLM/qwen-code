@@ -1940,7 +1940,10 @@ export class AgentCore {
     const declaredNames = new Map<ToolCallRequestInfo, string | undefined>();
     const callIds = new Set<string>();
     const refusals = new Map<ToolCallRequestInfo, string | undefined>();
-    const durations = new Map<string, number>();
+    const responseMetadata = new Map<
+      string,
+      { durationMs: number; ruleReminderDigest?: string }
+    >();
     const settledCalls: AgentLoopSettledCall[] = [];
     let replayIndex = 0;
     return {
@@ -1965,6 +1968,7 @@ export class AgentCore {
       reset: () => {
         declaredNames.clear();
         callIds.clear();
+        responseMetadata.clear();
         settledCalls.length = 0;
       },
       settle: ({ responseId, wasOutputTruncated }) => {
@@ -2052,7 +2056,7 @@ export class AgentCore {
                   executionStatus: 'not_started',
                 },
               });
-              durations.set(callId, 0);
+              responseMetadata.set(callId, { durationMs: 0 });
             }
             if (launched.length > 0) {
               await this.scheduleToolCalls({
@@ -2063,7 +2067,11 @@ export class AgentCore {
                 isFinished: hooks.isFinished,
                 onSettled: (call) => {
                   settled.set(call.response.callId, call);
-                  durations.set(call.response.callId, call.durationMs);
+                  const { callId, ruleReminderDigest } = call.response;
+                  responseMetadata.set(callId, {
+                    durationMs: call.durationMs,
+                    ...(ruleReminderDigest && { ruleReminderDigest }),
+                  });
                 },
               });
             }
@@ -2095,7 +2103,7 @@ export class AgentCore {
             resultDisplay: response.resultDisplay,
             currentRound: round,
           });
-          durations.set(request.callId, 0);
+          responseMetadata.set(request.callId, { durationMs: 0 });
         },
       },
       finish: (batch) => {
@@ -2112,14 +2120,11 @@ export class AgentCore {
         this.eventEmitter?.emit(AgentEventType.TOOL_RESPONSES_FINALIZED, {
           subagentId: this.subagentId,
           round,
-          responses: responses.map(({ callId, parts }) => {
-            const durationMs = durations.get(callId);
-            return {
-              callId,
-              responseParts: parts,
-              ...(durationMs !== undefined ? { durationMs } : {}),
-            };
-          }),
+          responses: responses.map(({ callId, parts }) => ({
+            callId,
+            responseParts: parts,
+            ...responseMetadata.get(callId),
+          })),
           timestamp: Date.now(),
         });
         const emptyTaskListSignature =

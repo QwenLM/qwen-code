@@ -831,6 +831,7 @@ describe('PermissionController', () => {
 
       await controller.handleTeammateApproval({
         teammateName: 'worker',
+        callId: 'call-1',
         toolName: 'run_shell_command',
         toolInput: { command: 'ls' },
         respond,
@@ -999,6 +1000,7 @@ describe('PermissionController', () => {
 
     await controller.handleTeammateApproval({
       teammateName: 'worker',
+      callId: 'call-1',
       toolName: 'ask_user_question',
       toolInput: { questions: [] },
       respond,
@@ -1190,6 +1192,7 @@ describe('PermissionController', () => {
 
     await controller.handleTeammateApproval({
       teammateName: 'worker',
+      callId: 'call-1',
       toolName: 'ask_user_question',
       toolInput: { questions: [] },
       respond,
@@ -1217,6 +1220,7 @@ describe('PermissionController', () => {
 
     await controller.handleTeammateApproval({
       teammateName: 'worker',
+      callId: 'call-1',
       toolName: 'ask_user_question',
       toolInput: { questions: [] },
       respond,
@@ -1242,6 +1246,7 @@ describe('PermissionController', () => {
 
     await controller.handleTeammateApproval({
       teammateName: 'worker',
+      callId: 'call-1',
       toolName: 'ask_user_question',
       toolInput: { questions: [] },
       respond,
@@ -1272,6 +1277,7 @@ describe('PermissionController', () => {
 
     await controller.handleTeammateApproval({
       teammateName: 'worker',
+      callId: 'call-1',
       toolName: 'run_shell_command',
       toolInput: { command: 'ls' },
       respond,
@@ -1303,6 +1309,7 @@ describe('PermissionController', () => {
 
     await controller.handleTeammateApproval({
       teammateName: 'worker',
+      callId: 'call-1',
       toolName: 'run_shell_command',
       toolInput: { command: 'ls' },
       respond,
@@ -1329,6 +1336,7 @@ describe('PermissionController', () => {
 
     await controller.handleTeammateApproval({
       teammateName: 'worker',
+      callId: 'call-1',
       toolName: 'run_shell_command',
       toolInput: { command: "python -c 'print(1)'" },
       confirmationDetails: {

@@ -108,6 +108,11 @@ export const RU_PART4: Record<
       : `Выбранные сессии (${v?.count ?? 0}) и их история переписки будут удалены навсегда. Это действие нельзя отменить.`,
   'sidebar.bulkDeleteIncludesCurrent':
     'Включает текущий разговор — после удаления он будет закрыт.',
+  'sidebar.deleteUnavailable': 'Нельзя удалить',
+  'sidebar.deleteSkipped': 'Будут пропущены',
+  'sidebar.deleteNotDirect': 'Не выбраны для прямого удаления',
+  'sidebar.deleteCascadeNote':
+    'Неактивные на момент подтверждения дочерние сессии из этой группы могут быть удалены вместе с родительской.',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'выбранная сессия выполняется или не может быть удалена и будет пропущена', 'выбранные сессии выполняются или не могут быть удалены и будут пропущены', 'выбранных сессий выполняются или не могут быть удалены и будут пропущены')}.`,
   'sidebar.unpin': 'Открепить',
@@ -115,9 +120,26 @@ export const RU_PART4: Record<
   'sidebar.moveToWorkspace': 'Переместить в рабочую область…',
   'sidebar.moveToWorkspaceHint':
     'Разговор продолжится в выбранной рабочей области, и инструменты будут работать там. Сессия покинет группы текущей рабочей области.',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    'Для worktree-сессий ветка и локальные изменения переносятся, если обе рабочие области относятся к одному Git-репозиторию; между разными репозиториями переносится только диалог, а worktree с изменениями сохраняется.',
+  'sidebar.moveToWorkspaceSearchPlaceholder': 'Фильтр рабочих областей…',
+  'sidebar.moveToWorkspaceNoMatches': 'Подходящие рабочие области не найдены',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    `Переместить ${v?.count ?? 0} ${ruPlural(v?.count, 'сессию', 'сессии', 'сессий')} в рабочую область…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'выбранная сессия выполняется или не может быть перемещена и будет пропущена', 'выбранные сессии выполняются или не могут быть перемещены и будут пропущены', 'выбранных сессий выполняются или не могут быть перемещены и будут пропущены')}.`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `Перемещено сессий: ${v?.moved ?? 0}; не удалось переместить: ${v?.failed ?? 0}.`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `Исходный worktree сохранён в ${v?.path ?? ''}.`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `Ветка и локальные изменения перенесены в новый worktree; исходный worktree сохранён в ${v?.path ?? ''}.`,
+  'sidebar.bulkMove': 'Переместить',
   'sidebar.moveToWorkspaceFailed': 'Не удалось переместить сессию',
   'sidebar.moveRunningDisabled':
     'Дождитесь завершения сессии, чтобы переместить её',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    `Переместить выбранные сессии (${v?.count ?? 0}) в другую рабочую область`,
   'sidebar.groupFilter': 'Группа сессий',
   'sidebar.groupAll': 'Все',
   'sidebar.groupPinned': 'Закреплённые',
