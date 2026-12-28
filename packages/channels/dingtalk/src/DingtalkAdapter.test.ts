@@ -22,6 +22,7 @@ import type {
   ChannelOutputSegmentContext,
   ChannelOutputSegmentEndReason,
   ChannelPermissionRequestContext,
+  ChannelResponseOutcome,
   ChannelTaskLifecycleEvent,
   ChannelUserInputRequestContext,
   ChannelWorkflowOrigin,
@@ -2022,6 +2023,7 @@ function getCompleteHook(
   text: string,
   sessionId: string,
   segment?: ChannelOutputSegmentContext,
+  outcome?: ChannelResponseOutcome,
 ) => Promise<void> {
   const fn = (channel as unknown as Record<string, unknown>)[
     'onResponseComplete'
@@ -2030,6 +2032,7 @@ function getCompleteHook(
     text: string,
     sessionId: string,
     segment?: ChannelOutputSegmentContext,
+    outcome?: ChannelResponseOutcome,
   ) => Promise<void>;
   return fn.bind(channel);
 }
@@ -4314,8 +4317,8 @@ describe('DingtalkChannel status cards', () => {
       {
         ...segment,
         segmentId: 'capped-segment',
-        toolCallCapReached: true,
       },
+      { type: 'failed', error: new Error('Reached the tool-call cap') },
     );
     expect(closeOutput).toHaveBeenCalledTimes(2);
     expect(fetchSpy).toHaveBeenCalledTimes(2);

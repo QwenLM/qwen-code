@@ -35,6 +35,7 @@ import type {
   Envelope,
   ChannelAgentBridge,
   ChannelOutputSegmentContext,
+  ChannelResponseOutcome,
   ChannelOutputSegmentEndReason,
   ChannelUserInputRequestContext,
   UserInputPresentationResult,
@@ -1857,6 +1858,7 @@ export class FeishuChannel extends ChannelBase {
     fullText: string,
     sessionId: string,
     segment?: ChannelOutputSegmentContext,
+    outcome?: ChannelResponseOutcome,
   ): Promise<void> {
     const sourceLabel =
       segment?.sourceLabel ?? this.getResponseSourceLabel(sessionId);
@@ -1881,9 +1883,7 @@ export class FeishuChannel extends ChannelBase {
 
     // Prepend greeting with sender name
     const atSender = this.msgToSenderName.get(inboundMsgId);
-    const statusLabel = this.statusLabelFor(
-      segment?.toolCallCapReached ? 'failed' : 'completed',
-    );
+    const statusLabel = this.statusLabelFor(outcome?.type ?? 'completed');
     const statusSuffix = `\n\n---\n*${statusLabel}*`;
     const atPrefix = atSender ? `${atSender}\n\n` : '';
     // Enforce card size limit to avoid wasted API round-trips; reserve room

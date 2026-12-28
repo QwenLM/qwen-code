@@ -138,6 +138,7 @@ import {
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
+import { planHostedChannelReply } from './channel-replies.js';
 import { extensionAgentsOf } from './configuration-routes.js';
 import { startHostedEventIngest } from './event-ingest.js';
 import { childAgentsOf, stopPublicChildSource } from './interaction-routes.js';
@@ -1579,6 +1580,7 @@ export async function executeHostedTurn(
     throw cause;
   }
   if (!turnResult) throw new Error('Hosted turn did not settle.');
+  await planHostedChannelReply(session, promptId);
   return turnResult;
 }
 

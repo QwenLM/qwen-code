@@ -435,8 +435,11 @@ export interface ChannelOutputSegmentContext {
   sourceLabel?: string;
   messageId?: string;
   partial?: boolean;
-  toolCallCapReached?: true;
 }
+
+export type ChannelResponseOutcome =
+  | { type: 'completed' }
+  | { type: 'failed'; error: Error };
 
 export type ChannelOutputSegmentEndReason =
   | 'response_boundary'

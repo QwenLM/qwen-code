@@ -36,6 +36,7 @@ import type {
   ChannelProactiveDeliveryError,
   ChannelOutputSegmentContext,
   ChannelOutputSegmentEndReason,
+  ChannelResponseOutcome,
   ChannelTaskLifecycleEvent,
   ChannelUserInputRequestContext,
   ObservedChannelContactGraph,
@@ -5777,27 +5778,18 @@ describe('FeishuChannel', () => {
             chatId: string,
             fullText: string,
             sessionId: string,
-            segment: ChannelOutputSegmentContext,
+            segment: ChannelOutputSegmentContext | undefined,
+            outcome: ChannelResponseOutcome,
           ) => Promise<void>
         >(channel, 'onResponseComplete').call(
           channel,
           'oc_chat_id',
           text,
           'session_1',
-          {
-            channelName: 'test',
-            sessionId: 'session_1',
-            runId: 'run-1',
-            segmentId: 'segment-1',
-            owner: { kind: 'channel_user', id: 'owner-1' },
-            target: {
-              channelName: 'test',
-              chatId: 'oc_chat_id',
-              senderId: 'owner-1',
-              isGroup: false,
-            },
-            toolCallCapReached: cap,
-          },
+          undefined,
+          cap
+            ? { type: 'failed', error: new Error('Tool-call limit reached.') }
+            : { type: 'completed' },
         );
 
         expect(updateCard).toHaveBeenCalledTimes(1);

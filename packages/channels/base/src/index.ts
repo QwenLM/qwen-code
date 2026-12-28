@@ -214,6 +214,7 @@ export type {
   ChannelProactiveTarget,
   ChannelQrLoginDescriptor,
   ChannelQrLoginHandlers,
+  ChannelResponseOutcome,
   ChannelRuntimeIdentity,
   ChannelRuntimeMemoryScope,
   ChannelTaskCancellationReason,

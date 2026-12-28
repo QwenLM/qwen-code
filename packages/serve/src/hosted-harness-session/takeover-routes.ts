@@ -80,6 +80,7 @@ import {
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
 import { extensionAgentsOf } from './configuration-routes.js';
+import { planHostedChannelReply } from './channel-replies.js';
 import { childAgentsOf, stopPublicChildSource } from './interaction-routes.js';
 import { noteSessionActivity } from './lifecycle-routes.js';
 import {
@@ -1136,6 +1137,7 @@ export function registerHostedTakeoverRoutes({
             // the prompt route's turn does (#13800).
             if (!session.blocked) releaseRecoveredRuntime(session);
             else await toolTurn?.releaseForRecoveryBlock();
+            await planHostedChannelReply(session, promptId);
             session.active = undefined;
             noteSessionActivity(session);
             void toolTurn?.close().catch((cause: unknown) => {

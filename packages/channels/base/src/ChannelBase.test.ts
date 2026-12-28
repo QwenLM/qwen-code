@@ -17,6 +17,7 @@ import type {
   ChannelOutputSegmentContext,
   ChannelOutputSegmentEndReason,
   ChannelPermissionRequestContext,
+  ChannelResponseOutcome,
   ChannelTaskLifecycleEvent,
   ChannelUserInputRequestContext,
   Envelope,
@@ -126,7 +127,8 @@ class TestChannel extends ChannelBase {
     chatId: string;
     text: string;
     sessionId: string;
-    segment?: unknown;
+    segment?: ChannelOutputSegmentContext;
+    outcome?: ChannelResponseOutcome;
   }> = [];
   retiringSessions: string[] = [];
   /** When set, onPromptEnd throws AFTER recording — to exercise the finally guard. */
@@ -377,21 +379,18 @@ class TestChannel extends ChannelBase {
     chatId: string,
     fullText: string,
     sessionId: string,
-    segment?: unknown,
+    segment?: ChannelOutputSegmentContext,
+    outcome?: ChannelResponseOutcome,
   ): Promise<void> {
     this.responseCompletions.push({
       chatId,
       text: fullText,
       sessionId,
       segment,
+      outcome,
     });
     await this.responseCompleteGate;
-    await super.onResponseComplete(
-      chatId,
-      fullText,
-      sessionId,
-      segment as ChannelOutputSegmentContext | undefined,
-    );
+    await super.onResponseComplete(chatId, fullText, sessionId, segment);
   }
 }
 
@@ -1317,9 +1316,11 @@ describe('ChannelBase', () => {
         expect(ch.responseCompletions[0]?.segment?.partial === true).toBe(
           Boolean(draft),
         );
-        expect(
-          ch.responseCompletions[0]?.segment?.toolCallCapReached === true,
-        ).toBe(kind !== 'retained');
+        expect(ch.responseCompletions[0]?.outcome).toMatchObject(
+          kind === 'retained'
+            ? { type: 'completed' }
+            : { type: 'failed', error: { message } },
+        );
         expect(ch.taskEvents.at(-1)).toMatchObject(
           kind === 'retained'
             ? { type: 'completed' }

@@ -26,23 +26,24 @@ export function channelToolCallCapMessage(error: unknown): string | undefined {
     : undefined;
 }
 
-export interface ChannelPromptDelivery {
-  text: string;
-  cap?: ChannelToolCallCapError;
-}
+export type ChannelPromptDelivery = { text: string } & (
+  | { type: 'completed' }
+  | { type: 'failed'; error: ChannelToolCallCapError }
+);
 
 export async function prepareChannelPromptDelivery(
   prompt: Promise<string>,
 ): Promise<ChannelPromptDelivery> {
   try {
-    return { text: await prompt };
+    return { type: 'completed', text: await prompt };
   } catch (error) {
     if (!(error instanceof ChannelToolCallCapError)) throw error;
     return {
+      type: 'failed',
       text: [error.turnNotice, error.partialText, error.message]
         .filter(Boolean)
         .join('\n\n'),
-      cap: error,
+      error,
     };
   }
 }
