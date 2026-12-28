@@ -542,7 +542,13 @@ async function resolveContainedFilePath(
   return { targetPath: leafReal, existingStats: leafStats };
 }
 
-const FD_ANCHOR_SUPPORTED = process.platform === 'linux';
+const FD_ANCHOR_ROOT =
+  process.platform === 'linux'
+    ? '/proc/self/fd'
+    : process.platform === 'darwin'
+      ? '/dev/fd'
+      : undefined;
+const FD_ANCHOR_SUPPORTED = FD_ANCHOR_ROOT !== undefined;
 
 interface AnchoredDirectory {
   handle?: FileHandle;
@@ -551,7 +557,7 @@ interface AnchoredDirectory {
 
 function anchoredEntryPath(directory: AnchoredDirectory, name: string): string {
   return directory.handle
-    ? `/proc/self/fd/${directory.handle.fd}/${name}`
+    ? `${FD_ANCHOR_ROOT}/${directory.handle.fd}/${name}`
     : path.join(directory.expectedPath, name);
 }
 
@@ -559,9 +565,9 @@ async function openedPathForHandle(
   handle: FileHandle,
   fallbackPath: string,
 ): Promise<string> {
-  if (!FD_ANCHOR_SUPPORTED) return fallbackPath;
+  if (!FD_ANCHOR_ROOT) return fallbackPath;
   const linked = await fs
-    .readlink(`/proc/self/fd/${handle.fd}`)
+    .readlink(`${FD_ANCHOR_ROOT}/${handle.fd}`)
     .catch(() => undefined);
   return linked?.replace(/ \(deleted\)$/, '') ?? fallbackPath;
 }
