@@ -2078,6 +2078,8 @@ describe('daemon log redaction escape boundaries', () => {
       String.raw`\072`,
       String.raw`\u{3a}`,
       String.raw`\u003a`,
+      String.raw`\u00253a`,
+      String.raw`\x253a`,
     ]) {
       const output = expectLinearRedaction(
         (count) => `authorization${token.repeat(count)}!`,
@@ -2422,5 +2424,53 @@ describe('daemon log redaction escape boundaries', () => {
       String.raw`password%25\u003d [REDACTED] status=200`,
     );
     expect(redacted).toContain('password%25&#61; [REDACTED] status=200');
+  });
+
+  it('redacts round-88 escaped-percent headers and deep percent-layer chains', () => {
+    const redacted = redactDaemonLogText(
+      [
+        String.raw`authorization\x25: authBackslashPctSecret status=401`,
+        String.raw`authorization\u0025: authUnicodePctSecret status=401`,
+        String.raw`authorization\x25 : authSpacedPctSecret status=401`,
+        String.raw`cookie\x25: a=1; b=cookieBackslashPctSecret status=200`,
+        String.raw`cookie\u0025: a=1; b=cookieUnicodePctSecret status=200`,
+        String.raw`proxy-authorization\x25: proxyBackslashPctSecret status=401`,
+        String.raw`password%25&#37;3d mixedEntityPctSecret status=200`,
+        String.raw`password%25&percnt;3d mixedNamedPctSecret status=200`,
+        String.raw`password&#37;&#x25;3d mixedDoubleEntitySecret status=200`,
+        String.raw`password\u0025&#37;3d mixedEscEntitySecret status=200`,
+        String.raw`password\x25&percnt;3d mixedHexEntityPctSecret status=200`,
+        String.raw`cookie%25&#37;3a a=1; b=mixedCookieSecret status=200`,
+        String.raw`authorization%25&#37;3d mixedAuthSecret status=401`,
+        String.raw`password&#x25;3d hexPctEntityHttpSecret status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'authBackslashPctSecret',
+      'authUnicodePctSecret',
+      'authSpacedPctSecret',
+      'cookieBackslashPctSecret',
+      'cookieUnicodePctSecret',
+      'proxyBackslashPctSecret',
+      'mixedEntityPctSecret',
+      'mixedNamedPctSecret',
+      'mixedDoubleEntitySecret',
+      'mixedEscEntitySecret',
+      'mixedHexEntityPctSecret',
+      'mixedCookieSecret',
+      'mixedAuthSecret',
+      'hexPctEntityHttpSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain(String.raw`authorization\x25: [REDACTED]`);
+    expect(redacted).toContain(String.raw`authorization\u0025: [REDACTED]`);
+    expect(redacted).toContain(String.raw`authorization\x25 : [REDACTED]`);
+    expect(redacted).toContain(String.raw`cookie\x25: [REDACTED] status=200`);
+    expect(redacted).toContain(String.raw`cookie\u0025: [REDACTED] status=200`);
+    expect(redacted).toContain(
+      String.raw`password%25&#37;3d [REDACTED] status=200`,
+    );
+    expect(redacted).toContain('password&#x25;3d [REDACTED] status=200');
   });
 });
