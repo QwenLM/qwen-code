@@ -172,17 +172,30 @@ function readRawSettingsFromDisk(
   includeWorkspace: boolean,
 ): Record<string, unknown> | undefined {
   const userPath = path.join(getGlobalQwenDirLite(), 'settings.json');
-  const workspacePath = path.join(
+  const projectPath = path.join(
     workspaceCwd,
     SETTINGS_DIRECTORY_NAME,
     'settings.json',
   );
+  const localPath = path.join(
+    workspaceCwd,
+    SETTINGS_DIRECTORY_NAME,
+    'settings.local.json',
+  );
+  const resolvedUserPath = path.resolve(userPath);
   const userSettings = readJsoncFile(userPath);
-  const workspaceSettings =
-    !includeWorkspace || path.resolve(workspacePath) === path.resolve(userPath)
+  const projectSettings =
+    !includeWorkspace || path.resolve(projectPath) === resolvedUserPath
       ? undefined
-      : readJsoncFile(workspacePath);
-  return mergeRawSettings(userSettings, workspaceSettings);
+      : readJsoncFile(projectPath);
+  const localSettings =
+    !includeWorkspace || path.resolve(localPath) === resolvedUserPath
+      ? undefined
+      : readJsoncFile(localPath);
+  return mergeRawSettings(
+    mergeRawSettings(userSettings, projectSettings),
+    localSettings,
+  );
 }
 
 function extractEnvVarName(value: unknown): string | undefined {
@@ -216,20 +229,28 @@ function readOriginalSettingsFromConfig(
   config: AccountInfoConfig | undefined,
   includeWorkspace: boolean,
 ): Record<string, unknown> | undefined {
-  const loaded = config?.getLoadedSettings?.() as
-    | {
-        user?: { originalSettings?: unknown };
-        workspace?: { originalSettings?: unknown };
-      }
-    | undefined;
-  const userOriginal = isRecord(loaded?.user?.originalSettings)
-    ? loaded.user.originalSettings
-    : undefined;
-  const workspaceOriginal =
-    includeWorkspace && isRecord(loaded?.workspace?.originalSettings)
-      ? loaded.workspace.originalSettings
-      : undefined;
-  return mergeRawSettings(userOriginal, workspaceOriginal);
+  const loaded = config?.getLoadedSettings?.();
+  if (!loaded) return undefined;
+  const trustProject = includeWorkspace && loaded.isTrusted !== false;
+  const layers: Array<Record<string, unknown> | undefined> = [
+    isRecord(loaded.user?.originalSettings)
+      ? (loaded.user.originalSettings as Record<string, unknown>)
+      : undefined,
+    trustProject && isRecord(loaded.project?.originalSettings)
+      ? (loaded.project.originalSettings as Record<string, unknown>)
+      : undefined,
+    trustProject && isRecord(loaded.local?.originalSettings)
+      ? (loaded.local.originalSettings as Record<string, unknown>)
+      : undefined,
+    isRecord(loaded.flag?.originalSettings)
+      ? (loaded.flag.originalSettings as Record<string, unknown>)
+      : undefined,
+  ];
+  let merged: Record<string, unknown> | undefined;
+  for (const layer of layers) {
+    merged = mergeRawSettings(merged, layer);
+  }
+  return merged;
 }
 
 function resolveApiKeyEnvKey(
@@ -340,13 +361,12 @@ export function createVscodeDirectHandlers(
     }
   };
 
-  const handleRewindSession: VscodeDirectExtHandler = async (params) => {
-    const result = await host.rewindSession(params);
-    return {
-      ...result,
-      historyBeforeRewind: [],
-    };
-  };
+  // Omit historyBeforeRewind: the Harness kernel does not produce legacy
+  // Gemini Content[] history, and leaving the optional field absent keeps
+  // existing VS Code clients from attempting a rollback via
+  // restoreSessionHistory (which intentionally returns -32601).
+  const handleRewindSession: VscodeDirectExtHandler = (params) =>
+    host.rewindSession(params);
 
   const handleGetAccountInfo: VscodeDirectExtHandler = async (params) => {
     const rawSessionId = params['sessionId'];
@@ -405,7 +425,7 @@ export function createVscodeDirectHandlers(
     ]);
 
     const settingsRoot = readSettingsRoot(config as SessionContextConfig);
-    const includeWorkspace = host.isTrusted?.(workspaceCwd) ?? true;
+    const includeWorkspace = host.isTrusted?.(workspaceCwd) ?? false;
     const rawSettings =
       host.readRawSettings?.(workspaceCwd) ??
       readOriginalSettingsFromConfig(config, includeWorkspace) ??

@@ -271,7 +271,7 @@ describe('vscode-direct ext handlers', () => {
   });
 
   describe('rewindSession', () => {
-    it('delegates to session-rewind logic and returns historyBeforeRewind: []', async () => {
+    it('delegates to session-rewind logic and omits historyBeforeRewind', async () => {
       const h = createHandlers();
       const result = await h.call(VSCODE_DIRECT_EXT_METHODS.rewindSession, {
         sessionId: 'sess-1',
@@ -287,8 +287,8 @@ describe('vscode-direct ext handlers', () => {
         targetTurnIndex: 0,
         filesChanged: ['src/a.ts'],
         filesFailed: [],
-        historyBeforeRewind: [],
       });
+      expect('historyBeforeRewind' in result).toBe(false);
     });
 
     it('propagates RequestError from underlying rewind handler', async () => {
@@ -539,7 +539,7 @@ describe('vscode-direct ext handlers', () => {
       });
     });
 
-    it('resolves apiKeyEnvKey using authType fallback for unqualified model ids and honors isTrusted on loaded originalSettings', async () => {
+    it('resolves apiKeyEnvKey using authType fallback for unqualified model ids and honors isTrusted on loaded project/local originalSettings', async () => {
       const h = createHandlers({
         readRawSettings: undefined,
         isTrusted: () => false,
@@ -554,14 +554,20 @@ describe('vscode-direct ext handlers', () => {
         getLoadedSettings: () =>
           ({
             merged: {},
+            isTrusted: true,
             user: {
               originalSettings: {
                 providers: { openai: { apiKey: '${USER_OPENAI_KEY}' } },
               },
             },
-            workspace: {
+            project: {
               originalSettings: {
-                providers: { openai: { apiKey: '${UNTRUSTED_WS_KEY}' } },
+                providers: { openai: { apiKey: '${UNTRUSTED_PROJECT_KEY}' } },
+              },
+            },
+            local: {
+              originalSettings: {
+                providers: { openai: { apiKey: '${UNTRUSTED_LOCAL_KEY}' } },
               },
             },
           }) as unknown as ReturnType<
@@ -579,6 +585,93 @@ describe('vscode-direct ext handlers', () => {
         baseUrl: 'https://api.openai.com/v1',
         apiKeyEnvKey: 'USER_OPENAI_KEY',
       });
+    });
+
+    it('reads project, local, and flag originalSettings in precedence order when trusted', async () => {
+      const h = createHandlers({
+        readRawSettings: undefined,
+        isTrusted: () => true,
+      });
+      h.live.add('sess-1');
+      h.configs.set('sess-1', {
+        getModel: () => 'acme/gpt-4.1',
+        getCustomProviderManager: () =>
+          ({
+            list: vi.fn(async () => [
+              {
+                providerId: 'acme',
+                protocol: 'openai',
+                baseUrl: 'https://api.acme.example/v1',
+              },
+            ]),
+          }) as unknown as ReturnType<
+            NonNullable<AccountInfoConfig['getCustomProviderManager']>
+          >,
+        getLoadedSettings: () =>
+          ({
+            merged: {},
+            isTrusted: true,
+            user: { originalSettings: {} },
+            project: {
+              originalSettings: {
+                providers: {
+                  acme: {
+                    apiKey: '${PROJECT_ACME_KEY}',
+                    baseUrl: 'https://api.acme.example/v1',
+                  },
+                },
+              },
+            },
+            local: {
+              originalSettings: {
+                providers: {
+                  acme: { apiKey: '${LOCAL_ACME_KEY}' },
+                },
+              },
+            },
+          }) as unknown as ReturnType<
+            NonNullable<AccountInfoConfig['getLoadedSettings']>
+          >,
+      });
+
+      expect(
+        await h.call(VSCODE_DIRECT_EXT_METHODS.getAccountInfo, {
+          sessionId: 'sess-1',
+        }),
+      ).toMatchObject({ apiKeyEnvKey: 'LOCAL_ACME_KEY' });
+
+      // Respect loaded.isTrusted === false even if host.isTrusted returns true.
+      h.configs.set('sess-1', {
+        ...h.configs.get('sess-1')!,
+        getLoadedSettings: () =>
+          ({
+            merged: {},
+            isTrusted: false,
+            user: {
+              originalSettings: {
+                providers: { acme: { apiKey: '${USER_ACME_KEY}' } },
+              },
+            },
+            project: {
+              originalSettings: {
+                providers: { acme: { apiKey: '${PROJECT_ACME_KEY}' } },
+              },
+            },
+            flag: {
+              originalSettings: {
+                providers: { acme: { apiKey: '${FLAG_ACME_KEY}' } },
+              },
+            },
+          }) as unknown as ReturnType<
+            NonNullable<AccountInfoConfig['getLoadedSettings']>
+          >,
+      });
+
+      expect(
+        await h.call(VSCODE_DIRECT_EXT_METHODS.getAccountInfo, {
+          sessionId: 'sess-1',
+        }),
+      ).toMatchObject({ apiKeyEnvKey: 'FLAG_ACME_KEY' });
     });
 
     it('prefers active custom provider authType and baseUrl over stale contentGeneratorConfig', async () => {
@@ -622,7 +715,7 @@ describe('vscode-direct ext handlers', () => {
       });
     });
 
-    it('preserves user provider apiKey when workspace overrides another field on the same provider', async () => {
+    it('preserves user provider apiKey when project overrides another field on the same provider', async () => {
       const h = createHandlers({
         readRawSettings: undefined,
         isTrusted: () => true,
@@ -645,6 +738,7 @@ describe('vscode-direct ext handlers', () => {
         getLoadedSettings: () =>
           ({
             merged: {},
+            isTrusted: true,
             user: {
               originalSettings: {
                 providers: {
@@ -655,7 +749,7 @@ describe('vscode-direct ext handlers', () => {
                 },
               },
             },
-            workspace: {
+            project: {
               originalSettings: {
                 providers: {
                   acme: { model: 'gpt-4.1' },

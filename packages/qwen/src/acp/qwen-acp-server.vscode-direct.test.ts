@@ -206,8 +206,8 @@ describe('QwenAcpServer VS Code direct ext methods', () => {
       targetTurnIndex: 1,
       filesChanged: ['src/index.ts'],
       filesFailed: [],
-      historyBeforeRewind: [],
     });
+    expect('historyBeforeRewind' in rewindResult).toBe(false);
     expect(h.rewind).toHaveBeenCalledWith(expect.anything(), h.sid, {
       userMessageId: 'msg-2',
       scope: 'both',
@@ -260,8 +260,8 @@ describe('QwenAcpServer VS Code direct ext methods', () => {
     expect(conversationOnly).toMatchObject({
       success: true,
       targetTurnIndex: 0,
-      historyBeforeRewind: [],
     });
+    expect('historyBeforeRewind' in conversationOnly).toBe(false);
     expect(h.rewind).toHaveBeenCalledWith(expect.anything(), h.sid, {
       userMessageId: 'msg-1',
       scope: 'conversation',
