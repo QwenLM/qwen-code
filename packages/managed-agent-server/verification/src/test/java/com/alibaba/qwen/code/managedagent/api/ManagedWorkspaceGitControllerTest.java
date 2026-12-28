@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitInspector;
 import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -14,6 +15,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -260,6 +262,82 @@ class ManagedWorkspaceGitControllerTest {
         send("clone", CLONE.replace("requestId", "actor"), 400);
         send("clone", CLONE.replace("/o/", "/a--b/"), 400);
         send("clone", CLONE.replace("{", "{\"credentialWorkspaceId\":\"w\","), 400);
+        for (String name : List.of(".", "..", ".git", ".GIT", "a/b", "a\\b")) {
+            send("clone", CLONE.replace("\"n\"", "\"" + name + "\""), 400);
+        }
+        send("mutate", STAGE.replace("a b", "a\uFFFD"), 400);
+        String commit = "{" + COMMON + "\"operation\":\"commit\",\"previewId\":\"" + HASH
+                + "\",\"identity\":{\"name\":\"%s\",\"email\":\"a@b\"},\"message\":\"msg\"}";
+        for (String name : List.of("\\\"alice\\\"", "alice.", "<alice>", " alice")) {
+            send("mutate", commit.formatted(name), 400);
+        }
+        verifyNoInteractions(commands, files, inspector);
+    }
+
+    @Test
+    void acceptsRealWorkerShapesAndBoundsResults() throws Exception {
+        Map<String, Object> refsData = mapper.readValue("""
+                {"v":1,"target":"%s","head":"%s","refsVersion":"%s",
+                 "branches":[{"name":"main","oid":"%s","current":true,"occupied":false},
+                             {"name":"topic","oid":"%s","current":false,"occupied":true,"upstream":"origin/topic","ahead":0,"behind":3}],
+                 "remotes":[{"name":"company.com"},{"name":"origin","url":"https://github.com/a/b"}]}
+                """.formatted(HASH, HEAD, HASH, HEAD, HASH), new TypeReference<>() { });
+        MockMvc disabled = http(files, inspector, mapper);
+        when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(Map.of("operation", "refs", "data", refsData));
+        command(disabled, "inspect", PREVIEW.replace("preview", "refs")).andExpect(jsonPath("$.data.remotes[0].name").value("company.com"))
+                .andExpect(jsonPath("$.data.branches[1].behind").value(3));
+
+        Map<String, Object> previewData = mapper.readValue("""
+                {"v":1,"target":"%s","head":"%s","previewId":"%s",
+                 "files":[{"path":"src/a.txt","version":"%s","staged":true,"unstaged":false}],
+                 "stagedPatch":"diff --git a/x b/x\\n","identity":{"name":"Jane (Dev)","email":"Jane.Doe+dev@Example.COM"}}
+                """.formatted(HASH, HEAD, HASH, HASH), new TypeReference<Map<String, Object>>() { });
+        when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(Map.of("operation", "preview", "data", previewData));
+        command(disabled, "inspect", PREVIEW).andExpect(jsonPath("$.data.identity.name").value("Jane (Dev)"));
+
+        Map<String, Object> succeeded = Map.of("v", 1, "jobId", JOB, "state", "succeeded", "percent", 100, "workspaceId", "w-1");
+        when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(Map.of("operation", "cloneStart", "data", succeeded));
+        command(disabled, "clone", CLONE).andExpect(jsonPath("$.data.workspaceId").value("w-1"));
+
+        String successor = "d".repeat(32);
+        when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(
+                Map.of("operation", "cloneRetry", "data", Map.of("v", 1, "jobId", successor, "state", "queued")));
+        command(disabled, "clone", "{\"operation\":\"cloneRetry\",\"jobId\":\"" + JOB + "\",\"requestId\":\"r\"}")
+                .andExpect(jsonPath("$.data.jobId").value(successor));
+
+        for (var broken : List.<Map<String, Object>>of(
+                Map.of("operation", "refs", "data", withField(refsData, "remotes", List.of(Map.of("name", "a..b")))),
+                Map.of("operation", "refs", "data", withField(refsData, "branches", List.of(Map.of(
+                        "name", "b", "oid", HEAD, "current", false, "occupied", false, "ahead", 9007199254740992L)))),
+                Map.of("operation", "preview", "data", withField(previewData, "identity", Map.of("name", "\"alice\"", "email", "a@b"))))) {
+            String op = (String) broken.get("operation");
+            assertThatThrownBy(() -> WorkspaceGitHttp.result(op, null, broken))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(503));
+        }
+
+        when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(Map.of("operation", "preview", "data",
+                withField(previewData, "stagedPatch", "x".repeat(2097152))));
+        send("inspect", PREVIEW, 409).andExpect(jsonPath("$.error.code").value("workspace_git_too_large"));
+    }
+
+    private static Map<String, Object> withField(Map<String, Object> data, String key, Object value) {
+        var copy = new LinkedHashMap<>(data);
+        copy.put(key, value);
+        return copy;
+    }
+
+    @Test
+    void acceptsVendorJsonAndMissingContentTypeWithoutMediaGate() throws Exception {
+        var disabled = http(files, inspector, mapper);
+        for (String type : new String[] {"application/vnd.api+json", null}) {
+            var request = post(BASE + "mutate").requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a")).content(STAGE);
+            if (type != null) {
+                request.contentType(type);
+            }
+            disabled.perform(request).andExpect(status().isConflict())
+                    .andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(jsonPath("$.error.code").value("workspace_git_unsupported"));
+        }
         verifyNoInteractions(commands, files, inspector);
     }
 

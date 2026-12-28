@@ -26,6 +26,7 @@ import java.util.Optional;
 @RestController
 public class ManagedWorkspaceGitController {
     private static final int LIMIT = 2 * 1024 * 1024;
+    // Protocol strictness must not depend on application-wide mapper settings.
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -42,17 +43,17 @@ public class ManagedWorkspaceGitController {
         this.objectMapper = objectMapper;
     }
 
-    @PostMapping(value = "/api/agent/web-shell/v1/workspaces/git/inspect", consumes = "application/json")
+    @PostMapping("/api/agent/web-shell/v1/workspaces/git/inspect")
     public ResponseEntity<byte[]> inspect(TenantContext tenant, HttpServletRequest input, HttpServletResponse response) {
         return dispatch("inspect", tenant, input, response);
     }
 
-    @PostMapping(value = "/api/agent/web-shell/v1/workspaces/git/mutate", consumes = "application/json")
+    @PostMapping("/api/agent/web-shell/v1/workspaces/git/mutate")
     public ResponseEntity<byte[]> mutate(TenantContext tenant, HttpServletRequest input, HttpServletResponse response) {
         return dispatch("mutate", tenant, input, response);
     }
 
-    @PostMapping(value = "/api/agent/web-shell/v1/workspaces/git/clone", consumes = "application/json")
+    @PostMapping("/api/agent/web-shell/v1/workspaces/git/clone")
     public ResponseEntity<byte[]> clone(TenantContext tenant, HttpServletRequest input, HttpServletResponse response) {
         return dispatch("clone", tenant, input, response);
     }

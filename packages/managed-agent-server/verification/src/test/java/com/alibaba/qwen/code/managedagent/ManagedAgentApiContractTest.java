@@ -2180,15 +2180,17 @@ class ManagedAgentApiContractTest {
         exchange(drift, "webShellWorkspaceGitInspect", 404,
                 post(WEB_SHELL + "/workspaces/git/inspect").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"changes\"}");
-        exchange(drift, "webShellWorkspaceGitMutate", 409,
+        assertThat(objectMapper.readTree(exchange(drift, "webShellWorkspaceGitMutate", 409,
                 post(WEB_SHELL + "/workspaces/git/mutate").header(TENANT, tenant).principal(actor(tenant)),
                 """
                 {"operation":"createBranch","sessionId":"%s","requestId":"create","name":"topic",
                  "target":"%s","expectedHead":"%s","refsVersion":"%s"}
-                """.formatted(missingPrSession, "a".repeat(64), "b".repeat(40), "c".repeat(64)));
-        exchange(drift, "webShellWorkspaceGitClone", 409,
+                """.formatted(missingPrSession, "a".repeat(64), "b".repeat(40), "c".repeat(64))))
+                .path("error").path("code").asText()).isEqualTo("workspace_git_unsupported");
+        assertThat(objectMapper.readTree(exchange(drift, "webShellWorkspaceGitClone", 409,
                 post(WEB_SHELL + "/workspaces/git/clone").header(TENANT, tenant).principal(actor(tenant)),
-                "{\"operation\":\"cloneStatus\",\"jobId\":\"0123456789abcdef0123456789abcdef\"}");
+                "{\"operation\":\"cloneStatus\",\"jobId\":\"0123456789abcdef0123456789abcdef\"}"))
+                .path("error").path("code").asText()).isEqualTo("workspace_git_unsupported");
         exchange(drift, "webShellWorkspaceGitRead", 404,
                 post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
@@ -3898,6 +3900,38 @@ class ManagedAgentApiContractTest {
         assertThat(CONTRACT.validate(clone, job.put("operation", "cloneRetry"))).isNotEmpty();
         assertThat(CONTRACT.validate(clone, job.put("requestId", "r"))).isEmpty();
         assertThat(CONTRACT.validate(clone, job.put("actor", "other"))).isNotEmpty();
+    }
+
+    @Test
+    void gitCommandResultSchemasMatchHttpEnvelopes() throws Exception {
+        String suffix = "/content/application~1json/schema";
+        String inspect = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitInspect"), 200) + suffix;
+        String mutate = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitMutate"), 200) + suffix;
+        String clone = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitClone"), 200) + suffix;
+        String hash = "a".repeat(64), head = "b".repeat(40), job = "c".repeat(32);
+        String refs = """
+                {"operation":"refs","data":{"v":1,"target":"%s","head":"%s","refsVersion":"%s",
+                 "branches":[{"name":"main","oid":"%s","current":true,"occupied":false},
+                             {"name":"topic","oid":"%s","current":false,"occupied":true,"upstream":"origin/topic","ahead":0,"behind":3}],
+                 "remotes":[{"name":"company.com"},{"name":"origin","url":"https://github.com/a/b"}]}}
+                """.formatted(hash, head, hash, head, hash);
+        String preview = """
+                {"operation":"preview","data":{"v":1,"target":"%s","head":"%s","previewId":"%s",
+                 "files":[{"path":"src/a.txt","version":"%s","staged":true,"unstaged":false}],
+                 "stagedPatch":"diff --git a/x b/x\\n","identity":{"name":"Jane (Dev)","email":"Jane.Doe+dev@Example.COM"}}}
+                """.formatted(hash, head, hash, hash);
+        String succeeded = """
+                {"operation":"cloneStatus","data":{"v":1,"jobId":"%s","state":"succeeded","percent":100,"workspaceId":"w-1"}}
+                """.formatted(job);
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs))).isEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(preview))).isEmpty();
+        assertThat(CONTRACT.validate(mutate, objectMapper.readTree(
+                "{\"operation\":\"stage\",\"data\":{\"v\":1,\"head\":\"" + head + "\"}}"))).isEmpty();
+        assertThat(CONTRACT.validate(clone, objectMapper.readTree(succeeded))).isEmpty();
+        assertThat(CONTRACT.validate(clone, objectMapper.readTree(succeeded.replace("succeeded", "failed")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("\"ahead\":0", "\"ahead\":9007199254740992")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("company.com", "a..b")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(preview.replace("Jane.Doe+dev@Example.COM", "a b@c")))).isNotEmpty();
     }
 
     @Test

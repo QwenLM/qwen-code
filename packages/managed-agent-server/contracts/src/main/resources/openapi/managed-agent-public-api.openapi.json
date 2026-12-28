@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.182.2",
+    "version": "1.182.3",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -4098,7 +4098,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "webShellWorkspaceGitMutate",
-        "x-qwen-implementation-status": "implemented",
+        "x-qwen-implementation-status": "partial",
         "summary": "Apply a conditional Workspace Git change",
         "description": "Requires actor write grants, the matching preview or refs target and workspaceGitIndex or workspaceGitRefs v1. No network Git. Disabled without command support. Responses are not cacheable.",
         "requestBody": {
@@ -4147,7 +4147,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "webShellWorkspaceGitClone",
-        "x-qwen-implementation-status": "implemented",
+        "x-qwen-implementation-status": "partial",
         "summary": "Start, inspect, cancel or retry an anonymous public GitHub clone",
         "description": "Requires actor creation rights and workspaceGitClone v1. Jobs are actor scoped. Acceptance is not publication. Disabled without command support. Responses are not cacheable.",
         "requestBody": {
@@ -23350,11 +23350,13 @@
                         },
                         "ahead": {
                           "type": "integer",
-                          "minimum": 0
+                          "minimum": 0,
+                          "maximum": 9007199254740991
                         },
                         "behind": {
                           "type": "integer",
-                          "minimum": 0
+                          "minimum": 0,
+                          "maximum": 9007199254740991
                         }
                       }
                     },
@@ -23369,7 +23371,7 @@
                       "properties": {
                         "name": {
                           "type": "string",
-                          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
+                          "pattern": "^(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9_.-]{0,253}$"
                         },
                         "url": {
                           "type": "string",
@@ -23397,7 +23399,8 @@
           "email": {
             "type": "string",
             "minLength": 3,
-            "maxLength": 254
+            "maxLength": 254,
+            "pattern": "^[a-zA-Z0-9_+%-]+(?:\\.[a-zA-Z0-9_+%-]+)*@[a-zA-Z0-9-]+(?:\\.[a-zA-Z0-9-]+)*$"
           }
         }
       },
@@ -23972,7 +23975,8 @@
               "name": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 128,
+                "pattern": "^(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])$)[^/\\\\]+$"
               },
               "url": {
                 "type": "string",

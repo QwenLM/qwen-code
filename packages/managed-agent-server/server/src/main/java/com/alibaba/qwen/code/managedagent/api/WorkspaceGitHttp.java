@@ -15,6 +15,8 @@ final class WorkspaceGitHttp {
     private static final String OID = "[a-f0-9]{40}|" + HASH;
     private static final String JOB = "[a-f0-9]{32}";
     private static final String REMOTE = "[A-Za-z0-9_][A-Za-z0-9_-]{0,63}";
+    private static final String REF_REMOTE = "[A-Za-z0-9_][A-Za-z0-9_.-]{0,253}";
+    private static final String EDGE = "\"'.,:;<>\\";
     private static final String GITHUB = "https://github\\.com/(?![^/]*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/";
     private static final String URL = GITHUB + "[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}";
     private static final Pattern CLONE = Pattern.compile(GITHUB + "([A-Za-z0-9._-]{1,100}?)(?:\\.git)?");
@@ -86,7 +88,8 @@ final class WorkspaceGitHttp {
                 String name = text(request, "name");
                 var match = CLONE.matcher(text(request, "url"));
                 require(route.equals("clone") && !name.isBlank() && name.length() <= 128
-                        && !UNSAFE.matcher(name).find()
+                        && !name.contains("/") && !name.contains("\\") && !name.equals(".") && !name.equals("..")
+                        && !name.equalsIgnoreCase(".git") && !UNSAFE.matcher(name).find()
                         && match.matches() && !Set.of(".", "..", ".git").contains(match.group(1).toLowerCase(Locale.ROOT)));
             }
             case "cloneStatus", "cloneCancel", "cloneRetry" -> {
@@ -165,14 +168,16 @@ final class WorkspaceGitHttp {
         require(data.get("remotes") instanceof List<?>);
         for (Object item : (List<?>) data.get("remotes")) {
             var row = object(item);
-            require(text(row, "name").matches(REMOTE) && (row.size() == 1 || row.size() == 2 && text(row, "url").matches(URL)));
+            String remote = text(row, "name");
+            require(remote.matches(REF_REMOTE) && !remote.contains("..")
+                    && (row.size() == 1 || row.size() == 2 && text(row, "url").matches(URL)));
         }
     }
 
     private static long count(Object value) {
         require(value instanceof Integer || value instanceof Long);
         long number = ((Number) value).longValue();
-        require(number >= 0);
+        require(number >= 0 && number <= 9007199254740991L);
         return number;
     }
 
@@ -181,8 +186,14 @@ final class WorkspaceGitHttp {
         String name = text(row, "name");
         String email = text(row, "email");
         require(row.size() == 2 && !name.isEmpty() && name.length() <= 128 && !UNSAFE.matcher(name).find()
-                && !name.matches(".*[<>].*") && !name.matches("^[.\\p{Z}\ufeff].*|.*[.\\p{Z}\ufeff]$")
+                && !name.contains("<") && !name.contains(">")
+                && !edge(name.codePointAt(0)) && !edge(name.codePointBefore(name.length()))
                 && email.length() <= 254 && email.matches("(?i)[a-z0-9_+%-]+(?:\\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\\.[a-z0-9-]+)*"));
+    }
+
+    private static boolean edge(int c) {
+        return EDGE.indexOf(c) >= 0 || c == '\ufeff' || Character.isWhitespace(c)
+                || Character.getType(c) == Character.SPACE_SEPARATOR;
     }
 
     private static void files(Object value, boolean preview) {
@@ -192,7 +203,8 @@ final class WorkspaceGitHttp {
             var row = object(item);
             String path = text(row, "path");
             require(row.size() == (preview ? 4 : 2) && text(row, "version").matches(HASH) && paths.add(path)
-                    && path.length() <= 1024 && !path.contains("\\") && !path.matches("(?s)[A-Za-z]:.*") && !UNSAFE.matcher(path).find());
+                    && path.length() <= 1024 && !path.contains("\\") && !path.contains("\uFFFD")
+                    && !path.matches("(?s)[A-Za-z]:.*") && !UNSAFE.matcher(path).find());
             for (String part : path.toLowerCase(Locale.ROOT).split("/", -1)) {
                 require(!Set.of("", ".", "..", ".git", ".qwen-child-workspaces").contains(part) && !part.startsWith(".qwen-managed-"));
             }
