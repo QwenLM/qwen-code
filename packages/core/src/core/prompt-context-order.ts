@@ -25,7 +25,7 @@ import { isAsyncHookContextPartText } from '../hooks/async-hook-context.js';
  * caller-authored part shaped like either envelope that ends the entry is
  * treated as injected and moves ahead of the caller's text.
  */
-function isInjectedPromptContext(part: Part): boolean {
+export function isInjectedPromptContext(part: Part): boolean {
   return (
     isWrappedSystemReminderPart(part) ||
     isUserPromptSubmitContextPartText(part.text ?? '') ||

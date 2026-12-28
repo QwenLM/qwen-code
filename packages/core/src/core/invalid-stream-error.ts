@@ -11,6 +11,7 @@ export class InvalidStreamError extends Error {
   readonly type:
     | 'NO_FINISH_REASON'
     | 'NO_RESPONSE_TEXT'
+    | 'EMPTY_MARKDOWN_HEADING'
     | 'NO_TOOL_RESULT_PROGRESS'
     | 'NO_TOOL_RESULT_PROGRESS_MAX_TOKENS'
     | 'PROTOCOL_TAG_LEAK'

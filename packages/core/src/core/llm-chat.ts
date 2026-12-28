@@ -65,6 +65,10 @@ import { snapshotBoundRoute, type RequestOverrides } from './bound-route.js';
 import { syncFunctionCallsField } from './function-calls-field.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
+  isDegradedPlaceholderTurn,
+  rejectDegradedPlaceholderResponse,
+} from './llm-chat-degraded-response.js';
+import {
   appendPermissionContext,
   findLatestPermissionContext,
   getPermissionContextSnapshot,
@@ -910,9 +914,19 @@ interface TryCompressOptions extends rr.RepetitiveCompactionOptions {
 // other's or HTTP retries' budgets.
 const INVALID_STREAM_RETRY_CONFIG = {
   transientMaxRetries: 4,
+  emptyHeadingMaxRetries: 2,
   protocolTagLeakMaxRetries: 2,
   initialDelayMs: 2000,
 };
+
+function invalidStreamRetryLimit(type: InvalidStreamError['type']): number {
+  if (type === 'EMPTY_MARKDOWN_HEADING') {
+    return INVALID_STREAM_RETRY_CONFIG.emptyHeadingMaxRetries;
+  }
+  return type === 'PROTOCOL_TAG_LEAK'
+    ? INVALID_STREAM_RETRY_CONFIG.protocolTagLeakMaxRetries
+    : INVALID_STREAM_RETRY_CONFIG.transientMaxRetries;
+}
 
 const STREAM_RETRY_CONFIG = {
   maxRetries: 2,
@@ -1652,86 +1666,6 @@ function delay(
   };
 }
 
-const UPSTREAM_DEGRADED_PLACEHOLDER = '(request timeout)';
-
-function degradedPlaceholderError(): InvalidStreamError {
-  return new InvalidStreamError(
-    'Model response is an upstream fail-fast placeholder.',
-    'UPSTREAM_DEGRADED_RESPONSE',
-  );
-}
-
-function isDegradedPlaceholderTurn(content: Content): boolean {
-  const parts = content.parts ?? [];
-  return (
-    parts.length > 0 &&
-    parts.every(
-      (part) =>
-        part.functionCall === undefined &&
-        (part.thought || part.text !== undefined),
-    ) &&
-    parts
-      .filter((part) => !part.thought)
-      .map((part) => part.text ?? '')
-      .join('')
-      .trim() === UPSTREAM_DEGRADED_PLACEHOLDER
-  );
-}
-
-async function* rejectDegradedPlaceholderResponse(
-  stream: AsyncGenerator<GenerateContentResponse>,
-): AsyncGenerator<GenerateContentResponse> {
-  const pending: GenerateContentResponse[] = [];
-  let text = '';
-  let passthrough = false;
-
-  for await (const chunk of stream) {
-    if (passthrough) {
-      yield chunk;
-      continue;
-    }
-
-    const parts = chunk.candidates?.[0]?.content?.parts ?? [];
-    if (
-      parts.some(
-        (part) =>
-          part.functionCall !== undefined ||
-          (!part.thought && part.text === undefined),
-      )
-    ) {
-      yield* pending;
-      pending.length = 0;
-      yield chunk;
-      passthrough = true;
-      continue;
-    }
-
-    const chunkText = parts
-      .filter((part) => !part.thought)
-      .map((part) => part.text ?? '')
-      .join('');
-    if (pending.length === 0 && chunkText === '') {
-      yield chunk;
-      continue;
-    }
-
-    pending.push(chunk);
-    text += chunkText;
-    const trimmed = text.trim();
-    if (trimmed && !UPSTREAM_DEGRADED_PLACEHOLDER.startsWith(trimmed)) {
-      yield* pending;
-      pending.length = 0;
-      passthrough = true;
-    }
-  }
-
-  if (passthrough) return;
-  if (text.trim() === UPSTREAM_DEGRADED_PLACEHOLDER) {
-    throw degradedPlaceholderError();
-  }
-  yield* pending;
-}
-
 /**
  * Validates the history contains the correct roles.
  *
@@ -1767,6 +1701,7 @@ function extractCuratedHistory(comprehensiveHistory: Content[]): Content[] {
       i++;
     } else {
       const modelOutput: Content[] = [];
+      const prompt = comprehensiveHistory[i - 1];
       let isValid = true;
       while (i < length && comprehensiveHistory[i].role === 'model') {
         modelOutput.push(comprehensiveHistory[i]);
@@ -1776,8 +1711,14 @@ function extractCuratedHistory(comprehensiveHistory: Content[]): Content[] {
         i++;
       }
       if (isValid) {
+        // Keep the MAX_TOKENS prefix for the model to continue.
+        const nextText = comprehensiveHistory[i]?.parts?.[0]?.text;
+        const recovering = nextText?.startsWith(OUTPUT_RECOVERY_MESSAGE);
         curatedHistory.push(
-          ...modelOutput.filter((turn) => !isDegradedPlaceholderTurn(turn)),
+          ...modelOutput.filter(
+            (turn) =>
+              !isDegradedPlaceholderTurn(turn, recovering ? undefined : prompt),
+          ),
         );
       }
     }
@@ -5764,10 +5705,9 @@ export class LlmChat {
             // Invalid stream responses use INVALID_STREAM_RETRY_CONFIG, which
             // is independent from HTTP retries handled by retryWithBackoff.
             const isInvalidStreamError = error instanceof InvalidStreamError;
-            const maxInvalidStreamRetries =
-              isInvalidStreamError && error.type === 'PROTOCOL_TAG_LEAK'
-                ? INVALID_STREAM_RETRY_CONFIG.protocolTagLeakMaxRetries
-                : INVALID_STREAM_RETRY_CONFIG.transientMaxRetries;
+            const maxInvalidStreamRetries = isInvalidStreamError
+              ? invalidStreamRetryLimit(error.type)
+              : 0;
             const invalidStreamRetryCount =
               isInvalidStreamError && error.type === 'PROTOCOL_TAG_LEAK'
                 ? protocolTagLeakRetryCount
@@ -5921,10 +5861,9 @@ export class LlmChat {
               }
               if (!(error instanceof InvalidStreamError)) throw error;
 
-              const maxContinuationRetries =
-                error.type === 'PROTOCOL_TAG_LEAK'
-                  ? INVALID_STREAM_RETRY_CONFIG.protocolTagLeakMaxRetries
-                  : INVALID_STREAM_RETRY_CONFIG.transientMaxRetries;
+              const maxContinuationRetries = invalidStreamRetryLimit(
+                error.type,
+              );
               const continuationRetryCount =
                 error.type === 'PROTOCOL_TAG_LEAK'
                   ? protocolTagLeakRetryCount
@@ -6813,7 +6752,12 @@ export class LlmChat {
       );
       const processedStream = this.processStreamResponse(
         active.model,
-        rejectDegradedPlaceholderResponse(streamResponse),
+        rejectDegradedPlaceholderResponse(
+          streamResponse,
+          transportContinuationPrefix || continuationInFlight
+            ? undefined
+            : requestContents.at(-1),
+        ),
         active.routeKey,
         fixedInputVersion,
         goalContext,

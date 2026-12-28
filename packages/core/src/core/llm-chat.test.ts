@@ -8762,6 +8762,27 @@ describe('LlmChat', async () => {
       ]);
     });
 
+    it('retries a split empty heading before displaying or recording it', async () => {
+      vi.useFakeTimers();
+      const record = vi.fn();
+      const target = chatWithRecorder(record);
+      mockStreamsOnce(
+        streamOf(textChunk(' #'), textChunk('# '), stopResponse([])),
+        textStream('Recovered'),
+      );
+
+      const events = await collectStreamWithFakeTimers(
+        await send('Explain the difference', 'empty-heading', target),
+      );
+      expect(chunkTexts(events)).toEqual(['Recovered']);
+      expectStreamCalls(2);
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(target.getHistory()).toEqual([
+        userText('Explain the difference'),
+        modelText('Recovered'),
+      ]);
+    });
+
     it('passes through longer text that mentions the placeholder', async () => {
       const text = 'The endpoint returned (request timeout) once.';
       mockStream(streamOf(stopResponse([{ text }])));
@@ -16013,6 +16034,14 @@ describe('LlmChat', async () => {
         ).toBe(true);
       },
     );
+
+    it('keeps a heading cut by MAX_TOKENS in the continuation request', async () => {
+      await runRecovery('##', ' Heading', 'Write an essay', 'heading-recovery');
+
+      const request = streamMock().mock.calls[2]![0];
+      expect((request.contents as Content[]).at(-2)).toEqual(modelText('##'));
+      expect(lastText()).toBe('## Heading');
+    });
 
     it('should enter recovery loop when escalated response is also truncated', async () => {
       // initial (MAX_TOKENS) → escalated (MAX_TOKENS) → recovery (STOP).
