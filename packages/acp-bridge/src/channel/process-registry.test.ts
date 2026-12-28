@@ -286,7 +286,6 @@ describe('ProcessRegistry', () => {
       expect(registry.activeProcessCount).toBe(0);
     },
   );
-
   it('terminates every process group discovered in the owned tree', async () => {
     vi.useFakeTimers();
     setPlatform('linux');

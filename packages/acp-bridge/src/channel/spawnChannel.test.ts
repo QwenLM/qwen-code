@@ -297,16 +297,13 @@ describe('createSpawnChannelFactory env policy', () => {
       );
       return reservation;
     });
-
     const channel = await createSpawnChannelFactory({
       processRegistry: registry,
     })('/tmp/project');
     await channel.kill(true);
     await channel.kill();
-
     expect(terminate.mock.calls).toEqual([[true], [false]]);
   });
-
   it('passes optional child args after --acp', async () => {
     mockSpawn.mockReturnValue(createFakeChildProcess());
 
