@@ -150,8 +150,12 @@ for (const rollover of [false, true])
     await manager.cycle(1);
   });
 
-for (const staleRemaining of [1, 0])
-  test(`delayed previous-window response does not pollute the new budget: remaining=${staleRemaining}`, async (t) => {
+for (const [remaining, reset] of [
+  [1, 1005],
+  [0, 1005],
+  [10, 1100],
+])
+  test(`delayed JIT cannot revive an expired window or refund calls (remaining=${remaining}, reset=${reset})`, async (t) => {
     const f = await managerFixture(t);
     const advance = clock(t);
     const quota = {};
@@ -174,10 +178,10 @@ for (const staleRemaining of [1, 0])
               oldStarted.resolve();
               await releaseOld.promise;
               const result = await f.command(program, args, options);
-              return `HTTP/2 201 Created\nX-RateLimit-Remaining: ${staleRemaining}\nX-RateLimit-Reset: 1005\n\n${result}`;
+              return `HTTP/2 201 Created\nX-RateLimit-Remaining: ${remaining}\nX-RateLimit-Reset: ${reset}\n\n${result}`;
             }
             const result = await f.command(program, args, options);
-            return response(100, 1100, result);
+            return response(8, 1100, result);
           }
           return f.command(program, args, options);
         },
@@ -187,10 +191,11 @@ for (const staleRemaining of [1, 0])
     await oldStarted.promise;
     advance(6000);
     await manager.cycle(2);
+    assert.equal(quota.left, 6);
     releaseOld.resolve();
     await first;
     assert.equal(jitCalls, 2);
-    assert.equal(quota.left, 96);
+    assert.equal(quota.left, 4);
     assert.equal(quota.resetAt, 1_100_000);
     assert.ok(
       !(quota.until > Date.now()),
