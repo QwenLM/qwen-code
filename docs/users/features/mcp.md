@@ -554,7 +554,7 @@ Then start `qwen`, run `/mcp`, and authorize access with your Kling AI account f
 
 ### Looptake
 
-Looptake hosts a Streamable HTTP MCP server at `https://looptake.com/mcp`. It uses standard OAuth 2.1 (PKCE + dynamic client registration), so no API key is required. An API key in an `Authorization: Bearer` header also works.
+Looptake hosts a Streamable HTTP MCP server at `https://looptake.com/mcp`. It uses standard OAuth 2.1 (PKCE + dynamic client registration), so no API key is required. To use a Looptake API key instead, set it in the server's `headers` as `"Authorization": "Bearer <your-api-key>"` (or pass `-H "Authorization: Bearer <your-api-key>"` to `qwen mcp add`).
 
 Add the server via CLI:
 
@@ -592,7 +592,7 @@ To run the server locally over stdio instead, use a Looptake API key:
 }
 ```
 
-- **Data & actions sent to Looptake**: Prompts, reference media, and generation settings are sent to Looptake (`looptake.com`) to make images, video, voice, and music, along with account, usage, and job queries. Generation jobs consume credits in the signed-in Looptake account. Tools can also schedule and publish posts to the social accounts connected in Looptake. Tools that publish or delete run only with `confirm: true` in the call.
+- **Data & actions sent to Looptake**: Prompts, reference media, and generation settings are sent to Looptake (`looptake.com`) to make images, video, voice, and music, along with account, usage, and job queries. Generation jobs consume credits in the signed-in Looptake account. Tools can also schedule and publish posts to the social accounts connected in Looptake. Tools that publish or delete run only when the call passes `confirm: true`, an argument of those Looptake tools (not a Qwen Code setting).
 - **Documentation & policies**: [MCP Guide](https://looptake.com/developers/docs/mcp), [Privacy Policy](https://looptake.com/privacy), and [Terms of Service](https://looptake.com/terms).
 
 ## Troubleshooting
