@@ -2408,6 +2408,34 @@ test('a rate-limited retirement backs off instead of polling every five seconds'
   );
 });
 
+test('a permission-only retirement uses the ordinary backoff ladder', async (t) => {
+  const { f, clock } = await drainHarness(t);
+  f.config.drainTimeoutSeconds = 600;
+  f.setRejectFirstDelete(403);
+  t.mock.method(Math, 'random', () => 0.5);
+  const deleteTimes = [];
+  let manager;
+  const command = (program, args, options) => {
+    if (program === 'docker' && args[0] === 'start') manager.stop();
+    if (program === 'docker' && args[0] === 'wait')
+      return new Promise(() => {});
+    if (program === 'docker' && args[0] === 'top') return '';
+    if (program === 'gh' && args.includes('DELETE'))
+      deleteTimes.push(clock.now);
+    return f.command(program, args, options);
+  };
+  manager = createManager(f.config, {
+    command,
+    sleep: async (ms) => {
+      clock.now += ms;
+    },
+  });
+  await manager.start();
+  assert.equal(deleteTimes.length, 2);
+  const gap = deleteTimes[1] - deleteTimes[0];
+  assert.ok(gap > 10_000 && gap <= 15_000, `unexpected gap ${gap}ms`);
+});
+
 test('drain lets an assigned job exit before stopping the runner', async (t) => {
   const { f, clock } = await drainHarness(t);
   f.config.drainTimeoutSeconds = 600;

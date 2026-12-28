@@ -444,6 +444,9 @@ export function createManager(config, dependencies = {}) {
       rawResetAt > now && rawResetAt - now <= MAX_RATE_LIMIT_WAIT_MS
         ? rawResetAt
         : 0;
+    // A response whose reset already passed belongs to the previous window
+    // only if the request was sent before that reset; newer requests stay
+    // authoritative even with a stale reset header.
     if (
       reset !== undefined &&
       rawResetAt > 0 &&
@@ -705,8 +708,7 @@ export function createManager(config, dependencies = {}) {
       )
         throw new Error('Invalid GitHub runner list');
       expected ??= total;
-      if (total !== expected || all.length > total)
-        throw new Error('Invalid GitHub runner list');
+      if (total !== expected) throw new Error('Invalid GitHub runner list');
       for (const runner of runners) {
         if (
           typeof runner?.name !== 'string' ||
@@ -1413,6 +1415,8 @@ export function createManager(config, dependencies = {}) {
                   );
                 }
                 if (refusal.retryAt) nextDrainCheck = refusal.retryAt;
+                else if (refusal.status === 403)
+                  nextDrainCheck = Date.now() + backoffDelay(1, false);
               }
             }
             if (remoteSsh && Date.now() < stopAt) {

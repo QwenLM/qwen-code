@@ -765,6 +765,101 @@ exit 1
   });
 });
 
+test('a 403 secondary-limit body marker pauses on the rate-limit ladder', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  await writeFile(
+    join(f.config.stateDir, 'gh'),
+    `#!/bin/sh
+printf 'HTTP/2.0 403 Forbidden\\r\\nX-RateLimit-Remaining: 90\\r\\n\\r\\n{"message":"You have exceeded a secondary rate limit."}'
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  let calls = 0;
+  let elapsed = 0;
+  const attempts = [];
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (program === 'gh') {
+        calls++;
+        attempts.push(elapsed);
+        if (calls === 2) manager.stop();
+        return command('gh', args, { env: { PATH: f.config.stateDir } });
+      }
+      return f.command(program, args, options);
+    },
+    async sleep(ms) {
+      elapsed += ms;
+      advance(ms);
+      if (elapsed > 30000) manager.stop();
+    },
+  });
+  await manager.start();
+  assert.deepEqual(attempts, [0, 15000]);
+});
+
+test('a 90-minute reset is honored until that deadline', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  let calls = 0;
+  let elapsed = 0;
+  const attempts = [];
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (args.includes('POST')) {
+        calls++;
+        attempts.push(elapsed);
+        if (calls === 2) manager.stop();
+        throw Object.assign(new Error('rate limited'), {
+          status: 403,
+          remaining: 0,
+          reset: 6400,
+          limitMessage: true,
+        });
+      }
+      return f.command(program, args, options);
+    },
+    async sleep(ms) {
+      elapsed += ms;
+      advance(ms);
+      if (elapsed > 6_500_000) manager.stop();
+    },
+  });
+  await manager.start();
+  assert.deepEqual(attempts, [0, 5_400_000]);
+});
+
+test('a retry-after above two hours falls back to bounded backoff', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  t.mock.method(Math, 'random', () => 0);
+  const quota = {};
+  const manager = createManager(f.config, {
+    quota,
+    async command(program, args, options) {
+      if (args.includes('POST'))
+        throw Object.assign(new Error('rate limited'), {
+          status: 429,
+          remaining: 0,
+          retry: 7201,
+        });
+      return f.command(program, args, options);
+    },
+  });
+  const started = Date.now();
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 429);
+    assert.equal(error.retryAt, started + 15000);
+    return true;
+  });
+  assert.equal(quota.left, 0);
+  assert.equal(quota.resetAt, started + 30000);
+  assert.equal(quota.until, started + 15000);
+});
+
 test('parallel cleanups share only in-flight pages and discard a failed scan', async (t) => {
   const f = await managerFixture(t);
   let scans = 0;

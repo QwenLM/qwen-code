@@ -60,8 +60,18 @@ export async function runFleet(
       await manager.start({ cleanupOnly: true });
       state = 'stopped';
     } catch (error) {
-      console.error('fleet: cleanup failed; remaining in drain', error.message);
-      manager = newManager();
+      const retryAt = error.retryAt ?? error.cause?.retryAt;
+      if (retryAt) {
+        console.log(
+          `fleet: cleanup paused by GitHub quota until ${new Date(retryAt).toISOString()}; remaining in drain`,
+        );
+      } else {
+        console.error(
+          'fleet: cleanup failed; remaining in drain',
+          error.message,
+        );
+        manager = newManager();
+      }
     }
     completion = undefined;
   }

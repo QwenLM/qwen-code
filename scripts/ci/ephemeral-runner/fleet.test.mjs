@@ -27,9 +27,11 @@ function fixture(cleanup = async () => {}) {
   const events = [];
   const requests = [];
   const managers = [];
+  const stats = { managerCreations: 0 };
   const run = (responses, wait = async () => {}) =>
     runFleet(config, worker, shutdown.signal, {
       makeManager(localConfig, { fleetNodeId }) {
+        stats.managerCreations++;
         assert.equal(localConfig, config);
         assert.equal(fleetNodeId, worker.nodeId);
         const { promise, resolve } = Promise.withResolvers();
@@ -59,7 +61,7 @@ function fixture(cleanup = async () => {}) {
         if (!responses.length) shutdown.abort();
       },
     });
-  return { shutdown, requests, events, managers, run };
+  return { shutdown, requests, events, managers, stats, run };
 }
 
 test('orphan cleanup leaves another pairing with the same pool name alone', async (t) => {
@@ -331,6 +333,29 @@ test('shutdown retries failed cleanup without restarting the manager', async () 
   await f.run([true]);
   assert.equal(attempts, 3);
   assert.deepEqual(f.events, ['start', 'stop']);
+});
+
+test('quota-paused cleanup keeps the manager and logs at info level', async (t) => {
+  let attempts = 0;
+  const logs = t.mock.method(console, 'log', () => {});
+  const errors = t.mock.method(console, 'error', () => {});
+  const f = fixture(async () => {
+    attempts++;
+    if (attempts === 1)
+      throw Object.assign(new Error('GitHub budget paused'), {
+        retryAt: Date.now() + 60000,
+      });
+  });
+  await f.run([false]);
+  assert.equal(attempts, 2);
+  assert.equal(errors.mock.callCount(), 0);
+  assert.ok(
+    logs.mock.calls.some((call) =>
+      String(call.arguments[0]).includes('cleanup paused by GitHub quota'),
+    ),
+  );
+  assert.equal(f.stats.managerCreations, 1);
+  assert.deepEqual(f.events, []);
 });
 
 test('shutdown fails if the final cleanup retry cannot clear the slot', async () => {
