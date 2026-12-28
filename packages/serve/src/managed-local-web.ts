@@ -201,14 +201,19 @@ function forwardManagedWebSocketUpgrade(
     if (audit) {
       audit.auth = 'managed-ticket';
       audit.opened();
+      const watchCloseCode = (code: number) => {
+        peerCloseReason ??= `ws_${code}`;
+      };
+      // Node delivers the first frame bytes in the upgrade heads, before data events.
+      const fromClient = createWsCloseCodeWatcher(watchCloseCode);
+      const fromUpstream = createWsCloseCodeWatcher(watchCloseCode);
+      fromClient(head);
+      fromUpstream(upstreamHead);
+      socket.on('data', fromClient);
+      upstreamSocket.on('data', fromUpstream);
     }
     if (upstreamHead.length > 0) socket.write(upstreamHead);
     if (head.length > 0) upstreamSocket.write(head);
-    const watchCloseCode = (code: number) => {
-      peerCloseReason = `ws_${code}`;
-    };
-    socket.on('data', createWsCloseCodeWatcher(watchCloseCode));
-    upstreamSocket.on('data', createWsCloseCodeWatcher(watchCloseCode));
     upstreamSocket.on('error', () => {
       if (!clientGone) audit?.close(peerCloseReason ?? 'upstream_error');
       socket.destroy();

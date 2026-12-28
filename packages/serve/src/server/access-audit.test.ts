@@ -23,10 +23,14 @@ import {
 } from './access-audit.js';
 
 function auditSink(events: AccessAuditRecord[]) {
+  const activity = new AuditActivity();
   return {
-    activity: new AuditActivity(),
+    activity,
     getPath: () => 'audit.log',
-    write: (record: AccessAuditRecord) => events.push(record),
+    write(record: AccessAuditRecord) {
+      activity.observe(record);
+      events.push(record);
+    },
   };
 }
 
@@ -161,7 +165,7 @@ describe('front-door access audit', () => {
       next();
     });
     installAccessAuditMiddleware(app, sink);
-    app.use('/health', bearerAuth('valid'));
+    app.use(['/health', '/capabilities'], bearerAuth('valid'));
     for (let i = 0; i < 5; i++) {
       await request(app).get('/health?probe=1').expect(401);
     }
@@ -177,6 +181,12 @@ describe('front-door access audit', () => {
       ]),
     );
     expect(sink.activity.alerts).toEqual([]);
+    for (let i = 0; i < 5; i++) {
+      await request(app).get('/capabilities').expect(401);
+    }
+    expect(sink.activity.alerts).toMatchObject([
+      { kind: 'auth_failures', sourceIp: '203.0.113.10' },
+    ]);
   });
 
   it('exempts successful liveness traffic but keeps rejected probes', async () => {

@@ -31,34 +31,24 @@ export function createWsCloseCodeWatcher(
     closeBytes = [];
   };
 
-  const finishLength = () => {
-    maskIndex = 0;
-    closeBytes = [];
-    if (isClose) {
-      if (payloadRemaining === 0) resetFrame();
-      else stage = 'payload';
-      return;
-    }
-    if (masked) {
-      stage = 'mask';
-      return;
-    }
-    beginPayload();
-  };
-
   const beginPayload = () => {
     stage = 'payload';
-    if (payloadRemaining === 0) resetFrame();
+    if (payloadRemaining === 0) {
+      // Match the ws close event for a Close frame without a status code.
+      if (isClose) onCode(1005);
+      resetFrame();
+    }
+  };
+
+  const finishLength = () => {
+    if (masked) stage = 'mask';
+    else beginPayload();
   };
 
   return (chunk: Buffer) => {
     let offset = 0;
     while (offset < chunk.length) {
       if (stage === 'payload') {
-        if (payloadRemaining === 0) {
-          resetFrame();
-          continue;
-        }
         if (!isClose) {
           const skip = Math.min(payloadRemaining, chunk.length - offset);
           offset += skip;
@@ -101,12 +91,7 @@ export function createWsCloseCodeWatcher(
           stage = 'ext8';
         } else {
           payloadRemaining = length;
-          if (masked) {
-            maskKey = [];
-            stage = 'mask';
-          } else {
-            finishLength();
-          }
+          finishLength();
         }
         continue;
       }
@@ -126,12 +111,7 @@ export function createWsCloseCodeWatcher(
                 ? Number.MAX_SAFE_INTEGER
                 : Number(value);
           }
-          if (masked) {
-            maskKey = [];
-            stage = 'mask';
-          } else {
-            finishLength();
-          }
+          finishLength();
         }
         continue;
       }

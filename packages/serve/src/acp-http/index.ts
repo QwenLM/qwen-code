@@ -436,7 +436,7 @@ function isSameLoopbackOrigin(
 const MAX_INFLIGHT_MCP_DISPATCH = 8;
 
 export interface MountAcpHttpOptions {
-  accessAudit?: Pick<AccessAuditSink, 'write'>;
+  accessAudit?: Pick<AccessAuditSink, 'write' | 'getPath'>;
   boundWorkspace: string;
   /** Process-level fallback for embedded mounts and parent-process runtimes. */
   daemonEnv?: Readonly<NodeJS.ProcessEnv>;

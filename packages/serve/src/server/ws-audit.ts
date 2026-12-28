@@ -19,11 +19,11 @@ export interface WsAudit {
 }
 
 export function startWsAudit(
-  sink: Pick<AccessAuditSink, 'write'> | undefined,
+  sink: Pick<AccessAuditSink, 'write' | 'getPath'> | undefined,
   req: IncomingMessage,
   route: string,
 ): WsAudit | undefined {
-  if (!sink) return undefined;
+  if (!sink?.getPath()) return undefined;
   const startedAt = performance.now();
   const requestId = randomUUID();
   const method = req.method ?? 'GET';

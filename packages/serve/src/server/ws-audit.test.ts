@@ -49,7 +49,10 @@ async function mount(
     }),
     token: 'secret',
     managedTerminalUpgrade,
-    accessAudit: { write: (record) => records.push(record) },
+    accessAudit: {
+      getPath: () => 'audit.log',
+      write: (record) => records.push(record),
+    },
     ...extra,
   });
   const server = createServer(app);
@@ -90,6 +93,20 @@ it('pairs an authenticated upgrade with its close, not with a rejected attempt',
   expect(JSON.stringify(records)).not.toContain('secret');
 });
 
+it('skips WebSocket auditing when file logging is off', async () => {
+  const write = vi.fn();
+  const { url } = await mount(undefined, {
+    accessAudit: { getPath: () => '', write },
+  });
+  const client = new WebSocket(`${url}/acp`, {
+    headers: { authorization: 'Bearer secret' },
+  });
+  await once(client, 'open');
+  client.close();
+  await once(client, 'close');
+  expect(write).not.toHaveBeenCalled();
+});
+
 it('waits for the managed upstream decision before recording an open', async () => {
   const upstream = createServer();
   const wss = new WebSocketServer({ noServer: true });
@@ -116,6 +133,7 @@ it('waits for the managed upstream decision before recording an open', async () 
     {
       outcome: 'closed',
       auth: 'managed-ticket',
+      closeReason: 'ws_1005',
       requestId: records[1].requestId,
     },
   ]);
@@ -269,22 +287,12 @@ it('records an upstream failure after the managed 101 as upstream_error', async 
   });
 });
 
-async function pendingManagedUpgrade() {
-  const upstream = createServer();
-  let upstreamSocket: import('node:stream').Duplex | undefined;
-  upstream.on('upgrade', (_req, socket) => {
-    upstreamSocket = socket;
-    socket.allowHalfOpen = false;
-    socket.on('error', () => {});
-    socket.resume();
-  });
-  const java = new URL(`http://${await listen(upstream)}`);
-  const { records, url } = await mount({
-    matches: (path) => path === '/managed/acp',
-    forward: (...args) => forwardManagedAcpUpgrade(java, ...args),
-  });
+async function connectManagedClient(url: string) {
   const target = new URL(url);
   const client = connect(Number(target.port), target.hostname);
+  onTestFinished(() => {
+    client.destroy();
+  });
   await once(client, 'connect');
   client.write(
     [
@@ -299,6 +307,59 @@ async function pendingManagedUpgrade() {
       '',
     ].join('\r\n'),
   );
+  return client;
+}
+
+it('retains a close code sent with the managed upgrade response', async () => {
+  const upstream = createServer();
+  const closeFrame = Buffer.from([0x88, 2, 0x11, 0x31]); // 4401
+  upstream.on('upgrade', (_req, socket) => {
+    const headers = Buffer.from(
+      'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n' +
+        'Upgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n',
+    );
+    socket.write(Buffer.concat([headers, closeFrame]));
+    socket.once('data', () => socket.end());
+  });
+  const java = new URL(`http://${await listen(upstream)}`);
+  const { records, url } = await mount({
+    matches: (path) => path === '/managed/acp',
+    forward: (...args) => forwardManagedAcpUpgrade(java, ...args),
+  });
+  const client = await connectManagedClient(url);
+  const chunks: Buffer[] = [];
+  client.on('data', (chunk) => chunks.push(chunk));
+  await vi.waitFor(() =>
+    expect(Buffer.concat(chunks).subarray(-4)).toEqual(closeFrame),
+  );
+  // An empty Close reply must not replace the upstream's status.
+  client.write(Buffer.from([0x88, 0x80, 1, 2, 3, 4]));
+  await vi.waitFor(() => expect(records).toHaveLength(2));
+  expect(records).toMatchObject([
+    { outcome: 'opened', status: 101 },
+    {
+      outcome: 'closed',
+      closeReason: 'ws_4401',
+      requestId: records[0].requestId,
+    },
+  ]);
+});
+
+async function pendingManagedUpgrade() {
+  const upstream = createServer();
+  let upstreamSocket: import('node:stream').Duplex | undefined;
+  upstream.on('upgrade', (_req, socket) => {
+    upstreamSocket = socket;
+    socket.allowHalfOpen = false;
+    socket.on('error', () => {});
+    socket.resume();
+  });
+  const java = new URL(`http://${await listen(upstream)}`);
+  const { records, url } = await mount({
+    matches: (path) => path === '/managed/acp',
+    forward: (...args) => forwardManagedAcpUpgrade(java, ...args),
+  });
+  const client = await connectManagedClient(url);
   await vi.waitFor(() => expect(upstreamSocket).toBeDefined());
   return {
     records,
