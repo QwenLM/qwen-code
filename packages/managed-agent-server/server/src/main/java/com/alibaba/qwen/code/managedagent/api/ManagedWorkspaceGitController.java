@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitInspector;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.CacheControl;
@@ -19,10 +20,12 @@ import java.util.Map;
 public class ManagedWorkspaceGitController {
     private static final int INSPECT_LIMIT = 2 * 1024 * 1024;
     private final WorkspaceFileStore files;
+    private final WorkspaceGitInspector inspector;
     private final ObjectMapper objectMapper;
 
-    public ManagedWorkspaceGitController(WorkspaceFileStore files, ObjectMapper objectMapper) {
+    public ManagedWorkspaceGitController(WorkspaceFileStore files, WorkspaceGitInspector inspector, ObjectMapper objectMapper) {
         this.files = files;
+        this.inspector = inspector;
         this.objectMapper = objectMapper;
     }
 
@@ -32,7 +35,7 @@ public class ManagedWorkspaceGitController {
         if (request == null) {
             throw new ManagedAgentException(400, "invalid_request", "Invalid Git request.");
         }
-        Map<String, Object> result = files.inspect(tenant.tenantId(), actor, request);
+        Map<String, Object> result = inspector.inspect(tenant.tenantId(), actor, request);
         byte[] body;
         try {
             body = objectMapper.writeValueAsBytes(result);
