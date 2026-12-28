@@ -720,9 +720,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellStreamRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellStreamRequest" }
             }
           }
         },
@@ -2025,9 +2023,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellCreateRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellCreateRequest" }
             }
           }
         },
@@ -2091,9 +2087,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellExportRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellExportRequest" }
             }
           }
         },
@@ -2268,9 +2262,7 @@
             "description": "WebShell session page.",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebShellSessionPage"
-                }
+                "schema": { "$ref": "#/components/schemas/WebShellSessionPage" }
               }
             }
           },
@@ -2291,9 +2283,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellRenameRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellRenameRequest" }
             }
           }
         },
@@ -2863,9 +2853,7 @@
             "description": "Bounded saved input, output and error text of any recorded tool call, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch.",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebShellToolDetails"
-                }
+                "schema": { "$ref": "#/components/schemas/WebShellToolDetails" }
               }
             },
             "headers": {
@@ -3009,9 +2997,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellExportRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellExportRequest" }
             }
           }
         },
@@ -3080,9 +3066,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellCancelRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellCancelRequest" }
             }
           }
         },
@@ -3119,9 +3103,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellSubmitRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/WebShellSubmitRequest" }
             }
           }
         },
@@ -4875,9 +4857,7 @@
             },
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicAutomationRun"
-                }
+                "schema": { "$ref": "#/components/schemas/PublicAutomationRun" }
               }
             }
           },
@@ -5423,9 +5403,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActionResponseRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/ActionResponseRequest" }
             }
           }
         },
@@ -7253,9 +7231,7 @@
             "description": "Task events strictly after the cursor, oldest first, published as a committed prefix per task: no event may become visible at or before any previously returned event, page or output_cursor position. 400 invalid_event_cursor rejects a malformed cursor or one from another task. The durable retention floor is the position after the newest expired event, initially the stream start; only an oldest prefix expires. 409 cursor_expired means strictly below that floor, even when no events remain; equality is valid. Its replay_floor_sequence and snapshot_through_sequence stay absent because task cursors are opaque. Cursor identity, logical position, payload and accepted schema/projection versions survive rebuilds, restarts and archival; retention may still expire a cursor. Any output-producing task requires capabilities.artifacts. An output event holds back its own expiry and every later event until its full text is durably readable in an Artifact and discoverable by subsequent recovery reads, including through a potentially lagging task projection. Time retention is a target under healthy archival, not an unconditional deletion deadline. Archival failure pins the floor; H3 must bound durable backlog and apply producer backpressure and admission blocking before capacity is exhausted, or leave output-producing tasks disabled. Never silently discard accepted output. After cursor_expired, read one event page from the floor without after and save next_cursor; do not wait for has_more=false because an active producer may never catch up. Then read a fresh task view and discover/read its Artifacts, then resume from the saved page cursor, including events held back by the first page limit, not the new view's output_cursor. If the floor overtakes the reader, restart recovery; never treat another 409 as an empty page. Until older Artifacts can be enumerated and attributed to the task, H3 must prevent rotation beyond the 100 artifact_refs entries; afterward recovery must also enumerate older Artifacts. Recovery is guaranteed while the task and its Artifacts remain readable under their retention and authorization rules. Stage H3 defines stable output segments for joining Artifacts and events without overlap. 400 unsupported_feature when the Session does not serve tasks (capabilities.tasks is false).",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicTaskEventList"
-                }
+                "schema": { "$ref": "#/components/schemas/PublicTaskEventList" }
               }
             }
           },
@@ -7548,9 +7524,7 @@
             "description": "Authorized durable resource view; no Runtime startup required.",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicWorkspaceList"
-                }
+                "schema": { "$ref": "#/components/schemas/PublicWorkspaceList" }
               }
             }
           },
@@ -8306,9 +8280,7 @@
             "description": "Session worktree result.",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionWorktreePage"
-                }
+                "schema": { "$ref": "#/components/schemas/SessionWorktreePage" }
               }
             }
           },
@@ -8897,9 +8869,7 @@
         "description": "Persisted Workspace extension resource. Contains no settings values or executable recipes.",
         "content": {
           "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ManagedExtensionPackage"
-            }
+            "schema": { "$ref": "#/components/schemas/ManagedExtensionPackage" }
           }
         }
       },
@@ -9393,10 +9363,7 @@
             "minimum": 1,
             "maximum": 9007199254740991
           },
-          "definition_digest": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          }
+          "definition_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
         }
       },
       "AgentMcpServerPin": {
@@ -9414,10 +9381,7 @@
             "minimum": 1,
             "maximum": 9007199254740991
           },
-          "definition_digest": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          }
+          "definition_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
         }
       },
       "AgentStaticSkill": {
@@ -11921,10 +11885,7 @@
             "additionalProperties": false,
             "required": ["code"],
             "properties": {
-              "code": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_]{0,127}$"
-              }
+              "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,127}$" }
             }
           }
         }
@@ -12551,10 +12512,7 @@
             "additionalProperties": false,
             "required": ["code"],
             "properties": {
-              "code": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_]{0,127}$"
-              }
+              "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,127}$" }
             }
           }
         }
@@ -14061,9 +14019,7 @@
       },
       "ManagedStatusUsageDailySeries": {
         "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/ManagedStatusUsageDailyPoint"
-        }
+        "items": { "$ref": "#/components/schemas/ManagedStatusUsageDailyPoint" }
       },
       "ManagedStatusUsageQueryRequest": {
         "type": "object",
@@ -14647,9 +14603,7 @@
             "maxLength": 128
           },
           "tool_name": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "input_preview": {
-            "$ref": "#/components/schemas/ActionInputPreview"
-          }
+          "input_preview": { "$ref": "#/components/schemas/ActionInputPreview" }
         },
         "allOf": [
           {
@@ -18734,11 +18688,7 @@
             "format": "int64",
             "minimum": 1
           },
-          "lastSequence": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1
-          }
+          "lastSequence": { "type": "integer", "format": "int64", "minimum": 1 }
         }
       },
       "WebShellContextCompressionOperation": {
@@ -18889,11 +18839,7 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "baseRef": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1024
-              }
+              "baseRef": { "type": "string", "minLength": 1, "maxLength": 1024 }
             },
             "required": [],
             "description": "Opt into a main Session worktree on supported LOCAL storage. Omission uses the current directory; an empty object freezes HEAD at first admission. Requires an explicit Workspace. Preparation is durable and gates Runtime execution; replay preserves the original commit, directory and branch."
@@ -19109,11 +19055,7 @@
         "required": ["sessionId", "deliverableId"],
         "properties": {
           "sessionId": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "deliverableId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          }
+          "deliverableId": { "type": "string", "minLength": 1, "maxLength": 64 }
         }
       },
       "WebShellDeliverableQueryRequest": {
@@ -19810,9 +19752,7 @@
             "x-qwen-implementation-status": "implemented"
           },
           { "$ref": "#/components/schemas/WebShellCommandOperation" },
-          {
-            "$ref": "#/components/schemas/WebShellContextCompressionOperation"
-          }
+          { "$ref": "#/components/schemas/WebShellContextCompressionOperation" }
         ]
       },
       "WebShellOperationRequest": {
@@ -20983,11 +20923,7 @@
                 "type": "object",
                 "required": ["ref"],
                 "properties": {
-                  "ref": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 2048
-                  }
+                  "ref": { "type": "string", "minLength": 1, "maxLength": 2048 }
                 }
               },
               {
@@ -21058,9 +20994,7 @@
         "required": ["session", "match"],
         "properties": {
           "session": { "$ref": "#/components/schemas/WebShellSession" },
-          "match": {
-            "$ref": "#/components/schemas/WebShellSessionSearchMatch"
-          }
+          "match": { "$ref": "#/components/schemas/WebShellSessionSearchMatch" }
         }
       },
       "WebShellSessionSearchMatch": {
@@ -21135,9 +21069,7 @@
         "properties": {
           "data": {
             "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/WebShellSessionSearchHit"
-            }
+            "items": { "$ref": "#/components/schemas/WebShellSessionSearchHit" }
           },
           "truncated": { "type": "boolean" }
         }
