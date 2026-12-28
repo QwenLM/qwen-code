@@ -492,6 +492,7 @@ export class SkillManager {
   async refreshCache(options?: {
     throwOnError?: boolean;
     reuseDiscovery?: boolean;
+    preserveActivations?: boolean;
   }): Promise<void> {
     debugLogger.info('Refreshing skills cache...');
     const skillsCache = new Map<SkillLevel, SkillConfig[]>();
@@ -589,6 +590,9 @@ export class SkillManager {
     // `/skills` UI) instead of only landing in debug logs. Otherwise
     // an author who wrote `src/***/file.tsx` sees a permanent "gated
     // by path-based activation" error with no actionable diagnostic.
+    const previouslyActivated = options?.preserveActivations
+      ? this.activationRegistry?.getActivatedNames()
+      : undefined;
     this.activationRegistry = new SkillActivationRegistry(
       conditional,
       this.config.getProjectRoot(),
@@ -602,6 +606,7 @@ export class SkillManager {
           ),
         );
       },
+      previouslyActivated,
     );
 
     debugLogger.info(
@@ -777,7 +782,10 @@ export class SkillManager {
     if (!this.watchStarted || this.watchGeneration !== generation) {
       return;
     }
-    await this.refreshCache({ reuseDiscovery: true });
+    await this.refreshCache({
+      reuseDiscovery: true,
+      preserveActivations: true,
+    });
     if (!this.watchStarted || this.watchGeneration !== generation) {
       return;
     }

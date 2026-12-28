@@ -91,6 +91,64 @@ describe('POST /session workingDir / initialCwd, 0-git-spawn, and fresh 0-turn t
     }
   });
 
+  it('forces thread scope when workingDir explicitly equals workspace root so a relocated single session is not reused', async () => {
+    let singleSession: { sessionId: string; currentCwd?: string } | undefined;
+    let seq = 0;
+    const bridge = fakeBridge({
+      spawnImpl: async (req) => {
+        if (req.sessionScope === 'single' && singleSession) {
+          return {
+            sessionId: singleSession.sessionId,
+            workspaceCwd: req.workspaceCwd,
+            currentCwd: singleSession.currentCwd,
+            attached: true,
+            clientId: 'client-1',
+          };
+        }
+        const created = {
+          sessionId: `sess-${++seq}`,
+          workspaceCwd: req.workspaceCwd,
+          ...(req.initialCwd && req.initialCwd.path !== req.workspaceCwd
+            ? { currentCwd: req.initialCwd.path }
+            : {}),
+          attached: false,
+          clientId: 'client-1',
+        };
+        if (req.sessionScope === 'single' && !singleSession) {
+          singleSession = { sessionId: created.sessionId };
+        }
+        return created;
+      },
+    });
+    const app = createServeApp(
+      { ...baseOpts, workspace: workspaceDir },
+      undefined,
+      { bridge },
+    );
+
+    const first = await request(app)
+      .post('/session')
+      .set('Host', `127.0.0.1:${baseOpts.port}`)
+      .send({ sessionScope: 'single' });
+    expect(first.status).toBe(200);
+    // Simulate the single session relocating into a subdirectory.
+    singleSession!.currentCwd = subdir;
+
+    const second = await request(app)
+      .post('/session')
+      .set('Host', `127.0.0.1:${baseOpts.port}`)
+      .send({ sessionScope: 'single', workingDir: workspaceDir });
+    expect(second.status).toBe(200);
+    expect(second.body.sessionId).not.toBe(first.body.sessionId);
+    expect(second.body.attached).toBe(false);
+    expect(second.body.currentCwd).toBeUndefined();
+    expect(bridge.calls[1]?.sessionScope).toBe('thread');
+    expect(bridge.calls[1]?.initialCwd).toEqual({
+      path: workspaceDir,
+      allowedRoots: [workspaceDir],
+    });
+  });
+
   it('falls back to changeSessionCwd for older ACP children and rolls back on failure', async () => {
     const changeSessionCwd = vi.fn().mockResolvedValue({ newCwd: subdir });
     const bridge = fakeBridge({

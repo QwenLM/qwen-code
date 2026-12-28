@@ -307,8 +307,13 @@ export async function finalizeAfterSpawn(
   res: ResponseLike,
   daemonLog: DaemonLogger | undefined,
 ): Promise<boolean> {
-  if (!initialWorkingDir?.differsFromWorkspace) return true;
-  if (session.currentCwd === initialWorkingDir.canonicalPath) return true;
+  if (!initialWorkingDir) return true;
+  const effectiveCwd =
+    session.currentCwd ??
+    (initialWorkingDir.differsFromWorkspace
+      ? undefined
+      : initialWorkingDir.canonicalWorkspaceCwd);
+  if (effectiveCwd === initialWorkingDir.canonicalPath) return true;
   try {
     const changed = await bridge.changeSessionCwd(session.sessionId, {
       path: initialWorkingDir.canonicalPath,

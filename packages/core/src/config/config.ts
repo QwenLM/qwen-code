@@ -14180,7 +14180,8 @@ export class Config {
     forSubAgent = false,
   ): Promise<boolean> {
     const hadActive = registry.getTool(ToolNames.WEB_SEARCH) !== undefined;
-    const hadDeferred = registry.isPermissionDeferred(ToolNames.WEB_SEARCH);
+    const hadDeferred =
+      registry.isPermissionDeferred?.(ToolNames.WEB_SEARCH) === true;
     const hadTool = hadActive || hadDeferred;
     registry.unregisterTool(ToolNames.WEB_SEARCH);
     const hasExplicitBackend =
@@ -14203,7 +14204,8 @@ export class Config {
       });
       await registry.ensureTool(ToolNames.WEB_SEARCH);
       const hasActive = registry.getTool(ToolNames.WEB_SEARCH) !== undefined;
-      const hasDeferred = registry.isPermissionDeferred(ToolNames.WEB_SEARCH);
+      const hasDeferred =
+        registry.isPermissionDeferred?.(ToolNames.WEB_SEARCH) === true;
       return hadActive !== hasActive || hadDeferred !== hasDeferred;
     } else if (!gate.silent && !this.webSearchNoticeEmitted && !forSubAgent) {
       this.webSearchNoticeEmitted = true;

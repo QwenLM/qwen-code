@@ -11,7 +11,7 @@ import type {
 } from '@qwen-code/qwen-code-core/config/config.js';
 import { enableDeferredConfigWatchers } from '@qwen-code/qwen-code-core/config/deferred-watchers.js';
 import type { DebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import type { LoadedSettings } from '../../config/settings.js';
+import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import type { SettingsWatcher } from '../../config/settingsWatcher.js';
 import { startAcpHooksSettingsWatcher } from '../hooks-settings-reload.js';
 
@@ -131,6 +131,22 @@ export function createAcpHooksSettingsWatcherLifecycle(params: {
               reloadHooks,
               deferredWatcher ?? options.settingsWatcher,
             );
+            // Chokidar uses ignoreInitial: true, so disk edits made during
+            // Turn 1 emit no event. Reconcile once on startup and sync
+            // LoadedSettings scopes so a later revert still diffs as a change.
+            if (typeof settings?.reloadScopeFromDisk === 'function') {
+              settings.reloadScopeFromDisk(SettingScope.User);
+              if (settings.workspaceSettingsActive) {
+                settings.reloadScopeFromDisk(SettingScope.Workspace);
+              }
+            }
+            void reloadHooks().catch((err: unknown) => {
+              debugLogger.warn(
+                `[ACP] Deferred hooks settings reconciliation failed: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            });
           } catch (err) {
             debugLogger.warn(
               `[ACP] Deferred settings watcher startup failed: ${

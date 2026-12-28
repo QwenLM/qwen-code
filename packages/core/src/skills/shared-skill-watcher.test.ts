@@ -234,16 +234,18 @@ describe('SkillManager shared watcher integration', () => {
     };
 
     const cfg1 = await makeConfig('shared-s1');
+    const baselineWatchers = getSharedSkillWatcherCountForTesting();
+    expect(baselineWatchers).toBeGreaterThanOrEqual(2);
     const cfg2 = await makeConfig('shared-s2');
     const cfg3 = await makeConfig('shared-s3');
 
-    // All three sessions share the exact same 2 directory watchers (project + user).
-    expect(getSharedSkillWatcherCountForTesting()).toBe(2);
+    // All three sessions share the exact same directory watchers (no growth per session).
+    expect(getSharedSkillWatcherCountForTesting()).toBe(baselineWatchers);
 
-    // Stopping sessions 1 and 2 keeps both shared watchers alive for session 3.
+    // Stopping sessions 1 and 2 keeps all shared watchers alive for session 3.
     cfg1.getSkillManager()?.stopWatching();
     cfg2.getSkillManager()?.stopWatching();
-    expect(getSharedSkillWatcherCountForTesting()).toBe(2);
+    expect(getSharedSkillWatcherCountForTesting()).toBe(baselineWatchers);
 
     // Stopping session 3 releases the last subscriber and tears down both watchers.
     cfg3.getSkillManager()?.stopWatching();
@@ -345,5 +347,56 @@ describe('SkillManager shared watcher integration', () => {
     expect(afterReady.map((s) => s.name)).toContain('mid-ready-skill');
     delayedManager.stopWatching();
     expect(getSharedSkillWatcherCountForTesting()).toBe(0);
+  });
+
+  it('preserves path-activated conditional skills across armWatchersIfCached reconciliation', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'skill-manager-preserve-act-'),
+    );
+    tempDirs.push(root);
+    Storage.setRuntimeBaseDir(path.join(root, '.qwen-home'));
+    const condDir = path.join(root, '.qwen', 'skills', 'py-skill');
+    fs.mkdirSync(condDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(condDir, 'SKILL.md'),
+      '---\nname: py-skill\ndescription: Python helper\npaths:\n  - "**/*.py"\n---\nBody\n',
+    );
+    const pyFile = path.join(root, 'app.py');
+    fs.writeFileSync(pyFile, 'print("hi")\n');
+
+    const cfg = new Config({
+      sessionId: 'deferred-preserve-act',
+      targetDir: root,
+      cwd: root,
+      debugMode: false,
+      model: 'qwen3-coder-plus',
+      authType: AuthType.USE_OPENAI,
+      chatRecording: false,
+      skipStartupContext: true,
+      generationConfig: { apiKey: 'dummy', baseUrl: 'http://127.0.0.1:1/v1' },
+    });
+    await cfg.initialize({
+      skipLlmInitialization: true,
+      skipFileWatching: true,
+      skipMcpDiscovery: true,
+      deferSkillWatching: true,
+      disableBundledGeneratedUi: true,
+    });
+    activeConfigs.push(cfg);
+
+    const manager = cfg.getSkillManager()!;
+    const skill = (await manager.listSkills({ level: 'project' })).find(
+      (s) => s.name === 'py-skill',
+    )!;
+    expect(manager.isSkillActive(skill)).toBe(false);
+
+    // Activate conditional skill during Turn 1 before watchers are armed.
+    expect(await manager.matchAndActivateByPath(pyFile)).toEqual(['py-skill']);
+    expect(manager.isSkillActive(skill)).toBe(true);
+
+    // Deferred watcher arming must not wipe Turn-1 path activations.
+    await manager.armWatchersIfCached();
+    expect(manager.isSkillActive(skill)).toBe(true);
+    manager.stopWatching();
   });
 });

@@ -2661,7 +2661,7 @@ export function registerSessionRoutes(
     if (clientId === null) return;
     const wd = cwdInit.parseInitialWorkingDir(body, workspaceCwd, runtime, res);
     if (wd === null) return;
-    if (wd?.differsFromWorkspace) sessionScope = 'thread';
+    if (wd) sessionScope = 'thread';
 
     const parsedSessionId = parseCallerSuppliedSessionId(body['sessionId']);
     if (parsedSessionId.kind === 'invalid') {
@@ -3601,7 +3601,7 @@ export function registerSessionRoutes(
       }
 
       if (
-        wd?.differsFromWorkspace &&
+        wd &&
         !(await cwdInit.finalizeAfterSpawn(
           runtime.bridge,
           session,

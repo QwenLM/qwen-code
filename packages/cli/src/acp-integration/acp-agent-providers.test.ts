@@ -1761,6 +1761,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await vi.waitFor(() => expect(onFirstTurn).toHaveBeenCalledTimes(1));
       expect(armWatchersIfCached).toHaveBeenCalledTimes(1);
       expect(enableFileWatching).toHaveBeenCalledTimes(1);
+      // Deferred watcher startup reconciles Turn-1 disk settings edits once.
+      expect(reload.mock.calls).toEqual([[true]]);
       await fns[0]!();
       const ops = [
         ['setEnabled', { slug: 'm', enabled: false }],
@@ -1772,7 +1774,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         const call = agent.extMethod(`qwen/skills/${m}`, { skill });
         await expect(call).rejects.not.toThrow(/not initialized/i);
       }
-      expect(reload.mock.calls).toEqual([[true]]);
+      expect(reload.mock.calls).toEqual([[true], [true]]);
       expect(ensure).toHaveBeenCalledTimes(3);
     } finally {
       spy.mockRestore();
