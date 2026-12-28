@@ -113,7 +113,7 @@ export function useManagedGitDialog({
     discovery: NonNullable<ManagedAgentProvider['gitDiscovery']>;
     gitInspect: boolean;
   }>();
-  const probeRef = useRef<AbortController>();
+  const probeRef = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
     if (!key || !discovery) return;
     const abort = new AbortController();
@@ -124,7 +124,8 @@ export function useManagedGitDialog({
       ({ gitInspect }) => {
         if (abort.signal.aborted) return;
         setGrant((current) =>
-          current?.key === key &&
+          current !== undefined &&
+          current.key === key &&
           current.discovery === discovery &&
           current.gitInspect === gitInspect
             ? current
@@ -138,7 +139,9 @@ export function useManagedGitDialog({
             error instanceof InvalidWorkspaceGitCapabilitiesError)
         )
           setGrant((current) =>
-            current?.key === key && current.discovery === discovery
+            current !== undefined &&
+            current.key === key &&
+            current.discovery === discovery
               ? undefined
               : current,
           );
@@ -182,7 +185,9 @@ export function useManagedGitDialog({
                     error.status === 404)
                 )
                   setGrant((current) =>
-                    current?.key === key && current.discovery === discovery
+                    current !== undefined &&
+                    current.key === key &&
+                    current.discovery === discovery
                       ? { ...current, gitInspect: false }
                       : current,
                   );
@@ -205,7 +210,9 @@ export function useManagedGitDialog({
           ) {
             probeRef.current?.abort();
             setGrant((current) =>
-              current?.key === key && current.discovery === discovery
+              current !== undefined &&
+              current.key === key &&
+              current.discovery === discovery
                 ? undefined
                 : current,
             );
