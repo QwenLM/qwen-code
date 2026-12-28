@@ -66,7 +66,11 @@ it.each(cases)(
       canCreateSession: true,
     };
     const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
-    const read = vi.fn().mockRejectedValue(new Error('Denied'));
+    const read = vi
+      .fn()
+      .mockRejectedValue(
+        new JavaManagedAgentHttpError(403, 'forbidden', 'Denied'),
+      );
     const provider: ManagedAgentProvider = {
       storageKey: 'git-menu',
       canCancel: false,
@@ -372,6 +376,98 @@ it('keeps an open dialog and its in-flight read across unchanged focus revalidat
     expect(capabilities).toHaveBeenCalledTimes(4);
     expect(document.querySelector('[role=dialog]')).toBeNull();
     expect(signal?.aborted).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    slot.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps the Git dialog open on transient 503 status errors', async () => {
+  stubMatchMedia(true);
+  const slot = document.body.appendChild(document.createElement('div'));
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const workspace = {
+    workspaceId: 'ws',
+    displayName: 'Project',
+    state: 'active',
+    defaultCwdRelative: 'src',
+    canCreateSession: true,
+  };
+  const read = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(503, 'workspace_files_busy', 'Busy'),
+    );
+  const provider: ManagedAgentProvider = {
+    storageKey: 'git-transient',
+    canCancel: false,
+    workspaceBinding: {
+      agentId: 'agent',
+      list: vi.fn().mockResolvedValue({
+        data: [workspace],
+        defaultWorkspace: workspace,
+        supported: true,
+      }),
+      get: vi.fn(),
+      createEmpty: vi.fn(),
+    },
+    gitDiscovery: {
+      capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
+      readWorkspaceGit: read,
+    },
+    listSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+    getSession: vi.fn(),
+    getTranscript: vi.fn(),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId={undefined}
+            onSelectSession={vi.fn()}
+            navigationTarget={slot}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      ),
+    );
+    let trigger = slot.querySelector<HTMLButtonElement>(
+      '[aria-label="Git: Project"]',
+    );
+    for (let attempt = 0; !trigger && attempt < 20; attempt++) {
+      await act(async () => new Promise((done) => setTimeout(done, 25)));
+      trigger = slot.querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      );
+    }
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    const item = Array.from(
+      document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+    ).find((el) => el.textContent === 'Git')!;
+    await act(async () => {
+      item.click();
+      await new Promise((done) => setTimeout(done, 30));
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

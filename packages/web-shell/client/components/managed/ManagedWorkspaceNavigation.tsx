@@ -264,7 +264,6 @@ export function ManagedWorkspaceNavigation({
             gitScope={
               provider.gitDiscovery &&
               supported &&
-              !loading &&
               !error &&
               group.workspace?.state === 'active'
                 ? gitWorkspace

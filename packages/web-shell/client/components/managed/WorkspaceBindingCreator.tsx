@@ -575,6 +575,7 @@ export function WorkspaceBindingCreator({
       onGitSelection();
       return;
     }
+    if (loading) return;
     const publish = () =>
       onGitSelection({ workspaceId: gitTargetId, cwdRelative });
     if (!cwdEdited.current) {
@@ -583,7 +584,7 @@ export function WorkspaceBindingCreator({
     }
     const timer = setTimeout(publish, 300);
     return () => clearTimeout(timer);
-  }, [onGitSelection, gitTargetId, cwdRelative]);
+  }, [onGitSelection, gitTargetId, cwdRelative, loading]);
   useEffect(() => () => onGitSelection?.(), [onGitSelection]);
   const [busy, setBusy] = useState(true);
   // True only while a creation request is in flight. Neither `busy` (also set

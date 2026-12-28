@@ -170,7 +170,8 @@ export function useManagedGitDialog({
               error instanceof JavaManagedAgentHttpError &&
               error.status === 409 &&
               error.code === 'workspace_git_not_repository'
-            )
+            ) &&
+            isAccessLoss(error)
           )
             setGrant((current) => (current?.key === key ? undefined : current));
           throw error;
