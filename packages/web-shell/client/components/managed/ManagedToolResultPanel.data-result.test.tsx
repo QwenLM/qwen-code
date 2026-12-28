@@ -151,6 +151,54 @@ it('keeps approved Managed SQL read-only and removes it on denial', async () => 
   expect(insertText).not.toHaveBeenCalled();
 });
 
+it('shows approved v2 execution metadata read-only without extra reads', async () => {
+  const v2 =
+    'data-result/v2 ' +
+    JSON.stringify({
+      columns: [{ name: 'city', type: 'text' }],
+      rows: [['東京']],
+      truncated: false,
+      totalRows: 1,
+      displaySql: 'SELECT 1',
+      execution: {
+        status: 'success',
+        durationMs: 0,
+        timestamp: '2026-12-28T10:15:30Z',
+        engine: 'SQLite 3.45',
+      },
+    }) +
+    '\n';
+  const body = new TextEncoder().encode(v2);
+  const file = { ...stdout, byte_length: body.length };
+  const item = {
+    ...success,
+    preview: { ...preview, text: v2, source_end: body.length },
+    artifacts: [file, stderr],
+  };
+  vi.mocked(reader.getResult).mockResolvedValue({ result: item, access });
+  vi.mocked(reader.getArtifact).mockResolvedValue({ artifact: file, access });
+  vi.mocked(reader.readRange).mockResolvedValue(body);
+  await render();
+  expect(host.querySelector('td')?.textContent).toBe('東京');
+  const sql = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'SQL',
+  )!;
+  await act(async () => sql.click());
+  expect(host.querySelector('[aria-label="SQL"] code')?.textContent).toBe(
+    'SELECT 1',
+  );
+  expect(host.textContent).toContain('Status: Succeeded');
+  expect(host.textContent).toMatch(/Duration: 0/);
+  expect(host.textContent).toContain('Engine: SQLite 3.45');
+  expect(host.querySelector('time')?.getAttribute('datetime')).toBe(
+    '2026-12-28T10:15:30Z',
+  );
+  expect(host.textContent).not.toMatch(/Draft explanation|Draft change/);
+  expect(reader.getResult).toHaveBeenCalledTimes(1);
+  expect(reader.getArtifact).toHaveBeenCalledTimes(1);
+  expect(reader.readRange).toHaveBeenCalledTimes(1);
+});
+
 it('only promotes the matching complete stdout already read for the panel', async () => {
   await render();
   expect(host.querySelector('td')?.textContent).toBe('東京');

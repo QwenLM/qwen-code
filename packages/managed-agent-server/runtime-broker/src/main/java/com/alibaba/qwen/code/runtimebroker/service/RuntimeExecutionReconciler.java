@@ -210,6 +210,17 @@ final class RuntimeExecutionReconciler {
             return CompletableFuture.completedFuture(notUnknown(unknown,
                     null));
         }
+        return safeStage(() -> reconcileUnknown(harnessSessionId, runtimeSessionId, unknown, cooled))
+                .whenComplete((ignored, error) -> {
+                    if (error != null) {
+                        bindingRegistry.workerFailed(unknown.getBindingId());
+                    }
+                });
+    }
+
+    private CompletionStage<ExecutionReconciliation> reconcileUnknown(
+            String harnessSessionId, String runtimeSessionId,
+            ToolExecutionRecord unknown, boolean cooled) {
         if (isPublicationV3(unknown.getReference())
                 && publicationVerifier != null) {
             Map<String, Object> durable = publicationVerifier.finished(unknown);
@@ -368,6 +379,7 @@ final class RuntimeExecutionReconciler {
                 requireOpen(closed);
             }
             if (error != null) {
+                bindingRegistry.workerFailed(unknown.getBindingId());
                 if (takeover && !(unwrap(error) instanceof Error)) {
                     return new ExecutionReconciliation(unknown,
                             ExecutionReconciliation.Outcome.UNRESOLVED, null);
