@@ -2897,7 +2897,7 @@ describe('llm.tsx main function', () => {
     }
   });
 
-  it('passes host update capability and output forwarding to headless Docker', async () => {
+  it('passes host update capability into a container sandbox', async () => {
     const originalCapability = process.env['QWEN_CODE_HOST_UPDATE_RELAUNCH'];
 
     try {
@@ -2912,10 +2912,6 @@ describe('llm.tsx main function', () => {
         true,
       );
       expect(process.env['QWEN_CODE_HOST_UPDATE_RELAUNCH']).toBe('true');
-      const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
-      expect(vi.mocked(start_sandbox).mock.calls[0]?.[5]).toEqual({
-        forwardOutput: true,
-      });
     } finally {
       if (originalCapability === undefined) {
         delete process.env['QWEN_CODE_HOST_UPDATE_RELAUNCH'];
@@ -3020,7 +3016,7 @@ describe('llm.tsx main function', () => {
     processExitSpy.mockRestore();
   });
 
-  it.each([false, true])('stream-json exit (stopped %s)', async (stopped) => {
+  it('starts housekeeping and cleans up stream-json success and failure', async () => {
     const originalIsTTY = Object.getOwnPropertyDescriptor(
       process.stdin,
       'isTTY',
@@ -3090,7 +3086,7 @@ describe('llm.tsx main function', () => {
       .mockResolvedValue(validatedConfig);
     const runStreamJsonSpy = vi
       .spyOn(streamJsonModule, 'runNonInteractiveStreamJson')
-      .mockResolvedValue(stopped);
+      .mockResolvedValue(undefined);
 
     vi.mocked(loadSettings).mockReturnValue({
       user: userSettings,
@@ -3287,7 +3283,6 @@ describe('llm.tsx main function', () => {
     );
     // The run that failed exits elsewhere.
     expect(flushStdout).toHaveBeenCalledOnce();
-    expect(flushStdout).toHaveBeenCalledWith(stopped ? 5_000 : undefined);
   });
 });
 
@@ -4845,10 +4840,7 @@ describe('startInteractiveUI', () => {
     pushKittyProtocolFlags: vi.fn(),
   }));
 
-  vi.mock('./utils/flush-stdout.js', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('./utils/flush-stdout.js')>()),
-    flushStdout: vi.fn(),
-  }));
+  vi.mock('./utils/flush-stdout.js', () => ({ flushStdout: vi.fn() }));
 
   vi.mock('./utils/cleanup.js', () => ({
     cleanupCheckpoints: vi.fn(() => Promise.resolve()),

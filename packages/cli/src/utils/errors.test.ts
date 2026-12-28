@@ -20,11 +20,11 @@ import {
   handleMaxTurnsExceededError,
 } from './errors.js';
 import { _resetCleanupFunctionsForTest, registerCleanup } from './cleanup.js';
-import { flushStdout } from './flush-stdout.js';
+import { flushStdout, limitStdoutFlush } from './flush-stdout.js';
 
-vi.mock('./flush-stdout.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./flush-stdout.js')>()),
+vi.mock('./flush-stdout.js', () => ({
   flushStdout: vi.fn(),
+  limitStdoutFlush: vi.fn(),
 }));
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
@@ -977,28 +977,34 @@ describe('errors', () => {
       expect(cleanupOrder).toEqual(['cleanup', 'exit:53']);
     });
 
-    it('waits for the reader of stdout, but not long when told to stop', async () => {
-      const exits = [
-        [() => handleMaxTurnsExceededError(mockConfig), 5_000],
-        [() => handleCancellationError(mockConfig), 5_000],
-        [
-          () =>
-            handleBudgetExceededError(mockConfig, {
-              kind: 'wall-time',
-              limit: 1,
-              observed: 1,
-              message: 'Run aborted',
-            }),
-          5_000,
-        ],
-      ] as const;
-      for (const [exit, limitMs] of exits) {
-        _resetExitLatchForTest();
+    it.each([
+      ['cancelled', () => handleCancellationError(mockConfig), 1],
+      ['out of turns', () => handleMaxTurnsExceededError(mockConfig), 1],
+      [
+        'over budget',
+        () =>
+          handleBudgetExceededError(mockConfig, {
+            kind: 'wall-time',
+            limit: 1,
+            observed: 1,
+            message: 'Run aborted',
+          }),
+        1,
+      ],
+      ['failed', () => handleError(new Error('failed'), mockConfig), 0],
+    ])(
+      'waits for the reader of stdout after a run that %s',
+      async (_, exit, limits) => {
+        vi.mocked(flushStdout).mockClear();
+        vi.mocked(limitStdoutFlush).mockClear();
+        (
+          mockConfig.getOutputFormat as ReturnType<typeof vi.fn>
+        ).mockReturnValue(OutputFormat.JSON);
         await expect(exit()).rejects.toThrow('process.exit called');
-        expect(flushStdout).toHaveBeenLastCalledWith(limitMs);
-      }
-      expect(flushStdout).toHaveBeenCalledTimes(3);
-    });
+        expect(flushStdout).toHaveBeenCalledOnce();
+        expect(limitStdoutFlush).toHaveBeenCalledTimes(limits);
+      },
+    );
 
     it('handleError drains registered cleanups before exit (JSON mode)', async () => {
       (mockConfig.getOutputFormat as ReturnType<typeof vi.fn>).mockReturnValue(

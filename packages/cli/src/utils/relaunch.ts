@@ -22,7 +22,6 @@ import {
   CHECKED_NODE_VERSION_ENV,
   RELAUNCH_SUPERVISED_ENV,
 } from './env-provenance.js';
-import { notifySupervisorDisconnected } from './flush-stdout.js';
 import { writeStderrLine } from './stdioHelpers.js';
 
 const debugLogger = createDebugLogger('RELAUNCH');
@@ -95,13 +94,6 @@ export function exitWhenSupervisorExits(graceMs = ORPHAN_GRACE_MS): void {
   // only Node is killed. Other terminal relaunches keep their existing policy.
   const onTerminal = isatty(0);
   if (onTerminal && supervision !== 'terminal') {
-    // Stdin may be a terminal even when stdout is piped.
-    if (process.connected && process.channel) {
-      process.once('disconnect', notifySupervisorDisconnected);
-      process.channel.unref();
-    } else {
-      notifySupervisorDisconnected();
-    }
     return;
   }
   // 129, as for SIGHUP: the side that started this process hung up.
@@ -117,7 +109,6 @@ export function exitWhenSupervisorExits(graceMs = ORPHAN_GRACE_MS): void {
       exit();
       return;
     }
-    notifySupervisorDisconnected();
     debugLogger.debug('Supervisor gone; exiting after the grace period.');
     // Nothing is signalled here: a host that signals the process group, or
     // closes this process's input, starts the mode's own shutdown, and a

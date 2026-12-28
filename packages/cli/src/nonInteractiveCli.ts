@@ -126,7 +126,7 @@ import {
   maxTurnsExceededMessage,
   handleBudgetExceededError,
 } from './utils/errors.js';
-import { notifyRunStopped } from './utils/flush-stdout.js';
+import { limitStdoutFlush } from './utils/flush-stdout.js';
 import { RunBudgetEnforcer } from './utils/runBudget.js';
 import {
   settleChatRecording,
@@ -574,8 +574,6 @@ export interface RunNonInteractiveOptions {
   captureMonitorRegistrations?: boolean;
   sessionTurn?: true;
   onResultEmitted?: () => void;
-  /** Keep an expired turn budget visible to the session's final stdout wait. */
-  onBudgetExceeded?: () => void;
   /** Stop memory waiting at the session EOF deadline without cancelling a turn. */
   memoryWaitStopSignal?: AbortSignal;
   /**
@@ -661,7 +659,6 @@ export async function runNonInteractive(
       adapter = new JsonOutputAdapter(config);
     }
     const ownsAdapter = options.adapter === undefined;
-    const isOneShot = !options.sessionTurn;
     const modSession =
       options.modSession ?? ModSession.create(config, settings, adapter);
     const ownsModSession = options.modSession === undefined;
@@ -1016,8 +1013,8 @@ export async function runNonInteractive(
     const stampBudgetAbort = () => {
       const exceeded = budgetEnforcer.getExceeded();
       if (!exceeded) return;
-      if (isOneShot) notifyRunStopped();
-      options.onBudgetExceeded?.();
+      // A session goes on after a turn that has already sent its result.
+      if (!options.sessionTurn) limitStdoutFlush();
       endActiveInteraction('error', {
         errorMessage: exceeded.message,
         errorType: 'run_budget_exceeded',
@@ -1041,6 +1038,7 @@ export async function runNonInteractive(
       abortExitCommitted = true;
     };
     let receivedSigterm = false;
+    const isOneShot = !options.sessionTurn;
     const emitExitResult = async (
       errorMessage: string,
       terminalReason: string,
@@ -1239,7 +1237,7 @@ export async function runNonInteractive(
     // Setup signal handlers for graceful shutdown
     const shutdownHandler = (signal: NodeJS.Signals) => {
       debugLogger.debug('[runNonInteractive] Shutdown signal received');
-      if (isOneShot) notifyRunStopped();
+      limitStdoutFlush();
       if (!abortController.signal.aborted) {
         receivedSigterm = signal === 'SIGTERM';
       }

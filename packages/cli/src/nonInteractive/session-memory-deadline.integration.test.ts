@@ -44,8 +44,20 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function createClient() {
-  return {
+it('finishes within the EOF memory budget when a real runner is already draining after its result', async () => {
+  vi.useFakeTimers();
+  const memory = deferred<number>();
+  const draining = deferred<void>();
+  const closeInput = deferred<void>();
+  const inputClosed = deferred<void>();
+  let pending = [memory.promise];
+  const frames: CLIMessage[] = [];
+  vi.spyOn(process.stdout, 'write').mockImplementation((frame) => {
+    frames.push(JSON.parse(String(frame)) as CLIMessage);
+    return true;
+  });
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  const client = {
     sendMessageStream: vi.fn(async function* () {
       yield { type: LlmEventType.Content, value: 'Answer' };
       yield {
@@ -53,19 +65,19 @@ function createClient() {
         value: { reason: undefined, usageMetadata: { totalTokenCount: 1 } },
       };
     }),
-    getPendingMemoryTaskPromises: vi.fn((): Array<Promise<number>> => []),
-    removePendingMemoryTaskPromises:
-      vi.fn<(settled: ReadonlyArray<Promise<number>>) => void>(),
+    getPendingMemoryTaskPromises: vi.fn(() => {
+      draining.resolve();
+      return [...pending];
+    }),
+    removePendingMemoryTaskPromises: vi.fn(
+      (settled: ReadonlyArray<Promise<number>>) => {
+        pending = pending.filter((promise) => !settled.includes(promise));
+      },
+    ),
     getHistoryToolCallFingerprints: () => new Map(),
     stripOrphanedUserEntriesFromHistory: vi.fn(),
     getChat: () => ({}),
   };
-}
-
-function createSessionConfig(
-  client: ReturnType<typeof createClient>,
-  overrides: Partial<Config> = {},
-): Config {
   const backgroundTasks = {
     setNotificationCallback: vi.fn(),
     setRegisterCallback: vi.fn(),
@@ -80,7 +92,7 @@ function createSessionConfig(
     abortAll: vi.fn(),
   };
   const workflows = new WorkflowRunRegistry();
-  return {
+  const config = {
     initialize: async () => {},
     waitForMcpReady: async () => {},
     getWarnings: () => [],
@@ -131,32 +143,7 @@ function createSessionConfig(
     getResumedSessionData: () => undefined,
     consumePendingStartupWorktreeNotice: () => null,
     consumePendingRecoveredAgentsNotice: () => null,
-    ...overrides,
   } as unknown as Config;
-}
-
-it('finishes within the EOF memory budget when a real runner is already draining after its result', async () => {
-  vi.useFakeTimers();
-  const memory = deferred<number>();
-  const draining = deferred<void>();
-  const closeInput = deferred<void>();
-  const inputClosed = deferred<void>();
-  let pending = [memory.promise];
-  const frames: CLIMessage[] = [];
-  vi.spyOn(process.stdout, 'write').mockImplementation((frame) => {
-    frames.push(JSON.parse(String(frame)) as CLIMessage);
-    return true;
-  });
-  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-  const client = createClient();
-  client.getPendingMemoryTaskPromises.mockImplementation(() => {
-    draining.resolve();
-    return [...pending];
-  });
-  client.removePendingMemoryTaskPromises.mockImplementation((settled) => {
-    pending = pending.filter((promise) => !settled.includes(promise));
-  });
-  const config = createSessionConfig(client);
   vi.mocked(StreamJsonInputReader).mockImplementation(
     () =>
       ({
@@ -203,55 +190,3 @@ it('finishes within the EOF memory budget when a real runner is already draining
     await run;
   }
 });
-
-it.each([false, true])(
-  'reports a late budget at EOF only for the last turn (later turn: %s)',
-  async (laterTurn) => {
-    vi.useFakeTimers();
-    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-    const client = createClient();
-    const recordingStarted = deferred<void>();
-    const recording = deferred<void>();
-    const recorder = {
-      finalize: vi.fn(),
-      flush: vi
-        .fn()
-        .mockImplementationOnce(() => {
-          recordingStarted.resolve();
-          return recording.promise;
-        })
-        .mockResolvedValue(undefined),
-    };
-    const config = createSessionConfig(client, {
-      getMaxWallTimeSeconds: vi.fn().mockReturnValueOnce(1).mockReturnValue(-1),
-      getChatRecordingService: vi.fn().mockReturnValue(recorder),
-    });
-    vi.mocked(StreamJsonInputReader).mockImplementation(
-      () =>
-        ({
-          async *read() {
-            for (const content of laterTurn ? ['First', 'Second'] : ['First']) {
-              yield {
-                type: 'user',
-                session_id: 'memory-deadline-session',
-                message: { role: 'user', content },
-                parent_tool_use_id: null,
-              };
-            }
-          },
-        }) as StreamJsonInputReader,
-    );
-
-    const run = runNonInteractiveStreamJson(config, '');
-    try {
-      await recordingStarted.promise;
-      await vi.advanceTimersByTimeAsync(1_000);
-      recording.resolve();
-      await expect(run).resolves.toBe(!laterTurn);
-      expect(client.sendMessageStream).toHaveBeenCalledTimes(laterTurn ? 2 : 1);
-    } finally {
-      recording.resolve();
-      await run;
-    }
-  },
-);

@@ -20,7 +20,7 @@ import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.j
 import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 import type { BudgetExceeded } from './runBudget.js';
 import { runExitCleanup } from './cleanup.js';
-import { flushStdout, STOPPED_FLUSH_LIMIT_MS } from './flush-stdout.js';
+import { flushStdout, limitStdoutFlush } from './flush-stdout.js';
 import { writeStderrLine } from './stdioHelpers.js';
 
 export { getErrorMessage };
@@ -99,13 +99,12 @@ let exiting = false;
 async function exitAfterCleanup(
   code: number,
   onExitCommitted?: () => void,
-  flushLimitMs?: number,
 ): Promise<never> {
   if (exiting) return new Promise<never>(() => {});
   exiting = true;
   onExitCommitted?.();
   await runExitCleanup();
-  await flushStdout(flushLimitMs);
+  await flushStdout();
   // `return` so process.exit's `never` narrows the function's terminating
   // statement — without it TS reports "function returning 'never' cannot
   // have a reachable end point" because await doesn't propagate `never`.
@@ -268,11 +267,8 @@ export async function handleCancellationError(
   } else {
     writeStderrLine(cancellationError.message);
   }
-  return exitAfterCleanup(
-    cancellationError.exitCode,
-    onExitCommitted,
-    STOPPED_FLUSH_LIMIT_MS,
-  );
+  limitStdoutFlush();
+  return exitAfterCleanup(cancellationError.exitCode, onExitCommitted);
 }
 
 /**
@@ -313,11 +309,8 @@ export async function handleMaxTurnsExceededError(
   } else {
     writeStderrLine(maxTurnsError.message);
   }
-  return exitAfterCleanup(
-    maxTurnsError.exitCode,
-    undefined,
-    STOPPED_FLUSH_LIMIT_MS,
-  );
+  limitStdoutFlush();
+  return exitAfterCleanup(maxTurnsError.exitCode);
 }
 
 /**
@@ -344,9 +337,6 @@ export async function handleBudgetExceededError(
   } else {
     writeStderrLine(fatal.message);
   }
-  return exitAfterCleanup(
-    fatal.exitCode,
-    onExitCommitted,
-    STOPPED_FLUSH_LIMIT_MS,
-  );
+  limitStdoutFlush();
+  return exitAfterCleanup(fatal.exitCode, onExitCommitted);
 }

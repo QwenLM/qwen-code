@@ -21,6 +21,7 @@ import { ControlDispatcher } from './control/ControlDispatcher.js';
 import { ControlContext } from './control/ControlContext.js';
 import { ControlService } from './control/ControlService.js';
 import { waitForPendingMemoryTasks } from './memory-tasks.js';
+import { limitStdoutFlush } from '../utils/flush-stdout.js';
 
 const runNonInteractiveMock = vi.fn();
 
@@ -42,6 +43,8 @@ vi.mock('./io/StreamJsonInputReader.js', () => ({
 vi.mock('./io/StreamJsonOutputAdapter.js', () => ({
   StreamJsonOutputAdapter: vi.fn(),
 }));
+
+vi.mock('../utils/flush-stdout.js', () => ({ limitStdoutFlush: vi.fn() }));
 
 vi.mock('./control/ControlDispatcher.js', () => ({
   ControlDispatcher: vi.fn(),
@@ -396,6 +399,7 @@ describe('runNonInteractiveStreamJson', () => {
   it.each(['settlement', 'SIGINT'] as const)(
     'waits for retained memory at EOF and finishes on %s',
     async (completion) => {
+      vi.mocked(limitStdoutFlush).mockClear();
       let finishMemory!: (count: number) => void;
       let rejectMemory!: (error: Error) => void;
       const memory = new Promise<number>((resolve, reject) => {
@@ -438,9 +442,12 @@ describe('runNonInteractiveStreamJson', () => {
         } else {
           finishMemory(1);
         }
-        await expect(run).resolves.toBe(completion === 'SIGINT');
+        await run;
         expect(finished).toBe(true);
         expect(tasks).toEqual(completion === 'SIGINT' ? [memory] : []);
+        expect(limitStdoutFlush).toHaveBeenCalledTimes(
+          completion === 'SIGINT' ? 1 : 0,
+        );
         expect(process.listeners('SIGINT')).toEqual(signalListeners);
         expect(mockDispatcher.shutdown).toHaveBeenCalledOnce();
         if (completion === 'SIGINT') {
@@ -451,32 +458,6 @@ describe('runNonInteractiveStreamJson', () => {
         finishMemory(0);
         await run;
       }
-    },
-  );
-
-  it.each(['SIGINT', 'SIGTERM'] as const)(
-    'reports %s received while the session waits for stdin',
-    async (signal) => {
-      let endInput!: () => void;
-      const eof = new Promise<void>((resolve) => {
-        endInput = resolve;
-      });
-      mockInputReader.read = async function* () {
-        yield createUserMessage('completed turn');
-        await eof;
-      };
-
-      const run = runNonInteractiveStreamJson(config, '');
-      try {
-        await vi.waitFor(() =>
-          expect(runNonInteractiveMock).toHaveBeenCalledOnce(),
-        );
-        process.emit(signal, signal);
-      } finally {
-        endInput();
-      }
-
-      await expect(run).resolves.toBe(true);
     },
   );
 

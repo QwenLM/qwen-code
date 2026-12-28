@@ -8,8 +8,6 @@ import { exec, execSync, spawn, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { Writable, type Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { quote, parse } from 'shell-quote';
 import {
   getUserSettingsDir,
@@ -38,7 +36,6 @@ import { parseSandboxMountSpec } from './support/utils/sandboxMounts.js';
 import {
   CUSTOM_SANDBOX_IMAGE_ENV_VAR,
   HOST_UPDATE_RELAUNCH_ENV_VAR,
-  SEATBELT_PARENT_PID_ENV_VAR,
   SKIP_UPDATE_CHECK_ENV_VAR,
 } from './support/utils/process-env-vars.js';
 import {
@@ -272,8 +269,6 @@ export interface StartSandboxOptions {
    * cannot see.
    */
   forwardStdin?: boolean;
-  /** Relay headless Docker output through pipes owned by this launcher. */
-  forwardOutput?: boolean;
 }
 
 function shouldForwardSandboxStdin(options?: StartSandboxOptions): boolean {
@@ -303,45 +298,6 @@ function attachSandboxStdinForwarder(child: ChildProcess): () => void {
     process.stdin.unpipe(childStdin);
     process.stdin.pause();
   };
-}
-
-async function relaySandboxOutput(
-  source: Readable,
-  output: Writable,
-  onReaderClosed: () => void,
-  signal?: AbortSignal,
-) {
-  const relay = new Writable({
-    write(chunk: Buffer, _encoding, callback) {
-      output.once('error', onOutputError);
-      output.write(chunk, (error) => {
-        const finish = () => {
-          output.off('error', onOutputError);
-          callback(error);
-        };
-        // This write can outlast the relay. Keep listening through its error
-        // event, which Node emits after it calls the write callback.
-        if (error) setImmediate(finish);
-        else finish();
-      });
-    },
-  });
-  const onOutputError = (error: Error) => {
-    relay.destroy(error);
-  };
-  try {
-    await pipeline(source, relay, { signal });
-  } catch (error) {
-    const code =
-      error instanceof Error
-        ? (error as NodeJS.ErrnoException).code
-        : undefined;
-    if (code === 'EPIPE') {
-      onReaderClosed();
-      return;
-    }
-    if (code !== 'ABORT_ERR' || !signal?.aborted) throw error;
-  }
 }
 
 export async function start_sandbox(
@@ -443,9 +399,6 @@ export async function start_sandbox(
           : []),
         `SANDBOX=sandbox-exec`,
         `NODE_OPTIONS="${nodeOptions}"`,
-        `${SEATBELT_PARENT_PID_ENV_VAR}=${process.pid}`,
-        // Keep the outer CLI as the sandboxed CLI's direct parent.
-        'exec',
         ...finalArgv.map((arg) => quote([arg])),
       ].join(' '),
     );
@@ -1119,65 +1072,18 @@ export async function start_sandbox(
   // spawn child and let it inherit stdio (or forward stdin when Node's
   // Readable stream has already read/buffered fd 0, e.g. standby bind).
   const forwardStdin = shouldForwardSandboxStdin(options);
-  const forwardOutput =
-    options?.forwardOutput === true &&
-    config.command === 'docker' &&
-    process.platform !== 'win32' &&
-    !process.stdin.isTTY &&
-    !process.stdout.isTTY;
   if (!forwardStdin) {
     process.stdin.pause();
   }
   sandboxProcess = spawn(config.command, args, {
-    // Docker copies both streams over one connection. On launcher exit, a
-    // blocked write to either pipe can fail and release that connection.
-    stdio:
-      forwardStdin || forwardOutput
-        ? [
-            forwardStdin ? 'pipe' : 'inherit',
-            forwardOutput ? 'pipe' : 'inherit',
-            forwardOutput ? 'pipe' : 'inherit',
-          ]
-        : 'inherit',
+    stdio: forwardStdin ? ['pipe', 'inherit', 'inherit'] : 'inherit',
     ...(childEnv ? { env: { ...process.env, ...childEnv } } : {}),
   });
   const detachStdinForwarder = forwardStdin
     ? attachSandboxStdinForwarder(sandboxProcess)
     : undefined;
-  const stderrAbort = new AbortController();
-  let stoppingAttachment = false;
-  const stopDockerAttachment = (reader: 'stdout' | 'stderr') => {
-    if (
-      stoppingAttachment ||
-      sandboxProcess.exitCode !== null ||
-      sandboxProcess.signalCode !== null
-    ) {
-      return;
-    }
-    stoppingAttachment = true;
-    // When only stderr closes, stdout may still hold result bytes to deliver.
-    if (reader === 'stdout') stderrAbort.abort();
-    // Docker forwards ordinary stop signals to the container. End the local
-    // client itself so an idle attach releases its connection immediately.
-    sandboxProcess.kill('SIGKILL');
-  };
-  const stdoutRelayed =
-    forwardOutput && sandboxProcess.stdout
-      ? relaySandboxOutput(sandboxProcess.stdout, process.stdout, () =>
-          stopDockerAttachment('stdout'),
-        )
-      : undefined;
-  const stderrRelayed =
-    forwardOutput && sandboxProcess.stderr
-      ? relaySandboxOutput(
-          sandboxProcess.stderr,
-          process.stderr,
-          () => stopDockerAttachment('stderr'),
-          stderrAbort.signal,
-        )
-      : undefined;
 
-  const closed = new Promise<number>((resolve, reject) => {
+  return new Promise<number>((resolve, reject) => {
     sandboxProcess.on('error', (err) => {
       detachStdinForwarder?.();
       writeStderrLine(`Sandbox process error: ${err}`);
@@ -1198,8 +1104,6 @@ export async function start_sandbox(
       resolve(code ?? 1);
     });
   });
-  const [code] = await Promise.all([closed, stdoutRelayed, stderrRelayed]);
-  return code;
 }
 
 // Helper functions to ensure sandbox image is present

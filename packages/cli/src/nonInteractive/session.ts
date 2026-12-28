@@ -40,6 +40,7 @@ import {
   isControlResponse,
   isControlCancel,
 } from './types.js';
+import { limitStdoutFlush } from '../utils/flush-stdout.js';
 import { createMinimalSettings } from '../config/settings.js';
 import { readHumanInputFromSdkMessage } from './sdk-human-input.js';
 import type { LoadedSettings } from '../config/settings.js';
@@ -84,7 +85,6 @@ class Session {
   private readonly sessionAbortController: AbortController;
   private readonly memoryWaitStopController = new AbortController();
   private activeTurnAbortController: AbortController | null = null;
-  private lastTurnBudgetExceeded = false;
   private config: Config;
   private sessionId: string;
   private promptIdCounter: number | null = null;
@@ -589,7 +589,6 @@ class Session {
         captureMonitorRegistrations: false,
         sessionTurn: true,
         recoverableCancellation: true,
-        onBudgetExceeded: this.markTurnBudgetExceeded,
       });
     } catch (error) {
       debugLogger.error('[Session] Query execution error:', error);
@@ -693,7 +692,6 @@ class Session {
         captureMonitorRegistrations: false,
         sessionTurn: true,
         recoverableCancellation: true,
-        onBudgetExceeded: this.markTurnBudgetExceeded,
         onResultEmitted: () => {
           resultAlreadyEmitted = true;
         },
@@ -769,7 +767,6 @@ class Session {
           captureMonitorRegistrations: false,
           sessionTurn: true,
           recoverableCancellation: true,
-          onBudgetExceeded: this.markTurnBudgetExceeded,
         },
       );
     } finally {
@@ -897,7 +894,6 @@ class Session {
   }
 
   private startTurn(): AbortController {
-    this.lastTurnBudgetExceeded = false;
     const controller = new AbortController();
     if (this.sessionAbortController.signal.aborted) {
       controller.abort(this.sessionAbortController.signal.reason);
@@ -905,10 +901,6 @@ class Session {
     this.activeTurnAbortController = controller;
     return controller;
   }
-
-  private readonly markTurnBudgetExceeded = (): void => {
-    this.lastTurnBudgetExceeded = true;
-  };
 
   private finishTurn(controller: AbortController): void {
     if (this.activeTurnAbortController === controller) {
@@ -924,6 +916,7 @@ class Session {
   private setupSignalHandlers(): void {
     this.shutdownHandler = () => {
       debugLogger.info('[Session] Shutdown signal received');
+      limitStdoutFlush();
       this.isShuttingDown = true;
       this.abortSession();
     };
@@ -1099,7 +1092,7 @@ class Session {
    * 4. control_cancel - synchronous
    * 5. user_message - enqueued for processing
    */
-  async run(): Promise<boolean> {
+  async run(): Promise<void> {
     try {
       debugLogger.info('[Session] Starting session', this.sessionId);
 
@@ -1182,7 +1175,6 @@ class Session {
         this.cleanupSignalHandlers();
       }
     }
-    return this.isShuttingDown || this.lastTurnBudgetExceeded;
   }
 }
 
@@ -1256,7 +1248,7 @@ export async function runNonInteractiveStreamJson(
   config: Config,
   input: string,
   settings: LoadedSettings = createMinimalSettings(),
-): Promise<boolean> {
+): Promise<void> {
   let initialPrompt: CLIUserMessage | undefined = undefined;
   if (input && input.trim().length > 0) {
     const sessionId = config.getSessionId();
@@ -1273,7 +1265,7 @@ export async function runNonInteractiveStreamJson(
 
   const manager = new Session(config, initialPrompt, settings);
   try {
-    return await manager.run();
+    await manager.run();
   } finally {
     await settleChatRecording(config, { finalize: true });
     await manager.dispose();

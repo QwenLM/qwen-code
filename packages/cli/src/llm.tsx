@@ -90,7 +90,7 @@ import {
   registerCleanup,
   runExitCleanup,
 } from './utils/cleanup.js';
-import { flushStdout, STOPPED_FLUSH_LIMIT_MS } from './utils/flush-stdout.js';
+import { flushStdout } from './utils/flush-stdout.js';
 import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import { persistRunUsageOnExit } from './utils/usage-persistence.js';
 import { AppEvent, appEvents } from './utils/events.js';
@@ -906,13 +906,6 @@ export async function main() {
         process.env[MODEL_CATALOG_REFRESH_ENV] = 'off';
       }
 
-      const sandboxStdioOptions = standbyBind
-        ? { forwardStdin: true }
-        : sandboxConfig.command === 'docker' &&
-            !isAcpMode &&
-            !isInteractiveInvocation(argv)
-          ? { forwardOutput: true }
-          : undefined;
       await relaunchOnExitCode(
         () =>
           start_sandbox(
@@ -921,7 +914,7 @@ export async function main() {
             partialConfig,
             sandboxArgs,
             privateAcpChildEnv,
-            sandboxStdioOptions,
+            standbyBind ? { forwardStdin: true } : undefined,
           ),
         {
           onUpdateRelaunch,
@@ -1800,9 +1793,8 @@ export async function main() {
         nonInteractiveConfig,
         settings,
       );
-      let stopped: boolean;
       try {
-        stopped = await runNonInteractiveStreamJson(
+        await runNonInteractiveStreamJson(
           nonInteractiveConfig,
           trimmedInput.length > 0 ? trimmedInput : '',
           settings,
@@ -1810,7 +1802,7 @@ export async function main() {
       } finally {
         await runExitCleanup();
       }
-      await flushStdout(stopped ? STOPPED_FLUSH_LIMIT_MS : undefined);
+      await flushStdout();
       // `runNonInteractiveStreamJson` doesn't return an explicit exit
       // code yet, so a cleanup task that mutates `process.exitCode`
       // could clobber a non-zero failure signal. This is currently safe
