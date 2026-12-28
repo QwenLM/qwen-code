@@ -78,6 +78,17 @@ function click(name: string) {
 }
 
 describe('InboxSchedulerSettings', () => {
+  it('explains an empty decision list without offering unauthorized models', () => {
+    setup({
+      view: { ...view, modelServiceIds: [] },
+      models: [{ id: 'manual', label: 'Manual' }],
+    });
+    expect(screen.getByText(/No decision models available/)).toBeTruthy();
+    expect(
+      within(screen.getByLabelText('Decision model')).getAllByRole('option'),
+    ).toHaveLength(1);
+  });
+
   it('keeps HTTP decision labels bound to their authorized IDs across reordering', () => {
     const north = { id: 'inbox-http:a', label: 'Test (HTTP · north)' };
     const south = { id: 'inbox-http:b', label: 'Test (HTTP · south)' };

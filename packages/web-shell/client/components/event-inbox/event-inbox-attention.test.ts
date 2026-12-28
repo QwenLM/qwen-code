@@ -403,6 +403,39 @@ describe('case wake context and sidebar badge parity', () => {
     { id: 'alpha', cwd: '/repo/alpha', trusted: true, primary: true },
   ];
 
+  it.each(['C:\\repo', '/repo/'])(
+    'counts a pending permission only once across sidebar and catalog for %s',
+    async (workspaceCwd) => {
+      const sessions = [
+        {
+          sessionId: 'waiting',
+          workspaceCwd,
+          updatedAt: '2026-12-17T10:00:00.000Z',
+          isWaitingForPermission: true,
+        },
+      ];
+      const client = {
+        listWorkspaceSessionsPage: async () => ({ sessions }),
+      } as unknown as DaemonClient;
+      await getSessionCatalogStore(client).loadOnce({
+        routeKind: 'legacy',
+        workspaceCwd,
+        options: { sourceType: 'default' },
+      });
+      const { result } = renderHook(() =>
+        useEventInboxAttentionCount({
+          enabled: true,
+          client,
+          workspaceCwds: [workspaceCwd],
+          sessions,
+          daemonIssues: [],
+          prWatchNeedsHumanCount: 0,
+        }),
+      );
+      expect(result.current).toBe(1);
+    },
+  );
+
   function wakeCase(overrides: Partial<DaemonInboxCase> = {}): DaemonInboxCase {
     return {
       id: 'case-wake',

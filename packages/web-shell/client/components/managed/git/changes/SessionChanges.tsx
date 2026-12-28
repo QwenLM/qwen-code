@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { useI18n } from '@/i18n';
+import { escapeLiteralPath } from '../../managed-workspace-git';
 
 type Locator = { sessionId: string };
 export type Request = Locator &
@@ -15,17 +17,60 @@ export type Result =
   | { operation: 'changes'; data: Changes }
   | { operation: 'patch'; data: { v: 1; patch: string } };
 type Props = {
-  locator: Locator;
+  locator: Locator & { baseCommit?: string };
   call: (request: Request, signal: AbortSignal) => Promise<Result>;
 };
 
-const hexOid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const hexOid = /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const hexSnapshot = /^[a-f0-9]{64}$/;
 
-export function SessionChanges({ locator: { sessionId }, call }: Props) {
+function validFiles(files: Changes['files']) {
+  const destinations = new Set<string>();
+  function nonEmptyPath(path: unknown) {
+    return typeof path === 'string' && path.length > 0;
+  }
+  return (
+    Array.isArray(files) &&
+    files.every((file) => {
+      if (!file || typeof file !== 'object' || Array.isArray(file))
+        return false;
+      if (!nonEmptyPath(file.path) || destinations.has(file.path)) return false;
+      destinations.add(file.path);
+      if ('oldPath' in file)
+        return (
+          Object.keys(file).length === 3 &&
+          (file.status === 'R' || file.status === 'binary') &&
+          nonEmptyPath(file.oldPath)
+        );
+      return (
+        Object.keys(file).length === 2 &&
+        ['A', 'M', 'D', 'binary'].includes(file.status)
+      );
+    })
+  );
+}
+
+function tooLarge(error: unknown) {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    error.code === 'workspace_git_too_large' &&
+    'status' in error &&
+    error.status === 409
+  );
+}
+
+export function SessionChanges({
+  locator: { sessionId, baseCommit },
+  call,
+}: Props) {
+  const { t } = useI18n();
   const [data, setData] = useState<Changes>();
-  const [error, setError] = useState(false);
-  const [exportError, setExportError] = useState(false);
+  const [error, setError] = useState<
+    | 'managed.gitChanges.error'
+    | 'managed.gitChanges.exportError'
+    | 'managed.gitChanges.tooLarge'
+  >();
   const [pending, setPending] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [controller, setController] = useState<AbortController>();
@@ -40,8 +85,7 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
     downloadToken.current = null;
     setController(request);
     setData(undefined);
-    setError(false);
-    setExportError(false);
+    setError(undefined);
     setPending(true);
     void callRef
       .current({ sessionId, operation: 'changes' }, signal)
@@ -49,26 +93,29 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
         if (signal.aborted) return;
         if (
           result.operation === 'changes' &&
+          Object.keys(result).length === 2 &&
           result.data.v === 1 &&
-          Array.isArray(result.data.files) &&
-          result.data.files.every(
-            (file) =>
-              typeof file.path === 'string' &&
-              typeof file.status === 'string' &&
-              (file.oldPath === undefined || typeof file.oldPath === 'string'),
-          ) &&
+          Object.keys(result.data).length === 5 &&
+          validFiles(result.data.files) &&
           typeof result.data.baseCommit === 'string' &&
           hexOid.test(result.data.baseCommit) &&
+          (baseCommit === undefined || baseCommit === result.data.baseCommit) &&
           typeof result.data.head === 'string' &&
           hexOid.test(result.data.head) &&
+          result.data.head.length === result.data.baseCommit.length &&
           typeof result.data.snapshot === 'string' &&
           hexSnapshot.test(result.data.snapshot)
         )
           setData(result.data);
-        else setError(true);
+        else setError('managed.gitChanges.error');
       })
-      .catch(() => {
-        if (!signal.aborted) setError(true);
+      .catch((failure: unknown) => {
+        if (!signal.aborted)
+          setError(
+            tooLarge(failure)
+              ? 'managed.gitChanges.tooLarge'
+              : 'managed.gitChanges.error',
+          );
       })
       .finally(() => {
         if (!signal.aborted) setPending(false);
@@ -77,20 +124,25 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
       downloadToken.current = null;
       request.abort();
     };
-  }, [sessionId, refresh]);
+  }, [sessionId, baseCommit, refresh]);
 
   const binary = data?.files.some((file) => file.status === 'binary');
   const downloadDisabled = Boolean(
-    pending || error || exportError || !data?.files.length || binary,
+    pending || error || !data?.files.length || binary,
   );
 
   async function download() {
-    if (!controller || !data || downloadDisabled || downloadToken.current)
+    if (
+      !controller ||
+      controller.signal.aborted ||
+      !data ||
+      downloadDisabled ||
+      downloadToken.current
+    )
       return;
     const token = Symbol();
     downloadToken.current = token;
     const { signal } = controller;
-    setExportError(false);
     setPending(true);
     try {
       const result = await callRef.current(
@@ -100,11 +152,15 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
       if (signal.aborted) return;
       if (
         result.operation !== 'patch' ||
+        Object.keys(result).length !== 2 ||
         result.data.v !== 1 ||
+        Object.keys(result.data).length !== 2 ||
         typeof result.data.patch !== 'string' ||
-        !result.data.patch
+        !result.data.patch.trim() ||
+        result.data.patch.includes('\0') ||
+        /\p{Cs}/u.test(result.data.patch)
       ) {
-        setExportError(true);
+        setError('managed.gitChanges.exportError');
         return;
       }
       const link = document.createElement('a');
@@ -118,8 +174,13 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
       } finally {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
-    } catch {
-      if (!signal.aborted) setExportError(true);
+    } catch (failure) {
+      if (!signal.aborted)
+        setError(
+          tooLarge(failure)
+            ? 'managed.gitChanges.tooLarge'
+            : 'managed.gitChanges.exportError',
+        );
     } finally {
       if (downloadToken.current === token) downloadToken.current = null;
       if (!signal.aborted) setPending(false);
@@ -127,7 +188,7 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
   }
   return (
     <section
-      aria-label="Session changes"
+      aria-label={t('managed.gitChanges.title')}
       className="min-w-0 space-y-3 text-sm text-foreground"
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -136,7 +197,7 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
           variant="outline"
           onClick={() => setRefresh((n) => n + 1)}
         >
-          Refresh
+          {t('common.refresh')}
         </Button>
         <Button
           type="button"
@@ -144,30 +205,25 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
           className="aria-disabled:opacity-50"
           onClick={() => void download()}
         >
-          Download patch
+          {t('managed.gitChanges.download')}
         </Button>
       </div>
-      {error ? (
-        <p role="alert">Session changes unavailable. Refresh to try again.</p>
-      ) : (
-        <>
-          {exportError && (
-            <p role="alert">Patch unavailable. Refresh to try again.</p>
-          )}
-          <p role="status" className="text-muted-foreground">
-            {pending
-              ? data
-                ? 'Preparing patch…'
-                : 'Loading changes…'
-              : data?.files.length
-                ? `Net changes since ${data.baseCommit.slice(0, 12)} · ${data.files.length} ${data.files.length === 1 ? 'file' : 'files'}`
-                : 'No net changes'}
-          </p>
-        </>
+      {error && <p role="alert">{t(error)}</p>}
+      {(!error || data) && (
+        <p role="status" className="text-muted-foreground">
+          {pending
+            ? t(data ? 'managed.gitChanges.preparing' : 'gitDiff.loading')
+            : data?.files.length
+              ? t('managed.gitChanges.summary', {
+                  base: data.baseCommit.slice(0, 12),
+                  count: data.files.length,
+                })
+              : t('managed.gitChanges.empty')}
+        </p>
       )}
-      {!error && data && (
+      {data && (
         <>
-          {binary && <p>Patch unavailable for binary changes.</p>}
+          {binary && <p>{t('managed.gitChanges.binary')}</p>}
           <ul>
             {data.files.map(({ path, oldPath, status }) => (
               <li key={path} className="flex gap-2 py-1">
@@ -175,10 +231,10 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
                 <code className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {oldPath && (
                     <>
-                      <bdi>{oldPath}</bdi> →{' '}
+                      <bdi>{escapeLiteralPath(oldPath)}</bdi> →{' '}
                     </>
                   )}
-                  <bdi>{path}</bdi>
+                  <bdi>{escapeLiteralPath(path)}</bdi>
                 </code>
               </li>
             ))}
