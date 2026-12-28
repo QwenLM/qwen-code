@@ -78,7 +78,13 @@ it.each(['restart', 'resume'])(
         abortController: new AbortController(),
       });
     expect(registry.getAncestorAgentIds('leaf')).toEqual(['mid', 'root']);
-    registry.register({ ...leaf, parentAgentId: 'other' });
-    expect(registry.getAncestorAgentIds('leaf')).toEqual(['other']);
+    for (const parent of [undefined, leaf.agentId]) {
+      const moved = registry.register({ ...leaf, parentAgentId: 'other' });
+      expect(registry.getAncestorAgentIds('leaf')).toEqual(['other']);
+      // Reuse the exact object carrying the cached chain.
+      moved.parentAgentId = parent;
+      registry.register(moved);
+      expect(registry.getAncestorAgentIds('leaf')).toEqual([]);
+    }
   },
 );

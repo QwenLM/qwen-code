@@ -236,21 +236,6 @@ export class InProcessBackend implements Backend {
     eventEmitter.on(AgentEventType.STATUS_CHANGE, ({ newStatus }) => {
       if (isTerminalStatus(newStatus)) retireShellRoute();
     });
-    shells.setAgentNotificationCallback(
-      config.agentId,
-      (_displayText, modelText, _meta, onUndelivered) => {
-        if (
-          this.cleanedUp ||
-          this.agents.get(config.agentId) !== interactive ||
-          !interactive.canReceiveMessages()
-        ) {
-          retireShellRoute();
-          return false;
-        }
-        interactive.enqueueMessage(modelText, undefined, onUndelivered);
-        return true;
-      },
-    );
 
     // Set first agent as active
     if (this.activeAgentId === null) {
@@ -260,6 +245,27 @@ export class InProcessBackend implements Backend {
     try {
       const context = new ContextState();
       await runWithContext(() => interactive.start(context));
+
+      // An earlier instance's shell can finish during createChat or
+      // prepareTools. Do not let it start a second loop before the initial
+      // task. A ready agent without an initial task is still INITIALIZING.
+      const canReceiveShell = () =>
+        !this.cleanedUp &&
+        this.agents.get(config.agentId) === interactive &&
+        interactive.canReceiveMessages();
+      if (canReceiveShell()) {
+        shells.setAgentNotificationCallback(
+          config.agentId,
+          (_displayText, modelText, _meta, onUndelivered) => {
+            if (!canReceiveShell()) {
+              retireShellRoute();
+              return false;
+            }
+            interactive.enqueueMessage(modelText, undefined, onUndelivered);
+            return true;
+          },
+        );
+      }
 
       // Watch for completion and fire exit callback — but only for
       // truly terminal statuses. IDLE means the agent is still alive

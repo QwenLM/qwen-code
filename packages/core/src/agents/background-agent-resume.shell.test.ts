@@ -180,6 +180,8 @@ describe('BackgroundAgentResumeService shell delivery', () => {
     'hook',
     'error',
     'delivered',
+    'tool result',
+    'waiting',
     'cancel between rounds',
     'final drain',
     'error after delivery',
@@ -211,6 +213,7 @@ describe('BackgroundAgentResumeService shell delivery', () => {
     const {
       service,
       hookSystem,
+      config: runtime,
       backgroundShellRegistry: shells,
     } = createService({
       subagent: scope,
@@ -232,7 +235,7 @@ describe('BackgroundAgentResumeService shell delivery', () => {
           : streamOf({
               type: StreamEventType.CHUNK,
               value:
-                exit === 'hook'
+                exit === 'hook' || exit === 'tool result'
                   ? {
                       functionCalls: [
                         { id: 'stop-call', name: 'read_file', args: {} },
@@ -275,8 +278,27 @@ describe('BackgroundAgentResumeService shell delivery', () => {
     };
     if (exit === 'final drain')
       hookSystem.fireSubagentStopEvent.mockImplementationOnce(complete);
-    else emitter.on(AgentEventType.ROUND_START, complete);
-    const success = exit === 'delivered' || exit === 'final drain';
+    else if (exit === 'waiting') {
+      vi.spyOn(
+        runtime.getMonitorRegistry(),
+        'hasRunningForOwner',
+      ).mockImplementation(() => !queued);
+      const wait = registry.waitForMessages.bind(registry);
+      vi.spyOn(registry, 'waitForMessages').mockImplementationOnce(
+        async (owner, signal) => {
+          const pending = wait(owner, signal);
+          shells.complete('late', 0, 2000);
+          const inputs = await pending;
+          queued = inputs.length === 1;
+          return inputs;
+        },
+      );
+    } else emitter.on(AgentEventType.ROUND_START, complete);
+    const success =
+      exit === 'delivered' ||
+      exit === 'final drain' ||
+      exit === 'waiting' ||
+      exit === 'tool result';
     const received = success || exit === 'error after delivery';
     if (exit === 'cancel between rounds')
       emitter.on(AgentEventType.ROUND_END, () =>
@@ -306,7 +328,7 @@ describe('BackgroundAgentResumeService shell delivery', () => {
                 },
               ],
               resultDisplay: 'ok',
-              hookStopReason: 'halt',
+              ...(exit === 'hook' ? { hookStopReason: 'halt' } : {}),
             },
           } as unknown as ToolCall,
         ]);
@@ -339,10 +361,15 @@ describe('BackgroundAgentResumeService shell delivery', () => {
           : [],
       );
       expect(injected).toHaveBeenCalledTimes(received ? 1 : 0);
+      if (received)
+        expect(injected.mock.invocationCallOrder[0]).toBeGreaterThan(
+          send.mock.invocationCallOrder[1],
+        );
     } finally {
       scheduler.mockRestore();
       registry.disposeResidentAgent(id);
     }
+    if (received) expect(session).not.toHaveBeenCalled();
   });
 
   it('recovers the full shell route when sidecars load child first', async () => {

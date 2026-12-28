@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Config } from '../../config/config.js';
 import { StreamEventType, type LlmChat } from '../../core/llm-chat.js';
-import { modelChunk } from '../../test-utils/model-fixtures.js';
+import { modelChunk, streamOf } from '../../test-utils/model-fixtures.js';
 import { AgentCore } from '../runtime/agent-core.js';
 import { AgentStatus } from '../runtime/agent-types.js';
 import { InProcessBackend } from './InProcessBackend.js';
@@ -42,7 +42,7 @@ describe('in-process shell delivery', () => {
     rmSync(cwd, { recursive: true, force: true });
   });
 
-  async function start(send: ReturnType<typeof vi.fn>) {
+  async function start(send: ReturnType<typeof vi.fn>, initialTask = 'begin') {
     vi.spyOn(AgentCore.prototype, 'createChat').mockResolvedValue({
       sendMessageStream: send,
       addHistory: vi.fn(),
@@ -56,7 +56,7 @@ describe('in-process shell delivery', () => {
       cwd,
       inProcess: {
         agentName: 'worker',
-        initialTask: 'begin',
+        initialTask,
         runtimeConfig: {
           promptConfig: { systemPrompt: 'test' },
           modelConfig: { model: 'qwen3.8-flash' },
@@ -71,7 +71,7 @@ describe('in-process shell delivery', () => {
     type: StreamEventType.CHUNK,
     value: modelChunk([{ text: 'done' }]),
   };
-  function completeShell() {
+  function registerShell() {
     const shells = config.getBackgroundShellRegistry();
     shells.register({
       shellId: 'job',
@@ -83,8 +83,48 @@ describe('in-process shell delivery', () => {
       startTime: 1000,
       abortController: new AbortController(),
     });
-    shells.complete('job', 0, 2000);
+    return shells;
   }
+  function completeShell() {
+    registerShell().complete('job', 0, 2000);
+  }
+
+  it('keeps an old shell out of a same-id replacement during tool preparation', async () => {
+    const old = await start(vi.fn(() => streamOf(reply)));
+    await old.waitForCompletion();
+    const shells = registerShell();
+    const session = vi.fn();
+    shells.setNotificationCallback(session);
+    backend.stopAgent('worker');
+
+    let registered: boolean | undefined;
+    vi.spyOn(AgentCore.prototype, 'prepareTools').mockImplementationOnce(
+      async () => {
+        registered = shells.hasAgentNotificationCallback('worker');
+        shells.complete('job', 0, 2000);
+        return [{ name: 'read_file' }];
+      },
+    );
+    const send = vi.fn().mockImplementation(() => streamOf(reply));
+    const agent = await start(send);
+    await agent.waitForCompletion();
+    expect(registered).toBe(false);
+    expect(session).toHaveBeenCalledOnce();
+    expect(session.mock.calls[0][1]).toContain('<task-id>job</task-id>');
+    expect(send).toHaveBeenCalledOnce();
+    expect(JSON.stringify(send.mock.calls[0][1].message)).toContain('begin');
+    expect(agent.getStatus()).toBe(AgentStatus.IDLE);
+    expect(shells.hasAgentNotificationCallback('worker')).toBe(true);
+  });
+
+  it('accepts a shell after startup without an initial task', async () => {
+    const send = vi.fn(() => streamOf(reply));
+    const agent = await start(send, '');
+    completeShell();
+    await agent.waitForCompletion();
+    expect(send).toHaveBeenCalledOnce();
+    expect(agent.getStatus()).toBe(AgentStatus.IDLE);
+  });
 
   it.each(['abort', 'stop', 'stopAll', 'cleanup', 'consumed'])(
     'returns only unread shells on %s',
@@ -99,9 +139,7 @@ describe('in-process shell delivery', () => {
           await hold;
           yield reply;
         })
-        .mockImplementation(async function* () {
-          yield reply;
-        });
+        .mockImplementation(() => streamOf(reply));
       const agent = await start(send);
       const shells = config.getBackgroundShellRegistry();
       const session = vi.fn();
@@ -115,11 +153,12 @@ describe('in-process shell delivery', () => {
         expect(session).not.toHaveBeenCalled();
         if (action === 'cleanup') {
           cleanup = backend.cleanup();
-          expect(shells.hasAgentNotificationCallback('worker')).toBe(false);
         } else if (action === 'stop') backend.stopAgent('worker');
         else if (action === 'stopAll') backend.stopAll();
         else if (action === 'abort') agent.abort();
         if (action !== 'consumed') expect(session).toHaveBeenCalledOnce();
+        if (action !== 'abort' && action !== 'consumed')
+          expect(shells.hasAgentNotificationCallback('worker')).toBe(false);
       } finally {
         release();
         await agent.waitForCompletion();
@@ -149,9 +188,7 @@ describe('in-process shell delivery', () => {
   it('retires the route on a failed follow-up after idle', async () => {
     const send = vi
       .fn()
-      .mockImplementationOnce(async function* () {
-        yield reply;
-      })
+      .mockImplementationOnce(() => streamOf(reply))
       .mockRejectedValueOnce(new Error('failed follow-up'));
     const agent = await start(send);
     await agent.waitForCompletion();
