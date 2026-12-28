@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -186,6 +187,42 @@ class WorkspaceGitCloneTest {
         assertThat(status(id)).containsEntry("state", "blocked").doesNotContainKey("workspaceId");
         assertThat(jdbc.queryForList("SELECT * FROM ma_storage")).isEmpty();
         assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
+        assertThat(destination().resolve(".git")).isDirectory();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancelDuringHeadMismatchSettlementRequiresStop(boolean trusted) throws Exception {
+        String id = start();
+        var settling = new CompletableFuture<Void>();
+        var resume = new CompletableFuture<Void>();
+        var inspection = new CompletableFuture<Void>();
+        var paused = new WorkspaceGitCloneLedger(journal, "host", "boot", entry -> {
+            if (inspection.complete(null)) {
+                return proof;
+            }
+            if (entry.state().equals("running")) {
+                settling.complete(null);
+                resume.orTimeout(10, TimeUnit.SECONDS).join();
+            }
+            return trusted ? proof : Map.of();
+        });
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var run = pool.submit(() -> service.execute("t", "a", id, paused, (root, url, progress, cancelled) -> {
+                bind(id);
+                checkout(root, url);
+                stop(id, false);
+                return "0".repeat(40);
+            }));
+            settling.get(10, TimeUnit.SECONDS);
+            service.handle("t", "a", Map.of("operation", "cloneCancel", "jobId", id, "requestId", "cancel"), ledger);
+            assertThat(status(id)).containsEntry("state", "cancelling");
+            resume.complete(null);
+            run.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(status(id)).containsEntry("state", trusted ? "cancelled" : "blocked").doesNotContainKey("workspaceId");
+        assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
+        assertThat(jdbc.queryForList("SELECT * FROM ma_storage")).isEmpty();
         assertThat(destination().resolve(".git")).isDirectory();
     }
 

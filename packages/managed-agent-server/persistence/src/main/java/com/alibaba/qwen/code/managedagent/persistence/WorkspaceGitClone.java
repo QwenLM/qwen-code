@@ -136,7 +136,17 @@ public final class WorkspaceGitClone {
         try {
             run.dispatch(runner);
         } catch (RuntimeException uncertain) {
-            ledger.settle(run.current(), false);
+            var before = run.current();
+            try {
+                ledger.settle(before, false);
+            } catch (ManagedAgentException conflict) {
+                var current = run.current();
+                if (!"workspace_git_conflict".equals(conflict.getCode()) || !"running".equals(before.state())
+                        || !"cancelling".equals(current.state())) {
+                    throw conflict;
+                }
+                ledger.settle(current, false);
+            }
         }
     }
 
