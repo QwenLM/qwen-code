@@ -1442,6 +1442,8 @@ describe('Session', () => {
       session.shutdownPrepared = true;
       notify('done', 'done', { shellId: 'bg_prepared', status: 'completed' });
       expect(lastTask()?.displayOnly).toBe(true);
+      mockBackgroundShellRegistry.abortAll.mockClear();
+      mockBackgroundShellRegistry.setNotificationCallback.mockClear();
       session.dispose();
       expect(mockBackgroundShellRegistry.abortAll).toHaveBeenCalledWith(
         'session_dispose',
@@ -1452,7 +1454,7 @@ describe('Session', () => {
         );
       expect(clearIndex).toBeGreaterThanOrEqual(0);
       expect(
-        mockBackgroundShellRegistry.abortAll.mock.invocationCallOrder[0],
+        mockBackgroundShellRegistry.abortAll.mock.invocationCallOrder.at(-1),
       ).toBeLessThan(
         mockBackgroundShellRegistry.setNotificationCallback.mock
           .invocationCallOrder[clearIndex]!,

@@ -267,6 +267,16 @@ export function statusFilePathFor(outputFile: string): string {
     : `${outputFile}.status`;
 }
 
+export const SIDECAR_IDENTITY_FIELDS = [
+  'ownerCallId',
+  'toolUseId',
+  'ownerPromptId',
+  'ownerAgentId',
+  'ownerRecordUuid',
+] as const;
+
+export type SidecarIdentityField = (typeof SIDECAR_IDENTITY_FIELDS)[number];
+
 export interface PersistedShellTaskSidecar {
   id: string;
   status: Exclude<BackgroundShellStatus, 'running'>;
@@ -285,6 +295,8 @@ export interface PersistedShellTaskSidecar {
   ownerPromptId?: string;
   ownerCallId?: string;
   ownerRecordUuid?: string;
+  /** Identity fields shortened to keep the sidecar within the 64 KiB cap. */
+  truncatedIds?: SidecarIdentityField[];
   outputFile: string;
 }
 
@@ -292,8 +304,8 @@ const VALID_SHELL_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const MAX_STATUS_SIDECAR_BYTES = 64 * 1024;
 const MAX_SIDECAR_COMMAND_CHARS = 32 * 1024;
 const MAX_SIDECAR_DESCRIPTION_CHARS = 4 * 1024;
-const MAX_SIDECAR_ID_CHARS = 512;
 const SIDECAR_TRUNCATION_SUFFIX = '... [truncated]';
+const SIDECAR_IDENTITY_FIELD_SET = new Set<string>(SIDECAR_IDENTITY_FIELDS);
 
 function truncateSidecarField(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -309,35 +321,55 @@ function serializeBoundedSidecar(payload: Record<string, unknown>): string {
   // Multibyte UTF-8 (e.g. CJK) or heavily JSON-escaped payloads (quotes,
   // control chars) can exceed 64 KiB even below the UTF-16 char cap. Shrink
   // large string fields in priority order by binary search so every sidecar
-  // written here stays readable by `readEvictedShellTaskFromDisk`.
-  const suffixEncodedBytes = Buffer.byteLength(
-    JSON.stringify(SIDECAR_TRUNCATION_SUFFIX),
-    'utf8',
+  // written here stays readable by `readEvictedShellTaskFromDisk`. Identity
+  // fields are only touched after text fields and recorded in `truncatedIds`
+  // so recovery never exact-matches a truncated identifier.
+  const truncatedIds: SidecarIdentityField[] = [];
+  const encodedLen = (value: unknown): number =>
+    typeof value === 'string'
+      ? Buffer.byteLength(JSON.stringify(value), 'utf8')
+      : 0;
+  // Shrink largest identity fields first so an oversized field never sacrifices
+  // normal-length sibling identifiers needed for recovery anchoring.
+  const idKeysBySize = [...SIDECAR_IDENTITY_FIELDS].sort(
+    (a, b) => encodedLen(payload[b]) - encodedLen(payload[a]),
   );
   for (const key of [
     'command',
     'description',
     'error',
-    'ownerCallId',
-    'toolUseId',
-    'ownerPromptId',
-    'ownerAgentId',
-    'ownerRecordUuid',
+    ...idKeysBySize,
   ] as const) {
     const raw = payload[key];
     if (typeof raw !== 'string' || raw.length === 0) continue;
-    if (Buffer.byteLength(JSON.stringify(raw), 'utf8') <= suffixEncodedBytes) {
-      continue;
+    const isIdKey = SIDECAR_IDENTITY_FIELD_SET.has(key);
+    const beforeBytes = Buffer.byteLength(
+      JSON.stringify(payload, null, 2),
+      'utf8',
+    );
+    const prevTruncatedCount = truncatedIds.length;
+    if (isIdKey) {
+      truncatedIds.push(key as SidecarIdentityField);
+      payload['truncatedIds'] = truncatedIds;
     }
     payload[key] = SIDECAR_TRUNCATION_SUFFIX;
-    if (
-      Buffer.byteLength(JSON.stringify(payload, null, 2), 'utf8') >
-      MAX_STATUS_SIDECAR_BYTES
-    ) {
+    const minBytes = Buffer.byteLength(
+      JSON.stringify(payload, null, 2),
+      'utf8',
+    );
+    if (minBytes >= beforeBytes) {
+      payload[key] = raw;
+      if (isIdKey) {
+        truncatedIds.length = prevTruncatedCount;
+        if (truncatedIds.length === 0) delete payload['truncatedIds'];
+      }
+      continue;
+    }
+    if (minBytes > MAX_STATUS_SIDECAR_BYTES) {
       continue;
     }
     let lo = 0;
-    let hi = raw.length;
+    let hi = raw.length - 1;
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1;
       payload[key] = truncateSidecarField(raw, mid);
@@ -478,6 +510,20 @@ export function readEvictedShellTaskFromDisk(
       parsed['ownerRecordUuid']
         ? { ownerRecordUuid: parsed['ownerRecordUuid'] }
         : {}),
+      ...(() => {
+        const rawTruncated = parsed['truncatedIds'];
+        if (!Array.isArray(rawTruncated)) return {};
+        const valid = Array.from(
+          new Set(
+            rawTruncated.filter(
+              (item): item is SidecarIdentityField =>
+                typeof item === 'string' &&
+                SIDECAR_IDENTITY_FIELD_SET.has(item),
+            ),
+          ),
+        );
+        return valid.length > 0 ? { truncatedIds: valid } : {};
+      })(),
       outputFile,
     };
   } catch {
@@ -777,31 +823,15 @@ export class BackgroundShellRegistry {
         MAX_SIDECAR_DESCRIPTION_CHARS,
       );
     }
-    if (entry.toolUseId !== undefined)
-      payload['toolUseId'] = truncateSidecarField(
-        entry.toolUseId,
-        MAX_SIDECAR_ID_CHARS,
-      );
+    if (entry.toolUseId !== undefined) payload['toolUseId'] = entry.toolUseId;
     if (entry.ownerAgentId !== undefined)
-      payload['ownerAgentId'] = truncateSidecarField(
-        entry.ownerAgentId,
-        MAX_SIDECAR_ID_CHARS,
-      );
+      payload['ownerAgentId'] = entry.ownerAgentId;
     if (entry.ownerPromptId !== undefined)
-      payload['ownerPromptId'] = truncateSidecarField(
-        entry.ownerPromptId,
-        MAX_SIDECAR_ID_CHARS,
-      );
+      payload['ownerPromptId'] = entry.ownerPromptId;
     if (entry.ownerCallId !== undefined)
-      payload['ownerCallId'] = truncateSidecarField(
-        entry.ownerCallId,
-        MAX_SIDECAR_ID_CHARS,
-      );
+      payload['ownerCallId'] = entry.ownerCallId;
     if (entry.ownerRecordUuid !== undefined)
-      payload['ownerRecordUuid'] = truncateSidecarField(
-        entry.ownerRecordUuid,
-        MAX_SIDECAR_ID_CHARS,
-      );
+      payload['ownerRecordUuid'] = entry.ownerRecordUuid;
     if (entry.pid !== undefined) payload['pid'] = entry.pid;
     if (entry.endTime !== undefined) {
       payload['endTime'] = new Date(entry.endTime).toISOString();

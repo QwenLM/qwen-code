@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import {
   TaskNotificationLeakFilter,
   TaskNotificationPartFilter,
@@ -58,6 +59,38 @@ describe('TaskNotificationLeakFilter', () => {
     for (const sample of samples) {
       expect(run([sample])).toEqual({ output: 'Done.', stripped: true });
       expect(run(byChar(sample))).toEqual({ output: 'Done.', stripped: true });
+    }
+  });
+
+  it('strips orphaned tails starting at every tag emitted by BackgroundShellRegistry', () => {
+    const reg = new BackgroundShellRegistry();
+    let emitted = '';
+    reg.setNotificationCallback((_display, modelText) => {
+      emitted = modelText;
+    });
+    reg.register({
+      shellId: 'bg_emit0001',
+      command: 'sleep 30',
+      cwd: '/repo',
+      status: 'running',
+      startTime: 1_000,
+      pid: 4242,
+      outputPath: '/nonexistent/shell-bg_emit0001.output',
+      abortController: new AbortController(),
+    });
+    reg.fail('bg_emit0001', 'terminated by signal SIGTERM', 2_000, {
+      exitCode: 143,
+      signal: 'SIGTERM',
+    });
+    const lines = emitted.split('\n');
+    expect(lines[0]).toBe('<task-notification>');
+    expect(lines.at(-1)).toBe('</task-notification>');
+    for (let i = 1; i < lines.length - 1; i++) {
+      const sample = `Done.\n${lines.slice(i).join('\n')}`;
+      expect(run([sample]), `line ${i}: ${lines[i]}`).toEqual({
+        output: 'Done.',
+        stripped: true,
+      });
     }
   });
 

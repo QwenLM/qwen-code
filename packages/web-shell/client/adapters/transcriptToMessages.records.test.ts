@@ -167,4 +167,42 @@ describe('display-only background recovery', () => {
       messages.filter((m) => m.source === 'background_task_completed'),
     ).toEqual([]);
   });
+
+  it('keeps a display-only shell recovery notice visible even when its tool card is loaded', () => {
+    const messages = transcriptBlocksToDaemonMessages([
+      block({
+        id: 'shell-tool',
+        kind: 'tool',
+        toolCallId: 'call_shell_1',
+        title: 'Run shell command',
+        status: 'completed',
+        preview: {},
+      }),
+      block({
+        id: 'shell-status',
+        kind: 'status',
+        source: 'background_task_completed',
+        text: 'Background shell bg_aaaa0001 was interrupted by daemon shutdown.',
+        data: {
+          taskId: 'bg_aaaa0001',
+          kind: 'shell',
+          status: 'cancelled',
+          toolUseId: 'call_shell_1',
+          displayOnly: true,
+        },
+        clientReceivedAt: 2,
+        createdAt: 2,
+        updatedAt: 2,
+      }),
+    ]);
+    expect(
+      messages.filter((m) => m.source === 'background_task_completed'),
+    ).toMatchObject([
+      {
+        role: 'system',
+        source: 'background_task_completed',
+        data: { taskId: 'bg_aaaa0001', awaitingProcessing: false },
+      },
+    ]);
+  });
 });

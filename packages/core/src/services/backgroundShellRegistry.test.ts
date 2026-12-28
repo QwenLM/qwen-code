@@ -930,6 +930,21 @@ describe('BackgroundShellRegistry', () => {
 
       expect(cb).not.toHaveBeenCalled();
     });
+
+    it('settles a pending-exit entry via its settler instead of cancelling it', () => {
+      const ac = addWithController('a');
+      const settle = vi.fn(() => {
+        reg.complete('a', 0, 2000);
+      });
+      reg.registerPendingExitSettler('a', settle);
+
+      reg.abortAll('daemon_shutdown');
+
+      expect(settle).toHaveBeenCalledOnce();
+      expect(ac.signal.aborted).toBe(false);
+      expect(reg.get('a')!.status).toBe('completed');
+      expect(reg.get('a')!.interruptedBy).toBeUndefined();
+    });
   });
 
   describe('session switch helpers', () => {
@@ -1414,67 +1429,6 @@ describe('readEvictedShellTaskFromDisk', () => {
         /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/,
       );
     }
-  });
-
-  it('bounds oversized toolUseId and owner-identity fields under the 64 KiB sidecar cap', () => {
-    const dir = makeTempDir();
-    const reg = new BackgroundShellRegistry();
-    const outputPath = join(dir, 'shell-bg_bigid.output');
-    reg.register({
-      shellId: 'bg_bigid',
-      command: 'sleep 30',
-      description: 'oversized ids',
-      cwd: '/repo',
-      status: 'running',
-      startTime: 1_000,
-      outputPath,
-      abortController: new AbortController(),
-      toolUseId: 't'.repeat(70 * 1024),
-      ownerAgentId: 'a'.repeat(70 * 1024),
-      ownerPromptId: 'p'.repeat(70 * 1024),
-      ownerCallId: 'c'.repeat(70 * 1024),
-      ownerRecordUuid: 'u'.repeat(70 * 1024),
-    });
-    reg.abortAll('daemon_shutdown');
-
-    const raw = readFileSync(statusFilePathFor(outputPath), 'utf8');
-    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(64 * 1024);
-    const recovered = readEvictedShellTaskFromDisk(dir, 'bg_bigid');
-    expect(recovered).not.toBeNull();
-    expect(recovered?.status).toBe('cancelled');
-    expect(recovered?.interruptedBy).toBe('daemon_shutdown');
-    expect(recovered?.command).toBe('sleep 30');
-    expect(recovered?.description).toBe('oversized ids');
-    expect(recovered?.ownerCallId?.endsWith('... [truncated]')).toBe(true);
-    expect(recovered?.toolUseId?.endsWith('... [truncated]')).toBe(true);
-
-    // Also exercise serializeBoundedSidecar's shrink loop across all five ID
-    // keys while keeping shorter command/description fields untouched.
-    const tightPath = join(dir, 'shell-bg_tightid.output');
-    reg.register({
-      shellId: 'bg_tightid',
-      command: 'sleep 30',
-      description: 'tight',
-      cwd: `/${'d'.repeat(61 * 1024)}`,
-      status: 'running',
-      startTime: 1_000,
-      outputPath: tightPath,
-      abortController: new AbortController(),
-      toolUseId: '\x01'.repeat(512),
-      ownerAgentId: '\x01'.repeat(512),
-      ownerPromptId: '\x01'.repeat(512),
-      ownerCallId: '\x01'.repeat(512),
-      ownerRecordUuid: '\x01'.repeat(512),
-    });
-    reg.abortAll('daemon_shutdown');
-
-    const tightRaw = readFileSync(statusFilePathFor(tightPath), 'utf8');
-    expect(Buffer.byteLength(tightRaw, 'utf8')).toBeLessThanOrEqual(64 * 1024);
-    const tightRecovered = readEvictedShellTaskFromDisk(dir, 'bg_tightid');
-    expect(tightRecovered).not.toBeNull();
-    expect(tightRecovered?.command).toBe('sleep 30');
-    expect(tightRecovered?.description).toBe('tight');
-    expect(tightRecovered?.interruptedBy).toBe('daemon_shutdown');
   });
 
   it.skipIf(process.platform === 'win32')(

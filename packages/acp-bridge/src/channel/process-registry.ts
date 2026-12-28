@@ -213,7 +213,11 @@ class TrackedChild implements TrackedChildProcess {
   private terminatePromise: Promise<void> | undefined;
   private terminating = false;
   private terminationSettled = false;
-  private windowsForceTreeKillState: 'none' | 'succeeded' | 'failed' = 'none';
+  private windowsForceTreeKillState:
+    | 'none'
+    | 'succeeded'
+    | 'not_found'
+    | 'failed' = 'none';
 
   constructor(
     private readonly child: ChildProcess,
@@ -290,9 +294,21 @@ class TrackedChild implements TrackedChildProcess {
       return;
     }
     if (process.platform === 'win32') {
-      if (!firstForceKill || this.rootHasExited) return;
-      if (taskkillSync(rootPid)) {
+      if (
+        !firstForceKill ||
+        this.rootHasExited ||
+        this.windowsForceTreeKillState === 'succeeded'
+      ) {
+        return;
+      }
+      const outcome = taskkillSync(rootPid);
+      if (outcome === 'succeeded') {
         this.windowsForceTreeKillState = 'succeeded';
+      } else if (outcome === 'not_found') {
+        this.killDirectChildSync();
+        this.windowsForceTreeKillState = this.rootHasExited
+          ? 'failed'
+          : 'not_found';
       } else {
         this.windowsForceTreeKillState = 'failed';
         this.killDirectChildSync();
@@ -417,7 +433,9 @@ class TrackedChild implements TrackedChildProcess {
     if (
       this.exitedSettled &&
       (process.platform === 'win32'
-        ? this.windowsForceTreeKillState !== 'failed'
+        ? this.windowsForceTreeKillState !== 'failed' &&
+          (this.windowsForceTreeKillState !== 'not_found' ||
+            this.isCleanExit(this.exitInfo))
         : this.released)
     ) {
       return;
@@ -532,8 +550,20 @@ class TrackedChild implements TrackedChildProcess {
     }
   }
 
-  private currentWindowsForceTreeKill(): 'none' | 'succeeded' | 'failed' {
+  private currentWindowsForceTreeKill():
+    | 'none'
+    | 'succeeded'
+    | 'not_found'
+    | 'failed' {
     return this.windowsForceTreeKillState;
+  }
+
+  private isCleanExit(exitInfo: AcpChannelExitInfo | undefined): boolean {
+    return (
+      exitInfo !== undefined &&
+      exitInfo.exitCode === 0 &&
+      exitInfo.signalCode === null
+    );
   }
 
   private async terminateWindowsTree(
@@ -541,26 +571,47 @@ class TrackedChild implements TrackedChildProcess {
     startedAt: number,
   ): Promise<void> {
     let treeKillError: Error | undefined;
-    if (this.currentWindowsForceTreeKill() === 'failed') {
+    let pendingNotFoundError: Error | undefined;
+    const initialForceState = this.currentWindowsForceTreeKill();
+    if (initialForceState === 'failed') {
       treeKillError = new Error(
         `taskkill failed during synchronous teardown of pid=${rootPid}`,
       );
-    } else if (
-      !this.rootHasExited &&
-      this.currentWindowsForceTreeKill() !== 'succeeded'
-    ) {
-      try {
-        await taskkill(rootPid);
-      } catch (error) {
-        const forceState = this.currentWindowsForceTreeKill();
-        const ignored =
-          forceState === 'succeeded' ||
-          (forceState === 'none' &&
-            this.rootHasExited &&
-            isWindowsProcessNotFound(error));
-        if (!ignored) {
-          treeKillError = toError(error);
-          this.killDirectChildSync();
+    } else if (initialForceState === 'not_found') {
+      pendingNotFoundError = new Error(
+        `taskkill did not find pid=${rootPid} during synchronous teardown`,
+      );
+    } else if (initialForceState !== 'succeeded') {
+      if (this.rootHasExited) {
+        pendingNotFoundError = new Error(
+          `root pid=${rootPid} exited before taskkill`,
+        );
+      } else {
+        try {
+          await taskkill(rootPid);
+          this.windowsForceTreeKillState = 'succeeded';
+        } catch (error) {
+          const forceState = this.currentWindowsForceTreeKill();
+          if (forceState === 'succeeded') {
+            // Concurrent killSync already terminated the full process tree.
+          } else if (
+            forceState !== 'failed' &&
+            isWindowsProcessNotFound(error)
+          ) {
+            if (!this.rootHasExited) {
+              this.killDirectChildSync();
+              if (this.rootHasExited) {
+                treeKillError = toError(error);
+              } else {
+                pendingNotFoundError = toError(error);
+              }
+            } else {
+              pendingNotFoundError = toError(error);
+            }
+          } else {
+            treeKillError = toError(error);
+            this.killDirectChildSync();
+          }
         }
       }
     }
@@ -572,12 +623,26 @@ class TrackedChild implements TrackedChildProcess {
     const exitInfo = await waitForPromise(this.exited, remainingMs).catch(
       () => {
         const message = `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms`;
-        if (treeKillError)
-          throw new Error(`${message}; ${treeKillError.message}`);
+        const cause = treeKillError ?? pendingNotFoundError;
+        if (cause) throw new Error(`${message}; ${cause.message}`);
         throw new ProcessTreeExitTimeoutError(message);
       },
     );
     this.release();
+    const finalForceState = this.currentWindowsForceTreeKill();
+    if (!treeKillError && finalForceState === 'failed') {
+      treeKillError = new Error(
+        `taskkill failed during synchronous teardown of pid=${rootPid}`,
+      );
+    }
+    if (
+      !treeKillError &&
+      pendingNotFoundError &&
+      finalForceState !== 'succeeded' &&
+      !this.isCleanExit(exitInfo)
+    ) {
+      treeKillError = pendingNotFoundError;
+    }
     if (treeKillError) {
       throw new Error(
         `ACP child pid=${rootPid} process-tree cleanup failed: ${treeKillError.message}`,
@@ -892,16 +957,19 @@ function taskkill(rootPid: number): Promise<string> {
   );
 }
 
-function taskkillSync(rootPid: number): boolean {
+function taskkillSync(rootPid: number): 'succeeded' | 'not_found' | 'failed' {
   try {
     const result = spawnSync(
       WINDOWS_TASKKILL,
       ['/f', '/t', '/pid', String(rootPid)],
       STRING_EXEC_OPTIONS,
     );
-    return !result.error && result.status === 0;
+    if (result.error || result.signal) return 'failed';
+    if (result.status === 0) return 'succeeded';
+    if (result.status === 128) return 'not_found';
+    return 'failed';
   } catch {
-    return false;
+    return 'failed';
   }
 }
 

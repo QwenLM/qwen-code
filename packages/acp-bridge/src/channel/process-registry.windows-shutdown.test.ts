@@ -314,4 +314,280 @@ describe('ProcessRegistry — Windows shutdown preparation', () => {
     expect(mockExecFile).not.toHaveBeenCalled();
     expect(registry.activeProcessCount).toBe(0);
   });
+
+  it('resolves cleanly when in-flight taskkill returns 128 before exit(0) is delivered', async () => {
+    setPlatform('win32');
+    const registry = new ProcessRegistry();
+    const child = fakeChild(1234);
+    vi.mocked(child.kill).mockReturnValue(false);
+    const tracked = registry.reserve().attach(child, { ownsProcessTree: true });
+    let finishTaskkill: StringExecCallback | undefined;
+    mockExecFile.mockImplementation((...args: unknown[]) => {
+      finishTaskkill = args[3] as StringExecCallback;
+      return new EventEmitter();
+    });
+    tracked.prepareShutdown = vi.fn(async () => {});
+
+    const closing = registry.shutdown();
+    await vi.waitFor(() => expect(finishTaskkill).toBeDefined());
+    finishTaskkill!(taskkillError(128, 'not found', { killed: false }), '', '');
+    setImmediate(() => child.emit('exit', 0, null));
+
+    await expect(closing).resolves.toBeUndefined();
+    expect(registry.activeProcessCount).toBe(0);
+  });
+
+  it.each(['sync-direct-kill', 'async-sigkill-exit'] as const)(
+    'reports cleanup failure when taskkill returns 128 and child only exits via direct kill (%s)',
+    async (mode) => {
+      setPlatform('win32');
+      const registry = new ProcessRegistry();
+      const child = fakeChild(1234);
+      vi.mocked(child.kill).mockImplementation(() => {
+        if (mode === 'sync-direct-kill') {
+          child.emit('exit', 0, null);
+        } else {
+          setImmediate(() => child.emit('exit', null, 'SIGKILL'));
+        }
+        return true;
+      });
+      const tracked = registry
+        .reserve()
+        .attach(child, { ownsProcessTree: true });
+      let finishTaskkill: StringExecCallback | undefined;
+      mockExecFile.mockImplementation((...args: unknown[]) => {
+        finishTaskkill = args[3] as StringExecCallback;
+        return new EventEmitter();
+      });
+      tracked.prepareShutdown = vi.fn(async () => {});
+
+      const closing = registry.shutdown().catch((err: unknown) => err);
+      await vi.waitFor(() => expect(finishTaskkill).toBeDefined());
+      finishTaskkill!(
+        taskkillError(128, 'not found', { killed: false }),
+        '',
+        '',
+      );
+
+      const failure = (await closing) as AggregateError;
+      expect(failure).toBeInstanceOf(AggregateError);
+      expect(failure.errors[0]).not.toBeInstanceOf(ProcessExitError);
+      expect(String(failure.errors[0])).toContain(
+        'process-tree cleanup failed',
+      );
+      expect(registry.activeProcessCount).toBe(0);
+    },
+  );
+
+  it('resolves cleanly when killSync taskkillSync returns 128 before a clean exit(0)', async () => {
+    setPlatform('win32');
+    const registry = new ProcessRegistry();
+    const child = fakeChild(1234);
+    vi.mocked(child.kill).mockReturnValue(false);
+    const tracked = registry.reserve().attach(child, { ownsProcessTree: true });
+    mockSpawnSync.mockReturnValue({
+      error: undefined,
+      status: 128,
+      stderr: 'not found',
+      stdout: '',
+    });
+
+    tracked.killSync();
+    child.emit('exit', 0, null);
+    await expect(tracked.terminate()).resolves.toBeUndefined();
+    expect(mockExecFile).not.toHaveBeenCalled();
+    expect(registry.activeProcessCount).toBe(0);
+  });
+
+  it('reports cleanup failure when killSync taskkillSync returns 128 and child exits via SIGKILL', async () => {
+    setPlatform('win32');
+    const registry = new ProcessRegistry();
+    const child = fakeChild(1234);
+    const tracked = registry.reserve().attach(child, { ownsProcessTree: true });
+    mockSpawnSync.mockReturnValue({
+      error: undefined,
+      status: 128,
+      stderr: 'not found',
+      stdout: '',
+    });
+
+    tracked.killSync();
+    child.emit('exit', null, 'SIGKILL');
+    const failure = await tracked.terminate().catch((err: unknown) => err);
+    expect(failure).not.toBeInstanceOf(ProcessExitError);
+    expect(String(failure)).toContain('process-tree cleanup failed');
+    expect(registry.activeProcessCount).toBe(0);
+  });
+
+  it('ignores in-flight taskkill rejection when concurrent killAllSync succeeded', async () => {
+    setPlatform('win32');
+    const registry = new ProcessRegistry();
+    const child = fakeChild(1234);
+    const tracked = registry.reserve().attach(child, { ownsProcessTree: true });
+    let finishTaskkill: StringExecCallback | undefined;
+    mockExecFile.mockImplementation((...args: unknown[]) => {
+      finishTaskkill = args[3] as StringExecCallback;
+      return new EventEmitter();
+    });
+    mockSpawnSync.mockReturnValue({
+      error: undefined,
+      status: 0,
+      stderr: '',
+      stdout: '',
+    });
+    tracked.prepareShutdown = vi.fn(async () => {});
+
+    const closing = registry.shutdown();
+    await vi.waitFor(() => expect(finishTaskkill).toBeDefined());
+    registry.killAllSync();
+    finishTaskkill!(taskkillError(128, 'not found'), '', '');
+    child.emit('exit', 0, null);
+
+    await expect(closing).resolves.toBeUndefined();
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(registry.activeProcessCount).toBe(0);
+  });
+
+  it('does not ignore in-flight taskkill 128 after a failed concurrent killAllSync', async () => {
+    setPlatform('win32');
+    const registry = new ProcessRegistry();
+    const child = fakeChild(1234);
+    vi.mocked(child.kill).mockReturnValue(true);
+    const tracked = registry.reserve().attach(child, { ownsProcessTree: true });
+    let finishTaskkill: StringExecCallback | undefined;
+    mockExecFile.mockImplementation((...args: unknown[]) => {
+      finishTaskkill = args[3] as StringExecCallback;
+      return new EventEmitter();
+    });
+    mockSpawnSync.mockReturnValue({
+      error: undefined,
+      status: 1,
+      stderr: 'Access is denied.',
+      stdout: '',
+    });
+    tracked.prepareShutdown = vi.fn(async () => {});
+
+    const closing = registry.shutdown().catch((err: unknown) => err);
+    await vi.waitFor(() => expect(finishTaskkill).toBeDefined());
+    registry.killAllSync();
+    child.emit('exit', 0, null);
+    finishTaskkill!(taskkillError(128, 'not found'), '', '');
+
+    const failure = (await closing) as AggregateError;
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect(failure.errors[0]).not.toBeInstanceOf(ProcessExitError);
+    expect(String(failure.errors[0])).toContain('process-tree cleanup failed');
+    expect(registry.activeProcessCount).toBe(0);
+  });
+
+  it('reports cleanup failure when concurrent killAllSync gets 128, child exits via SIGKILL, and in-flight taskkill gets 128', async () => {
+    setPlatform('win32');
+    const registry = new ProcessRegistry();
+    const child = fakeChild(1234);
+    vi.mocked(child.kill).mockReturnValue(true);
+    const tracked = registry.reserve().attach(child, { ownsProcessTree: true });
+    let finishTaskkill: StringExecCallback | undefined;
+    mockExecFile.mockImplementation((...args: unknown[]) => {
+      finishTaskkill = args[3] as StringExecCallback;
+      return new EventEmitter();
+    });
+    mockSpawnSync.mockReturnValue({
+      error: undefined,
+      status: 128,
+      stderr: 'not found',
+      stdout: '',
+    });
+    tracked.prepareShutdown = vi.fn(async () => {});
+
+    const closing = registry.shutdown().catch((err: unknown) => err);
+    await vi.waitFor(() => expect(finishTaskkill).toBeDefined());
+    registry.killAllSync();
+    child.emit('exit', null, 'SIGKILL');
+    finishTaskkill!(taskkillError(128, 'not found', { killed: false }), '', '');
+
+    const failure = (await closing) as AggregateError;
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect(failure.errors[0]).not.toBeInstanceOf(ProcessExitError);
+    expect(String(failure.errors[0])).toContain('process-tree cleanup failed');
+    expect(registry.activeProcessCount).toBe(0);
+  });
+
+  it('preserves a successful async taskkill against a subsequent failed killAllSync', async () => {
+    setPlatform('win32');
+    const registry = new ProcessRegistry();
+    const child = fakeChild(1234);
+    const tracked = registry.reserve().attach(child, { ownsProcessTree: true });
+    let finishTaskkill: StringExecCallback | undefined;
+    mockExecFile.mockImplementation((...args: unknown[]) => {
+      finishTaskkill = args[3] as StringExecCallback;
+      return new EventEmitter();
+    });
+    mockSpawnSync.mockReturnValue({
+      error: undefined,
+      status: 1,
+      stderr: 'Access is denied.',
+      stdout: '',
+    });
+    tracked.prepareShutdown = vi.fn(async () => {});
+
+    const closing = registry.shutdown();
+    await vi.waitFor(() => expect(finishTaskkill).toBeDefined());
+    finishTaskkill!(null, '', '');
+    await Promise.resolve();
+    registry.killAllSync();
+    child.emit('exit', 0, null);
+
+    await expect(closing).resolves.toBeUndefined();
+    expect(mockSpawnSync).not.toHaveBeenCalled();
+    expect(registry.activeProcessCount).toBe(0);
+  });
+
+  it('preserves a successful async taskkill even after an earlier concurrent killAllSync failed', async () => {
+    setPlatform('win32');
+    const registry = new ProcessRegistry();
+    const child = fakeChild(1234);
+    vi.mocked(child.kill).mockReturnValue(false);
+    const tracked = registry.reserve().attach(child, { ownsProcessTree: true });
+    let finishTaskkill: StringExecCallback | undefined;
+    mockExecFile.mockImplementation((...args: unknown[]) => {
+      finishTaskkill = args[3] as StringExecCallback;
+      return new EventEmitter();
+    });
+    mockSpawnSync.mockReturnValue({
+      error: undefined,
+      status: 1,
+      stderr: 'Access is denied.',
+      stdout: '',
+    });
+    tracked.prepareShutdown = vi.fn(async () => {});
+
+    const closing = registry.shutdown();
+    await vi.waitFor(() => expect(finishTaskkill).toBeDefined());
+    registry.killAllSync();
+    finishTaskkill!(null, '', '');
+    child.emit('exit', 0, null);
+
+    await expect(closing).resolves.toBeUndefined();
+    expect(registry.activeProcessCount).toBe(0);
+  });
+
+  it('reports cleanup failure when the child crashes uncleanly during Windows prepare', async () => {
+    vi.useFakeTimers();
+    setPlatform('win32');
+    const registry = new ProcessRegistry();
+    const child = fakeChild(1234);
+    const tracked = registry.reserve().attach(child, { ownsProcessTree: true });
+    tracked.prepareShutdown = vi.fn(() => new Promise<void>(() => {}));
+
+    const closing = registry.shutdown().catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(0);
+    child.emit('exit', 1, null);
+
+    const failure = (await closing) as AggregateError;
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect(failure.errors[0]).not.toBeInstanceOf(ProcessExitError);
+    expect(String(failure.errors[0])).toContain('process-tree cleanup failed');
+    expect(mockExecFile).not.toHaveBeenCalled();
+    expect(registry.activeProcessCount).toBe(0);
+  });
 });
