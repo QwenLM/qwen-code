@@ -9,6 +9,7 @@ import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import {
   mergeManagedGitCatalog,
   resolveManagedGitSession,
+  sameRelativeCwd,
 } from './managed-git-session';
 
 it('rejects an unresolved detail even when the listed worktree matches and allows inspect', () => {
@@ -155,4 +156,10 @@ it('compares cwd fields after relative path normalization and rejects invalid pa
     workspace: { ...target.workspace!, cwdRelative: '../outside' },
   } as ManagedAgentSessionSummary;
   expect(resolveManagedGitSession(invalid, listed, true)).toBeUndefined();
+});
+
+it('never treats identical invalid cwd strings as equal', () => {
+  expect(sameRelativeCwd('/abs', '/abs')).toBe(false);
+  expect(sameRelativeCwd('../x', '../x')).toBe(false);
+  expect(sameRelativeCwd('./src//.', 'src')).toBe(true);
 });

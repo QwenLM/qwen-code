@@ -647,6 +647,7 @@ export function WorkspaceBindingCreator({
       : undefined;
   const gitSelectionCallback = useRef(onGitSelection);
   gitSelectionCallback.current = onGitSelection;
+  const publishedTargetRef = useRef(false);
   const hasGitSelectionCallback = Boolean(onGitSelection);
   const pendingGitTargetId =
     pending &&
@@ -660,9 +661,18 @@ export function WorkspaceBindingCreator({
   const pendingGitCwd = pending?.cwdRelative ?? '.';
   useEffect(() => {
     const publishTo = gitSelectionCallback.current;
-    if (!publishTo || loading || !pendingRestoreReady) return;
+    if (!publishTo) return;
+    const emit = (target?: { workspaceId: string; cwdRelative: string }) => {
+      publishedTargetRef.current = target !== undefined;
+      publishTo(target);
+    };
+    if (!pendingRestoreReady) {
+      if (publishedTargetRef.current) emit(undefined);
+      return;
+    }
+    if (loading) return;
     if (pending) {
-      publishTo(
+      emit(
         pendingGitTargetId
           ? { workspaceId: pendingGitTargetId, cwdRelative: pendingGitCwd }
           : undefined,
@@ -671,10 +681,10 @@ export function WorkspaceBindingCreator({
     }
     if (unconfirmedRetention && unconfirmedRetention === selected) return;
     if (!gitTargetId) {
-      publishTo(undefined);
+      emit(undefined);
       return;
     }
-    const publish = () => publishTo({ workspaceId: gitTargetId, cwdRelative });
+    const publish = () => emit({ workspaceId: gitTargetId, cwdRelative });
     if (!cwdEdited.current) {
       publish();
       return;
@@ -695,6 +705,14 @@ export function WorkspaceBindingCreator({
   ]);
   useEffect(() => () => gitSelectionCallback.current?.(), []);
   const [busy, setBusy] = useState(true);
+  const [renderedPendingKey, setRenderedPendingKey] = useState(pendingKey);
+  if (renderedPendingKey !== pendingKey) {
+    setRenderedPendingKey(pendingKey);
+    const inline = readPending(pendingKey);
+    pendingRef.current = inline;
+    setPending(inline);
+    setBusy(true);
+  }
   // True only while a creation request is in flight. Neither `busy` (also set
   // by the pending-restore window) nor `workspaceCreating` (the add-workspace
   // flow) describes this, and the screen has no queue to report through.

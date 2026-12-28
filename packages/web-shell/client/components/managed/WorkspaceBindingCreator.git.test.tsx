@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, useState } from 'react';
+import { act, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -644,4 +644,229 @@ it('keeps Git closed on failed pending restore until the user discards the recor
   await act(async () => discard.click());
   await act(flush);
   expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
+});
+
+function makeDiscoveryProvider(
+  storageKey: string,
+  capabilities: ReturnType<typeof vi.fn>,
+) {
+  return {
+    ...setuplessProviderBase(storageKey),
+    gitDiscovery: {
+      capabilities,
+      readWorkspaceGit: vi.fn().mockResolvedValue({
+        operation: 'status',
+        data: {
+          v: 2,
+          branch: 'main',
+          detached: false,
+          hasHead: true,
+          staged: 0,
+          unstaged: 0,
+          untracked: 0,
+          conflicted: 0,
+        },
+      }),
+    },
+  } as unknown as ManagedAgentProvider;
+}
+
+function setuplessProviderBase(storageKey: string) {
+  return {
+    storageKey,
+    canCancel: false,
+    workspaceBinding: {
+      agentId: 'agent',
+      list: vi.fn().mockResolvedValue({
+        data: [workspace],
+        defaultWorkspace: workspace,
+        supported: true,
+      }),
+      get: vi.fn().mockResolvedValue(workspace),
+      createEmpty: vi.fn(),
+    },
+    listSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+    getSession: vi.fn(),
+    getTranscript: vi.fn(),
+    subscribeEvents: vi.fn(),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+  };
+}
+
+it('clears prior provider selection and never probes new provider while its restore is pending or failed', async () => {
+  const keyA = 'qwen-managed-workspace-create:prov-a';
+  const keyB = 'qwen-managed-workspace-create:prov-b';
+  sessionStorage.setItem(
+    keyB,
+    JSON.stringify({ storage: 'indexeddb', pendingId: 'p-b-restore' }),
+  );
+  const pendingB = Promise.withResolvers<unknown>();
+  pendingReadControl.override = (key) =>
+    key === keyB ? pendingB.promise : Promise.resolve(null);
+  onTestFinished(() => {
+    pendingReadControl.override = undefined;
+    sessionStorage.removeItem(keyA);
+    sessionStorage.removeItem(keyB);
+  });
+  const capA = vi.fn().mockResolvedValue({ gitInspect: false });
+  const capB = vi.fn().mockResolvedValue({ gitInspect: false });
+  const providerA = makeDiscoveryProvider('prov-a', capA);
+  const providerB = makeDiscoveryProvider('prov-b', capB);
+  const { root } = setup();
+  let sidebarTarget: { workspaceId: string; cwdRelative: string } | undefined;
+  function Harness({ p }: { p: ManagedAgentProvider }) {
+    const git = useManagedGitDialog({ provider: p, interactive: true });
+    sidebarTarget = git.gitWorkspace;
+    return (
+      <>
+        <WorkspaceBindingCreator
+          provider={p}
+          clientId="client"
+          onCreated={vi.fn()}
+          onGitSelection={git.onGitSelection}
+        />
+        {git.gitDialog}
+      </>
+    );
+  }
+  const view = (p: ManagedAgentProvider) => (
+    <I18nProvider language="en">
+      <Harness p={p} />
+    </I18nProvider>
+  );
+  await act(async () => root.render(view(providerA)));
+  await act(flush);
+  expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
+  expect(capA).toHaveBeenCalled();
+  capB.mockClear();
+  await act(async () => root.render(view(providerB)));
+  await act(flush);
+  expect(sidebarTarget).toBeUndefined();
+  expect(capB).not.toHaveBeenCalled();
+  await act(async () => pendingB.reject(new Error('idb restore failed')));
+  await act(flush);
+  expect(sidebarTarget).toBeUndefined();
+  expect(capB).not.toHaveBeenCalled();
+});
+
+it('never renders or clicks an old-key pending banner on a new provider before restore settles', async () => {
+  const keyA = 'qwen-managed-workspace-create:pka';
+  const keyB = 'qwen-managed-workspace-create:pkb';
+  const recA = {
+    agentId: 'agent',
+    workspaceId: 'ws-a',
+    cwdRelative: 'dir-a',
+    input: [{ type: 'text', text: 'A' }],
+    clientId: 'client',
+    idempotencyKey: 'idem-A',
+  };
+  const recB = {
+    agentId: 'agent',
+    workspaceId: 'ws-a',
+    cwdRelative: 'dir-b',
+    input: [{ type: 'text', text: 'B' }],
+    clientId: 'client',
+    idempotencyKey: 'idem-B',
+  };
+  sessionStorage.setItem(keyA, JSON.stringify(recA));
+  sessionStorage.setItem(keyB, JSON.stringify(recB));
+  pendingReadControl.override = (key) =>
+    key === keyB
+      ? new Promise(() => {})
+      : Promise.resolve(JSON.parse(sessionStorage.getItem(key) || 'null'));
+  onTestFinished(() => {
+    pendingReadControl.override = undefined;
+    sessionStorage.removeItem(keyA);
+    sessionStorage.removeItem(keyB);
+  });
+  const providerA = makeDiscoveryProvider('pka', vi.fn());
+  const providerB = makeDiscoveryProvider('pkb', vi.fn());
+  const bCreateSession = providerB.createSession as ReturnType<typeof vi.fn>;
+  const { root, container } = setup();
+  const layoutBannerLabels: string[] = [];
+  function LayoutProbe({ p }: { p: ManagedAgentProvider }) {
+    useLayoutEffect(() => {
+      if (p.storageKey !== 'pkb') return;
+      const abandon = [...container.querySelectorAll('button')].find((b) =>
+        /abandon/i.test(b.textContent || ''),
+      );
+      layoutBannerLabels.push(abandon ? abandon.textContent || '' : 'none');
+      abandon?.click();
+    }, [p]);
+    return (
+      <WorkspaceBindingCreator
+        provider={p}
+        clientId="client"
+        onCreated={vi.fn()}
+      />
+    );
+  }
+  const view = (p: ManagedAgentProvider) => (
+    <I18nProvider language="en">
+      <LayoutProbe p={p} />
+    </I18nProvider>
+  );
+  await act(async () => root.render(view(providerA)));
+  await act(flush);
+  await act(async () => root.render(view(providerB)));
+  await act(flush);
+  expect(layoutBannerLabels).toEqual(['none']);
+  expect(sessionStorage.getItem(keyB)).not.toBeNull();
+  expect(bCreateSession).not.toHaveBeenCalled();
+});
+
+it('hides Git entry and skips probes when pending banner workspace is not active in items', async () => {
+  const storageKey = 'arch-prov';
+  const key = `qwen-managed-workspace-create:${storageKey}`;
+  sessionStorage.setItem(
+    key,
+    JSON.stringify({
+      agentId: 'agent',
+      workspaceId: 'ws-a',
+      cwdRelative: 'services/api',
+      input: [{ type: 'text', text: 'hi' }],
+      clientId: 'client',
+      idempotencyKey: 'idem-arch',
+    }),
+  );
+  onTestFinished(() => sessionStorage.removeItem(key));
+  const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+  const archivedWorkspace = { ...workspace, state: 'archived' };
+  const provider = makeDiscoveryProvider(storageKey, capabilities);
+  provider.workspaceBinding!.list = vi.fn().mockResolvedValue({
+    data: [archivedWorkspace],
+    defaultWorkspace: archivedWorkspace,
+    supported: true,
+  });
+  provider.workspaceBinding!.get = vi.fn().mockResolvedValue(archivedWorkspace);
+  const { root } = setup();
+  let sidebarTarget: { workspaceId: string; cwdRelative: string } | undefined;
+  function Harness() {
+    const git = useManagedGitDialog({ provider, interactive: true });
+    sidebarTarget = git.gitWorkspace;
+    return (
+      <>
+        <WorkspaceBindingCreator
+          provider={provider}
+          clientId="client"
+          onCreated={vi.fn()}
+          onGitSelection={git.onGitSelection}
+        />
+        {git.gitDialog}
+      </>
+    );
+  }
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <Harness />
+      </I18nProvider>,
+    ),
+  );
+  await act(flush);
+  expect(sidebarTarget).toBeUndefined();
+  expect(capabilities).not.toHaveBeenCalled();
 });

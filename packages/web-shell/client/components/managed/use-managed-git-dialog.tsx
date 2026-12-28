@@ -101,6 +101,11 @@ export function useManagedGitDialog({
     setWasSelectionInactive(selectionInactive);
     if (selectionInactive) setSelection(undefined);
   }
+  const [prevProvider, setPrevProvider] = useState(provider);
+  if (prevProvider !== provider) {
+    setPrevProvider(provider);
+    setSelection(undefined);
+  }
   const selected: GitScope | undefined =
     sessionId !== undefined
       ? summary?.sessionId === sessionId
@@ -297,7 +302,10 @@ export function useManagedGitDialog({
                 ? target.sessionId !== access.scope.sessionId
                 : access.scope.sessionId !== undefined ||
                   target.workspaceId !== access.scope.workspaceId ||
-                  target.cwdRelative !== access.scope.cwdRelative))
+                  !sameRelativeCwd(
+                    target.cwdRelative,
+                    access.scope.cwdRelative,
+                  )))
           )
             return;
           setGitDialog({ provider, target, triggerRef: { current: trigger } });
