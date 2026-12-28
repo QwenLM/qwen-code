@@ -12,6 +12,7 @@ import {
   mkdtemp,
   opendir,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -200,7 +201,7 @@ async function worker(
         cwd: root,
         windowsHide: true,
         signal: deadline,
-        maxBuffer: 1024 * 1024,
+        maxBuffer: 64 * 1024 * 1024,
         env: {
           PATH: process.env['PATH'],
           SYSTEMROOT: process.env['SYSTEMROOT'],
@@ -280,6 +281,7 @@ async function worker(
       );
       settings.set(key, value);
       if (!key.startsWith('remote.')) continue;
+      if (!key.slice(7).includes('.')) continue;
       const match =
         /^remote\.([A-Za-z0-9_][A-Za-z0-9_.-]{0,253})\.[a-z0-9-]+$/.exec(key);
       requireState(match && !match[1].includes('..'));
@@ -417,6 +419,26 @@ async function worker(
             requireState(!(await exists(path))?.isSymbolicLink());
           }
         }
+        if (process.platform === 'darwin' || process.platform === 'win32') {
+          const parts = name.split('/');
+          let dirPath = join(common, 'refs/heads');
+          for (const part of parts) {
+            const entries = await readdir(dirPath).catch(
+              (error: NodeJS.ErrnoException) => {
+                if (error.code !== 'ENOENT') throw error;
+                return undefined;
+              },
+            );
+            if (!entries) break;
+            requireState(
+              !entries.some(
+                (entry) =>
+                  entry.toLowerCase() === part.toLowerCase() && entry !== part,
+              ),
+            );
+            dirPath = join(dirPath, part);
+          }
+        }
       };
       await checkBranchPaths();
       const target = branches.find((b) => b.name === name);
@@ -465,12 +487,13 @@ async function worker(
                 name.startsWith(`${branch.name}/`),
             ),
         );
+        const projectedRefs = digestRefs([...allRefs, `${ref}\0${head}\0`]);
         await recheck();
         await checkBranchPaths();
         if (before) {
           const intended = {
             ...before,
-            refs: digestRefs([...allRefs, `${ref}\0${head}\0`]),
+            refs: projectedRefs,
           };
           return { operation: 'prepare', data: { v: 1, before, intended } };
         }
@@ -530,6 +553,24 @@ async function worker(
               );
             }),
         );
+        for (const spec of entries
+          .filter((entry) => entry.startsWith(`remote.${name}.fetch\n`))
+          .map((entry) => entry.slice(`remote.${name}.fetch\n`.length))) {
+          const clean = spec.startsWith('+') ? spec.slice(1) : spec;
+          if (clean.startsWith('^')) continue;
+          const colon = clean.indexOf(':');
+          requireState(colon > 0 && clean.indexOf(':', colon + 1) === -1);
+          const dst = clean.slice(colon + 1);
+          const star = dst.indexOf('*');
+          requireState(
+            dst.startsWith('refs/') && star === dst.lastIndexOf('*'),
+          );
+          requireState(
+            !rows.some(([ref]) =>
+              star === -1 ? ref === dst : ref.startsWith(dst.slice(0, star)),
+            ),
+          );
+        }
       }
       const lock = `${file}.lock`;
       requireState(
@@ -548,9 +589,13 @@ async function worker(
         let expected = entries;
         if (input.operation === 'removeRemote') {
           await edit('--remove-section', `remote.${name}`);
-          expected = entries.filter(
-            (entry) => !entry.startsWith(`remote.${name}.`),
-          );
+          expected = entries.filter((entry) => {
+            const key = entry.slice(0, entry.indexOf('\n'));
+            return !(
+              key.startsWith('remote.') &&
+              key.slice(7, key.lastIndexOf('.')) === name
+            );
+          });
         } else {
           await edit(`remote.${name}.url`, input.url);
           expected = [

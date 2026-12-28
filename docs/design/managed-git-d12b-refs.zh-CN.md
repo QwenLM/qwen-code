@@ -10,14 +10,14 @@
 
 `run` 读取本地分支、占用、分叉计数及脱敏的远端信息。每次变更绑定 `expectedHead` 与 `refsVersion`，涵盖标签等其他非分支引用、工作树和配置原始字节。非法请求返回 400，状态不可用或过期返回 409，并用 `createDebugLogger` 记录底层失败原因。请求必须是普通原型或 null 原型的对象，且仅含精确的自有可枚举键。分支名限定为安全 refname 字符集，并前置到 `validate` 检查 Git refname 语法规则，无论预演阶段或版本是否过期均统一返回 400。
 
-`plan` 支持 `createBranch`、`addRemote`、`setRemote` 和 `removeRemote`。`prepare` 仅预测排序后引用摘要或配置摘要的变化，并要求 HEAD 处于附加分支。`actual` 在原版本已过期或 HEAD 已 detach 后仍独立观察 HEAD、符号分支（`symbolicRef` 哈希自 `rev-parse --symbolic-full-name HEAD`，detached 时为 `HEAD`，与分支引用区分）、索引、空的选中文件集、引用和配置。预测引用超过 1 MiB 时拒绝。证据比对不等于事务：若非合作进程恰在写入瞬间并发改动 HEAD、引用或工作树，已提交写入可能被报为 409 或随后出现漂移，调用方必须隔离并发写入，不能把 409 当作无副作用的证明。
+`plan` 支持 `createBranch`、`addRemote`、`setRemote` 和 `removeRemote`。`prepare` 仅预测排序后引用摘要或配置摘要的变化，并要求 HEAD 处于附加分支。`actual` 在原版本已过期或 HEAD 已 detach 后仍独立观察 HEAD、符号分支（`symbolicRef` 哈希自 `rev-parse --symbolic-full-name HEAD`，detached 时为 `HEAD`，与分支引用区分）、索引、空的选中文件集、引用和配置。预测引用摘要超过 1 MiB 时，`prepare` 和直接执行的 `run` 均拒绝（`createBranch` 在写入前拒绝）。子进程 `maxBuffer` 为 64 MiB，使超过 1 MiB `ls-files` 的大仓库索引和树列表可正常读取，而证据摘要和配置仍限制在 1 MiB 内。证据比对不等于事务：若非合作进程恰在写入瞬间并发改动 HEAD、引用或工作树，已提交写入可能被报为 409 或随后出现漂移，调用方必须隔离并发写入，不能把 409 当作无副作用的证明。
 
-`run` 的写操作（`createBranch`、`switchBranch` 和远端写入）也要求附加分支检出，detached HEAD 返回 409。本地切换不属于预演契约，拒绝已暂存或未暂存的跟踪文件改动、未合并项及非忽略未跟踪文件。无害的忽略文件（如 `node_modules` 或 `.env`）可以保留，而 `git switch --no-overwrite-ignore` 会拒绝覆盖目标树中的同名忽略文件。
+`run` 的写操作（`createBranch`、`switchBranch` 和远端写入）也要求附加分支检出，detached HEAD 返回 409。本地切换不属于预演契约，拒绝已暂存或未暂存的跟踪文件改动、未合并项及非忽略未跟踪文件。无害的忽略文件（如 `node_modules` 或 `.env`）可以保留，而 `git switch --no-overwrite-ignore` 会拒绝覆盖目标树中的同名忽略文件。在 macOS 和 Windows 上，创建分支还会拒绝磁盘上大小写不一致的同名父目录或松散条目（例如已有 `Feature` 目录时拒绝 `feature/two`，避免实际产生 `refs/heads/Feature/two`），大小写一致的兄弟分支正常放行。
 
 ## 决策与约束
 
 - 要求 files 存储，拒绝共享引用命名空间下 `common/refs` 以及 linked worktree 私有 `dir/refs` 中未枚举的松散引用（涵盖 `refs/worktree/`、`refs/bisect/`、`refs/rewritten/` 悬空符号引用；`refs/worktree` 裸根文件同样检查）。从 linked worktree 执行时会跳过主工作树私有的子树 `common/refs/{worktree,bisect,rewritten}/`，因为 Git 按工作树各自解析这些目录。保留工作树未出生分支的占用，仅在目标不存在时从 HEAD 创建，不切换、不解引用。
-- 编辑配置私有副本，精确核对配置项，仅持有自己的 `config.lock` 且原始字节不变时发布。接受远端 `url`/`fetch` 键（允许多值 `fetch` refspec 并原样保留；每个 `remote.<name>.url` 必须唯一）以及 `tagopt`、`prune` 等常见的单段 `remote.<name>.<key>` 配置和收窄的单分支 fetch refspec（包括浅单分支克隆），`setRemote` 原样保留这些键。候选副本通过排序后 `key\nvalue` 条目多重集精确相等来核对。`company.com` 这类含点远端名可在 `refs` 中读取；远端写操作仅接受严格的 `remoteName`（不含点），否则返回 400。`removeRemote` 删除整个节并拒绝存在依赖分支或跟踪引用的情况，使分叉计数中的 shallow 分支可达。拒绝无变化的替换。写入仅接受通过校验的 GitHub HTTPS URL，绝不连接远端。子进程通过宿主 `PATH`（Windows 加 `SYSTEMROOT`）解析 Git，列入 `process-env-guard` 白名单并设置 `windowsHide`。
+- 编辑配置私有副本，精确核对配置项，仅持有自己的 `config.lock` 且原始字节不变时发布。接受远端 `url`/`fetch` 键（允许多值 `fetch` refspec 并原样保留；每个 `remote.<name>.url` 必须唯一）以及 `tagopt`、`prune` 等常见的单段 `remote.<name>.<key>` 配置和收窄的单分支 fetch refspec（包括浅单分支克隆），`setRemote` 原样保留这些键。候选副本通过排序后 `key\nvalue` 条目多重集精确相等来核对。`company.com` 这类含点远端名可在 `refs` 中读取；远端写操作仅接受严格的 `remoteName`（不含点），否则返回 400。`removeRemote` 仅删除指定名称的子节（删除 `origin` 不影响含点前缀兄弟 `origin.dev`），拒绝存在依赖分支、`branch.*.remote`/`pushremote`/`remote.pushdefault` 引用或被配置的 fetch 目标映射命中的跟踪引用（无法求值的映射也返回 409）；支持顶层 `remote.pushDefault` 配置，使分叉计数中的 shallow 分支可达。拒绝无变化的替换。写入仅接受通过校验的 GitHub HTTPS URL，绝不连接远端。子进程通过宿主 `PATH`（Windows 加 `SYSTEMROOT`）解析 Git，列入 `process-env-guard` 白名单并设置 `windowsHide`。
 - 共享 `.git/refs` 命名空间下无关的残留文件（如 `.DS_Store` 或其他 ref 残留的 `.lock`）在 `createBranch` 中仍 fail-closed 返回 409，避免损坏引用被静默解析。若目标 Git 存储只读（例如 `.git/refs` 不可写或 `.git` 配置目录不可写），`prepare` 仍可能成功，而 `run` 会在无部分写入的前提下干净地失败。
 
 ## 验收

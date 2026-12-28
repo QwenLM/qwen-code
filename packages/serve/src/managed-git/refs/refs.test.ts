@@ -134,7 +134,7 @@ it('rejects a branch that would overflow the post-write evidence', async () => {
     join(root, '.git/packed-refs'),
     Array.from({ length: count }, (_, i) => tag(i)).join(''),
   );
-  const input = {
+  const input: Input = {
     operation: 'createBranch',
     name: 'b'.repeat(180),
     ...(await guard()),
@@ -145,7 +145,9 @@ it('rejects a branch that would overflow the post-write evidence', async () => {
   await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
     status: 409,
   });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
   expect(git('branch', '--list', input.name)).toBe('');
+  expect(await inspect()).toMatchObject({ head });
 });
 it('creates without checkout, then switches and returns the new tip', async () => {
   const base = git('rev-parse', 'HEAD');
@@ -752,4 +754,136 @@ it('creates a branch over an empty leftover refs directory', async () => {
       ...(await guard()),
     }),
   ).rejects.toMatchObject({ status: 409 });
+});
+it('rejects case-mismatched parent casing on macOS/Windows while allowing matching siblings', async () => {
+  git('branch', 'Feature/one');
+  const bad: Input = {
+    operation: 'createBranch',
+    name: 'feature/two',
+    ...(await guard()),
+  };
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    await expect(
+      plan(ctx(), { phase: 'prepare', input: bad }),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(run(ctx(), bad)).rejects.toMatchObject({ status: 409 });
+    expect(git('branch', '--list', 'Feature/two')).toBe('');
+  } else {
+    await run(ctx(), bad);
+  }
+  const good: Input = {
+    operation: 'createBranch',
+    name: 'Feature/three',
+    ...(await guard()),
+  };
+  const prepared = await plan(ctx(), { phase: 'prepare', input: good });
+  if (prepared.operation !== 'prepare') throw new Error();
+  await run(ctx(), good);
+  const actual = await plan(ctx(), { phase: 'actual', input: good });
+  if (actual.operation !== 'actual') throw new Error();
+  expect(actual.data.actual).toEqual(prepared.data.intended);
+});
+it('refuses removeRemote when custom fetch destinations have tracking refs', async () => {
+  git('remote', 'add', 'origin', url);
+  git(
+    'config',
+    'remote.origin.fetch',
+    '+refs/heads/main:refs/remotes/cache/main',
+  );
+  git('update-ref', 'refs/remotes/cache/main', 'HEAD');
+  const configBefore = readFileSync(join(root, '.git/config'));
+  const input: Input = {
+    operation: 'removeRemote',
+    name: 'origin',
+    ...(await guard()),
+  };
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(readFileSync(join(root, '.git/config'))).toEqual(configBefore);
+  expect(git('rev-parse', 'refs/remotes/cache/main')).toBe(
+    git('rev-parse', 'HEAD'),
+  );
+  git('update-ref', '-d', 'refs/remotes/cache/main');
+  await run(ctx(), { ...input, ...(await guard()) });
+  expect(git('remote')).toBe('');
+});
+it('handles repositories with large file indexes over 1 MiB', async () => {
+  const dir = join(root, 'many-files');
+  mkdirSync(dir);
+  const files: string[] = [];
+  for (let i = 0; i < 7500; i++) {
+    const name = `file-${String(i).padStart(5, '0')}-${'x'.repeat(120)}`;
+    writeFileSync(join(dir, name), '');
+    files.push(`many-files/${name}`);
+  }
+  const list = Buffer.from(files.join('\0') + '\0');
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(
+    'git',
+    ['add', '--pathspec-from-file=-', '--pathspec-file-nul'],
+    {
+      cwd: root,
+      input: list,
+      env: { HOME: home, PATH: process.env['PATH'], GIT_CONFIG_NOSYSTEM: '1' },
+    },
+  );
+  git('commit', '-qm', 'many files');
+  const indexBytes = execFileSync('git', ['ls-files', '-svz'], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  expect(Buffer.byteLength(indexBytes)).toBeGreaterThan(1024 * 1024);
+  const input: Input = {
+    operation: 'addRemote',
+    name: 'origin',
+    url,
+    ...(await guard()),
+  };
+  const prepared = await plan(ctx(), { phase: 'prepare', input });
+  if (prepared.operation !== 'prepare') throw new Error();
+  await run(ctx(), input);
+  const actual = await plan(ctx(), { phase: 'actual', input });
+  if (actual.operation !== 'actual') throw new Error();
+  expect(actual.data.actual).toEqual(prepared.data.intended);
+  git('branch', 'topic');
+  await run(ctx(), {
+    operation: 'switchBranch',
+    name: 'topic',
+    ...(await guard()),
+  });
+  expect(git('branch', '--show-current')).toBe('topic');
+}, 30000);
+it('supports remote.pushDefault and protects its named remote on removal', async () => {
+  git('remote', 'add', 'origin', url);
+  git('remote', 'add', 'other', url);
+  git('config', 'remote.pushDefault', 'other');
+  expect((await inspect()).remotes).toHaveLength(2);
+  await run(ctx(), {
+    operation: 'removeRemote',
+    name: 'origin',
+    ...(await guard()),
+  });
+  expect(git('remote')).toBe('other');
+  git('config', 'remote.pushDefault', 'other');
+  await expect(
+    run(ctx(), {
+      operation: 'removeRemote',
+      name: 'other',
+      ...(await guard()),
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+});
+it('removes origin without touching sibling dotted remote origin.dev', async () => {
+  git('remote', 'add', 'origin', url);
+  git('remote', 'add', 'origin.dev', url);
+  await run(ctx(), {
+    operation: 'removeRemote',
+    name: 'origin',
+    ...(await guard()),
+  });
+  expect(git('remote')).toBe('origin.dev');
+  expect(git('config', 'remote.origin.dev.url')).toBe(url);
 });
